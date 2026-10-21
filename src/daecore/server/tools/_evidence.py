@@ -51,6 +51,47 @@ def corpus_citation_resolver(inputs: Sequence[CitationInput]) -> Callable[[str],
     return resolve
 
 
+def judge_document_citations(entries: Sequence[dict]) -> list[str | None]:
+    """Each stored document citation's status, judged in one published index snapshot.
+
+    A carried citation keeps its original binding, so it is judged rather than
+    resolved again, as the index's writers judge it: across every workspace it
+    holds, with the registered roots deciding which workspace owns a path. A
+    generation that cannot be read is a retryable failure, as for a lookup:
+    dropping the citations instead would lose evidence the index may still hold.
+    """
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.storage.index.citation_reading import IndexCitationView
+    from daecore.workspace.registry import load_registry_cached
+
+    for _attempt in range(2):
+        try:
+            searcher = get_context().searcher(allow_build=False)
+            if searcher is None:
+                raise CitationError('citation_lookup_failed',
+                                    'no serving source index is available; retry when the index is ready',
+                                    retryable=True)
+            roots = {workspace.workspace_id: workspace.root_path
+                     for workspace in load_registry_cached().workspaces if workspace.root_path}
+            with searcher.read_snapshot(include_memory=False, include_vectors=False):
+                view = IndexCitationView(searcher.conn, None, roots=roots)
+                return [view.read(entry['target_binding'], quote=entry.get('target_quote'),
+                                  edge_id=entry['edge_id']).status for entry in entries]
+        except RetrievalStateChanged:
+            continue
+        except CitationError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a stale citation
+            raise CitationError(
+                'citation_lookup_failed',
+                'citations could not be judged because the source index could not be read; retry',
+                retryable=True,
+            ) from exc
+    raise CitationError(
+        'citation_lookup_failed', 'the source index changed while citations were judged; retry', retryable=True,
+    )
+
+
 def _document_target(stored, *, target_id: str, content: str, near=None, entry=None) -> dict:
     return {
         'id': target_id, 'content': content, 'scope': stored.workspace_id, 'path': stored.source_path,
@@ -184,4 +225,4 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
     )
 
 
-__all__ = ['corpus_citation_resolver']
+__all__ = ['corpus_citation_resolver', 'judge_document_citations']

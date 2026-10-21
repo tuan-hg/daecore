@@ -145,6 +145,31 @@ class CitationCarryOverTests(_CorrectionToolCase):
         assert not {'citations_carried', 'citations_dropped'} & reply.keys()
         assert self._winner(reply).citations == []
 
+    def test_a_citation_added_before_the_commit_is_carried(self, monkeypatch):
+        """The commit reads the target under its lock, not a copy read before the replacement was minted."""
+        from daecore.memory.records.citations import CitationInput, citations_revision_for
+        from daecore.memory.store import MemoryStore
+
+        store = self._fresh_store()
+        early, late = (store.remember(text).record for text in (
+            'The pool holds ten connections.', 'Load tests confirmed ten connections.'))
+        target = self._cited('The pool holds eight connections.', (early.id,))
+        mint = MemoryStore.remember
+
+        def cited_then_mint(memory_store, content, *args, **kwargs):
+            # Another writer cites the target after the tool's checks, before the mint takes the lock.
+            if kwargs.get('_pending_winner_for') == target.id:
+                writer = self._fresh_store()
+                writer.update_citations(target.id, citations_revision=citations_revision_for(writer.get(target.id)),
+                                        add=(CitationInput(late.id),))
+            return mint(memory_store, content, *args, **kwargs)
+
+        monkeypatch.setattr(MemoryStore, 'remember', cited_then_mint)
+        reply = json.loads(_text(server_tools_correction.supersede_memory(
+            model='claude-test', id=target.id, correction_reason='load tests confirmed ten',
+            new_content='The pool holds ten connections under load.')))
+        assert reply.get('citations_carried') == [shown(early.id), shown(late.id)], reply
+
     def test_a_citation_whose_target_retired_is_dropped_and_named(self):
         store = self._fresh_store()
         kept = store.remember('Retries use exponential backoff.').record

@@ -532,6 +532,34 @@ def rebind_note_citation_entries(
     return rebound
 
 
+def rebind_citation_entry(entry: dict[str, Any], *, source_record: Any) -> dict[str, Any]:
+    """Carry one body citation onto another memory, its target binding unchanged.
+
+    The target is not judged again, so a citation whose target has changed
+    since still reads ``modified``. The source span is recomputed and the edge
+    re-minted for the new owner; a source quote the new body does not hold
+    exactly once is let go, so the citation covers the whole body.
+    """
+    source_quote = entry.get('source_quote')
+    source_span = None
+    if source_quote is not None:
+        try:
+            source_span = quote_span(source_record.content, source_quote, role='source_quote',
+                                     within="the replacement's body")
+        except CitationError:
+            source_quote = None
+    target = CitationTarget(id=entry['target_id'], content='', binding=dict(entry['target_binding']))
+    return {
+        **entry,
+        'edge_id': edge_identity(
+            source_id=source_record.id, source_incarnation_id=str(source_record.incarnation_id),
+            target=target, source_quote=source_quote, target_quote=entry.get('target_quote'),
+        ),
+        'source_quote': source_quote,
+        'source_span': source_span,
+    }
+
+
 # --------------------------------------------------------------------------
 # Durable shape
 # --------------------------------------------------------------------------

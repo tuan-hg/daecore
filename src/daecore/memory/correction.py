@@ -44,7 +44,10 @@ from daecore.memory.records.annotations import (
 from daecore.memory.records.authorship import AUTHORS_KEY, author_chain
 from daecore.memory.records.citation_changes import apply_citation_delta
 from daecore.memory.records.citations import (
+    CITATIONS_PER_RECORD_MAX,
+    cites_document,
     correction_exclusive_citations,
+    rebind_citation_entry,
     rebind_note_citation_entries,
     refuse_retired_targets,
 )
@@ -162,14 +165,14 @@ def _cite_winner(
     now: datetime,
     retired: frozenset[str] = frozenset(),
 ) -> list[MemoryEvent]:
-    """Attach the body citations a correction supplies to its winner, in its commit.
+    """Attach the body citations the caller names to its winner, in its commit.
 
-    A replacement starts with exactly the citations the caller supplied;
-    nothing is inherited from the records it corrects. A reused winner
-    receives them inside the correction transaction only, so a refused or
-    failed correction leaves its existing citations untouched. ``retired``
-    names the records this correction retires: targets resolve against
-    committed rows, which still show them current, so they are refused here.
+    Each resolves against the cited text now. A reused winner receives them
+    inside the correction transaction only, so a refused or failed correction
+    leaves its existing citations untouched. ``retired`` names the records
+    this correction retires: targets resolve against committed rows, which
+    still show them current, so they are refused here. A carrying correction
+    inherits its targets' citations instead (:func:`_carry_to_winner`).
     """
     if not citations:
         return []
@@ -183,6 +186,75 @@ def _cite_winner(
         winner, operation='correction', added=entries,
         client=runtime, model=model, session=session, now=now, correction_id=correction_id,
     )]
+
+
+def _memory_citation_status(entry: dict[str, Any], get_record: Callable[[str], Any]) -> str:
+    """A cited owned memory's status for the revision the citation bound."""
+    cited = get_record(entry['target_id'])
+    binding = entry['target_binding']
+    if cited is None or not cited.is_current or str(cited.incarnation_id) != binding['incarnation_id']:
+        return 'stale'
+    return 'current' if binding['content_revision'] == str(cited.correction_revision_identity) else 'modified'
+
+
+def _carry_to_winner(
+    winner: MemoryRecord,
+    targets: list[MemoryRecord],
+    *,
+    get_record: Callable[[str], Any],
+    judge_documents: Callable[[list[dict[str, Any]]], list[str | None]],
+    correction_id: str,
+    runtime: str | None,
+    session: str | None,
+    model: str | None,
+    now: datetime,
+    retired: frozenset[str],
+) -> tuple[list[MemoryEvent], list[str], list[str]]:
+    """Give the winner its targets' body citations when the agent names none.
+
+    The fresh targets are read under the commit lock, and each citation keeps
+    the binding it was made with, so one whose target has changed since still
+    reads ``modified``. A stale one, one citing a record this correction
+    retires or the winner itself, and any past the winner's remaining room
+    are dropped; one the winner already makes stays as it is.
+    ``judge_documents`` judges document citations in batches no larger than
+    the room left, so a wide merge reads no more under the lock than it can
+    keep; its failure refuses the whole correction rather than dropping
+    evidence. Returns the citation events and the carried and dropped target
+    ids, each in the targets' order.
+    """
+    seen = {(entry['target_id'], entry.get('target_quote')) for entry in winner.citations}
+    candidates: list[dict[str, Any]] = []
+    for target in targets:
+        for entry in target.citations:
+            key = (entry['target_id'], entry.get('target_quote'))
+            if key not in seen:
+                seen.add(key)
+                candidates.append(entry)
+    room = CITATIONS_PER_RECORD_MAX - len(winner.citations)
+    pending = [index for index, entry in enumerate(candidates)
+               if entry['target_id'] not in retired and entry['target_id'] != winner.id]
+    kept: dict[int, dict[str, Any]] = {}
+    while pending and len(kept) < room:
+        # Judge only what can still fit; a stale citation frees its slot for the next batch.
+        batch, pending = pending[:room - len(kept)], pending[room - len(kept):]
+        documents = [candidates[index] for index in batch if cites_document(candidates[index])]
+        statuses = judge_documents(documents) if documents else []
+        judged = dict(zip((entry['edge_id'] for entry in documents), statuses, strict=True))
+        for index in batch:
+            entry = candidates[index]
+            status = judged[entry['edge_id']] if cites_document(entry) else _memory_citation_status(entry, get_record)
+            if status != 'stale':
+                kept[index] = rebind_citation_entry(entry, source_record=winner)
+    entries = list(kept.values())
+    dropped = [entry['target_id'] for index, entry in enumerate(candidates) if index not in kept]
+    if not entries:
+        return [], [], dropped
+    event = apply_citation_delta(
+        winner, operation='correction', added=entries,
+        client=runtime, model=model, session=session, now=now, correction_id=correction_id,
+    )
+    return [event], [entry['target_id'] for entry in entries], dropped
 
 
 def _uncite_winner(
@@ -434,6 +506,8 @@ def supersede_record(
     citations: tuple[Any, ...] = (),
     reason_citations: tuple[Any, ...] = (),
     corpus_resolver: Any | None = None,
+    carry_citations: bool = False,
+    judge_documents: Callable[[list[dict[str, Any]]], list[str | None]] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Retire ``target_id`` from recall, losslessly and reversibly.
@@ -455,14 +529,17 @@ def supersede_record(
     ``reason_citations`` are the evidence for the reason and live on the
     ``SUPERSEDED`` event. Both are :class:`~daecore.memory.records.citations.CitationInput`
     tuples resolved under the commit lock, so an unusable one refuses the
-    whole correction with nothing written.
+    whole correction with nothing written. With ``carry_citations`` the
+    winner inherits the target's citations instead (:func:`_carry_to_winner`),
+    with ``judge_documents`` judging its document citations.
 
     Refuses missing/already-superseded targets and source-anchored classes.
     Emits one rich ``SUPERSEDED`` event carrying ``correction_id`` and the revert
     snapshot.
 
     Returns ``{correction_id, target_id, winner_id, mode, notes_left}`` where mode is
-    ``retire`` or ``replace`` and ``notes_left`` counts the target's active notes.
+    ``retire`` or ``replace`` and ``notes_left`` counts the target's active notes;
+    a carrying replacement adds ``citations_carried`` and ``citations_dropped``.
     """
     reason = (reason or '').strip()
     if not reason:
@@ -546,11 +623,19 @@ def supersede_record(
                 correction_id: format_time(first_recorded_at(target)),
             }
             fresh_winner.metadata = wmeta
-        citation_events = _cite_winner(
-            fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
-            correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
-            retired=frozenset({target.id}),
-        )
+        carried = None
+        if carry_citations and fresh_winner is not None:
+            citation_events, *carried = _carry_to_winner(
+                fresh_winner, [target], get_record=get_record, judge_documents=judge_documents,
+                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
+                retired=frozenset({target.id}),
+            )
+        else:
+            citation_events = _cite_winner(
+                fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
+                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
+                retired=frozenset({target.id}),
+            )
         append_author(target, build_author_entry(
             runtime=runtime, session=session, model=model, action='superseded',
             now=now, correction_id=correction_id,
@@ -580,6 +665,8 @@ def supersede_record(
             'mode': 'replace' if winner_id is not None else 'retire',
             'notes_left': _notes_left([target]),
         }
+        if carried is not None:
+            result['citations_carried'], result['citations_dropped'] = carried
         # A replacement carries the back-links and activation change; a pure
         # retirement changes only its target.
         changed = [target] if fresh_winner is None else [target, fresh_winner]
@@ -607,6 +694,8 @@ def merge_records(
     citations: tuple[Any, ...] = (),
     reason_citations: tuple[Any, ...] = (),
     corpus_resolver: Any | None = None,
+    carry_citations: bool = False,
+    judge_documents: Callable[[list[dict[str, Any]]], list[str | None]] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Merge ≥2 memories into one winner — supersede every target in favour of a
@@ -631,7 +720,8 @@ def merge_records(
     ``SUPERSEDED`` event per target (all sharing ``correction_id`` and carrying
     ``merge=True`` + the shared correction id + that target's revert
     snapshot). Returns ``{correction_id, target_ids, winner_id, mode='merge', notes_left}``,
-    with each target's active-note count in ``notes_left``.
+    with each target's active-note count in ``notes_left``. ``carry_citations``
+    and ``judge_documents`` work as in :func:`supersede_record`, over every target.
     """
     reason = (reason or '').strip()
     if not reason:
@@ -748,11 +838,20 @@ def merge_records(
                 },
             ))
         apply_supersession_fields(resolved, fresh_winner, now=now)
-        events.extend(_cite_winner(
-            fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
-            correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
-            retired=frozenset(targets),
-        ))
+        carried = None
+        if carry_citations:
+            citation_events, *carried = _carry_to_winner(
+                fresh_winner, resolved, get_record=get_record, judge_documents=judge_documents,
+                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
+                retired=frozenset(targets),
+            )
+            events.extend(citation_events)
+        else:
+            events.extend(_cite_winner(
+                fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
+                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
+                retired=frozenset(targets),
+            ))
 
         result = {
             'correction_id': correction_id,
@@ -761,6 +860,8 @@ def merge_records(
             'mode': 'merge',
             'notes_left': _notes_left(resolved),
         }
+        if carried is not None:
+            result['citations_carried'], result['citations_dropped'] = carried
         changed = [*resolved, fresh_winner]
         return events, result, changed
 

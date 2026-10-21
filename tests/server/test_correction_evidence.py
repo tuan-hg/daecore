@@ -10,7 +10,7 @@ from daecore.server.tools import correction
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
-from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.evidence_ids import corp_ref, shown, stored
 from tests._helpers.replies import shown_packet
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -286,3 +286,63 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         )
     else:
         assert result['code'] == 'citation_target_unavailable'
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_a_replacement_carries_a_document_citation_as_it_was_made(correction_store):
+    """Carry-over judges a stored document citation in the published index, keeping its binding."""
+    from daecore.documents.identity import document_id
+    from daecore.memory.records.citations import CitationInput
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.server.tools._evidence import corpus_citation_resolver, judge_document_citations
+
+    serving, store, _target = correction_store
+    path = gens.begin_generation(serving.config().index_path)
+    create_index(path)
+    with closing(connections.open_db(path)) as conn:
+        write_source_document(conn, workspace_id='ws-test', source_path='docs/pool.md',
+                              text='# Pool\n\nThe pool size was measured at ten.\n')
+        conn.commit()
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        gens.commit_generation(serving.config().index_path, path)
+    pool = document_id('ws-test', 'docs/pool.md')
+    cited = (CitationInput(pool, target_quote='The pool size was measured at ten.'),)
+    target = store.remember('The pool size is ten.', citations=cited,
+                            corpus_resolver=corpus_citation_resolver(cited)).record
+    assert judge_document_citations(target.citations) == ['current']
+
+    result = shown_packet(correction.supersede_memory(
+        id=target.id, correction_reason='Load matters.', model='claude-test',
+        new_content='The pool size is ten under load.',
+    ))
+
+    assert result['ok'] is True and result['citations_carried'] == [shown(pool)], result
+    (made,), (carried,) = target.citations, store.get(stored(store, result['id'])).citations
+    assert (carried['target_id'], carried['target_binding']) == (pool, made['target_binding'])
+
+
+def test_an_unreadable_index_refuses_a_carrying_correction_as_retryable(correction_store, monkeypatch):
+    """Carry-over never drops a document citation it could not judge."""
+    from daecore.memory.records.citations import CitationInput
+    from tests._helpers.document_targets import document_target
+
+    serving, store, _target = correction_store
+    pool = corp_ref('pool')
+    served = {pool: document_target(pool, '# Pool\n\nThe pool size was measured at ten.\n', scope='ws-test',
+                                    near='The pool size was measured at ten.')}
+    target = store.remember('The pool size is ten.', citations=(CitationInput(pool),),
+                            corpus_resolver=served.get).record
+
+    def locked(*, allow_build):
+        raise OSError('index is locked')
+
+    monkeypatch.setattr(serving, 'searcher', locked)
+    replacement = 'The pool size is ten under load.'
+    result = shown_packet(correction.supersede_memory(
+        id=target.id, correction_reason='Load matters.', model='claude-test', new_content=replacement,
+    ))
+
+    assert (result['ok'], result['code'], result['retryable']) == (False, 'citation_lookup_failed', True)
+    assert store.get(target.id).is_current
+    assert not [record for record in store.list_records() if record.content == replacement and record.is_current]

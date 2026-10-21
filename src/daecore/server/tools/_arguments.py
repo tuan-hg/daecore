@@ -123,7 +123,8 @@ _CITATIONS = (
 Citations = Annotated[list[Citation] | None, Field(description=_CITATIONS)]
 # A correction's list, where null and [] differ: omitting evidence keeps what still holds.
 CarriedCitations = Annotated[list[Citation] | None, Field(description=(
-    f'{_CITATIONS} Null carries the still-current citations of the memories being corrected; [] carries none.'
+    f'{_CITATIONS} Null carries the citations of the memories being corrected that still resolve, as they were '
+    'made; [] carries none.'
 ))]
 # A strict tool's list: every argument is sent, and an empty one cites nothing.
 CitationList = Annotated[Sequence[Citation], Field(description=_CITATIONS)]

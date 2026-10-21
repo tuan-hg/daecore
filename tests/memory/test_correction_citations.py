@@ -13,6 +13,7 @@ from daecore.memory.correction import (
     supersede_record,
 )
 from daecore.memory.records.citations import (
+    CITATIONS_PER_RECORD_MAX,
     CitationError,
     CitationInput,
     CitationRevertConflict,
@@ -130,6 +131,110 @@ def test_a_replacement_starts_with_exactly_its_supplied_citations(store) -> None
     assert reason_entry['edge_id'].startswith('edge_') and reason_entry['edge_id'] != after.citations[0]['edge_id']
     assert reason_entry['target_binding'] == {'incarnation_id': measured.incarnation_id, 'content_revision': measured.correction_revision_identity}
     assert _targets(store.get(target.id)) == [older.id], 'the corrected record keeps its own citations'
+
+
+def _judging(status: str, judged: list[str]):
+    """A judge that finds every document citation ``status``, noting each edge it was asked about."""
+    def judge_documents(entries):
+        judged.extend(entry['edge_id'] for entry in entries)
+        return [status for _ in entries]
+    return judge_documents
+
+
+def _cited_document(store: MemoryStore, content: str, **kwargs):
+    from tests._helpers.document_targets import document_target
+    from tests._helpers.evidence_ids import corp_ref
+
+    sized = corp_ref('sized')
+    corpus = {sized: document_target(sized, '# Pools\n\nThe pool size was measured at ten.\n',
+                                     near='The pool size was measured at ten.')}
+    return sized, _remember(store, content, citations=(CitationInput(sized, **kwargs),), corpus_resolver=corpus.get)
+
+
+@pytest.mark.parametrize('status', ['current', 'modified'])
+def test_a_carried_citation_keeps_the_binding_it_was_made_with(store, status) -> None:
+    """Carry-over judges a target's citation without resolving it again, so a
+    source that has changed since still reads modified on the replacement."""
+    sized, target = _cited_document(store, 'the pool size is ten', source_quote='ten')
+    winner = _hidden_winner(store, 'the pool size is ten under load', target.id)
+    judged: list[str] = []
+
+    result = supersede_record(
+        store, target.id, reason='load matters', winner=winner, winner_created=True, activate_winner=True,
+        carry_citations=True, judge_documents=_judging(status, judged), now=NOW + timedelta(seconds=1),
+    )
+
+    (made,), (carried,) = target.citations, store.get(winner.id).citations
+    assert (result['citations_carried'], result['citations_dropped']) == ([sized], [])
+    assert judged == [made['edge_id']]
+    unchanged = ('target_id', 'target_binding', 'target_quote', 'target_span', 'at')
+    assert {key: carried[key] for key in unchanged} == {key: made[key] for key in unchanged}
+    assert carried['source_span'] == [len('the pool size is '), len('the pool size is ten')]
+    assert carried['edge_id'] != made['edge_id']
+
+
+def test_a_reused_winner_keeps_its_citations_and_takes_only_what_fits(store) -> None:
+    limit = CITATIONS_PER_RECORD_MAX
+    sources = [_remember(store, f'the pool was measured at {n} connections') for n in range(limit + 2)]
+    winner = _remember(store, 'the pool size is ten', citations=tuple(CitationInput(s.id) for s in sources[limit:]))
+    target = _remember(store, 'the pool size is eight', citations=tuple(CitationInput(s.id) for s in sources[:limit]))
+
+    result = supersede_record(
+        store, target.id, reason='ten was measured', winner=winner, winner_created=False, activate_winner=False,
+        carry_citations=True, judge_documents=_judging('current', []), now=NOW + timedelta(seconds=1),
+    )
+
+    after = store.get(winner.id)
+    assert len(after.citations) == limit and {s.id for s in sources[limit:]} <= set(_targets(after))
+    assert result['citations_carried'] == [s.id for s in sources[:limit - 2]]
+    assert result['citations_dropped'] == [s.id for s in sources[limit - 2:limit]]
+
+
+def test_carry_judges_no_more_documents_than_the_replacement_can_keep(store) -> None:
+    """Judging runs under the commit lock, so it stops once the room is filled: a stale
+    citation frees one slot, and what lies past the room is dropped without a read."""
+    from tests._helpers.document_targets import document_target
+    from tests._helpers.evidence_ids import corp_ref
+
+    pools = corp_ref('pools')
+    passage = 'The pool was measured at ten. Load raised it to twelve. Idle dropped it to eight. It settled at ten.'
+    quotes = ('measured at ten', 'raised it to twelve', 'dropped it to eight', 'It settled at ten')
+    corpus = {pools: document_target(pools, f'# Pools\n\n{passage}\n', near=passage)}
+    target = _remember(store, 'the pool size is eight', corpus_resolver=corpus.get,
+                       citations=tuple(CitationInput(pools, target_quote=quote) for quote in quotes))
+    sources = [_remember(store, f'the pool was measured at {n} connections') for n in range(CITATIONS_PER_RECORD_MAX - 2)]
+    winner = _remember(store, 'the pool size is ten', citations=tuple(CitationInput(source.id) for source in sources))
+    judged: list[str] = []
+
+    def judge_documents(entries):
+        judged.extend(entry['target_quote'] for entry in entries)
+        return ['stale' if entry['target_quote'] == quotes[0] else 'current' for entry in entries]
+
+    result = supersede_record(
+        store, target.id, reason='ten was measured', winner=winner, winner_created=False, activate_winner=False,
+        carry_citations=True, judge_documents=judge_documents, now=NOW + timedelta(seconds=1),
+    )
+
+    assert judged == list(quotes[:3])
+    carried = [entry['target_quote'] for entry in store.get(winner.id).citations if entry['target_id'] == pools]
+    assert carried == list(quotes[1:3])
+    assert (result['citations_carried'], result['citations_dropped']) == ([pools, pools], [pools, pools])
+
+
+def test_a_failed_document_lookup_refuses_the_correction_instead_of_dropping_evidence(store) -> None:
+    _sized, target = _cited_document(store, 'the pool size is ten')
+    winner = _hidden_winner(store, 'the pool size is ten under load', target.id)
+
+    def unavailable(_entries):
+        raise CitationError('citation_lookup_failed', 'no serving source index is available', retryable=True)
+
+    with pytest.raises(CitationError) as refused:
+        supersede_record(
+            store, target.id, reason='load matters', winner=winner, winner_created=True, activate_winner=True,
+            carry_citations=True, judge_documents=unavailable, now=NOW + timedelta(seconds=1),
+        )
+    assert refused.value.retryable
+    assert store.get(target.id).is_current and not store.get(winner.id).is_current
 
 
 def test_an_unusable_citation_refuses_the_whole_correction_before_any_effect(store) -> None:
