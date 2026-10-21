@@ -139,7 +139,8 @@ _REFERENCE_FIELDS = frozenset({
     'id', 'reference', 'memory_id', 'record_id', 'event_id', 'edge_id',
     'annotation_event_id', 'basis_event_id', 'correction_id', 'target_id', 'target_ids', 'parent_id',
     'linked_memory_ids', 'chain_head', 'superseded_by', 'replaced_by', 'replacement_of', 'merge_of', 'replaces',
-    'retired', 'restored', 'citations_removed', 'added', 'removed', 'reasserted',
+    'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped', 'added', 'removed',
+    'reasserted',
     'root', 'via', 'from', 'to', 'item', 'owner', 'passage',
 })
 # Maps keyed by the ids of the records they describe.
@@ -1047,6 +1048,8 @@ class CorrectionPacket(MutationPacket):
     notes_left: NotRequired[dict[str, int]]
     restored: NotRequired[list[str]]
     citations_removed: NotRequired[list[str]]
+    citations_carried: NotRequired[list[str]]
+    citations_dropped: NotRequired[list[str]]
 
 
 class AnnotationPacket(MutationPacket):
@@ -1107,7 +1110,7 @@ def memory_neighbors(records, closeness=()) -> list[MemoryNeighbor]:
 
 def correction_packet(tool: str, *, correction_id: str | None = None, target_ids=(),
                       memory_id: str | None = None, citations_revision: str | None = None, restored=(),
-                      retired=(), citations_removed=(), notes_left=None, notices=(),
+                      retired=(), citations_removed=(), notes_left=None, notices=(), carried=None,
                       **status) -> CorrectionPacket:
     packet = envelope(tool, **status)
     if correction_id is not None:
@@ -1126,6 +1129,9 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
         packet['retired'] = list(retired)
     if citations_removed:
         packet['citations_removed'] = list(citations_removed)
+    if carried is not None and packet['ok']:
+        # What a correction that named no citations carried, and what it let go.
+        packet['citations_carried'], packet['citations_dropped'] = (list(ids) for ids in carried)
     if notices:
         packet['notices'] = list(notices)
     return packet

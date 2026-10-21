@@ -110,6 +110,95 @@ class SupersedeValidationTests(_CorrectionToolCase):
         assert f"memory record {mem_ref('phantom')!r}" in result
 
 
+class CitationCarryOverTests(_CorrectionToolCase):
+    """A correction that names no citations keeps the evidence that still holds."""
+
+    def _cited(self, content, *cites):
+        from daecore.memory.records.citations import CitationInput
+
+        return self._fresh_store().remember(content, citations=tuple(CitationInput(*cite) for cite in cites)).record
+
+    def _winner(self, reply):
+        from tests._helpers.evidence_ids import stored
+
+        store = self._fresh_store()
+        return store.get(stored(store, reply['id']))
+
+    def test_null_carries_still_current_citations_and_empty_carries_none(self):
+        store = self._fresh_store()
+        evidence = store.remember('The deployment record says the outbox polls every 10 seconds.').record
+        target = self._cited('The outbox polls every 60s per the deployment record.',
+                             (evidence.id, 'polls every 60s', 'every 10 seconds'))
+        reply = json.loads(_text(server_tools_correction.supersede_memory(
+            model='claude-test', id=target.id, correction_reason='the record says ten seconds',
+            new_content='The outbox polls every 10s per the deployment record.')))
+        assert reply['citations_carried'] == [shown(evidence.id)] and 'citations_dropped' not in reply
+        (entry,) = self._winner(reply).citations
+        # The old source quote is not in the new text, so the citation covers the whole body.
+        assert (entry['target_id'], entry['source_quote'], entry['target_quote']) == (
+            evidence.id, None, 'every 10 seconds')
+
+        other = self._cited('The outbox interval is sixty seconds.', (evidence.id,))
+        reply = json.loads(_text(server_tools_correction.supersede_memory(
+            model='claude-test', id=other.id, correction_reason='ten seconds, not sixty',
+            new_content='The outbox interval is ten seconds.', citations=[])))
+        assert not {'citations_carried', 'citations_dropped'} & reply.keys()
+        assert self._winner(reply).citations == []
+
+    def test_a_citation_whose_target_retired_is_dropped_and_named(self):
+        store = self._fresh_store()
+        kept = store.remember('Retries use exponential backoff.').record
+        gone = store.remember('Retries stop after five attempts.').record
+        target = self._cited('Retries back off and stop after five attempts.', (kept.id,), (gone.id,))
+        server_tools_correction.supersede_memory(model='claude-test', id=gone.id, correction_reason='withdrawn')
+        reply = json.loads(_text(server_tools_correction.supersede_memory(
+            model='claude-test', id=target.id, correction_reason='the cap is now seven',
+            new_content='Retries back off and stop after seven attempts.')))
+        assert (reply['citations_carried'], reply['citations_dropped']) == ([shown(kept.id)], [shown(gone.id)])
+        # An identical retry within the hour replays what was carried and dropped.
+        replay = json.loads(_text(server_tools_correction.supersede_memory(
+            model='claude-test', id=target.id, correction_reason='the cap is now seven',
+            new_content='Retries back off and stop after seven attempts.')))
+        assert replay['retry']['replayed'] is True
+        assert (replay['citations_carried'], replay['citations_dropped']) == ([shown(kept.id)], [shown(gone.id)])
+
+    def test_a_merge_carries_the_union_once_and_drops_what_it_retires(self):
+        store = self._fresh_store()
+        shared, own = (store.remember(text).record for text in (
+            'The cache holds 512 entries.', 'Entries expire after one hour.'))
+        second = self._cited('The cache keeps entries for an hour.', (shared.id,), (own.id,))
+        first = self._cited('The cache holds 512 entries for an hour.', (shared.id,), (second.id,))
+        reply = json.loads(_text(server_tools_correction.merge_memories(
+            model='claude-test', ids=[first.id, second.id], correction_reason='one fact',
+            new_content='The cache holds 512 entries, each kept for one hour.')))
+        assert sorted(reply['citations_carried']) == sorted([shown(shared.id), shown(own.id)])
+        assert reply['citations_dropped'] == [shown(second.id)]
+        assert sorted(entry['target_id'] for entry in self._winner(reply).citations) == sorted([shared.id, own.id])
+
+    def test_a_merge_carries_at_most_the_citation_limit(self):
+        from daecore.memory.records.citations import CITATION_DELTA_MAX
+
+        store = self._fresh_store()
+        cited = [store.remember(f'Reference fact number {index}.').record for index in range(CITATION_DELTA_MAX + 1)]
+        first = self._cited('Facts one through thirty-two.', *((record.id,) for record in cited[:-1]))
+        second = self._cited('The last fact.', (cited[-1].id,))
+        reply = json.loads(_text(server_tools_correction.merge_memories(
+            model='claude-test', ids=[first.id, second.id], correction_reason='one list',
+            new_content='Every reference fact, one list.')))
+        assert len(reply['citations_carried']) == CITATION_DELTA_MAX and len(reply['citations_dropped']) == 1
+
+    def test_reverting_a_carried_correction_restores_the_target_with_its_citations(self):
+        store = self._fresh_store()
+        evidence = store.remember('The release train leaves on Thursdays.').record
+        target = self._cited('Releases ship on Thursday.', (evidence.id,))
+        reply = json.loads(_text(server_tools_correction.supersede_memory(
+            model='claude-test', id=target.id, correction_reason='moved to Friday',
+            new_content='Releases ship on Friday.')))
+        server_tools_correction.revert_correction(model='claude-test', correction_id=reply['correction_id'])
+        restored = self._fresh_store().get(target.id)
+        assert restored.is_current and [entry['target_id'] for entry in restored.citations] == [evidence.id]
+
+
 class SupersedeEndToEndTests(_CorrectionToolCase):
     def test_retire_hides_record(self):
         rec = self._fresh_store().remember('Staff portal is on port 3001.').record

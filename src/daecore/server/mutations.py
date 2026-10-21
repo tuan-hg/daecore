@@ -28,8 +28,8 @@ from daecore.server.scoping import resolve_request_workspace
 # requires an explicit disclosure decision.
 _OUTCOME_FIELDS = frozenset({
     'tool', 'ok', 'outcome', 'id', 'citations_revision', 'added', 'removed', 'reasserted',
-    'correction_id', 'retired', 'restored', 'citations_removed', 'annotation_event_id', 'annotation_revision',
-    'active_notes', 'notes_left',
+    'correction_id', 'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped',
+    'annotation_event_id', 'annotation_revision', 'active_notes', 'notes_left',
 })
 
 
@@ -125,6 +125,10 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                 references.add(retained['id'])
             for name in ('retired', 'restored'):
                 references.update(retained.get(name, ()))
+            # A carried or dropped memory is disclosed like a retired one: forgetting
+            # it makes the saved result unavailable. A source target is no record.
+            for name in ('citations_carried', 'citations_dropped'):
+                references.update(target for target in retained.get(name, ()) if target.startswith(('mem_', 'imp_')))
             if result.packet.get('neighbors'):
                 # An excerpt is body text, so only the ids enter the ledger. They
                 # are not references: forgetting one removes its id from the

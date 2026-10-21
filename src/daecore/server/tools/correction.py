@@ -30,7 +30,13 @@ from daecore.server.packets import (
     exception_outcome,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import AnnotationOperation, Citation, Citations, Model
+from daecore.server.tools._arguments import (
+    AnnotationOperation,
+    CarriedCitations,
+    Citation,
+    Citations,
+    Model,
+)
 from daecore.server.tools._evidence import (
     corpus_citation_resolver,
 )
@@ -54,6 +60,50 @@ def _failed_from(factory, exc):
     """A domain exception's failure, refused or Daecore's own by ``exception_outcome``."""
     retryable = bool(getattr(exc, 'retryable', False))
     return _failed(factory, exc.code, str(exc), refused=exception_outcome(exc) == 'refused', retryable=retryable)
+
+
+def _carried_citations(store, targets, *, source, retired):
+    """The targets' citations a replacement keeps when the agent names none.
+
+    Each must still resolve as a fresh citation of ``source``. One that cites a
+    record this correction retires, whose target changed past its quote, or
+    beyond the citation limit is dropped. A source quote the new text no longer
+    holds is let go, so that citation covers the whole body. A merge keeps the
+    union in target order, each target and target quote once. Returns the
+    citations kept and the ids of the targets dropped.
+    """
+    from daecore.memory.citation_resolution import resolve_citation_entries
+    from daecore.memory.records.citations import (
+        CITATION_DELTA_MAX,
+        CitationError,
+        CitationInput,
+        quote_span,
+    )
+
+    carried, dropped, seen = [], [], set()
+    for record in targets:
+        for entry in record.citations:
+            if (entry['target_id'], entry.get('target_quote')) in seen:
+                continue
+            seen.add((entry['target_id'], entry.get('target_quote')))
+            quote = entry.get('source_quote')
+            if quote is not None:
+                try:
+                    quote_span(source.content, quote, role='source_quote')
+                except CitationError:
+                    quote = None
+            candidate = CitationInput(entry['target_id'], source_quote=quote, target_quote=entry.get('target_quote'))
+            if entry['target_id'] in retired or len(carried) == CITATION_DELTA_MAX:
+                dropped.append(entry['target_id'])
+                continue
+            try:
+                resolve_citation_entries((candidate,), source_record=source, store=store,
+                                         corpus_resolver=corpus_citation_resolver((candidate,)), now=utc_now())
+            except CitationError:
+                dropped.append(entry['target_id'])
+                continue
+            carried.append(candidate)
+    return tuple(carried), dropped
 
 
 def _preflight_refusal(factory, refusal, **fields):
@@ -136,7 +186,7 @@ def supersede_memory(
         'The corrected body. Give it to replace the memory; leave it null to retire a claim that is simply '
         'wrong.'
     ))] = None,
-    citations: Citations = None,
+    citations: CarriedCitations = None,
     reason_citations: Annotated[Sequence[Citation], Field(description=(
         'Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must '
         'occur once in the reason. Kept on the correction, never on the new body.'
@@ -154,8 +204,10 @@ def supersede_memory(
 
     Leave `new_content` null to retire the memory from recall; give it to author a
     corrected record that replaces the target and carries on its authorship.
-    A new replacement starts with only the `citations` given, none inherited;
-    if existing memory is reused, its own citations remain too.
+    Null `citations` carry the target's still-current citations to the
+    replacement, letting go of a source quote the new text lacks; the reply
+    lists `citations_carried` and the stale ones in `citations_dropped`. `[]`
+    carries none; an existing memory reused as the replacement keeps its own.
     Nothing is erased: the target stays retained for inspection
     and history. Every correction is audited with a correction id.
     The target's notes stay with it and never move to a replacement:
@@ -193,6 +245,7 @@ def supersede_memory(
     model, refusal = _admit_model(packet, model)
     if refusal is not None:
         return refusal
+    carry = citations is None
     citations, refusal = _admit_citations(packet, citations, name='citations')
     if refusal is not None:
         return refusal
@@ -245,6 +298,7 @@ def supersede_memory(
 
     winner = None
     winner_created = False
+    carried = None
     if new_content is not None and new_content.strip():
         # Mirror remember's content-addressed id to detect (a) new_content identical
         # to the target and (b) fresh mint vs collapse onto an existing record.
@@ -265,9 +319,12 @@ def supersede_memory(
                 "new_content is identical to the target memory. Change it, "
                 "or leave new_content null to retire the memory instead."
             ))
+        source = SimpleNamespace(id=prospective_id, content=accepted_content, incarnation_id='0' * 64)
+        if carry:
+            citations, dropped = _carried_citations(store, [target], source=source, retired=frozenset({target.id}))
+            carried = ([citation.target_id for citation in citations], dropped)
         refusal = _check_replacement(
-            packet, store, citations=citations,
-            source=SimpleNamespace(id=prospective_id, content=accepted_content, incarnation_id='0' * 64),
+            packet, store, citations=citations, source=source,
             reason_citations=reason_citations, reason=correction_reason,
             retired=frozenset({target.id}),
         )
@@ -370,7 +427,7 @@ def supersede_memory(
                    outcome='replaced' if result['mode'] == 'replace' else 'retired',
                    correction_id=result['correction_id'], target_ids=[result['target_id']],
                    memory_id=result.get('winner_id'), notes_left=result['notes_left'],
-                   citations_revision=_citations_revision(store, result.get('winner_id')))
+                   citations_revision=_citations_revision(store, result.get('winner_id')), carried=carried)
 
 
 @mcp_tool_guard('merge_memories')
@@ -386,7 +443,7 @@ def merge_memories(
         'Why, in at most 256 characters: what is being consolidated, into what.'
     ))],
     model: Model,
-    citations: Citations = None,
+    citations: CarriedCitations = None,
     reason_citations: Annotated[list[Citation] | None, Field(description=(
         'Evidence for the correction reason itself, in the same shape as `citations`; kept on the correction, '
         'never on the new body.'
@@ -404,8 +461,10 @@ def merge_memories(
     half-merged state can remain. Only owned `mem_` memory.
 
     Every target is retired from recall, retained on disk and linked to the
-    replacement. A new record gets only the `citations` given; an existing
-    memory reused as the replacement keeps its own citations too. Nothing
+    replacement. Null `citations` carry the union of the targets'
+    still-current citations, up to 32, as `citations_carried`, naming the
+    stale ones and those citing a target in `citations_dropped`; `[]` carries
+    none, and a memory reused as the replacement keeps its own. Nothing
     is erased, and each target's retirement is audited under the shared
     correction id. Each target keeps its notes, which never move to the
     replacement: `notes_left` counts them per target, so fold what still
@@ -453,6 +512,7 @@ def merge_memories(
     model, refusal = _admit_model(packet, model)
     if refusal is not None:
         return refusal
+    carry = citations is None
     citations, refusal = _admit_citations(packet, citations, name='citations')
     if refusal is not None:
         return refusal
@@ -535,9 +595,13 @@ def merge_memories(
             "new_content is identical to one of the merge targets. Change it "
             "so the consolidated memory is distinct from every target."
         ))
+    source = SimpleNamespace(id=prospective_id, content=accepted_content, incarnation_id='0' * 64)
+    carried = None
+    if carry:
+        citations, dropped = _carried_citations(store, targets, source=source, retired=frozenset(distinct))
+        carried = ([citation.target_id for citation in citations], dropped)
     refusal = _check_replacement(
-        packet, store, citations=citations,
-        source=SimpleNamespace(id=prospective_id, content=accepted_content, incarnation_id='0' * 64),
+        packet, store, citations=citations, source=source,
         reason_citations=reason_citations, reason=correction_reason,
         retired=frozenset(distinct),
     )
@@ -632,7 +696,7 @@ def merge_memories(
     return _finish(packet, outcome='merged', correction_id=result['correction_id'],
                    target_ids=list(result['target_ids']), memory_id=result['winner_id'],
                    notes_left=result['notes_left'],
-                   citations_revision=_citations_revision(store, result['winner_id']))
+                   citations_revision=_citations_revision(store, result['winner_id']), carried=carried)
 
 
 @mcp_tool_guard('revert_correction')

@@ -120,12 +120,16 @@ _CITATIONS = (
     'link, never proof.'
 )
 Citations = Annotated[list[Citation] | None, Field(description=_CITATIONS)]
+# A correction's list, where null and [] differ: omitting evidence keeps what still holds.
+CarriedCitations = Annotated[list[Citation] | None, Field(description=(
+    f'{_CITATIONS} Null carries the still-current citations of the memories being corrected; [] carries none.'
+))]
 # A strict tool's list: every argument is sent, and an empty one cites nothing.
 CitationList = Annotated[Sequence[Citation], Field(description=_CITATIONS)]
 
 __all__ = [
-    'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'Citation', 'CitationList', 'CitationStatus',
-    'Citations',
+    'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'CarriedCitations', 'Citation', 'CitationList',
+    'CitationStatus', 'Citations',
     'ContributionAction', 'ContributionFilter', 'Facet', 'Filters', 'Focus', 'GroupDimension', 'IdPrefix',
     'InspectSection', 'Lifecycle', 'LinkDirection', 'LinkType', 'LinksFilter', 'MatchMode', 'Model', 'Order',
     'RecordState', 'StatsSection', 'Tier', 'Workspaces',

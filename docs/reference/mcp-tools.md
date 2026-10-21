@@ -1111,8 +1111,10 @@ correction with one id, so one `revert_correction` undoes it whole and no
 half-merged state can remain. Only owned `mem_` memory.
 
 Every target is retired from recall, retained on disk and linked to the
-replacement. A new record gets only the `citations` given; an existing
-memory reused as the replacement keeps its own citations too. Nothing
+replacement. Null `citations` carry the union of the targets'
+still-current citations, up to 32, as `citations_carried`, naming the
+stale ones and those citing a target in `citations_dropped`; `[]` carries
+none, and a memory reused as the replacement keeps its own. Nothing
 is erased, and each target's retirement is audited under the shared
 correction id. Each target keeps its notes, which never move to the
 replacement: `notes_left` counts them per target, so fold what still
@@ -1175,7 +1177,7 @@ fix.
         }
       ],
       "default": null,
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles). Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof."
+      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles). Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Null carries the still-current citations of the memories being corrected; [] carries none."
     },
     "correction_reason": {
       "description": "Why, in at most 256 characters: what is being consolidated, into what.",
@@ -1658,8 +1660,10 @@ discussed. For a claim that is still right but needs context use
 
 Leave `new_content` null to retire the memory from recall; give it to author a
 corrected record that replaces the target and carries on its authorship.
-A new replacement starts with only the `citations` given, none inherited;
-if existing memory is reused, its own citations remain too.
+Null `citations` carry the target's still-current citations to the
+replacement, letting go of a source quote the new text lacks; the reply
+lists `citations_carried` and the stale ones in `citations_dropped`. `[]`
+carries none; an existing memory reused as the replacement keeps its own.
 Nothing is erased: the target stays retained for inspection
 and history. Every correction is audited with a correction id.
 The target's notes stay with it and never move to a replacement:
@@ -1725,7 +1729,7 @@ whether to retry or what to fix.
         }
       ],
       "default": null,
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles). Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof."
+      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles). Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Null carries the still-current citations of the memories being corrected; [] carries none."
     },
     "correction_reason": {
       "description": "Why, in at most 256 characters: what is wrong and, ideally, what is true.",
