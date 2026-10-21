@@ -1664,7 +1664,7 @@ Leave `new_content` null to retire the memory from recall; give it to author a
 corrected record that replaces the target and carries on its authorship.
 Null `citations` carry the target's citations that still resolve, as they
 were made, so one whose source has changed still reads `modified`; a
-source quote the new text lacks is let go. The reply lists
+source quote the new text does not hold exactly once is let go. The reply lists
 `citations_carried` and the stale ones in `citations_dropped`. `[]`
 carries none; an existing memory reused as the replacement keeps its own.
 Nothing is erased: the target stays retained for inspection

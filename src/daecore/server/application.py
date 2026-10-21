@@ -347,10 +347,10 @@ def resource_memory_stats() -> str:
 
 
 def _annotations(name: str) -> ToolAnnotations:
-    """What a host may assume before calling a tool: a read changes nothing;
-    every change tool but remember can retire or rewrite stored memory; a
-    repeated change is a new action unless its retry window replays it; and
-    no tool reaches beyond this installation."""
+    """What a host may assume before calling a tool: a read rewrites no memory,
+    though recall records what it delivered; every change tool but remember can
+    retire or rewrite stored memory; a repeated change is a new action unless
+    its retry window replays it; and no tool reaches beyond this installation."""
     if name not in write_audit_tools():
         return ToolAnnotations(read_only_hint=True, open_world_hint=False)
     return ToolAnnotations(read_only_hint=False, destructive_hint=name != 'remember', idempotent_hint=False,
