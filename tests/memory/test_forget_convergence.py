@@ -79,7 +79,9 @@ def test_one_history_larger_than_sql_parameter_limit_can_be_forgotten(tmp_path):
         )
         conn.commit()
     assert conn.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (target.id,)).fetchone()[0] > variable_limit
-    _schedule(config, target)
+    # Selecting a history this size can take seconds on a busy machine; the
+    # planning time budget is not what this test checks.
+    schedule_forget(config, plan_forget(config, reference=target.id, timeout_seconds=60), now=_NOW)
     result = execute_due_forgets(config, now=_DUE, store=store)
     assert len(result) == 1
     assert conn.execute('SELECT COUNT(*) FROM events WHERE record_id=?', (target.id,)).fetchone()[0] == 0
