@@ -385,7 +385,7 @@ def test_recall_serves_a_memory_whose_classification_is_pending_without_running_
 
 @pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations', 'supersede', 'merge', 'revert'])
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(operation):
+def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(operation):
     from daecore.memory.correction import supersede_record
     from daecore.memory.records.citations import citations_revision_for
     from daecore.server.tools import correction
@@ -413,8 +413,9 @@ def test_local_write_clock_refusal_is_explicit_and_leaves_no_partial_records(ope
         tool, kwargs = correction.revert_correction, {**kwargs, 'correction_id': result['correction_id']}
     before = [record.to_dict() for record in store.list_records()], len(store.list_events())
     result = shown_packet(tool(**kwargs))
-    assert not result['ok'] and result['outcome'] == 'refused' and result['code'] == 'write_time_before_state'
-    assert result['retryable'] is False
+    # The agent sent no time to correct: the machine's clock is the operator's to fix.
+    assert not result['ok'] and result['outcome'] == 'error' and result['code'] == 'write_time_before_state'
+    assert (result['retryable'], result['by']) == (False, 'operator')
     assert ([record.to_dict() for record in store.list_records()], len(store.list_events())) == before
 
 

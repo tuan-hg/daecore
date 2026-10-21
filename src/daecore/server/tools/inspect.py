@@ -22,6 +22,8 @@ from daecore.server.tool_runtime import mcp_tool_guard
 logger = logging.getLogger(__name__)
 # A prefix several visible records share: the error names each exactly.
 _AMBIGUOUS_ACTION = 'call inspect again with one of the ids the error names'
+# Codes of a read Daecore failed, not one the agent must change.
+_DAECORE_FAILURES = frozenset({'inspection_unavailable', 'inspection_invalid'})
 
 
 @mcp_tool_guard('inspect', breach_check=True)
@@ -128,13 +130,16 @@ def inspect(
     extras = None
 
     try:
-        payload = execute_inspection(RetrievalRequest.inspect(
-            id,
-            include_bodies='bodies' in sections,
-            cursor=cursor,
-        )).response.inspection or {}
-        extras = read_inspection_extras(payload, serving=get_context())
-        hits = 1
+        request = RetrievalRequest.inspect(id, include_bodies='bodies' in sections, cursor=cursor)
+    except RetrievalContractError as exc:
+        request = None
+        failure = ('invalid_id', str(exc), 'use an exact id returned by recall')
+        hits = 0
+    try:
+        if request is not None:
+            payload = execute_inspection(request).response.inspection or {}
+            extras = read_inspection_extras(payload, serving=get_context())
+            hits = 1
     except InspectionUnavailable as exc:
         failure = ('inspection_unavailable', str(exc), 'retry shortly')
         retryable = True
@@ -149,7 +154,7 @@ def inspect(
         failure = ('stale_id', str(exc), 'run recall again for a current id')
         hits = 0
     except RetrievalContractError as exc:
-        failure = ('invalid_id', str(exc), 'use an exact id returned by recall')
+        failure = ('inspection_invalid', str(exc), 'run daecore doctor')
         hits = 0
     elapsed_ms = (time.perf_counter() - t0) * 1000
     if failure is None:
@@ -161,8 +166,9 @@ def inspect(
         result.view = ReplyView(include=sections, inspection=extras)
     else:
         code, error, action = failure
-        # Only a store that cannot serve the read is Daecore's failure.
-        result = inspection_result(outcome='error' if code == 'inspection_unavailable' else 'refused', ok=False,
+        # Only a store that cannot serve the read, or a read that breaks its own
+        # contract, is Daecore's failure.
+        result = inspection_result(outcome='error' if code in _DAECORE_FAILURES else 'refused', ok=False,
                                    code=code, error=error, action=action, duration_ms=elapsed_ms,
                                    retryable=retryable)
     result.audit = {'records_read': hits}
@@ -213,8 +219,7 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started):
         except Exception:  # noqa: BLE001 - the refusal names the lane; the log keeps the diagnosis
             if not read_posture.active():
                 logger.exception('inspect link view failed')
-            failure = ('error', 'links_unavailable', 'links could not be read; run daecore doctor',
-                       'retry shortly')
+            failure = ('error', 'links_unavailable', 'links could not be read', 'run daecore doctor')
     elapsed_ms = (time.perf_counter() - started) * 1000
     if failure is not None:
         outcome, code, error, action = failure

@@ -31,6 +31,13 @@ def _call(tool, **kwargs) -> dict:
     return shown_packet(tool(**kwargs))
 
 
+@pytest.mark.parametrize('tool_name', ['browse', 'fetch_stats'])
+def test_an_unreadable_registry_is_an_operator_error_not_the_request(population, monkeypatch, tool_name):
+    monkeypatch.setattr('daecore.server.scoping.load_registry_or_none', lambda: None)
+    failed = _call(population.tools[tool_name], workspaces='all')
+    assert (failed['outcome'], failed['code'], failed['by']) == ('error', 'metadata_unavailable', 'operator')
+
+
 @pytest.fixture
 def population(tmp_path):
     """A frozen eligible population enumerated independently of the tools."""

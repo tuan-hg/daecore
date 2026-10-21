@@ -26,6 +26,7 @@ from daecore.server.packets import (
     PendingToolResult,
     annotation_packet,
     correction_packet,
+    exception_outcome,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Citations, Model
@@ -46,6 +47,12 @@ def _failed(factory, code: str, message: str, *, refused: bool = True, **fields)
     """A refused request, or with ``refused=False`` Daecore's own failure, its text unchanged."""
     return _finish(factory,
                    outcome='refused' if refused else 'error', code=code, error=message, **fields)
+
+
+def _failed_from(factory, exc):
+    """A domain exception's failure, refused or Daecore's own by ``exception_outcome``."""
+    retryable = bool(getattr(exc, 'retryable', False))
+    return _failed(factory, exc.code, str(exc), refused=exception_outcome(exc) == 'refused', retryable=retryable)
 
 
 def _preflight_refusal(factory, refusal, **fields):
@@ -110,7 +117,7 @@ def _check_replacement(factory, store, *, citations, source, reason_citations, r
                 corpus_resolver=resolver, now=now,
             )
     except (CitationError, MemoryWriteTimeError) as exc:
-        return _failed(factory, exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
+        return _failed_from(factory, exc)
     return None
 
 
@@ -317,7 +324,7 @@ def supersede_memory(
                 workspace_id=target.workspace_id,
             )
         except MemoryWriteTimeError as exc:
-            return _failed(packet, exc.code, str(exc), refused=True)
+            return _failed_from(packet, exc)
         except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
             return _failed(packet, 'correction_failed', str(exc), refused=False,
                            retryable=isinstance(exc, StoreAccessBusyError))
@@ -345,7 +352,7 @@ def supersede_memory(
             corpus_resolver=corpus_citation_resolver((*citations, *reason_citations)),
         )
     except (CitationError, MemoryWriteTimeError) as exc:
-        return _failed(packet, exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
+        return _failed_from(packet, exc)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         # The replacement was minted behind a pending-winner fence, so a refused or
         # failed supersession leaves it out of recall — benign, never "both
@@ -583,7 +590,7 @@ def merge_memories(
             workspace_id=winner_workspace_id,
         )
     except MemoryWriteTimeError as exc:
-        return _failed(packet, exc.code, str(exc), refused=True)
+        return _failed_from(packet, exc)
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
         return _failed(packet, 'correction_failed', str(exc), refused=False,
                        retryable=isinstance(exc, StoreAccessBusyError))
@@ -609,7 +616,7 @@ def merge_memories(
             corpus_resolver=corpus_citation_resolver((*citations, *reason_citations)),
         )
     except (CitationError, MemoryWriteTimeError) as exc:
-        return _failed(packet, exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
+        return _failed_from(packet, exc)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         # The winner was minted HIDDEN, so a refused/failed merge leaves it out of
         # recall — benign, never "all visible". A content-addressed retry re-finds it
@@ -697,7 +704,7 @@ def revert_correction(
     except CorrectionDependencyError as exc:
         return _failed(packet, exc.code, str(exc), refused=True)
     except (CitationError, MemoryWriteTimeError) as exc:
-        return _failed(packet, exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
+        return _failed_from(packet, exc)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return _failed(packet, 'correction_failed', str(e), refused=False,
                        retryable=isinstance(e, StoreAccessBusyError))
@@ -856,8 +863,7 @@ def annotate_memory(
                 annotation_revision=annotation_revision.strip(), **attribution,
             )
     except (AnnotationError, CitationError, MemoryWriteTimeError) as exc:
-        retryable = bool(getattr(exc, 'retryable', False))
-        return _failed(packet, exc.code, str(exc), refused=not retryable, retryable=retryable)
+        return _failed_from(packet, exc)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return _failed(packet, 'correction_failed', str(e), refused=False,
                        retryable=isinstance(e, StoreAccessBusyError))

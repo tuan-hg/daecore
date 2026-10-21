@@ -97,10 +97,17 @@ def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
     name that does not exist."""
     from daecore.memory.consent import consent_state
     from daecore.server.notices import tool_notice
-    from daecore.server.scoping import load_registry_or_none, resolve_workspace_selection
+    from daecore.server.scoping import (
+        WorkspaceRegistryUnavailable,
+        load_registry_or_none,
+        resolve_workspace_selection,
+    )
     from daecore.workspace.scope import CORPUS_UNRESOLVED_CODE
 
-    selection = resolve_workspace_selection(workspaces, cwd=cwd)
+    try:
+        selection = resolve_workspace_selection(workspaces, cwd=cwd)
+    except WorkspaceRegistryUnavailable as exc:
+        raise LinkReadError('links_unavailable', str(exc), retryable=True) from exc
     registry = load_registry_or_none()
     if registry is None:
         raise LinkReadError('links_unavailable', 'the workspace registry could not be read', retryable=True)

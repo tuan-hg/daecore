@@ -325,8 +325,10 @@ class TestCorpusSelectionFromRequest:
     def test_unreadable_registry_never_widens_membership(self, monkeypatch, selector):
         from daecore.server import scoping
         monkeypatch.setattr(scoping, 'load_registry_or_none', lambda: None)
-        with pytest.raises(ValueError, match='registry could not be read'):
+        # Typed apart from a bad request: an unreadable registry is Daecore's fault.
+        with pytest.raises(scoping.WorkspaceRegistryUnavailable, match='registry could not be read') as caught:
             server.resolve_workspace_selection(selector)
+        assert caught.value.code == 'workspace_registry_unavailable'
 
 
 # ---------------------------------------------------------------------------

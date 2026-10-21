@@ -69,6 +69,14 @@ def failure_outcome(code: str) -> str:
     return 'refused' if code in REQUEST_CODES else 'error'
 
 
+def exception_outcome(exc: BaseException) -> str:
+    """``error`` for a fault the agent did not cause and cannot fix by changing
+    the request (a retryable fault, or a clock behind retained state), else ``refused``."""
+    from daecore.memory.canonical.errors import MemoryWriteTimeError
+
+    return 'error' if getattr(exc, 'retryable', False) or isinstance(exc, MemoryWriteTimeError) else 'refused'
+
+
 def envelope(tool: str, *, outcome: str, duration_ms: float, ok: bool = True, code: str | None = None,
              error: str | None = None, retryable: bool = False, action: str | None = None,
              by: str | None = None) -> dict[str, Any]:
@@ -1276,6 +1284,6 @@ __all__ = [
     'ExploreItem', 'ExploreLink', 'ExplorePacket', 'HealthPacket', 'InspectionPacket', 'RecallPacket',
     'RememberPacket', 'StatsPacket',
     'ToolPacket', 'activity_packet', 'annotation_packet', 'browse_packet', 'citations_packet',
-    'correction_packet', 'envelope', 'explore_packet', 'inspection_result', 'memory_neighbors', 'recall_error_packet',
+    'correction_packet', 'envelope', 'exception_outcome', 'explore_packet', 'inspection_result', 'memory_neighbors', 'recall_error_packet',
     'recall_packet', 'remember_packet', 'reply_body', 'stats_packet', 'PendingToolResult',
 ]

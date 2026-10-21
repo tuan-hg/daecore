@@ -155,7 +155,7 @@ def test_a_codex_write_records_the_model_its_call_carried(world):  # noqa: F811 
 
 @pytest.mark.parametrize('failure,outcome,code', [
     (lambda: MutationRetryError('mutation_in_progress', 'A mutation holds this slot.', retryable=True),
-     'refused', 'mutation_in_progress'),
+     'error', 'mutation_in_progress'),
     (lambda: MemoryStoreWriteError('persistence unconfirmed'), 'error', 'mutation_outcome_unconfirmed'),
 ])
 def test_a_write_that_fails_after_attribution_keeps_its_source(world, monkeypatch, failure, outcome, code):  # noqa: F811 - imported pytest fixture

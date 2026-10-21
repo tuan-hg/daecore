@@ -39,11 +39,13 @@ def _read_context(workspaces, ctx):
 
     from daecore.memory.consent import consent_state
     from daecore.server.reads.pagination import PageError
-    from daecore.server.scoping import load_registry_or_none
+    from daecore.server.scoping import WorkspaceRegistryUnavailable, load_registry_or_none
 
     cwd = extract_request_cwd(ctx)
     try:
         selection = resolve_workspace_selection(workspaces, cwd=cwd)
+    except WorkspaceRegistryUnavailable as exc:
+        raise PageError('metadata_unavailable', str(exc)) from exc
     except ValueError as exc:
         raise PageError('invalid_request', str(exc)) from exc
 

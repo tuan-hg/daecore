@@ -247,7 +247,7 @@ def test_uncertain_commit_error_guides_an_identical_retry_without_claiming_failu
     assert counts(store) == before
 
 
-def test_a_call_still_running_when_its_hour_ends_is_refused_as_retryable(harness, monkeypatch):
+def test_a_call_still_running_when_its_hour_ends_asks_for_the_identical_call_again(harness, monkeypatch):
     manager, store = harness
     remember = store.remember
 
@@ -258,9 +258,10 @@ def test_a_call_still_running_when_its_hour_ends_is_refused_as_retryable(harness
     before = counts(store)
     with monkeypatch.context() as slow:
         slow.setattr(store, 'remember', remember_as_the_hour_ends)
-        refused = call(manager, 'remember', content=BODY, model=None)
-    assert not refused['ok'] and refused['outcome'] == 'refused'
-    assert refused['code'] == 'retry_window_closed' and refused['retryable']
+        ended = call(manager, 'remember', content=BODY, model=None)
+    # Nothing was wrong with the request, so the agent retries it unchanged.
+    assert not ended['ok'] and (ended['outcome'], ended['by']) == ('error', 'agent')
+    assert ended['code'] == 'retry_window_closed' and ended['retryable']
     assert counts(store) == before
     rerun = call(manager, 'remember', content=BODY, model=None)  # the identical call is a new action
     assert rerun['ok'] and not rerun['retry']['replayed'] and rerun['outcome'] == 'created'

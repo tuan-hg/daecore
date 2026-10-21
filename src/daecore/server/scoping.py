@@ -95,6 +95,12 @@ def resolve_request_workspace(cwd: str | None = None) -> WorkspaceScope:
     return resolve_request_scope(load_registry_or_none(), cwd)
 
 
+class WorkspaceRegistryUnavailable(ValueError):
+    """The workspace registry cannot be read: Daecore's fault, not the request's."""
+
+    code = 'workspace_registry_unavailable'
+
+
 def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWorkspaceSelection:
     """Resolve exact public names; current/all never borrow another request's scope."""
 
@@ -110,7 +116,7 @@ def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWork
         raise ValueError("workspaces must be 'current', 'all', or a nonempty list of exact public names")
     registry = load_registry_or_none()
     if registry is None:
-        raise ValueError('the workspace registry could not be read; run `daecore doctor`')
+        raise WorkspaceRegistryUnavailable('the workspace registry could not be read; run `daecore doctor`')
     if workspaces == 'all':
         return CorpusWorkspaceSelection.pinned(*(sorted(w.workspace_id for w in registry.serving_workspaces())))
     if len(set(workspaces)) != len(workspaces):

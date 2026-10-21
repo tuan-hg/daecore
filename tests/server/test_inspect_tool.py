@@ -49,6 +49,25 @@ def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
     assert events == []
 
 
+def test_an_inspection_that_breaks_its_own_contract_is_daecores_error(monkeypatch) -> None:
+    from daecore.retrieval.contracts import RetrievalContractError
+    from daecore.server.reads import service
+    from daecore.server.tools import inspect as inspect_tools
+
+    def broken(_request):
+        raise RetrievalContractError('inspection payload lacks its record')
+
+    monkeypatch.setattr(service, 'execute_inspection', broken)
+    monkeypatch.setattr('daecore.observability.event_log.append_mcp_event', lambda *_args, **_kwargs: True)
+
+    result = inspect_tools.inspect.__wrapped__('mem_' + 'a' * 64, ctx=None).serialize(time.perf_counter())
+
+    # A well-formed id the agent cannot improve on: the read itself failed.
+    payload = shown_packet(result)
+    assert (payload['outcome'], payload['code'], payload['by']) == ('error', 'inspection_invalid', 'operator')
+    assert payload['action'] == 'run daecore doctor'
+
+
 def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
     from daecore.server.reads import service
     from daecore.server.tools import inspect as inspect_tools

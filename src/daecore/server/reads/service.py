@@ -349,9 +349,11 @@ def _execute_search(
                 request.workspaces, cwd=request.cwd,
             )
         except ValueError as exc:
+            # An unreadable registry carries its own code and is Daecore's failure.
             return RetrievalExecution(
                 request=request,
-                response=RetrievalResponse.failure(request, mode='search', error=str(exc), code='invalid_request'),
+                response=RetrievalResponse.failure(request, mode='search', error=str(exc),
+                                                   code=getattr(exc, 'code', 'invalid_request')),
             )
         corpus_selection = resolved_scoping
     corpus_attempted = corpus_selection is not None and corpus_selection.state == 'pinned'

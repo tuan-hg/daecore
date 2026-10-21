@@ -24,6 +24,7 @@ from daecore.server.packets import (
     PendingToolResult,
     RememberPacket,
     citations_packet,
+    exception_outcome,
     memory_neighbors,
     remember_packet,
 )
@@ -141,8 +142,8 @@ def remember(
             corpus_resolver=corpus_citation_resolver(requested_citations),
         )
     except (CitationError, MemoryRetiredError, MemoryWriteTimeError) as exc:
-        if exc.retryable:
-            return _remember_failed(exc.code, f'ERROR: {exc}', retryable=True)
+        if exception_outcome(exc) == 'error':
+            return _remember_failed(exc.code, f'ERROR: {exc}', retryable=exc.retryable)
         return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return _remember_failed('write_not_persisted', f"ERROR: memory write was not persisted: {e}",
@@ -311,7 +312,8 @@ def update_citations(
             client=declared_client(agent_runtime), model=declared, session=agent_session,
         )
     except (CitationError, MemoryWriteTimeError) as exc:
-        return _citations_failed(exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
+        return _citations_failed(exc.code, str(exc), refused=exception_outcome(exc) == 'refused',
+                                 retryable=exc.retryable)
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as exc:
         return PendingToolResult(citations_packet(
             outcome='error', ok=False, code='write_not_persisted', error=str(exc),

@@ -19,7 +19,7 @@ from daecore.server.attribution import (
     resolve_model_attribution,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.packets import PendingToolResult, envelope, memory_neighbors
+from daecore.server.packets import PendingToolResult, envelope, exception_outcome, memory_neighbors
 from daecore.server.scoping import resolve_request_workspace
 
 # Only compact committed facts enter the durable replay ledger. Body text and
@@ -147,7 +147,8 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
             result.packet.setdefault('notices', []).extend(tool_notices(['projection_wakeup_deferred']))
         return audited(result)
     except MutationRetryError as exc:
-        return audited(PendingToolResult(envelope(tool_name, outcome='refused', ok=False, code=exc.code,
+        # A busy retry slot or a window that closed mid-call asks for the identical call again.
+        return audited(PendingToolResult(envelope(tool_name, outcome=exception_outcome(exc), ok=False, code=exc.code,
                                                   error=str(exc), retryable=exc.retryable, duration_ms=0.0)))
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError):
         return audited(PendingToolResult(envelope(
