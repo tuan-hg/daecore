@@ -71,7 +71,8 @@ def test_adapter_identity_keeps_peaks_and_estimates_separate(tmp_path):
     path = tmp_path / 'model.onnx'
     path.write_bytes(b'model')
     model = model_identity(path)
-    owner.publish(CUDA_PROVIDER, reading(own=0), reading(own=4000), session='one', model=model, fallback=5)
+    owner.publish(CUDA_PROVIDER, reading(own=0), reading(own=4000), session='one', model=model, fallback=5,
+                  at_construction=True)
     assert owner.estimate(CUDA_PROVIDER, path, adapter='gpu-a') == 4000
     assert owner.estimate(CUDA_PROVIDER, path, adapter='gpu-b') == 5
     assert owner.estimate(CUDA_PROVIDER, path) == 5
@@ -177,8 +178,23 @@ def test_failed_capacity_unknown_attempt_is_a_degradation_with_cause(tmp_path):
             with tracker.batch(None, {}):
                 raise RuntimeError('native allocator failed')
     assert caught.value.__cause__.args == ('native allocator failed',)
+    assert caught.value.code == 'gpu_provider_failed'
     assert request.failures[0].detail == 'native allocator failed'
     assert request.memory_decisions[0]['capacity_unknown'] is True
+
+
+@pytest.mark.parametrize('stage', ['construction', 'batch'])
+def test_running_out_of_memory_while_capacity_is_unknown_stays_a_passing_shortage(tmp_path, stage):
+    artifact = tmp_path / 'model.onnx'
+    artifact.write_bytes(b'graph')
+    tracker = ModelMemory(CPU_PROVIDER, artifact, owner=MemoryBudget(probe=lambda _: None))
+    with inference_request(deadline=None) as request:
+        with MODEL_SCHEDULER.hold(), pytest.raises(AcceleratorError) as caught:
+            with tracker.construction() if stage == 'construction' else tracker.batch(None, {}):
+                raise RuntimeError('CUDA failure 2: out of memory ; GPU=0')
+    # A refused allocation is temporary pressure, never a provider fault.
+    assert caught.value.code == 'gpu_allocation_failed' and caught.value.temporary
+    assert request.failures[0].code == 'gpu_allocation_failed'
 
 
 def test_peak_history_is_bounded_and_overflow_is_explicit_unknown():
@@ -261,3 +277,34 @@ def test_unknown_host_capacity_replans_a_measured_gpu_batch():
     with MODEL_SCHEDULER.hold(), tracker.batch(None, feeds):
         pass
     assert tracker.pressure
+
+
+def test_sessions_are_admitted_on_what_building_them_cost_not_their_batch_peak(tmp_path):
+    artifact = tmp_path / 'model.onnx'
+    artifact.write_bytes(b'12345')
+    used = [0]
+    owner = MemoryBudget(probe=lambda p: reading(provider=p, own=used[0]))
+    tracker = ModelMemory(CPU_PROVIDER, artifact, owner=owner)
+    with MODEL_SCHEDULER.hold():
+        with tracker.construction():
+            used[0] = 1000
+        with tracker.batch(None, {}):
+            used[0] = 3000
+    # The batch grew the live session, which stays charged, but not what a new session must find free.
+    assert tracker.capacity().resident_bytes == 3000
+    assert owner.estimate(CPU_PROVIDER, artifact, adapter='gpu-a') == 1000
+
+
+def test_an_unmeasured_construction_learns_nothing_from_later_batches(tmp_path):
+    artifact = tmp_path / 'model.onnx'
+    artifact.write_bytes(b'12345')
+    used = [None]
+    owner = MemoryBudget(probe=lambda p: None if used[0] is None else reading(provider=p, own=used[0]))
+    tracker = ModelMemory(CPU_PROVIDER, artifact, owner=owner)
+    with MODEL_SCHEDULER.hold():
+        with tracker.construction():
+            pass
+        used[0] = 0
+        with tracker.batch(None, {}):
+            used[0] = 3000
+    assert owner.estimate(CPU_PROVIDER, artifact, adapter='gpu-a') == 5

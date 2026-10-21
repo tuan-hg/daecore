@@ -60,13 +60,13 @@ from daecore.classifier_facets import CLASSIFIER_FACETS
 from daecore.file_hash import sha256_file
 from daecore.inference.batch_geometry import (
     SessionGeometry,
-    is_capacity_refusal,
     padded_length,
     plan_batches,
 )
 from daecore.inference.execution import (
     AcceleratorError,
     inference_batch,
+    is_capacity_refusal,
     record_failure,
     request_lock,
 )

@@ -1,7 +1,8 @@
 """Bound all model work to one user-wide native batch at a time.
 
-CUDA sessions return unused arena regions at the final batch, or sooner under
-memory pressure. Running another model during that release can stall every
+CUDA sessions return unused arena regions at the final batch, after every
+batch of background work, or sooner under memory pressure, so an agent's
+request finds the memory index work used. Running another model during that release can stall every
 stream; the scheduler keeps the models within the same device budget. CPU calls share this boundary.
 CUDA and Vulkan serving sessions adopt their dispatch ticket in the worker.
 """
@@ -12,8 +13,12 @@ import time
 from contextlib import nullcontext
 from typing import Any
 
-from daecore.inference.batch_geometry import is_capacity_refusal
-from daecore.inference.execution import MODEL_SCHEDULER, final_inference_batch
+from daecore.inference.execution import (
+    MODEL_SCHEDULER,
+    final_inference_batch,
+    is_capacity_refusal,
+    request_budget,
+)
 
 
 def device_serialization(providers):
@@ -69,8 +74,10 @@ class LockedSession:
             try:
                 with self._memory.batch(self._plan, feeds) if self._memory is not None else nullcontext():
                     # A smaller retry fitting does not undo the pressure that
-                    # caused it. Release unused memory on that real batch.
-                    shrink = (self._retry_pressure or final_inference_batch()
+                    # caused it. Release unused memory on that real batch, and
+                    # after every batch outside an agent's request: searches
+                    # come first, so index work keeps no idle arena.
+                    shrink = (self._retry_pressure or final_inference_batch() or request_budget() is None
                               or self._memory is None or self._memory.pressure)
                     if shrink and self._run_options is not None and len(args) < 3 and kwargs.get('run_options') is None:
                         kwargs['run_options'] = self._run_options

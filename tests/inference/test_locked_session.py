@@ -298,7 +298,11 @@ def test_arena_release_uses_the_current_admission_and_final_real_batch(tmp_path,
     import numpy as np
     from test_memory_budget import reading
 
-    from daecore.inference.execution import final_inference_batch, inference_batch
+    from daecore.inference.execution import (
+        final_inference_batch,
+        inference_batch,
+        inference_request,
+    )
     from daecore.inference.hardware import CUDA_PROVIDER
     from daecore.inference.memory_budget import MemoryBudget, ModelMemory
 
@@ -324,24 +328,66 @@ def test_arena_release_uses_the_current_admission_and_final_real_batch(tmp_path,
 
     session = LockedSession(Native(), memory=tracker)
     try:
-        with inference_batch(final=False):
-            assert session.run(None, feeds) is output
-        # A caller stopping before its last batch must not launch a trim run.
-        with pytest.raises(RuntimeError, match='cancelled'), inference_batch(final=False):
-            raise RuntimeError('cancelled')
-        assert final_inference_batch() is True and len(releases) == 1
-        with inference_batch(final=True):
-            assert session.run(None, feeds) is output
+        # An agent's request keeps its arena between batches while memory allows.
+        with inference_request(deadline=None):
+            with inference_batch(final=False):
+                assert session.run(None, feeds) is output
+            # A caller stopping before its last batch must not launch a trim run.
+            with pytest.raises(RuntimeError, match='cancelled'), inference_batch(final=False):
+                raise RuntimeError('cancelled')
+            assert final_inference_batch() is True and len(releases) == 1
+            with inference_batch(final=True):
+                assert session.run(None, feeds) is output
         assert releases == ([False, True] if capacity_state == 'known' else [True, True])
     finally:
         session.close()
+
+
+def test_background_batches_release_their_arena_so_requests_find_memory():
+    import numpy as np
+    from test_memory_budget import reading
+
+    from daecore.inference.execution import inference_batch, inference_request
+    from daecore.inference.hardware import CUDA_PROVIDER
+    from daecore.inference.memory_budget import MemoryBudget, ModelMemory
+
+    tracker = ModelMemory(CUDA_PROVIDER, None, owner=MemoryBudget(probe=lambda provider: reading(provider=provider)))
+    feeds = {'input_ids': np.ones((1, 32), dtype=np.int64)}
+    releases = []
+
+    class Native:
+        def get_providers(self): return [CUDA_PROVIDER]
+        def run(self, names, inputs, **kwargs):
+            releases.append(kwargs.get('run_options') is not None)
+            return [np.ones((1, 2))]
+
+    session = LockedSession(Native(), memory=tracker)
+    try:
+        with inference_batch(final=False):
+            session.run(None, feeds)
+        with inference_request(deadline=None), inference_batch(final=False):
+            session.run(None, feeds)
+        assert releases == [True, False]
+    finally:
+        session.close()
+
+
+def test_a_dispatched_request_budget_reaches_its_executor():
+    from daecore.inference.execution import RequestBudget, request_budget, request_scope
+
+    budget = RequestBudget(deadline=None)
+    with request_scope(budget):
+        assert request_budget() is budget
+    with request_scope(None):
+        assert request_budget() is None
+    assert request_budget() is None
 
 
 def test_pressure_discovered_after_native_execution_does_not_launch_another_run():
     import numpy as np
     from test_memory_budget import reading
 
-    from daecore.inference.execution import inference_batch
+    from daecore.inference.execution import inference_batch, inference_request
     from daecore.inference.hardware import CUDA_PROVIDER
     from daecore.inference.memory_budget import MemoryBudget, ModelMemory
 
@@ -359,7 +405,7 @@ def test_pressure_discovered_after_native_execution_does_not_launch_another_run(
 
     session = LockedSession(Native(), memory=tracker)
     try:
-        with inference_batch(final=False):
+        with inference_request(deadline=None), inference_batch(final=False):
             assert session.run(None, {'input_ids': np.zeros((1, 32))}) == ['result']
         assert calls == [None]
     finally:

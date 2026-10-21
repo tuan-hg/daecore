@@ -38,8 +38,10 @@ from daecore.inference.execution import (
     RequestBudget,
     final_inference_batch,
     inference_batch,
+    is_capacity_refusal,
     request_budget,
     request_lock,
+    request_scope,
     wait_for_availability,
 )
 from daecore.subprocesses import windowless_spawn_context
@@ -74,8 +76,6 @@ class AcceleratorWorkerCrashed(AcceleratorWorkerError):
 
 def needs_session_rebuild(exc: BaseException, provider: str) -> bool:
     """Worker loss invalidates proxies; Vulkan OOM also rebuilds sessions."""
-    from daecore.inference.batch_geometry import is_capacity_refusal
-
     if provider not in GPU_PROVIDERS:
         return False
     if isinstance(exc, AcceleratorWorkerCrashed):
@@ -254,7 +254,8 @@ def _worker_main(connection) -> None:
                 # held by this executor, never its dispatching parent.
                 cleanup = message.get('operation') == 'release_session'
                 with MODEL_SCHEDULER.execute(ticket, cleanup=cleanup, budget=admission,
-                                             background_timeout=None if cleanup else NATIVE_OPERATION_SECONDS) as native_scope:
+                                             background_timeout=None if cleanup else NATIVE_OPERATION_SECONDS) as native_scope, \
+                        request_scope(admission):
                     result = _handle_worker_request(message, sessions=sessions)
             except Exception as exc:  # noqa: BLE001 - remote boundary returns typed failure
                 from daecore.inference.sessions.provider_faults import classify_fault

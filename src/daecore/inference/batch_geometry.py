@@ -18,6 +18,7 @@ import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from daecore.inference.execution import is_capacity_refusal
 from daecore.inference.memory_budget import Capacity
 
 PAD_MULTIPLE = 32
@@ -28,22 +29,6 @@ _SPILL_FACTOR = 6.0
 # is tens of milliseconds, paging on the batches large enough to page is
 # seconds, and a mis-read halves a bucket for the session's life.
 _SPILL_FLOOR_SECONDS = 0.25
-
-_OUT_OF_MEMORY_MARKERS = (
-    'out of memory',
-    'not enough memory resources',
-    '8007000e',
-    'e_outofmemory',
-    'failed to allocate memory',
-    'cudaerrormemoryallocation',
-    'cuda_error_out_of_memory',
-    'cudnn_status_alloc_failed',
-    'cublas_status_alloc_failed',
-    'bad allocation',
-    'vk_error_out_of_device_memory',
-    'vk_error_out_of_host_memory',
-)
-
 
 @dataclass(frozen=True)
 class RealizationGeometry:
@@ -81,16 +66,6 @@ class RealizationGeometry:
 def padded_length(tokens: int, *, multiple: int = PAD_MULTIPLE) -> int:
     """The padded row length the tokenizer will produce for ``tokens``."""
     return max(multiple, int(math.ceil(max(1, tokens) / multiple)) * multiple)
-
-
-def is_capacity_refusal(exc: BaseException) -> bool:
-    """Whether allocation or admission refused this batch's memory demand."""
-    from daecore.inference.execution import AcceleratorError
-
-    if isinstance(exc, AcceleratorError):
-        return exc.capacity_refused
-    text = str(exc).casefold()
-    return any(marker in text for marker in _OUT_OF_MEMORY_MARKERS)
 
 
 class SessionGeometry:
@@ -307,7 +282,6 @@ __all__ = [
     'PAD_MULTIPLE',
     'RealizationGeometry',
     'SessionGeometry',
-    'is_capacity_refusal',
     'padded_length',
     'plan_batches',
 ]

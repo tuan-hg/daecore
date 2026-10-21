@@ -104,6 +104,30 @@ def accelerator_message(code: str) -> str | None:
     return AcceleratorError(code).user_message if code in _MESSAGES else None
 
 
+_OUT_OF_MEMORY_MARKERS = (
+    'out of memory',
+    'not enough memory resources',
+    '8007000e',
+    'e_outofmemory',
+    'failed to allocate memory',
+    'cudaerrormemoryallocation',
+    'cuda_error_out_of_memory',
+    'cudnn_status_alloc_failed',
+    'cublas_status_alloc_failed',
+    'bad allocation',
+    'vk_error_out_of_device_memory',
+    'vk_error_out_of_host_memory',
+)
+
+
+def is_capacity_refusal(exc: BaseException) -> bool:
+    """Whether allocation or admission refused this batch's memory demand."""
+    if isinstance(exc, AcceleratorError):
+        return exc.capacity_refused
+    text = str(exc).casefold()
+    return any(marker in text for marker in _OUT_OF_MEMORY_MARKERS)
+
+
 @dataclass
 class RequestBudget:
     deadline: float | None
@@ -167,6 +191,22 @@ def inference_request(*, deadline: float | None):
 
 def request_budget() -> RequestBudget | None:
     return _REQUEST.get()
+
+
+@contextmanager
+def request_scope(budget: RequestBudget | None):
+    """Serve a dispatched call under its caller's request budget, if it had one.
+
+    The executing process can then tell an agent's request from background work.
+    """
+    if budget is None:
+        yield
+        return
+    token = _REQUEST.set(budget)
+    try:
+        yield
+    finally:
+        _REQUEST.reset(token)
 
 
 def record_failure(exc: BaseException, *, operation: str | None = None) -> None:

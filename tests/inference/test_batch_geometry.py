@@ -7,12 +7,11 @@ from daecore.inference import device_memory
 from daecore.inference.batch_geometry import (
     RealizationGeometry,
     SessionGeometry,
-    is_capacity_refusal,
     padded_length,
     plan_batches,
 )
 from daecore.inference.device_memory import DeviceMemory
-from daecore.inference.execution import AcceleratorError
+from daecore.inference.execution import AcceleratorError, is_capacity_refusal
 from tests._helpers.memory_capacity import capacity
 
 MIB = 1024 * 1024

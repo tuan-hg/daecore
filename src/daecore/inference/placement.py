@@ -7,7 +7,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from daecore import exception_text
-from daecore.inference.execution import AcceleratorError
+from daecore.inference.execution import AcceleratorError, is_capacity_refusal
 from daecore.inference.hardware import CPU_PROVIDER
 
 # The CPU work an accelerated realization may borrow. ONNX Runtime keeps a
@@ -171,10 +171,15 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
             try:
                 # The same provider entries the serving session is built with,
                 # so the proof covers the numerics the product serves.
-                with memory.construction():
+                with memory.construction() as capacity:
+                    # The CUDA pool holds the session plus what admission found
+                    # free, so the probe's inference cannot reach the reserve:
+                    # a probe that does not fit is refused instead.
+                    limit = (None if capacity is None or capacity.available_bytes is None
+                             else capacity.resident_bytes + capacity.available_bytes)
                     session = ort.InferenceSession(
                         str(path),
-                        **session_arguments(chain, options=options),
+                        **session_arguments(chain, options=options, cuda_memory_limit_bytes=limit or None),
                     )
                 if accelerated is not None:
                     # ONNX Runtime builds a working CPU session when a provider
@@ -232,6 +237,12 @@ def _execute_probe_graph(ort, np, path: Path, chain: list[str], *, scratch_root=
                 if isinstance(exc, AcceleratorError):
                     unavailable = AcceleratorError(exc.code, provider=exc.provider, operation=exc.operation,
                                                    detail=exc.detail, fault_kind=exc.fault_kind)
+                elif accelerated is not None and is_capacity_refusal(exc):
+                    # The device ran out of memory for the probe: a passing
+                    # shortage, never evidence that the graph cannot run.
+                    unavailable = AcceleratorError('gpu_allocation_failed', provider=accelerated,
+                                                   operation='placement probe',
+                                                   detail=exception_text.error_kind(exc))
                 else:
                     failure_reason = f'the probe could not run: {exception_text.error_kind(exc)}'
                 # Chained constructor/context-manager frames can retain a native

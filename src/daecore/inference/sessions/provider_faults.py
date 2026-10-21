@@ -20,7 +20,7 @@ Cancellation and interrupts are ``BaseException`` and never reach here.
 from __future__ import annotations
 
 from daecore import exception_text
-from daecore.inference.batch_geometry import is_capacity_refusal
+from daecore.inference.execution import is_capacity_refusal
 
 CAPACITY = 'capacity'
 RETRYABLE = 'retryable'

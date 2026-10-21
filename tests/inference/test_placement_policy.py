@@ -67,6 +67,46 @@ def test_construction_capacity_refusal_stays_unavailable_and_recovers(tmp_path, 
     assert len(constructed) == 1
 
 
+def test_a_probe_that_runs_out_of_device_memory_is_unavailable_not_failed(tmp_path, monkeypatch):
+    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.memory_budget import MEMORY_BUDGET, Capacity
+
+    ort, _np, _options, _constructed = fake_ort(
+        monkeypatch, tmp_path, realized=[CUDA, CPU], events=[_event(CUDA, 'MatMul')],
+    )
+
+    def exhausted(*_args, **_kwargs):
+        raise RuntimeError('CUDA failure 2: out of memory ; GPU=0')
+
+    monkeypatch.setattr(ort, 'InferenceSession', staticmethod(exhausted))
+    capacity = Capacity(CUDA, 'test', 1024, 0, 0, 0, 0, 1024, 1024, 0, 'observed', 1)
+    monkeypatch.setattr(MEMORY_BUDGET, 'reading', lambda *_: None)
+    monkeypatch.setattr(MEMORY_BUDGET, 'estimate', lambda *a, **kw: 1)
+    monkeypatch.setattr(MEMORY_BUDGET, 'observe', lambda *a, **kw: capacity)
+    with pytest.raises(AcceleratorError) as caught:
+        placement_failure(tmp_path / 'model.onnx', [CUDA, CPU])
+    assert caught.value.code == 'gpu_allocation_failed' and caught.value.temporary
+
+
+def test_a_probe_caps_its_cuda_pool_at_what_admission_found(tmp_path, monkeypatch):
+    from daecore.inference.memory_budget import MEMORY_BUDGET, Capacity
+
+    _ort, _np, _options, constructed = fake_ort(
+        monkeypatch, tmp_path, realized=[CUDA, CPU], events=[_event(CUDA, 'MatMul')],
+    )
+    # 1,024 MiB to build the session, 1,124 MiB free: its inference may use only the other 100 MiB.
+    capacity = Capacity(CUDA, 'test', 8 << 30, 0, 0, 0, 0, 8 << 30, 1124 << 20, 1124 << 20, 'observed', 1)
+    monkeypatch.setattr(MEMORY_BUDGET, 'reading', lambda *_: None)
+    monkeypatch.setattr(MEMORY_BUDGET, 'estimate', lambda *a, **kw: 1024 << 20)
+    monkeypatch.setattr(MEMORY_BUDGET, 'observe', lambda *a, **kw: capacity)
+
+    assert placement_failure(tmp_path / 'model.onnx', [CUDA, CPU]) is None
+    [(_path, _sess_options, providers)] = constructed
+    [cuda_options] = [entry[1] for entry in providers if isinstance(entry, tuple) and entry[0] == CUDA]
+    assert cuda_options['gpu_mem_limit'] == str(1124 << 20)
+    assert cuda_options['arena_extend_strategy'] == 'kSameAsRequested'
+
+
 def test_cpu_placement_proof_owns_the_native_lease_through_disposal(tmp_path, monkeypatch):
     import os
     import sys

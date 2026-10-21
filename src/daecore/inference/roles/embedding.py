@@ -17,13 +17,13 @@ from daecore import read_posture
 from daecore.inference.batch_geometry import (
     PAD_MULTIPLE,
     SessionGeometry,
-    is_capacity_refusal,
     padded_length,
 )
 from daecore.inference.execution import (
     GPU_PROVIDERS,
     AcceleratorError,
     inference_batch,
+    is_capacity_refusal,
     request_lock,
 )
 from daecore.inference.model.registry import EmbedModelSpec

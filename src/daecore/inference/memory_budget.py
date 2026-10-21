@@ -14,7 +14,12 @@ import psutil
 
 from daecore import envconf
 from daecore.inference.device_memory import DeviceMemory, device_memory, private_resident_bytes
-from daecore.inference.execution import MODEL_SCHEDULER, AcceleratorError, record_failure
+from daecore.inference.execution import (
+    MODEL_SCHEDULER,
+    AcceleratorError,
+    is_capacity_refusal,
+    record_failure,
+)
 from daecore.inference.hardware import CPU_PROVIDER
 
 _MIB = 1024 * 1024
@@ -255,7 +260,7 @@ class MemoryBudget:
                         limit, available, process_available, attribution, reading.observed_at_ns,
                         resident, tuple(reading.sources))
 
-    def publish(self, provider, before, after, *, session, model, fallback):
+    def publish(self, provider, before, after, *, session, model, fallback, at_construction=False):
         with MODEL_SCHEDULER.hold(provider=provider, operation='memory publication'):
             journal, identity = self._state()
             state, now = journal.read(), self.clock()
@@ -270,11 +275,15 @@ class MemoryBudget:
                             and before.observed_at_ns <= after.observed_at_ns
                             and before.process_used_bytes is not None and after.process_used_bytes is not None)
                 size = max(0, previous + after.process_used_bytes - before.process_used_bytes) if measured else fallback
-                peak = max(prior.get('peak', 0), size or 0)
-                owner['models'][session] = {'model': model, 'bytes': size or 0, 'peak': peak, 'measured': measured}
-                if measured:
+                # Admission learns what building a session cost, when that was
+                # measured; the batch planner then sizes each batch to the live
+                # budget, so the peak later batches reach is not reserved.
+                construction = (size if measured else None) if at_construction else prior.get('construction')
+                owner['models'][session] = {'model': model, 'bytes': size or 0,
+                                            'construction': construction, 'measured': measured}
+                if construction is not None:
                     state['estimates'][key + ':' + provider + ':' + model + ':' + f'{identity[0]}:{identity[1]}'] = {
-                        'bytes': peak, 'at': now, 'identity': identity}
+                        'bytes': construction, 'at': now, 'identity': identity}
             self._prune(state, now, identity)
             journal.write(state)
             return result
@@ -291,6 +300,7 @@ class MemoryBudget:
             journal.write(state)
 
     def estimate(self, provider, artifact, *, adapter=None, fallback=None):
+        """The largest learned cost of building this model's session on one device, else its staged size."""
         if artifact is None:
             return fallback
         staged = artifact_bytes(artifact)
@@ -348,6 +358,12 @@ def model_identity(path):
 MEMORY_BUDGET = MemoryBudget()
 
 
+def _unknown_capacity_failure(provider, operation: str, exc: BaseException) -> AcceleratorError:
+    """A native failure while capacity was unknown; a refused allocation stays a passing shortage."""
+    code = 'gpu_allocation_failed' if is_capacity_refusal(exc) else 'gpu_provider_failed'
+    return AcceleratorError(code, provider=provider, operation=operation, detail=str(exc))
+
+
 class ModelMemory:
     """Allocation deltas and final admission at one session's executing boundary."""
 
@@ -384,8 +400,7 @@ class ModelMemory:
             completed = True
         except Exception as exc:
             if unknown and not isinstance(exc, AcceleratorError):
-                cause = AcceleratorError('gpu_provider_failed', provider=self.provider,
-                                         operation='capacity-unknown construction', detail=str(exc))
+                cause = _unknown_capacity_failure(self.provider, 'capacity-unknown construction', exc)
                 record_failure(cause)
                 raise cause from exc
             raise
@@ -393,8 +408,8 @@ class ModelMemory:
             for provider in self.providers:
                 after = self.owner.reading(provider)
                 if completed:
-                    self.owner.publish(provider, before[provider], after,
-                                       session=self.identity, model=self.model, fallback=self.fallback)
+                    self.owner.publish(provider, before[provider], after, session=self.identity,
+                                       model=self.model, fallback=self.fallback, at_construction=True)
                 else:
                     self.owner.observe(provider, reading=after)
             if not completed:
@@ -426,8 +441,7 @@ class ModelMemory:
             yield
         except Exception as exc:
             if unknown and not isinstance(exc, AcceleratorError):
-                cause = AcceleratorError('gpu_provider_failed', provider=self.provider,
-                                         operation='capacity-unknown attempt', detail=str(exc))
+                cause = _unknown_capacity_failure(self.provider, 'capacity-unknown attempt', exc)
                 record_failure(cause)
                 raise cause from exc
             raise

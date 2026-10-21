@@ -13,7 +13,8 @@ def placement_verdict(monkeypatch, tmp_path):
     def prove(events, accelerated):
         fake_ort(monkeypatch, tmp_path, realized=[accelerated, 'CPUExecutionProvider'], events=events)
         monkeypatch.setattr('daecore.inference.providers.session_arguments',
-                            lambda chain, *, options: dict(sess_options=options, providers=chain))
+                            lambda chain, *, options, cuda_memory_limit_bytes=None:
+                            dict(sess_options=options, providers=chain))
         return placement_failure(tmp_path / 'model.onnx', [accelerated, 'CPUExecutionProvider'])
 
     return prove
