@@ -11,6 +11,9 @@ updates:
     groups:
       python-dependencies:
         patterns: ['*']
+        # ONNX Runtime lands only with a newly qualified reranker score mapping,
+        # so it arrives on its own instead of holding back the group.
+        exclude-patterns: ['onnxruntime']
   - package-ecosystem: cargo
     directory: /core
     schedule:

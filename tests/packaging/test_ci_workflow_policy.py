@@ -652,7 +652,9 @@ def test_every_smoke_test_the_contracts_job_skips_is_declared_here() -> None:
 
 def test_dependency_updates_arrive_monthly_and_grouped() -> None:
     """One grouped pull request per ecosystem per month bounds what the
-    per-push tier runs for; security updates are governed separately."""
+    per-push tier runs for; security updates are governed separately. ONNX
+    Runtime alone arrives apart: it lands only with a newly qualified reranker
+    score mapping, so it must not hold back the Python group."""
     config = yaml.safe_load(DEPENDABOT.read_text(encoding='utf-8'))
     assert config['version'] == 2
     updates = config['updates']
@@ -660,4 +662,5 @@ def test_dependency_updates_arrive_monthly_and_grouped() -> None:
     for entry in updates:
         assert entry['schedule'] == {'interval': 'monthly'}, entry
         (group,) = entry['groups'].values()
-        assert group == {'patterns': ['*']}, entry
+        apart = {'exclude-patterns': ['onnxruntime']} if entry['package-ecosystem'] == 'pip' else {}
+        assert group == {'patterns': ['*'], **apart}, entry
