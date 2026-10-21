@@ -145,24 +145,25 @@ def _memory_context(
                 'degraded': False, 'degradation_reason': None,
                 'dropped': [], 'filtered_total': 0, 'filtered_reasons': {},
             }
+        first_day, last_day = request.recorded_from or '', request.recorded_to or '9999-12-31'
+
+        def pending_admits(record) -> bool:
+            # A just-saved memory answers only the kinds asked for and a period that includes its UTC day.
+            day = record.created_at.isoformat()[:10] if record.created_at else ''
+            return record.id.startswith(request.memory_prefixes) and first_day <= day <= last_day
+
         context = prepare_memory_context(
             store,
             request.query or '',
             hits=None if index_degradation else memory_hits,
             now=operation_now,
+            pending_admits=pending_admits,
         )
         for item in context.get('items') or []:
             metadata = memory_rank_metadata.get(item.get('memory_id'), {})
             item.update(metadata)
             if 'score_kind' in metadata:
                 item.setdefault('evidence', {})['score_kind'] = metadata['score_kind']
-        if request.recorded_from is not None or request.recorded_to is not None:
-            # A just-saved memory answers only a period that includes its UTC day.
-            context['pending'] = [
-                item for item in context.get('pending') or []
-                if (request.recorded_from or '') <= str(item.get('created_at') or '')[:10]
-                <= (request.recorded_to or '9999-12-31')
-            ]
     except Exception as exc:  # noqa: BLE001 - corpus can still answer
         context = _memory_unavailable(
             'memory_context_unavailable',

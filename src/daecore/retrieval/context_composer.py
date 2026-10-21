@@ -42,6 +42,8 @@ CONTEXT_BUDGET_POLICY_ID = 'whole-passage-fair-overflow'
 RESPONSE_BUDGET_BYTES = 40_000
 PENDING_BUDGET_BYTES = 800
 INSPECTION_HINT = 'inspect(id) returns a shortened passage whole, with its metadata and any retained history.'
+# The newest unprojected writes the pending sidecar considers; it shows at most one.
+PENDING_SCAN = 32
 
 
 class CompositionBudgetExceeded(ValueError):
@@ -159,12 +161,15 @@ def _memory_item(
 
 def prepare_memory_context(
     store: MemoryStore, query: str, *, hits: list[MemorySearchHit] | None, now=None,
+    pending_admits: Callable[[Any], bool] | None = None,
 ) -> dict[str, Any]:
     """Label the fused memory candidates and one bounded pending-write sidecar.
 
     None means projection coverage is unavailable; an empty list is a real
     empty ranking. This stage never retrieves, expands or limits the ranked
     set. Historical substitution belongs to the temporal resolver.
+    ``pending_admits`` says which unprojected writes the request could return;
+    the sidecar considers the newest of them only.
     """
     from daecore.retrieval.channel_fusion import RERANK_MAX
     from daecore.time_utils import utc_now
@@ -190,13 +195,15 @@ def prepare_memory_context(
     pending_reader = getattr(store, 'pending_projection_records', None)
     if callable(pending_reader):
         seen_ids = {hit.record.id for hit in raw_hits}
-        for record in pending_reader(limit=1):
-            if record.id in seen_ids:
+        # Newest first, so the request's eligibility applies before the one-item choice.
+        for record in reversed(pending_reader(limit=PENDING_SCAN)):
+            if record.id in seen_ids or (pending_admits is not None and not pending_admits(record)):
                 continue
             hit = score_memory(record, query, consent=consent_for(record))
             if hit is not None:
                 raw_hits.append(hit)
                 pending_ids.add(record.id)
+            break
 
     filtered_reasons: Counter[str] = Counter()
     dropped: list[dict[str, Any]] = []

@@ -12,6 +12,7 @@ from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import (
     CONTEXT_SCHEMA_VERSION,
+    PENDING_SCAN,
     compose_context_bundle,
     context_items,
     prepare_memory_context,
@@ -359,6 +360,23 @@ class ContextComposerTests:
         assert context['filtered_reasons'] == {'retired_revision': 1}
         assert context['dropped'] == [{'memory_id': dead.id, 'drop_reason': 'retired_revision'}]
 
+
+    def test_the_pending_sidecar_shows_the_newest_write_the_request_could_return(self):
+        older, newest = (make_record(f'{label} pending note about topic12') for label in ('older', 'newest'))
+
+        class PendingStore:
+            def pending_projection_records(self, *, limit):
+                assert limit == PENDING_SCAN
+                return [older, newest]  # a bounded read comes back oldest first
+
+        def pending(**options):
+            context = prepare_memory_context(PendingStore(), 'topic12', hits=[], **options)
+            return [item['memory_id'] for item in context['pending']]
+
+        assert pending() == [newest.id]
+        # Eligibility applies before the one-item choice, so an ineligible newer write cannot hide it.
+        assert pending(pending_admits=lambda record: record is older) == [older.id]
+        assert pending(pending_admits=lambda record: False) == []
 
     def test_context_eval_reports_conflicting_memory_without_fake_precedence_gate(self):
         bundle = _compose_fixture(

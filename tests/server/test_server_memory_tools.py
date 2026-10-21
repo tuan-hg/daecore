@@ -12,6 +12,7 @@ import daecore.server.reads.service as server_search_service
 import daecore.server.tools.memory as server_tools_memory
 import daecore.server.tools.recall as server_tools_recall
 from daecore.observability import query_log
+from daecore.retrieval.context_composer import PENDING_SCAN
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.rendering import EVIDENCE_LINE
 from tests._helpers.evidence_ids import mem_ref, shown
@@ -242,7 +243,7 @@ class RecallSurfaceTests(unittest.TestCase):
             backend = _InertStoreBackend()
 
             def pending_projection_records(self, *, limit):
-                assert limit == 1
+                assert limit == PENDING_SCAN
                 return [pending]
 
         # `memory_hits is None` says the index carries no projected memory
@@ -261,6 +262,30 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertEqual(len(json.loads(body)['pending']), 1)
         self.assertNotIn('rank', json.loads(body)['pending'][0])
         self.assertIn('pending outbox content about topic10', body)
+
+    def test_recall_shows_a_pending_write_only_for_the_kinds_asked(self):
+        from unittest.mock import patch
+
+        from tests._helpers.records import make_record
+
+        server, _ = configured_server(_BASIC_TOML)
+        pending = make_record('pending outbox content about topic13')
+
+        class FakeStore:
+            backend = _InertStoreBackend()
+
+            def pending_projection_records(self, *, limit):
+                return [pending]
+
+        with patch.object(serving_context(), 'memory_store', return_value=FakeStore()), \
+             patch.object(server_search_service, 'search_channels',
+                          return_value=([], None, {})), \
+             patch.object(serving_context(), 'embed', side_effect=lambda query: [(query, [0.0] * 8)]):
+            owned = json.loads(_text(server_tools_recall.recall('topic13', id_prefix=['mem_'])))
+            imported = json.loads(_text(server_tools_recall.recall('topic13', id_prefix=['imp_'])))
+
+        self.assertEqual([item['id'] for item in owned['pending']], [shown(pending.id)])
+        self.assertEqual(imported.get('pending', []), [])
 
     def test_recall_query_log_reconstructs_rank_and_disposition(self):
         # A query-log read reconstructs a memory candidate's final rank,
@@ -377,7 +402,7 @@ class RecallSurfaceTests(unittest.TestCase):
             backend = _InertStoreBackend()
 
             def pending_projection_records(self, *, limit):
-                assert limit == 1
+                assert limit == PENDING_SCAN
                 return [marker_like]
 
         with patch.object(serving_context(), 'memory_store', return_value=FakeStore()), \
