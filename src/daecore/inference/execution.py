@@ -250,10 +250,13 @@ def _wait_seconds() -> float:
     return max(0., min(budget.wait_remaining, budget.operation_seconds(NATIVE_OPERATION_SECONDS)))
 
 
-def _spend_wait(started: float) -> None:
+def _spend_wait(started: float, allowance: float | None = None) -> None:
+    """Charge one wait to the request. A wait that ran out spent its whole
+    allowance, even when the platform ended it slightly early."""
     budget = _REQUEST.get()
     if budget is not None:
-        budget.wait_remaining = max(0., budget.wait_remaining - (time.perf_counter() - started))
+        spent = max(time.perf_counter() - started, allowance or 0.)
+        budget.wait_remaining = max(0., budget.wait_remaining - spent)
 
 
 def _wait_failure(*, provider: str, operation: str) -> AcceleratorError:
@@ -269,6 +272,7 @@ class _AdmissionWait:
         self.operation_deadline = None if budget is None or budget.deadline is None else budget.deadline - RESPONSE_RESERVE_SECONDS
         self.seconds = max(0., min(budget.wait_remaining, NATIVE_OPERATION_SECONDS)) if budget is not None else background_timeout
         self.started = None
+        self.ran_out = False
 
     def on_wait(self):
         if self.started is None:
@@ -294,13 +298,17 @@ class _AdmissionWait:
 
     def failure(self, *, provider, operation):
         expired = self.operation_deadline is not None and time.perf_counter() >= self.operation_deadline
+        self.ran_out = not expired
         return AcceleratorError('gpu_request_deadline' if expired else 'gpu_queue_timeout',
                                 provider=provider, operation=operation)
 
     def finish(self):
         spent = 0. if self.started is None else time.perf_counter() - self.started
         if self.budget is not None:
-            self.budget.wait_remaining = max(0., self.budget.wait_remaining - spent)
+            # A wait that ran out spent its whole allowance, even when the
+            # platform ended a timed wait slightly early.
+            charged = max(spent, self.seconds) if self.ran_out else spent
+            self.budget.wait_remaining = max(0., self.budget.wait_remaining - charged)
         return spent
 
 
@@ -308,11 +316,12 @@ def wait_for_availability(wait, *, provider: str, operation: str) -> None:
     """Wait for a dependency using the request's remaining availability allowance."""
     ready = wait(timeout=0)
     if not ready:
-        started = time.perf_counter()
+        started, seconds, ran_out = time.perf_counter(), _wait_seconds(), False
         try:
-            ready = wait(timeout=_wait_seconds())
+            ready = wait(timeout=seconds)
+            ran_out = not ready
         finally:
-            _spend_wait(started)
+            _spend_wait(started, seconds if ran_out else None)
     if operation_seconds() <= 0:
         raise AcceleratorError('gpu_request_deadline', provider=provider, operation=operation)
     if not ready:
@@ -328,13 +337,14 @@ def request_lock(lock, *, provider: str, availability_wait: bool = True):
         return
     acquired = lock.acquire(blocking=False)
     if not acquired:
-        started = time.perf_counter()
+        started, ran_out = time.perf_counter(), False
         try:
             seconds = _wait_seconds() if availability_wait else operation_seconds(float('inf'))
             acquired = lock.acquire() if seconds == float('inf') else lock.acquire(timeout=seconds)
+            ran_out = not acquired
         finally:
             if availability_wait:
-                _spend_wait(started)
+                _spend_wait(started, seconds if ran_out else None)
     if not acquired:
         raise _wait_failure(provider=provider, operation='model admission')
     try:

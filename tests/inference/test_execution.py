@@ -10,9 +10,41 @@ from daecore.inference.execution import (
     ModelScheduler,
     inference_request,
     request_lock,
+    wait_for_availability,
 )
 
 GPU = 'CUDAExecutionProvider'
+
+
+class _EarlyLock:
+    """A busy lock whose timed acquire gives up at once, as a timer that wakes early does."""
+
+    def acquire(self, blocking=True, timeout=-1):
+        return False
+
+    def release(self):
+        raise AssertionError('the lock was never acquired')
+
+
+@pytest.mark.parametrize('boundary', ['lock', 'availability', 'scheduler'])
+def test_a_wait_that_ends_early_still_spends_its_allowance(boundary):
+    """Python 3.14 on Windows can end a timed wait slightly early; a wait that ran
+    out leaves no allowance for a later wait in the same request."""
+    with inference_request(deadline=time.perf_counter() + 5) as budget:
+        budget.wait_remaining = .1
+        with pytest.raises(AcceleratorError) as caught:
+            if boundary == 'lock':
+                with request_lock(_EarlyLock(), provider=GPU):
+                    pytest.fail('a busy lock was acquired')
+            elif boundary == 'availability':
+                wait_for_availability(lambda timeout: False, provider=GPU, operation='session release')
+            else:
+                gate = ModelScheduler()
+                gate._state_lock = _EarlyLock()
+                with gate.hold(provider=GPU):
+                    pytest.fail('a busy scheduler admitted work')
+        assert caught.value.code == 'gpu_queue_timeout'
+        assert budget.wait_remaining == 0
 
 
 def test_model_waits_share_one_request_allowance():
