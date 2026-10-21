@@ -104,6 +104,65 @@ def test_a_walk_serves_its_page_in_one_validated_packet(tool):
     assert items[install]['excerpt'] == 'Run the installer twice.'
 
 
+@pytest.mark.parametrize('extension', ['pdf', 'docx', 'pptx', 'html'])
+def test_extracted_document_walk_keeps_source_metadata_in_a_valid_packet(tool, extension):
+    path = f'docs/extracted.{extension}'
+    extraction = {'format': extension, 'class': 'native_text', 'contract': 1, 'input_sha256': 'a' * 64,
+                  'sections': [{'heading': 'Guide', 'location': {'page': 1}}]}
+    with closing(connections.open_db(tool.base)) as conn:
+        write_document(conn, IndexedDocument(
+            workspace_id=WS, source_path=path, corpus_state='live', input_sha256='a' * 64,
+            outline=outline_document(GUIDE, markdown=True), extraction=extraction,
+        ))
+        conn.commit()
+    packet = _packet(tool, root=path + '#guide')
+    assert packet['ok'], packet
+    source = packet['items'][0]['source_document']
+    assert source == {key: value for key, value in extraction.items() if key != 'sections'} | {'locations': [{'page': 1}]}
+
+
+@pytest.mark.parametrize('short', [False, True])
+def test_archived_passage_root_walks_with_history_and_keeps_archive_state(tool, short):
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    path = 'archive/old.md'
+    with closing(connections.open_db(tool.base)) as conn:
+        (chunk,) = project_chunks([make_chunk('Old evidence.', source_path=path, corpus_state='sealed')])
+        rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+        passage = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
+        write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='sealed',
+                                            input_sha256='b' * 64, outline=None))
+        conn.commit()
+    root = shown(passage) if short else passage
+    assert not _packet(tool, root=root)['ok']
+    packet = _packet(tool, root=root, history=True)
+    assert packet['ok'], packet
+    assert packet['items'][0]['archived'] is True
+    assert packet['items'][0]['passage'] == shown(passage)
+    assert packet['items'][0]['excerpt'] == 'Old evidence.'
+
+
+def test_archived_file_root_suggests_history_but_missing_root_does_not(tool):
+    with closing(connections.open_db(tool.base)) as conn:
+        conn.execute("UPDATE documents SET corpus_state='sealed' WHERE id=?", (GUIDE_ID,))
+        conn.commit()
+    refused = _packet(tool, root='docs/guide.md')
+    assert (refused['code'], refused['action']) == ('archived', 'call explore_link again with history=true')
+    assert _packet(tool, root='docs/guide.md', history=True)['items'][0]['archived'] is True
+    missing = _packet(tool, root='docs/missing.md')
+    assert missing['code'] == 'not_available' and 'history' not in missing['action']
+
+
+@pytest.mark.parametrize('source', [False, True])
+def test_walk_rendering_has_the_shared_evidence_policy(tool, source):
+    from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE
+    from tests._helpers.replies import rendered
+
+    root = 'docs/guide.md' if source else tool.store.remember('A memory with no links.').record.id
+    packet = rendered(tool.explore(root=root, workspaces='all'))
+    assert packet['evidence_policy'] == (SOURCE_EVIDENCE_LINE if source else EVIDENCE_LINE)
+
+
 def test_a_walk_that_reaches_nothing_says_so_plainly(tool):
     with closing(connections.open_db(tool.base)) as conn:
         record = tool.store.remember('A lone note with nothing to follow.').record

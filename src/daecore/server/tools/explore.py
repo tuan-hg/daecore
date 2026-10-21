@@ -26,6 +26,7 @@ _RESTART = 'call explore_link again without a cursor'
 # What a caller can do about a starting item that cannot be walked.
 _ROOT_ACTIONS = {
     'retired': 'call explore_link again with history=true',
+    'archived': 'call explore_link again with history=true',
     'ambiguous_root': 'name the file through one workspace, or give a longer id',
     'root_too_large': 'start from a narrower heading, or explore without structure',
 }

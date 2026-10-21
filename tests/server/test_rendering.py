@@ -48,7 +48,9 @@ def test_the_evidence_lines_fit_their_bound():
                                     'occurrence': {'id': 'corp_1', 'content': 'x'}}), SOURCE_EVIDENCE_LINE),
     (_served('inspect', inspection={'kind': 'link_inspection', 'lane': 'links', 'links': {'items': []}}), None),
     (_served('explore_link', root='mem_1', items=[{'id': 'mem_1', 'excerpt': 'x'}], status='complete',
-             links_changed=False), None),
+             links_changed=False), EVIDENCE_LINE),
+    (_served('explore_link', root='corp_1', items=[{'id': 'corp_1', 'excerpt': 'x'}], status='complete',
+             links_changed=False), SOURCE_EVIDENCE_LINE),
     (envelope('timeline', outcome='error', ok=False, code='timeline_unavailable', error='e', duration_ms=1.0), None),
 ])
 def test_one_evidence_line_marks_every_reply_that_returns_stored_text(packet, line):

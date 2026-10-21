@@ -61,9 +61,9 @@ EXCERPT_MIN = 256
 EXCERPT_MAX = 512
 OUTLINE_ENTRIES = 32
 _LEADING_NEWLINES = re.compile(b'\n*')
-_CURRENT_PASSAGE_SQL = (
+_PASSAGE_SQL = (
     'SELECT rowid, * FROM chunks WHERE id = ? AND memory_id IS NULL '
-    "AND invalid_at IS NULL AND corpus_state = 'live' LIMIT 1"
+    "AND invalid_at IS NULL AND (corpus_state = 'live' OR ? = 1) LIMIT 1"
 )
 
 
@@ -137,6 +137,10 @@ class IndexGraph:
         imports = [scope for scope in self._scopes if scope not in request.workspaces]
         self._view = IndexLinkView(
             conn, request.workspaces, history=request.history, roots=roots, imports=imports,
+            memory_selection=memory_selection,
+        )
+        self._history_view = self._view if request.history else IndexLinkView(
+            conn, request.workspaces, history=True, roots=roots, imports=imports,
             memory_selection=memory_selection,
         )
         self._citations = IndexCitationView(conn, self._scopes, history=request.history, roots=roots, documents=self._view)
@@ -286,8 +290,9 @@ class IndexGraph:
         passages = (
             'SELECT c.id FROM chunks c JOIN documents d '
             'ON d.workspace_id=c.workspace_id AND d.source_path=c.source_path '
-            "WHERE c.memory_id IS NULL AND c.invalid_at IS NULL AND c.corpus_state='live' "
-            f'AND EXISTS (SELECT 1 FROM ({documents}) visible_document WHERE visible_document.id=d.id)', document_params,
+            "WHERE c.memory_id IS NULL AND c.invalid_at IS NULL AND (c.corpus_state='live' OR ?=1) "
+            f'AND EXISTS (SELECT 1 FROM ({documents}) visible_document WHERE visible_document.id=d.id)',
+            (int(self._request.history), *document_params),
         )
         return resolve_evidence_reference(reference, store=self._store if memory_available else None,
                                           index_conn=self._conn, selections={
@@ -296,10 +301,10 @@ class IndexGraph:
         })
 
     def _passage(self, passage: str) -> str:
-        """The heading holding a current passage's words, else its file."""
+        """The heading holding an admitted passage's words, else its file."""
         from daecore.storage.index.payloads import hydrate_text_rows
 
-        row = self._conn.execute(_CURRENT_PASSAGE_SQL, (passage,)).fetchone()
+        row = self._conn.execute(_PASSAGE_SQL, (passage, int(self._request.history))).fetchone()
         rows = hydrate_text_rows(self._conn, [row]) if row is not None else []
         visible = self._view.document(str(rows[0]['workspace_id']), str(rows[0]['source_path'])) if rows else None
         if visible is None:
@@ -331,6 +336,10 @@ class IndexGraph:
             if document is not None
         ]
         if not found:
+            if not self._request.history and any(
+                self._history_view.document(workspace, path) is not None for workspace in self._request.workspaces
+            ):
+                raise WalkRootError('archived', f'{path} is archived; walk with history to start from it')
             raise WalkRootError('not_available', f'{path} is not an indexed file of the selected workspaces')
         if len(found) > 1:
             raise WalkRootError(

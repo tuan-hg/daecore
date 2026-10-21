@@ -783,6 +783,7 @@ class ExploreItem(TypedDict):
     retired: NotRequired[bool]
     archived: NotRequired[bool]
     passage: NotRequired[str]
+    source_document: NotRequired[dict[str, Any]]
 
 
 class ExplorePacket(ToolPacket):
