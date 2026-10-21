@@ -114,3 +114,15 @@ def test_a_tool_outside_strict_mode_keeps_its_optional_arguments():
     for tool in _served_tools():
         if tool.name not in STRICT_MCP_TOOL_NAMES and tool.input_schema['properties']:
             assert set(tool.input_schema.get('required', ())) < set(tool.input_schema['properties']), tool.name
+
+
+def test_annotations_tell_a_host_which_tools_change_memory():
+    reads = {'browse', 'explore_link', 'fetch_stats', 'health', 'inspect', 'recall', 'recent_context'}
+    # Every change tool but remember can retire or rewrite what is stored.
+    destructive = {'annotate_memory', 'merge_memories', 'revert_correction', 'supersede_memory', 'update_citations'}
+    for tool in _served_tools():
+        hints = tool.annotations
+        assert hints is not None and hints.open_world_hint is False, tool.name
+        assert hints.read_only_hint is (tool.name in reads), tool.name
+        if tool.name not in reads:
+            assert (hints.destructive_hint, hints.idempotent_hint) == (tool.name in destructive, False), tool.name

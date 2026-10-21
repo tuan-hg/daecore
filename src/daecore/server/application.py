@@ -4,6 +4,7 @@ from __future__ import annotations
 from mcp.server.caching import CacheHint
 from mcp.server.mcpserver import MCPServer
 from mcp.server.request_state import RequestStateBoundary
+from mcp.types import ToolAnnotations
 
 from daecore import exception_text
 from daecore.config import Config
@@ -11,7 +12,7 @@ from daecore.memory.records.coordinates import Attention
 from daecore.retrieval.searcher import RRF_K_DEFAULT
 from daecore.server._utils import _resource_json
 from daecore.server.lifecycle import get_context
-from daecore.server.tool_inventory import require_public_mcp_tool_inventory
+from daecore.server.tool_inventory import require_public_mcp_tool_inventory, write_audit_tools
 from daecore.server.tool_requests import ToolRequestMiddleware, harden_registered_tool_arguments
 from daecore.server.tools import admin, browse, correction, explore, inspect, memory, recall
 from daecore.storage.index import profiles
@@ -345,6 +346,17 @@ def resource_memory_stats() -> str:
     return _resource_json(payload)
 
 
+def _annotations(name: str) -> ToolAnnotations:
+    """What a host may assume before calling a tool: a read changes nothing;
+    every change tool but remember can retire or rewrite stored memory; a
+    repeated change is a new action unless its retry window replays it; and
+    no tool reaches beyond this installation."""
+    if name not in write_audit_tools():
+        return ToolAnnotations(read_only_hint=True, open_world_hint=False)
+    return ToolAnnotations(read_only_hint=False, destructive_hint=name != 'remember', idempotent_hint=False,
+                           open_world_hint=False)
+
+
 # The application owns registration; tool implementations never import it.
 for tool in (
     admin.health, browse.browse, browse.fetch_stats,
@@ -353,6 +365,6 @@ for tool in (
     explore.explore_link, inspect.inspect, memory.remember, memory.update_citations,
     recall.recall, recall.recent_context,
 ):
-    mcp.tool(structured_output=False)(tool)
+    mcp.tool(structured_output=False, annotations=_annotations(tool.__name__))(tool)
 harden_registered_tool_arguments(mcp)
 require_public_mcp_tool_inventory(mcp)
