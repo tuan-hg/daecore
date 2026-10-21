@@ -109,6 +109,20 @@ def test_guidance_cannot_move_outside_its_owning_feature(monkeypatch) -> None:
         build_adoption_snapshot()
 
 
+def test_a_family_whose_tools_only_read_promises_no_change() -> None:
+    """An agent reaching a family only through read tools is not offered control."""
+    for item in build_adoption_snapshot().capabilities:
+        effects = {
+            effect.rsplit(":", 1)[-1]
+            for surface in item.surfaces if surface.kind == "mcp"
+            for operation in surface.operations
+            for effect in operation.authority_effects
+        }
+        if item.mcp_tools and effects <= {"observe"}:
+            words = f"{item.title} {item.use_when}".lower()
+            assert "change" not in words and "control" not in words, item.family_id
+
+
 def test_tool_surfaces_and_operator_path_presence_are_derived_exactly() -> None:
     snapshot = build_adoption_snapshot()
     mcp_names = _surface_names(snapshot, "mcp")

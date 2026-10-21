@@ -12,10 +12,10 @@ from daecore import exception_text
 from daecore.server.lifecycle import get_context
 
 
-def _resource_json(payload: dict, *, compact: bool = False) -> str:
+def _resource_json(payload: dict, *, compact: bool = False, sort_keys: bool = True) -> str:
     if compact:
-        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=sort_keys)
+    return json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=sort_keys)
 
 
 @dataclass(frozen=True, slots=True)

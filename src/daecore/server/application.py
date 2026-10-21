@@ -156,12 +156,16 @@ def _suppress_undelivered_capabilities(server) -> str:
 
 _CAPABILITY_TRUTH_MECHANISM = _suppress_undelivered_capabilities(mcp)
 
+# The capability fields an agent decides by, in reading order; the rest follow.
+_AGENT_CAPABILITY_FIELDS = ("title", "purpose", "use_when", "avoid_when", "posture", "posture_reason", "surfaces")
+
 @mcp.resource("daecore://capabilities")
 def resource_capabilities() -> str:
     """Content-free capability map with current delivery and intent posture."""
     from daecore.agent_use.capabilities import (
         MAX_CAPABILITY_RESOURCE_BYTES,
         AdoptionCatalogError,
+        AdoptionPosture,
         build_adoption_snapshot,
     )
     from daecore.agent_use.constitution import constitution_identity, render_constitution
@@ -172,22 +176,35 @@ def resource_capabilities() -> str:
         resolve_install_intent=True,
         registered_mcp_tools=registered_mcp_tool_names(mcp),
     )
-    payload = snapshot.as_dict()
-    payload["constitution_identity"] = constitution_identity()
-    # The instruction block carries only the constitution's procedure; a host
-    # without persistent instructions reads the complete text here.
-    payload["constitution"] = render_constitution()
+    catalog = snapshot.as_dict()
     locked = lock_snapshot().locked
-    payload["runtime_admission"] = {
-        "store_locked": locked,
-        "scope": "health-only" if locked else "normal-runtime-guards",
-        "repair": (
-            "check the OS keychain, then run `daecore doctor`"
-            if locked
-            else None
-        ),
+    # What an agent acts on leads: whether only health is served, then the
+    # families it can call, each opening with when to use it. The catalog and
+    # intent identity operators compare come last.
+    postures = [posture.value for posture in AdoptionPosture]
+    families = sorted(catalog.pop("capabilities"), key=lambda item: postures.index(item["posture"]))
+    payload = {
+        "runtime_admission": {
+            "store_locked": locked,
+            "scope": "health-only" if locked else "normal-runtime-guards",
+            "repair": (
+                "check the OS keychain, then run `daecore doctor`"
+                if locked
+                else None
+            ),
+        },
+        "capabilities": [
+            {**{key: item[key] for key in _AGENT_CAPABILITY_FIELDS}, **item} for item in families
+        ],
+        "posture_semantics": catalog.pop("posture_semantics"),
+        "health_scope": catalog.pop("health_scope"),
+        "constitution_identity": constitution_identity(),
+        # The instruction block carries only the constitution's procedure; a host
+        # without persistent instructions reads the complete text here.
+        "constitution": render_constitution(),
+        **catalog,
     }
-    rendered = _resource_json(payload, compact=True)
+    rendered = _resource_json(payload, compact=True, sort_keys=False)
     if len(rendered.encode("utf-8")) > MAX_CAPABILITY_RESOURCE_BYTES:
         raise AdoptionCatalogError(
             "compiled capability resource exceeds its byte budget"

@@ -103,6 +103,21 @@ def test_capability_resource_remains_diagnostic_and_honest_while_locked(
     assert payload["posture_semantics"]["callable"].startswith("registered")
 
 
+def test_the_resource_leads_with_what_an_agent_acts_on(monkeypatch, tmp_path) -> None:
+    from daecore.agent_use.capabilities import AdoptionPosture
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    configured_server(_BASIC_TOML)
+    payload = json.loads(server_application.resource_capabilities())
+    keys = list(payload)
+    assert keys[:2] == ["runtime_admission", "capabilities"]
+    assert keys.index("constitution") < keys.index("catalog_digest")
+    postures = [item["posture"] for item in payload["capabilities"]]
+    order = [posture.value for posture in AdoptionPosture]
+    assert postures[0] == "callable" and postures == sorted(postures, key=order.index)
+    assert all(list(item)[:4] == ["title", "purpose", "use_when", "avoid_when"] for item in payload["capabilities"])
+
+
 def test_server_instructions_are_bounded_and_point_to_on_demand_detail() -> None:
     server, _ = configured_server(_BASIC_TOML)
     instructions = server.mcp.instructions
@@ -151,8 +166,9 @@ def test_capability_resource_budget_is_enforced_in_production(
 ) -> None:
     from daecore.agent_use import capabilities
 
+    real = build_adoption_snapshot().as_dict()
     oversized = SimpleNamespace(
-        as_dict=lambda: {"payload": "x" * MAX_CAPABILITY_RESOURCE_BYTES},
+        as_dict=lambda: {**real, "payload": "x" * MAX_CAPABILITY_RESOURCE_BYTES},
     )
     monkeypatch.setattr(
         capabilities,

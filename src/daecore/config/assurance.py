@@ -62,10 +62,13 @@ def assurance_declarations() -> FeatureDeclarations:
             AgentCapabilityDeclaration(
                 family_id="workspace.runtime",
                 capability_id=_CAPABILITY_ID,
-                title="Runtime control",
-                purpose="Inspect the installation runtime posture and change it explicitly.",
-                use_when="runtime configuration is ambiguous, unhealthy, or must change explicitly.",
-                avoid_when="the task needs no runtime diagnosis or control.",
+                title="Runtime health",
+                purpose=(
+                    "Read whether memory, the source index and models can serve, and why not; "
+                    "changing the runtime stays with the operator."
+                ),
+                use_when="retrieval is unexpectedly empty, slow or refused, or a write's outcome is unconfirmed.",
+                avoid_when="nothing failed or looks wrong; health is not a routine check or a prerequisite for recall.",
             ),
         ),
     )
