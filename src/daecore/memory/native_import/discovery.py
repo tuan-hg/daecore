@@ -7,7 +7,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
-from daecore.filesystem_walk import TraversalIncompleteError, TraversalLimits, walk_files
+from daecore.filesystem_walk import (
+    TraversalIncompleteError,
+    TraversalLimits,
+    logical_path,
+    walk_files,
+)
 from daecore.memory import consent as _consent
 from daecore.memory.mirrored_documents import MAX_NATIVE_MEMORY_BYTES
 from daecore.memory.native_import.contracts import (
@@ -672,7 +677,7 @@ def _supported_consent_key(consent_key: str) -> bool:
 
 def _safe_resolve(path: Path) -> Path | None:
     try:
-        return path.resolve(strict=True)
+        return logical_path(path.resolve(strict=True))
     except OSError:
         return None
 
