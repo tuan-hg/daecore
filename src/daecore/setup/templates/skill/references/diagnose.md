@@ -11,7 +11,12 @@ Establish which boundary failed before changing anything:
   [the connection reference](connect-any-host.md). Confirm the host reloaded
   that configuration. A configured file does not prove a live connection.
 - **Daecore is reachable:** read MCP `health` and `daecore status` for the
-  current service and readiness state. If an operation is still progressing,
+  current service and readiness state. Health's default report includes readiness,
+  backlog, model routes and notices; request `telemetry: true` when operator
+  figures such as latency, faults or capacity matter. Unknown counts are null,
+  and archived passages are separate from those recall can return. A CPU
+  profile's `unconfirmed_no_reranker` recall selection is its normal posture.
+  If an operation is still progressing,
   `daecore status --watch` provides a read-only view. Healthy service does
   not prove that particular evidence exists or is searchable.
 - **Health, installation or updates report a problem:** run `daecore doctor`.
@@ -20,17 +25,29 @@ Establish which boundary failed before changing anything:
   for. `--verbose` expands the evidence without changing the checks.
 - **Workspace or imported content is missing:** inspect `daecore sources`.
   For one workspace file, use `daecore sources -w WORKSPACE --path PATH`.
-  Check admission, freshness and native-source consent. Ordinary exclusions
+  Check admission, freshness and import consent. Ordinary exclusions
   are not failures; unavailable evidence is not an empty or healthy source.
 - **A read misses expected evidence:** read its notices and suggested next
   action. Documents follow the request's workspace; saved and imported
   memories are installation-global. An unresolved or wrong workspace can
   hide documents, so select the intended registered workspace rather than
-  broadening to all. A saved memory can be committed while search publication
-  is pending. Use `inspect` for a known id, or the tool's suggested exact
-  lookup, to distinguish record presence from a relevance miss. Check pending
+  broadening to all. A home with no registered workspace is a normal memory-only
+  setup. A saved memory can be committed while search publication is pending.
+  Use `inspect` for a known id, `browse` first for exact text or chronology,
+  and `fetch_stats` for counts. Recall's suggested browse listing cannot apply
+  the question's meaning; an empty result is not proof of absence. Continue any
+  returned cursor before treating a listing as exhausted. Check pending
   publication and source state before repair; an empty result alone does not
   justify saving again, reinstalling or rebuilding.
+
+For a failed Daecore tool result, read its `outcome` and `error` object:
+`refused` means the request must change; `error` means Daecore failed. Follow
+`retryable`, `action` when present and `by` (agent or operator). Connection and
+protocol errors can arrive without this object. An overlong recall question
+must be shortened or split. For an uncertain MCP memory write, an identical
+retry within an hour can replay the earlier commit without writing again; keep its arguments,
+workspace and host runtime unchanged. A changed replay reports the current
+state. Do not change the wording merely to force a new save.
 
 Follow the specific finding's action within the user's authorized scope.
 Do not loop on a failing repair or restart services without a reason. If

@@ -50,7 +50,9 @@ workspace by default. Explicit workspace selectors can widen document searches
 when needed. There is no daemon-wide “current workspace” borrowed from whichever
 host connected first. Two hosts can share the daemon while keeping their
 document scopes separate. If a usable workspace cannot be resolved, document
-search is excluded with a notice rather than silently widened.
+search is excluded with a notice rather than silently widened. A readable,
+empty registry is a normal memory-only setup: it selects no documents and
+needs no unresolved-workspace notice.
 
 Saved memory is installation-wide. Its originating workspace is attribution,
 not a visibility boundary or ranking boost. Imported memory has additional

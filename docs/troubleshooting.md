@@ -23,6 +23,16 @@ leave dependent checks unavailable while other checks finish. Temporary GPU
 pressure can leave model checks unavailable too; it is not by itself proof that
 models need downloading again.
 
+For an agent diagnosing a failed or incomplete call, MCP `health` gives a compact
+report of readiness, memory publication backlog and configured model routes.
+Its outcomes are `healthy`, `degraded` and `unavailable`; a healthy report does
+not establish that particular evidence exists. On a readable, compatible index,
+`content.corpus_chunks` counts current passages from serving workspaces that
+recall can return; archived passages are counted separately. Unknown counts are
+null. Ask for `telemetry: true` only when latency, faults, disk, capacity or index
+figures help diagnose the problem. Health does not run models or replace Doctor's
+integrity checks.
+
 ## Install / setup
 
 ### `daecore` is not found after installation
@@ -200,11 +210,26 @@ only when you intend the broader document scope. Saved and imported memory stays
 shared under either choice. Inspect a known reference with
 `daecore search --inspect REF` to read that exact evidence.
 
-Reranker failure can leave a degraded search path available. A missing or rejected
-relevance calibration produces a bounded best-available fallback and a notice;
-it does not borrow a mapping from another runtime. Follow Doctor's model or
-package repair action rather than treating a fallback score as verified confidence.
+An agent should use `browse` first for exact words, identifiers, dates or a
+topic's retained revisions, and `fetch_stats` for counts. An empty browse page
+can still have a cursor; continue before changing the filters. Otherwise its
+`next` suggests applicable changes, such as any-word matching, fewer words,
+other memory states or archived documents. An unresolved-workspace notice names
+serving workspaces the request can select; with no workspace registered, memory
+alone is normal and needs no such notice.
+
+The CPU profile's `unconfirmed_no_reranker` selection is its designed posture,
+not a broken reranker. Reranker failure or missing relevance calibration can
+also return a bounded unconfirmed selection. A valid rerank order is retained;
+otherwise results stay in fusion order. No calibration is borrowed from another
+runtime. Follow the stated retry or operator action rather than treating an
+unconfirmed result as verified confidence.
 The [evaluation page](evaluation.md) explains what ranking measurements establish.
+
+`query_too_long` means the question exceeds a model's query window. The refusal
+says the measured size and limit; shorten it without losing important names,
+dates or conditions, or ask independent questions separately. For a literal
+text condition, use `filters.contains` on browse instead of a semantic query.
 
 ## MCP wiring
 
@@ -244,14 +269,23 @@ attachment have a separate preparation budget, followed by a fresh response
 allowance. A daemon retrieval timeout returns retryable `deadline_exceeded`;
 a full worker pool returns `operation_refused`. Human CLI output says
 `Search failed`; JSON output keeps the error envelope, and the command exits `1`.
-An agent host can impose its own shorter timeout.
+An agent host can impose its own shorter timeout. Failed Daecore tool results use
+`outcome: "refused"` for a request that must change or `"error"` for a Daecore
+failure. Read `error.code`, `message`, `retryable`, `by` and any `action` to tell
+whether the agent can retry or the operator must act.
 
 A timed-out worker may finish later. If it remains running beyond the configured
 hard-exit grace, the daemon exits to contain it. A lost connection or immediate
 exit can prevent the error reply from arriving. A client response timeout does
 not prove that the operation stopped or that the daemon is unavailable.
-See [environment diagnostics](reference/environment.md) for the grace control;
-use `status` and Doctor before retrying an operation whose outcome is uncertain.
+For an uncertain MCP memory write, retry the identical call within its one-hour
+replay window, with the same host runtime, workspace and arguments. A committed
+earlier call is replayed with `retry.replayed`, not executed again. If its result
+has since changed, the reply reports the current state and says this call wrote
+nothing. A new call with different wording is not an equivalent retry. Read
+the reported action for other operations; use `status` and Doctor when an
+operator check is needed. See [environment diagnostics](reference/environment.md)
+for the grace control.
 
 MCP timeout and connection events are in `mcp_events.jsonl`; CLI retrieval runtime
 events are in `daemon_events.jsonl`. A connection-closed record alone does not

@@ -7,6 +7,11 @@ links. This page follows that route and explains what a short, empty or degraded
 reply actually tells you. See the [MCP reference](../reference/mcp-tools.md#recall)
 for the current arguments and response fields.
 
+For exact words, metadata selection or chronology, start with `browse`; for
+counts and groups, use `fetch_stats`. Relevance search answers a different need:
+which evidence is most likely to help with a question whose wording may differ
+from the source.
+
 ## Start with an evidence question
 
 Consider a hypothetical question: **“Why does a failed build leave the previous
@@ -53,9 +58,11 @@ about retaining a successful release, while lexical matching can help with the
 specific words used in a build procedure.
 
 Each model reads a bounded query: the query embedding takes 128 tokens including
-its task prefix, about 98 English words, and the reranker 128 query tokens.
-Search refuses a question longer than either window reads whole, saying how far
-to shorten it, rather than ranking a shortened question.
+its task prefix, and a configured reranker has its own 128-token query window.
+Their tokenizers can count the same text differently. Aim for one question of
+at most about 80 words; search refuses an overlong question before searching,
+reporting the measured length and the limit. Shorten it while keeping the names,
+dates and conditions that matter, or split independent questions.
 
 Dense candidate search first compares compact sign codes, then rescores a bounded
 shortlist using quantized vectors. This is approximate: later reranking cannot
@@ -121,9 +128,11 @@ invent filler to reach a target size.
 
 Reranking scores at most 50 candidates. With valid calibration, recall keeps the
 leading candidates with at least 75% estimated relevance, returning at most 20
-ranked items. It fills a short selection to 3 if that many candidates exist;
-without calibrated reranking it returns up to 10 candidates in fusion order.
-CLI search caps the selected list at 10.
+ranked items. It fills a short selection to 3 if that many candidates exist.
+Unconfirmed selection returns up to 10 eligible candidates, retaining a valid
+reranker's order when one exists and using fusion order otherwise. It applies no
+additional relevance cutoff and grants no lifecycle credit. CLI search caps the
+selected list at 10.
 
 The MCP `recall` request has no result-count argument. A longer query does not
 request more results, and changing `focus` does not change selection. Neither
@@ -131,8 +140,11 @@ interface's returned list is an exhaustive count of everything in the store;
 use an exact search or count when completeness matters.
 
 The composer then fits the selected passages into the response budget. For MCP,
-it shortens excerpts without changing their selected identities or order.
-Shortening is disclosed, and `inspect` can retrieve the stored passage in full.
+it shortens lower ranks first, protecting the leading ranks up to a per-item cap
+while retaining a minimum excerpt for each selected item. Identities and order
+stay unchanged. Cuts prefer whole words within the bound; `shortened` and
+`original_chars` disclose missing text, and `inspect` reads the stored passage
+in full.
 The composer does not run another search, rerank the survivors, summarize their
 meaning, or silently replace a selected item with something easier to fit. If
 even the required response framing cannot fit, it returns an explicit
@@ -140,10 +152,11 @@ composition failure.
 
 ## Read the result as evidence
 
-Each item carries an identity and enough source information to investigate it.
-Document passages identify their source and section; memory can add recording
-dates, correction details, annotations and citation status. These fields help
-explain why two apparently conflicting statements may differ. For example, a
+Each item's id distinguishes owned memory (`mem_`), imported memory (`imp_`) and
+source passages (`corp_`). `id_prefix` selects those kinds before ranking.
+Document passages identify their source, section and workspace; memory can add
+recording dates, correction details, annotations and citation status. These
+fields help explain why two apparently conflicting statements may differ. For example, a
 replacement memory can point back to the decision it corrected, while a
 document passage locates the procedure that still needs checking. The excerpt
 alone need not contain that whole history.
@@ -164,9 +177,10 @@ Repeating an otherwise identical query under different focuses therefore does
 not explore a new search space.
 
 A just-saved memory may also appear separately as `pending` while its search
-entry is being published. This is a bounded addition based on matching pending
-memory, outside the ranked list. It does not receive a search rank or become a
-substitute for the ranked candidates. The distinction lets you see relevant
+entry is being published. At most one eligible pending record matching the query,
+requested id prefixes and date bounds is offered, outside the ranked list. It
+does not receive a search rank or become a substitute for the ranked candidates.
+The distinction lets you see relevant
 recently saved text without pretending that indexing and normal relevance
 selection have already completed. The [memory deep dive](memory.md) explains
 that publication boundary.
@@ -175,11 +189,14 @@ that publication boundary.
 
 Suppose the deployment question reaches reranking and the reranker fails. The
 already collected candidates remain in fusion order. The selector uses its
-small fallback rather than applying a confidence mapping to unsuitable scores.
-The composer still preserves those selected identities, and the reply reports
-the degraded or unconfirmed selection. You can inspect those passages and try
-the suggested exact lookup. A plausible passage in this reply is evidence to
-check, not proof that better evidence was absent.
+unconfirmed prefix rather than applying a confidence mapping to unsuitable scores.
+The composer still preserves those selected identities, and the reply marks the
+selection unconfirmed and reports its reason. You can inspect those passages and try
+the suggested exact listing. Recall's `next` preserves its date bounds, record
+kinds and workspaces, but reduces the question to an all-words search of up to
+four distinctive terms. Browse cannot filter by the question's meaning. A
+plausible passage in either reply is evidence to check, not proof that better
+evidence was absent.
 
 A search-index failure is more restrictive. The read service cannot manufacture
 a ranked list from a failed index read. It reports the problem; a separately
@@ -198,31 +215,50 @@ does not prove that no relevant evidence exists.
 
 ## Use exact reads for exact questions
 
-If you already know a phrase, identifier, date range or returned identity, an
-exact read is often a better next step than another semantic question. `browse`
-matches text and metadata without relevance ranking. Ordinary words are matched
-without case, accent or punctuation distinctions; compound identifiers retain
-their whole-identifier matching rule. That difference matters when looking for
-a particular configuration key or path instead of any passage about the same
+If you already know a phrase, identifier or date range, use `browse` first.
+It matches text and metadata without relevance ranking; `query` is reserved for
+semantic recall. Literal words go in `filters.contains`, with `filters.match`
+choosing `all`, `any` or `phrase`. An omitted, null or blank `contains` adds no
+word filter. Ordinary words ignore case and accents; terms containing `_`, `.`,
+`/` or `-` use whole-identifier matching. Internal capitals alone do not make an
+identifier. That difference matters when looking for a particular configuration
+key or path instead of any passage about the same
 topic. The [browse reference](../reference/mcp-tools.md#browse) specifies the
 matching options.
 
-Exact results are paged in recorded-time order, newest first by default, not
-sorted by similarity. To follow how a topic changed, ask for the oldest first
-and include retired memory revisions: each one then says when it stopped being
-current and which memory replaced it. A continuation can remain even after a short or empty page, because confirmation
+Exact results are paged with `order: "newest_first"` by default. To follow how a
+topic changed, use `order: "oldest_first"` and `filters.state: "all"`: retired
+revisions show `invalid_at` and, when present, `replaced_by`. Passages of archived
+documents require `filters.archived: true`.
+
+`recorded_at` has a `time_basis`: owned memory uses when it was saved, imported
+memory when its section's text was written (`source_written`), and a passage its
+own or its document's date. A passage without such a date shows `first_indexed`,
+sorts last in both directions and falls outside date bounds. A date known only
+to the day carries `time_precision: "day"`. Recall, browse and statistics use
+the same inclusive UTC-day bounds, `recorded_from` and `recorded_to`; those
+bounds belong inside `filters` for the exact tools. Dates mentioned in a
+memory's prose do not change its recorded date.
+
+A continuation can remain even after a short or empty page, because confirmation
 work is bounded and some records may be unreadable. Continue using the returned
 cursor and unchanged options when you need the complete result. A stale cursor
 requires restarting the read; the service does not silently continue against a
 different collection. Notices about unreadable records limit any completeness
 claim.
 
-`fetch_stats` counts the same filtered population without sampling a ranked
-reply, and `inspect` looks up a returned identity for its full text and
-optional details. Exact inspection does
-not replace a stale identity with similar content: a stale-id response asks you
-to obtain a current one. These reads do not award the lifecycle credit that a
-qualifying completed recall response can earn for owned memory.
+`fetch_stats` counts and groups the same filtered population without sampling a
+ranked reply. Browse's `include: ["totals"]` adds the listing's exact size when
+needed. Both expose `complete: false` when a count cannot finish; a partial read
+does not establish a complete total.
+
+`inspect` looks up a returned identity for full text and optional details. A
+`doc_` file or heading is read from its indexed text, in bounded pages; memory's
+optional related `bodies` page separately from its own whole body. See
+[inspection and continuation](../usage.md#read-beyond-a-preview). Exact inspection
+does not replace a stale identity with similar content: `error.code: "stale_id"`
+asks you to obtain a current one. These reads do not award the lifecycle credit
+that a qualifying completed recall response can earn for owned memory.
 
 Finally, earlier states are read from retained history, not reconstructed.
 `inspect` shows what a memory replaced and why, with the earlier wording on

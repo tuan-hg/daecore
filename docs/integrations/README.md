@@ -44,8 +44,19 @@ instructions outside its markers.
 After MCP connects, the server supplies compact instructions and descriptions
 of its available tools. `daecore://capabilities` supplies the complete shared
 instructions and capability details when the host can read MCP resources.
-Being listed as callable does not bypass readiness, encryption or approval checks.
-The [MCP reference](../reference/mcp-tools.md) records the current tool contracts.
+It opens with runtime admission, then capability families with callable ones
+first. Each family leads with its purpose and when to use or avoid it. A
+`suggest-only` or `report-only` family does not promise an agent-callable tool.
+The Runtime health family reads operational state; runtime changes remain with
+the operator. Being listed as callable does not bypass readiness, encryption or
+approval checks.
+
+Use the current tool list for argument names, required properties and allowed
+values; a required nullable property must still be sent. The
+[MCP reference](../reference/mcp-tools.md) records those contracts, and
+[read-tool choices](../usage.md#choose-the-read-that-fits-the-question) explain
+when to use exact selection, chronology, counts or relevance search. Host
+approval policy still applies to the tools' read-only and destructive hints.
 
 A new host session loads its configured instructions and connection. Confirm
 that the host can call `health`: written configuration, a ready service and a

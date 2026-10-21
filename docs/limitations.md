@@ -18,11 +18,16 @@ are English-focused; semantic quality on unrelated languages and documents is
 not established by their development panels. Component scores and provider checks
 have the limits described on [the evaluation page](evaluation.md).
 
-If the reranker is unavailable, service can expose a documented degraded posture
-rather than the full ranking path. A missing or rejected relevance calibration
-uses an explicit bounded fallback. Those results are not equivalent to a fully
-ready, calibrated search. Status, Doctor and result notices identify what is
-available; do not conceal the notice when comparing results.
+The CPU profile deliberately runs without a reranker; `unconfirmed_no_reranker`
+names that normal posture. Reranker failure or missing relevance calibration
+instead produces an `unconfirmed` selection with its reason. Unconfirmed results
+keep a valid reranker's order if available and fusion order otherwise; they
+carry no calibrated confidence or lifecycle credit. Status, Doctor and result
+notices identify what is available; keep that distinction when comparing results.
+
+A query that exceeds a configured ranking model's query window is refused with
+`query_too_long` before searching. Shorten it or split independent questions;
+Daecore does not silently search only the beginning.
 
 ## Documents and synchronization
 

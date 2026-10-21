@@ -202,7 +202,7 @@ mention in body text, an example or an incomplete declaration does not archive
 the document. File content cannot override an archive path or explicit rule.
 Structured-record contents are not treated as document-status declarations.
 
-Agents can request archived passages with `archived: true` in `browse` and
+Agents can request archived passages with `filters.archived: true` in `browse` and
 `fetch_stats`, follow them with `explore_link` using
 `history: true`, or inspect a known reference. `recall`, `recent_context` and
 new citations exclude archived passages. Archiving changes search eligibility;

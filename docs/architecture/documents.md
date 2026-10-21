@@ -221,6 +221,20 @@ Word or PowerPoint source and its locations without presenting the projection
 as the original file. Source edits replace the current projection; document
 revision history remains source-owned.
 
+An agent without file access can pass a returned `doc_` id to `inspect` to read
+that indexed file or heading subtree as text. MCP pages stay within 24,000
+rendered UTF-8 bytes; concatenate their `content` in `offset_chars` order and
+use `continuation` as the next request's `cursor`. `original_chars` describes
+the selected text's full length, and `shortened` marks a fragment. The cursor
+binds the text revision: changed indexed text requires a restart rather than
+joining fragments from different texts. The command line reads the same text whole.
+
+This is indexed text, never an arbitrary path read or an extraction of the live
+file. Records files such as CSV, JSON and logs have no whole-document text here;
+they return `document_text_unavailable`, and their `corp_` passages remain the
+text-inspection route. Exact reads still check workspace availability and import
+consent. An archived snapshot is readable by known id and says `archived: true`.
+
 ## Written links are evidence, not filesystem instructions
 
 The [link extractor](https://github.com/tuan-hg/daecore/blob/main/src/daecore/documents/links.py)
@@ -253,6 +267,12 @@ is made, not silently rewritten after each edit. Heading matching can find
 support after a heading rename by examining the words beneath it. Exact-text
 fingerprints then distinguish unchanged support from changed surroundings or
 missing text.
+
+Quote matching tolerates differences in whitespace and line endings. The words
+must still identify one span; an ambiguous match is refused with the matching
+locations so the agent can choose more distinctive surrounding words. Stored
+target bindings remain the evidence of what was cited, including when a memory
+correction carries the citation to its replacement.
 
 The resulting `current`, `modified` or `stale` status describes indexed evidence,
 not the truth of the saved claim. The original file may have changed again
@@ -336,8 +356,10 @@ concluding that a missing result is a ranking failure.
 Archive configuration and conservative opening metadata can mark content as
 historical. A status word in an example or later paragraph is insufficient.
 Ambiguous or conflicting opening declarations do not mark a document historical
-by themselves; path and configuration rules still apply. History-aware reads
-and links honor the stored visibility rules. For useful
-source structure, see [writing retrievable documents](../usage.md#writing-retrievable-documents);
+by themselves; path and configuration rules still apply. Browse and statistics
+include archived passages only with `filters.archived: true`; a link walk needs
+`history: true`, including when its root is archived. Walk items for extracted
+documents carry `source_document` details and the recorded corpus state. For
+useful source structure, see [writing retrievable documents](../usage.md#writing-retrievable-documents);
 for how the resulting files and pointers are protected, continue with
 [storage and recovery](storage.md).

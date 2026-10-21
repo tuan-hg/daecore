@@ -37,11 +37,18 @@ daecore forget --all --dry-run
 Choose exactly one selector. A filter uses the applicable `fetch_stats` JSON fields:
 `origin_workspace`, `recorded_from`, `recorded_to`, `created_by`, `contributed_by`,
 `contains`, `match`, `state`, `lifecycle`, `tier`, `facet`, `strict` and `scored`.
+If supplied, `id_prefix` must be `["mem_"]`; it is not a selection predicate.
 The default revision state is `current`; choose `retired` or `all` explicitly.
 The workspace and all-memory shortcuts include retained history. Link filters and
 source-owned imported memories or file passages are excluded. JSON must be one
 non-empty object within 64 KiB, with a memory predicate and no duplicate or unknown fields. An input file holds criteria,
 not approval.
+
+Literal text uses `contains` with `match: "all"`, `"any"` or `"phrase"`, as in
+browse and statistics. An omitted, null or blank `contains` adds no word
+restriction, and `match` alone is not an erasure predicate. Such a filter needs
+another qualifying memory predicate; use the explicit `--all` selector when
+erasing all owned memory is intended.
 
 Workspace selection matches every recorded origin, including workspaces that later saved the same text.
 After workspace removal, use its full stable origin ID from retained memory metadata.

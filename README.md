@@ -23,9 +23,9 @@
 
 </div>
 
-Daecore keeps decisions, preferences and lessons available as work moves between
-sessions and AI agents. Agents can search saved memories, imported notes and
-project documents together, inspect the evidence, and correct what has changed.
+Daecore keeps facts, preferences, plans, decisions and lessons available across
+conversations and AI agents. Agents can search saved memories, imported notes and
+workspace documents together, inspect the evidence, and correct what has changed.
 
 It runs on your machine and connects through **MCP**, the protocol agents use
 to call external tools. Claude Code, Codex, Cursor and other compatible agents
@@ -203,10 +203,13 @@ reranking to refine the candidate order. Results identify their sources, and
 `inspect` opens the retained evidence and history. An agent can check the live
 source when currency matters.
 
-For precise questions, agents can browse and count by words, phrases,
-identifiers and dates. Authorship, import-source and link filters apply to
-memories only. Exact lookup complements relevance search when a known record
-or a complete count is needed.
+For exact selection and chronology, agents start with `browse`: list records by
+words, phrases, identifiers, dates and other filters, or follow a topic's retained
+revisions oldest first. `fetch_stats` counts and groups the same population.
+Authorship, lifecycle and link filters apply to memories only. Use `recall`
+when the question needs relevance ranking, and `inspect` for full evidence,
+including an indexed file or heading. See the
+[agent workflows](https://github.com/tuan-hg/daecore/blob/main/docs/usage.md#choose-the-read-that-fits-the-question).
 
 ### Recover and maintain the installation
 

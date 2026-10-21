@@ -71,7 +71,8 @@ def test_search_guide_matches_the_result_selection_policy() -> None:
         f'at least {MIN_RESULT_USEFULNESS:.0%} estimated relevance',
         f'returning at most {MAX_SELECTED} ranked items.',
         f'fills a short selection to {FALLBACK_RESULTS} if that many candidates exist',
-        f'without calibrated reranking it returns up to {UNCONFIRMED_RESULTS} candidates in fusion order.',
+        f'Unconfirmed selection returns up to {UNCONFIRMED_RESULTS} eligible candidates, retaining a valid '
+        "reranker's order when one exists and using fusion order otherwise.",
         f'CLI search caps the selected list at {CLI_RESULT_LIMIT}.',
     ):
         assert statement in text, statement

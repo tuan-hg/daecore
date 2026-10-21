@@ -8,17 +8,22 @@ imported source disappears. This page follows those transitions. The
 [MCP reference](../reference/mcp-tools.md) describes the tools and their exact
 arguments.
 
-**On this page:** [Save](#save-a-settled-finding) · [Corrections](#correct-the-claim-that-is-already-saved) · [Lifecycle](#understand-lifecycle-without-treating-it-as-a-score)
+**On this page:** [Save](#save-information-worth-retaining) · [Corrections](#correct-the-claim-that-is-already-saved) · [Lifecycle](#understand-lifecycle-without-treating-it-as-a-score)
 
-## Save a settled finding
+## Save information worth retaining
+
+`remember` saves information useful in future conversations: user facts and
+preferences, events and plans, decisions and verified findings. Preserve who it
+concerns, when it applies and its source. Distinguish what someone reported from
+what was independently verified. Each memory should hold one fact or decision
+so it can be corrected without retiring unrelated information.
 
 Consider this hypothetical decision: **“Keep the last successful site build
 until a replacement passes its checks, so a failed build does not remove the
 working site.”** It contains a choice and its reason, so it can stand on its own
 when a future question asks why a failed build left the previous site available.
-`remember` is intended for this kind of settled finding, decision or reusable
-lesson. A session transcript, unfinished proposal or unrelated collection of
-facts is a poor substitute for that focused record.
+This is one use of memory. A session transcript, unfinished proposal or unrelated
+collection of facts is a poor substitute for that focused record.
 
 The write tool validates the body and any supplied citations before saving.
 Memory has a content-size limit measured in UTF-8 bytes; an oversized body is
@@ -32,21 +37,28 @@ Exact content determines an owned memory's identity. Newline encoding and a
 leading byte-order mark are normalized for that identity, while case,
 indentation and other spacing remain significant.
 
-A new save action with the
-same current content reuses the record and records a reaffirmation. With the
-same agent and workspace, an identical tool call within the retry window instead
-replays its earlier committed result, without writing or refreshing lifecycle
-state. Exact content does not create a separate copy for another workspace.
-This comparison is deliberately different from deciding that two differently
-worded sentences mean the same thing.
+A new save action with the same current content reuses the record and records a
+reaffirmation. With the same host runtime, arguments and workspace, an identical
+tool call within the retry window replays its earlier committed result, without
+writing or refreshing lifecycle state. Sessions of the same host runtime, such
+as Claude Code, share that replay scope. If the saved result has since changed, the reply
+states that this retry wrote nothing and shows its current state, naming the
+correction and reason when a correction caused the change. An unavailable
+result stays redacted. Exact content does not create a separate copy for another
+workspace. Optional `origin_workspaces` in recall and inspection names multiple
+workspaces that saved that text; this attribution is not independent evidence
+that the claim is true.
 
 Similarity can suggest nearby memories, but it cannot silently merge a new body
 into one of them or reject it as redundant. A valid, distinct body is saved even
 if similar content exists. If similarity lookup is unavailable, the write can
 still proceed with a notice. Review the suggestions as possible relationships,
 not an automatic correction decision. Conversely, remembering the exact text
-of a retired record does not revive it; inspect its history and use the
-appropriate correction operation.
+of a retired record does not revive it. Outside the retry window it is refused
+with `memory_retired`, naming the record, replacement and responsible correction
+where available. Inspect the replacement, undo a mistaken correction, or save
+a materially different statement; changing wording only to bypass the refusal
+does not resolve the conflict.
 
 ## Commit the record before publishing it
 
@@ -137,9 +149,20 @@ A replacement is kept out of ordinary search until the correction commits. The
 engine rechecks all named participants under the writer lock, then commits the
 changed records and correction events together. A failure before that commit
 must not expose an unfinished replacement as current. The transaction also
-queues the necessary search updates. A new replacement body does not silently
-inherit citations that were supplied for the old wording; provide the support
-that applies to the corrected claim.
+queues the necessary search updates. With null or omitted `citations`, the
+correction carries the targets' citations that still resolve. It keeps their
+original evidence bindings, so changed support still reads `modified` instead
+of appearing newly verified. A source quote that no longer matches the new body
+uniquely is let go while the target citation can remain. Stale citations,
+citations to records the correction retires and citations beyond the remaining
+capacity are dropped; the reply lists `citations_carried` and
+`citations_dropped`. An unreadable citation index produces a retryable failure
+instead of silently dropping support.
+
+Supply a citation list to choose the replacement's support explicitly, or `[]`
+to carry none. An existing memory reused as the replacement keeps its own
+citations and reserves their slots before any carry-over. Review support for
+the new claim even when the citations were carried successfully.
 
 `merge_memories` handles owned records that really are duplicates or fragments
 of the same fact. It records the combined statement and retires the named
@@ -152,8 +175,11 @@ distinction may be more accurate than combining them into a broader claim.
 not permission to overwrite whatever happened afterward. The engine checks
 that the correction can still be replayed safely and refuses when subsequent
 changes make that ambiguous. Inspect the affected records and the reported
-reason before trying another write. A refusal preserves later work instead of
-guessing which state you intended to restore.
+reason before trying another write. A dependency refusal names the later
+corrections and a safe undo order, with nothing changed. Only undo those later
+corrections if they too should be reversed. Undoing a correction that reused an
+existing winner preserves that winner and its pre-existing citations. A refusal
+preserves later work instead of guessing which state you intended to restore.
 
 Use `annotate_memory` when the core claim still stands but needs an additional
 condition, qualification or warning. Notes leave the body and its classification,
@@ -219,6 +245,15 @@ score a passage, for example while the GPU is busy, the import hands it to the
 same background classification a saved memory uses, which retries it. With no
 classifier at all, an import stays unscored, never acquiring invented labels,
 until a later pass finds one.
+
+Imported dates describe the section's text, not the first time Daecore imported
+its file. At the sync that first sees that text, the section takes the source
+file's write time. Later syncs carry that date while the section's bytes stay
+unchanged, even when another section changes. Changed section text takes the
+newly observed file write time. Recall, browse and date filters use it as
+`recorded_at` with `time_basis: "source_written"`. The record's local creation
+time remains separate. An import without a source write stamp falls back to its
+local recorded time and says so; a date in the prose is not substituted.
 
 Reconciliation distinguishes absence from a failed scan. An unavailable
 directory or an unreadable route is not enough evidence to withdraw everything

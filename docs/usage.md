@@ -4,11 +4,105 @@ For installation and your first query, start with [quickstart](quickstart.md).
 The [CLI reference](reference/cli.md) lists command options, and the
 [MCP reference](reference/mcp-tools.md) describes the tools your agent can use.
 
-**On this page:** [Search and save](#search-and-save) · [Documents](#workspace-documents) · [Sync](#synchronization) · [Updates](#updating-and-customized-host-files)
+**On this page:** [Read tools](#choose-the-read-that-fits-the-question) · [Save](#search-and-save) · [Replies](#read-the-reply-before-continuing) · [Documents](#workspace-documents) · [Sync](#synchronization) · [Updates](#updating-and-customized-host-files)
+
+## Choose the read that fits the question
+
+Agents can list exact matches, search by meaning or inspect known evidence. The
+choice depends on what the task needs:
+
+| Need | Tool |
+|---|---|
+| Every record matching words, dates or other exact criteria; a topic's chronology | `browse` |
+| Exact counts or groups for those criteria | `fetch_stats` |
+| Evidence ranked by relevance to a question | `recall` |
+| The full text or history behind a returned id | `inspect` |
+| Evidence connected to one item by citations or written links | `explore_link` |
+| Recent document and memory changes when resuming work | `recent_context` |
+
+`browse` is the first choice for exact selection and chronology. Its
+`filters.contains` searches each record's own text; `filters.match` selects
+`all`, `any` or `phrase` matching. For example, to trace a topic's saved versions,
+use these arguments:
+
+```json
+{
+  "filters": {
+    "contains": "preview build",
+    "match": "all",
+    "id_prefix": ["mem_"],
+    "state": "all"
+  },
+  "order": "oldest_first"
+}
+```
+
+The default order is `newest_first` and the default memory state is `current`.
+Retired revisions show `invalid_at` and, when present, `replaced_by`. Add
+`filters.archived: true` when archived documents are relevant. Continue with
+the returned `cursor` and unchanged options, even after a short or empty page.
+If a cursor is stale, restart without it. An empty listing's `next` suggests
+applicable filter changes; it is not evidence that no relevant information exists.
+
+Use `fetch_stats` for counting and grouping. If a listing also needs its total
+size, request `include: ["totals"]` on `browse`. Both count the same filtered
+population; `complete: false` means the count did not finish, not an estimate.
+
+`query` belongs to semantic `recall`; literal text belongs in `filters.contains`
+on `browse` and `fetch_stats`. Recall's `next` can suggest a listing that keeps
+the date bounds, record kinds and workspace selection. That listing requires
+the chosen words, not the meaning of the question. An empty result is not proof
+of absence. Broaden workspace selection only for a reason in the task.
+
+### Dates and record kinds
+
+Use `id_prefix` to select `mem_` owned memory, `imp_` imported memory or `corp_`
+source passages. Browse and statistics take it inside `filters`; recall takes
+it at the top level. The same placement applies to `recorded_from` and
+`recorded_to`, which are inclusive UTC dates.
+
+Read `recorded_at` together with `time_basis`: owned memory uses when it was
+saved, imported memory its section's source write time (`source_written`), and
+a passage its own or its document's date. A passage known only by
+`first_indexed` sorts last in either browse order and falls outside date
+filters. `time_precision: "day"` means no time within that day is known. These
+dates do not reconstruct when an event mentioned in the text happened.
+
+### Read beyond a preview
+
+`inspect` accepts the short ids returned by read tools. It reads a `mem_` or
+`imp_` body, a `corp_` passage, or a `doc_` indexed file or heading subtree.
+Document text is a snapshot, including extracted PDF, HTML, Word and PowerPoint
+text; it never reads the live file. Records files have no document text to page
+through: inspect their returned passages instead.
+
+For document text, collect pages in `offset_chars` order using the returned
+`continuation` as the next call's `cursor`. Keep the id and `include` unchanged;
+an indexed text change invalidates the cursor. For a memory's earlier and
+replacement wording, request `include: ["bodies"]`. Related bodies page whole, with an
+oversized body alone; if `events` is requested too, one continuation advances
+both sections without restarting the finished one. Concurrent additions to the
+related bodies may require a restart to see them all.
+
+Exact document and passage inspection checks enabled-workspace access and import
+consent; it does not narrow a known id to the request's current workspace.
+Inspect's `workspaces` selection applies only with `links: true`. Use that mode
+for connections and unresolved targets, or `explore_link` to follow them.
+
+`recent_context` is for a task that needs recent changes, not a session-start
+routine. A memory retired without replacement appears as `retired` with its
+time and reason, without repeating the withdrawn claim. It is a change feed,
+not the topic history that browse provides.
 
 ## Search and save
 
-Save a fact or decision you want available in later sessions, including its reason:
+Ask the agent to save information useful in later conversations: facts and
+preferences, events and plans, decisions and verified findings. Keep one fact
+or decision per memory, with who it concerns, when it applies and its source.
+For a decision, preserve its reason. Distinguish a person's report from an
+independently checked fact.
+
+For manual command-line use:
 
 ```bash
 daecore remember "The Cedar site builds previews in a temporary directory so a failed build cannot replace published pages."
@@ -31,10 +125,12 @@ daecore search --inspect REF
 ```
 
 Replace `Cedar` with a name shown by `daecore sources`, and `REF` with a result's
-`mem_`, `imp_` or `corp_` reference. If names collide, use the `NAME@SUFFIX` form
+`mem_`, `imp_`, `corp_` or `doc_` reference. If names collide, use the `NAME@SUFFIX` form
 shown by the command. Repeat `-w` to search more than one workspace; `--all`
 includes files from every enabled workspace. Inspection reads one exact result
-rather than running another ranked search.
+rather than running another ranked search. CLI inspection prints whole document
+text; `--include-bodies` prints related memory bodies. Its `--cursor` continues
+events, independently of the MCP reply's text allowance.
 
 Saved and imported memories are shared across your installation; workspaces scope documents, not memory.
 See [privacy and security](privacy-and-security.md) before connecting
@@ -42,10 +138,32 @@ sensitive sources. Query logs are encrypted per entry and kept until deleted;
 `forget` does not remove them. The [settings page](configuring.md#installation-wide-tables)
 explains how to stop future query-log writes.
 
+## Read the reply before continuing
+
+Successful outcomes are specific to each tool. A failed Daecore tool result has `outcome`
+`refused` when the request must change, or `error` when Daecore failed. Its
+`error` object carries `code`, `message`, `retryable` and `by`, plus `action`
+when supplied. `by` names the agent or operator responsible for the next step.
+Follow those fields and any `notices`; an error does not establish an empty
+population or prove that an uncertain write did nothing. Connection and protocol
+errors can arrive without this object; retain their diagnostic details.
+
+Returned text is `content`. `shortened` marks a cut preview or fragment;
+evidence excerpts that expose `original_chars` report the full text's length.
+Prefer `inspect` when the missing words matter. A displayed workspace is
+attribution, not a restriction on shared memory. Optional `origin_workspaces`
+names multiple workspaces that saved identical memory text; it is not a count
+of independent confirmations.
+
+The generated [tool reference](reference/mcp-tools.md) owns exact schemas and
+limits. Send every property a schema marks required, including a nullable
+property when its value is null; do not substitute an empty string for null.
+
 ## Workspace documents
 
-Workspace files are optional. To include a directory, preview and approve its
-file-intake plan:
+Workspace files are optional. A readable registry with no workspaces is a
+normal memory-only setup, without unresolved-workspace or unattributed-save
+notices. To include a directory, preview and approve its file-intake plan:
 
 ```bash
 daecore add /path/to/cedar --dry-run
