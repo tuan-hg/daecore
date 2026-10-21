@@ -140,22 +140,33 @@ def _ambient_operation_authority(canonical_store_authority):
         _OPEN_STORES.pop().close()
 
 
-def test_independent_corroboration_surfaces_in_recall_only_above_one():
-    """The count says how many origins independently reached the same insight.
-
-    A content-addressed id means a second workspace writing the same text
-    lands on this record rather than minting a new one, so the count is the
-    durable evidence of agreement. At one it says nothing, so it is absent.
+def test_recall_lists_the_workspaces_that_saved_a_memory_only_when_several_did(tmp_path):
+    """A content-addressed id means a second workspace writing the same text
+    lands on this record rather than minting a new one, so its origin list
+    shows which workspaces saved it. One origin says nothing, so it is absent.
     """
     from daecore.retrieval.presentation import present_evidence
 
-    def presented(count):
+    store = _store(tmp_path, [
+        _record('zebra shared fact', workspace_id='ws-b', corroborations=['ws-b', 'ws-a']),
+        _record('zebra alpha-only fact', workspace_id='ws-a', corroborations=['ws-a']),
+    ])
+    context = prepare_memory_context(
+        store,
+        'zebra fact',
+        hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1']) for record in store.list_records(include_inactive=True)],
+    )
+    assert {item['memory_id']: item['origin_workspace_ids'] for item in context['items']} == {
+        memory_id('zebra shared fact'): ['ws-a', 'ws-b'],
+        memory_id('zebra alpha-only fact'): None,
+    }
+
+    def presented(origins):
         return present_evidence(
             {'memory_id': _HEAD_ID, 'kind': 'owned_memory', 'excerpt_exact': True,
-             'corroboration_count': count},
+             'origin_workspace_ids': origins},
             rank=1, focus='general',
         )
 
-    assert 'corroboration_count' not in presented(1)
-    assert 'corroboration_count' not in presented(None)
-    assert presented(3)['corroboration_count'] == 3
+    assert presented(['ws-a', 'ws-b'])['origin_workspace_ids'] == ['ws-a', 'ws-b']
+    assert 'origin_workspace_ids' not in presented(None)

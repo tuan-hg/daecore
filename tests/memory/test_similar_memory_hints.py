@@ -95,8 +95,9 @@ def test_exact_repeat_skips_similarity_and_keeps_provenance(store):
     assert repeated.disposition is RememberDisposition.REAFFIRMED
     assert repeated.record.id == first.id
     assert repeated.workspace_id == 'ws-first'
-    assert repeated.record.corroboration_count == 2
-    assert store.remember(first.content, workspace_id='ws-second').record.corroboration_count == 2
+    assert repeated.record.metadata['corroboration_origins'] == ['ws-first', 'ws-second']
+    again = store.remember(first.content, workspace_id='ws-second').record
+    assert again.metadata['corroboration_origins'] == ['ws-first', 'ws-second']
     assert repeated.similar_memory_id is None
 
 

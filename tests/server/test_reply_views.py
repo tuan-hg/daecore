@@ -202,13 +202,13 @@ def test_unknown_and_retired_memory_facts_survive():
     packet = memory_packet()
     record = packet['inspection']['record']
     record.update(classifier_version='older', classification='pending', current=False, invalid_at=_AT.isoformat(),
-                  updated_at='2026-02-02', corroboration_count=2, linked_memory_ids=[mem_ref('linked')])
+                  updated_at='2026-02-02', linked_memory_ids=[mem_ref('linked')])
     packet['inspection']['lineage']['superseded_by'] = mem_ref('next')
-    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
+    result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(origin_workspaces=('alpha', 'beta')))
     assert result['roles'] is None and result['classification'] == 'pending'
     assert result['current'] is False and result['invalid_at'] == _AT.isoformat()
     assert result['replaced_by'] == mem_ref('next') and result['updated_at'] == '2026-02-02'
-    assert result['corroboration_count'] == 2 and result['linked_memory_ids'] == [mem_ref('linked')]
+    assert result['origin_workspaces'] == ['alpha', 'beta'] and result['linked_memory_ids'] == [mem_ref('linked')]
     assert 'created_by' not in result
 
 

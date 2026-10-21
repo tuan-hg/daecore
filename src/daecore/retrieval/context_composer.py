@@ -20,6 +20,7 @@ from daecore.memory.records.origin_rights import (
     mirrored_file,
     mirrored_header_length,
 )
+from daecore.memory.records.schema import workspace_origins
 from daecore.memory.search import MemorySearchHit, score_memory
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.presentation import (
@@ -87,6 +88,13 @@ def _lifecycle_payload(record, *, now) -> dict[str, Any] | None:
     return payload
 
 
+def _origin_workspace_ids(record) -> list[str] | None:
+    """The workspaces that saved the memory's exact text, when more than one did."""
+    origins = sorted(origin for origin in workspace_origins(
+        record.workspace_id, record.metadata.get('corroboration_origins')) if origin is not None)
+    return origins if len(origins) > 1 else None
+
+
 def _memory_item(
     hit: MemorySearchHit,
     *,
@@ -116,7 +124,7 @@ def _memory_item(
         'origin': record.origin.value,
         'origin_subtype': record.origin_subtype,
         'governance': governance(record.origin).value,
-        'corroboration_count': record.corroboration_count,
+        'origin_workspace_ids': _origin_workspace_ids(record),
         'score': hit.score,
         'score_kind': score_kind,
         'linked_memory_ids': list(record.linked_memory_ids),
@@ -252,8 +260,8 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
         'section_path': result.get('section_path'),
         'score': result.get('score'),
         'lifecycle': None,
-        # A source passage is not an assertion anyone can corroborate.
-        'corroboration_count': None,
+        # A source passage is not a memory any workspace saved.
+        'origin_workspace_ids': None,
         'evidence': result.get('evidence') or {
             'retrieval_pipeline': 'corpus_hybrid',
             'chunk_id': result.get('chunk_id'),
@@ -264,7 +272,7 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
     # order stay the upstream retrieval order rather than channel order.
     for key in ('fused_rank', 'hybrid_rank', 'score_kind', 'rerank_score',
                 'search_text_id', 'provenance', 'provenance_count', 'created_at',
-                'usefulness_probability', 'selection_confident', 'corroboration_count'):
+                'usefulness_probability', 'selection_confident', 'origin_workspace_ids'):
         if result.get(key) is not None:
             item[key] = result[key]
     return item

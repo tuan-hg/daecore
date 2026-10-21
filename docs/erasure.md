@@ -43,7 +43,7 @@ source-owned imported memories or file passages are excluded. JSON must be one
 non-empty object within 64 KiB, with a memory predicate and no duplicate or unknown fields. An input file holds criteria,
 not approval.
 
-Workspace selection matches every recorded origin, including later corroboration.
+Workspace selection matches every recorded origin, including workspaces that later saved the same text.
 After workspace removal, use its full stable origin ID from retained memory metadata.
 No stale workspace registration is kept. The preview discloses memories attributed
 to more than one workspace because erasure removes them everywhere.

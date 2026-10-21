@@ -101,7 +101,7 @@ def _search_response(request):
             'hybrid_rank': 0,
             'usefulness_probability': None, 'selection_confident': False,
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
-            'original_length': 41, 'truncated': False, 'corroboration_count': None,
+            'original_length': 41, 'truncated': False, 'origin_workspace_ids': None,
             'created_at': None,
             'pending_projection': False,
         }],

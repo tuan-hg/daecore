@@ -55,7 +55,7 @@ _ITEM_KEYS = frozenset({
     'annotations', 'evidence', 'fused_rank', 'hybrid_rank',
     'pending_projection', 'usefulness_probability', 'selection_confident',
     'search_text_id', 'provenance', 'provenance_count', 'original_length',
-    'truncated', 'created_at', 'corroboration_count',
+    'truncated', 'created_at', 'origin_workspace_ids',
 })
 _RANKING_KEYS = frozenset({
     'pipeline', 'fusion', 'embedder', 'reranker', 'reranker_state',
@@ -244,6 +244,12 @@ def _validate_item(item: dict[str, Any]) -> None:
         raise RetrievalContractError('search text identity must be a full digest')
     if item['created_at'] is not None and not isinstance(item['created_at'], str):
         raise RetrievalContractError('created_at must be a string or null')
+    origins = item['origin_workspace_ids']
+    if origins is not None and (
+        not isinstance(origins, list) or len(origins) < 2 or len(set(origins)) != len(origins)
+        or not all(isinstance(origin, str) and origin for origin in origins)
+    ):
+        raise RetrievalContractError('origin workspaces must be two or more distinct ids, or null')
     provenance = item['provenance']
     if not isinstance(provenance, list) or len(provenance) > 8:
         raise RetrievalContractError('provenance must be a bounded reference page')

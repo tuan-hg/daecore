@@ -97,15 +97,20 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
 
 
 def _item_workspace(item: dict, view: ReplyView) -> dict:
-    """``item`` naming its workspace by public name, and saying nothing when
-    that is the workspace the reply names or, with none named, when it has none."""
-    if 'workspace_id' not in item:
+    """``item`` naming its workspaces by public name: its own, saying nothing
+    when that is the workspace the reply names or, with none named, when it has
+    none, and those that saved a memory's exact text."""
+    if 'workspace_id' not in item and 'origin_workspace_ids' not in item:
         return item
-    from daecore.server.scoping import workspace_name
+    from daecore.server.scoping import origin_workspace_names, workspace_name
 
-    shown = {key: value for key, value in item.items() if key != 'workspace_id'}
-    if item['workspace_id'] != (view.workspace[0] if view.workspace is not None else None):
-        shown['workspace'] = workspace_name(item['workspace_id'], view.workspace_names or {})
+    names = view.workspace_names or {}
+    shown = {key: value for key, value in item.items() if key not in ('workspace_id', 'origin_workspace_ids')}
+    if 'workspace_id' in item and item['workspace_id'] != (view.workspace[0] if view.workspace is not None else None):
+        shown['workspace'] = workspace_name(item['workspace_id'], names)
+    origins = origin_workspace_names(item.get('origin_workspace_ids', ()), names)
+    if origins:
+        shown['origin_workspaces'] = origins
     return shown
 
 

@@ -551,11 +551,6 @@ def build_converted_record(
         tau_version=winner.get('tau_version'),
         declared_types=None,
         workspace_id=None,
-        # Converted mirrors have no corroboration to carry: the count is a
-        # reaffirmation signal owned memory earns, and an import never earns
-        # it. A genuinely owned record keeps its own count through the
-        # verbatim payload path instead.
-        corroboration_count=1,
         correction_revision_identity=None,
     )
     creation = MemoryEvent.from_dict(

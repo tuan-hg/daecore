@@ -81,6 +81,21 @@ def test_an_item_names_its_workspace_publicly_unless_the_reply_does():
     assert packet['items'] == items
 
 
+def test_a_memory_names_the_workspaces_that_saved_it_publicly():
+    removed = 'ws-' + 'b' * 26
+    items = [{'id': 'mem_0123', 'content': 'shared', 'origin_workspace_ids': ['ws-test', 'ws-other', removed]},
+             {'id': 'mem_4567', 'content': 'one workspace and an import scope',
+              'origin_workspace_ids': ['ws-test', 'src-local']}]
+    packet = _served('recent_context', items=copy.deepcopy(items), count=2)
+
+    body = render(packet, ReplyView(workspace_names={'ws-test': 'test', 'ws-other': 'other'}))
+
+    # Names sort; a removed workspace's id still names it; an import scope is no workspace, so
+    # one name is left and the list goes unsaid.
+    assert [item.get('origin_workspaces') for item in body['items']] == [['other', 'test', removed], None]
+    assert not any('origin_workspace_ids' in item for item in body['items'])
+
+
 def test_a_failure_is_its_outcome_and_one_error_object():
     packet = {**envelope('browse', outcome='refused', ok=False, code='invalid_filter', error='bad',
                          action='fix the filter', duration_ms=1.0),

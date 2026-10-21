@@ -103,7 +103,9 @@ class PresentedEvidence(TypedDict):
     shortened: NotRequired[bool]
     original_chars: NotRequired[int]
     metadata_omitted: NotRequired[bool]
-    corroboration_count: NotRequired[int]
+    # The workspaces that saved a memory's exact text, when more than one did;
+    # the reply names them publicly.
+    origin_workspace_ids: NotRequired[list[str]]
     # What happened to the memory's cited support: changed, gone or moved.
     support: NotRequired[str]
     # Connections an agent can investigate, by type (cites, links_to) and
@@ -239,9 +241,8 @@ def present_evidence(item: dict, rank: int, focus: str) -> PresentedEvidence:
                     continue
                 value = value[:limit - 1] + '…'
             result[field] = value
-    corroborated = item.get('corroboration_count')
-    if isinstance(corroborated, int) and corroborated > 1:
-        result['corroboration_count'] = corroborated
+    if item.get('origin_workspace_ids'):
+        result['origin_workspace_ids'] = list(item['origin_workspace_ids'])
     if kind != 'corpus' and item.get('created_at'):
         # A memory's times show under every focus, in UTC to the second: when it
         # was saved and, when it replaced older memories, when its claim was

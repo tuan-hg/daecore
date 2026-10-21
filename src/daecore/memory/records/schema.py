@@ -219,7 +219,6 @@ class MemoryRecord:
     # boost, and foreign relevance floor. The corpus posture therefore cannot
     # change memory candidates or ordering.
     workspace_id: str | None = None
-    corroboration_count: int = 1
     correction_revision_identity: str | None = None
     # Citations this owned body asserts, materialized from its
     # ``citations_changed`` events, and the opaque token of that set.
@@ -263,7 +262,6 @@ class MemoryRecord:
             self.classifier_version,
             self.tau_version,
         )
-        self.corroboration_count = max(1, int(self.corroboration_count))
         if self.correction_revision_identity is None:
             self.correction_revision_identity = correction_revision_identity(
                 self.id,
@@ -355,7 +353,6 @@ class MemoryRecord:
             'tau_version': self.tau_version,
             'declared_types': list(self.declared_types) if self.declared_types else None,
             'workspace_id': self.workspace_id,
-            'corroboration_count': self.corroboration_count,
             'correction_revision_identity': self.correction_revision_identity,
             'citations': [dict(entry) for entry in self.citations],
             'citations_revision': self.citations_revision,
@@ -410,7 +407,6 @@ class MemoryRecord:
                 if isinstance(data.get('declared_types'), list) else None
             ),
             workspace_id=data.get('workspace_id'),
-            corroboration_count=max(1, int(data.get('corroboration_count', 1))),
             correction_revision_identity=data.get('correction_revision_identity'),
             citations=[dict(entry) for entry in (data.get('citations') or [])],
             citations_revision=data.get('citations_revision'),

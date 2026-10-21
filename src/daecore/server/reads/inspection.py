@@ -17,53 +17,58 @@ _LOG = logging.getLogger(__name__)
 
 
 def read_inspection_extras(payload: dict, *, serving) -> InspectionExtras:
-    """Best-effort creator and document-date basis for a successful inspection.
+    """Best-effort creator, document-date basis and workspace names for a successful inspection.
 
     ``serving`` is the current ServingContext. Ordinary failures return empty
     extras, preserving the successful primary read. Imported memories need no
     extra read: their source provider is already in the record metadata.
     """
-    from daecore.server.scoping import workspace_name, workspace_names
+    from daecore.memory.records.schema import workspace_origins
+    from daecore.server.scoping import origin_workspace_names, workspace_name, workspace_names
 
     record = payload.get('record')
     occurrence = payload.get('occurrence')
     named = (record or occurrence or {}).get('workspace_id')
     try:
-        workspace = workspace_name(named, workspace_names()) if named is not None else None
-    except Exception:  # noqa: BLE001 -- the name is optional enrichment too
-        workspace = None
+        metadata = (record or {}).get('metadata') or {}
+        origins = workspace_origins(named, metadata.get('corroboration_origins')) if record is not None else ()
+        names = workspace_names() if named is not None or len(origins) > 1 else {}
+        names_shown = {'workspace': workspace_name(named, names) if named is not None else None,
+                       'origin_workspaces': tuple(origin_workspace_names(origins, names))}
+    except Exception:  # noqa: BLE001 -- the names are optional enrichment too
+        names_shown = {}
     try:
         if record is not None and record['id'].startswith('mem_'):
             with serving.inspection_store() as store:
                 if store is None:
-                    return InspectionExtras(workspace=workspace)
+                    return InspectionExtras(**names_shown)
                 with store.backend.query_snapshot() as reader:
                     current = reader.get_record(record['id'])
                     if current is None:
-                        return InspectionExtras(workspace=workspace)
+                        return InspectionExtras(**names_shown)
                     from daecore.time_utils import format_time
 
                     if (current.correction_revision_identity != record.get('revision_identity')
                             or format_time(current.created_at) != record.get('created_at')):
-                        return InspectionExtras(workspace=workspace)
+                        return InspectionExtras(**names_shown)
                     creator = read_creators(reader, [record['id']]).get(record['id'], {})
                     return InspectionExtras(creator_client=_known(creator.get('client')),
-                                            creator_model=_known(creator.get('model')), workspace=workspace)
+                                            creator_model=_known(creator.get('model')), **names_shown)
         if occurrence is not None and occurrence.get('corpus_date') is not None:
             with serving.inspection_index() as conn:
                 if conn is None:
-                    return InspectionExtras(workspace=workspace)
+                    return InspectionExtras(**names_shown)
                 row = conn.execute(
                     f'SELECT corpus_date, {STORED_BASIS_SQL.format(alias="c")} AS stored_basis '
                     'FROM chunks c WHERE c.id = ?', (occurrence['id'],),
                 ).fetchone()
                 if row is not None and row['corpus_date'] == occurrence['corpus_date']:
                     return InspectionExtras(corpus_date_basis=passage_basis('corpus_date', row['stored_basis']),
-                                            workspace=workspace)
+                                            **names_shown)
     except Exception:  # noqa: BLE001 -- optional MCP enrichment cannot retract the primary evidence
         if not read_posture.active():
             _LOG.debug('inspection enrichment unavailable', exc_info=True)
-    return InspectionExtras(workspace=workspace)
+    return InspectionExtras(**names_shown)
 
 
 def _known(value) -> str | None:

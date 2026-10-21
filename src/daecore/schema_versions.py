@@ -15,9 +15,11 @@
 # SHA-256 identities are stored as 32 bytes and read as hex through virtual
 # columns. Noncurrent layouts are refused; preparation happens outside the runtime.
 #
-# Memory schema 13 binds owned identity and correction revisions to text that
+# Memory schema 14 drops the record's corroboration count; the workspaces that
+# saved identical text stay in its metadata as its origin list.
+# Memory schema 13 bound owned identity and correction revisions to text that
 # preserves case, spacing and indentation. Only newline encoding and a leading
-# BOM are ignored. Older identities require the external one-time conversion.
+# BOM are ignored. Older layouts require the external one-time conversion.
 # Each durable record incarnation has an opaque
 # identity. A re-created content-derived ``mem_`` reference can then be
 # distinguished from the historical incarnation a permanent erasure fenced,
@@ -26,6 +28,6 @@
 # is decoded.
 
 INDEX_SCHEMA_VERSION = 27
-MEMORY_SCHEMA_VERSION = 13
+MEMORY_SCHEMA_VERSION = 14
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

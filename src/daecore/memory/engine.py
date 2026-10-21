@@ -74,11 +74,9 @@ NEIGHBOR_CANDIDATES = 8
 # Soft caps so re-assertion loops cannot bloat per-record metadata: producer
 # history is durable but bounded.
 _PRODUCER_HISTORY_CAP = 32
-# Distinct corroboration origins tracked per record (workspace_id, or an
-# unattributed producer origin when no workspace resolves). Capped FIFO so a
-# record reinforced from many workspaces cannot bloat; once full, a never-seen
-# origin still bumps corroboration_count but its tag may be evicted (count is the durable signal,
-# the origin list is a bounded sample).
+# Distinct workspaces that saved a record's exact text, tracked per record.
+# Capped FIFO so a record reinforced from many workspaces cannot bloat; once
+# full, the oldest origin is evicted, so the list is a bounded sample.
 _CORROBORATION_ORIGINS_CAP = 64
 
 
@@ -259,14 +257,13 @@ class Engine:
         """
         if evidence:
             target.evidence.update(evidence)
-        # Corroboration: the content-only id collapses the same insight written
-        # across workspaces onto this one record. Count DISTINCT origin
-        # workspaces (workspace_id) that have
-        # independently written it. Increment only on a genuinely NEW origin — a
-        # same-origin re-remember must not bump it. This is an observed signal;
-        # it does NOT touch facet confidence and nothing reads it for
-        # ranking. This is the canonical live-write attribution rule, so
-        # duplicate detection and new-record creation count origins identically.
+        # Origins: the content-only id collapses the same insight written
+        # across workspaces onto this one record. Record each DISTINCT origin
+        # workspace (workspace_id) that has independently written it, once — a
+        # same-origin re-remember adds nothing. This is attribution; it does NOT
+        # touch facet confidence and nothing reads it for ranking. This is the
+        # canonical live-write attribution rule, so duplicate detection and
+        # new-record creation record origins identically.
         # Origin = the workspace the writing request resolved to, threaded in
         # from that request, so a re-remember from repo B is attributed to B
         # while a concurrent write from repo A is attributed to A. A caller
@@ -285,9 +282,6 @@ class Engine:
                 if first_origin is not None:
                     seen_origins.append(first_origin)
             if incoming_origin not in seen_origins:
-                target.corroboration_count = (
-                    max(1, int(target.corroboration_count)) + 1
-                )
                 seen_origins.append(incoming_origin)
                 if len(seen_origins) > _CORROBORATION_ORIGINS_CAP:
                     seen_origins = seen_origins[-_CORROBORATION_ORIGINS_CAP:]

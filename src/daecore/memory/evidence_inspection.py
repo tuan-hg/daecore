@@ -50,7 +50,7 @@ from daecore.storage.database import DB_ERRORS
 from daecore.storage.index.chunk_projection import decode_content_types, decode_posteriors
 from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 7
+INSPECTION_SCHEMA_VERSION = 8
 
 _EVENTS_PAGE_MAX = 200
 _EVENTS_PAGE_DEFAULT = 50
@@ -224,8 +224,6 @@ def _record_payload(record: MemoryRecord) -> dict[str, Any]:
         'first_recorded_at': _time(first_recorded_at(record)) if record.created_at else None,
         'updated_at': _time(record.updated_at),
         'invalid_at': _time(record.invalid_at),
-        **({'corroboration_count': record.corroboration_count}
-           if record.corroboration_count > 1 else {}),
         'linked_memory_ids': list(record.linked_memory_ids),
         'provenance': dict(record.evidence),
         'citations': [dict(entry) for entry in record.citations],

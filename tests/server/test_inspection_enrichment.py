@@ -85,6 +85,23 @@ def test_optional_enrichment_failures_and_imports_need_no_success_fallback():
     assert len(calls) == 2
 
 
+def test_a_memory_saved_from_several_workspaces_names_them_even_when_other_reads_fail(monkeypatch):
+    from daecore.server import scoping
+
+    def unavailable():
+        raise OSError('reader unavailable')
+
+    monkeypatch.setattr(scoping, 'workspace_names', lambda: {'ws-a': 'alpha', 'ws-b': 'beta'})
+    serving = SimpleNamespace(inspection_store=unavailable)
+
+    def extras(origins):
+        record = {'id': mem_ref(), 'workspace_id': 'ws-b', 'metadata': {'corroboration_origins': origins}}
+        return read_inspection_extras({'record': record}, serving=serving)
+
+    assert extras(['ws-b', 'ws-a']) == InspectionExtras(workspace='beta', origin_workspaces=('alpha', 'beta'))
+    assert extras(['ws-b']) == InspectionExtras(workspace='beta')
+
+
 @pytest.mark.parametrize('basis,expected', [('dated_in_document', 'dated_in_document'),
                                            ('last_committed', 'last_committed'), (None, 'unknown'), ('other', 'unknown')])
 def test_passage_basis_uses_the_read_only_index_and_shared_dating(monkeypatch, basis, expected):

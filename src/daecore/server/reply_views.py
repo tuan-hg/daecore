@@ -35,13 +35,15 @@ _CITATION_FIELDS = ('edge_id', 'target_id', 'source_quote', 'source_span', 'targ
 
 @dataclass(frozen=True)
 class InspectionExtras:
-    """Optional MCP enrichment. Only immutable, observed scalar facts cross here."""
+    """Optional MCP enrichment. Only immutable, observed facts cross here: scalars and tuples of names."""
 
     creator_client: str | None = None
     creator_model: str | None = None
     corpus_date_basis: str | None = None
     # The inspected item's workspace, by public name.
     workspace: str | None = None
+    # The workspaces that saved a memory's exact text, by public name, when more than one did.
+    origin_workspaces: tuple[str, ...] = ()
 
 
 class IncludeError(ValueError):
@@ -93,7 +95,7 @@ class MemoryInspectionView(_EvidenceView, total=False):
     classification: str
     current: bool
     invalid_at: str
-    corroboration_count: int
+    origin_workspaces: list[str]
     linked_memory_ids: list[str]
     citations: list[dict[str, Any]]
     citations_revision: str
@@ -274,7 +276,8 @@ def _events(section: dict, *, notes: list[dict], citations: list[dict]) -> dict:
 def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtras) -> dict:
     record = payload['record']
     owned = record['id'].startswith('mem_')
-    view = {**_non_null(record, ('id', 'content', 'created_at', 'corroboration_count')),
+    view = {**_non_null(record, ('id', 'content', 'created_at')),
+            **({'origin_workspaces': list(extras.origin_workspaces)} if extras.origin_workspaces else {}),
             'roles': inspection_roles(payload)}
     # Shown only when corrections carried an earlier claim than the record itself.
     if record.get('first_recorded_at') not in (None, record.get('created_at')):

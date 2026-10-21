@@ -32,10 +32,11 @@ from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import sql_contract_tokens
 
-# Store 16 requires payload 13 and its exact-text owned identity/revision rules.
-# Unused predecessor tables are absent. Intermediate development layouts are
-# not supported store formats; one-time preparation is external to the runtime.
-ENCRYPTED_SCHEMA_VERSION = 16
+# Store 17 requires payload 14, whose records carry no corroboration count, and
+# keeps store 16's exact-text owned identity/revision rules. Unused predecessor
+# tables are absent. Intermediate development layouts are not supported store
+# formats; one-time preparation is external to the runtime.
+ENCRYPTED_SCHEMA_VERSION = 17
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
