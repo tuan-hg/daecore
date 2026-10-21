@@ -13,6 +13,7 @@ schema cannot say, such as date order.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Annotated, Literal, NotRequired, TypedDict
 
 from pydantic import ConfigDict, Field, with_config
@@ -110,17 +111,21 @@ Model = Annotated[str | None, Field(description=(
     'evidence; both are kept as provenance, never treated as verified identity.'
 ))]
 
-Citations = Annotated[list[Citation] | None, Field(description=(
+_CITATIONS = (
     'Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a '
     'read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional '
     '`target_quote` (unambiguous source words, without added display titles). Without a target quote, `mem_` '
     'cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A '
     'records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a '
     'link, never proof.'
-))]
+)
+Citations = Annotated[list[Citation] | None, Field(description=_CITATIONS)]
+# A strict tool's list: every argument is sent, and an empty one cites nothing.
+CitationList = Annotated[Sequence[Citation], Field(description=_CITATIONS)]
 
 __all__ = [
-    'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'Citation', 'CitationStatus', 'Citations',
+    'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'Citation', 'CitationList', 'CitationStatus',
+    'Citations',
     'ContributionAction', 'ContributionFilter', 'Facet', 'Filters', 'Focus', 'GroupDimension', 'IdPrefix',
     'InspectSection', 'Lifecycle', 'LinkDirection', 'LinkType', 'LinksFilter', 'MatchMode', 'Model', 'Order',
     'RecordState', 'StatsSection', 'Tier', 'Workspaces',

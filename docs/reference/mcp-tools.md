@@ -968,6 +968,7 @@ could not be read is null.
 {
   "additionalProperties": false,
   "properties": {},
+  "required": [],
   "type": "object"
 }
 ```
@@ -1030,38 +1031,31 @@ Read-only: no lifecycle credit, model or generated summary.
         }
       ],
       "default": null,
-      "description": "With include: [\"events\"], the previous events.continuation; with links: true, links.continuation. Keep the id and options unchanged. Omit to start. An evidence cursor requires events in include."
+      "description": "With include: [\"events\"], the previous events.continuation; with links: true, links.continuation. Keep the id and options unchanged. Null to start. An evidence cursor requires events in include."
     },
     "id": {
       "description": "An id a read tool returned: `mem_`, `imp_` or `corp_`, or with links also `doc_`. The short form shown works, as does any unique prefix of at least 8 characters after the underscore.",
       "type": "string"
     },
     "include": {
-      "anyOf": [
-        {
-          "items": {
-            "enum": [
-              "events",
-              "delivered_queries",
-              "scores",
-              "lineage",
-              "lifecycle",
-              "hashes",
-              "bodies",
-              "provenance",
-              "context",
-              "occurrence"
-            ],
-            "type": "string"
-          },
-          "type": "array"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Optional distinct section names; omitted sections are listed in more. Memory: events (this page's projected history, total and continuation); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels, declarations and classifier identities); lineage (revision references with each predecessor's active notes, correction, authors and archived notes); lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, at most 32 predecessors); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. more counts list entries, text characters or object fields; events and delivered_queries count rows, bodies counts available referenced bodies. Keep events included when continuing its page. With links: true omit include. Duplicates or names from the other lane are invalid_request."
+      "default": [],
+      "description": "Distinct section names, [] for none; sections left out are listed in more. Memory: events (this page's projected history, total and continuation); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels, declarations and classifier identities); lineage (revision references with each predecessor's active notes, correction, authors and archived notes); lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, at most 32 predecessors); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. more counts list entries, text characters or object fields; events and delivered_queries count rows, bodies counts available referenced bodies. Keep events included when continuing its page. With links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
+      "items": {
+        "enum": [
+          "events",
+          "delivered_queries",
+          "scores",
+          "lineage",
+          "lifecycle",
+          "hashes",
+          "bodies",
+          "provenance",
+          "context",
+          "occurrence"
+        ],
+        "type": "string"
+      },
+      "type": "array"
     },
     "links": {
       "default": false,
@@ -1089,7 +1083,11 @@ Read-only: no lifecycle credit, model or generated summary.
     }
   },
   "required": [
-    "id"
+    "id",
+    "include",
+    "cursor",
+    "links",
+    "workspaces"
   ],
   "type": "object"
 }
@@ -1310,44 +1308,34 @@ Errors report `retryable`; follow any recovery guidance they give.
   "additionalProperties": false,
   "properties": {
     "focus": {
-      "anyOf": [
-        {
-          "enum": [
-            "general",
-            "decision",
-            "constraint",
-            "mechanism",
-            "procedure",
-            "trap"
-          ],
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
+      "default": "general",
+      "description": "Presentation only: changes neither the ranking nor source wording, so do not repeat a query under other focuses. `general` (default) or one of `decision`, `constraint`, `mechanism`, `procedure`, `trap`. Each item's `roles` are the classifier's labels, strongest first: `observation` when none applies, null when the current classifier has not scored it (unknown, not absent). A focus adds `focus_strength`, its label's stored score, where the classifier's broader label names the focus; without that label in `roles` it is a possible match. A label marks what a passage does, not that it is true or complete. How to read each: `general`: Use the evidence and its source; labels and past use do not establish truth. `decision`: Read for the choice, stated reasons and alternatives. `corrected` marks memories that replaced earlier ones; their `correction` names what they replace and any recorded reason, and inspect shows the history. `constraint`: Check what the requirement applies to, its source and exceptions before treating it as binding. `mechanism`: Trace inputs, behavior and dependencies. Trap labels point to passages that may describe failure conditions. `procedure`: Read prerequisites, steps, checks and recovery in each source's own order: a section path places a passage in its file, and passages from different files form no sequence. Constraint and trap labels flag related conditions, not verified instructions. `trap`: Separate trigger, symptom and cause from the documented fix. Mechanism and procedure labels mark related explanations or actions, not a verified cause or fix.",
+      "enum": [
+        "general",
+        "decision",
+        "constraint",
+        "mechanism",
+        "procedure",
+        "trap"
       ],
-      "default": null,
-      "description": "Presentation only: changes neither the ranking nor source wording, so do not repeat a query under other focuses. Omit for `general`, or one of `decision`, `constraint`, `mechanism`, `procedure`, `trap`. Each item's `roles` are the classifier's labels, strongest first: `observation` when none applies, null when the current classifier has not scored it (unknown, not absent). A focus adds `focus_strength`, its label's stored score, where the classifier's broader label names the focus; without that label in `roles` it is a possible match. A label marks what a passage does, not that it is true or complete. How to read each: `general`: Use the evidence and its source; labels and past use do not establish truth. `decision`: Read for the choice, stated reasons and alternatives. `corrected` marks memories that replaced earlier ones; their `correction` names what they replace and any recorded reason, and inspect shows the history. `constraint`: Check what the requirement applies to, its source and exceptions before treating it as binding. `mechanism`: Trace inputs, behavior and dependencies. Trap labels point to passages that may describe failure conditions. `procedure`: Read prerequisites, steps, checks and recovery in each source's own order: a section path places a passage in its file, and passages from different files form no sequence. Constraint and trap labels flag related conditions, not verified instructions. `trap`: Separate trigger, symptom and cause from the documented fix. Mechanism and procedure labels mark related explanations or actions, not a verified cause or fix."
+      "type": "string"
     },
     "id_prefix": {
-      "anyOf": [
-        {
-          "items": {
-            "enum": [
-              "mem_",
-              "imp_",
-              "corp_"
-            ],
-            "type": "string"
-          },
-          "type": "array"
-        },
-        {
-          "type": "null"
-        }
+      "default": [
+        "mem_",
+        "imp_",
+        "corp_"
       ],
-      "default": null,
-      "description": "Omit for every kind. Distinct kinds to search and rank, by the id prefix items carry: `mem_` owned memory, `imp_` imported memory, `corp_` source passages; without `corp_` leave workspaces at `current`."
+      "description": "Distinct kinds to search and rank, by the id prefix items carry (default all three): `mem_` owned memory, `imp_` imported memory, `corp_` source passages; without `corp_` leave workspaces at `current`.",
+      "items": {
+        "enum": [
+          "mem_",
+          "imp_",
+          "corp_"
+        ],
+        "type": "string"
+      },
+      "type": "array"
     },
     "query": {
       "description": "One short natural-language evidence question of at most about 80 words, such as \"Why was this retry limit chosen?\"; a longer one is refused. Include a known condition when it changes the answer; avoid speculative alternatives or long lists of terms.",
@@ -1363,7 +1351,7 @@ Errors report `retryable`; follow any recovery guidance they give.
         }
       ],
       "default": null,
-      "description": "Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or after it, a memory by the day it was saved and a passage by its own or its document's date; an undated passage falls outside."
+      "description": "Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or after it, a memory by the day it was saved and a passage by its own or its document's date; an undated passage falls outside. Null for none."
     },
     "recorded_to": {
       "anyOf": [
@@ -1375,7 +1363,7 @@ Errors report `retryable`; follow any recovery guidance they give.
         }
       ],
       "default": null,
-      "description": "Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or before it, read as `recorded_from` is."
+      "description": "Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or before it, read as `recorded_from` is. Null for none."
     },
     "workspaces": {
       "anyOf": [
@@ -1398,7 +1386,12 @@ Errors report `retryable`; follow any recovery guidance they give.
     }
   },
   "required": [
-    "query"
+    "query",
+    "focus",
+    "workspaces",
+    "id_prefix",
+    "recorded_from",
+    "recorded_to"
   ],
   "type": "object"
 }
@@ -1517,48 +1510,43 @@ fix.
   "additionalProperties": false,
   "properties": {
     "citations": {
-      "anyOf": [
-        {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "source_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "target_id": {
+      "default": [],
+      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles). Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "source_quote": {
+            "anyOf": [
+              {
                 "type": "string"
               },
-              "target_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+              {
+                "type": "null"
               }
-            },
-            "required": [
-              "target_id"
-            ],
-            "type": "object"
+            ]
           },
-          "type": "array"
+          "target_id": {
+            "type": "string"
+          },
+          "target_quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
         },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles). Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof."
+        "required": [
+          "target_id",
+          "source_quote",
+          "target_quote"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
     "content": {
       "description": "The memory body: coherent free-form prose, leading with the claim, then its reason and any condition that limits it; add a date only when the decision predates the write.",
@@ -1578,7 +1566,8 @@ fix.
   },
   "required": [
     "content",
-    "model"
+    "model",
+    "citations"
   ],
   "type": "object"
 }
@@ -1667,7 +1656,7 @@ discussed. For a claim that is still right but needs context use
 `merge_memories`. Only owned `mem_` memory: imported `imp_` memory and
 `corp_` passages change at their source.
 
-Omit `new_content` to retire the memory from recall; give it to author a
+Leave `new_content` null to retire the memory from recall; give it to author a
 corrected record that replaces the target and carries on its authorship.
 A new replacement starts with only the `citations` given, none inherited;
 if existing memory is reused, its own citations remain too.
@@ -1723,7 +1712,9 @@ whether to retry or what to fix.
               }
             },
             "required": [
-              "target_id"
+              "target_id",
+              "source_quote",
+              "target_quote"
             ],
             "type": "object"
           },
@@ -1765,57 +1756,55 @@ whether to retry or what to fix.
         }
       ],
       "default": null,
-      "description": "The corrected body. Give it to replace the memory; omit it to retire a claim that is simply wrong."
+      "description": "The corrected body. Give it to replace the memory; leave it null to retire a claim that is simply wrong."
     },
     "reason_citations": {
-      "anyOf": [
-        {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "source_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "target_id": {
+      "default": [],
+      "description": "Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must occur once in the reason. Kept on the correction, never on the new body.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "source_quote": {
+            "anyOf": [
+              {
                 "type": "string"
               },
-              "target_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
+              {
+                "type": "null"
               }
-            },
-            "required": [
-              "target_id"
-            ],
-            "type": "object"
+            ]
           },
-          "type": "array"
+          "target_id": {
+            "type": "string"
+          },
+          "target_quote": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
         },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must occur once in the reason. Kept on the correction, never on the new body."
+        "required": [
+          "target_id",
+          "source_quote",
+          "target_quote"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     }
   },
   "required": [
     "id",
     "correction_reason",
-    "model"
+    "model",
+    "new_content",
+    "citations",
+    "reason_citations"
   ],
   "type": "object"
 }

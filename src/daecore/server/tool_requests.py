@@ -21,6 +21,7 @@ from daecore.relay_support import protocol
 from daecore.server import content_access, tool_audit, tool_runtime
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
+from daecore.server.tool_inventory import STRICT_MCP_TOOL_NAMES
 
 # Armed ONLY by the daemon serve path (boot.common_boot). CLI, direct
 # in-process, and test callers run tools against stubbed or fast-loading
@@ -172,9 +173,11 @@ class ToolRequestMiddleware:
 _DATA_KEYWORDS = frozenset({'default', 'enum', 'const', 'examples', 'required'})
 
 
-def _served_schema(schema: dict) -> dict:
+def _served_schema(schema: dict, *, strict: bool = False) -> dict:
     """``schema`` as hosts receive it: each local ``$ref`` replaced by its
     definition, and without the titles that only repeat a property's name.
+    ``strict`` lists every property of every object as required, as strict
+    tool mode demands; the tool still accepts an omitted one at its default.
 
     Several hosts resolve references poorly or not at all, and every byte of
     a tool list is sent with each model request. No argument type refers to
@@ -197,13 +200,15 @@ def _served_schema(schema: dict) -> dict:
             else:
                 shown[key] = value if key in _DATA_KEYWORDS else resolve(value, path)
         reference = node.get('$ref')
-        if reference is None:
-            return shown
-        name = reference.removeprefix('#/$defs/')
-        if name == reference or name not in definitions or name in path:
-            raise RuntimeError(f'argument schema reference {reference!r} cannot be inlined')
-        # Keys beside the reference, such as its description, describe this use.
-        return {**resolve(definitions[name], (*path, name)), **shown}
+        if reference is not None:
+            name = reference.removeprefix('#/$defs/')
+            if name == reference or name not in definitions or name in path:
+                raise RuntimeError(f'argument schema reference {reference!r} cannot be inlined')
+            # Keys beside the reference, such as its description, describe this use.
+            shown = {**resolve(definitions[name], (*path, name)), **shown}
+        if strict and 'properties' in shown:
+            shown['required'] = list(shown['properties'])
+        return shown
 
     return resolve(schema, ())
 
@@ -229,7 +234,7 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
             raise RuntimeError(f'MCPServer tool {name!r} has no argument model')
         model.model_config['extra'] = 'forbid'
         model.model_rebuild(force=True)
-        parameters = _served_schema(model.model_json_schema(by_alias=True))
+        parameters = _served_schema(model.model_json_schema(by_alias=True), strict=name in STRICT_MCP_TOOL_NAMES)
         if parameters.get('additionalProperties') is not False:
             raise RuntimeError(
                 f'MCPServer tool {name!r} did not reject unknown arguments'

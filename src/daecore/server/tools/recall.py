@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from typing import Annotated
 
 from mcp.server.mcpserver import Context
@@ -10,6 +11,7 @@ from pydantic import Field
 from daecore import read_posture
 
 # mcp is bound before tools is imported
+from daecore.memory.filtering import ID_PREFIXES
 from daecore.retrieval.presentation import FOCUS_PROFILES
 from daecore.server.attribution import extract_agent_attribution
 from daecore.server.attribution import request_cwd as extract_request_cwd
@@ -135,28 +137,29 @@ def recall(
         'limit chosen?"; a longer one is refused. Include a known condition when it changes the answer; avoid '
         'speculative alternatives or long lists of terms.'
     ))],
-    focus: Annotated[Focus | None, Field(description=(
+    focus: Annotated[Focus, Field(description=(
         'Presentation only: changes neither the ranking nor source wording, so do not repeat a '
-        'query under other focuses. Omit for `general`, or one of `decision`, `constraint`, `mechanism`, '
+        'query under other focuses. `general` (default) or one of `decision`, `constraint`, `mechanism`, '
         "`procedure`, `trap`. Each item's `roles` are the classifier's labels, strongest first: "
         '`observation` when none applies, null when the current classifier has not scored it (unknown, '
         "not absent). A focus adds `focus_strength`, its label's stored score, where the classifier's "
         'broader label names the focus; without that label in `roles` it is a possible match. A label marks '
         'what a passage does, not that it is true or complete. How to read each: '
         + ' '.join(f'`{name}`: {profile["guide"]}' for name, profile in FOCUS_PROFILES.items())
-    ))] = None,
+    ))] = 'general',
     workspaces: Workspaces = 'current',
-    id_prefix: Annotated[list[IdPrefix] | None, Field(description=(
-        'Omit for every kind. Distinct kinds to search and rank, by the id prefix items carry: `mem_` owned '
+    id_prefix: Annotated[Sequence[IdPrefix], Field(description=(
+        'Distinct kinds to search and rank, by the id prefix items carry (default all three): `mem_` owned '
         'memory, `imp_` imported memory, `corp_` source passages; without `corp_` leave workspaces at '
         '`current`.'
-    ))] = None,
+    ))] = ID_PREFIXES,
     recorded_from: Annotated[str | None, Field(description=(
         'Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or after it, a memory by the day it was saved '
-        "and a passage by its own or its document's date; an undated passage falls outside."
+        "and a passage by its own or its document's date; an undated passage falls outside. Null for none."
     ))] = None,
     recorded_to: Annotated[str | None, Field(description=(
-        'Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or before it, read as `recorded_from` is.'
+        'Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or before it, read as `recorded_from` is. '
+        'Null for none.'
     ))] = None,
     ctx: Context | None = None,
 ) -> RecallPacket:

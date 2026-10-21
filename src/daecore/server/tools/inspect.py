@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from typing import Annotated, Literal
 
 from mcp.server.mcpserver import Context
@@ -32,8 +33,8 @@ def inspect(
         'An id a read tool returned: `mem_`, `imp_` or `corp_`, or with links also `doc_`. The short form shown '
         'works, as does any unique prefix of at least 8 characters after the underscore.'
     ))],
-    include: Annotated[list[InspectSection] | None, Field(description=(
-        'Optional distinct section names; omitted sections are listed in more. Memory: events (this page\'s '
+    include: Annotated[Sequence[InspectSection], Field(description=(
+        'Distinct section names, [] for none; sections left out are listed in more. Memory: events (this page\'s '
         'projected history, total and continuation); delivered_queries (recent completed response deliveries, '
         'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels, declarations and '
         'classifier identities); lineage (revision references with each predecessor\'s active notes, correction, '
@@ -43,12 +44,12 @@ def inspect(
         'and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence '
         '(source occurrence details), scores. more counts list entries, text characters or object fields; '
         'events and delivered_queries count rows, bodies counts available referenced bodies. Keep events '
-        'included when continuing its page. With links: true omit include. Duplicates or names from the other '
-        'lane are invalid_request.'
-    ))] = None,
+        'included when continuing its page. With links: true leave it empty. Duplicates or names from the '
+        'other lane are invalid_request.'
+    ))] = (),
     cursor: Annotated[str | None, Field(description=(
         'With include: ["events"], the previous events.continuation; with links: true, links.continuation. Keep '
-        'the id and options unchanged. Omit to start. An evidence cursor requires events in include.'
+        'the id and options unchanged. Null to start. An evidence cursor requires events in include.'
     ))] = None,
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
@@ -116,12 +117,12 @@ def inspect(
         return result
 
     try:
-        sections = validate_include('inspect', include, id)
+        sections = validate_include('inspect', None if include is None else list(include), id)
     except IncludeError as exc:
         return refused(str(exc), 'name only sections this id accepts')
     if links:
-        if include is not None:
-            return refused('include does not apply with links: true', 'omit include for the link view')
+        if include:
+            return refused('include does not apply with links: true', 'leave include empty for the link view')
         return _inspect_links(id, cursor=cursor, workspaces=workspaces, ctx=ctx, started=t0)
     if cursor is not None and 'events' not in sections:
         return refused('a cursor continues the events section', 'pass include: ["events"] with the cursor')

@@ -484,6 +484,13 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
     assert [entry['target_id'] for entry in tool.store.get(record.id).citations] == [GUIDE_ID]
 
 
+def test_the_link_view_takes_an_empty_include_and_refuses_a_named_section(tool):
+    # A strict caller sends every argument, so an empty include means none.
+    assert _links(tool, INSTALL, include=[])['ok']
+    refused = shown_packet(tool.inspect(id=INSTALL, links=True, include=['events'], workspaces='all'))
+    assert (refused['ok'], refused['code']) == (False, 'invalid_request')
+
+
 def test_inspection_pages_the_links_of_a_heavily_cited_heading(tool):
     citing = _citing(tool, 40)
     first = _links(tool, INSTALL)['inspection']['links']

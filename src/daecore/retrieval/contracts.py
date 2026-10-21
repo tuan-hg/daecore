@@ -459,7 +459,9 @@ class RetrievalRequest:
             if (not isinstance(prefixes, list | tuple) or not prefixes
                     or any(prefix not in ID_PREFIXES for prefix in prefixes) or len(set(prefixes)) != len(prefixes)):
                 raise RetrievalContractError('id_prefix must be a nonempty subset of mem_, imp_, corp_')
-            object.__setattr__(self, 'id_prefix', tuple(prefix for prefix in ID_PREFIXES if prefix in prefixes))
+            chosen = tuple(prefix for prefix in ID_PREFIXES if prefix in prefixes)
+            # Every kind has one spelling, whether named in full or left out.
+            object.__setattr__(self, 'id_prefix', None if chosen == ID_PREFIXES else chosen)
         if not isinstance(self.include_bodies, bool):
             raise RetrievalContractError('include_bodies must be a boolean')
         if self.focus not in FOCUS_VALUES:

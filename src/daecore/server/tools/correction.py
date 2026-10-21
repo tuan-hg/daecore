@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import functools
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Annotated, get_args
 
@@ -132,13 +133,14 @@ def supersede_memory(
     ))],
     model: Model,
     new_content: Annotated[str | None, Field(description=(
-        'The corrected body. Give it to replace the memory; omit it to retire a claim that is simply wrong.'
+        'The corrected body. Give it to replace the memory; leave it null to retire a claim that is simply '
+        'wrong.'
     ))] = None,
     citations: Citations = None,
-    reason_citations: Annotated[list[Citation] | None, Field(description=(
+    reason_citations: Annotated[Sequence[Citation], Field(description=(
         'Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must '
         'occur once in the reason. Kept on the correction, never on the new body.'
-    ))] = None,
+    ))] = (),
     ctx: Context | None = None,
 ) -> CorrectionPacket:
     """Correct an owned memory whose core claim is wrong or stale, by retiring or replacing it.
@@ -150,7 +152,7 @@ def supersede_memory(
     `merge_memories`. Only owned `mem_` memory: imported `imp_` memory and
     `corp_` passages change at their source.
 
-    Omit `new_content` to retire the memory from recall; give it to author a
+    Leave `new_content` null to retire the memory from recall; give it to author a
     corrected record that replaces the target and carries on its authorship.
     A new replacement starts with only the `citations` given, none inherited;
     if existing memory is reused, its own citations remain too.
@@ -194,7 +196,8 @@ def supersede_memory(
     citations, refusal = _admit_citations(packet, citations, name='citations')
     if refusal is not None:
         return refusal
-    reason_citations, refusal = _admit_citations(packet, reason_citations, name='reason_citations')
+    reason_citations, refusal = _admit_citations(
+        packet, None if reason_citations is None else list(reason_citations), name='reason_citations')
     if refusal is not None:
         return refusal
     if citations and not (isinstance(new_content, str) and new_content.strip()):
@@ -260,7 +263,7 @@ def supersede_memory(
         if prospective_id == target.id:
             return _failed(packet, 'identical_content', (
                 "new_content is identical to the target memory. Change it, "
-                "or omit new_content to retire the memory instead."
+                "or leave new_content null to retire the memory instead."
             ))
         refusal = _check_replacement(
             packet, store, citations=citations,
@@ -453,7 +456,8 @@ def merge_memories(
     citations, refusal = _admit_citations(packet, citations, name='citations')
     if refusal is not None:
         return refusal
-    reason_citations, refusal = _admit_citations(packet, reason_citations, name='reason_citations')
+    reason_citations, refusal = _admit_citations(
+        packet, None if reason_citations is None else list(reason_citations), name='reason_citations')
     if refusal is not None:
         return refusal
 

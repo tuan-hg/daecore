@@ -29,7 +29,7 @@ from daecore.server.packets import (
     remember_packet,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import Citations, Model
+from daecore.server.tools._arguments import CitationList, Citations, Model
 from daecore.server.tools._evidence import corpus_citation_resolver
 
 logger = logging.getLogger(__name__)
@@ -50,7 +50,7 @@ def remember(
         'that limits it; add a date only when the decision predates the write.'
     ))],
     model: Model,
-    citations: Citations = None,
+    citations: CitationList = (),
     ctx: Context | None = None,
 ) -> RememberPacket:
     """Save a settled decision or verified finding that future work would reuse.
@@ -106,7 +106,7 @@ def remember(
     except InvalidModelDeclaration as exc:
         return _remember_failed('invalid_model', f'REFUSED [invalid_model]: {exc}')
     try:
-        requested_citations = normalize_citation_inputs(citations)
+        requested_citations = normalize_citation_inputs(None if citations is None else list(citations))
     except CitationError as exc:
         return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')
     # Write provenance comes from the SAME per-request working directory the

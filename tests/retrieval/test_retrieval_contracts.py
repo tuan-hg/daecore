@@ -96,6 +96,9 @@ def test_id_prefix_names_kinds_in_one_order_and_refuses_anything_else(tmp_path) 
     assert not request.searches_corpus
     assert RetrievalRequest.search('query', id_prefix=['imp_'], cwd=str(tmp_path)).memory_prefixes == ('imp_',)
     assert RetrievalRequest.search('query', cwd=str(tmp_path)).searches_corpus
+    # Every kind has one spelling: a strict caller names all three, others leave it out.
+    named = RetrievalRequest.search('query', id_prefix=['corp_', 'imp_', 'mem_'], cwd=str(tmp_path))
+    assert named == RetrievalRequest.search('query', cwd=str(tmp_path)) and named.id_prefix is None
     for prefixes in ([], ['doc_'], ['mem_', 'mem_'], 'mem_'):
         with pytest.raises(RetrievalContractError, match='nonempty subset'):
             RetrievalRequest.search('query', id_prefix=prefixes, cwd=str(tmp_path))
