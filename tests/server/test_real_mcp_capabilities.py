@@ -62,8 +62,9 @@ def test_catalog_drift_does_not_break_real_server_import(tmp_path) -> None:
         "broken = dataclasses.replace(declarations[0], agent_capabilities=())\n"
         "builtin.builtin_feature_declarations = lambda: (broken, *declarations[1:])\n"
         "from daecore.server import application as server\n"
+        "from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES\n"
         "assert 'DAECORE CAPABILITY MAP UNAVAILABLE' in server.mcp.instructions\n"
-        "assert len(server.mcp._tool_manager.list_tools()) == 14\n"
+        "assert {tool.name for tool in server.mcp._tool_manager.list_tools()} == PUBLIC_MCP_TOOL_NAMES\n"
         "print('OK')\n"
     )
     env = os.environ.copy()
