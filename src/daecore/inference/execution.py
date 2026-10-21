@@ -63,7 +63,7 @@ class AcceleratorError(RuntimeError):
         if self.code == 'gpu_capacity_unknown':
             return 'Retry with one row while GPU memory measurements are unavailable.'
         if self.code in {'gpu_memory_insufficient', 'gpu_allocation_failed'}:
-            return 'Free GPU memory or wait for GPU work to finish, then retry.'
+            return 'Retry shortly, once other GPU work finishes; if it persists, the operator frees GPU memory.'
         if self.code in {'gpu_queue_timeout', 'gpu_availability_timeout', 'gpu_cooling'}:
             return 'Retry shortly; GPU work is queued.'
         return 'Retry when GPU availability recovers. Check health if the failure persists.'

@@ -329,3 +329,9 @@ def test_accelerator_errors_preserve_diagnosis_when_copied_or_serialized():
         for restored in (copy.copy(error), copy.deepcopy(error), pickle.loads(pickle.dumps(error))):
             assert type(restored) is type(error)
             assert restored.__dict__ == error.__dict__ and restored.args == error.args
+
+
+@pytest.mark.parametrize('code', ['gpu_memory_insufficient', 'gpu_allocation_failed'])
+def test_a_gpu_memory_refusal_tells_the_agent_to_retry_and_leaves_freeing_memory_to_the_operator(code):
+    recovery = AcceleratorError(code, provider=GPU, operation='embed').recovery
+    assert recovery.startswith('Retry shortly') and 'the operator frees GPU memory' in recovery
