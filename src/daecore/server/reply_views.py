@@ -22,7 +22,7 @@ from typing import Any, TypedDict
 
 from daecore.memory.records.contracts import forgotten_count
 from daecore.retrieval.presentation import evidence_roles
-from daecore.server.reads.dating import FIRST_INDEXED, passage_basis
+from daecore.server.reads.dating import passage_basis
 
 _ENVELOPE = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
 _MEMORY_SECTIONS = ('events', 'delivered_queries', 'scores', 'lineage', 'lifecycle', 'hashes', 'bodies', 'provenance')
@@ -123,10 +123,7 @@ class PassageInspectionView(_EvidenceView, total=False):
     date_basis: str
     corpus_date: str
     corpus_date_basis: str
-    created_at: str
-    created_at_basis: str
-    updated_at: str
-    updated_at_basis: str
+    revision_first_seen_at: str
     context: dict[str, Any]
     hashes: dict[str, Any]
     occurrence: dict[str, Any]
@@ -373,13 +370,16 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
     view['roles'] = inspection_roles(payload)
     if occurrence.get('corpus_state') == 'sealed':
         view['archived'] = True
-    for key in ('date', 'corpus_date', 'created_at', 'updated_at'):
+    for key in ('date', 'corpus_date'):
         if occurrence.get(key) is not None:
             view[key] = occurrence[key]
-            basis = (extras.corpus_date_basis if key == 'corpus_date'
-                     else passage_basis('date', None) if key == 'date' else FIRST_INDEXED)
+            basis = extras.corpus_date_basis if key == 'corpus_date' else passage_basis('date', None)
             if basis is not None:
                 view[key + '_basis'] = basis
+    # When the index first saw this revision of the source; its other index
+    # time restarts with every rebuild, so it dates nothing and is left out.
+    if occurrence.get('updated_at') is not None:
+        view['revision_first_seen_at'] = occurrence['updated_at']
     detail = {key: occurrence[key] for key in (
         'origin', 'origin_subtype', 'governance', 'corpus_state', 'parent_id',
         'passage_ordinal', 'passage_count', 'title', 'source') if key in occurrence}

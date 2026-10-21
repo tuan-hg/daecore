@@ -95,7 +95,7 @@ def passage_packet():
         'occurrence': {'id': corp_ref('passage'), 'content': 'Title\nHeading\nThe whole passage.',
                        'source_path': 'docs/a.md', 'section_path': 'Heading', 'workspace_root': 'C:/work',
                        'date': '2026-01-01', 'corpus_date': '2025-12-31',
-                       'created_at': _AT.isoformat(), 'updated_at': _AT.isoformat(),
+                       'created_at': '2026-03-01T00:00:00+00:00', 'updated_at': _AT.isoformat(),
                        'workspace_id': 'ws-a', 'origin': 'authored', 'governance': 'source',
                        'corpus_state': 'live', 'parent_id': None, 'passage_ordinal': 0, 'passage_count': 1,
                        'title': 'Title', 'source': 'docs', 'identities': {'passage_content_hash': 'a' * 64},
@@ -243,7 +243,9 @@ def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
     assert result['occurrence']['workspace_root'] == 'C:/work' and 'workspace_root' not in result
     assert result['source_path'] == 'docs/a.md'
     assert result['date_basis'] == 'dated_in_document' and result['corpus_date_basis'] == 'last_committed'
-    assert result['created_at_basis'] == result['updated_at_basis'] == 'first_indexed'
+    # A rebuild restarts the index's own time; only the revision's first sighting is shown.
+    assert result['revision_first_seen_at'] == _AT.isoformat()
+    assert not {'created_at', 'updated_at', 'created_at_basis', 'updated_at_basis'} & result.keys()
     assert result['occurrence']['passage_ordinal'] == 0
     assert result['scores']['declared_by'] == 'frontmatter'
     packet['inspection']['occurrence']['workspace_root'] = None
