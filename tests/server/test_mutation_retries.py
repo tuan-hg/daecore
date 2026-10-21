@@ -48,16 +48,16 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
     second = store.remember('A distinct retained fact supplies another correction target.').record
     parameters = {
         'remember': {'content': 'A separately authored durable constraint.'},
-        'annotate_memory': {'target_memory_id': first.id, 'content': 'Applies to background workers too.'},
-        'supersede_memory': {'target_memory_id': first.id, 'correction_reason': 'The limit changed.',
+        'annotate_memory': {'id': first.id, 'content': 'Applies to background workers too.'},
+        'supersede_memory': {'id': first.id, 'correction_reason': 'The limit changed.',
                              'new_content': 'The corrected retry budget is bounded by elapsed time.'},
-        'merge_memories': {'target_memory_ids': [first.id, second.id], 'correction_reason': 'One coherent constraint.',
+        'merge_memories': {'ids': [first.id, second.id], 'correction_reason': 'One coherent constraint.',
                            'new_content': 'Both retry count and elapsed time constrain background workers.'},
         'update_citations': {'id': first.id, 'citations_revision': citations_revision_for(first),
                              'add': [{'target_id': second.id}]},
     }
     if operation == 'revert_correction':
-        retired = call(manager, 'supersede_memory', target_memory_id=first.id,
+        retired = call(manager, 'supersede_memory', id=first.id,
                        correction_reason='Retirement will be reversed.', model=None)
         assert retired['ok'], retired
         parameters[operation] = {'correction_id': retired['correction_id']}

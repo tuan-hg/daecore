@@ -65,9 +65,9 @@ def inspect(
     counts replaced memories since forgotten.
 
     Memory (`mem_`, `imp_`) shows its whole body, known creator or import
-    provider, dates, `roles`, citations and active `notes`. Each note's `event_id`
-    and `revision` are annotate_memory's `annotation_event_id` and
-    `annotation_revision`; `written_by` wrote its current version.
+    provider, dates, `roles`, citations and active `notes`. Each note carries the
+    `annotation_event_id` and `annotation_revision` annotate_memory takes;
+    `written_by` wrote its current version.
     `citations_revision` is update_citations' concurrency token. Owned memory also
     shows its tier, attention and replacement ids. Imported content history belongs
     to its provider; local notes remain inspectable.

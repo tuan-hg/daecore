@@ -53,6 +53,14 @@ def _preflight_refusal(factory, refusal, **fields):
                    error=refusal.message, **fields)
 
 
+def _citations_revision(store, memory_id: str | None) -> str | None:
+    """A new memory's citation token, so update_citations needs no read first."""
+    from daecore.memory.records.citations import citations_revision_for
+
+    record = store.get(memory_id) if memory_id else None
+    return citations_revision_for(record) if record is not None else None
+
+
 def _admit_model(factory, model):
     """Admit the declared model before any side effect; a bad value refuses."""
     try:
@@ -108,7 +116,7 @@ def _check_replacement(factory, store, *, citations, source, reason_citations, r
 
 @mcp_tool_guard('supersede_memory')
 def supersede_memory(
-    target_memory_id: Annotated[str, Field(description=(
+    id: Annotated[str, Field(description=(
         'The current owned `mem_` memory to correct; the short form shown or a unique prefix of at least 8 '
         'characters works.'
     ))],
@@ -147,7 +155,8 @@ def supersede_memory(
 
     Returns `outcome` `retired` or `replaced`, `correction_id` (the id
     `revert_correction` needs to undo it), `retired` (the target) and, when
-    replaced, the new memory's short `id`. An identical retry within an hour
+    replaced, the new memory's short `id` and its `citations_revision` for
+    update_citations. An identical retry within an hour
     replays the committed result (`retry.replayed`); errors and refusals say
     whether to retry or what to fix.
     """
@@ -167,12 +176,11 @@ def supersede_memory(
     from daecore.memory.records.citations import CitationError
 
     packet = functools.partial(correction_packet, 'supersede_memory')
-    if not target_memory_id or not isinstance(target_memory_id, str):
-        return _failed(packet, 'invalid_request', "target_memory_id must be a non-empty string.")
+    if not id or not isinstance(id, str):
+        return _failed(packet, 'invalid_request', "id must be a non-empty string.")
     if not correction_reason or not isinstance(correction_reason, str):
         return _failed(packet, 'invalid_request',
                        "correction_reason must be a non-empty string explaining the correction.")
-    packet = functools.partial(packet, target_ids=[target_memory_id])
     model, refusal = _admit_model(packet, model)
     if refusal is not None:
         return refusal
@@ -190,7 +198,7 @@ def supersede_memory(
     prepared = prepare_memory_action(
         MemoryActionIntent.SUPERSEDE,
         store=store,
-        target_memory_ids=[target_memory_id],
+        target_memory_ids=[id],
         content=new_content,
         correction_reason=correction_reason,
     )
@@ -200,7 +208,6 @@ def supersede_memory(
     new_content = prepared.content
     assert prepared.correction_reason is not None
     correction_reason = prepared.correction_reason
-    packet = functools.partial(packet, target_ids=[target_memory_id])
     target = store.get(target_memory_id)
     if target is None:
         return _failed(packet, 'not_found', f"memory record {target_memory_id!r} not found.")
@@ -352,12 +359,13 @@ def supersede_memory(
     return _finish(packet,
                    outcome='replaced' if result['mode'] == 'replace' else 'retired',
                    correction_id=result['correction_id'], target_ids=[result['target_id']],
-                   memory_id=result.get('winner_id'), notes_left=result['notes_left'])
+                   memory_id=result.get('winner_id'), notes_left=result['notes_left'],
+                   citations_revision=_citations_revision(store, result.get('winner_id')))
 
 
 @mcp_tool_guard('merge_memories')
 def merge_memories(
-    target_memory_ids: Annotated[list[str], Field(description=(
+    ids: Annotated[list[str], Field(description=(
         'Two or more distinct current owned `mem_` memories (short forms or unique prefixes of at least 8 '
         'characters). Attributed targets must share one workspace; unattributed ones may join it.'
     ))],
@@ -394,7 +402,8 @@ def merge_memories(
     holds into `new_content` or add it as a note.
 
     Returns `outcome` `merged`, `correction_id` (what `revert_correction`
-    needs), the new memory's short `id` and the `retired` targets. An
+    needs), the new memory's short `id` and `citations_revision`, and the
+    `retired` targets. An
     identical retry within an hour replays the committed result
     (`retry.replayed`); errors and refusals say whether to retry or what to
     fix.
@@ -415,17 +424,13 @@ def merge_memories(
     from daecore.memory.records.citations import CitationError
 
     packet = functools.partial(correction_packet, 'merge_memories')
-    if not isinstance(target_memory_ids, list) or not all(
-        isinstance(t, str) and t for t in target_memory_ids
-    ):
-        return _failed(packet, 'invalid_request',
-                       "target_memory_ids must be a non-empty list of memory id strings.")
+    if not isinstance(ids, list) or not all(isinstance(t, str) and t for t in ids):
+        return _failed(packet, 'invalid_request', "ids must be a non-empty list of memory id strings.")
     # Dedup but preserve the user's intent; merge requires ≥2 DISTINCT targets.
-    distinct = sorted(dict.fromkeys(target_memory_ids))
-    packet = functools.partial(packet, target_ids=distinct)
+    distinct = sorted(dict.fromkeys(ids))
     if len(distinct) < 2:
         return _failed(packet, 'invalid_request',
-                       "merge requires at least 2 distinct target_memory_ids (use supersede_memory for one).")
+                       "merge requires at least 2 distinct ids (use supersede_memory for one).")
     if not new_content or not isinstance(new_content, str) or not new_content.strip():
         return _failed(packet, 'invalid_request', (
             "new_content is required for a merge — a merge always authors a "
@@ -460,7 +465,6 @@ def merge_memories(
     new_content = prepared.content
     assert prepared.correction_reason is not None
     correction_reason = prepared.correction_reason
-    packet = functools.partial(packet, target_ids=distinct)
 
     # Pre-mint validation of EVERY target (cheap deterministic guards before any
     # mint): exists, generated, not already retired, one shared workspace
@@ -616,7 +620,8 @@ def merge_memories(
 
     return _finish(packet, outcome='merged', correction_id=result['correction_id'],
                    target_ids=list(result['target_ids']), memory_id=result['winner_id'],
-                   notes_left=result['notes_left'])
+                   notes_left=result['notes_left'],
+                   citations_revision=_citations_revision(store, result['winner_id']))
 
 
 @mcp_tool_guard('revert_correction')
@@ -705,7 +710,7 @@ def revert_correction(
 
 @mcp_tool_guard('annotate_memory')
 def annotate_memory(
-    target_memory_id: Annotated[str, Field(description=(
+    id: Annotated[str, Field(description=(
         'The owned `mem_` or imported `imp_` memory the note belongs to; the short form shown or a unique '
         'prefix of at least 8 characters works.'
     ))],
@@ -715,12 +720,12 @@ def annotate_memory(
     model: Model,
     operation: Annotated[str, Field(description='`add` (default), `edit` or `withdraw`.')] = 'add',
     annotation_event_id: Annotated[str | None, Field(description=(
-        "For edit and withdraw: the note's `event_id` in inspect's `notes`, or "
-        "`annotation_event_id` from the note's last result."
+        "For edit and withdraw: the note's `annotation_event_id`, as inspect's `notes` or its last result "
+        "shows it."
     ))] = None,
     annotation_revision: Annotated[str | None, Field(description=(
-        "For edit and withdraw: the note's full `revision` in inspect's `notes`, or "
-        "`annotation_revision` from its last result."
+        "For edit and withdraw: the note's full `annotation_revision`, as inspect's `notes` or its last "
+        "result shows it."
     ))] = None,
     citations: Citations = None,
     ctx: Context | None = None,
@@ -776,9 +781,8 @@ def annotate_memory(
     from daecore.memory.records.citations import CitationError
 
     packet = annotation_packet
-    if not target_memory_id or not isinstance(target_memory_id, str):
-        return _failed(packet, 'invalid_request', "target_memory_id must be a non-empty string.")
-    packet = functools.partial(packet, memory_id=target_memory_id)
+    if not id or not isinstance(id, str):
+        return _failed(packet, 'invalid_request', "id must be a non-empty string.")
     if operation not in {'add', 'edit', 'withdraw'}:
         return _failed(packet, 'invalid_request', "operation must be 'add', 'edit', or 'withdraw'.")
     if operation != 'withdraw' and (not content or not isinstance(content, str)):
@@ -810,7 +814,7 @@ def annotate_memory(
     prepared = prepare_memory_action(
         MemoryActionIntent.ANNOTATE,
         store=store,
-        target_memory_ids=[target_memory_id],
+        target_memory_ids=[id],
         content=content,
     )
     if isinstance(prepared, MemoryActionRefusal):

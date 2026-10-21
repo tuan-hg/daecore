@@ -78,7 +78,7 @@ def test_every_mutator_requires_the_model_key_and_admits_null(tools) -> None:
         with pytest.raises(ValidationError):
             arg_model.model_validate({
                 field: 'x' for field in schema['required'] if field != 'model'
-            } | {field: ['x'] for field in ('target_memory_ids',) if field in schema['required']})
+            } | {field: ['x'] for field in ('ids',) if field in schema['required']})
     for name in READS:
         assert 'model' not in tools[name].parameters['properties'], name
 
@@ -91,9 +91,9 @@ def test_an_invalid_model_declaration_refuses_before_any_write(tools, bad) -> No
     events_before = len(store.list_events())
     calls = {
         'remember': dict(content='an unrecorded write'),
-        'annotate_memory': dict(target_memory_id=target.id, content='an unrecorded note'),
-        'supersede_memory': dict(target_memory_id=target.id, correction_reason='unrecorded'),
-        'merge_memories': dict(target_memory_ids=[target.id, second.id], new_content='x', correction_reason='y'),
+        'annotate_memory': dict(id=target.id, content='an unrecorded note'),
+        'supersede_memory': dict(id=target.id, correction_reason='unrecorded'),
+        'merge_memories': dict(ids=[target.id, second.id], new_content='x', correction_reason='y'),
         'revert_correction': dict(correction_id='corr_' + 'f' * 64),
     }
     for name, kwargs in calls.items():
@@ -127,7 +127,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
 
     # A caller without a client and with an unknown model stores null, not a placeholder.
     noted = _packet(tools['annotate_memory'].fn(
-        target_memory_id=record_id, content='Checked on the cluster.', model=None, ctx=None,
+        id=record_id, content='Checked on the cluster.', model=None, ctx=None,
     ))
     assert noted['ok'] and noted['id'] == record_id
     annotated = _events(store, record_id, 'annotated')[-1].metadata
@@ -138,7 +138,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
     assert 'unknown' not in json.dumps(note) and 'host-agent' not in json.dumps(note)
 
     replaced = _packet(tools['supersede_memory'].fn(
-        target_memory_id=record_id, correction_reason='the pool grew',
+        id=record_id, correction_reason='the pool grew',
         new_content='the pool size is ten', model='claude-test', ctx=ctx,
     ))
     assert replaced['ok']
@@ -193,7 +193,7 @@ def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> N
            for body in ('Pool size is eight.', 'Pool maximum is eight.')]
 
     merged = _packet(tools['merge_memories'].fn(
-        target_memory_ids=ids, new_content='The pool allows eight connections.',
+        ids=ids, new_content='The pool allows eight connections.',
         correction_reason='Combine duplicate facts.', model='merger', ctx=ctx,
     ))
 
@@ -244,17 +244,17 @@ def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, oper
     second = store.remember('Measured capacity of that background queue.').record
     arguments = {
         'remember': {'content': 'A new limit for the queue.'},
-        'annotate_memory': {'target_memory_id': first.id, 'content': 'Also applies on weekends.'},
-        'supersede_memory': {'target_memory_id': first.id, 'correction_reason': 'Measured again.',
+        'annotate_memory': {'id': first.id, 'content': 'Also applies on weekends.'},
+        'supersede_memory': {'id': first.id, 'correction_reason': 'Measured again.',
                              'new_content': 'The queue now permits twelve jobs.'},
-        'merge_memories': {'target_memory_ids': [first.id, second.id], 'new_content': 'One queue constraint.',
+        'merge_memories': {'ids': [first.id, second.id], 'new_content': 'One queue constraint.',
                            'correction_reason': 'Combine supporting observations.'},
         'update_citations': {'id': first.id, 'citations_revision': citations_revision_for(first),
                              'add': [{'target_id': second.id}]},
     }
     if operation == 'revert_correction':
         retired = _packet(tools['supersede_memory'].fn(
-            target_memory_id=first.id, correction_reason='Retire then restore.', model=None))
+            id=first.id, correction_reason='Retire then restore.', model=None))
         arguments[operation] = {'correction_id': retired['correction_id']}
     kwargs = {**arguments[operation], 'model': None}
     ctx = _host_ctx() if host_evidence else _codex_ctx()

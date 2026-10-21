@@ -393,9 +393,9 @@ def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> Non
 
 @pytest.mark.parametrize('name,arguments', [
     ('remember', {'content': 'new body'}),
-    ('annotate_memory', {'target_memory_id': mem_ref('target'), 'content': 'a note'}),
-    ('supersede_memory', {'target_memory_id': mem_ref('target'), 'correction_reason': 'wrong claim'}),
-    ('merge_memories', {'target_memory_ids': [mem_ref('a'), mem_ref('b')],
+    ('annotate_memory', {'id': mem_ref('target'), 'content': 'a note'}),
+    ('supersede_memory', {'id': mem_ref('target'), 'correction_reason': 'wrong claim'}),
+    ('merge_memories', {'ids': [mem_ref('a'), mem_ref('b')],
                         'new_content': 'one body', 'correction_reason': 'duplicates'}),
     ('revert_correction', {'correction_id': 'corr_' + 'a' * 32}),
 ])

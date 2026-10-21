@@ -63,7 +63,7 @@ retry or what to fix.
         }
       ],
       "default": null,
-      "description": "For edit and withdraw: the note's `event_id` in inspect's `notes`, or `annotation_event_id` from the note's last result.",
+      "description": "For edit and withdraw: the note's `annotation_event_id`, as inspect's `notes` or its last result shows it.",
       "title": "Annotation Event Id"
     },
     "annotation_revision": {
@@ -76,7 +76,7 @@ retry or what to fix.
         }
       ],
       "default": null,
-      "description": "For edit and withdraw: the note's full `revision` in inspect's `notes`, or `annotation_revision` from its last result.",
+      "description": "For edit and withdraw: the note's full `annotation_revision`, as inspect's `notes` or its last result shows it.",
       "title": "Annotation Revision"
     },
     "citations": {
@@ -108,6 +108,11 @@ retry or what to fix.
       "description": "The note, at most 512 characters, for add/edit. For withdrawal, set operation=\"withdraw\" and content=null.",
       "title": "Content"
     },
+    "id": {
+      "description": "The owned `mem_` or imported `imp_` memory the note belongs to; the short form shown or a unique prefix of at least 8 characters works.",
+      "title": "Id",
+      "type": "string"
+    },
     "model": {
       "anyOf": [
         {
@@ -125,15 +130,10 @@ retry or what to fix.
       "description": "`add` (default), `edit` or `withdraw`.",
       "title": "Operation",
       "type": "string"
-    },
-    "target_memory_id": {
-      "description": "The owned `mem_` or imported `imp_` memory the note belongs to; the short form shown or a unique prefix of at least 8 characters works.",
-      "title": "Target Memory Id",
-      "type": "string"
     }
   },
   "required": [
-    "target_memory_id",
+    "id",
     "content",
     "model"
   ],
@@ -547,9 +547,9 @@ earlier wording, not that its current claim is wrong; `replaced_forgotten`
 counts replaced memories since forgotten.
 
 Memory (`mem_`, `imp_`) shows its whole body, known creator or import
-provider, dates, `roles`, citations and active `notes`. Each note's `event_id`
-and `revision` are annotate_memory's `annotation_event_id` and
-`annotation_revision`; `written_by` wrote its current version.
+provider, dates, `roles`, citations and active `notes`. Each note carries the
+`annotation_event_id` and `annotation_revision` annotate_memory takes;
+`written_by` wrote its current version.
 `citations_revision` is update_citations' concurrency token. Owned memory also
 shows its tier, attention and replacement ids. Imported content history belongs
 to its provider; local notes remain inspectable.
@@ -672,7 +672,8 @@ replacement: `notes_left` counts them per target, so fold what still
 holds into `new_content` or add it as a note.
 
 Returns `outcome` `merged`, `correction_id` (what `revert_correction`
-needs), the new memory's short `id` and the `retired` targets. An
+needs), the new memory's short `id` and `citations_revision`, and the
+`retired` targets. An
 identical retry within an hour replays the committed result
 (`retry.replayed`); errors and refusals say whether to retry or what to
 fix.
@@ -707,6 +708,14 @@ fix.
       "title": "Correction Reason",
       "type": "string"
     },
+    "ids": {
+      "description": "Two or more distinct current owned `mem_` memories (short forms or unique prefixes of at least 8 characters). Attributed targets must share one workspace; unattributed ones may join it.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Ids",
+      "type": "array"
+    },
     "model": {
       "anyOf": [
         {
@@ -740,18 +749,10 @@ fix.
       "default": null,
       "description": "Evidence for the correction reason itself, in the same shape as `citations`; kept on the correction, never on the new body.",
       "title": "Reason Citations"
-    },
-    "target_memory_ids": {
-      "description": "Two or more distinct current owned `mem_` memories (short forms or unique prefixes of at least 8 characters). Attributed targets must share one workspace; unattributed ones may join it.",
-      "items": {
-        "type": "string"
-      },
-      "title": "Target Memory Ids",
-      "type": "array"
     }
   },
   "required": [
-    "target_memory_ids",
+    "ids",
     "new_content",
     "correction_reason",
     "model"
@@ -1148,7 +1149,8 @@ The target's notes stay with it and never move to a replacement:
 
 Returns `outcome` `retired` or `replaced`, `correction_id` (the id
 `revert_correction` needs to undo it), `retired` (the target) and, when
-replaced, the new memory's short `id`. An identical retry within an hour
+replaced, the new memory's short `id` and its `citations_revision` for
+update_citations. An identical retry within an hour
 replays the committed result (`retry.replayed`); errors and refusals say
 whether to retry or what to fix.
 ```
@@ -1180,6 +1182,11 @@ whether to retry or what to fix.
     "correction_reason": {
       "description": "Why, in at most 256 characters: what is wrong and, ideally, what is true.",
       "title": "Correction Reason",
+      "type": "string"
+    },
+    "id": {
+      "description": "The current owned `mem_` memory to correct; the short form shown or a unique prefix of at least 8 characters works.",
+      "title": "Id",
       "type": "string"
     },
     "model": {
@@ -1223,15 +1230,10 @@ whether to retry or what to fix.
       "default": null,
       "description": "Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must occur once in the reason. Kept on the correction, never on the new body.",
       "title": "Reason Citations"
-    },
-    "target_memory_id": {
-      "description": "The current owned `mem_` memory to correct; the short form shown or a unique prefix of at least 8 characters works.",
-      "title": "Target Memory Id",
-      "type": "string"
     }
   },
   "required": [
-    "target_memory_id",
+    "id",
     "correction_reason",
     "model"
   ],

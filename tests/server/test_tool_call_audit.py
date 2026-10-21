@@ -70,11 +70,11 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
             await call('update_citations', id=saved['id'], model=MODEL,
                        citations_revision=detail['citations_revision'],
                        add=[{'target_id': shown(GUIDE_ID)}])
-            await call('annotate_memory', target_memory_id=saved['id'], model=MODEL, content=SECRET)
-            replaced = await call('supersede_memory', target_memory_id=other['id'], model=MODEL,
+            await call('annotate_memory', id=saved['id'], model=MODEL, content=SECRET)
+            replaced = await call('supersede_memory', id=other['id'], model=MODEL,
                                   correction_reason=SECRET, new_content='The cache rebuild starts at 03:00.')
             await call('revert_correction', correction_id=replaced['correction_id'], model=MODEL)
-            await call('merge_memories', target_memory_ids=[other['id'], twin['id']], model=MODEL,
+            await call('merge_memories', ids=[other['id'], twin['id']], model=MODEL,
                        new_content='Cache rebuilds start at 02:00.', correction_reason='Same start time.')
             await call('health')
 

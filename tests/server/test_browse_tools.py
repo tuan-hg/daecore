@@ -52,11 +52,11 @@ def population(tmp_path):
     codex, claude = _ctx('Codex'), _ctx('Claude Code')
     a = _call(tools['remember'], content='the pool size is ten', model='claude-test', ctx=codex)['id']
     b = _call(tools['remember'], content='the retry budget is three', model='gpt-test', ctx=codex)['id']
-    noted = _call(tools['annotate_memory'], target_memory_id=b, content='Checked on the cluster.',
+    noted = _call(tools['annotate_memory'], id=b, content='Checked on the cluster.',
                   model='claude-test', ctx=claude)
     assert noted['ok']
     c = _call(tools['remember'], content='the old port was 3001', model=None, ctx=None)['id']
-    replaced = _call(tools['supersede_memory'], target_memory_id=c, correction_reason='the port moved',
+    replaced = _call(tools['supersede_memory'], id=c, correction_reason='the port moved',
                      new_content='the port is 3000', model='claude-test',
                      citations=[{'target_id': a}], ctx=codex)
     assert replaced['outcome'] == 'replaced'

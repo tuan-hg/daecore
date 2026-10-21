@@ -226,8 +226,13 @@ def _citation(entry: dict) -> dict:
     return _non_null(entry, _CITATION_FIELDS)
 
 
+# A note's references, named as annotate_memory takes them.
+_NOTE_FIELDS = (('event_id', 'annotation_event_id'), ('revision', 'annotation_revision'), ('content', 'content'),
+                ('at', 'at'))
+
+
 def _note(note: dict) -> dict:
-    shown = {key: note[key] for key in ('event_id', 'revision', 'content', 'at') if key in note}
+    shown = {name: note[key] for key, name in _NOTE_FIELDS if key in note}
     if note.get('citations'):
         shown['citations'] = [_citation(entry) for entry in note['citations']]
     # A note's attribution is its latest version's, so an edit names the editor.
@@ -327,7 +332,7 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     hashes = _non_null(record, ('revision_identity',))
     bindings = [{**_non_null(entry, ('edge_id', 'target_binding'))} for entry in citations]
     for note in active:
-        bindings.extend({'annotation_event_id': note['event_id'], 'revision': note['revision'],
+        bindings.extend({'annotation_event_id': note['event_id'], 'annotation_revision': note['revision'],
                          **_non_null(entry, ('edge_id', 'target_binding'))} for entry in note.get('citations', []))
     if bindings:
         hashes['citations'] = bindings

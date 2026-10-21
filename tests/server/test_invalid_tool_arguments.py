@@ -53,7 +53,7 @@ def armed(monkeypatch):
     monkeypatch.setattr(
         tool_requests, '_TOOL_ARGUMENT_NAMES',
         {'supersede_memory': frozenset({
-            'target_memory_id', 'correction_reason', 'new_content',
+            'id', 'correction_reason', 'new_content',
             'citations', 'reason_citations', 'model',
         })},
     )
@@ -90,7 +90,7 @@ def test_unknown_argument_refuses_before_the_tool_runs(armed, tmp_path, monkeypa
 
     with pytest.raises(MCPError) as caught:
         _invoke(_ctx('supersede_memory', {
-            'target_memory_id': 'mem_' + 'a' * 64,
+            'id': 'mem_' + 'a' * 64,
             'correction_reason': 'wrong',
             'corrected_content': 'the fix',
         }), call_next)
@@ -101,7 +101,7 @@ def test_unknown_argument_refuses_before_the_tool_runs(armed, tmp_path, monkeypa
     assert 'corrected_content' in message, message
     # The whole point: the caller is told what IS accepted.
     assert 'new_content' in message, message
-    assert 'target_memory_id' in message, message
+    assert 'id' in message, message
     # Nothing is proposed: `corrected_content` is nearest `correction_reason`, not the intended
     # `new_content`, so a confident suggestion would send the caller to the wrong argument.
     assert 'did you mean' not in message.lower(), message
@@ -137,14 +137,14 @@ def test_known_arguments_dispatch_unchanged(armed, tmp_path, monkeypatch):
         return 'dispatched'
 
     result = _invoke(_ctx('supersede_memory', {
-        'target_memory_id': 'mem_' + 'a' * 64, 'correction_reason': 'why',
+        'id': 'mem_' + 'a' * 64, 'correction_reason': 'why',
         'new_content': 'corrected',
     }), call_next)
 
     assert result == 'dispatched'
     [row] = _rows(tmp_path)
     assert row['outcome'] == 'completed' and 'rejected_arguments' not in row
-    assert row['arguments'] == ['correction_reason', 'new_content', 'target_memory_id']
+    assert row['arguments'] == ['correction_reason', 'id', 'new_content']
 
 
 def test_tool_absent_from_the_registry_passes_through(armed, tmp_path, monkeypatch):

@@ -1032,6 +1032,7 @@ class CitationsPacket(MutationPacket):
 
 class CorrectionPacket(MutationPacket):
     id: NotRequired[str]
+    citations_revision: NotRequired[str]
     correction_id: NotRequired[str]
     retired: NotRequired[list[str]]
     notes_left: NotRequired[dict[str, int]]
@@ -1095,13 +1096,16 @@ def memory_neighbors(records, closeness=()) -> list[MemoryNeighbor]:
 
 
 def correction_packet(tool: str, *, correction_id: str | None = None, target_ids=(),
-                      memory_id: str | None = None, restored=(), retired=(), citations_removed=(),
-                      notes_left=None, notices=(), **status) -> CorrectionPacket:
+                      memory_id: str | None = None, citations_revision: str | None = None, restored=(),
+                      retired=(), citations_removed=(), notes_left=None, notices=(),
+                      **status) -> CorrectionPacket:
     packet = envelope(tool, **status)
     if correction_id is not None:
         packet['correction_id'] = correction_id
     if memory_id is not None:
         packet['id'] = memory_id
+    if citations_revision is not None:
+        packet['citations_revision'] = citations_revision
     if packet['ok'] and packet['outcome'] in {'retired', 'replaced', 'merged'}:
         packet['retired'] = list(target_ids)
         if notes_left:

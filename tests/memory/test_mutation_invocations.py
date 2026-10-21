@@ -279,7 +279,7 @@ def test_erasure_between_a_successful_noop_and_its_result_commit_wins_disclosure
 
     record = store.remember(BODY).record
     note = annotate_record(store, record.id, content='The boundary also covers workers.')
-    arguments = {'target_memory_id': record.id, 'content': 'The boundary also covers workers.'}
+    arguments = {'id': record.id, 'content': 'The boundary also covers workers.'}
     with MutationInvocation(store, 'annotate_memory', arguments) as invocation:
         unchanged = annotate_record(store, record.id, content=arguments['content'])
         assert unchanged['outcome'] == 'unchanged'
