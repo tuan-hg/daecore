@@ -679,8 +679,9 @@ def _timeout_error(
     # Hosts show the message, so it says what happened and who does what next.
     after = f'{timeout_sec:g} second{"" if timeout_sec == 1 else "s"}'
     if writes:
-        happened = (f'{tool_name} timed out after {after}, and its write may still commit. An identical retry '
-                    'within the hour is safe: it reports that earlier commit instead of writing twice.')
+        happened = (f'{tool_name} timed out after {after}; its write may or may not have committed. An identical '
+                    'retry within the hour is safe: it reports the earlier commit if there was one and never '
+                    'writes twice.')
     else:
         happened = f'{tool_name} timed out after {after}; nothing was changed.'
     action = ('Retry the identical call once. If timeouts repeat, the operator runs `daecore restart` and '
