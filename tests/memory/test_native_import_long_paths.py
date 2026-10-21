@@ -8,7 +8,8 @@ from daecore.memory.native_import import discover_native_memory_sources
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows extended-length paths')
 def test_discovery_keeps_a_long_file_inside_its_native_source(tmp_path):
-    home = tmp_path / ('nested-' * 24)
+    # Two long folders pass 260 characters however short the temporary root is.
+    home = tmp_path / ('nested-' * 20) / ('nested-' * 20)
     folder = home / '.codex' / 'memories'
     folder.mkdir(parents=True)
     path = folder / 'raw_memories.md'
