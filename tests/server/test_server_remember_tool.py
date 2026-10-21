@@ -15,6 +15,7 @@ from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.coordinates import Attention
 from daecore.memory.records.lifecycle import TierMode
 from daecore.server.lifecycle import get_context
+from daecore.server.packets import NEIGHBOR_EXCERPT_BYTES
 from daecore.server.tools import memory, recall
 from daecore.storage.index import chunk_projection, connections
 from daecore.time_utils import format_seconds, utc_now
@@ -107,7 +108,7 @@ def test_similarity_notice_names_the_match_while_saving_the_new_text():
     assert body.count(shown(kept.id)) == 2, 'the notice and the neighbor list each name the match once'
     assert packet['neighbors'] == [{'id': shown(kept.id), 'closeness': 0.99,
                                     'recorded_at': format_seconds(kept.created_at),
-                                    'excerpt': 'the existing memory text'}]
+                                    'content': 'the existing memory text'}]
     assert 'Saved separately' in body and 'Inspect' in body
     assert 'merge' in body and 'supersede' in body and 'length:' not in body
     assert len(store.list_records()) == 2
@@ -468,18 +469,26 @@ def test_neighbors_are_compact_with_closeness_and_openings_cut_at_a_word():
     packet = write('The payment gateway retries three times.')
     near_item, far_item = packet['neighbors']
     assert (near_item['closeness'], far_item['closeness']) == (0.83, 0.4)
-    assert near_item['excerpt'].endswith('…') and len(near_item['excerpt']) <= 80
-    assert long_text.startswith(near_item['excerpt'][:-1]) and long_text[len(near_item['excerpt']) - 1] == ' '
-    assert far_item['excerpt'] == 'Payments retry with jitter.'
+    assert near_item['shortened'] is True and len(near_item['content']) <= NEIGHBOR_EXCERPT_BYTES
+    # The opening is the text's own words, ending where a word ends.
+    assert long_text.startswith(near_item['content']) and long_text[len(near_item['content'])] == ' '
+    assert far_item['content'] == 'Payments retry with jitter.' and 'shortened' not in far_item
     assert len(json.dumps(packet['neighbors'], ensure_ascii=False, separators=(',', ':')).encode()) < 400
 
 
-def test_a_neighbor_opening_is_bounded_in_bytes_in_any_script():
-    store = get_context().memory_store()
+@pytest.mark.parametrize('long_text', [
     # Three bytes a character: an 80-character opening would be 240 bytes.
-    long_text = '決済ゲートウェイの再試行回数は十月の障害レビューで重複請求が確認された後に三回へ減らされた'
+    '決済ゲートウェイの再試行回数は十月の障害レビューで重複請求が確認された後に三回へ減らされた',
+    '🚀' * 60,
+    # Escapes render larger than the characters they stand for.
+    'C:' + chr(92) * 120 + ' payments',
+    'Control characters ' + chr(1) * 120 + ' then words',
+])
+def test_a_neighbor_opening_is_bounded_in_rendered_bytes_in_any_script(long_text):
+    store = get_context().memory_store()
     near = store.remember(long_text, content_types=['observation']).record
     store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(near.id, 0.8)])
     (item,) = write('The payment gateway retries three times.')['neighbors']
-    assert item['excerpt'].endswith('\N{HORIZONTAL ELLIPSIS}') and len(item['excerpt'].encode('utf-8')) <= 80
-    assert long_text.startswith(item['excerpt'][:-1]) and len(item['excerpt']) > 20
+    rendered = json.dumps(item['content'], ensure_ascii=False).encode('utf-8')
+    assert item['shortened'] is True and len(rendered) - 2 <= NEIGHBOR_EXCERPT_BYTES
+    assert long_text.startswith(item['content']) and len(item['content']) > 10

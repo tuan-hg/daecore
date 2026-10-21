@@ -50,7 +50,7 @@ from daecore.storage.database import DB_ERRORS
 from daecore.storage.index.chunk_projection import decode_content_types, decode_posteriors
 from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 6
+INSPECTION_SCHEMA_VERSION = 7
 
 _EVENTS_PAGE_MAX = 200
 _EVENTS_PAGE_DEFAULT = 50
@@ -126,11 +126,15 @@ def _time(value) -> str | None:
     return format_time(value) if value is not None else None
 
 
-def _excerpt(text: str | None, limit: int) -> str | None:
+def _shown_text(text: str | None, limit: int) -> dict[str, Any]:
+    """``text`` whole as ``content``, or its first ``limit`` characters marked
+    ``shortened`` with the original length."""
     if text is None:
-        return None
+        return {}
     text = str(text)
-    return text if len(text) <= limit else text[:limit]
+    if len(text) <= limit:
+        return {'content': text}
+    return {'content': text[:limit], 'shortened': True, 'original_chars': len(text)}
 
 
 def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | None:
@@ -511,7 +515,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
     """Current surrounding source context for one exact occurrence."""
     from daecore.storage.index.payloads import hydrate_text_rows, read_texts
 
-    context: dict[str, Any] = {'parent_excerpt': None, 'siblings': []}
+    context: dict[str, Any] = {'siblings': []}
     parent_id = _row_get(row, 'parent_id')
     workspace_id = _row_get(row, 'workspace_id')
     source_uid = _row_get(row, 'source_uid')
@@ -525,10 +529,9 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
             ).fetchone()
         except Exception:  # noqa: BLE001 — retained parents are optional
             parent = None
-        if parent is not None:
-            context['parent_excerpt'] = _excerpt(
-                read_texts(index_conn, [parent['content_ref']])[0], _PARENT_EXCERPT_CHARS,
-            )
+        if parent is not None and (shown := _shown_text(
+                read_texts(index_conn, [parent['content_ref']])[0], _PARENT_EXCERPT_CHARS)):
+            context['parent'] = shown
         # Surrounding, not leading: order by distance from THIS occurrence's
         # ordinal so a passage deep in a long parent gets its neighbours, then
         # restore reading order for presentation. Ordering by ordinal alone
@@ -556,7 +559,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
             {
                 'id': str(sibling['id']),
                 'passage_ordinal': _row_get(sibling, 'passage_ordinal'),
-                'excerpt': _excerpt(sibling['content'], _CONTEXT_EXCERPT_CHARS),
+                **_shown_text(sibling['content'], _CONTEXT_EXCERPT_CHARS),
             }
             for sibling in siblings
         ]
@@ -584,7 +587,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
             {
                 'id': str(neighbor['id']),
                 'section_path': _row_get(neighbor, 'section_path'),
-                'excerpt': _excerpt(neighbor['content'], _CONTEXT_EXCERPT_CHARS),
+                **_shown_text(neighbor['content'], _CONTEXT_EXCERPT_CHARS),
             }
             for neighbor in neighbors
         ]

@@ -435,8 +435,31 @@ def test_corpus_inspection_hydrates_parent_and_passage_siblings(_index_conn):
 
     payload = inspect_evidence(first_id, index_conn=conn)
 
-    assert payload['context']['parent_excerpt'].startswith('the retained')
+    assert payload['context']['parent'] == {'content': 'the retained canonical parent body'}
     assert [s['id'] for s in payload['context']['siblings']] == [second_id]
+
+
+def test_cut_context_says_so_with_its_original_length(_index_conn):
+    first_id, second_id, parent_id = corp_ref('cut-1'), corp_ref('cut-2'), corp_ref('cut-parent')
+    sibling_text = 'sibling words ' * 40
+    parent_text = 'parent words ' * 120
+    conn = _index_conn([
+        {'id': first_id, 'content': 'passage one', 'source': 'docs', 'source_path': 'docs/long.md',
+         'origin': 'declared', 'parent_id': parent_id, 'passage_ordinal': 1},
+        {'id': second_id, 'content': sibling_text, 'source': 'docs', 'source_path': 'docs/long.md',
+         'origin': 'declared', 'parent_id': parent_id, 'passage_ordinal': 2},
+    ])
+    conn.execute(
+        'INSERT INTO chunk_parents (id, content_ref_bytes, content_length) VALUES (?, ?, ?)',
+        (parent_id, conn.payloads.stage(parent_text.encode()), len(parent_text)),
+    )
+
+    context = inspect_evidence(first_id, index_conn=conn)['context']
+
+    assert context['parent'] == {'content': parent_text[:1200], 'shortened': True, 'original_chars': len(parent_text)}
+    (sibling,) = context['siblings']
+    assert sibling['content'] == sibling_text[:400]
+    assert (sibling['shortened'], sibling['original_chars']) == (True, len(sibling_text))
 
 
 @pytest.mark.parametrize('parented', [True, False])

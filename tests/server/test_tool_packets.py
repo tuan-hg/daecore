@@ -294,7 +294,7 @@ def test_responses_name_references_by_short_forms_that_stay_unambiguous():
         'content': first, 'expanded_bodies': {solo: solo}, 'root': 'docs/guide.md',
         'links': [{'from': first, 'to': solo, 'owner': correction, 'moved_to': solo, 'written': second}],
         'source_path': solo, 'section_path': first, 'heading': [first, second], 'title': first,
-        'context': {'parent_excerpt': first},
+        'context': {'parent': {'content': first}},
         'metadata': {'id': first, 'target_id': second, first: solo, 'expanded_bodies': {first: second}},
         'provenance': {'id': first, 'source_path': solo},
     }
@@ -628,7 +628,7 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
         'kind': 'evidence_inspection', 'id': reference, 'lane': lane,
         field: {'id': reference, 'content': bodies[0], 'workspace_id': 'one'},
         'expanded_bodies': {related: bodies[1]},
-        'context': {'parent_excerpt': bodies[2], 'siblings': [{'id': sibling, 'excerpt': bodies[3]}]},
+        'context': {'parent': {'content': bodies[2]}, 'siblings': [{'id': sibling, 'content': bodies[3]}]},
     }
     if field == 'occurrence':
         payload['source_note'] = 'An indexed snapshot; use host tools to check the actual source.'
@@ -656,7 +656,7 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
         assert details['source_note'] == payload['source_note']
         assert details[field]['source_path'] == 'docs/two  spaces.md'
         assert details[field]['workspace_root'] == 'C:/work/one'
-    assert details['context']['parent_excerpt'] == bodies[2]
+    assert details['context']['parent'] == {'content': bodies[2]}
     for body in bodies[:2] if field == 'record' else [bodies[0], *bodies[2:]]:
         assert _text(result).count(json.dumps(body, ensure_ascii=False)[1:-1]) == 1
     reply = json.loads(_text(result))

@@ -230,7 +230,7 @@ def test_a_memory_reaches_what_it_cites_what_cites_it_its_links_and_the_same_sec
         first.id, install, deploy, usage, memories['citer'].id, memories['same_words'].id, memories['same_section'].id,
     }
     cited = items[install].presentation
-    assert cited['links'][0]['status'] == 'current' and cited['excerpt'] == QUOTE
+    assert cited['links'][0]['status'] == 'current' and cited['content'] == QUOTE
     assert cited['heading'] == ['Guide', 'Install'] and cited['file'] == 'docs/guide.md'
     assert items[usage].links[0].kind == 'links_to' and items[usage].links[0].detail['form'] == 'explicit'
     # Other memories citing the same passage or section: two citations each.
@@ -390,7 +390,7 @@ def test_structure_does_not_invent_headings_for_text_or_record_files(world, stor
     assert set(items) == {doc_id}
     assert items[doc_id].presentation.get('outline', {'entries': [], 'total': 0}) == {'entries': [], 'total': 0}
     if filename.endswith('.txt'):
-        assert items[doc_id].presentation['excerpt'] == text
+        assert items[doc_id].presentation['content'] == text
     else:
         assert items[doc_id].presentation['file'] == filename
         assert 'excerpt' not in items[doc_id].presentation
@@ -412,8 +412,8 @@ def test_a_record_file_passage_root_shows_that_passages_own_content(world, store
     conn.commit()
     for passage, body in passages:
         (shown,) = [item.presentation for item in _items(_walk(conn, store, passage)).values()]
-        assert (shown['file'], shown['passage'], shown['excerpt']) == (path, passage, body)
-        assert 'excerpt_truncated' not in shown
+        assert (shown['file'], shown['passage'], shown['content']) == (path, passage, body)
+        assert 'shortened' not in shown
 
 
 def test_structural_neighbors_progress_with_one_link_per_page(world, store):
@@ -586,7 +586,7 @@ def test_a_citation_of_a_duplicate_heading_lands_on_that_heading(tmp_path, store
         conn.commit()
         cited = _items(_walk(conn, store, record.id, direction='outgoing'))
         assert second in cited and first not in cited
-        assert cited[second].presentation['excerpt'] == 'Second notes body, about pears.\n'
+        assert cited[second].presentation['content'] == 'Second notes body, about pears.\n'
         assert record.id in _items(_walk(conn, store, second, direction='incoming'))
         assert record.id not in _items(_walk(conn, store, first, direction='incoming'))
 
@@ -868,5 +868,5 @@ def test_document_previews_keep_unicode_and_truncation_after_leading_blank_lines
     conn.commit()
     root = _doc('unicode.txt')
     shown = _items(_walk(conn, store, root))[root].presentation
-    assert shown['excerpt'] == expected
-    assert shown.get('excerpt_truncated', False) is (len(body) > len(expected))
+    assert shown['content'] == expected
+    assert shown.get('shortened', False) is (len(body) > len(expected))

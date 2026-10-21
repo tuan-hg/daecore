@@ -783,9 +783,9 @@ class ExploreItem(TypedDict):
     kind: str
     depth: int
     via: list[str]
-    excerpt: NotRequired[str]
+    content: NotRequired[str]
     links: NotRequired[list[ExploreLink]]
-    excerpt_truncated: NotRequired[bool]
+    shortened: NotRequired[bool]
     file: NotRequired[str]
     heading: NotRequired[list[str]]
     outline: NotRequired[ExploreOutline]
@@ -1021,7 +1021,8 @@ class MemoryNeighbor(TypedDict):
     id: str
     closeness: NotRequired[float]
     recorded_at: str
-    excerpt: str
+    content: str
+    shortened: NotRequired[bool]
 
 
 class RememberPacket(MutationPacket):
@@ -1070,10 +1071,9 @@ def remember_packet(*, memory_id: str | None = None, citations_revision: str | N
 
 
 # Enough opening words to tell whether a neighbor states the same claim,
-# counted in UTF-8 bytes so three neighbors stay near 500 bytes in any script;
-# inspect reads one in full.
-NEIGHBOR_EXCERPT_BYTES = 80
-_ELLIPSIS = '…'
+# counted in the bytes the reply renders, escapes included, so three neighbors
+# stay within about 500 bytes in any script; inspect reads one in full.
+NEIGHBOR_EXCERPT_BYTES = 64
 
 
 def memory_neighbors(records, closeness=()) -> list[MemoryNeighbor]:
@@ -1087,18 +1087,20 @@ def memory_neighbors(records, closeness=()) -> list[MemoryNeighbor]:
     records = list(records)
     shown = []
     for record, value in zip(records, closeness or (None,) * len(records), strict=True):
-        excerpt = ' '.join(record.content.split())
-        encoded = excerpt.encode('utf-8')
-        if len(encoded) > NEIGHBOR_EXCERPT_BYTES:
-            # Room for the ellipsis; a character the cut would split is dropped.
-            cut = encoded[:NEIGHBOR_EXCERPT_BYTES - len(_ELLIPSIS.encode('utf-8'))].decode('utf-8', 'ignore')
-            # End on a word unless the text has no space to end on.
-            boundary = cut.rfind(' ')
-            excerpt = (cut[:boundary] if boundary > 0 else cut).rstrip() + _ELLIPSIS
+        text = ' '.join(record.content.split())
+        opening = text
+        if _rendered_text_bytes(text) > NEIGHBOR_EXCERPT_BYTES:
+            opening = _rendered_prefix(text, NEIGHBOR_EXCERPT_BYTES)
+            # End on a word unless the cut already does or the text has no space to end on.
+            if text[len(opening)] != ' ' and (boundary := opening.rfind(' ')) > 0:
+                opening = opening[:boundary]
+            opening = opening.rstrip()
         item: MemoryNeighbor = {'id': record.id}
         if value is not None:
             item['closeness'] = round(float(value), 2)
-        item.update(recorded_at=format_seconds(record.created_at), excerpt=excerpt)
+        item.update(recorded_at=format_seconds(record.created_at), content=opening)
+        if opening != text:
+            item['shortened'] = True
         shown.append(item)
     return shown
 

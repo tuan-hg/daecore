@@ -738,9 +738,9 @@ class IndexGraph:
         else:
             text, cut = self._document_excerpt(reached, shown)
         if text is not None:
-            shown['excerpt'] = text
+            shown['content'] = text
         if cut:
-            shown['excerpt_truncated'] = True
+            shown['shortened'] = True
         return shown
 
     def _document_excerpt(self, reached: Reached, shown: dict[str, Any]) -> tuple[str | None, bool]:

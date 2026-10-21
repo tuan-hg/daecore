@@ -194,15 +194,16 @@ def render_inspection_markdown(payload: dict) -> str:
         ]
         context = payload.get('context') or {}
         siblings = context.get('siblings') or []
-        if context.get('parent_excerpt') or siblings:
+        parent = (context.get('parent') or {}).get('content')
+        if parent or siblings:
             lines += ['', f"## Current source context ({term.count(len(siblings), 'sibling')})"]
-            if context.get('parent_excerpt'):
-                lines += ['', context['parent_excerpt'][:600]]
+            if parent:
+                lines += ['', parent[:600]]
             for sibling in siblings:
                 label = sibling.get('section_path') or sibling.get('passage_ordinal')
                 lines.append(
                     f"- `{shown(sibling.get('id'))}` ({label}): "
-                    f"{(sibling.get('excerpt') or '')[:160]}"
+                    f"{(sibling.get('content') or '')[:160]}"
                 )
     return '\n'.join(lines) + '\n'
 

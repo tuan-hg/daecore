@@ -289,13 +289,13 @@ not followed, as is an item too large for a page (`oversized`). What you
 may not see is neither followed nor counted.
 
 Each item appears once, on one shortest path: a short `id`, `kind`,
-`depth`, an exact `excerpt`, `via` (the ids from the root) and `links`
-(the hop that reached it): a discovery path, not every relationship among
-the items. A file shows its `file` path; a `corp_` root resolves to its
-heading or file, and only a records file keeps the exact `passage`. A
-citation carries its `status` (`current`, `modified` or `stale`, against
-the indexed source or a memory's current revision) and `moved_to` when
-its file probably moved.
+`depth`, exact `content` (`shortened` when cut), `via` (the ids from
+the root) and `links` (the hop that reached it): a discovery path, not
+every relationship among the items. A file shows its `file` path; a
+`corp_` root resolves to its heading or file, and only a records file
+keeps the exact `passage`. A citation carries its `status` (`current`,
+`modified` or `stale`, against the indexed source or a memory's current
+revision) and `moved_to` when its file probably moved.
 
 A page holds at most 20 items. `status` is `partial` with a `cursor`,
 `complete` when the depth is exhausted, or `limit_reached` when the walk's

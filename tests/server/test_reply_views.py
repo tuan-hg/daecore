@@ -99,7 +99,7 @@ def passage_packet():
                        'corpus_state': 'live', 'parent_id': None, 'passage_ordinal': 0, 'passage_count': 1,
                        'title': 'Title', 'source': 'docs', 'identities': {'passage_content_hash': 'a' * 64},
                        **stamp(trap=1), 'declared_by': 'frontmatter', 'declared_types': ['procedure']},
-        'context': {'parent_excerpt': None, 'siblings': [{'id': corp_ref('neighbor'), 'excerpt': 'Nearby.'}]},
+        'context': {'siblings': [{'id': corp_ref('neighbor'), 'content': 'Nearby.'}]},
         'lifecycle': None, 'lineage': None, 'delivered_queries': None,
         'source_note': 'Old source explanation', 'lineage_note': 'No history',
     }).packet

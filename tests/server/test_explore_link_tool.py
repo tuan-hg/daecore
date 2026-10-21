@@ -101,7 +101,7 @@ def test_a_walk_serves_its_page_in_one_validated_packet(tool):
     assert (cited['kind'], cited['from'], cited['status']) == ('cites', memory, 'current')
     assert items[install]['via'] == [memory, install]
     assert (items[install]['file'], items[install]['heading']) == ('docs/guide.md', ['Guide'])
-    assert items[install]['excerpt'] == 'Run the installer twice.'
+    assert items[install]['content'] == 'Run the installer twice.'
 
 
 @pytest.mark.parametrize('extension', ['pdf', 'docx', 'pptx', 'html'])
@@ -139,7 +139,7 @@ def test_archived_passage_root_walks_with_history_and_keeps_archive_state(tool, 
     assert packet['ok'], packet
     assert packet['items'][0]['archived'] is True
     assert packet['items'][0]['passage'] == shown(passage)
-    assert packet['items'][0]['excerpt'] == 'Old evidence.'
+    assert packet['items'][0]['content'] == 'Old evidence.'
 
 
 def test_archived_file_root_suggests_history_but_missing_root_does_not(tool):
@@ -195,7 +195,7 @@ def test_record_files_return_a_path_and_passage_roots_return_the_named_content(t
     assert file['file'] == path and 'excerpt' not in file
     for passage, content in zip(passages, contents, strict=True):
         (named,) = _packet(tool, root=passage)['items']
-        assert (named['file'], named['passage'], named['excerpt']) == (path, shown(passage), content)
+        assert (named['file'], named['passage'], named['content']) == (path, shown(passage), content)
 
 
 def test_a_walk_continues_by_cursor_and_restarts_when_access_changes(tool):
