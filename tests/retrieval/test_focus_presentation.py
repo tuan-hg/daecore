@@ -1,4 +1,5 @@
 """Focus is a bounded reading map, never another ranking or inference pass."""
+import base64
 import copy
 import json
 from types import SimpleNamespace
@@ -273,3 +274,14 @@ def test_metadata_budget_counts_the_serialized_package_for_every_focus(focus):
     for item in packet['items']:
         item['content'] = ''
     assert rendered_size(packet) <= RECALL_METADATA_BUDGET_BYTES
+
+
+def test_origin_attribution_gives_way_to_the_metadata_budget():
+    """Twenty memories each saved from 64 workspaces cannot all name them; recall leaves the
+    attribution out and says so instead of refusing every result."""
+    origins = ['ws-' + base64.b32encode(index.to_bytes(16)).decode().rstrip('=').lower() for index in range(64)]
+    items = [{**atom(index), 'chunk_id': None, 'memory_id': mem_ref(str(index)), 'kind': 'owned_memory',
+              'channel': 'memory', 'origin_workspace_ids': origins} for index in range(20)]
+    reply = packaged(compose(items))
+    assert len(reply['items']) == 20 and reply['metadata_omitted'] is True
+    assert any('origin_workspaces' not in item for item in reply['items'])

@@ -263,8 +263,8 @@ def present_evidence(item: dict, rank: int, focus: str) -> PresentedEvidence:
 # Correction details may be large after a merge. The item's `corrected` marker
 # and the response-level inspection hint remain even when the details do not fit.
 # Note text is trimmed separately; its disclosure header is required.
-OPTIONAL_METADATA = ('file_links', 'links', 'first_recorded_at', 'recorded_at', 'section_path', 'correction',
-                     'workspace_id', 'source_path')
+OPTIONAL_METADATA = ('file_links', 'links', 'origin_workspace_ids', 'first_recorded_at', 'recorded_at',
+                     'section_path', 'correction', 'workspace_id', 'source_path')
 
 # Per-memory note preview bounds and the response-wide bound on every note block.
 NOTES_PER_MEMORY_MAX = 2
