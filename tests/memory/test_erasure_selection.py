@@ -71,7 +71,7 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
     expected_ids = {records[key].id for key in expected}
     assert {match.id for match in read_exact_page(browse_request(compiled), **deps).matches} == expected_ids
     stats = fetch_stats(compiled, **deps)
-    assert stats['complete'] and stats['totals']['owned'] == len(expected_ids)
+    assert stats['complete'] and stats['totals']['mem_'] == len(expected_ids)
     plan = plan_forget(config, filters=filters, now=_NOW)
     assert set(plan.record_ids) == expected_ids
     assert plan.direct_match_count == len(expected_ids) and plan.historical_count == 0

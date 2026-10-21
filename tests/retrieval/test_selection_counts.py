@@ -37,6 +37,33 @@ def test_a_period_keeps_memory_by_its_saved_day_and_passages_by_their_date(nativ
     assert ChunkSelection.recorded_between(None, None).count(conn) == 3, 'only the undated passage falls outside'
 
 
+def test_memory_kinds_select_owned_and_imported_rows_apart(native_text_searcher):
+    from daecore.memory.index_projection import record_to_chunk
+    from daecore.storage.index import chunk_projection
+    from tests._helpers.records import make_record
+
+    conn = native_text_searcher.conn
+    ids = {}
+    for name, overrides in (('owned', {}), ('imported', {'origin': 'imported'})):
+        record = make_record(f'An {name} memory about the gateway.', **overrides)
+        chunk_projection.upsert_memory_chunk(conn, chunk=record_to_chunk(record), embedding=[1.0, 0.0, 0.0],
+                                             now_epoch=1)
+        ids[name] = record.id
+    conn.commit()
+
+    def selected(*prefixes):
+        selection = ChunkSelection.memory(prefixes)
+        rows = conn.execute(f'SELECT c.memory_id FROM search_occurrences c WHERE {selection.sql}',
+                            selection.parameters).fetchall()
+        return sorted(row[0] for row in rows)
+
+    assert ids['owned'].startswith('mem_') and ids['imported'].startswith('imp_')
+    assert selected('mem_') == [ids['owned']]
+    assert selected('imp_') == [ids['imported']]
+    assert selected('mem_', 'imp_') == sorted(ids.values())
+    assert selected() == []
+
+
 def test_a_period_applies_before_the_channels_nominate_candidates(native_text_searcher):
     from daecore.retrieval.channel_fusion import RERANK_MAX
     from daecore.storage.index import chunk_projection

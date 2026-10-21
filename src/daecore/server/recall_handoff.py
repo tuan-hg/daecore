@@ -24,7 +24,6 @@ _STOP_WORDS = frozenset("""
 # Dotted single letters such as "e.g." are spelled like identifiers but name nothing.
 _ABBREVIATION = re.compile(r'(?:[^\W\d_]\.)+[^\W\d_]')
 _FALLBACK_WORDS = 4
-_LANES = {'memory': ['mem_', 'imp_'], 'corpus': ['corp_']}
 # How the line opens, by what the recall delivered.
 _LEADS = {
     'empty': 'Nothing matched by relevance.',
@@ -87,7 +86,7 @@ def _contains(terms: list[str]) -> str | None:
     return None
 
 
-def recall_next(query: str, *, workspaces: str | list[str], result_type: str | None,
+def recall_next(query: str, *, workspaces: str | list[str], id_prefix: tuple[str, ...] | None,
                 recorded_from: str | None = None, recorded_to: str | None = None,
                 state: str = 'empty') -> str | None:
     """The ``next`` line for a recall that fell short, or None without a usable term.
@@ -99,8 +98,8 @@ def recall_next(query: str, *, workspaces: str | list[str], result_type: str | N
     if contains is None:
         return None
     filters: dict = {'contains': contains, 'match': 'all'}
-    if result_type in _LANES:
-        filters['id_prefix'] = _LANES[result_type]
+    if id_prefix is not None:
+        filters['id_prefix'] = list(id_prefix)
     # Browse reads both bounds as recall does: the day a memory was saved, a
     # passage's own or document date, undated passages left out.
     if recorded_from is not None:

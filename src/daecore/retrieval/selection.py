@@ -107,9 +107,16 @@ class ChunkSelection:
         return cls('0', (), frozenset())
 
     @classmethod
-    def memory(cls) -> ChunkSelection:
-        return cls('c.memory_id IS NOT NULL AND c.invalid_at IS NULL',
-                   (), frozenset({MEMORY_SCOPE}))
+    def memory(cls, prefixes: tuple[str, ...] = ('mem_', 'imp_')) -> ChunkSelection:
+        """Current memory rows whose ids begin with one of ``prefixes``."""
+        if not prefixes:
+            return cls.none()
+        result = cls('c.memory_id IS NOT NULL AND c.invalid_at IS NULL',
+                     (), frozenset({MEMORY_SCOPE}))
+        if set(prefixes) != {'mem_', 'imp_'}:
+            result &= cls(' OR '.join('substr(c.memory_id, 1, ?)=?' for _ in prefixes),
+                          tuple(value for prefix in prefixes for value in (len(prefix), prefix)))
+        return result
 
     @classmethod
     def corpus(cls, *, state: str | None = 'live', content_types=()) -> ChunkSelection:

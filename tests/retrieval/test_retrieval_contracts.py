@@ -79,13 +79,29 @@ def test_search_request_round_trips_every_supported_selector(tmp_path) -> None:
         'why is the daemon slow?',
         workspaces=['daecore@abcdefgh'],
         focus='decision',
-        result_type='corpus',
+        id_prefix=['corp_'],
         cwd=str(tmp_path),
     )
 
     assert RetrievalRequest.from_payload(request.to_payload()) == request
     assert request.workspaces == ('daecore@abcdefgh',)
     assert request.focus == 'decision'
+    assert request.id_prefix == ('corp_',)
+
+
+def test_id_prefix_names_kinds_in_one_order_and_refuses_anything_else(tmp_path) -> None:
+    request = RetrievalRequest.search('query', id_prefix=['imp_', 'mem_'], cwd=str(tmp_path))
+
+    assert request.id_prefix == ('mem_', 'imp_') and request.memory_prefixes == ('mem_', 'imp_')
+    assert not request.searches_corpus
+    assert RetrievalRequest.search('query', id_prefix=['imp_'], cwd=str(tmp_path)).memory_prefixes == ('imp_',)
+    assert RetrievalRequest.search('query', cwd=str(tmp_path)).searches_corpus
+    for prefixes in ([], ['doc_'], ['mem_', 'mem_'], 'mem_'):
+        with pytest.raises(RetrievalContractError, match='nonempty subset'):
+            RetrievalRequest.search('query', id_prefix=prefixes, cwd=str(tmp_path))
+    # Memory is installation-global; workspaces select only source passages.
+    with pytest.raises(RetrievalContractError, match='include corp_'):
+        RetrievalRequest.search('query', id_prefix=['mem_'], workspaces='all', cwd=str(tmp_path))
 
 
 def test_identity_shaped_text_remains_a_query(tmp_path) -> None:
@@ -129,7 +145,7 @@ def test_inspection_rejects_relevance_parameters(tmp_path) -> None:
 
 def test_request_requires_the_complete_versioned_shape(tmp_path) -> None:
     payload = RetrievalRequest.search('query', cwd=str(tmp_path)).to_payload()
-    del payload['result_type']
+    del payload['id_prefix']
 
     with pytest.raises(RetrievalContractError, match='missing request field'):
         RetrievalRequest.from_payload(payload)
@@ -247,7 +263,7 @@ def test_search_response_channel_counts_must_match_items(tmp_path) -> None:
 
 def test_search_response_channels_must_match_the_requested_type(tmp_path) -> None:
     payload = _valid_search_payload(tmp_path)
-    payload['request']['result_type'] = 'memory'
+    payload['request']['id_prefix'] = ['mem_', 'imp_']
 
     with pytest.raises(RetrievalContractError, match='attempted state'):
         RetrievalResponse.from_payload(payload)
@@ -346,7 +362,7 @@ def test_inspection_response_requires_the_exact_nested_schema(tmp_path) -> None:
 @pytest.mark.parametrize('score', [float('nan'), float('inf'), float('-inf')])
 def test_search_response_refuses_non_finite_scores(tmp_path, score) -> None:
     request = RetrievalRequest.search(
-        'query', result_type='corpus', cwd=str(tmp_path)
+        'query', id_prefix=['corp_'], cwd=str(tmp_path)
     )
     response = _response(
         request,
@@ -401,7 +417,7 @@ def test_search_response_refuses_non_finite_scores(tmp_path, score) -> None:
 
 def test_search_response_requires_reference_kind_and_channel_to_agree(tmp_path) -> None:
     request = RetrievalRequest.search(
-        'query', result_type='corpus', cwd=str(tmp_path)
+        'query', id_prefix=['corp_'], cwd=str(tmp_path)
     )
     response = _response(
         request,
@@ -455,7 +471,7 @@ def test_search_response_requires_reference_kind_and_channel_to_agree(tmp_path) 
 
 
 def test_request_schema_constant_is_current() -> None:
-    assert RETRIEVAL_REQUEST_SCHEMA_VERSION == 3
+    assert RETRIEVAL_REQUEST_SCHEMA_VERSION == 4
 
 
 @pytest.mark.parametrize(('bounds', 'problem'), [
@@ -471,7 +487,7 @@ def test_a_search_period_is_two_inclusive_days_in_order(tmp_path, bounds, proble
         RetrievalRequest(mode='inspect', reference='mem_x', recorded_from='2026-10-01')
 
 
-@pytest.mark.parametrize('field', ['mode', 'result_type', 'focus', 'workspaces'])
+@pytest.mark.parametrize('field', ['mode', 'id_prefix', 'focus', 'workspaces'])
 def test_malformed_request_fields_raise_the_wire_contract_error(tmp_path, field):
     payload = RetrievalRequest.search('query', cwd=str(tmp_path)).to_payload()
     payload[field] = {'unexpected': []}

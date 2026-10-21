@@ -63,7 +63,7 @@ def test_date_filters_admit_only_dated_passages(dated):
     counted = fetch_stats(compile_filters({'id_prefix': ['corp_'], **window}, resolve_workspace=lambda v: v),
                           searcher=dated, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
                           policy_snapshot=lambda: json.loads(json.dumps(POLICY)), group_by=None)
-    assert counted['totals']['corpus'] == 1
+    assert counted['totals']['corp_'] == 1
 
 
 def test_an_undated_passage_continues_across_pages(dated, monkeypatch):

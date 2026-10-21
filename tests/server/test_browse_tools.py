@@ -99,7 +99,7 @@ def test_origin_filter_resolves_a_removed_id_from_retained_memory(population, na
     if name == 'browse':
         assert _ids(packet) == {shown(record.id)}
     else:
-        assert packet['totals']['owned'] == 1
+        assert packet['totals']['mem_'] == 1
     absent = _call(tool, filters={'id_prefix': ['mem_'], 'origin_workspace': missing}, workspaces='all')
     assert absent['code'] == 'invalid_filter'
     assert load_registry() == before
@@ -163,7 +163,7 @@ def test_memory_only_stats_stay_exact_without_the_index_their_link_counts_need(p
 
     monkeypatch.setattr(serving_context(), 'searcher', unavailable_index)
     packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all')
-    assert packet['ok'] and packet['complete'] and packet['totals']['corpus'] == 0
+    assert packet['ok'] and packet['complete'] and packet['totals']['corp_'] == 0
     assert attempts == [] and 'notices' not in packet
     packet = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all', include=['links'])
     assert packet['complete'] and attempts == [True]
@@ -477,7 +477,7 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     stats = population.tools['fetch_stats']
     packet = _call(stats, filters=MEMORY_ONLY, workspaces='all', include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
     assert packet['ok'] and packet['complete'] is True and packet['unit'] == 'records'
-    assert packet['totals'] == {'records': 4, 'owned': 3, 'imported': 1, 'corpus': 0}
+    assert packet['totals'] == {'records': 4, 'mem_': 3, 'imp_': 1, 'corp_': 0}
     assert packet['attribution']['creator_model'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
     assert packet['attribution']['creator_client'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
     assert packet['citations'] == {'cited': 1, 'population': 3, 'unit': 'owned current records with at least one citation'}
@@ -491,9 +491,9 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     retired = _call(stats, filters={**MEMORY_ONLY, 'state': 'all'}, workspaces='all', include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
     assert retired['totals']['records'] == 5 and retired['attribution']['creator_model']['unknown'] == 2
 
-    by_type = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['record_type'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
-    assert by_type['groups'] == {'dimensions': ['record_type'], 'overlapping': False, 'buckets': [
-        {'key': {'record_type': 'owned'}, 'records': 3}, {'key': {'record_type': 'imported'}, 'records': 1}]}
+    by_type = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['id_prefix'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
+    assert by_type['groups'] == {'dimensions': ['id_prefix'], 'overlapping': False, 'buckets': [
+        {'key': {'id_prefix': 'mem_'}, 'records': 3}, {'key': {'id_prefix': 'imp_'}, 'records': 1}]}
 
     contributors = _call(stats, filters=MEMORY_ONLY, workspaces='all',
                          group_by=['contributor_client', 'contributor_model'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
@@ -505,16 +505,16 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert buckets[(None, None)] == 1, 'the imported record with no events remains in an unknown bucket'
     assert (population.codex_client, 'gpt-test') in buckets and ('claude-code', 'gpt-test') not in buckets
 
-    action = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['contributor_action', 'record_type'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
-    keyed = {(b['key']['contributor_action'], b['key']['record_type']): b['records'] for b in action['groups']['buckets']}
-    assert keyed[('created', 'owned')] == 3 and keyed[('annotated', 'owned')] == 1 and keyed[('cited', 'owned')] == 1
-    assert ('created', 'imported') not in keyed, 'a record installed without events has no contributions'
-    assert keyed[(None, 'imported')] == 1, 'missing events cannot silently drop a record from grouping'
+    action = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['contributor_action', 'id_prefix'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
+    keyed = {(b['key']['contributor_action'], b['key']['id_prefix']): b['records'] for b in action['groups']['buckets']}
+    assert keyed[('created', 'mem_')] == 3 and keyed[('annotated', 'mem_')] == 1 and keyed[('cited', 'mem_')] == 1
+    assert ('created', 'imp_') not in keyed, 'a record installed without events has no contributions'
+    assert keyed[(None, 'imp_')] == 1, 'missing events cannot silently drop a record from grouping'
 
     lifecycle = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['lifecycle'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
     assert {b['key']['lifecycle']: b['records'] for b in lifecycle['groups']['buckets']} == {'active': 3, 'inapplicable': 1}
 
-    assert _call(stats, workspaces='all', group_by=['facet', 'lifecycle', 'record_type'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])['code'] == 'group_cardinality'
+    assert _call(stats, workspaces='all', group_by=['facet', 'lifecycle', 'id_prefix'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])['code'] == 'group_cardinality'
     assert _call(stats, workspaces='all', group_by=['colour'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])['code'] == 'invalid_group'
     assert _call(stats, workspaces='all', group_by=['corroboration_count'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])['code'] == 'invalid_group'
     assert _call(stats, filters={'state': 'nope'}, workspaces='all', include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])['code'] == 'invalid_filter'

@@ -121,7 +121,7 @@ def test_workspace_filters_and_groups_include_corroborated_origins(exact_populat
     filters = compile_filters(raw, resolve_workspace=lambda value: value)
     page = read_exact_page(browse_request(filters), **deps)
     report = fetch_stats(filters, **deps, group_by=('origin_workspace',))
-    assert report['complete'] and report['totals']['owned'] == 1
+    assert report['complete'] and report['totals']['mem_'] == 1
     assert [item.id for item in page.matches] == [record.id]
     assert report['groups']['overlapping'] is True
     assert {(bucket['key']['origin_workspace'], bucket['records'])
@@ -140,9 +140,9 @@ def test_every_report_counts_confirmed_occurrences(exact_population, mode):
     add_passage(searcher, 'framed.md', frame + 'different body', '2026-09-02', header_length=len(frame))
     filters = compile_filters({'contains': 'as_of', 'match': mode}, resolve_workspace=lambda value: value)
     page = read_exact_page(browse_request(filters), **deps)
-    report = fetch_stats(filters, **deps, group_by=('record_type',), include=frozenset(['attribution', 'facets']))
+    report = fetch_stats(filters, **deps, group_by=('id_prefix',), include=frozenset(['attribution', 'facets']))
     assert report['complete']
-    assert report['totals'] == {'records': 2, 'owned': 1, 'imported': 0, 'corpus': 1}
+    assert report['totals'] == {'records': 2, 'mem_': 1, 'imp_': 0, 'corp_': 1}
     assert sum(bucket['records'] for bucket in report['groups']['buckets']) == len(page.matches) == 2
     assert report['facets']['unscored'] == 2
     assert report['attribution']['creator_model']['unknown'] == 1
@@ -190,7 +190,7 @@ def test_a_whole_identifier_keeps_the_symbols_its_words_join_in_both_lanes(exact
         filters = compile_filters({'contains': text}, resolve_workspace=lambda value: value)
         page = read_exact_page(browse_request(filters), **deps)
         assert sorted(match.body.split()[0] for match in page.matches) == [text, text]
-        assert fetch_stats(filters, **deps)['totals'] == {'records': 2, 'owned': 1, 'imported': 0, 'corpus': 1}
+        assert fetch_stats(filters, **deps)['totals'] == {'records': 2, 'mem_': 1, 'imp_': 0, 'corp_': 1}
 
 
 @pytest.mark.parametrize('mode', ['all', 'any', 'phrase'])
@@ -206,7 +206,7 @@ def test_an_identifier_keeps_a_symbol_the_index_reads_as_its_own_word_in_both_la
     for order in ('newest_first', 'oldest_first'):
         assert [match.body for match in read_exact_page(browse_request(filters, order=order), **deps).matches] == [
             whole, whole]
-    assert fetch_stats(filters, **deps)['totals'] == {'records': 2, 'owned': 1, 'imported': 0, 'corpus': 1}
+    assert fetch_stats(filters, **deps)['totals'] == {'records': 2, 'mem_': 1, 'imp_': 0, 'corp_': 1}
 
 
 def test_aggregate_confirmation_does_not_stop_at_page_caps(exact_population):
@@ -217,7 +217,7 @@ def test_aggregate_confirmation_does_not_stop_at_page_caps(exact_population):
     add_passage(searcher, 'wanted.md', 'the retry limit', '2026-09-02')
     filters = compile_filters({'contains': 'retry limit', 'match': 'phrase'}, resolve_workspace=lambda value: value)
     result = fetch_stats(filters, **deps)
-    assert result['complete'] and result['totals']['corpus'] == 1
+    assert result['complete'] and result['totals']['corp_'] == 1
 
 
 def test_link_files_are_selected_from_confirmed_passages(exact_population, monkeypatch):

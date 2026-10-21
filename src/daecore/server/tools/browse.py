@@ -225,7 +225,7 @@ def fetch_stats(
     ))] = None,
     workspaces: Workspaces = 'current',
     group_by: Annotated[list[str] | None, Field(description=(
-        'At most two of record_type, creator_client, creator_model, contributor_client, contributor_model, '
+        'At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, '
         'contributor_action, source_provider, facet (stored labels), strict_facet (contract cut), lifecycle, '
         'tier, origin_workspace. Contributor dimensions keep same-event correlation and can overlap, so their '
         'buckets need not sum to the total. Unknown attribution, or the strict facet of a record the current '
@@ -252,7 +252,7 @@ def fetch_stats(
     tier or workspace. `browse` lists the same population item by item; these
     counts say nothing about one query's relevance.
 
-    The default returns `totals` by record type and any requested `groups`, and
+    The default returns `totals` by id prefix and any requested `groups`, and
     `population` lanes only when filters leave out a requested lane. Memory is
     installation-global; source passages come from the selected workspaces. Counts
     are exact for the population and read snapshot: an aggregate that could not

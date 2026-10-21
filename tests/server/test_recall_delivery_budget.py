@@ -102,7 +102,7 @@ def test_a_maximal_next_line_comes_out_of_the_evidence_never_past_the_bound():
     bundle = compose_context_bundle('query', atoms, selection={'status': 'low_confidence_best_available',
                                                                'depth': 20})
     line = recall_next(' '.join(f'setting_{i:02d}.limit_name' for i in range(40)),
-                       workspaces=['alpha-docs', 'beta-notes'], result_type='corpus')
+                       workspaces=['alpha-docs', 'beta-notes'], id_prefix=['corp_'])
     packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0, next_step=line)
     result = PendingToolResult(packet)
     result.validate(recall_packet)

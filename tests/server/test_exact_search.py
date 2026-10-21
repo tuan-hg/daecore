@@ -185,7 +185,7 @@ def test_mirrored_framing_is_neither_matched_nor_projected(exact_population, mod
     assert projected['items'][0]['content'] == 'é 😀 anchor body'
     counted = fetch_stats(compile_filters({'id_prefix': ['imp_'], 'contains': 'anchor', 'match': mode},
                                           resolve_workspace=lambda value: value), **deps)
-    assert counted['complete'] and counted['totals']['imported'] == 1, 'the count reads the same own words'
+    assert counted['complete'] and counted['totals']['imp_'] == 1, 'the count reads the same own words'
 
 
 @pytest.mark.parametrize('raw', [
@@ -209,7 +209,7 @@ def test_archived_passages_join_only_when_asked_and_bind_the_cursor(exact_popula
                                **deps, **options)
 
     def count(raw):
-        return fetch_stats(compile_filters(raw, resolve_workspace=lambda value: value), **deps)['totals']['corpus']
+        return fetch_stats(compile_filters(raw, resolve_workspace=lambda value: value), **deps)['totals']['corp_']
 
     assert [match.id for match in browse({'contains': 'anchor'}).matches] == [live]
     items = browse_projection(browse({'contains': 'anchor', 'archived': True}).prefix())['items']

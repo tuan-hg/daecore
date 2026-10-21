@@ -99,7 +99,7 @@ def _memory_context(
     from daecore.retrieval.context_composer import prepare_memory_context
     from daecore.server.reads.recall import MEMORY_STORE_UNAVAILABLE
 
-    if request.result_type == 'corpus':
+    if not request.memory_prefixes:
         return {
             'items': [],
             'ranking_pipeline': None,
@@ -340,7 +340,7 @@ def _execute_search(
     query = validate_query(request.query or '')
     operation_now = read_posture.content_time(utc_now)
     config = get_context().config()
-    if request.result_type == 'memory':
+    if not request.searches_corpus:
         corpus_selection = None
         resolved_scoping = None
     else:
@@ -355,7 +355,7 @@ def _execute_search(
             )
         corpus_selection = resolved_scoping
     corpus_attempted = corpus_selection is not None and corpus_selection.state == 'pinned'
-    memory_only = request.result_type != 'corpus' and not corpus_attempted
+    memory_only = bool(request.memory_prefixes) and not corpus_attempted
     try:
         query_pairs, embedder_degradation = _embed_query_or_degrade(
             query,
@@ -391,7 +391,8 @@ def _execute_search(
                 cwd=request.cwd,
                 workspace_selector=request.workspaces,
                 resolved_scoping=resolved_scoping,
-                result_type=request.result_type,
+                corpus=request.searches_corpus,
+                memory_prefixes=request.memory_prefixes,
                 period=period,
             )
         )
@@ -433,7 +434,7 @@ def _execute_search(
         corpus_results = []
         memory_hits = None
         memory_rank_metadata = {}
-        if request.result_type != 'corpus':
+        if request.memory_prefixes:
             memory_index_degradation = _MEMORY_INDEX_DEGRADATION
         if corpus_attempted:
             corpus_index_degradation = _CORPUS_INDEX_DEGRADATION

@@ -149,10 +149,10 @@ def recall(
         + ' '.join(f'`{name}`: {profile["guide"]}' for name, profile in FOCUS_PROFILES.items())
     ))] = None,
     workspaces: Workspaces = 'current',
-    result_type: Annotated[str | None, Field(description=(
-        'Omit for memory and sources together. `memory` returns only `mem_` and `imp_` items and needs '
-        'workspaces left at `current`; `corpus` returns only `corp_` passages. Each call searches and ranks '
-        'only the selected kinds.'
+    id_prefix: Annotated[list[str] | None, Field(description=(
+        'Omit for every kind. Distinct kinds to search and rank, by the id prefix items carry: `mem_` owned '
+        'memory, `imp_` imported memory, `corp_` source passages; without `corp_` leave workspaces at '
+        '`current`.'
     ))] = None,
     recorded_from: Annotated[str | None, Field(description=(
         'Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or after it, a memory by the day it was saved '
@@ -212,10 +212,6 @@ def recall(
     resolved_focus = (focus or '').strip().lower() or DEFAULT_FOCUS
     if resolved_focus not in FOCUS_VALUES:
         return _invalid_request(f"focus must be one of {', '.join(sorted(FOCUS_VALUES))}", started=t0)
-    if result_type is not None and not isinstance(result_type, str):
-        return _invalid_request('result_type must be a string or null', started=t0)
-    # Omitted, null, empty and whitespace-only all mean memory and sources.
-    resolved_type = (result_type or '').strip().lower() or None
     # Compare the RESOLVED focus, not the raw argument. The routing report's
     # headline `focus_share` is built from this flag alone, and comparing raw
     # text gets it wrong in both directions: `"General"` and `" general "`
@@ -230,7 +226,7 @@ def recall(
 
     try:
         request = RetrievalRequest.search(query, workspaces=workspaces, focus=resolved_focus,
-                                          result_type=resolved_type, cwd=request_cwd,
+                                          id_prefix=id_prefix, cwd=request_cwd,
                                           recorded_from=recorded_from, recorded_to=recorded_to)
     except ValueError as e:
         return _invalid_request(str(e), started=t0)
@@ -256,7 +252,7 @@ def recall(
         workspaces, corpus_selection.workspace_ids if corpus_selection is not None else ()))
     status = (execution.response.selection or {}).get('status')
     next_step = (None if status == 'confident' and bundle['items'] else recall_next(
-        query, workspaces=workspaces, result_type=resolved_type,
+        query, workspaces=workspaces, id_prefix=request.id_prefix,
         recorded_from=recorded_from, recorded_to=recorded_to,
         state=('empty' if not bundle['items'] else
                'low_confidence' if status == 'low_confidence_best_available' else 'unconfirmed'),

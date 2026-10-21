@@ -41,7 +41,7 @@ def test_a_profile_without_reranking_is_not_labeled_as_a_ranking_failure(monkeyp
                         lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
     monkeypatch.setattr(service, 'search_channels', lambda *_a, **_kw: (results, None, {}))
 
-    response = service.execute_search(RetrievalRequest.search('query', result_type='corpus')).response
+    response = service.execute_search(RetrievalRequest.search('query', id_prefix=['corp_'])).response
 
     assert response.ok and len(response.items) == 10
     assert response.selection['status'] == 'reranker_not_configured'
@@ -160,9 +160,9 @@ def test_corpus_inspection_routes_relative_paths_to_their_own_workspace(
     assert response.inspection['occurrence']['workspace_root'] == expected
 
 
-@pytest.mark.parametrize('result_type', [None, 'memory'])
+@pytest.mark.parametrize('id_prefix', [None, ['mem_', 'imp_']])
 def test_index_failure_keeps_pending_write_without_a_store_scan(
-    tmp_path, monkeypatch, canonical_store_authority, result_type,
+    tmp_path, monkeypatch, canonical_store_authority, id_prefix,
 ):
     from daecore.memory.store import MemoryStore
     from daecore.server.reads import service
@@ -184,7 +184,7 @@ def test_index_failure_keeps_pending_write_without_a_store_scan(
         monkeypatch.setattr('daecore.server.reads.service.search_channels', broken_index)
         monkeypatch.setattr(store, 'list_records', refuse_scan)
         monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
-        response = service.execute_search(RetrievalRequest.search('quoralis', result_type=result_type)).response
+        response = service.execute_search(RetrievalRequest.search('quoralis', id_prefix=id_prefix)).response
         assert response.ok
         assert response.items == ()
         assert [item['reference'] for item in response.pending] == [record.id]
@@ -193,7 +193,7 @@ def test_index_failure_keeps_pending_write_without_a_store_scan(
         assert response.channels['memory'] == {
             'attempted': True, 'delivered': 0, 'degraded': True, 'reason': 'memory_index_unavailable',
         }
-        assert response.channels['corpus']['attempted'] is (result_type is None)
+        assert response.channels['corpus']['attempted'] is (id_prefix is None)
     finally:
         store.close()
 
@@ -276,7 +276,7 @@ def test_corpus_search_returns_an_empty_degraded_lane_without_an_index(
     )
 
     response = service.execute_search(
-        RetrievalRequest.search('quoralis', result_type='corpus'),
+        RetrievalRequest.search('quoralis', id_prefix=['corp_']),
     ).response
 
     assert response.ok is True
@@ -313,7 +313,7 @@ def test_memory_only_search_discloses_staging_and_keeps_pending_write(
 
         monkeypatch.setattr(get_context(), 'embed', staging)
         monkeypatch.setattr('daecore.server.reads.service.search_channels', lambda *_a, **_kw: ([], None, {}))
-        response = service.execute_search(RetrievalRequest.search('query', result_type='memory')).response
+        response = service.execute_search(RetrievalRequest.search('query', id_prefix=['mem_', 'imp_'])).response
         assert response.ok
         assert response.items == ()
         assert [item['reference'] for item in response.pending] == [record.id]
@@ -349,7 +349,7 @@ def test_search_binds_ranking_to_the_generation_that_served(monkeypatch) -> None
     )
 
     response = service.execute_search(
-        RetrievalRequest.search('query', result_type='corpus'),
+        RetrievalRequest.search('query', id_prefix=['corp_']),
     ).response
 
     assert response.ranking['generation'] == 41
@@ -427,7 +427,7 @@ def test_recall_limit_notice_survives_service_wire_and_packet_without_degradatio
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', lambda _binding: calibration)
     execute = service.execute_retrieval if surface == 'cli' else service.execute_search
-    execution = execute(RetrievalRequest.search('query', result_type='corpus'))
+    execution = execute(RetrievalRequest.search('query', id_prefix=['corp_']))
     response = execution.response
     assert response.ok and len(response.items) == min(qualified, limit)
     assert not response.channels['corpus']['degraded']
@@ -465,7 +465,7 @@ def test_gpu_embedding_failure_preserves_lexical_evidence_and_its_actual_cause(m
     monkeypatch.setattr(service, 'resolve_workspace_selection',
                         lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
     monkeypatch.setattr(service, 'search_channels', lexical_search)
-    execution = service.execute_search(RetrievalRequest.search('query', result_type='corpus'))
+    execution = service.execute_search(RetrievalRequest.search('query', id_prefix=['corp_']))
     response = execution.response
     assert response.ok and [row['reference'] for row in response.items] == [corp_ref('lexical')]
     assert response.channels['corpus']['degraded']
@@ -496,7 +496,7 @@ def test_gpu_failure_without_a_safe_search_path_is_a_typed_refusal(monkeypatch):
                         lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
     monkeypatch.setattr(service, 'search_channels', unavailable)
-    response = service.execute_search(RetrievalRequest.search('query', result_type='corpus')).response
+    response = service.execute_search(RetrievalRequest.search('query', id_prefix=['corp_'])).response
     assert not response.ok and response.code == 'gpu_queue_timeout' and response.retryable
     assert 'WebGpuExecutionProvider' in response.error
 

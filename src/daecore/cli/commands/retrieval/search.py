@@ -64,9 +64,13 @@ def _request_from_args(args):
         workspaces=('all' if getattr(args, 'all_workspaces', False)
                     else getattr(args, 'workspace', None) or 'current'),
         focus=getattr(args, 'focus', None) or 'general',
-        result_type=getattr(args, 'result_type', None),
+        id_prefix=_TYPE_PREFIXES.get(getattr(args, 'result_type', None)),
         cwd=cwd,
     )
+
+
+# `--type` keeps its words; the request names kinds by id prefix.
+_TYPE_PREFIXES = {'memory': ('mem_', 'imp_'), 'corpus': ('corp_',)}
 
 
 def _render_search(response, *, verbose: bool) -> None:
@@ -126,7 +130,7 @@ def _render_search(response, *, verbose: bool) -> None:
             'Served request',
             [
                 ('workspace', str(request.get('workspaces'))),
-                ('type', str(request.get('result_type') or 'memory + corpus')),
+                ('id_prefix', ', '.join(request.get('id_prefix') or ('mem_', 'imp_', 'corp_'))),
                 ('pipeline', str(ranking.get('pipeline') or 'unknown')),
                 ('reranker', str(ranking.get('reranker_state') or 'unknown')),
                 ('generation', str(ranking.get('generation') or 'none')),

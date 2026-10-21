@@ -39,7 +39,8 @@ def search_channels(
     cwd=None,
     workspace_selector='current',
     resolved_scoping=None,
-    result_type: str | None = None,
+    corpus: bool = True,
+    memory_prefixes: tuple[str, ...] = ('mem_', 'imp_'),
     period=None,
 ):
     """Rank both channels and read their coverage within one index snapshot.
@@ -57,9 +58,7 @@ def search_channels(
     from daecore.retrieval.selection import ChunkSelection
 
     config = get_context().config()
-    if result_type not in {None, 'memory', 'corpus'}:
-        raise ValueError("result_type must be 'memory', 'corpus', or None")
-    if result_type == 'memory':
+    if not corpus:
         workspace_scope = ChunkSelection.none()
     else:
         if resolved_scoping is None:
@@ -75,34 +74,34 @@ def search_channels(
             # Recall reads the whole question or refuses it before any search work.
             searcher.reranker.check_query(query_text)
             with searcher.read_snapshot(
-                workspace_ids=resolved_scoping.workspace_ids if result_type != 'memory' else (),
-                include_memory=result_type != 'corpus',
+                workspace_ids=resolved_scoping.workspace_ids if corpus else (),
+                include_memory=bool(memory_prefixes),
             ):
                 def dated(selection):
                     return selection if period is None else selection & period
 
                 channels = []
-                if result_type != 'memory':
+                if corpus:
                     channels.append(RerankChannel(
                         name='corpus', selection=dated(ChunkSelection.corpus() & workspace_scope),
                     ))
-                memory_scope = ChunkSelection.memory()
                 memory_backend = None
-                has_memory = result_type != 'corpus' and memory_scope.exists(searcher.conn)
-                if memory_unavailable:
-                    memory_scope = ChunkSelection.none()
-                elif has_memory:
+                # Whether any memory is projected at all; a kind with no records
+                # is an empty channel, not unprojected memory.
+                has_memory = bool(memory_prefixes) and ChunkSelection.memory().exists(searcher.conn)
+                if has_memory and not memory_unavailable:
                     try:
                         memory_backend = get_context().memory_store().backend
                         memory_backend.has_records()
                     except Exception:  # noqa: BLE001 - the channel reader reports the unavailable store
                         # Canonical-store failure removes memory eligibility before rank.
                         # The downstream channel reader reports the unavailable store.
-                        memory_scope = ChunkSelection.none()
                         memory_backend = None
                         memory_unavailable = True
-                if result_type != 'corpus':
-                    channels.append(RerankChannel(name='memory', selection=dated(memory_scope)))
+                if memory_prefixes:
+                    # The requested kinds, unless the canonical store cannot be read.
+                    kinds = ChunkSelection.none() if memory_unavailable else ChunkSelection.memory(memory_prefixes)
+                    channels.append(RerankChannel(name='memory', selection=dated(kinds)))
                 ranked = searcher.fused_channel_search(
                     query_text, query_embedding, channels=channels,
                     query_variants=query_pairs,

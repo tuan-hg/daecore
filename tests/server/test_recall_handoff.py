@@ -22,12 +22,12 @@ def _browse_arguments(line: str) -> dict:
 
 
 def _contains(query: str) -> str:
-    return _browse_arguments(recall_next(query, workspaces='current', result_type=None))['filters']['contains']
+    return _browse_arguments(recall_next(query, workspaces='current', id_prefix=None))['filters']['contains']
 
 
 def test_identifiers_and_distinctive_spellings_lead_the_search():
     line = recall_next('Why does as_of skip retired revisions in MemoryStore?', workspaces='current',
-                       result_type=None)
+                       id_prefix=None)
 
     assert _browse_arguments(line) == {'filters': {'contains': 'as_of MemoryStore', 'match': 'all'}}
     # Capitals past the first letter and digits mark a name even without an identifier.
@@ -43,11 +43,11 @@ def test_identifiers_and_distinctive_spellings_lead_the_search():
     ('unconfirmed', 'Relevance is unconfirmed.'),
 ])
 def test_the_line_says_what_the_recall_delivered(state, lead):
-    assert recall_next('retry budget', workspaces='current', result_type=None, state=state).startswith(lead + ' ')
+    assert recall_next('retry budget', workspaces='current', id_prefix=None, state=state).startswith(lead + ' ')
 
 
 def test_the_search_keeps_the_request_date_bounds():
-    line = recall_next('retry budget', workspaces='current', result_type=None,
+    line = recall_next('retry budget', workspaces='current', id_prefix=None,
                        recorded_from='2026-09-01', recorded_to='2026-09-30')
 
     assert _browse_arguments(line)['filters'] == {'contains': 'retry budget', 'match': 'all',
@@ -80,15 +80,16 @@ def test_paths_and_abbreviations_are_not_searched_as_identifiers():
     assert _contains('Why back off, e.g. between retries?') == 'back retries'
 
 
-@pytest.mark.parametrize(('workspaces', 'result_type', 'expected'), [
+@pytest.mark.parametrize(('workspaces', 'id_prefix', 'expected'), [
     ('current', None, {}),
     ('all', None, {'workspaces': 'all'}),
-    (['alpha-docs', 'beta-notes'], 'corpus', {'workspaces': ['alpha-docs', 'beta-notes'],
-                                              'id_prefix': ['corp_']}),
-    ('current', 'memory', {'id_prefix': ['mem_', 'imp_']}),
+    (['alpha-docs', 'beta-notes'], ('corp_',), {'workspaces': ['alpha-docs', 'beta-notes'],
+                                                'id_prefix': ['corp_']}),
+    ('current', ('mem_', 'imp_'), {'id_prefix': ['mem_', 'imp_']}),
+    ('current', ('imp_',), {'id_prefix': ['imp_']}),
 ])
-def test_the_search_keeps_the_request_scope(workspaces, result_type, expected):
-    arguments = _browse_arguments(recall_next('retry budget', workspaces=workspaces, result_type=result_type))
+def test_the_search_keeps_the_request_scope(workspaces, id_prefix, expected):
+    arguments = _browse_arguments(recall_next('retry budget', workspaces=workspaces, id_prefix=id_prefix))
 
     assert arguments.get('workspaces') == expected.get('workspaces')
     assert arguments['filters'].get('id_prefix') == expected.get('id_prefix')
@@ -104,4 +105,4 @@ def test_the_terms_form_one_valid_search_within_the_contains_bound():
 
 
 def test_a_query_without_a_topic_term_names_no_search():
-    assert recall_next('What is it, and why?', workspaces='all', result_type=None) is None
+    assert recall_next('What is it, and why?', workspaces='all', id_prefix=None) is None

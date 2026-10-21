@@ -94,7 +94,7 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
 
     def query():
         result = search_channels(
-            'anchor', [('anchor', [0.0] * 768)], result_type='corpus',
+            'anchor', [('anchor', [0.0] * 768)], memory_prefixes=(),
             resolved_scoping=CorpusWorkspaceSelection.pinned('ws-test'),
         )
         assert threading.current_thread().name not in construction_threads, (

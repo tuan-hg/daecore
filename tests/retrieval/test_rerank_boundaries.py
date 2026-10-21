@@ -66,7 +66,7 @@ def test_the_window_is_checked_before_any_search_work(monkeypatch):
 
     monkeypatch.setattr(get_context(), 'query_searcher', lambda: _Searcher())
     with pytest.raises(QueryWindowExceeded):
-        recall_reads.search_channels('a long question', [('a long question', [.1])], result_type='memory')
+        recall_reads.search_channels('a long question', [('a long question', [.1])], corpus=False)
     assert snapshots == []
 
 

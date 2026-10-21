@@ -398,7 +398,7 @@ model wrote, what one provider holds, how records split by facet, lifecycle,
 tier or workspace. `browse` lists the same population item by item; these
 counts say nothing about one query's relevance.
 
-The default returns `totals` by record type and any requested `groups`, and
+The default returns `totals` by id prefix and any requested `groups`, and
 `population` lanes only when filters leave out a requested lane. Memory is
 installation-global; source passages come from the selected workspaces. Counts
 are exact for the population and read snapshot: an aggregate that could not
@@ -448,7 +448,7 @@ Read-only: no lifecycle credit.
         }
       ],
       "default": null,
-      "description": "At most two of record_type, creator_client, creator_model, contributor_client, contributor_model, contributor_action, source_provider, facet (stored labels), strict_facet (contract cut), lifecycle, tier, origin_workspace. Contributor dimensions keep same-event correlation and can overlap, so their buckets need not sum to the total. Unknown attribution, or the strict facet of a record the current classifier never scored, is an explicit null bucket; a value a record kind cannot carry is `inapplicable`.",
+      "description": "At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, contributor_action, source_provider, facet (stored labels), strict_facet (contract cut), lifecycle, tier, origin_workspace. Contributor dimensions keep same-event correlation and can overlap, so their buckets need not sum to the total. Unknown attribution, or the strict facet of a record the current classifier never scored, is an explicit null bucket; a value a record kind cannot carry is `inapplicable`.",
       "title": "Group By"
     },
     "include": {
@@ -823,6 +823,22 @@ Errors report `retryable`; follow any recovery guidance they give.
       "description": "Presentation only: changes neither the ranking nor source wording, so do not repeat a query under other focuses. Omit for `general`, or one of `decision`, `constraint`, `mechanism`, `procedure`, `trap`. Each item's `roles` are the classifier's labels, strongest first: `observation` when none applies, null when the current classifier has not scored it (unknown, not absent). A focus adds `focus_strength`, its label's stored score, where the classifier's broader label names the focus; without that label in `roles` it is a possible match. A label marks what a passage does, not that it is true or complete. How to read each: `general`: Use the evidence and its source; labels and past use do not establish truth. `decision`: Read for the choice, stated reasons and alternatives. `corrected` marks memories that replaced earlier ones; their `correction` names what they replace and any recorded reason, and inspect shows the history. `constraint`: Check what the requirement applies to, its source and exceptions before treating it as binding. `mechanism`: Trace inputs, behavior and dependencies. Trap labels point to passages that may describe failure conditions. `procedure`: Read prerequisites, steps, checks and recovery in each source's own order: a section path places a passage in its file, and passages from different files form no sequence. Constraint and trap labels flag related conditions, not verified instructions. `trap`: Separate trigger, symptom and cause from the documented fix. Mechanism and procedure labels mark related explanations or actions, not a verified cause or fix.",
       "title": "Focus"
     },
+    "id_prefix": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Omit for every kind. Distinct kinds to search and rank, by the id prefix items carry: `mem_` owned memory, `imp_` imported memory, `corp_` source passages; without `corp_` leave workspaces at `current`.",
+      "title": "Id Prefix"
+    },
     "query": {
       "description": "One short natural-language evidence question of at most about 80 words, such as \"Why was this retry limit chosen?\"; a longer one is refused. Include a known condition when it changes the answer; avoid speculative alternatives or long lists of terms.",
       "title": "Query",
@@ -853,19 +869,6 @@ Errors report `retryable`; follow any recovery guidance they give.
       "default": null,
       "description": "Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or before it, read as `recorded_from` is.",
       "title": "Recorded To"
-    },
-    "result_type": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Omit for memory and sources together. `memory` returns only `mem_` and `imp_` items and needs workspaces left at `current`; `corpus` returns only `corp_` passages. Each call searches and ranks only the selected kinds.",
-      "title": "Result Type"
     },
     "workspaces": {
       "anyOf": [

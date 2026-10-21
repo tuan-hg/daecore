@@ -14,11 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-RETRIEVAL_REQUEST_SCHEMA_VERSION = 3
+RETRIEVAL_REQUEST_SCHEMA_VERSION = 4
 RETRIEVAL_RESPONSE_SCHEMA_VERSION = 6
 
 RetrievalMode = Literal['search', 'inspect']
-RetrievalType = Literal['memory', 'corpus']
 
 _REQUEST_KEYS = frozenset({
     'schema_version',
@@ -27,7 +26,7 @@ _REQUEST_KEYS = frozenset({
     'reference',
     'workspaces',
     'focus',
-    'result_type',
+    'id_prefix',
     'cwd',
     'include_bodies',
     'cursor',
@@ -314,8 +313,8 @@ def _validate_search_semantics(
         raise RetrievalContractError('retrieval response contains duplicate references')
 
     requested_channels = {
-        'corpus': request.result_type != 'memory',
-        'memory': request.result_type != 'corpus',
+        'corpus': request.searches_corpus,
+        'memory': bool(request.memory_prefixes),
     }
     for name, requested in requested_channels.items():
         state = channels[name]
@@ -430,7 +429,8 @@ class RetrievalRequest:
     reference: str | None = None
     workspaces: str | tuple[str, ...] = 'current'
     focus: str = 'general'
-    result_type: RetrievalType | None = None
+    # The record kinds searched, as id prefixes; None searches every kind.
+    id_prefix: tuple[str, ...] | None = None
     cwd: str | None = None
     include_bodies: bool = False
     cursor: str | None = None
@@ -452,8 +452,14 @@ class RetrievalRequest:
 
         if self.mode not in ('search', 'inspect'):
             raise RetrievalContractError("mode must be 'search' or 'inspect'")
-        if self.result_type not in (None, 'memory', 'corpus'):
-            raise RetrievalContractError("result_type must be 'memory', 'corpus', or null")
+        if self.id_prefix is not None:
+            from daecore.memory.filtering import ID_PREFIXES
+
+            prefixes = self.id_prefix
+            if (not isinstance(prefixes, list | tuple) or not prefixes
+                    or any(prefix not in ID_PREFIXES for prefix in prefixes) or len(set(prefixes)) != len(prefixes)):
+                raise RetrievalContractError('id_prefix must be a nonempty subset of mem_, imp_, corp_')
+            object.__setattr__(self, 'id_prefix', tuple(prefix for prefix in ID_PREFIXES if prefix in prefixes))
         if not isinstance(self.include_bodies, bool):
             raise RetrievalContractError('include_bodies must be a boolean')
         if self.focus not in FOCUS_VALUES:
@@ -477,20 +483,29 @@ class RetrievalRequest:
                 raise RetrievalContractError('search requires a non-empty query')
             if self.reference is not None or self.include_bodies or self.cursor is not None:
                 raise RetrievalContractError('reference, include_bodies, and cursor belong only to inspect mode')
-            if self.result_type == 'memory' and scope != 'current':
-                raise RetrievalContractError('workspace selection applies only to searches that include corpus')
+            if not self.searches_corpus and scope != 'current':
+                raise RetrievalContractError('workspace selection applies only to searches that include corp_')
         else:
             if self.reference is None:
                 raise RetrievalContractError('inspect requires a non-empty reference')
-            if (self.query is not None or scope != 'current' or self.focus != 'general' or self.result_type is not None
+            if (self.query is not None or scope != 'current' or self.focus != 'general' or self.id_prefix is not None
                     or self.recorded_from is not None or self.recorded_to is not None):
                 raise RetrievalContractError('search options do not belong to inspect mode')
 
+    @property
+    def searches_corpus(self) -> bool:
+        return self.id_prefix is None or 'corp_' in self.id_prefix
+
+    @property
+    def memory_prefixes(self) -> tuple[str, ...]:
+        """The memory kinds searched; empty when the search leaves memory out."""
+        return tuple(prefix for prefix in ('mem_', 'imp_') if self.id_prefix is None or prefix in self.id_prefix)
+
     @classmethod
-    def search(cls, query: str, *, workspaces='current', focus='general', result_type=None, cwd=None,
+    def search(cls, query: str, *, workspaces='current', focus='general', id_prefix=None, cwd=None,
                recorded_from=None, recorded_to=None):
         return cls(mode='search', query=query, workspaces=workspaces, focus=focus,
-                   result_type=result_type, cwd=cwd, recorded_from=recorded_from, recorded_to=recorded_to)
+                   id_prefix=id_prefix, cwd=cwd, recorded_from=recorded_from, recorded_to=recorded_to)
 
     @classmethod
     def inspect(cls, reference: str, *, include_bodies=False, cursor=None, cwd=None):
@@ -511,7 +526,8 @@ class RetrievalRequest:
             'schema_version': RETRIEVAL_REQUEST_SCHEMA_VERSION, 'mode': self.mode,
             'query': self.query, 'reference': self.reference,
             'workspaces': list(self.workspaces) if isinstance(self.workspaces, tuple) else self.workspaces,
-            'focus': self.focus, 'result_type': self.result_type, 'cwd': self.cwd,
+            'focus': self.focus, 'id_prefix': list(self.id_prefix) if self.id_prefix is not None else None,
+            'cwd': self.cwd,
             'include_bodies': self.include_bodies, 'cursor': self.cursor,
             'recorded_from': self.recorded_from, 'recorded_to': self.recorded_to,
         }

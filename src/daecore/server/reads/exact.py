@@ -53,11 +53,13 @@ STATS_PROGRESS_OPS = 1_000
 ORDERS = ('newest_first', 'oldest_first')
 # Contribution actions name the retained event types they stand for.
 GROUP_DIMENSIONS = (
-    'record_type', 'creator_client', 'creator_model', 'contributor_client',
+    'id_prefix', 'creator_client', 'creator_model', 'contributor_client',
     'contributor_model', 'contributor_action', 'source_provider', 'facet',
     'strict_facet', 'lifecycle', 'tier', 'origin_workspace',
 )
 GROUP_DIMENSIONS_MAX = 2
+# A memory fact's kind, as the id prefix agents see.
+_FACT_PREFIXES = {'owned': 'mem_', 'imported': 'imp_'}
 _CONTRIBUTOR_DIMENSIONS = frozenset({'contributor_client', 'contributor_model', 'contributor_action'})
 _INAPPLICABLE = 'inapplicable'
 
@@ -1045,8 +1047,8 @@ def _facet_report(facts: list[dict[str, Any]], corpus: dict[str, Any] | None) ->
 
 def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[str, Any]]) -> list[Any]:
     """The values one record contributes to a dimension; several for overlapping ones."""
-    if dimension == 'record_type':
-        return [fact['type']]
+    if dimension == 'id_prefix':
+        return [_FACT_PREFIXES[fact['type']]]
     if dimension == 'source_provider':
         return [fact['source_provider'] if fact['type'] != 'owned' else _INAPPLICABLE]
     if dimension == 'facet':
@@ -1152,7 +1154,7 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
     identities prevent repeated stored labels from inflating a bucket; no
     product of marginal counts can reconstruct this correlation.
     """
-    expressions = {'record_type': "'corpus'", 'source_provider': 'c.source',
+    expressions = {'id_prefix': "'corp_'", 'source_provider': 'c.source',
                    'origin_workspace': 'c.workspace_id'}
     joins, join_params = [], []
     if 'facet' in dimensions:
@@ -1367,8 +1369,8 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
         imported = [fact for fact in facts if fact['type'] == 'imported']
         corpus_total = corpus['total'] if corpus else 0
         measures = {
-            'totals': {'records': len(facts) + corpus_total, 'owned': len(owned), 'imported': len(imported),
-                       'corpus': corpus_total},
+            'totals': {'records': len(facts) + corpus_total, 'mem_': len(owned), 'imp_': len(imported),
+                       'corp_': corpus_total},
         }
         if 'attribution' in include:
             creators = {fact['id']: next((item for item in contributions.get(fact['id'], []) if item['creator']), None)

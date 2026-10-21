@@ -1684,7 +1684,7 @@ def _search_answer(*, items=(), pending=()) -> str:
         'ok': True,
         'items': list(items),
         'pending': [{'excerpt': text, 'reference': 'mem_pending'} for text in pending],
-        'request': {'query': 'promotaris', 'mode': 'search', 'result_type': 'memory'},
+        'request': {'query': 'promotaris', 'mode': 'search', 'id_prefix': ['mem_', 'imp_']},
     })
 
 
