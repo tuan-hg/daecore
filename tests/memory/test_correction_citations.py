@@ -190,6 +190,30 @@ def test_a_reused_winner_keeps_its_citations_and_takes_only_what_fits(store) -> 
     assert result['citations_dropped'] == [s.id for s in sources[limit - 2:limit]]
 
 
+def test_another_occurrence_of_a_cited_section_leaves_the_winners_citation_as_made(store) -> None:
+    """Two occurrences of one document section are one edge on the winner, so carry-over adds
+    nothing and the winner keeps its own binding instead of taking the target's older one."""
+    from tests._helpers.document_targets import document_target
+    from tests._helpers.evidence_ids import corp_ref
+
+    old, current = corp_ref('old occurrence'), corp_ref('current occurrence')
+    text = '# Guide\n\nRun the command twice.\n'
+    corpus = {old: document_target(old, text, near='Run the command twice.'),
+              current: document_target(current, text + '\n# Appendix\nUnrelated later words.\n',
+                                       near='Run the command twice.')}
+    target = _remember(store, 'The old instruction.', citations=(CitationInput(old),), corpus_resolver=corpus.get)
+    winner = _remember(store, 'The current instruction.', citations=(CitationInput(current),),
+                       corpus_resolver=corpus.get)
+
+    result = supersede_record(
+        store, target.id, reason='one instruction', winner=winner, winner_created=False, activate_winner=False,
+        carry_citations=True, judge_documents=_judging('current', []), now=NOW + timedelta(seconds=1),
+    )
+
+    assert store.get(winner.id).citations == winner.citations
+    assert (result['citations_carried'], result['citations_dropped']) == ([], [])
+
+
 def test_carry_judges_no_more_documents_than_the_replacement_can_keep(store) -> None:
     """Judging runs under the commit lock, so it stops once the room is filled: a stale
     citation frees one slot, and what lies past the room is dropped without a read."""

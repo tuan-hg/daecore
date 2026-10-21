@@ -216,38 +216,42 @@ def _carry_to_winner(
     the binding it was made with, so one whose target has changed since still
     reads ``modified``. A stale one, one citing a record this correction
     retires or the winner itself, and any past the winner's remaining room
-    are dropped; one the winner already makes stays as it is.
+    are dropped. One that would become an edge the winner already holds, such
+    as another occurrence of a section it cites, adds nothing and never
+    replaces the winner's own binding.
     ``judge_documents`` judges document citations in batches no larger than
-    the room left, so a wide merge reads no more under the lock than it can
-    keep; its failure refuses the whole correction rather than dropping
-    evidence. Returns the citation events and the carried and dropped target
-    ids, each in the targets' order.
+    the room left. A stale one frees its slot for the next batch, so a merge
+    whose targets carry many stale document citations can judge each of them
+    under the lock, at most 32 per target. A failed judgement refuses the
+    whole correction rather than dropping evidence. Returns the citation
+    events and the carried and dropped target ids, each in the targets' order.
     """
-    seen = {(entry['target_id'], entry.get('target_quote')) for entry in winner.citations}
-    candidates: list[dict[str, Any]] = []
+    # The edge the winner would hold decides a duplicate, its own edges first.
+    held = {entry['edge_id'] for entry in winner.citations}
+    candidates: list[tuple[dict[str, Any], dict[str, Any]]] = []
     for target in targets:
         for entry in target.citations:
-            key = (entry['target_id'], entry.get('target_quote'))
-            if key not in seen:
-                seen.add(key)
-                candidates.append(entry)
+            rebound = rebind_citation_entry(entry, source_record=winner)
+            if rebound['edge_id'] not in held:
+                held.add(rebound['edge_id'])
+                candidates.append((entry, rebound))
     room = CITATIONS_PER_RECORD_MAX - len(winner.citations)
-    pending = [index for index, entry in enumerate(candidates)
+    pending = [index for index, (entry, _rebound) in enumerate(candidates)
                if entry['target_id'] not in retired and entry['target_id'] != winner.id]
     kept: dict[int, dict[str, Any]] = {}
     while pending and len(kept) < room:
         # Judge only what can still fit; a stale citation frees its slot for the next batch.
         batch, pending = pending[:room - len(kept)], pending[room - len(kept):]
-        documents = [candidates[index] for index in batch if cites_document(candidates[index])]
+        documents = [candidates[index][0] for index in batch if cites_document(candidates[index][0])]
         statuses = judge_documents(documents) if documents else []
         judged = dict(zip((entry['edge_id'] for entry in documents), statuses, strict=True))
         for index in batch:
-            entry = candidates[index]
+            entry, rebound = candidates[index]
             status = judged[entry['edge_id']] if cites_document(entry) else _memory_citation_status(entry, get_record)
             if status != 'stale':
-                kept[index] = rebind_citation_entry(entry, source_record=winner)
+                kept[index] = rebound
     entries = list(kept.values())
-    dropped = [entry['target_id'] for index, entry in enumerate(candidates) if index not in kept]
+    dropped = [entry['target_id'] for index, (entry, _rebound) in enumerate(candidates) if index not in kept]
     if not entries:
         return [], [], dropped
     event = apply_citation_delta(
