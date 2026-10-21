@@ -66,6 +66,57 @@ def test_registry_covers_current_event_surfaces() -> None:
     assert 'adoption_ledger' not in LOG_SCHEMAS
 
 
+def test_every_literal_daemon_event_name_and_level_is_valid() -> None:
+    """An emitter given an unregistered name or an invalid level drops the event
+    at runtime with a stderr note, so each literal one in source must be valid."""
+    import ast
+    from pathlib import Path
+
+    from daecore.observability.semconv import known_event_names, validate_event_record
+
+    def level_is_valid(level: str) -> bool:
+        return not validate_event_record('daemon_events', {
+            'timestamp': '2026-10-20T00:00:00Z', 'kind': 'maintenance.identity.unreadable',
+            'level': level, 'reason': 'probe',
+        })
+
+    known = known_event_names('daemon_events')
+    source = Path(__file__).resolve().parents[2] / 'src' / 'daecore'
+    invalid = []
+    for path in sorted(source.rglob('*.py')):
+        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if (func.id if isinstance(func, ast.Name) else getattr(func, 'attr', None)) not in {
+                    'emit_maintenance_event', 'append_daemon_event'}:
+                continue
+            where = f'{path.relative_to(source).as_posix()}:{node.lineno}'
+            keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+            event = node.args[0] if node.args else keywords.get('kind')
+            if isinstance(event, ast.Constant) and event.value not in known:
+                invalid.append(f'{where} unregistered {event.value}')
+            level = node.args[1] if len(node.args) > 1 else keywords.get('level')
+            if isinstance(level, ast.Constant) and not level_is_valid(level.value):
+                invalid.append(f'{where} level {level.value}')
+    assert invalid == []
+
+
+@pytest.mark.parametrize('kind,level,fields', [
+    ('update.core_reuse', 'info', {'disposition': 'readme_only'}),
+    ('update.build_component', 'info', {'component': 'openssl', 'duration_ms': 812.5}),
+    ('maintenance.entry_aborted', 'warn', {'operation': 'update', 'correlation_id': 'c-1', 'reason': 'refused'}),
+    ('maintenance.identity.unreadable', 'warn', {'reason': 'encrypted store key plane unavailable'}),
+])
+def test_maintenance_diagnostics_are_recorded_as_emitted(tmp_path, kind, level, fields) -> None:
+    from daecore.observability.event_log import append_event
+
+    path = tmp_path / 'daemon_events.jsonl'
+    assert append_event(path, kind, level, **fields)
+    [row] = _rows(path)
+    assert (row['kind'], row['level']) == (kind, level)
+
+
 @pytest.mark.parametrize('outcome,fields', [
     ('timed_out', {'timeout_sec': 30, 'duration_ms': 30001.2, 'hard_exit_after_sec': 5, 'active_timed_workers': 1}),
     ('busy', {'active_timed_workers': 4}),

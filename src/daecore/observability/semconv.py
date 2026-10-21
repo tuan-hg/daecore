@@ -263,6 +263,14 @@ _DAEMON_EVENTS = {
         'duration_ms': NUMBER,
         'update_id': STR,
     }),
+    # A source update's compiled-core outcome: cached, readme_only or build_required.
+    'update.core_reuse': _schema({
+        'disposition': STR,
+    }, closed=True),
+    'update.build_component': _schema({
+        'component': STR,
+        'duration_ms': NUMBER,
+    }, closed=True),
     'update.installed': _schema({
         'target_version': STR,
         'target_dir': STR,
@@ -356,6 +364,14 @@ _DAEMON_EVENTS = {
         'posture': STR,
         'correlation_id': STR,
         'original_owner_identity': STR,
+    }),
+    'maintenance.entry_aborted': _schema({
+        'operation': STR,
+        'correlation_id': STR,
+        'reason': STR,
+    }),
+    'maintenance.identity.unreadable': _schema({
+        'reason': STR,
     }),
     'maintenance.fenced': _schema({
         'operation': STR,

@@ -137,7 +137,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
             # refuses only the latter.
             emit_maintenance_event(
                 "maintenance.identity.unreadable",
-                level="warning",
+                level="warn",
                 reason="encrypted store key plane unavailable; identity is a raw byte hash",
             )
             return StoreIdentitySnapshot(
@@ -170,7 +170,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
             # verified unless entry was already degraded.
             emit_maintenance_event(
                 "maintenance.identity.unreadable",
-                level="warning",
+                level="warn",
                 reason=f"encrypted store semantic read failed ({exception_text.type_name(exc)}); identity is a raw byte hash",
             )
             return StoreIdentitySnapshot(
