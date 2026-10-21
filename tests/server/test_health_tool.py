@@ -393,6 +393,26 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
         assert surfaces()[0]['citations'] == {'checked': 1, 'stale_for_30_days': 1}
 
 
+def test_health_counts_only_the_passages_recall_can_return(indexed):
+    """A disabled or unregistered workspace's passages can stay indexed, but
+    recall cannot return them, so health does not count them."""
+    from dataclasses import replace
+
+    from daecore.workspace.registry import load_registry, save_registry
+    from tests._helpers.chunks import make_chunk, project_chunks
+
+    with closing(connections.open_db(indexed.index_path)) as conn:
+        for workspace in ('ws-test', 'ws-unregistered'):
+            (chunk,) = project_chunks([make_chunk(f'A passage of {workspace}.', source_path='docs/a.md',
+                                                  workspace_id=workspace)])
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+        conn.commit()
+    assert surfaces()[0]['content']['corpus_chunks'] == 1
+    registry = load_registry()
+    save_registry(replace(registry, workspaces=tuple(replace(entry, disabled=True) for entry in registry.workspaces)))
+    assert surfaces()[0]['content']['corpus_chunks'] == 0
+
+
 def test_health_counts_archived_source_per_workspace(indexed):
     """Archived files and passages are counted where they live, per workspace,
     and not among the current passages; live source is not archive, a

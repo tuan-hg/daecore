@@ -644,7 +644,8 @@ def read_index_profile(
     try:
         conn.execute('BEGIN')
         columns = {row[1] for row in conn.execute('PRAGMA table_info(chunks)')}
-        # The passages search may return: archived (sealed) and retired ones are left out.
+        # Current live passages, archived (sealed) and retired ones left out;
+        # health narrows them to the workspaces recall serves.
         corpus_count = (int(conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL AND invalid_at IS NULL AND corpus_state = 'live'"
         ).fetchone()[0]) if {'memory_id', 'invalid_at', 'corpus_state'} <= columns else None)

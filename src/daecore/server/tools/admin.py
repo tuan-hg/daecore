@@ -120,6 +120,32 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
     ]
 
 
+def _returnable_passages(resolved_index_path) -> int | None:
+    """The source passages recall can return, counted with its own selection
+    over the enabled, available workspaces; None when they cannot be read.
+    A disabled workspace's passages stay indexed until the next refresh."""
+    from daecore.retrieval.selection import ChunkSelection
+    from daecore.storage.index import connections
+    from daecore.workspace.registry import load_registry_cached
+
+    try:
+        selection = ChunkSelection.corpus() & ChunkSelection.workspaces(
+            entry.workspace_id for entry in load_registry_cached().serving_workspaces())
+        conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
+        try:
+            conn.execute('BEGIN')
+            return selection.count(conn)
+        finally:
+            try:
+                conn.rollback()
+            finally:
+                conn.close()
+    except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
+        if not read_posture.active():
+            logger.warning('returnable source passages could not be counted', exc_info=True)
+        return None
+
+
 def _shown(result: PendingToolResult, telemetry: bool) -> PendingToolResult:
     if not telemetry:
         for key in TELEMETRY:
@@ -267,6 +293,7 @@ def health(
         citations = _lasting_stale_citations(profile.resolved_index_path)
         if citations is not None:
             packet['citations'] = citations
+        packet['content']['corpus_chunks'] = _returnable_passages(profile.resolved_index_path)
         archive = _archive_counts(profile.resolved_index_path)
         if archive is not None:
             packet['archive'] = archive
