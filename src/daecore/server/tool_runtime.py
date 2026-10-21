@@ -188,6 +188,8 @@ def run_mcp_tool[T](
     no tool body carries its own enforcement call.
     """
     _enforce_public_tool_rate_limit(tool_name, ctx)
+    # Resolved before any worker runs: a timed-out body may hold the import lock.
+    writes = tool_name in write_audit_tools()
     call_audit = tool_audit.current_call_audit()
     frozen = read_posture.current()
     if frozen is not None:
@@ -268,7 +270,7 @@ def run_mcp_tool[T](
                 raise known_error from exc
             raise
     except ToolDeadlineExceeded as exc:
-        raise _timeout_error(tool_name, client_id, exc.timeout_sec, exc.elapsed_ms) from None
+        raise _timeout_error(tool_name, client_id, exc.timeout_sec, exc.elapsed_ms, writes=writes) from None
     except ToolWorkersBusy:
         raise _busy_error(tool_name, client_id) from None
 
@@ -671,20 +673,29 @@ def _timeout_error(
     client_id: str,
     timeout_sec: float,
     elapsed_ms: float,
+    *,
+    writes: bool,
 ) -> MCPError:
+    # Hosts show the message, so it says what happened and who does what next.
+    after = f'{timeout_sec:g} second{"" if timeout_sec == 1 else "s"}'
+    if writes:
+        happened = (f'{tool_name} timed out after {after}, and its write may still commit. An identical retry '
+                    'within the hour is safe: it reports that earlier commit instead of writing twice.')
+    else:
+        happened = f'{tool_name} timed out after {after}; nothing was changed.'
+    action = ('Retry the identical call once. If timeouts repeat, the operator runs `daecore restart` and '
+              'checks ~/.daecore/mcp_events.jsonl for mcp_tool_timed_out records.')
     return MCPError(
             code=MCP_TOOL_TIMEOUT_ERROR_CODE,
-            message='Daecore MCP tool timed out',
+            message=f'{happened} {action}',
             data={
                 'tool': tool_name,
                 'client_id': client_id,
                 'timeout_sec': timeout_sec,
                 'duration_ms': round(elapsed_ms, 1),
-                'action_hint': (
-                    'Retry once. If the timeout repeats, run `daecore restart`; '
-                    'inspect ~/.daecore/mcp_events.jsonl '
-                    'for mcp_tool_timed_out records.'
-                ),
+                'retryable': True,
+                'action': action,
+                'by': 'agent',
             },
         )
 
@@ -693,19 +704,19 @@ def _busy_error(tool_name: str, client_id: str) -> MCPError:
     # Saturation is an immediate structured refusal (never a wait or an
     # automatic repost); the honest retry class for a full worker pool is a
     # short backoff, distinct from maintenance/build refusals.
+    action = 'Retry after a short wait. If this persists, the operator runs `daecore restart`.'
     return MCPError(
             code=MCP_TOOL_BUSY_ERROR_CODE,
-            message='Daecore MCP tool worker pool is saturated',
+            message=(f'{tool_name} did not start, so nothing was changed: calls that timed out earlier still hold '
+                     f'every worker. {action}'),
             data={
                 'tool': tool_name,
                 'client_id': client_id,
                 'active_timed_workers': _MAX_ACTIVE_TIMED_WORKERS,
                 'retryable': True,
                 'retry_after_class': 'short_backoff',
-                'action_hint': (
-                    'Previous timed-out tool calls are still running. Restart the '
-                    'Daecore daemon if this persists.'
-                ),
+                'action': action,
+                'by': 'agent',
             },
         )
 

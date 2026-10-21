@@ -77,7 +77,8 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
 
         err = exc_info.value
         assert err.code == tool_codes.MCP_TOOL_BUSY_ERROR_CODE
-        assert err.message == 'Daecore MCP tool worker pool is saturated'
+        assert err.message.startswith('browse did not start, so nothing was changed')
+        assert err.data['by'] == 'agent' and 'daecore restart' in err.data['action']
         assert err.data['tool'] == 'browse'
         assert err.data['retryable'] is True
         assert err.data['retry_after_class'] == 'short_backoff'

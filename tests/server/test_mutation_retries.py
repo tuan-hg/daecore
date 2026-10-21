@@ -190,6 +190,42 @@ def test_lost_serialization_after_commit_does_not_repeat_memory_write(harness, m
     assert counts(store) == before
 
 
+def test_a_timed_out_write_commits_once_and_its_retry_reports_that_commit(harness, monkeypatch):
+    import os
+    import threading
+    import time
+
+    from daecore.relay_support import protocol
+    from daecore.server import tool_runtime
+    from daecore.server.tool_codes import MCP_TOOL_TIMEOUT_ERROR_CODE
+
+    manager, store = harness
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 1.0)
+    # The containment watchdog for an overdue body must not end the test process.
+    monkeypatch.setattr(os, '_exit', lambda _code: None)
+    release, remember = threading.Event(), store.remember
+
+    def held(*args, **kwargs):
+        release.wait(10)
+        return remember(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'remember', held)
+    with pytest.raises(tool_runtime.MCPError) as timed_out:
+        call(manager, 'remember', content=BODY, model=None)
+    assert timed_out.value.code == MCP_TOOL_TIMEOUT_ERROR_CODE
+    assert 'identical retry within the hour is safe' in timed_out.value.message
+    assert timed_out.value.data['by'] == 'agent'
+    release.set()
+    settle = time.monotonic() + 10
+    while tool_runtime._active_worker_count() and time.monotonic() < settle:
+        time.sleep(0.02)
+    monkeypatch.setattr(store, 'remember', remember)
+    before = counts(store)
+    replay = call(manager, 'remember', content=BODY, model=None)
+    assert replay['retry']['replayed'] and replay['outcome'] == 'created'
+    assert counts(store) == before
+
+
 def test_invalid_packet_rolls_back_domain_writes_before_commit(harness, monkeypatch):
     from daecore.server.tools import memory
 
