@@ -24,12 +24,11 @@ from daecore.memory.filtering import (
     strong_facet_sql,
 )
 from daecore.memory.records.authoring import model_key
-from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
+from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY, recorded_time
 from daecore.memory.records.schema import workspace_origins
 from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.dating import (
-    RECORDED,
     STORED_BASIS_SQL,
     dated_sql,
     passage_basis,
@@ -260,9 +259,10 @@ def _memory_match(row, *, creators, pending, now_text, matcher, query):
                             'classifier_version': row['classifier_version'], 'tau_version': row['tau_version']})
     creator = creators.get(position.id)
     lifecycle, tier = _lifecycle_and_tier(row, owned=owned, now_text=now_text)
+    recorded_at, time_basis = recorded_time(record.origin, record.created_at, record.metadata)
     facts = RecordFacts(
-        kind='owned_memory' if owned else 'source_projection', recorded_at=str(row['created_at']),
-        timeline_at=position.sort_at, time_basis=RECORDED, time_precision='instant',
+        kind='owned_memory' if owned else 'source_projection', recorded_at=recorded_at,
+        timeline_at=position.sort_at, time_basis=time_basis, time_precision='instant',
         current=revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
                                     pending_winner_for=row['pending_winner_for']),
         roles=tuple(roles) if roles is not None else None,

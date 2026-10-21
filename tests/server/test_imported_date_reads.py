@@ -1,0 +1,109 @@
+"""Exact and ranked reads date imported text by its source, including pending text."""
+from contextlib import closing
+from datetime import UTC, datetime
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.memory import index_projection
+from daecore.memory.consent import consent_state
+from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.origin_rights import SOURCE_WRITTEN_AT_KEY
+from daecore.storage.index import chunk_projection, connections
+from daecore.sync.consent import grant_install_sources
+from tests._helpers.evidence_ids import shown
+from tests._helpers.memory_state import set_exact_record_state
+from tests._helpers.records import make_record
+from tests._helpers.replies import rendered
+from tests.server.test_recall_support import served as served
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+@pytest.fixture
+def mirror(served, tmp_path):
+    tools, base, store = served
+    path = tmp_path / 'native'
+    path.mkdir()
+    grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
+                                          path=path, files=(), segment_key='')])
+    record = make_record('Source clock evidence about retries.', origin=Origin.IMPORTED, origin_subtype='codex',
+                         created_at=datetime(2026, 10, 21, tzinfo=UTC),
+                         metadata={'_daecore_source_id': consent_state()['imported:codex']['source_id'],
+                                   SOURCE_WRITTEN_AT_KEY: '2026-09-05T10:00:00Z'})
+    set_exact_record_state(store, [record])
+    return tools, base, store, record
+
+
+def test_browse_sorts_filters_and_names_the_source_date(mirror):
+    tools, _base, store, record = mirror
+    local = store.remember('Owned clock evidence about retries.', now=datetime(2026, 9, 10, tzinfo=UTC)).record
+    page = rendered(tools['browse'](order='oldest_first', filters={'id_prefix': ['mem_', 'imp_']}))
+    assert [item['id'] for item in page['items']] == [shown(record.id), shown(local.id)]
+    first = page['items'][0]
+    assert first['recorded_at'] == '2026-09-05T10:00:00Z' and first['time_basis'] == 'source_written'
+    selected = rendered(tools['browse'](filters={'id_prefix': ['imp_'], 'recorded_from': '2026-09-05',
+                                                'recorded_to': '2026-09-05'}, include=['totals']))
+    assert [item['id'] for item in selected['items']] == [shown(record.id)]
+    counted = rendered(tools['fetch_stats'](filters={'id_prefix': ['imp_'], 'recorded_from': '2026-09-05',
+                                                    'recorded_to': '2026-09-05'}))
+    assert selected['totals'] == counted['totals']
+    outside = rendered(tools['browse'](filters={'id_prefix': ['imp_'], 'recorded_from': '2026-10-21'}))
+    assert outside['outcome'] == 'empty' and not outside.get('items')
+
+
+def test_recall_filters_and_shows_the_source_date(mirror):
+    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.server.reads.service import execute_retrieval
+
+    tools, base, _store, record = mirror
+    with closing(connections.open_db(base)) as conn:
+        old = {**index_projection.record_to_chunk(record), 'updated_at': '2026-10-21T00:00:00.000000Z'}
+        chunk_projection.upsert_memory_chunk(conn, chunk=old, embedding=[1., 0., 0.], now_epoch=0)
+        old_id = conn.execute('SELECT id FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0]
+        index_projection.project_record(conn, record, [1., 0., 0.], consent=consent_state())
+        projected = conn.execute('SELECT id, updated_at FROM chunks WHERE memory_id=?', (record.id,)).fetchone()
+        assert tuple(projected) == (old_id, '2026-09-05T10:00:00.000000Z')
+        conn.commit()
+    result = rendered(tools['recall']('Source clock', id_prefix=['imp_'],
+                                     recorded_from='2026-09-05', recorded_to='2026-09-05'))
+    assert [item['id'] for item in result.get('items', [])] == [shown(record.id)], result
+    assert result['items'][0]['recorded_at'] == '2026-09-05T10:00:00Z'
+    assert result['items'][0]['time_basis'] == 'source_written'
+    wire = execute_retrieval(RetrievalRequest.search('Source clock', id_prefix=['imp_'],
+                                                    recorded_from='2026-09-05', recorded_to='2026-09-05')).response.items[0]
+    assert wire['created_at'].startswith('2026-10-21')
+    assert wire['recorded_at'] == '2026-09-05T10:00:00Z' and wire['time_basis'] == 'source_written'
+    outside = rendered(tools['recall']('Source clock', id_prefix=['imp_'], recorded_from='2026-10-21'))
+    assert outside['outcome'] == 'empty' and not outside.get('items') and not outside.get('pending')
+
+
+def test_pending_imports_use_the_same_date_filter(mirror):
+    tools, _base, _store, record = mirror
+    result = rendered(tools['recall']('Source clock', id_prefix=['imp_'],
+                                     recorded_from='2026-09-05', recorded_to='2026-09-05'))
+    assert [item['id'] for item in result.get('pending', [])] == [shown(record.id)], result
+    outside = rendered(tools['recall']('Source clock', id_prefix=['imp_'], recorded_from='2026-10-21'))
+    assert not outside.get('pending')
+
+
+def test_source_dates_are_filtered_on_their_utc_day(mirror):
+    tools, _base, store, record = mirror
+    record.metadata[SOURCE_WRITTEN_AT_KEY] = '2026-09-05T01:30:00+05:30'
+    set_exact_record_state(store, [record])
+    result = rendered(tools['browse'](filters={'id_prefix': ['imp_'], 'recorded_from': '2026-09-04',
+                                              'recorded_to': '2026-09-04'}))
+    assert result['items'][0]['recorded_at'] == '2026-09-04T20:00:00Z'
+    assert result['items'][0]['time_basis'] == 'source_written'
+    pending = rendered(tools['recall']('Source clock', id_prefix=['imp_'],
+                                      recorded_from='2026-09-04', recorded_to='2026-09-04'))
+    assert [item['id'] for item in pending['pending']] == [shown(record.id)]
+
+
+def test_a_missing_source_stamp_is_not_presented_as_source_written(mirror):
+    tools, _base, store, record = mirror
+    record.metadata.pop(SOURCE_WRITTEN_AT_KEY)
+    set_exact_record_state(store, [record])
+    result = rendered(tools['browse'](filters={'id_prefix': ['imp_']}))
+    assert result['items'][0]['recorded_at'] == '2026-10-21T00:00:00Z'
+    assert result['items'][0]['time_basis'] == 'recorded'

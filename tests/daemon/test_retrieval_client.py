@@ -36,7 +36,7 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
             'pending_projection': False,
             'usefulness_probability': None, 'selection_confident': False,
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
-            'original_length': 8, 'truncated': False, 'origin_workspace_ids': None,
+            'original_length': 8, 'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None,
             'created_at': None,
         }],
         ranking={

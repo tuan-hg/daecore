@@ -26,7 +26,11 @@ from daecore.documents.links import WrittenLink, written_links
 from daecore.documents.text import normalize_document_text
 from daecore.memory.records.contracts import ANNOTATIONS_KEY
 from daecore.memory.records.coordinates import Origin, primary_content_type, validate_content_types
-from daecore.memory.records.origin_rights import SOURCE_ID_KEY, mirrored_header_length
+from daecore.memory.records.origin_rights import (
+    SOURCE_ID_KEY,
+    mirrored_header_length,
+    recorded_time,
+)
 from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.index import (
     chunk_projection,
@@ -46,7 +50,7 @@ from daecore.time_utils import format_time, sortable_time
 # retrieval rows under otherwise identical record and model artifacts.
 # Lifecycle fields stay out of the current projection: tier and attention are
 # derived store truth, and the index carries no relevance-adjacent state.
-PROJECTION_CONTRACT_VERSION = 3
+PROJECTION_CONTRACT_VERSION = 4
 MEMORY_GEOMETRY_VERSION = "memory-record.v1"
 
 def index_content_types(record: MemoryRecord) -> list[str]:
@@ -103,7 +107,7 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
         'corpus_state_reason': None,
         'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
         'corpus_date': None,
-        'updated_at': sortable_time(format_time(record.created_at)),
+        'updated_at': sortable_time(recorded_time(record.origin, record.created_at, record.metadata)[0]),
     }
 
 

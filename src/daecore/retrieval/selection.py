@@ -153,7 +153,8 @@ class ChunkSelection:
     @classmethod
     def recorded_between(cls, lower: str | None, upper: str | None) -> ChunkSelection:
         """Occurrences dated inside inclusive sortable UTC bounds: a memory by when
-        it was saved, a passage by its own or its document's date. A passage
+        it was saved or its imported text was written, a passage by its own or
+        its document's date. A passage
         known only by when it was indexed has no date, so it falls outside."""
         from daecore.storage.index.search_atoms import dated_position_sql
 

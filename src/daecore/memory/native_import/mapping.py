@@ -356,6 +356,7 @@ def _import_chunk(
         and existing.metadata.get(SOURCE_RELATIVE_PATH_KEY) == relative_path
         and existing.metadata.get(HEADER_LENGTH_KEY, 0) == chunk.header_length
         and existing.workspace_id == source.workspace_id
+        and existing.metadata.get(SOURCE_WRITTEN_AT_KEY) is not None
     ):
         if reproject_unchanged:
             # Pending consent carries unfinished publication as well as import.
@@ -716,6 +717,12 @@ def _save_native_record(
                     record.created_at = record.updated_at
                 else:
                     store.backend.require_write_time([record.id], record.updated_at)
+                    # The file clock belongs to these section bytes, not to a
+                    # later edit elsewhere in the file. Use the fresh record.
+                    if prior.is_current and prior.content == record.content:
+                        written = prior.metadata.get(SOURCE_WRITTEN_AT_KEY)
+                        if written is not None:
+                            record.metadata[SOURCE_WRITTEN_AT_KEY] = written
                     _preserve_native_notes(record, prior, checked_quotes=checked_quotes)
                 validate_record(record)
                 store._backend.commit_correction([record], [MemoryEvent(

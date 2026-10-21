@@ -42,7 +42,7 @@ def _valid_search_payload(tmp_path) -> dict:
             'hybrid_rank': 1,
             'usefulness_probability': None, 'selection_confident': False,
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
-            'original_length': 15, 'truncated': False, 'origin_workspace_ids': None,
+            'original_length': 15, 'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None,
             'created_at': None,
             'pending_projection': False,
         }],
@@ -177,7 +177,7 @@ def test_response_round_trip_is_closed_and_versioned(tmp_path) -> None:
             'hybrid_rank': 0,
             'usefulness_probability': None, 'selection_confident': False,
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
-            'original_length': 15, 'truncated': False, 'origin_workspace_ids': None,
+            'original_length': 15, 'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None,
             'created_at': None,
             'pending_projection': False,
         }],
@@ -388,7 +388,7 @@ def test_search_response_refuses_non_finite_scores(tmp_path, score) -> None:
             'hybrid_rank': 0,
             'usefulness_probability': None, 'selection_confident': False,
             'search_text_id': None, 'provenance': [], 'provenance_count': 1,
-            'original_length': 15, 'truncated': False, 'origin_workspace_ids': None,
+            'original_length': 15, 'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None,
             'created_at': None,
             'pending_projection': False,
         }],
@@ -464,7 +464,7 @@ def test_search_response_requires_reference_kind_and_channel_to_agree(tmp_path) 
         'hybrid_rank': 1,
         'usefulness_probability': None, 'selection_confident': False,
         'search_text_id': None, 'provenance': [], 'provenance_count': 1,
-        'original_length': 16, 'truncated': False, 'origin_workspace_ids': None,
+        'original_length': 16, 'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None,
         'created_at': None,
         'pending_projection': False,
     }]
@@ -531,7 +531,7 @@ def test_selection_status_and_pending_objects_have_closed_types(tmp_path):
         RetrievalResponse.from_payload(payload)
 
 
-@pytest.mark.parametrize('version', [5, 7])
+@pytest.mark.parametrize('version', [6, 8])
 def test_retrieval_refuses_other_response_versions(tmp_path, version):
     payload = _valid_search_payload(tmp_path)
     payload['schema_version'] = version

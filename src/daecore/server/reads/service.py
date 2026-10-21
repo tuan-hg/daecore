@@ -9,6 +9,7 @@ from typing import Any
 
 from daecore import exception_text, read_posture
 from daecore.inference.sequence_budget import QueryWindowExceeded
+from daecore.memory.records.origin_rights import recorded_time
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
@@ -149,7 +150,8 @@ def _memory_context(
 
         def pending_admits(record) -> bool:
             # A just-saved memory answers only the kinds asked for and a period that includes its UTC day.
-            day = record.created_at.isoformat()[:10] if record.created_at else ''
+            at, _basis = recorded_time(record.origin, record.created_at, record.metadata)
+            day = at[:10] if at is not None else ''
             return record.id.startswith(request.memory_prefixes) and first_day <= day <= last_day
 
         context = prepare_memory_context(
@@ -215,6 +217,8 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             'original_length': atom['original_length'],
             'truncated': not atom['excerpt_exact'],
             'created_at': atom.get('created_at'),
+            'recorded_at': atom.get('recorded_at'),
+            'time_basis': atom.get('time_basis'),
             'origin_workspace_ids': atom.get('origin_workspace_ids'),
         })
     return output

@@ -242,7 +242,7 @@ def test_route_returns_a_versioned_usage_refusal(monkeypatch, registry) -> None:
     status, payload = _drive(app, {'schema_version': 999, 'mode': 'search'})
 
     assert status == 400
-    assert payload['schema_version'] == 6
+    assert payload['schema_version'] == 7
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 
@@ -805,7 +805,7 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
             'fused_rank': 0, 'hybrid_rank': 0, 'pending_projection': False,
             'usefulness_probability': .9, 'selection_confident': True, 'search_text_id': None,
             'provenance': [], 'provenance_count': 1, 'original_length': 8,
-            'truncated': False, 'origin_workspace_ids': None, 'created_at': None,
+            'truncated': False, 'origin_workspace_ids': None, 'recorded_at': None, 'time_basis': None, 'created_at': None,
         }
         selection = {'policy': 'relevance-threshold', 'status': 'confident', 'depth': 1,
                      'calibration_id': 'b' * 64, 'estimated_precision': .9}

@@ -23,6 +23,7 @@ from daecore.memory.records.contracts import (
     ACTIVITY_EVENT_TYPES,
     MemoryEventType,
 )
+from daecore.memory.records.origin_rights import recorded_time
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
@@ -167,6 +168,7 @@ def query_state(payload):
         )),
         (payload.get('metadata') or {}).get('_daecore_source_consent_key'),
         (payload.get('metadata') or {}).get('_daecore_source_id'),
+        recorded_time(payload['origin'], payload.get('created_at'), payload.get('metadata'))[0],
     )
 
 

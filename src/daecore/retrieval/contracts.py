@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 RETRIEVAL_REQUEST_SCHEMA_VERSION = 4
-RETRIEVAL_RESPONSE_SCHEMA_VERSION = 6
+RETRIEVAL_RESPONSE_SCHEMA_VERSION = 7
 
 RetrievalMode = Literal['search', 'inspect']
 
@@ -55,7 +55,7 @@ _ITEM_KEYS = frozenset({
     'annotations', 'evidence', 'fused_rank', 'hybrid_rank',
     'pending_projection', 'usefulness_probability', 'selection_confident',
     'search_text_id', 'provenance', 'provenance_count', 'original_length',
-    'truncated', 'created_at', 'origin_workspace_ids',
+    'truncated', 'created_at', 'origin_workspace_ids', 'recorded_at', 'time_basis',
 })
 _RANKING_KEYS = frozenset({
     'pipeline', 'fusion', 'embedder', 'reranker', 'reranker_state',
@@ -244,6 +244,10 @@ def _validate_item(item: dict[str, Any]) -> None:
         raise RetrievalContractError('search text identity must be a full digest')
     if item['created_at'] is not None and not isinstance(item['created_at'], str):
         raise RetrievalContractError('created_at must be a string or null')
+    if item['recorded_at'] is not None and not isinstance(item['recorded_at'], str):
+        raise RetrievalContractError('recorded_at must be a string or null')
+    if item['time_basis'] not in (None, 'recorded', 'source_written'):
+        raise RetrievalContractError('memory time basis must be recorded, source_written or null')
     origins = item['origin_workspace_ids']
     if origins is not None and (
         not isinstance(origins, list) or len(origins) < 2 or len(set(origins)) != len(origins)

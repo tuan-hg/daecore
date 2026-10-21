@@ -92,6 +92,7 @@ class PresentedEvidence(TypedDict):
     source_path: NotRequired[str]
     section_path: NotRequired[str]
     recorded_at: NotRequired[str]
+    time_basis: NotRequired[str]
     first_recorded_at: NotRequired[str]
     annotations: NotRequired[PresentedAnnotations]
     correction: NotRequired[PresentedCorrection]
@@ -243,13 +244,14 @@ def present_evidence(item: dict, rank: int, focus: str) -> PresentedEvidence:
             result[field] = value
     if item.get('origin_workspace_ids'):
         result['origin_workspace_ids'] = list(item['origin_workspace_ids'])
-    if kind != 'corpus' and item.get('created_at'):
+    if kind != 'corpus' and item.get('recorded_at'):
         # A memory's times show under every focus, in UTC to the second: when it
-        # was saved and, when it replaced older memories, when its claim was
-        # first recorded.
+        # was saved (owned) or its text was written (imported). Corrections
+        # separately preserve when the owned claim was first recorded.
         from daecore.time_utils import format_seconds, parse_time
 
-        result['recorded_at'] = format_seconds(parse_time(item['created_at']))
+        result['recorded_at'] = format_seconds(parse_time(item['recorded_at']))
+        result['time_basis'] = item['time_basis']
         first = item.get('first_recorded_at')
         if first and (first := format_seconds(parse_time(first))) < result['recorded_at']:
             result['first_recorded_at'] = first

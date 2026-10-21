@@ -222,14 +222,14 @@ def test_a_memory_shows_its_times_under_every_focus(focus):
     for item, name in ((replacement, 'replacement'), (fresh, 'fresh'), (same_day, 'same-day'),
                        (same_second, 'same-second')):
         item.update(chunk_id=None, memory_id=mem_ref(name), kind='owned_memory', channel='memory',
-                    source_path=None)
+                    source_path=None, time_basis='recorded')
     # A rewrite saved on 2026-10-08 whose forgotten original was first recorded in July.
-    replacement.update(created_at='2026-10-08T02:20:55.371668+00:00', first_recorded_at='2026-07-16T15:52:57.5Z',
+    replacement.update(recorded_at='2026-10-08T02:20:55.371668+00:00', first_recorded_at='2026-07-16T15:52:57.5Z',
                        correction={'reason': 'Commit hashes replaced by dated descriptions.', 'forgotten': 1})
-    fresh.update(created_at='2026-10-15T17:00:00Z', first_recorded_at='2026-10-15T17:00:00Z')
+    fresh.update(recorded_at='2026-10-15T17:00:00Z', first_recorded_at='2026-10-15T17:00:00Z')
     # A correction made later the same day still shows when the claim was first recorded.
-    same_day.update(created_at='2026-10-15T18:30:00Z', first_recorded_at='2026-10-15T09:15:00Z')
-    same_second.update(created_at='2026-10-15T18:30:00.9Z', first_recorded_at='2026-10-15T18:30:00.1Z')
+    same_day.update(recorded_at='2026-10-15T18:30:00Z', first_recorded_at='2026-10-15T09:15:00Z')
+    same_second.update(recorded_at='2026-10-15T18:30:00.9Z', first_recorded_at='2026-10-15T18:30:00.1Z')
     packet = packaged(compose([replacement, fresh, same_day, same_second, atom(5)], focus))
     rewritten, saved, corrected, instant, source = packet['items']
     # UTC to the second: the stored time with its fraction cut.
@@ -247,7 +247,7 @@ def test_a_tight_budget_drops_the_earlier_date_before_the_saved_one(monkeypatch)
     for i in range(20):
         item = atom(i)
         item.update(chunk_id=None, memory_id=mem_ref(str(i)), kind='owned_memory', channel='memory',
-                    created_at='2026-10-08T00:00:00Z', first_recorded_at='2026-07-16T00:00:00Z')
+                    recorded_at='2026-10-08T00:00:00Z', time_basis='recorded', first_recorded_at='2026-07-16T00:00:00Z')
         items.append(item)
     bundle = compose(items)
     # Shrink the allowance until it removes some, but not all, of the earlier dates.

@@ -417,6 +417,8 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
                     break
                 if field in item:
                     item.pop(field)
+                    if field == 'recorded_at':
+                        item.pop('time_basis', None)
                     changed = packet['metadata_omitted'] = True
                     point_to_inspection()
                     used = _recall_metadata_size(packet, view) + _DURATION_RESERVE_BYTES

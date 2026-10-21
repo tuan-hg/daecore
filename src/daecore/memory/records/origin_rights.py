@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from daecore.memory.records.coordinates import Origin, normalize_origin_subtype
 
 IMPORTED_SOURCE_UID_KEY = '_daecore_source_uid'
@@ -14,11 +16,11 @@ Provenance of the import itself: it moves on every re-import, including a
 re-chunk that rewrites a file's records without a word of the file changing."""
 
 SOURCE_WRITTEN_AT_KEY = '_daecore_source_written_at'
-"""Metadata key carrying the mirrored source file's modification time.
+"""Metadata key carrying the source write time of the mirrored section's text.
 
-The instant the file's content was last written, so it is the write time
-recency browsing orders mirrored memory on: a re-import, a re-chunk, a
-classifier re-stamp, or a delivery credit never moves it."""
+It is the file's modification time when sync first sees these section bytes.
+An unchanged section keeps it even when another section changes. Local import
+and annotation clocks remain separate from this source-owned time."""
 
 SOURCE_ID_KEY = '_daecore_source_id'
 """The permanent local identity of that source, independent of its provider key."""
@@ -39,6 +41,24 @@ SOURCE_PATH_KEY = '_daecore_source_path'
 CONTENT_HASH_KEY = '_daecore_content_hash'
 """Metadata key carrying ``sha256:`` and the digest of the whole file's bytes
 at the sync that stored the record."""
+
+
+def recorded_time(origin, created_at, metadata) -> tuple[str | None, str]:
+    """The date a memory is searched by and its basis, in UTC.
+
+    Source-written time dates imported text; creation still records its first
+    local import. Without a source stamp only that local date is known, and
+    is labeled recorded. A present malformed stamp is never relabeled.
+    """
+    from daecore.time_utils import format_time, utc_instant
+
+    written = (metadata or {}).get(SOURCE_WRITTEN_AT_KEY) if Origin(origin) is Origin.IMPORTED else None
+    if written is not None:
+        instant = utc_instant(written)
+        if instant is None:
+            raise ValueError('imported source write time must name a valid timestamp with a UTC offset')
+        return instant, 'source_written'
+    return (format_time(created_at) if isinstance(created_at, datetime) else utc_instant(created_at)), 'recorded'
 
 
 def mirrored_file(metadata: dict | None) -> tuple[str, str] | None:
@@ -118,4 +138,5 @@ __all__ = [
     "frame_length",
     "mirrored_file",
     "mirrored_header_length",
+    "recorded_time",
 ]

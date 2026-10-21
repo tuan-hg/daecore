@@ -36,6 +36,7 @@ def padded_time_sql(column: str) -> str:
 def record_query_values(values: Mapping) -> tuple:
     """Derive indexed fields from the same values written to the canonical row."""
     from daecore.memory.records.authorship import standing_correction_id
+    from daecore.memory.records.origin_rights import recorded_time
     from daecore.time_utils import sortable_time
 
     metadata = values.get('metadata')
@@ -44,7 +45,7 @@ def record_query_values(values: Mapping) -> tuple:
     source_id = metadata.get('_daecore_source_id')
     path = metadata.get('_daecore_source_path')
     return (
-        sortable_time(values.get('created_at')),
+        sortable_time(recorded_time(values['origin'], values.get('created_at'), metadata)[0]),
         hashlib.sha256(values['content'].encode('utf-8')).hexdigest(),
         consent if isinstance(consent, str) else None,
         source_id if isinstance(source_id, str) else None,

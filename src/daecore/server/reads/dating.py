@@ -12,7 +12,6 @@ from daecore.retrieval.corpus_date import DATED_IN_DOCUMENT, LAST_COMMITTED
 from daecore.storage.index.schema import CORPUS_DATE_BASIS_KEY
 
 FIRST_INDEXED = 'first_indexed'
-RECORDED = 'recorded'
 UNKNOWN = 'unknown'
 
 # The sort position of an undated passage: below every date when the newest
@@ -51,5 +50,5 @@ def sort_key_sql(alias: str, *, descending: bool) -> str:
     return f"CASE WHEN {dated_sql(alias)} THEN {alias}.timeline_at ELSE '{undated}' END"
 
 
-__all__ = ['FIRST_INDEXED', 'RECORDED', 'STORED_BASIS_SQL', 'UNDATED_NEWEST_FIRST', 'UNDATED_OLDEST_FIRST',
+__all__ = ['FIRST_INDEXED', 'STORED_BASIS_SQL', 'UNDATED_NEWEST_FIRST', 'UNDATED_OLDEST_FIRST',
            'UNDATED_POSITIONS', 'UNKNOWN', 'dated_sql', 'passage_basis', 'sort_key_sql']

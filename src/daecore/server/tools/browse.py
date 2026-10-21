@@ -126,8 +126,8 @@ def browse(
         '`created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; '
         '`contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. '
         '`source_provider`: an exact provider such as `codex`, for imported memory. `recorded_from` / '
-        '`recorded_to`: inclusive YYYY-MM-DD dates; for memory the day it was recorded, for a source passage '
-        "its document's own date (an undated passage falls outside them). `facet`, with `strict` (default "
+        '`recorded_to`: inclusive YYYY-MM-DD dates; owned memory when saved, imports when their text was '
+        "written, passages by their document date (undated passages fall outside). `facet`, with `strict` (default "
         "true: the current classifier's contract cut, which only records it scored can pass; false: the "
         'broader stored labels). `scored`: whether the current classifier scored the record; with a `facet`, '
         'false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or '
@@ -162,8 +162,8 @@ def browse(
     workspace, labels, lifecycle or links. Use it when every match matters
     rather than the best, to trace how a topic changed over time, to count with
     `include: ["totals"]`, or when recall falls short. Nothing is ranked by
-    relevance; `fetch_stats` breaks the same population down and `inspect`
-    reads one item in full.
+    relevance; `fetch_stats` breaks the population down and `inspect` reads
+    one item whole.
 
     By default it lists current eligible memory (installation-global) and the
     selected workspaces' source passages, archived documents only with
@@ -177,15 +177,16 @@ def browse(
 
     Each item gives its short `id`, `content` (a preview centered on the first
     match; `shortened` when cut), `roles` and `recorded_at` with `time_basis`:
-    when memory was written, or a passage's own or document date, else when the
-    index first saw it (`first_indexed`, sorted after dated records and outside
-    date filters); `time_precision: day` marks a date known only to the day.
-    Passages carry `source_path` and `section_path`; owned memory names its
-    known creator in `created_by` (absent parts are unknown), imports their
-    `source_provider`. `roles` are the classifier's labels, strongest first:
-    `observation` when none clears the cut, null when unscored. `more` names
-    the optional `record_facts` and `full_text`; a body too large for a page of
-    its own is shortened with `original_chars`.
+    when owned memory was saved or an import's text written (`source_written`),
+    a passage's own or document date, else when the index first saw it
+    (`first_indexed`: sorted last, outside date filters); `time_precision: day`
+    marks a date known only to the day. Passages carry `source_path` and
+    `section_path`; owned memory names its known creator in `created_by`
+    (absent parts are unknown), imports their `source_provider`. `roles`: the
+    classifier's labels, strongest first; `observation` when none clears the
+    cut, null when unscored. `more` names the optional `record_facts` and
+    `full_text`; a body too large for one page is shortened with
+    `original_chars`.
 
     A page holds at most 20 items. A `cursor` means more may remain, even after
     a short or empty page. No cursor ends the scan; its notices name what it

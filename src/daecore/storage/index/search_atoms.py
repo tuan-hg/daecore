@@ -75,7 +75,7 @@ _TIMELINE_PRECISION_SQL = _timeline_choice_sql("'day'", "'instant'", "'instant'"
 
 def dated_position_sql(alias: str) -> str:
     """The timeline position of a dated row under ``alias``: a passage's own or its
-    document's date, or a memory's saved time; NULL for a passage known only by
+    document's date, or a memory's recorded/source-written time; NULL for a passage known only by
     when it was indexed. It reads columns that ``chunks`` and ``search_occurrences``
     share, so one selection predicate holds on either."""
     return _timeline_choice_sql(

@@ -19,6 +19,7 @@ from daecore.memory.records.origin_rights import (
     PARSER_SECTION_PATH_KEY,
     mirrored_file,
     mirrored_header_length,
+    recorded_time,
 )
 from daecore.memory.records.schema import workspace_origins
 from daecore.memory.search import MemorySearchHit, score_memory
@@ -106,6 +107,7 @@ def _memory_item(
     record = hit.record
     score_kind = _hit_score_kind(hit)
     lifecycle = _lifecycle_payload(record, now=now)
+    recorded_at, time_basis = recorded_time(record.origin, record.created_at, record.metadata)
     item = {
         'channel': 'generated_memory',
         'kind': 'owned_memory' if record.is_owned else 'source_projection',
@@ -116,9 +118,11 @@ def _memory_item(
         'created_at': (
             record.created_at.isoformat() if record.created_at else None
         ),
+        'recorded_at': recorded_at,
+        'time_basis': time_basis,
         # The earliest date corrections carried from the memories it replaced.
         'first_recorded_at': (
-            first_recorded_at(record).isoformat() if record.created_at else None
+            first_recorded_at(record).isoformat() if record.is_owned and record.created_at else None
         ),
         'text': record.content,
         'header_length': mirrored_header_length(record),
