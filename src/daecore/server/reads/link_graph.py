@@ -68,13 +68,14 @@ _PASSAGE_SQL = (
 
 
 def excerpt(text: str) -> tuple[str, bool]:
-    """Exact words from the start of ``text``: all of it up to the maximum,
-    else cut at the last space after the minimum. Returns them and whether
-    anything was left out."""
-    if len(text) <= EXCERPT_MAX:
-        return text, False
-    cut = text.rfind(' ', EXCERPT_MIN, EXCERPT_MAX)
-    return text[:cut if cut > 0 else EXCERPT_MAX], True
+    """A bounded opening, ending on a word whenever one fits."""
+    from daecore.documents.excerpts import bounded_prefix
+
+    shown = bounded_prefix(text, EXCERPT_MAX)
+    if len(text) > EXCERPT_MAX and len(shown) < EXCERPT_MIN:
+        # No whole word ends inside the required coverage window.
+        shown = text[:EXCERPT_MAX]
+    return shown, shown != text
 
 
 @dataclass(frozen=True, slots=True)

@@ -370,8 +370,10 @@ def _first_occurrence(mode: MatchMode, occurrences) -> tuple[int, int] | None:
 
 def excerpt(body: str, span: MatchSpan | None, limit: int) -> tuple[str, bool]:
     """A bounded window centered on the first match, or the start without one."""
+    from daecore.documents.excerpts import word_window
+
     if len(body) <= limit:
         return body, False
     center = (span.start + span.end) // 2 if span else 0
     start = min(max(0, center - limit // 2), len(body) - limit)
-    return body[start:start + limit], True
+    return word_window(body, start, start + limit, anchor=(span.start, span.end) if span else None), True

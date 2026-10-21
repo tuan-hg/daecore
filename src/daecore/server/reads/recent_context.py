@@ -5,6 +5,7 @@ import json
 import sys
 from contextlib import ExitStack
 
+from daecore.documents.excerpts import bounded_prefix, unframed_text
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.canonical.query_projection import padded_time_sql
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
@@ -47,10 +48,14 @@ def _outline(conn, workspace_id: str, source_path: str) -> dict:
     if not headings:
         return {}
     shown = {}
+    titles = [' '.join(row['title'].split()) for row in headings[:OUTLINE_ENTRIES]]
+    openings = [bounded_prefix(title, OUTLINE_TITLE_CHARS) for title in titles]
     if headings[0]['level'] == 1:
-        shown['title'] = ' '.join(headings[0]['title'].split())[:OUTLINE_TITLE_CHARS]
-    shown['outline'] = ['#' * row['level'] + ' ' + ' '.join(row['title'].split())[:OUTLINE_TITLE_CHARS]
-                        for row in headings[:OUTLINE_ENTRIES]]
+        shown['title'] = openings[0]
+    shown['outline'] = ['#' * row['level'] + ' ' + title
+                        for row, title in zip(headings, openings, strict=False)]
+    if openings != titles:
+        shown['truncated'] = True
     if len(headings) > OUTLINE_ENTRIES:
         total = conn.execute(
             'SELECT count(*) FROM document_outline WHERE document_id=? AND level>0 AND title IS NOT NULL',
@@ -190,7 +195,8 @@ def _memory_activity(reader, consent, after):
                     items.append(omitted)
                     continue
             else:
-                text = record.content[mirrored_header_length(record):]
+                text = unframed_text(record.content, mirrored_header_length(record))
+            opening = bounded_prefix(text, EXCERPT_CHARS) if text is not None else None
             source_path = None
             if not record.is_owned:
                 source_path = (record.metadata or {}).get('_daecore_source_path')
@@ -200,8 +206,7 @@ def _memory_activity(reader, consent, after):
                           'workspace_id': record.workspace_id,
                           'source_path': source_path,
                           'activity_at': row['activity_at'], 'activity_kind': row['activity_kind'],
-                          **({} if text is None else {'excerpt': text[:EXCERPT_CHARS],
-                                                      'truncated': len(text) > EXCERPT_CHARS})})
+                          **({} if text is None else {'excerpt': opening, 'truncated': opening != text})})
         return items, unreadable, stale
     finally:
         if cursor is not None:

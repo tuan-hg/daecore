@@ -63,6 +63,20 @@ def test_unchanged_sections_keep_their_date_when_another_section_changes(importe
     assert {key: value.to_dict() for key, value in again.items()} == {key: value.to_dict() for key, value in after.items()}
 
 
+def test_imported_display_starts_with_the_section_words_without_a_blank_line(imported):
+    from daecore.memory.records.origin_rights import mirrored_header_length
+    from daecore.retrieval.context_composer import passage_body
+
+    _config, sync = imported
+    _, records = sync(text='\n\n   Indented source fact.\n')
+    for record in records.values():
+        before = record.to_dict()
+        body = passage_body({'text': record.content, 'header_length': mirrored_header_length(record)})
+        assert not body.startswith(('\n', '\r')), repr(body)
+        assert body == '   Indented source fact.'
+        assert record.to_dict() == before
+
+
 def test_source_dates_project_on_import_and_on_section_refresh(imported):
     config, sync = imported
     _, before = sync()

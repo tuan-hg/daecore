@@ -307,23 +307,10 @@ def _content_size(text: str) -> int:
 
 
 def _bounded_prefix(text: str, allowance: int, *, content_size: Callable[[str], int] = _content_size) -> str:
-    """A JSON-size-bounded prefix, preferring complete whitespace-delimited words."""
-    if content_size(text) <= allowance:
-        return text
-    low, high = 0, min(len(text), max(0, allowance))
-    while low < high:
-        middle = (low + high + 1) // 2
-        if content_size(text[:middle]) <= allowance:
-            low = middle
-        else:
-            high = middle - 1
-    end = low
-    if end < len(text) and not text[end].isspace():
-        while end > 0 and not text[end - 1].isspace():
-            end -= 1
-    # URLs, identifiers and writing without spaces may have no earlier word
-    # boundary. Preserve a marked exact prefix instead of empty evidence.
-    return text[:end].rstrip() or text[:low]
+    """A JSON-size-bounded prefix, preferring complete words."""
+    from daecore.documents.excerpts import bounded_prefix
+
+    return bounded_prefix(text, allowance, size=content_size)
 
 
 def evidence_size(items: list[dict], *, content_size: Callable[[str], int] = _content_size) -> int:
@@ -408,8 +395,9 @@ def passage_body(passage: dict) -> str:
     if not isinstance(text, str):
         raise ValueError('selected evidence requires its exact text')
     from daecore.chunking.structural import validate_header_length
+    from daecore.documents.excerpts import unframed_text
 
-    return text[validate_header_length(text, passage.get('header_length') or 0):]
+    return unframed_text(text, validate_header_length(text, passage.get('header_length') or 0))
 
 
 def _pack_passages(items: list[dict], budget: int | None) -> list[dict]:

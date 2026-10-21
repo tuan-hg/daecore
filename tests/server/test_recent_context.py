@@ -136,7 +136,10 @@ def test_ten_logical_entries_and_bounded_bodies(recent):
     commit_test_records(backend, records)
     items = snapshot()['items']
     assert [item['reference'] for item in items] == [record.id for record in reversed(records[-10:])]
-    assert all(len(item['excerpt']) == 800 and item['truncated'] for item in items)
+    # The next unbroken word is longer than the allowance, so the opening
+    # stops before it while retaining the page and character bounds.
+    assert [item['excerpt'] for item in items] == [f'activity {i}' for i in range(12, 2, -1)]
+    assert all(len(item['excerpt']) <= 800 and item['truncated'] for item in items)
     assert all(not {'text', 'content', 'score', 'rank'} & item.keys() for item in items)
 
 

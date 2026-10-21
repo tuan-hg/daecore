@@ -97,3 +97,17 @@ def test_metadata_that_cannot_fit_beside_one_match_is_refused_not_dropped():
     packet = fitted_browse_packet(project, 2, duration_ms=0, view=_FULL_TEXT)
 
     assert not packet['ok'] and packet['code'] == 'response_limit' and packet['cursor'] is None
+
+
+def test_full_text_shortening_ends_on_words_without_relaxing_the_byte_bound(monkeypatch):
+    import daecore.server.packets as packets
+
+    body = 'longwordxx,' * 8_000
+    project, _ids = _page([body])
+    for budget in (900, 905, 910):
+        monkeypatch.setattr(packets, 'BROWSE_BUDGET_BYTES', budget)
+        packet = fitted_browse_packet(project, 1, duration_ms=0, view=_FULL_TEXT)
+        assert packet['ok'] and _reply_bytes(packet, _FULL_TEXT) <= budget
+        (row,) = json.loads(reply_body(packet, _FULL_TEXT))['full_text']
+        assert body.startswith(row['content']) and row['content'].rstrip(',').endswith('longwordxx')
+        assert row['shortened'] is True and row['original_chars'] == len(body)

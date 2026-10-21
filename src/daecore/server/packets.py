@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Literal, NotRequired, TypedDict, get_type_hints
 
+from daecore.documents.excerpts import bounded_prefix
 from daecore.retrieval.presentation import (
     NOTE_PREVIEWS_CHARS_MAX,
     NOTE_TEXT_PER_MEMORY_MAX,
@@ -704,15 +705,8 @@ def _rendered_text_bytes(text: str) -> int:
 
 
 def _rendered_prefix(text: str, limit: int) -> str:
-    """The longest prefix of ``text`` whose rendering takes at most ``limit`` bytes."""
-    low, high = 0, len(text)
-    while low < high:
-        middle = (low + high + 1) // 2
-        if _rendered_text_bytes(text[:middle]) <= limit:
-            low = middle
-        else:
-            high = middle - 1
-    return text[:low]
+    """A word-aligned prefix whose rendering takes at most ``limit`` bytes."""
+    return bounded_prefix(text, limit, size=_rendered_text_bytes)
 
 
 def _shorten_full_text(packet: BrowsePacket, view: ReplyView) -> None:
@@ -1109,10 +1103,6 @@ def memory_neighbors(records, closeness=()) -> list[MemoryNeighbor]:
         opening = text
         if _rendered_text_bytes(text) > NEIGHBOR_EXCERPT_BYTES:
             opening = _rendered_prefix(text, NEIGHBOR_EXCERPT_BYTES)
-            # End on a word unless the cut already does or the text has no space to end on.
-            if text[len(opening)] != ' ' and (boundary := opening.rfind(' ')) > 0:
-                opening = opening[:boundary]
-            opening = opening.rstrip()
         item: MemoryNeighbor = {'id': record.id}
         if value is not None:
             item['closeness'] = round(float(value), 2)
@@ -1279,12 +1269,14 @@ def _activity_item(row: dict) -> dict:
     item = {'id': identity, **{key: row[key] for key in ActivityItem.__annotations__
                                if key not in {'id', 'content', 'shortened'} and row.get(key) is not None}}
     text = row.get('excerpt')
+    if row.get('truncated'):
+        item['shortened'] = True
     if text is None:
         return item
     if not isinstance(text, str):
         raise ValueError('chronology evidence must be text')
-    item['content'] = text[:CHRONOLOGY_EXCERPT_CHARS]
-    if row.get('truncated') or len(text) > CHRONOLOGY_EXCERPT_CHARS:
+    item['content'] = bounded_prefix(text, CHRONOLOGY_EXCERPT_CHARS)
+    if item['content'] != text:
         item['shortened'] = True
     return item
 

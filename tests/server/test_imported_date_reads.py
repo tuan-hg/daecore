@@ -107,3 +107,20 @@ def test_a_missing_source_stamp_is_not_presented_as_source_written(mirror):
     result = rendered(tools['browse'](filters={'id_prefix': ['imp_']}))
     assert result['items'][0]['recorded_at'] == '2026-10-21T00:00:00Z'
     assert result['items'][0]['time_basis'] == 'recorded'
+
+
+def test_imported_openings_drop_blank_lines_in_browse_and_pending_recall(mirror):
+    from daecore.memory.records.contracts import correction_revision_identity
+    from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
+
+    tools, _base, store, record = mirror
+    record.content = 'File title\n\n\n\n   Indented source fact.'
+    record.metadata[HEADER_LENGTH_KEY] = len('File title\n\n')
+    record.correction_revision_identity = correction_revision_identity(record.id, record.content)
+    set_exact_record_state(store, [record])
+    before = store.get(record.id).to_dict()
+    browse = rendered(tools['browse'](filters={'id_prefix': ['imp_'], 'contains': 'source fact'}))
+    assert browse['items'][0]['content'] == '   Indented source fact.'
+    recall = rendered(tools['recall']('source fact', id_prefix=['imp_']))
+    assert recall['pending'][0]['content'] == '   Indented source fact.'
+    assert store.get(record.id).to_dict() == before

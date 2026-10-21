@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal, NotRequired, TypedDict
 
 from daecore import read_posture
+from daecore.documents.excerpts import unframed_text
 from daecore.memory.canonical.query_projection import (
     padded_time_sql,
     records_phrase_query,
@@ -250,7 +251,7 @@ def _memory_match(row, *, creators, pending, now_text, matcher, query):
     record, failure = decode_record(position.id, row['payload'])
     if record is None:
         return Omission(position, 'memory_record_unreadable')
-    body = record.content[mirrored_header_length(record):]
+    body = unframed_text(record.content, mirrored_header_length(record))
     span = matcher.first_span(query, body) if query else None
     if query is not None and span is None:
         return None
@@ -595,7 +596,7 @@ def _stored_body(row) -> str | None:
         # stored one can disagree.
         elif row['stored_revision'] not in (None, correction_revision_identity(record_id, content)):
             return None
-        return content[frame_length(origin, content, stored):]
+        return unframed_text(content, frame_length(origin, content, stored))
     except ValueError:
         return None
 
