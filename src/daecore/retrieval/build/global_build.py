@@ -14,7 +14,7 @@ from daecore.retrieval import embedders, freshness, workspace_resolution
 from daecore.retrieval.build import discovery, facets
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import residency as build_residency
-from daecore.storage.index import connections, metadata, model_policy
+from daecore.storage.index import connections, ingestion_reports, metadata, model_policy
 
 LAST_INDEX_DURATION_MS_META = 'last_index_duration_ms'
 
@@ -249,6 +249,7 @@ def build_global_index_leased(
                 allow_empty=allow_empty,
                 unavailable=unavailable,
                 target=target,
+                encryption_key=target_encryption_key,
             )
 
         # File-system hints are captured from here — after the candidate target
@@ -688,6 +689,7 @@ def _refuse_empty_publication(
     allow_empty: bool,
     unavailable: dict,
     target: Path,
+    encryption_key: bytes | None,
 ) -> None:
     """Refuse to publish an empty candidate over a populated index, discarding the candidate."""
     if (
@@ -695,19 +697,29 @@ def _refuse_empty_publication(
         and existing_index_is_populated(str(serving))
         and not allow_empty
     ):
-        # Root exclusions authorize only their own corpus withdrawal.
-        # A healthy workspace becoming empty, or losing memory rows,
-        # still triggers the original destructive-publication guard.
-        if unavailable:
-            prior = connections.open_db_readonly(str(serving), allow_wal=True)
-            try:
-                owners = prior.execute(
-                    'SELECT DISTINCT workspace_id, memory_id IS NOT NULL FROM chunks'
-                ).fetchall()
-            finally:
-                prior.close()
-            if all(not memory and owner in unavailable for owner, memory in owners):
-                return
+        # Root exclusions authorize only their own corpus withdrawal. So do
+        # files this build saw and recorded as unusable, such as a document
+        # over its own limit: their earlier copies go so the index matches the
+        # files, as in a workspace build. A healthy workspace becoming empty,
+        # or losing memory rows, still triggers the original guard.
+        prior = connections.open_db_readonly(str(serving), allow_wal=True)
+        try:
+            owners = prior.execute(
+                'SELECT DISTINCT workspace_id, memory_id IS NOT NULL FROM chunks'
+            ).fetchall()
+        finally:
+            prior.close()
+        candidate = connections.open_db_readonly(target, encryption_key=encryption_key, allow_wal=True)
+        try:
+            excused = set(unavailable) | {
+                owner for owner, memory in owners
+                if not memory and ingestion_reports.read_ingestion_report_anomalies(
+                    candidate, workspace_id=owner, limit=1)[0]
+            }
+        finally:
+            candidate.close()
+        if all(not memory and owner in excused for owner, memory in owners):
+            return
         discard_generation(target)
         raise discovery.EmptyRebuildError(
             "global rebuild produced 0 chunks across all registered "

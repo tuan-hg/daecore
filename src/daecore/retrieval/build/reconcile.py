@@ -53,6 +53,7 @@ from daecore import term
 from daecore.retrieval.build.contract import SourceRevision
 from daecore.retrieval.build.inventory import (
     InventoryCaptureError,
+    InventoryDiff,
     InventoryItem,
     SourceInventory,
     capture_current_inventory,
@@ -445,6 +446,13 @@ def _run_reconcile_rounds(
             )
         unsettled.update(current.unsettled)
         diff = diff_inventories(previous, current)
+        # A touched file gone from both captures is invisible to that comparison,
+        # yet the index may hold rows for it, so it is withdrawn like any deletion.
+        listed = {item.identity for item in (*previous.items, *current.items)}
+        vanished = [InventoryItem(*identity, content_sha256='') for identity in touched - listed
+                    if identity[2] not in current.unsettled]
+        if vanished:
+            diff = InventoryDiff(diff.created, diff.changed, tuple(sorted((*diff.deleted, *vanished))))
 
         if diff.is_empty:
             landed = _verified(current)

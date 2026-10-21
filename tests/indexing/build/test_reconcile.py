@@ -912,6 +912,34 @@ def test_a_raced_file_stays_unattested_after_a_later_round_settles(tmp_path, rep
         conn.close()
 
 
+def test_a_raced_file_that_vanishes_is_withdrawn(tmp_path, repo):
+    # A file created during the build is applied while still being written, so
+    # the engine parses bytes the capture did not record, and it is deleted
+    # before the next capture. Neither capture lists it, yet the index may hold
+    # its rows: the next round withdraws it instead of settling around it.
+    cfg = _config("ws-a", repo)
+    conn = _seal(tmp_path / "index.db.gen-0001", cfg)
+    late = _write(repo, "late.md", "# Late\n\nWritten during the build.\n")
+    torn = hashlib.sha256(b"torn bytes the engine parsed").hexdigest()
+    applied = _Recorder()
+
+    def _apply(item, kind):
+        if kind == "created":
+            applied.calls.append((kind, item.normalized_path))
+            late.unlink()
+            return DeltaApplication(action="created", content_sha256=torn)
+        return applied(item, kind)
+
+    try:
+        outcome = reconcile_before_flip(conn, [cfg], generation=1, session=_NullSession(), apply_delta=_apply)
+
+        assert applied.calls == [("created", "docs/late.md"), ("deleted", "docs/late.md")]
+        assert outcome.quiescent is True and outcome.applied_deleted == 1
+        assert "docs/late.md" not in _attested_paths(conn)
+    finally:
+        conn.close()
+
+
 def test_a_transient_mismatch_settles_once_the_source_holds_still(tmp_path, repo):
     # Recovery, not refusal: one round parses bytes the capture did not record
     # (the source was mid-edit), the next round re-applies and matches, the

@@ -280,9 +280,10 @@ def test_an_oversized_document_is_left_out_of_a_full_build(tmp_path, monkeypatch
         assert (entry.entry_kind, entry.stage) == ('admission', 'extraction')
 
 
+@pytest.mark.parametrize('build', ['scoped', 'full'])
 @pytest.mark.parametrize('origin', ['discovered', 'declared'])
-def test_a_workspace_whose_only_document_is_left_out_is_emptied_by_a_scoped_refresh(tmp_path, monkeypatch, origin):
-    from daecore.retrieval.build import workspace_build
+def test_a_workspace_whose_only_document_is_left_out_is_emptied(tmp_path, monkeypatch, origin, build):
+    from daecore.retrieval.build import global_build, workspace_build
     from daecore.workspace.registry import load_registry
 
     stanza = '' if origin == 'discovered' else (
@@ -291,8 +292,38 @@ def test_a_workspace_whose_only_document_is_left_out_is_emptied_by_a_scoped_refr
     _entry, config, path = _built_document_workspace(tmp_path, monkeypatch, stanza, notes=False)
     with path.open('wb') as output:
         output.truncate(64 * 1024 * 1024 + 1)
-    workspace_build.build_workspace_index(config, load_registry(), 'ws-discovery')
+    if build == 'scoped':
+        workspace_build.build_workspace_index(config, load_registry(), 'ws-discovery')
+    else:
+        global_build.build_global_index(config, load_registry())
     # Unlike a moved root, the file is still there: its older copy goes and the reason is recorded.
     assert not _documents(config)
     assert not _passages(config, 'guide.pdf')
     assert _attention_entry(config, 'guide.pdf').reason == 'input byte limit exceeded (64 MiB)'
+
+
+def test_a_left_out_document_excuses_only_its_own_workspace_from_the_empty_guard(tmp_path, monkeypatch):
+    from daecore.config import load_config
+    from daecore.retrieval.build import discovery, global_build
+    from daecore.workspace.registry import load_registry
+    from tests._authority_fixtures import sync_authority_with_registry
+
+    _entry, config, path = _built_document_workspace(tmp_path, monkeypatch, '', notes=False)
+    other = tmp_path / 'other'
+    other.mkdir()
+    notes = other / 'notes.md'
+    notes.write_text('# Notes\n\n' + fixtures.TEXT, encoding='utf-8')
+    register_workspace(WorkspaceEntry(workspace_id='ws-other', display_name='Other', root_path=str(other),
+                                      added_at='2026-10-19T00:00:00Z'))
+    sync_authority_with_registry()
+    config = load_config(repo_root=tmp_path / 'repo')
+    global_build.build_global_index(config, load_registry())
+    before = _passages(config)
+    assert {row[1] for row in before} == {'guide.pdf', 'notes.md'}
+    notes.unlink()
+    with path.open('wb') as output:
+        output.truncate(64 * 1024 * 1024 + 1)
+    # The other workspace emptied with nothing recorded, as a moved root would.
+    with pytest.raises(discovery.EmptyRebuildError, match='refusing to wipe it'):
+        global_build.build_global_index(config, load_registry())
+    assert _passages(config) == before
