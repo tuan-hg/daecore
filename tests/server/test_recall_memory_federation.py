@@ -10,6 +10,7 @@ import pytest
 import daecore.server.reads.service as server_search_service
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
+from daecore.retrieval.prefix_selection import UNCONFIRMED_RESULTS
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
@@ -307,7 +308,9 @@ def test_query_log_records_memory_delivery_and_drop_dispositions(
     }]
     memory_kept = _memory_item(memory_id=mem_ref("kept"), content_type="trap")
     memory_cut = _memory_item(memory_id=mem_ref("cut"), content_type="trap")
-    middle = [_memory_item(memory_id=mem_ref(f'middle-{i}'), content_type='trap') for i in range(3)]
+    # Enough between them that the passage, `kept` and these fill the unconfirmed cap.
+    middle = [_memory_item(memory_id=mem_ref(f'middle-{i}'), content_type='trap')
+              for i in range(UNCONFIRMED_RESULTS - 2)]
     monkeypatch.setattr(
         server_search_service,
         'search_channels',
@@ -316,7 +319,7 @@ def test_query_log_records_memory_delivery_and_drop_dispositions(
             [],
             {
                 mem_ref("kept"): {"fused_rank": 1},
-                mem_ref("cut"): {"fused_rank": 5},
+                mem_ref("cut"): {"fused_rank": UNCONFIRMED_RESULTS},
                 **{item['memory_id']: {'fused_rank': i + 2} for i, item in enumerate(middle)},
             },
         ),
