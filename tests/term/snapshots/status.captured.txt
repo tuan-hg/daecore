@@ -11,7 +11,7 @@ Installation
 Agents
        sessions  2 connected now
       last call  2 min ago · recall
-  last 24 hours  75 calls · 8 of 14 tools
+  last 24 hours  75 calls · 8 of 13 tools
 
 Local models
        Embedding  daecore/embeddinggemma-300m-memory-ft-v2 · ready
