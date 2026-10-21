@@ -834,7 +834,7 @@ def _source_quote_holds(source_words: tuple[str, ...], quote: str) -> bool:
     matches = 0
     for words in source_words:
         try:
-            quote_span(words, quote, role='target_quote')
+            quote_span(words, quote, role='target_quote', within='the note file')
         except CitationError as exc:
             if exc.code != 'quote_not_found':
                 return False

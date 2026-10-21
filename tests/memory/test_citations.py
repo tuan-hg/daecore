@@ -16,6 +16,9 @@ from daecore.memory.records.citations import (
     CitationError,
     CitationInput,
     CitationRevisionConflict,
+    CitationTarget,
+    build_note_citation_entry,
+    build_reason_citation_entry,
     citations_revision_for,
     initial_citations_revision,
     normalize_citation_inputs,
@@ -62,13 +65,46 @@ def test_a_bad_entry_is_named_by_list_and_position_without_repeating_it() -> Non
 
 
 def test_quotes_resolve_to_one_exact_byte_span() -> None:
-    assert quote_span('naïve cache, naïve retry', 'cache', role='source_quote') == [7, 12]
-    with pytest.raises(CitationError, match='does not occur'):
-        quote_span('a body', 'missing', role='source_quote')
+    assert quote_span('naïve cache, naïve retry', 'cache', role='source_quote', within='the note') == [7, 12]
+    # Spacing and line endings between the words may differ from the text's.
+    text = 'naïve cache,\r\n  naïve retry'
+    start, end = quote_span(text, 'cache, naïve', role='source_quote', within='the note')
+    assert text.encode('utf-8')[start:end] == 'cache,\r\n  naïve'.encode()
+    with pytest.raises(CitationError, match='source_quote does not occur in the note; quote its words as written'):
+        quote_span('a body', 'missing', role='source_quote', within='the note')
+    # The text may be the agent's own: offsets say where, and the words are not repeated.
+    with pytest.raises(CitationError) as refused:
+        quote_span('naïve cache, naïve retry', 'naïve', role='target_quote', within='the cited memory')
+    assert str(refused.value) == (
+        'target_quote occurs 2 times in the cited memory, at character offsets 0 and 13; '
+        'quote more of the surrounding words so it occurs once'
+    )
+    with pytest.raises(CitationError, match='occurs 4 times in the cited memory, at character offsets 0, 3 and 6 among others;'):
+        quote_span('ab ab ab ab', 'ab', role='target_quote', within='the cited memory')
     with pytest.raises(CitationError, match='occurs 2 times'):
-        quote_span('naïve cache, naïve retry', 'naïve', role='target_quote')
-    with pytest.raises(CitationError, match='occurs 2 times'):
-        quote_span('aaaa', 'aaa', role='target_quote')
+        quote_span('aaaa', 'aaa', role='target_quote', within='the cited memory')
+
+
+def test_a_quote_refusal_names_the_citation_and_the_text_it_searched(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    evidence = store.remember('the index rebuild takes eight minutes').record
+    with pytest.raises(CitationError) as refused:
+        store.remember('rebuild first, then rebuild again',
+                       citations=(CitationInput(evidence.id, source_quote='rebuild'),))
+    assert str(refused.value).startswith(f"the citation of {evidence.id}: source_quote occurs 2 times in the memory's body")
+    with pytest.raises(CitationError, match=f'the citation of {PASSAGE}: target_quote does not occur in the cited document'):
+        store.remember('deploys rebuild first', citations=(CitationInput(PASSAGE, target_quote='not there'),),
+                       corpus_resolver=_corpus(CORPUS))
+    target = CitationTarget(id=evidence.id, content=evidence.content, binding={'incarnation_id': 'i', 'content_revision': 'r'})
+    with pytest.raises(CitationError, match='target_quote does not occur in the cited memory'):
+        build_reason_citation_entry(correction_id='0' * 32, reason='stale', target=target,
+                                    source_quote=None, target_quote='nine minutes', now=evidence.created_at)
+    with pytest.raises(CitationError, match='source_quote does not occur in the correction reason'):
+        build_reason_citation_entry(correction_id='0' * 32, reason='stale', target=target,
+                                    source_quote='fresh', target_quote=None, now=evidence.created_at)
+    with pytest.raises(CitationError, match='source_quote does not occur in the note'):
+        build_note_citation_entry(annotation_event_id='0' * 32, revision='0' * 32, content='a note', target=target,
+                                  source_quote='fresh', target_quote=None, now=evidence.created_at)
 
 
 def test_remember_with_citations_binds_targets_and_mints_one_replayable_event(tmp_path) -> None:

@@ -39,10 +39,10 @@ def test_a_quote_span_counts_overlapping_occurrences(text, quote, expected) -> N
     from daecore.memory.records.citations import quote_span
 
     if isinstance(expected, list):
-        assert quote_span(text, quote, role='source_quote') == expected
+        assert quote_span(text, quote, role='source_quote', within="the memory's body") == expected
         return
     with pytest.raises(CitationError) as refused:
-        quote_span(text, quote, role='source_quote')
+        quote_span(text, quote, role='source_quote', within="the memory's body")
     assert refused.value.code == expected
 
 

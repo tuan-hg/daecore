@@ -29,7 +29,6 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
-from heapq import merge
 from itertools import chain, islice
 from typing import Any, Literal
 
@@ -231,24 +230,34 @@ def _holding(outline: DocumentOutline, byte_offset: int) -> OutlineEntry:
     return holder
 
 
-def _occurrences(text: str, quote: str, start: int = 0, end: int | None = None) -> Iterator[int]:
-    """Every position ``quote`` starts at in ``text[start:end]``, overlapping ones included."""
-    if not quote:
-        return
-    position = text.find(quote, start, end)
-    while position >= 0:
-        yield position
-        position = text.find(quote, position + 1, end)
-
-
-def _word_spans(text: str, words: str) -> Iterator[tuple[int, int]]:
-    """Whitespace-tolerant matches, including overlapping occurrences."""
+def quote_spans(text: str, words: str, start: int = 0, end: int | None = None) -> Iterator[tuple[int, int]]:
+    """Every character span of ``text[start:end]`` holding ``words``, overlapping
+    ones included. The whitespace between words may differ in kind and length,
+    as in a re-wrapped paragraph or other line endings."""
     tokens = _WORD.findall(words)
     if not tokens:
         return
     pattern = re.compile(r'(?=(' + r'\s+'.join(re.escape(token) for token in tokens) + '))')
-    for match in pattern.finditer(text):
+    for match in pattern.finditer(text, start, len(text) if end is None else end):
         yield match.span(1)
+
+
+def _places(outline: DocumentOutline, positions: TextPositions, found: list[tuple[int, int]]) -> str:
+    """Where the first matches lie: the heading holding each, else its line."""
+    places: list[str] = []
+    for start, _ in found:
+        entry = _holding(outline, positions.char_to_byte(start))
+        if entry.ordinal:
+            place = 'under ' + ' > '.join(entry.path)
+        else:
+            place = 'on line ' + str(outline.text.count('\n', 0, start) + 1)
+        if place not in places:
+            places.append(place)
+        if len(places) > 3:
+            break
+    shown = places[:3]
+    listed = shown[0] if len(shown) == 1 else ', '.join(shown[:-1]) + ' and ' + shown[-1]
+    return listed + (' among others' if len(places) > 3 else '')
 
 
 def _passage_spans(text: str, words: str) -> list[tuple[int, int]]:
@@ -256,7 +265,7 @@ def _passage_spans(text: str, words: str) -> list[tuple[int, int]]:
 
     A file's first passage keeps the byte-order mark its normalized text drops.
     """
-    return list(islice(_word_spans(text, words.lstrip().removeprefix('\ufeff')), 2))
+    return list(islice(quote_spans(text, words.lstrip().removeprefix('\ufeff')), 2))
 
 
 def _covering(outline: DocumentOutline, start: int, end: int) -> tuple[OutlineEntry, CitedScope]:
@@ -319,19 +328,23 @@ def locate_citation(
             )
     file_fingerprint = outline.entries[0].subtree_fingerprint
     if quote is not None:
-        found = list(islice(_occurrences(text, quote), 2))
+        found = list(quote_spans(text, quote))
+        within = 'the cited document'
         if len(found) > 1 and region_entry is not None:
             start, end = region_span or _char_range(positions, region_entry, subtree=True)
-            found = list(islice(_occurrences(text, quote, start, end), 2))
+            found = list(quote_spans(text, quote, start, end))
+            within = 'the cited passage' if region_span is not None else 'the cited heading'
         if not found:
-            raise LocatorError('quote_not_found', 'target_quote does not occur in the cited document')
+            raise LocatorError('quote_not_found', (
+                f'target_quote does not occur in {within}; quote its words as written there '
+                '(spacing and line breaks may differ)'
+            ))
         if len(found) > 1:
-            raise LocatorError(
-                'ambiguous_quote',
-                'target_quote occurs more than once in the cited document; quote a unique passage',
-            )
-        char_start = found[0]
-        char_end = char_start + len(quote)
+            raise LocatorError('ambiguous_quote', (
+                f'target_quote occurs {len(found)} times in {within}, '
+                f'{_places(outline, positions, found)}; quote more of the surrounding words so it occurs once'
+            ))
+        char_start, char_end = found[0]
         byte_start = positions.char_to_byte(char_start)
         byte_end = positions.char_to_byte(char_end)
         holder, cited = _covering(outline, byte_start, byte_end)
@@ -425,17 +438,6 @@ _GONE = LocatorReading('stale')
 _AMBIGUOUS = (-1, -1)
 
 
-def _quote_spans(text: str, quote: str) -> Iterator[tuple[int, int]]:
-    """Every place the quoted words are: exactly as written, and with the
-    whitespace between them laid out differently, as a re-wrapped paragraph has."""
-    exact = ((start, start + len(quote)) for start in _occurrences(text, quote))
-    previous = None
-    for span in merge(exact, _word_spans(text, quote)):
-        if span != previous:
-            yield span
-            previous = span
-
-
 def _context_fits(text: str, span: tuple[int, int], locator: DocumentLocator) -> bool:
     return (
         (locator.prefix is None or text.endswith(locator.prefix, 0, span[0]))
@@ -450,7 +452,7 @@ def _place_quote(
     were in decides among several copies, then the context kept beside them.
     None when they are gone; ``_AMBIGUOUS`` when neither tells the copies apart."""
     text = outline.text
-    found = _quote_spans(text, locator.quote or '')
+    found = quote_spans(text, locator.quote or '')
     first = next(found, None)
     if first is None:
         return None
@@ -545,5 +547,6 @@ __all__ = [
     'locate_records_file',
     'locator_from_binding',
     'passage_span',
+    'quote_spans',
     'read_locator',
 ]

@@ -65,6 +65,30 @@ def test_words_that_cannot_be_placed_are_refused(outline, kwargs, code) -> None:
     assert refused.value.code == code
 
 
+def test_a_quote_matches_whatever_whitespace_separates_its_words(outline) -> None:
+    locator = _locate(outline, quote='Verify  the\r\nchecksum.')
+    assert GUIDE.encode('utf-8')[locator.span[0]:locator.span[1]] == b'Verify the checksum.'
+    assert locator.heading.path == ('Guide', 'Install', 'Checks')
+
+
+def test_an_ambiguous_quote_is_refused_with_where_it_occurs(outline) -> None:
+    with pytest.raises(LocatorError) as refused:
+        _locate(outline, quote='Repeated\nwords.')
+    assert str(refused.value) == (
+        'target_quote occurs 2 times in the cited document, under Guide > Install and under '
+        'Guide > Install > Checks; quote more of the surrounding words so it occurs once'
+    )
+    # A cited heading narrows the search; words outside it are not there.
+    with pytest.raises(LocatorError, match='occurs 2 times in the cited heading, under Guide > Install and'):
+        _locate(outline, quote='Repeated words.', entry=1)
+    with pytest.raises(LocatorError, match='target_quote does not occur in the cited heading;'):
+        _locate(outline, quote='Repeated words.', entry=4)
+    # Text outside any heading is placed by its line.
+    plain = outline_document('one two\nthree one two\n', markdown=False)
+    with pytest.raises(LocatorError, match='occurs 2 times in the cited document, on line 1 and on line 2;'):
+        locate_citation(plain, scope='ws-a', path='notes.txt', quote='one two')
+
+
 def test_overlapping_rewrapped_passages_are_not_placed_as_unique():
     document = outline_document('a\na\na', markdown=False)
     assert passage_span(document, 'a a') is None

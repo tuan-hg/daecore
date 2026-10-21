@@ -173,7 +173,7 @@ class CitationConversion:
                 return None
             return copy, None
         try:
-            return copy, quote_span(copy.content, locator.quote, role='target_quote')
+            return copy, quote_span(copy.content, locator.quote, role='target_quote', within='the copied memory')
         except CitationError:
             return None
 

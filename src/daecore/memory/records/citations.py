@@ -28,6 +28,7 @@ from daecore.documents.locators import (
     locate_citation,
     locate_records_file,
     locator_from_binding,
+    quote_spans,
 )
 from daecore.documents.outline import DocumentOutline
 from daecore.evidence_identity import (
@@ -215,28 +216,27 @@ def normalize_citation_inputs(raw: object, *, field: str = 'citations') -> tuple
 # --------------------------------------------------------------------------
 
 
-def _overlapping_occurrences(text: str, quote: str) -> int:
-    """Every position ``quote`` starts at, overlapping ones included."""
-    count, start = 0, text.find(quote)
-    while start >= 0:
-        count += 1
-        start = text.find(quote, start + 1)
-    return count
-
-
-def quote_span(text: str, quote: str, *, role: str) -> list[int]:
-    """Resolve one quote to its half-open UTF-8 byte span; exactly one match."""
-    occurrences = _overlapping_occurrences(text, quote)
-    if occurrences == 0:
-        raise CitationError('quote_not_found', f'{role} does not occur in the cited text')
-    if occurrences > 1:
-        raise CitationError(
-            'ambiguous_quote',
-            f'{role} occurs {occurrences} times in the cited text; quote a unique passage',
-        )
-    start = text.index(quote)
+def quote_span(text: str, quote: str, *, role: str, within: str) -> list[int]:
+    """Resolve one quote to the half-open UTF-8 byte span of its only match in
+    ``text``, which ``within`` names in a refusal. The whitespace between its
+    words may differ from the text's."""
+    found = list(quote_spans(text, quote))
+    if not found:
+        raise CitationError('quote_not_found', (
+            f'{role} does not occur in {within}; quote its words as written there '
+            '(spacing and line breaks may differ)'
+        ))
+    if len(found) > 1:
+        # The text may be the agent's own, so the refusal names offsets, not words.
+        starts = [str(start) for start, _ in found[:3]]
+        listed = starts[0] if len(starts) == 1 else ', '.join(starts[:-1]) + ' and ' + starts[-1]
+        raise CitationError('ambiguous_quote', (
+            f'{role} occurs {len(found)} times in {within}, at character offsets {listed}'
+            f'{" among others" if len(found) > 3 else ""}; quote more of the surrounding words so it occurs once'
+        ))
+    start, end = found[0]
     prefix = len(text[:start].encode('utf-8'))
-    return [prefix, prefix + len(quote.encode('utf-8'))]
+    return [prefix, prefix + len(text[start:end].encode('utf-8'))]
 
 
 def cites_document(entry: dict[str, Any]) -> bool:
@@ -280,7 +280,8 @@ def _bind(target: CitationTarget, target_quote: str | None) -> tuple[CitationTar
     words are placed in its file, whose locator becomes the binding.
     """
     if target.document is None:
-        span = quote_span(target.content, target_quote, role='target_quote') if target_quote is not None else None
+        span = (quote_span(target.content, target_quote, role='target_quote', within='the cited memory')
+                if target_quote is not None else None)
         return target, span
     document = target.document
     try:
@@ -295,7 +296,7 @@ def _bind(target: CitationTarget, target_quote: str | None) -> tuple[CitationTar
                 quote=target_quote, entry=document.entry, near=document.near,
             )
     except LocatorError as exc:
-        if exc.code == 'quote_not_found' and target_quote in target.content:
+        if exc.code == 'quote_not_found' and next(quote_spans(target.content, target_quote), None) is not None:
             raise CitationError(exc.code, (
                 'target_quote is in the passage as recall shows it but not in the document: the title '
                 'and heading lines shown before a passage are not part of the text; quote the words '
@@ -389,17 +390,25 @@ def _citation_entry(
     *,
     edge_for: Any,
     source_text: str,
+    source_name: str,
     target: CitationTarget,
     source_quote: str | None,
     target_quote: str | None,
     now: Any,
 ) -> dict[str, Any]:
-    """Bind the target, then mint the entry and its edge from the bound target."""
-    bound, target_span = _bind(target, target_quote)
-    source_span = (
-        quote_span(source_text, source_quote, role='source_quote')
-        if source_quote is not None else None
-    )
+    """Bind the target, then mint the entry and its edge from the bound target.
+
+    A refusal names the citation by its target, so the agent knows which one
+    to fix, and the text a quote was sought in by ``source_name``.
+    """
+    try:
+        bound, target_span = _bind(target, target_quote)
+        source_span = (
+            quote_span(source_text, source_quote, role='source_quote', within=source_name)
+            if source_quote is not None else None
+        )
+    except CitationError as exc:
+        raise CitationError(exc.code, f'the citation of {target.id}: {exc}', retryable=exc.retryable) from exc
     return {
         'edge_id': edge_for(target=bound, source_quote=source_quote, target_quote=target_quote),
         'target_id': bound.id,
@@ -430,6 +439,7 @@ def build_citation_entry(
             **bound,
         ),
         source_text=source_record.content,
+        source_name="the memory's body",
         target=target,
         source_quote=source_quote,
         target_quote=target_quote,
@@ -450,6 +460,7 @@ def build_reason_citation_entry(
     return _citation_entry(
         edge_for=lambda **bound: reason_edge_identity(correction_id=correction_id, **bound),
         source_text=reason,
+        source_name='the correction reason',
         target=target,
         source_quote=source_quote,
         target_quote=target_quote,
@@ -473,6 +484,7 @@ def build_note_citation_entry(
             annotation_event_id=annotation_event_id, revision=revision, **bound,
         ),
         source_text=content,
+        source_name='the note',
         target=target,
         source_quote=source_quote,
         target_quote=target_quote,
@@ -499,7 +511,7 @@ def rebind_note_citation_entries(
         source_quote = entry.get('source_quote')
         try:
             source_span = (
-                quote_span(content, source_quote, role='source_quote')
+                quote_span(content, source_quote, role='source_quote', within='the edited note')
                 if source_quote is not None else None
             )
         except CitationError as exc:

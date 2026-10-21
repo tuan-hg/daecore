@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 
 import pytest
 
-from daecore.documents.locators import locate_citation, locate_records_file, read_locator
+from daecore.documents.locators import (
+    LocatorError,
+    locate_citation,
+    locate_records_file,
+    read_locator,
+)
 from daecore.documents.outline import outline_document
 
 GUIDE = (
@@ -189,12 +195,20 @@ def test_a_rewrapped_copy_counts_beside_an_exact_one() -> None:
     )
     reading = _read(quoted, '# B\n\nEvidence words.\n\n# C\n\nEvidence\nwords.\n')
     assert (reading.status, reading.heading, reading.span) == ('modified', None, None)
-    # The same file, unchanged, still tells its own copies apart by their context.
+    # Such copies make a new quote ambiguous, but a citation stored when quotes
+    # matched only as written still reads in the unchanged file by its context.
     unchanged = '# N\n\nEvidence words.\nEvidence\nwords.\n'
-    cited = locate_citation(
-        outline_document(unchanged, markdown=True), scope='ws-a', path='docs/n.md', quote='Evidence words.',
+    with pytest.raises(LocatorError, match='occurs 2 times'):
+        locate_citation(outline_document(unchanged, markdown=True), scope='ws-a', path='docs/n.md',
+                        quote='Evidence words.')
+    longer = locate_citation(
+        outline_document(unchanged, markdown=True), scope='ws-a', path='docs/n.md', quote='Evidence words.\nEvidence',
     )
-    assert _read(cited, unchanged).status == 'current'
+    start = unchanged.index('Evidence words.')
+    stored = dataclasses.replace(longer, quote='Evidence words.', suffix=unchanged[start + len('Evidence words.'):],
+                                 span=(start, start + len('Evidence words.')))
+    reading = _read(stored, unchanged)
+    assert (reading.status, reading.span) == ('current', stored.span)
 
 
 def test_a_heading_joined_into_the_text_above_modifies_the_section_it_joined() -> None:

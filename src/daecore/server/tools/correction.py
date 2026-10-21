@@ -89,7 +89,7 @@ def _carried_citations(store, targets, *, source, retired):
             quote = entry.get('source_quote')
             if quote is not None:
                 try:
-                    quote_span(source.content, quote, role='source_quote')
+                    quote_span(source.content, quote, role='source_quote', within="the replacement's body")
                 except CitationError:
                     quote = None
             candidate = CitationInput(entry['target_id'], source_quote=quote, target_quote=entry.get('target_quote'))
