@@ -157,40 +157,40 @@ def browse(
     ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
-    """List records that meet exact criteria: words or identifiers in their own
-    text, who wrote them, when, an import provider or workspace, classifier
-    labels, lifecycle or links. Use it when every match matters rather than the
-    best, to trace how a topic changed over time, or when recall falls short.
-    Nothing is ranked by relevance; `fetch_stats` counts the same population and
-    `inspect` reads one item in full.
+    """The first choice for exact selection, chronology and counts: list records
+    that meet exact criteria, such as words in their own text, author, time,
+    workspace, labels, lifecycle or links. Use it when every match matters
+    rather than the best, to trace how a topic changed over time, to count with
+    `include: ["totals"]`, or when recall falls short. Nothing is ranked by
+    relevance; `fetch_stats` breaks the same population down and `inspect`
+    reads one item in full.
 
     By default it lists current eligible memory (installation-global) and the
     selected workspaces' source passages, archived documents only with
-    `archived`. A memory-only filter leaves passages out; `population` names
-    lanes only when they differ from those selected. `contains` searches each
-    record's own text, never generated titles or headings.
+    `archived`. A memory-only filter leaves passages out. `contains` searches
+    each record's own text, never generated titles or headings.
 
     For a topic's history, pass `order="oldest_first"` and
     `filters={"contains": "retry limit", "state": "all"}`: retired revisions
-    then show `current: false`, `invalid_at` and `replaced_by`.
+    then show `current: false`, `invalid_at` and, when a replacement exists,
+    `replaced_by`.
 
     Each item gives its short `id`, `content` (a preview centered on the first
     match; `shortened` when cut), `roles` and `recorded_at` with `time_basis`:
-    when memory was written, or a passage's document date, with
-    `time_precision: day` for a date known only to the day. Passages carry
-    `source_path` and `section_path`; owned memory names its known creator in
-    `created_by` (absent parts are unknown), imports their `source_provider`.
-    `roles` are the current classifier's contract labels, strongest first,
-    `observation` when none clears the cut, or null without qualified scores.
-    `more` names the optional `record_facts` and `full_text`; a body too large
-    for a page of its own is shortened with `original_chars`.
+    when memory was written, or a passage's own or document date, else when the
+    index first saw it (`first_indexed`, sorted after dated records and outside
+    date filters); `time_precision: day` marks a date known only to the day.
+    Passages carry `source_path` and `section_path`; owned memory names its
+    known creator in `created_by` (absent parts are unknown), imports their
+    `source_provider`. `roles` are the classifier's labels, strongest first:
+    `observation` when none clears the cut, null when unscored. `more` names
+    the optional `record_facts` and `full_text`; a body too large for a page of
+    its own is shortened with `original_chars`.
 
     A page holds at most 20 items. A `cursor` means more may remain, even after
-    a short or empty page: an unreadable item leaves a notice and still
-    advances the page. No cursor ends the scan; its notices name what it could
-    not read, and nothing outside the selection was searched. Errors say
-    whether to retry, restart without the cursor, or what to fix. Read-only:
-    no lifecycle credit.
+    a short or empty page. No cursor ends the scan; its notices name what it
+    could not read, and nothing outside the selection was searched. Errors say
+    whether to retry or what to fix. Read-only: no lifecycle credit.
     """
     from daecore.memory.filtering import FilterError, compile_filters
     from daecore.server.reads.browse import browse_projection, browse_request

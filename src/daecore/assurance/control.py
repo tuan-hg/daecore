@@ -32,7 +32,6 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:doctor",
             "job:assurance-monitor",
             "job:cli-activation-drift-capture",
-            "mcp:browse",
             "mcp:explore_link",
             "mcp:fetch_stats",
             "mcp:inspect",

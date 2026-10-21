@@ -40,6 +40,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "job:package-convergence",
             "job:projection-outbox",
             "job:workspace-lifecycle",
+            "mcp:browse",
             "mcp:recall",
             "mcp:recent_context",
         ),
@@ -73,12 +74,15 @@ def assurance_declarations() -> FeatureDeclarations:
                 capability_id=_CAPABILITY_ID,
                 title="Continuity recall",
                 purpose=(
-                    "Retrieve source passages and memory by relevance, chronology or "
-                    "recent activity. Only approved sources are indexed: the user "
+                    "Retrieve source passages and memory by relevance, exact selection, "
+                    "chronology, count or recent activity. Only approved sources are indexed: the user "
                     "consents to agent-memory sources at installation or later, and a "
                     "disconnected source stays disconnected."
                 ),
-                use_when="a new question needs prior decisions, constraints, or lessons.",
+                use_when=(
+                    "a new question needs prior decisions, constraints or lessons, "
+                    "or exact selection, dates or counts."
+                ),
                 avoid_when=(
                     "Skip recall when the task is self-contained. Never invent source "
                     "consent or treat a full rebuild as routine catch-up; registering a "

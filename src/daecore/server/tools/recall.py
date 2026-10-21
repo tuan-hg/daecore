@@ -169,9 +169,9 @@ def recall(
     procedures or lessons, including a question that arises midway, and before
     asking the user to reconstruct a past decision. Skip self-contained tasks
     and questions the evidence at hand answers. Recall saves no memory;
-    `remember` saves a settled insight. Neighbors: `browse` (exact words,
-    filters and date order), `recent_context` (recent activity), `inspect`
-    (one id in full), `explore_link` (one item's links).
+    `remember` saves a settled insight. Neighbors: `browse` (first choice for
+    exact words, dates and counts), `recent_context` (recent activity),
+    `inspect` (one id in full), `explore_link` (one item's links).
 
     `items`, in rank order, carry a short `id` (`mem_` owned memory, `imp_`
     imported memory, `corp_` source passage), `content`, `source_path`,
