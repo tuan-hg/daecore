@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 from dataclasses import asdict
+from typing import Annotated
 
 from mcp.server.mcpserver import Context
+from pydantic import Field
 
 from daecore import exception_text, read_posture
 from daecore.health_readiness import HEALTH_READINESS_META_KEY, HealthReadiness
@@ -17,6 +20,8 @@ from daecore.server.tool_runtime import mcp_tool_guard
 logger = logging.getLogger(__name__)
 # How long a citation stays stale or unresolved before the passive count shows it.
 STALE_CITATION_DAYS = 30
+# The operator's figures, which a reply carries only on request.
+TELEMETRY = ('performance', 'faults', 'storage', 'capacity', 'index')
 
 
 def _number(value, convert):
@@ -115,32 +120,51 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
     ]
 
 
+def _shown(result: PendingToolResult, telemetry: bool) -> PendingToolResult:
+    if not telemetry:
+        for key in TELEMETRY:
+            result.packet.pop(key, None)
+    return result
+
+
 @mcp_tool_guard('health')
-def health(ctx: Context | None = None) -> HealthPacket:
-    """Report Daecore's own operational state: readiness, counts, backlog, models, latency and faults.
+def health(
+    telemetry: Annotated[bool, Field(description=(
+        "Add the operator's figures: recent call latency (`performance`), `faults`, disk `storage`, search "
+        '`capacity` and the `index` generation. Omit for the report an agent acts on.'
+    ))] = False,
+    ctx: Context | None = None,
+) -> HealthPacket:
+    """Report Daecore's own operational state: readiness, counts, backlog, models and problems found.
 
     Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
     a write could not confirm its outcome. It is not a routine check or a
     prerequisite for recall, and a healthy report does not prove that
     relevant evidence exists. Read-only; no model runs.
 
-    `outcome` is `healthy` or `degraded`, with `notices` naming each problem.
+    `outcome` is `healthy`, `degraded`, or `unavailable` when neither memory
+    nor the source index can serve, with `notices` naming each problem.
     `readiness` says whether memory and the source index can serve;
-    `content` counts current source passages and memories; `memory_search`
-    shows search updates still pending or failed, while its consistency is
-    not verified here; `models` names the configured routes, not a fresh
-    inference test; `performance` and `faults` summarize recent calls and
-    failures. `citations` counts document citations stale or unresolved for
-    30 days (`stale_for_30_days`) among those the index has judged
-    (`checked`), only as far as this reader may see them. `archive` lists,
-    for each enabled workspace that has any, the archived documents and
-    passages current recall leaves out; an empty list means none. A block
-    that could not be read is left out rather than guessed, and a count that
-    could not be read is null.
+    `content` counts current memories and the source passages recall can
+    return, archived ones apart; `memory_search` shows search updates still
+    pending or failed, while its consistency is not verified here; `models`
+    names the configured routes, not a fresh inference test. `citations`
+    counts document citations stale or unresolved for 30 days
+    (`stale_for_30_days`) among those the index has judged (`checked`), only
+    as far as this reader may see them. `archive` lists, for each enabled
+    workspace that has any, the archived documents and passages current
+    recall leaves out; an empty list means none. A block that could not be
+    read is left out rather than guessed, and a count that could not be read
+    is null. The operator's latency, fault, disk, capacity and index figures
+    appear only with `telemetry`.
 
     `fetch_stats` counts the memory and source population; the operator's
     `daecore doctor` checks integrity.
     """
+    captured = getattr(read_posture.current(), 'captured_health', None)
+    if captured is not None:
+        # An update window serves the report its view captured when it opened.
+        return _shown(deepcopy(captured), telemetry)
 
     from daecore.observability.rolling import FAULTS, health_windows
     from daecore.security.lock_state import snapshot as lock_snapshot
@@ -276,4 +300,4 @@ def health(ctx: Context | None = None) -> HealthPacket:
                          'degraded' if notices or index_state != 'ready' or memory_state != 'ready' else 'healthy')
     readiness = HealthReadiness(memory=memory_state, index=index_state,
                                 chunk_count=profile.chunk_count if index_state in {'ready', 'building'} and profile is not None else 0)
-    return PendingToolResult(packet, meta={HEALTH_READINESS_META_KEY: readiness.as_metadata()})
+    return _shown(PendingToolResult(packet, meta={HEALTH_READINESS_META_KEY: readiness.as_metadata()}), telemetry)

@@ -989,11 +989,12 @@ class HealthPacket(ToolPacket):
     readiness: Readiness
     content: ContentCounts
     memory_search: MemorySearchHealth
-    storage: StorageHealth
     models: dict[str, ModelHealth]
     selector: SelectorHealth
-    performance: HealthWindows
-    faults: FaultWindowSnapshot
+    # The operator's figures, present only when the request asked for telemetry.
+    storage: NotRequired[StorageHealth]
+    performance: NotRequired[HealthWindows]
+    faults: NotRequired[FaultWindowSnapshot]
     index: NotRequired[IndexHealth]
     capacity: NotRequired[Capacity]
     citations: NotRequired[CitationHealth]

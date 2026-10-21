@@ -937,26 +937,28 @@ Read-only: no lifecycle credit.
 Description:
 
 ```text
-Report Daecore's own operational state: readiness, counts, backlog, models, latency and faults.
+Report Daecore's own operational state: readiness, counts, backlog, models and problems found.
 
 Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
 a write could not confirm its outcome. It is not a routine check or a
 prerequisite for recall, and a healthy report does not prove that
 relevant evidence exists. Read-only; no model runs.
 
-`outcome` is `healthy` or `degraded`, with `notices` naming each problem.
+`outcome` is `healthy`, `degraded`, or `unavailable` when neither memory
+nor the source index can serve, with `notices` naming each problem.
 `readiness` says whether memory and the source index can serve;
-`content` counts current source passages and memories; `memory_search`
-shows search updates still pending or failed, while its consistency is
-not verified here; `models` names the configured routes, not a fresh
-inference test; `performance` and `faults` summarize recent calls and
-failures. `citations` counts document citations stale or unresolved for
-30 days (`stale_for_30_days`) among those the index has judged
-(`checked`), only as far as this reader may see them. `archive` lists,
-for each enabled workspace that has any, the archived documents and
-passages current recall leaves out; an empty list means none. A block
-that could not be read is left out rather than guessed, and a count that
-could not be read is null.
+`content` counts current memories and the source passages recall can
+return, archived ones apart; `memory_search` shows search updates still
+pending or failed, while its consistency is not verified here; `models`
+names the configured routes, not a fresh inference test. `citations`
+counts document citations stale or unresolved for 30 days
+(`stale_for_30_days`) among those the index has judged (`checked`), only
+as far as this reader may see them. `archive` lists, for each enabled
+workspace that has any, the archived documents and passages current
+recall leaves out; an empty list means none. A block that could not be
+read is left out rather than guessed, and a count that could not be read
+is null. The operator's latency, fault, disk, capacity and index figures
+appear only with `telemetry`.
 
 `fetch_stats` counts the memory and source population; the operator's
 `daecore doctor` checks integrity.
@@ -968,8 +970,16 @@ could not be read is null.
 ```json
 {
   "additionalProperties": false,
-  "properties": {},
-  "required": [],
+  "properties": {
+    "telemetry": {
+      "default": false,
+      "description": "Add the operator's figures: recent call latency (`performance`), `faults`, disk `storage`, search `capacity` and the `index` generation. Omit for the report an agent acts on.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "telemetry"
+  ],
   "type": "object"
 }
 ```

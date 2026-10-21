@@ -99,7 +99,10 @@ class FrozenReads:
         self._forget_stop = threading.Event()
         self._forget_thread = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='daecore-frozen-read')
-        self._store = self._searcher = self._model = self._health = None
+        self._store = self._searcher = self._model = None
+        # The health report captured when the view opened, with the operator's figures;
+        # the health tool serves it, trimmed to each request, for the whole window.
+        self.captured_health = None
 
     @classmethod
     def open(cls, serving, capability, *, owner_check=None):
@@ -136,7 +139,7 @@ class FrozenReads:
                 self._store.backend.attach_query_snapshot(self._searcher.conn, include_metadata=True)
         with read_posture.bind(self):
             self.check('health')
-            self._health = deepcopy(admin.health.__wrapped__())
+            self.captured_health = deepcopy(admin.health.__wrapped__(telemetry=True))
 
     def config(self):
         return self._config
@@ -248,7 +251,7 @@ class FrozenReads:
         def execute():
             with read_posture.bind(self), inference_request(deadline=deadline):
                 self.check(tool)
-                result = deepcopy(self._health) if tool == 'health' else operation()
+                result = operation()
                 if finalize is not None:
                     result = finalize(result)
                 self.check(tool)

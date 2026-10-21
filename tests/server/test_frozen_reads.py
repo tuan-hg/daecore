@@ -203,7 +203,10 @@ def test_completed_frozen_reads_include_the_final_worker_steps_in_the_deadline(f
 
         monkeypatch.setattr(world.view, 'check', delayed)
     else:
-        copy = frozen_reads.deepcopy
+        from daecore.server.tools import admin
+
+        # The health tool copies the report its view captured, inside the worker.
+        copy = admin.deepcopy
 
         def delayed(value):
             result = copy(value)
@@ -211,7 +214,7 @@ def test_completed_frozen_reads_include_the_final_worker_steps_in_the_deadline(f
                 offset[0] += 60
             return result
 
-        monkeypatch.setattr(frozen_reads, 'deepcopy', delayed)
+        monkeypatch.setattr(admin, 'deepcopy', delayed)
     tool = 'health' if late_stage == 'health' else 'recall'
     with pytest.raises(MCPError) as caught:
         world.view.call(tool, **arguments(world, tool))
@@ -266,7 +269,7 @@ def test_interrupted_forget_watcher_bootstrap_preserves_the_error_and_releases_t
             assert not worker.is_alive()
     recovered = FrozenReadCapability('retry-test', 'b' * 64, world.at, world.at + timedelta(hours=1), 20)
     with FrozenReads.open(world.serving, recovered) as view:
-        assert view.submit('health', lambda: None).result(timeout=1).packet['ok'] is True
+        assert internal_packet(view.call('health'))['ok'] is True
 
 
 @pytest.mark.parametrize('tool', ['recall', 'browse', 'browse_words', 'inspect', 'health'])
@@ -512,6 +515,19 @@ def test_healths_relative_count_uses_the_capture_instant(frozen_world):
     world = frozen_world
     assert world.health_since == [int(world.at.timestamp()) - STALE_CITATION_DAYS * 86_400]
     world.view.call('health')
+    assert len(world.health_since) == 1, 'health reopened live evidence instead of using the captured packet'
+
+
+def test_a_frozen_health_report_adds_the_operator_figures_only_on_request(frozen_world):
+    from daecore.server.tools.admin import TELEMETRY
+
+    world = frozen_world
+    default = internal_packet(world.view.call('health'))
+    full = internal_packet(world.view.call('health', telemetry=True))
+    assert not set(TELEMETRY) & default.keys() and {'performance', 'faults', 'storage'} <= full.keys()
+    # One captured report, trimmed to each request: only the figures and the timing differ.
+    assert ({key: value for key, value in full.items() if key not in (*TELEMETRY, 'duration_ms')}
+            == {key: value for key, value in default.items() if key != 'duration_ms'})
     assert len(world.health_since) == 1, 'health reopened live evidence instead of using the captured packet'
 
 

@@ -236,7 +236,8 @@ class IndexProfile:
     indexed_at: str | None
     last_index_duration_ms: str | None
     source_counts: dict[str, int]
-    # Corpus occurrences exclude projected memories; unknown on unsupported layouts.
+    # Current source passages: no projected memories, archived or retired passages; unknown on
+    # unsupported layouts.
     corpus_chunk_count: int | None
     # When the pointer that published this generation was installed — i.e. the
     # last atomic flip, not when the generation FILE was written. ``None`` for
@@ -643,8 +644,10 @@ def read_index_profile(
     try:
         conn.execute('BEGIN')
         columns = {row[1] for row in conn.execute('PRAGMA table_info(chunks)')}
-        corpus_count = (int(conn.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL').fetchone()[0])
-                        if 'memory_id' in columns else None)
+        # The passages search may return: archived (sealed) and retired ones are left out.
+        corpus_count = (int(conn.execute(
+            "SELECT COUNT(*) FROM chunks WHERE memory_id IS NULL AND invalid_at IS NULL AND corpus_state = 'live'"
+        ).fetchone()[0]) if {'memory_id', 'invalid_at', 'corpus_state'} <= columns else None)
         return IndexProfile(
             index_path=base,
             resolved_index_path=resolved,

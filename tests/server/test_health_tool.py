@@ -19,8 +19,8 @@ from daecore.storage.index import chunk_projection, connections, metadata, profi
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 
-def surfaces():
-    result = health()
+def surfaces(**arguments):
+    result = health(**arguments)
     return json.loads('\n'.join(item.text for item in result.content if getattr(item, 'text', None))), result.meta[HEALTH_READINESS_META_KEY]
 
 
@@ -71,12 +71,28 @@ def test_reranker_distinguishes_live_faults_recent_failures_and_disabled(indexed
         assert 'rerank_circuit_open' in {notice['code'] for notice in packet['notices']}
 
 
+def test_the_operator_figures_appear_only_on_request_while_their_notices_always_do(indexed, monkeypatch):
+    from daecore.observability.rolling import health_windows
+    from daecore.server.tools.admin import TELEMETRY
+
+    windows = health_windows()
+    windows['rerank_attempts']['objective']['breached'] = True
+    monkeypatch.setattr('daecore.observability.rolling.health_windows', lambda: windows)
+    default, _ = surfaces()
+    full, _ = surfaces(telemetry=True)
+    assert not set(TELEMETRY) & default.keys() and set(TELEMETRY) <= full.keys()
+    assert {key: value for key, value in full.items() if key not in (*TELEMETRY, 'duration_ms')} == {
+        key: value for key, value in default.items() if key != 'duration_ms'}
+    # A problem the figures reveal is still named without them.
+    assert 'rerank_degradation_objective_breached' in {notice['code'] for notice in default['notices']}
+
+
 def test_health_measures_the_resolved_index_volume(indexed, tmp_path, monkeypatch):
     current = replace(profiles.read_index_profile(indexed.index_path), resolved_index_path=tmp_path / 'mounted-volume' / 'generation.enc')
     monkeypatch.setattr(profiles, 'read_index_profile', lambda _path: current)
     probes = []
     monkeypatch.setattr('shutil.disk_usage', lambda path: (probes.append(path) or SimpleNamespace(free=12, total=34)))
-    packet, _ = surfaces()
+    packet, _ = surfaces(telemetry=True)
     assert probes == [current.resolved_index_path.parent.resolve()]
     assert packet['storage'] == {'free_bytes': 12, 'total_bytes': 34}
 
@@ -85,7 +101,7 @@ def test_health_keeps_old_schema_diagnostics_but_refuses_install_readiness(index
     with closing(connections.open_db(indexed.index_path)) as conn:
         metadata.set_meta(conn, 'schema_version', '1')
         conn.commit()
-    packet, readiness = surfaces()
+    packet, readiness = surfaces(telemetry=True)
     assert packet['index']['schema_version'] == 1
     assert readiness['index'] == 'unavailable' and readiness['chunk_count'] == 0
     assert packet['outcome'] == 'degraded'
@@ -141,7 +157,7 @@ def test_health_reports_last_index_duration(indexed):
     with closing(connections.open_db(indexed.index_path)) as conn:
         metadata.set_meta(conn, LAST_INDEX_DURATION_MS_META, '1234.500')
         conn.commit()
-    packet, _ = surfaces()
+    packet, _ = surfaces(telemetry=True)
     assert packet['index']['last_index_duration_ms'] == 1234.5
 
 
@@ -157,7 +173,7 @@ def test_health_and_index_resource_pin_the_resolved_generation(configured, monke
         conn.commit()
     commit_generation(configured.index_path, generation)
     monkeypatch.setattr(capacity, 'VERIFIED_MAX_CHUNKS', None)
-    packet, _ = surfaces()
+    packet, _ = surfaces(telemetry=True)
     resource = json.loads(application.resource_index_stats())
     assert str(generation) not in json.dumps(packet)
     assert packet['index']['generation'] == 1
@@ -378,9 +394,10 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
 
 
 def test_health_counts_archived_source_per_workspace(indexed):
-    """Archived files and passages are counted where they live, per workspace;
-    live source is not archive, a workspace holding none is not listed, and
-    neither is one a history read cannot reach."""
+    """Archived files and passages are counted where they live, per workspace,
+    and not among the current passages; live source is not archive, a
+    workspace holding none is not listed, and neither is one a history read
+    cannot reach."""
     import hashlib
     from dataclasses import replace
 
@@ -405,9 +422,11 @@ def test_health_counts_archived_source_per_workspace(indexed):
             chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
         conn.commit()
     name = next(entry.display_name for entry in load_registry_cached().workspaces if entry.workspace_id == 'ws-test')
-    assert surfaces()[0]['archive'] == [
+    packet, readiness = surfaces()
+    assert packet['archive'] == [
         {'workspace': name, 'documents': 2, 'passages': 3},
     ]
+    assert packet['content']['corpus_chunks'] == 1 and readiness['chunk_count'] == 4
     registry = load_registry()
     save_registry(replace(registry, workspaces=tuple(replace(entry, disabled=True) for entry in registry.workspaces)))
     assert surfaces()[0]['archive'] == []
