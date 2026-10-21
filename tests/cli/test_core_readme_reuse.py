@@ -35,7 +35,7 @@ def _wheel(path):
 
 @pytest.fixture
 def published(tmp_path):
-    native = tmp_path / 'native'
+    native = tmp_path / 'core'
     native.mkdir()
     (native / 'pyproject.toml').write_text('[project]\nreadme = "README.md"\n', encoding='utf-8')
     (native / 'README.md').write_text('Old README\n', encoding='utf-8')

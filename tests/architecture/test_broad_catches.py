@@ -44,7 +44,7 @@ from tests.architecture import _census, _renames
 
 BASELINE_PATH = Path(__file__).parent / '_baselines' / 'untriaged_broad_catches.json'
 _ROOTS = ('src', 'tests', 'scripts')
-_LINT_ROOTS = (*_ROOTS, 'native')
+_LINT_ROOTS = (*_ROOTS, 'core')
 _USAGE = 'usage: python -m tests.architecture.test_broad_catches --write [--rename MAP]'
 
 _SUPPRESSION = re.compile(

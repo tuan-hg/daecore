@@ -87,7 +87,7 @@ jobs:
             echo "platforms=$changed" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --quiet "$base" HEAD -- native .github/workflows/core-build.yml; then
+          if git diff --quiet "$base" HEAD -- core .github/workflows/core-build.yml; then
             echo "platforms=$unchanged" >> "$GITHUB_OUTPUT"
           else
             echo "platforms=$changed" >> "$GITHUB_OUTPUT"
@@ -114,7 +114,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install 'ruff>=0.6,<0.10' actionlint-py
       - name: Ruff
-        run: ruff check src tests scripts native
+        run: ruff check src tests scripts core
       - name: Workflow files
         run: actionlint
 

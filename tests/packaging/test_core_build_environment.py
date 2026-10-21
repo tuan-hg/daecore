@@ -19,7 +19,7 @@ def backend(monkeypatch, tmp_path):
         get_requires_for_build_wheel=lambda *_a, **_kw: [],
         prepare_metadata_for_build_wheel=lambda *_a, **_kw: None,
     ))
-    path = Path(__file__).resolve().parents[2] / 'native/build_backend.py'
+    path = Path(__file__).resolve().parents[2] / 'core/build_backend.py'
     spec = importlib.util.spec_from_file_location('core_build_backend', path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -454,7 +454,7 @@ def test_identity_lock_spans_preparation_and_wheel_in_another_process(
 ):
     # The child only tries the OS lock; it never invokes a compiler or imports
     # Daecore. The build fixture stubs run(), so this probe uses Popen directly.
-    source = Path(__file__).resolve().parents[2] / 'native/build_backend.py'
+    source = Path(__file__).resolve().parents[2] / 'core/build_backend.py'
     probe = """
 import importlib.util, sys
 from pathlib import Path

@@ -14,7 +14,7 @@ from threading import RLock
 from daecore.storage import native
 from daecore.storage.index.errors import SchemaMismatchError
 
-# Matches native/src/directory.rs: both sides address the same persisted pages.
+# Matches core/src/directory.rs: both sides address the same persisted pages.
 # This byte size is independent of the shared atom-bitmap row count.
 PAGE_BYTES = 65536
 WRITER_BYTES = 32 << 20

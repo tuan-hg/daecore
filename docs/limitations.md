@@ -95,4 +95,4 @@ path; it does not relocate existing state. Use the reported
 A platform being supported does not mean every GPU or driver is qualified. Setup
 and Doctor check the selected execution profile, and repair can require a package
 or model download. A wheel-free source installation also needs the core build
-toolchain. See [core build requirements](https://github.com/tuan-hg/daecore/blob/main/native/README.md).
+toolchain. See [core build requirements](https://github.com/tuan-hg/daecore/blob/main/core/README.md).

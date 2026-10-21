@@ -9,7 +9,7 @@ from zipfile import ZipFile
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[2] / 'native'
+ROOT = Path(__file__).resolve().parents[2] / 'core'
 
 
 def test_runtime_requires_the_new_companion_api_version():

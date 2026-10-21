@@ -190,7 +190,7 @@ class SourceHashTests:
         root = tmp_path
         (root / 'src/daecore').mkdir(parents=True)
         (root / 'pyproject.toml').write_text('[project]\n')
-        native = root / 'native'
+        native = root / 'core'
         (native / 'src').mkdir(parents=True)
         code = native / 'src/lib.rs'
         code.write_text('pub fn value() -> u8 { 1 }')

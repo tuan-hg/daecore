@@ -142,7 +142,7 @@ jobs:
       - name: The installed package reports its version
         run: daecore --version
       - name: The compiled core works on this platform
-        run: python native/smoke.py
+        run: python core/smoke.py
       - name: Installed document decoders preserve text and locations
         run: python scripts/check_document_formats.py
 

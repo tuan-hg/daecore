@@ -53,7 +53,7 @@ Name each component by its purpose:
 | Agent memory imports | Memory files imported from an agent's own memory locations |
 
 Avoid using “native” as a general feature label. Keep exact package names,
-paths and stored identifiers, such as `native/` and `native_text`, when referring
+paths and stored identifiers, such as `_native` and `native_text`, when referring
 to those technical contracts. A PDF's existing text layer is distinct from OCR.
 
 Keep implementation vocabulary in code references when it helps a developer

@@ -98,7 +98,7 @@ Read the failed step and the saved log path. Update prepares a candidate runtime
 before selecting it; a failed preparation is not proof that the candidate became
 active. Use `daecore status` and the reported recovery action before retrying.
 Package preparation can need downloads and a core build toolchain when no matching
-wheel is available. See [core builds](https://github.com/tuan-hg/daecore/blob/main/native/README.md).
+wheel is available. See [core builds](https://github.com/tuan-hg/daecore/blob/main/core/README.md).
 
 Use `daecore update --models` when the reported action calls for repairing the
 pinned model assets. Setup's `--accelerator` option selects an execution profile;

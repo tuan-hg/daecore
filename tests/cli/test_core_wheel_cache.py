@@ -23,10 +23,10 @@ def cache():
 
 def _source_tree(root: Path) -> Path:
     source = root / 'source'
-    (source / 'native' / 'src').mkdir(parents=True)
+    (source / 'core' / 'src').mkdir(parents=True)
     (source / 'pyproject.toml').write_text('[project]')
-    (source / 'native' / 'pyproject.toml').write_text('[project]')
-    (source / 'native' / 'src' / 'lib.rs').write_text('fn a() {}')
+    (source / 'core' / 'pyproject.toml').write_text('[project]')
+    (source / 'core' / 'src' / 'lib.rs').write_text('fn a() {}')
     return source
 
 
@@ -34,7 +34,7 @@ def _fake_builder(built: list[str]):
     def build(command, **_kwargs):
         directory = Path(command[command.index('--out-dir') + 1])
         project = Path(command[-1])
-        name = 'daecore_core' if project.name == 'native' else 'daecore'
+        name = 'daecore_core' if project.name == 'core' else 'daecore'
         (directory / f'{name}-0.1.0-py3-none-any.whl').write_bytes(name.encode())
         built.append(name)
         return 0
@@ -42,7 +42,7 @@ def _fake_builder(built: list[str]):
 
 
 def test_identity_tracks_native_inputs_and_ignores_compiler_output(tmp_path):
-    native = _source_tree(tmp_path) / 'native'
+    native = _source_tree(tmp_path) / 'core'
     identity = package_build.native_core_identity(native)
     assert package_build.native_core_identity(native) == identity
     (native / 'target' / 'release').mkdir(parents=True)
@@ -57,7 +57,7 @@ def test_identity_of_fixed_inputs_is_pinned(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.implementation, 'cache_tag', 'cpython-312')
     monkeypatch.setattr(package_build.platform, 'machine', lambda: 'AMD64')
     root = write_fingerprint_tree(tmp_path / 'tree')
-    assert package_build.native_core_identity(root / 'native') == NATIVE_CORE_IDENTITY
+    assert package_build.native_core_identity(root / 'core') == NATIVE_CORE_IDENTITY
 
 
 def test_first_build_publishes_the_core_and_the_next_build_reuses_it(tmp_path, monkeypatch, cache):
@@ -66,7 +66,7 @@ def test_first_build_publishes_the_core_and_the_next_build_reuses_it(tmp_path, m
     monkeypatch.setattr(update, '_run', _fake_builder(built))
 
     with update._build_source_wheels(str(source)) as (wheels, version, core):
-        assert core.identity == package_build.native_core_identity(source / 'native')
+        assert core.identity == package_build.native_core_identity(source / 'core')
         assert core.built is not None and core.built.name == 'daecore_core-0.1.0-py3-none-any.whl'
         assert not cache.exists(), 'a core is published only once a runtime built from it is selected'
         assert package_build.store_core_wheel(core.identity, core.built) is None
@@ -85,7 +85,7 @@ def test_first_build_publishes_the_core_and_the_next_build_reuses_it(tmp_path, m
 
 def test_a_failed_core_build_publishes_nothing(tmp_path, monkeypatch, cache):
     source = _source_tree(tmp_path)
-    monkeypatch.setattr(update, '_run', lambda command, **_kwargs: 1 if command[-1].endswith('native') else 0)
+    monkeypatch.setattr(update, '_run', lambda command, **_kwargs: 1 if command[-1].endswith('core') else 0)
     with pytest.raises(RuntimeError, match='failed to build daecore-core'):
         with update._build_source_wheels(str(source)):
             pytest.fail('a failed build must not yield')
@@ -94,7 +94,7 @@ def test_a_failed_core_build_publishes_nothing(tmp_path, monkeypatch, cache):
 
 def test_an_ambiguous_cache_entry_is_rebuilt_and_left_alone(tmp_path, monkeypatch, cache):
     source = _source_tree(tmp_path)
-    identity = package_build.native_core_identity(source / 'native')
+    identity = package_build.native_core_identity(source / 'core')
     entry = cache / identity
     entry.mkdir(parents=True)
     for name in ('daecore_core-0.1.0-py3-none-any.whl', 'daecore_core-0.2.0-py3-none-any.whl'):
@@ -112,7 +112,7 @@ def test_an_ambiguous_cache_entry_is_rebuilt_and_left_alone(tmp_path, monkeypatc
 
 def test_a_foreign_wheel_in_an_entry_is_not_reused(tmp_path, monkeypatch, cache):
     source = _source_tree(tmp_path)
-    entry = cache / package_build.native_core_identity(source / 'native')
+    entry = cache / package_build.native_core_identity(source / 'core')
     entry.mkdir(parents=True)
     (entry / 'something_else-0.1.0-py3-none-any.whl').write_bytes(b'?')
     built: list[str] = []

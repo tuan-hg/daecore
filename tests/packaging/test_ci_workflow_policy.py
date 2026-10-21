@@ -491,7 +491,7 @@ def test_native_builds_follow_native_changes(test_workflow, core_build_workflow)
     assert native['with']['platforms'] == '${{ needs.changes.outputs.platforms }}'
     decision = _runs(test_workflow, 'changes')
     assert '0000000000000000000000000000000000000000' in decision
-    assert '-- native .github/workflows/core-build.yml' in decision
+    assert '-- core .github/workflows/core-build.yml' in decision
     for platform in VERIFIED_PLATFORMS:
         assert platform in decision
     for platform in set(ALL_PLATFORMS) - set(VERIFIED_PLATFORMS):
@@ -507,14 +507,14 @@ def test_a_native_wheel_set_is_cached_only_after_a_complete_build(core_build_wor
     steps = core_build_workflow['jobs']['wheels']['steps']
     restore = next(i for i, s in enumerate(steps) if 'actions/cache/restore@' in str(s.get('uses', '')))
     rust = _index(steps, run='cargo test --locked')
-    build = _index(steps, run='cibuildwheel native')
+    build = _index(steps, run='cibuildwheel core')
     save = next(i for i, s in enumerate(steps) if 'actions/cache/save@' in str(s.get('uses', '')))
     upload = _index(steps, uses='upload-artifact')
     assert restore < rust < build < save < upload
     assert steps[restore]['id'] == 'wheels'
     assert steps[rust]['if'] == "matrix.os == 'ubuntu-latest' && steps.wheels.outputs.cache-hit != 'true'"
-    assert steps[rust]['working-directory'] == 'native'
-    metadata = tomllib.loads((REPO / 'native' / 'pyproject.toml').read_text(encoding='utf-8'))
+    assert steps[rust]['working-directory'] == 'core'
+    metadata = tomllib.loads((REPO / 'core' / 'pyproject.toml').read_text(encoding='utf-8'))
     assert metadata['tool']['cibuildwheel']['test-command'] == 'python {package}/smoke.py'
     for index in (build, save):
         assert steps[index]['if'] == "steps.wheels.outputs.cache-hit != 'true'"
@@ -577,7 +577,7 @@ def test_the_release_candidate_is_exercised_on_every_supported_platform_and_pyth
         assert set(publish_workflow['jobs'][name]['needs']) == {'build', 'wheel-smoke'}
     body = _runs(publish_workflow, 'wheel-smoke')
     assert '--index-url https://pypi.org/simple --only-binary=daecore-core' in body
-    assert 'native/smoke.py' in body
+    assert 'core/smoke.py' in body
 
 
 def test_the_native_release_builds_every_platform(core_publish_workflow) -> None:

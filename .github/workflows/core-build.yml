@@ -47,12 +47,12 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: core-wheels
-          key: core-wheels-v1-${{ matrix.os }}-${{ hashFiles('native/src/**', 'native/python/**', 'native/Cargo.toml', 'native/Cargo.lock', 'native/rust-toolchain.toml', 'native/pyproject.toml', 'native/build_backend.py', 'native/smoke.py', 'native/LICENSE', 'native/NOTICE', 'native/README.md', '.github/workflows/core-build.yml') }}
+          key: core-wheels-v1-${{ matrix.os }}-${{ hashFiles('core/src/**', 'core/python/**', 'core/Cargo.toml', 'core/Cargo.lock', 'core/rust-toolchain.toml', 'core/pyproject.toml', 'core/build_backend.py', 'core/smoke.py', 'core/LICENSE', 'core/NOTICE', 'core/README.md', '.github/workflows/core-build.yml') }}
       - name: Rust unit tests
         # Reuse the exact-input wheel cache decision. A Linux wheel set is
         # saved only after these tests and the platform smoke both pass.
         if: matrix.os == 'ubuntu-latest' && steps.wheels.outputs.cache-hit != 'true'
-        working-directory: native
+        working-directory: core
         env:
           PYO3_PYTHON: ${{ steps.python.outputs.python-path }}
           CARGO_TARGET_DIR: ${{ runner.temp }}/core-tests
@@ -62,18 +62,18 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: .ci-conan
-          key: conan-v1-${{ matrix.os }}-${{ hashFiles('native/build_backend.py', '.github/workflows/core-build.yml') }}
+          key: conan-v1-${{ matrix.os }}-${{ hashFiles('core/build_backend.py', '.github/workflows/core-build.yml') }}
       - name: Build and exercise platform wheels
         if: steps.wheels.outputs.cache-hit != 'true'
         env:
           CIBW_ARCHS: auto64
           # The container build receives the cache location as a passed
-          # variable; the environment table in native/pyproject.toml, which
+          # variable; the environment table in core/pyproject.toml, which
           # puts cargo on PATH, stays in force.
           CIBW_ENVIRONMENT_PASS_LINUX: CONAN_HOME
         run: |
           python -m pip install cibuildwheel==4.2.1
-          python -m cibuildwheel native --output-dir core-wheels
+          python -m cibuildwheel core --output-dir core-wheels
       - name: Keep the wheel set for unchanged native inputs
         # Saved only after a complete, exercised build. A single cache step
         # saves in its post-job hook whatever the build left behind, so a
@@ -99,7 +99,7 @@ jobs:
       - name: Build source distribution
         run: |
           python -m pip install build twine
-          python -m build --sdist native --outdir core-source
+          python -m build --sdist core --outdir core-source
           python -m twine check core-source/*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

@@ -25,12 +25,12 @@ static OpenSSL dependency; a first uncached build can take several minutes.
 From the repository root, with the development interpreter:
 
 ```text
-python -m pip wheel ./native --no-deps --wheel-dir core-wheels
+python -m pip wheel ./core --no-deps --wheel-dir core-wheels
 python -m pip install --no-index --find-links core-wheels daecore-core
-python native/smoke.py
+python core/smoke.py
 ```
 
-Build artifacts go under `CARGO_TARGET_DIR`, or `native/target` if unset. Each invocation
+Build artifacts go under `CARGO_TARGET_DIR`, or `core/target` if unset. Each invocation
 creates a fresh private build directory. Downloaded sources are checksum checked on
 the same descriptor used for extraction; extracted sources, generated C, driver objects
 and Rust output from earlier builds are never executable inputs to the next build.
@@ -52,21 +52,21 @@ the keyword tokenizer, keyword write/read/rank, and serial and parallel Hamming
 distances. It does not replace Daecore's transaction, recovery,
 ranking, or scale checks. The crate's own unit tests (the sign-code kernel, the
 scorer's seek-or-scan rule and the page cache) run with `cargo test --locked`
-from `native/`, with `PYO3_PYTHON` naming the development interpreter and
+from `core/`, with `PYO3_PYTHON` naming the development interpreter and
 `CARGO_TARGET_DIR` kept apart from the wheel's build directory; only Maturin enables `extension-module`.
 
 `daecore update --source <checkout>` builds both local packages and installs their
 wheels together. It does not need a published `daecore-core` when its source is
-present under `native/`. The same source-build tools listed above must be available.
+present under `core/`. The same source-build tools listed above must be available.
 Third-party dependencies still resolve normally. The pinned OpenSSL cache remains reusable;
 temporary wheels are removed when the update finishes or fails. Core source
-changes affect update currency; generated files under `native/target/` do not.
+changes affect update currency; generated files under `core/target/` do not.
 
 The standalone Daecore source archive contains only the Python package; updating
 from that archive resolves the separately distributed core dependency normally.
 A source update keeps the last three cores it selected under `core-wheels/` in
 the Daecore home, keyed by the core build inputs they were built from; deleting an
-entry forces a rebuild. When only `native/README.md` changes, a qualified cache
+entry forces a rebuild. When only `core/README.md` changes, a qualified cache
 entry can retain its compiled members and refresh the wheel description and
 file hashes. This requires a recorded source identity and wheel digest from a
 successful runtime selection. Older entries without that evidence rebuild.

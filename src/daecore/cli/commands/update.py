@@ -505,7 +505,7 @@ def _build_source_wheels(install_spec: str):
     uv = require_uv(sys.executable)
     source = Path(install_spec).resolve()
     projects = [('daecore', source, 'Building the Python package')]
-    native = source / 'native'
+    native = source / 'core'
     core_identity = None
     binary_identity = None
     if native.exists():

@@ -1,6 +1,6 @@
 """Reuse of the compiled core across source updates.
 
-A source update compiles ``daecore-core`` from ``native/``. When nothing under
+A source update compiles ``daecore-core`` from ``core/``. When nothing under
 that tree changed, the wheel an earlier update built and a selected runtime
 recorded is reused instead. The cache lives under the Daecore home and the
 artifact janitor bounds it. This module also owns the two fingerprints an
@@ -89,7 +89,7 @@ def source_tree_hash(install_spec: str) -> str | None:
     src = root / 'src'
     if not src.is_dir():
         return None
-    native = root / 'native'
+    native = root / 'core'
     files = [*build_inputs(src), *build_inputs(native, output=native / 'target')]
     files.extend(
         root / name for name in ('pyproject.toml', 'README.md', 'LICENSE', 'NOTICE')

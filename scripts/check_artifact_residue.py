@@ -33,7 +33,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'native'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'core'))
 from archive_safety import ArchiveLimitError, bounded_tar, bounded_zip, read_member  # noqa: E402
 
 MAX_SCAN_HITS = 1024

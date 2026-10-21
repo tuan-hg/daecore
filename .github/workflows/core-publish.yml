@@ -67,7 +67,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          python native/check_release.py core-dist --tag "$RELEASE_TAG"
+          python core/check_release.py core-dist --tag "$RELEASE_TAG"
           python -m pip install twine
           python -m twine check core-dist/*
       - name: Rehearse publication on TestPyPI
@@ -88,7 +88,7 @@ jobs:
         # is resolved from TestPyPI.
         run: |
           set -euo pipefail
-          version=$(python -c "import tomllib; print(tomllib.load(open('native/Cargo.toml', 'rb'))['package']['version'])")
+          version=$(python -c "import tomllib; print(tomllib.load(open('core/Cargo.toml', 'rb'))['package']['version'])")
           for attempt in 1 2 3 4 5 6 7 8 9 10; do
             if python -m pip download --no-deps --only-binary=:all: \
                  --index-url https://test.pypi.org/simple/ --dest readback "daecore-core==$version"; then
@@ -111,7 +111,7 @@ jobs:
           print(f'read back {sys.argv[2]}: sha256 {served}')
           PY
           python -m pip install "$served"
-          python native/smoke.py
+          python core/smoke.py
 
   publish:
     if: >-
@@ -142,7 +142,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          python native/check_release.py core-dist --tag "$RELEASE_TAG"
+          python core/check_release.py core-dist --tag "$RELEASE_TAG"
           python -m pip install twine
           python -m twine check core-dist/*
       - name: Publish verified native distributions

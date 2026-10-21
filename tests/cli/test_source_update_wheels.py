@@ -18,8 +18,8 @@ def test_build_supplies_local_packages_and_cleans_up(tmp_path, monkeypatch, with
     source.mkdir()
     (source / 'pyproject.toml').write_text('[project]\nname="daecore"\n')
     if with_native:
-        (source / 'native').mkdir()
-        (source / 'native/pyproject.toml').write_text('[project]\nname="daecore-core"\n')
+        (source / 'core').mkdir()
+        (source / 'core/pyproject.toml').write_text('[project]\nname="daecore-core"\n')
     built = set()
 
     def build(command, **kwargs):
@@ -32,7 +32,7 @@ def test_build_supplies_local_packages_and_cleans_up(tmp_path, monkeypatch, with
         # each finished wheel in.
         assert directory.name != 'payload' and 'source-wheels' not in str(directory)
         project = Path(command[-1])
-        name = 'daecore_core' if project.name == 'native' else 'daecore'
+        name = 'daecore_core' if project.name == 'core' else 'daecore'
         (directory / f'{name}-0.1.0-py3-none-any.whl').touch()
         built.add(name)
         return 0
@@ -56,12 +56,12 @@ def test_build_supplies_local_packages_and_cleans_up(tmp_path, monkeypatch, with
 
 def test_core_build_failure_stops_before_install_and_cleans_up(tmp_path, monkeypatch):
     source = tmp_path / 'source'
-    (source / 'native').mkdir(parents=True)
-    (source / 'native/pyproject.toml').write_text('[project]\nname="daecore-core"\n')
+    (source / 'core').mkdir(parents=True)
+    (source / 'core/pyproject.toml').write_text('[project]\nname="daecore-core"\n')
     directories = []
 
     def refuse(command, **_kwargs):
-        assert Path(command[-1]) == source / 'native'
+        assert Path(command[-1]) == source / 'core'
         directories.append(Path(command[command.index('--out-dir') + 1]))
         return 1
 

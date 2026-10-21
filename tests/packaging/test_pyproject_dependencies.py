@@ -78,7 +78,7 @@ def test_native_storage_is_one_pinned_runtime_dependency() -> None:
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))
 
     deps = {Requirement(raw).name: Requirement(raw) for raw in data['project']['dependencies']}
-    native = tomllib.loads((ROOT / 'native' / 'Cargo.toml').read_text(encoding='utf-8'))
+    native = tomllib.loads((ROOT / 'core' / 'Cargo.toml').read_text(encoding='utf-8'))
     assert str(deps['daecore-core'].specifier) == f"=={native['package']['version']}"
     assert {'sqlcipher3', 'sqlcipher3-wheels', 'tantivy'}.isdisjoint(deps)
 

@@ -194,7 +194,7 @@ exclude = [
     "**/.DS_Store",
     "tests/**",
     "eval/**",
-    "native/**",
+    "core/**",
     ".github/**",
     ".venv/**",
     "attic/**",

@@ -36,7 +36,7 @@ def test_quickstart_retains_unattended_setup_and_update_guidance():
 
 def test_quickstart_python_range_matches_both_packages():
     text = (ROOT / 'docs/quickstart.md').read_text(encoding='utf-8')
-    for name in ('pyproject.toml', 'native/pyproject.toml'):
+    for name in ('pyproject.toml', 'core/pyproject.toml'):
         metadata = tomllib.loads((ROOT / name).read_text(encoding='utf-8'))
         assert f"`{metadata['project']['requires-python']}`" in text
 
