@@ -361,7 +361,8 @@ def _execute_search(
                                                    code=getattr(exc, 'code', 'invalid_request')),
             )
         corpus_selection = resolved_scoping
-    corpus_attempted = corpus_selection is not None and corpus_selection.state == 'pinned'
+    # A selection with no workspace searches no corpus: a memory-only setup, or none enabled under `all`.
+    corpus_attempted = corpus_selection is not None and bool(corpus_selection.workspace_ids)
     memory_only = bool(request.memory_prefixes) and not corpus_attempted
     try:
         query_pairs, embedder_degradation = _embed_query_or_degrade(

@@ -533,13 +533,14 @@ def test_mcp_marks_below_threshold_fill_separately(fused_recall, monkeypatch):
     assert sum(item.get('below_relevance_threshold') is True for item in json.loads(body)['items']) == 2
 
 
-@pytest.mark.parametrize('scope', ['resolved', 'absent', 'outside', 'disabled'])
+@pytest.mark.parametrize('scope', ['resolved', 'absent', 'outside', 'disabled', 'memory_only'])
 def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback(
     fused_recall, monkeypatch, tmp_path, scope,
 ):
     from daecore.server.attribution import request_cwd
     from daecore.server.reads import service
     from daecore.workspace.config_transaction import set_workspace_disabled
+    from daecore.workspace.registry import registry_path
 
     srv, reranker = fused_recall()
     _qualify_test_reranker(srv, reranker, monkeypatch)
@@ -550,6 +551,9 @@ def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback
         cwd = str(tmp_path)
     elif scope == 'disabled':
         set_workspace_disabled('ws-test', True)
+    elif scope == 'memory_only':
+        # A fresh home: the registry is readable and holds no workspace.
+        registry_path().unlink()
     monkeypatch.setattr(server_tools_recall, 'extract_request_cwd', request_cwd)
     executions = []
     execute = service.execute_search
@@ -574,10 +578,11 @@ def test_mcp_current_scope_returns_global_memory_and_discloses_only_the_fallback
     assert not response.channels['memory']['degraded']
     assert response.channels['corpus']['attempted'] is (scope == 'resolved')
     notices = [notice for notice in response.notices if notice['code'] == 'corpus_workspace_unresolved']
-    if scope == 'resolved':
-        assert 'corpus passage' in body
+    if scope in ('resolved', 'memory_only'):
+        assert ('corpus passage' in body) is (scope == 'resolved')
         assert not notices
         assert 'corpus_workspace_unresolved' not in body
+        assert not response.channels['corpus']['degraded']
     else:
         assert 'corpus passage' not in body
         assert len(notices) == 1
@@ -600,11 +605,16 @@ def test_mcp_unknown_named_workspace_does_not_fall_back_or_run_inference(fused_r
     assert not reranker.calls
 
 
-def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallback(fused_recall, monkeypatch):
+@pytest.mark.parametrize('scope', ['unresolved', 'memory_only'])
+def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallback(fused_recall, monkeypatch, scope):
     from daecore.inference.model.registry import ModelStagingInProgress
+    from daecore.workspace.registry import registry_path
 
     srv, reranker = fused_recall()
     monkeypatch.setattr(server_tools_recall, 'extract_request_cwd', lambda _ctx: None)
+    if scope == 'memory_only':
+        # With no workspace to search, recall stays memory-only while the embedder stages.
+        registry_path().unlink()
 
     def staging(_query):
         raise ModelStagingInProgress('embedder is staging')
@@ -614,7 +624,7 @@ def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallba
     body = _text(result)
     assert 'memory note' in body
     assert 'memory_embedder_unavailable' in body
-    assert 'corpus_workspace_unresolved' in body
+    assert ('corpus_workspace_unresolved' in body) is (scope == 'unresolved')
     assert not result.is_error
     assert 'corpus passage' not in body
     assert len(reranker.calls) == 1

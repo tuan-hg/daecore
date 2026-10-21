@@ -137,6 +137,16 @@ class TestWorkspaceScopeValue:
         assert "'alpha'" in text
         assert "`daecore enable alpha`" in text
 
+    def test_the_notice_names_the_workspaces_a_request_could_select(self):
+        from daecore.workspace.scope import unresolved_notice
+
+        names = tuple(f"ws{index:02d}" for index in range(10))
+        text = unresolved_notice("outside_registered_roots", enabled=names)
+        assert "; enabled workspaces: ws00, ws01, ws02, ws03, ws04, ws05, ws06, ws07 and 2 more;" in text
+        assert "; enabled workspaces: none;" in unresolved_notice("no_request_root", enabled=())
+        # An unreadable registry cannot say which workspaces are enabled.
+        assert "enabled workspaces" not in unresolved_notice("registry_unreadable")
+
 
 # ---------------------------------------------------------------------------
 # Resolution from request evidence
@@ -311,6 +321,12 @@ class TestCorpusSelectionFromRequest:
             assert selection.state == 'unresolved'
             assert selection.workspace_ids == ()
             assert selection.reason == reason
+
+    def test_an_empty_registry_selects_no_workspace_without_a_cause(self, tmp_path):
+        # A fresh home is a memory-only setup, not a request that missed its workspace.
+        for cwd in (None, str(tmp_path)):
+            selection = server.resolve_workspace_selection(cwd=cwd)
+            assert (selection.state, selection.workspace_ids, selection.reason) == ('pinned', (), None)
 
     def test_disabled_current_workspace_excludes_corpus_and_names_the_cause(self, tmp_path):
         register_workspace(_entry('ws-a', tmp_path / 'a', 'repo-a'))

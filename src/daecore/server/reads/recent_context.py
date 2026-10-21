@@ -230,9 +230,9 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
     policy = policy_snapshot()
     present = memory_backend is not None and memory_backend.store_path.exists()
     degradations = []
-    if not selection.workspace_ids:
+    if selection.state == 'unresolved':
         degradations.append('corpus_workspace_unresolved')
-    elif searcher is None:
+    elif selection.workspace_ids and searcher is None:
         degradations.append('corpus_index_unavailable')
     try:
         with ExitStack() as stack:

@@ -724,7 +724,7 @@ class _Snapshot:
         # An unreadable corpus lane only degrades a population that reads it.
         # A request whose workspace does not resolve has no corpus lane at all,
         # which is a lane left unread rather than a lane holding nothing.
-        if wants_corpus and not selection.workspace_ids:
+        if wants_corpus and selection.state == 'unresolved':
             self.degradations.append('corpus_workspace_unresolved')
         elif searcher is None and selection.workspace_ids and wants_corpus:
             self.degradations.append('corpus_index_unavailable')

@@ -25,8 +25,10 @@ requires that breadth. A memory's workspace records where it came from; it does
 not confine that memory to searches from the same directory.
 
 If the request cannot resolve a usable workspace, Daecore does not quietly search
-every document. It excludes the document lane and reports the unresolved scope;
-eligible global memory can still be searched. An explicit unknown or ambiguous
+every document. It excludes the document lane and reports the unresolved scope,
+naming the enabled workspaces the request could select; eligible global memory
+can still be searched. With no workspace registered, memory alone is the setup,
+so there is no scope to report. An explicit unknown or ambiguous
 workspace name is an invalid selection. For the example question, a missing
 deployment passage may therefore reflect scope rather than relevance. Check the
 reply's workspace and notices before broadening a query. Workspace registration

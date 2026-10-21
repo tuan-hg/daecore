@@ -102,16 +102,33 @@ class WorkspaceRegistryUnavailable(ValueError):
     code = 'workspace_registry_unavailable'
 
 
+def current_selection(scope: WorkspaceScope) -> CorpusWorkspaceSelection:
+    """The corpus a request's own workspace selects.
+
+    A readable, empty registry is a memory-only setup, not a request that
+    missed its workspace, so it selects no workspace without a cause to report.
+    """
+    if scope.reason == 'no_workspaces_registered':
+        return CorpusWorkspaceSelection.pinned()
+    if not scope.resolved:
+        return CorpusWorkspaceSelection.unresolved(scope.reason, scope.display_name)
+    return CorpusWorkspaceSelection.pinned(scope.workspace_id)
+
+
+def enabled_workspace_names(registry) -> tuple[str, ...]:
+    """The public names a request can select, sorted."""
+    from daecore.workspace.scope import display_label
+
+    return tuple(sorted(display_label(entry, registry) for entry in registry.serving_workspaces()))
+
+
 def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWorkspaceSelection:
     """Resolve exact public names; current/all never borrow another request's scope."""
 
     from daecore.workspace.scope import display_label
 
     if workspaces == 'current':
-        scope = resolve_request_workspace(cwd)
-        if not scope.resolved:
-            return CorpusWorkspaceSelection.unresolved(scope.reason, scope.display_name)
-        return CorpusWorkspaceSelection.pinned(scope.workspace_id)
+        return current_selection(resolve_request_workspace(cwd))
     if not (workspaces == 'all' or isinstance(workspaces, list | tuple) and workspaces
             and all(isinstance(name, str) and name.strip() for name in workspaces)):
         raise ValueError("workspaces must be 'current', 'all', or a nonempty list of exact public names")
@@ -124,7 +141,7 @@ def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWork
         raise ValueError('workspace names must not repeat')
     ids = []
     # A refusal names the list position, never the text sent, and the names that would work.
-    enabled = ', '.join(sorted(display_label(entry, registry) for entry in registry.serving_workspaces())) or 'none'
+    enabled = ', '.join(enabled_workspace_names(registry)) or 'none'
     for index, name in enumerate(workspaces):
         field = f'workspaces[{index}]'
         matches = [entry for entry in registry.workspaces

@@ -454,7 +454,7 @@ def recent_context(
     from daecore.memory.consent import consent_state
     from daecore.server.reads.pagination import PageError
     from daecore.server.reads.recent_context import ActivityChanged, recent_context_snapshot
-    from daecore.server.scoping import CorpusWorkspaceSelection, load_registry_or_none
+    from daecore.server.scoping import current_selection, load_registry_or_none
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolUnavailable
     from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
@@ -467,8 +467,7 @@ def recent_context(
     try:
         cwd = extract_request_cwd(ctx)
         scope = resolve_request_workspace(cwd)
-        selection = (CorpusWorkspaceSelection.pinned(scope.workspace_id) if scope.resolved
-                     else CorpusWorkspaceSelection.unresolved(scope.reason, scope.display_name))
+        selection = current_selection(scope)
 
         def policy_snapshot():
             if resolve_request_workspace(cwd) != scope:

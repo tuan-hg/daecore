@@ -189,17 +189,28 @@ CORPUS_UNRESOLVED_CODE = "corpus_workspace_unresolved"
 _CHANNEL_NOTE = "; the source channel was empty and the global memory channel remained enabled."
 
 
-def unresolved_notice(reason: str | None, display_name: str | None = None) -> str:
+# How many enabled workspaces the notice names before it counts the rest.
+_NAMED_WORKSPACES_MAX = 8
+
+
+def unresolved_notice(
+    reason: str | None, display_name: str | None = None, enabled: tuple[str, ...] | None = None,
+) -> str:
     """The typed sentence a caller reads when the corpus channel is empty.
 
     One code, one cause, one remedy. The code is stable and greppable; the rest
     names why THIS request resolved to no workspace instead of listing every
     way a request could fail to. ``display_name`` names the workspace when the
     reason is about one in particular (a disabled workspace the request landed
-    inside).
+    inside). ``enabled`` names the workspaces a request could select instead,
+    and is None when the registry could not be read to say.
     """
     cause, remedy = _reason_sentences(reason, display_name)
     tail = f" ({remedy})" if remedy else ""
+    if enabled is not None:
+        shown = ", ".join(enabled[:_NAMED_WORKSPACES_MAX]) or "none"
+        extra = len(enabled) - _NAMED_WORKSPACES_MAX
+        tail += f"; enabled workspaces: {shown}" + (f" and {extra} more" if extra > 0 else "")
     return f"{CORPUS_UNRESOLVED_CODE}: {cause}{tail}{_CHANNEL_NOTE}"
 
 

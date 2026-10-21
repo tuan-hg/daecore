@@ -40,11 +40,22 @@ _MESSAGES = {
 }
 
 
+def _enabled_workspace_names() -> tuple[str, ...] | None:
+    """The public names a request can pass in `workspaces`; None when the registry cannot be read."""
+    from daecore.server.scoping import enabled_workspace_names, load_registry_or_none
+
+    try:
+        registry = load_registry_or_none()
+    except Exception:  # noqa: BLE001 - a notice never fails its reply over the names it could add
+        return None
+    return None if registry is None else enabled_workspace_names(registry)
+
+
 def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=None) -> dict:
     if code == 'corpus_workspace_unresolved':
         from daecore.workspace.scope import unresolved_notice
 
-        message = unresolved_notice(reason, display_name)
+        message = unresolved_notice(reason, display_name, _enabled_workspace_names())
     elif code == 'recall_limit_reached':
         from daecore.retrieval.prefix_selection import MAX_SELECTED
 

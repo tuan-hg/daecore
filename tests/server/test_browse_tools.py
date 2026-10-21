@@ -912,8 +912,30 @@ def test_an_unresolved_workspace_is_a_lane_not_read_never_a_count_of_zero(tmp_pa
     listed = _call(tools['browse'], ctx=_ctx('Codex'))
     assert listed['population']['id_prefix'] == ['mem_', 'imp_', 'corp_'], (
         'the lane was asked for; the notice says why it held nothing')
-    assert any(notice['code'] == 'corpus_workspace_unresolved' for notice in listed.get('notices') or [])
+    (notice,) = [notice for notice in listed.get('notices') or [] if notice['code'] == 'corpus_workspace_unresolved']
+    assert '; enabled workspaces: test;' in notice['message'], 'the names a request could select instead'
     assert listed['outcome'] == 'degraded'
+
+
+def test_a_fresh_home_is_a_memory_only_setup_with_nothing_unresolved(tmp_path):
+    """A readable, empty registry selects no workspace without missing one."""
+    from daecore.workspace.registry import registry_path
+
+    server, _ = configured_server(_BASIC_TOML)
+    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+    serving_context().memory_store().remember('a durable observation about caching')
+    registry_path().unlink()
+
+    counted = _call(tools['fetch_stats'], ctx=_ctx('Codex'))
+    assert counted['complete'] is True and counted['totals']['records'] == 1, counted
+    listed = _call(tools['browse'], ctx=_ctx('Codex'))
+    assert listed['outcome'] != 'degraded' and not listed.get('notices'), listed
+    assert len(listed['items']) == 1
+    recent = _call(tools['recent_context'], ctx=_ctx('Codex'))
+    assert recent['outcome'] != 'degraded' and not recent.get('notices'), recent
+    saved = _call(tools['remember'], model='claude-test', content='a fresh home keeps its memory', ctx=_ctx('Codex'))
+    assert saved['outcome'] == 'created'
+    assert 'workspace_unattributed' not in [notice['code'] for notice in saved.get('notices') or []]
 
 
 @pytest.mark.parametrize('name', ['browse', 'fetch_stats'])
