@@ -24,6 +24,11 @@ With a relocated `COPILOT_HOME`, setup also writes the same owned MCP entry to
 these are one file. Setup does not write project `.github/copilot-instructions.md`
 files. The cloud coding agent is outside this local integration.
 
+With `COPILOT_HOME` set, the Copilot CLI stops reading the shared
+`~/.agents/skills/` folder, so setup also writes the `daecore-management` skill
+to `<COPILOT_HOME>/skills/daecore-management/`, even when the override names
+the default home.
+
 Start a new CLI session after setup. In VS Code, verify the Agent Host's MCP
 connection; do not assume it loaded the CLI's instruction file. The
 [shared guide](README.md) explains the instructions and MCP capability discovery.
@@ -36,6 +41,7 @@ above and the environment used to start each host. Run `daecore setup --check`
 and review `daecore setup --host copilot --refresh-templates`.
 For other connection failures, use [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
 
-To unwire only Copilot, delete Daecore's instruction file, then remove its owned
-`mcpServers.daecore` entry from each managed MCP file. Preserve other servers.
+To unwire only Copilot, delete Daecore's instruction file and any
+`skills/daecore-management/` folder setup wrote in the Copilot home, then remove
+its owned `mcpServers.daecore` entry from each managed MCP file. Preserve other servers.
 Full removal is covered in [uninstalling](../usage.md#uninstalling).

@@ -197,6 +197,21 @@ def test_explicit_host_installs_an_undetected_host(wired):
     assert not wired.claude_mcp.exists()
 
 
+@pytest.mark.parametrize('owner', ['copilot', 'shared'])
+def test_an_unowned_skill_file_refuses_its_host_instead_of_reporting_success(wired, owner):
+    """A user's own file at a Daecore skill path is never replaced, and setup
+    fails visibly instead of wiring the rest of that host around it."""
+    skill = (wired.copilot if owner == 'copilot' else wired.home / '.agents') / 'skills/daecore-management/SKILL.md'
+    skill.parent.mkdir(parents=True)
+    skill.write_bytes(b'my own notes\n')
+
+    assert run_host_setup(['--host', 'copilot', '--yes']) == 1
+    assert skill.read_bytes() == b'my own notes\n'
+    assert not (skill.parent / 'references' / 'connect-any-host.md').exists()
+    if owner == 'copilot':
+        assert not wired.copilot_mcp.exists()
+
+
 # === `--check` and ownership-derived refresh ===
 
 

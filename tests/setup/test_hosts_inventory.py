@@ -202,7 +202,8 @@ def test_host_roots_relocate_wholly_with_the_user_environment(
         for target in integration.artifact_paths(artifact)
     ]
 
-    assert len(targets) == 26
+    # Every row, Copilot's own skill copy for its relocated home included.
+    assert len(targets) == 30
     for target in targets:
         assert target.is_relative_to(tmp_path), target
 
@@ -277,6 +278,31 @@ def test_copilot_mcp_mirrors_to_the_agent_host_default_when_cli_home_moves(
         tmp_path / 'custom-copilot' / 'mcp-config.json',
         home / '.copilot' / 'mcp-config.json',
     )
+
+
+@pytest.mark.parametrize('override', [None, 'custom-copilot', 'home/.copilot'])
+def test_copilot_gets_its_own_skill_copy_whenever_copilot_home_is_set(tmp_path, monkeypatch, override):
+    """Copilot documents that setting COPILOT_HOME stops it reading
+    ~/.agents/skills, with no exception for the default home, so Copilot's
+    own copy follows the override; without one it reads the shared copy."""
+    home = tmp_path / 'home'
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    if override is None:
+        monkeypatch.delenv('COPILOT_HOME', raising=False)
+    else:
+        monkeypatch.setenv('COPILOT_HOME', str(tmp_path / override))
+    copilot = host_integration('copilot')
+
+    skills = [
+        target
+        for artifact in copilot.artifacts if artifact.kind == 'skill-file'
+        for target in copilot.artifact_paths(artifact)
+    ]
+    assert skills == ([] if override is None else [
+        tmp_path / override / 'skills' / 'daecore-management' / relative
+        for relative in ('SKILL.md', 'references/connect-any-host.md', 'references/maintain.md', 'references/diagnose.md')
+    ])
 
 
 @pytest.mark.parametrize(('host', 'environment'), [

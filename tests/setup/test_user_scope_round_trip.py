@@ -78,6 +78,8 @@ def _expected_targets(env: dict[str, Path]) -> set[Path]:
         home / '.agents/skills/daecore-management/references/connect-any-host.md',
         home / '.agents/skills/daecore-management/references/maintain.md',
         home / '.agents/skills/daecore-management/references/diagnose.md',
+        *(copilot / 'skills/daecore-management' / relative
+          for relative in ('SKILL.md', 'references/connect-any-host.md', 'references/maintain.md', 'references/diagnose.md')),
         claude / 'skills/daecore-management/SKILL.md',
         claude / 'skills/daecore-management/references/connect-any-host.md',
         claude / 'skills/daecore-management/references/maintain.md',

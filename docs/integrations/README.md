@@ -56,8 +56,11 @@ new server instructions or tool definitions.
 
 Setup also installs the `daecore-management` skill, with connection, maintenance
 and diagnosis references, under `~/.agents/skills/daecore-management/` and the
-active Claude configuration's `skills/daecore-management/` directory. This shared
-guidance is installed even when no built-in host helper is selected.
+active Claude configuration's `skills/daecore-management/` directory. This
+shared guidance is installed even when no built-in host helper is selected.
+When setup connects Copilot with `COPILOT_HOME` set, it also writes a copy to
+that home's `skills/` folder, because Copilot then reads it instead of
+`~/.agents/skills/`.
 
 For another MCP-compatible host, run:
 

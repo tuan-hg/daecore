@@ -182,8 +182,11 @@ def _plan_host(
         for artifact in integration.artifacts
         for target in integration.artifact_paths(artifact)
     ]
-    if integration.key == 'shared' and any(
-        item.merge_plan.action is MergeAction.ORPHAN_FILE_NO_MARKER for item in items
+    # A skill file is a whole document: one that is not Daecore's refuses the
+    # host it belongs to, never just its own write.
+    if any(
+        item.engine.name == 'skill-file' and item.merge_plan.action is MergeAction.ORPHAN_FILE_NO_MARKER
+        for item in items
     ):
         raise SetupError('a setup skill target is not Daecore-owned; preserve it before retrying setup')
     items.extend(_plan_retired(retired))

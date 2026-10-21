@@ -201,10 +201,14 @@ def test_the_plan_is_exactly_the_registry_derived_host_targets(fake_home):
     expected.update(fake_home / '.gemini/config/skills/daecore-management' / relative
                     for relative in ('SKILL.md', 'references/connect-any-host.md',
                                      'references/maintain.md', 'references/diagnose.md'))
+    # The fixture sets COPILOT_HOME, so Copilot's own skill copy is declared.
+    expected.update(fake_home / '.copilot/skills/daecore-management' / relative
+                    for relative in ('SKILL.md', 'references/connect-any-host.md',
+                                     'references/maintain.md', 'references/diagnose.md'))
 
     plan = build_uninstall_plan()
 
-    assert len(plan) == 25
+    assert len(plan) == 29
     assert {item.target_path for item in plan} == expected
 
 

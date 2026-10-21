@@ -74,6 +74,9 @@ class ArtifactSpec:
     """Optional absolute target when it is not below the host root."""
     additional_targets: Callable[[], tuple[Path, ...]] | None = None
     """Environment-dependent mirrors required by another host reader."""
+    applies: Callable[[], bool] | None = None
+    """Whether the artifact exists in the current environment. One that does
+    not declares no target, so a recorded copy of it is retired."""
 
 
 @dataclass(frozen=True)
@@ -118,6 +121,8 @@ class HostIntegration:
 
     def artifact_paths(self, artifact: ArtifactSpec) -> tuple[Path, ...]:
         """Every concrete target for one declared artifact, without duplicates."""
+        if artifact.applies is not None and not artifact.applies():
+            return ()
         paths = [self.artifact_path(artifact)]
         if artifact.additional_targets is not None:
             paths.extend(artifact.additional_targets())
@@ -241,6 +246,22 @@ def _copilot_agent_host_mirror() -> tuple[Path, ...]:
     default = _home() / '.copilot' / 'mcp-config.json'
     primary = copilot_config_home() / 'mcp-config.json'
     return () if default == primary else (default,)
+
+
+def _copilot_home_overridden() -> bool:
+    """Whether ``COPILOT_HOME`` is set, which stops Copilot reading ``~/.agents/skills``.
+
+    Since Copilot CLI 1.0.66 an override makes Copilot read that home's
+    ``skills`` folder instead. Copilot documents no exception for an override
+    naming the default home, so the override decides, not a changed path.
+    Without one, Copilot reads the shared copy and needs no second. (The MCP
+    mirror above compares paths: it concerns which file the Agent Host reads.)
+    """
+    return bool(os.environ.get('COPILOT_HOME', '').strip())
+
+
+SKILL_DOCUMENTS = ('SKILL.md', 'references/connect-any-host.md',
+                   'references/maintain.md', 'references/diagnose.md')
 
 
 HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
@@ -396,12 +417,22 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
                 rationale='Daecore MCP server entry in Copilot mcp-config.json',
                 additional_targets=_copilot_agent_host_mirror,
             ),
+            # With COPILOT_HOME set, Copilot reads its own home's skills
+            # folder instead of the shared ~/.agents/skills copy. The copy is
+            # Copilot's, so it is written only when Copilot is wired.
+            *(
+                ArtifactSpec(
+                    relpath=f'skills/daecore-management/{relative}', kind='skill-file',
+                    template=f'skill/{relative}',
+                    removal=RemovalSpec(kind='delete-file', sentinels=('shared.skill.daecore-management@1',)),
+                    rationale=f'Daecore setup guidance for Copilot (skills/daecore-management/{relative})',
+                    applies=_copilot_home_overridden,
+                )
+                for relative in SKILL_DOCUMENTS
+            ),
         ),
     ),
 )
-
-SKILL_DOCUMENTS = ('SKILL.md', 'references/connect-any-host.md',
-                   'references/maintain.md', 'references/diagnose.md')
 
 
 HOST_INTEGRATIONS += (
