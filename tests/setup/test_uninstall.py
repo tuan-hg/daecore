@@ -85,7 +85,7 @@ def _targets(home: Path) -> dict[str, Path]:
         'cursor_mcp': home / '.cursor' / 'mcp.json',
         'codex_agents': home / '.codex' / 'AGENTS.md',
         'codex_config': home / '.codex' / 'config.toml',
-        'copilot_md': home / '.copilot' / 'copilot-instructions.md',
+        'copilot_md': home / '.copilot' / 'instructions' / 'daecore-continuity.instructions.md',
         'copilot_mcp': home / '.copilot' / 'mcp-config.json',
     }
 

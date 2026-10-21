@@ -192,7 +192,8 @@ def test_explicit_host_installs_an_undetected_host(wired):
     assert run_host_setup(['--host', 'copilot', '--yes']) == 0
 
     assert wired.copilot_mcp.is_file()
-    assert (wired.copilot / 'copilot-instructions.md').is_file()
+    assert (wired.copilot / 'instructions' / 'daecore-continuity.instructions.md').is_file()
+    assert not (wired.copilot / 'copilot-instructions.md').exists()
     assert not wired.claude_mcp.exists()
 
 
@@ -431,7 +432,7 @@ def test_noop_target_preimage_change_refuses_the_entire_plan(wired):
         _options(hosts=('copilot',)), connected=True,
     )
     assert not isinstance(resolved, int)
-    instructions = wired.copilot / 'copilot-instructions.md'
+    instructions = wired.copilot / 'instructions' / 'daecore-continuity.instructions.md'
     item = next(
         item
         for host_plan in resolved.host_plans

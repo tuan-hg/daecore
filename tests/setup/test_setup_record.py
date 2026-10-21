@@ -11,7 +11,7 @@ import json
 import pytest
 
 from daecore.setup import cli, record
-from daecore.setup.hosts import RemovalSpec
+from daecore.setup.hosts import CONSTITUTION_SECTION, RemovalSpec
 from daecore.setup.merge.types import SetupError
 from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan
 from tests._helpers.setup import run_host_setup
@@ -268,6 +268,27 @@ def test_a_file_another_row_now_declares_is_never_removed_wholesale(wired):
     record.write_record((moved,))
 
     assert record.retired_targets(record.read_record()) == ()
+
+
+@pytest.mark.parametrize('own_text', ['# Mine\n\nAlways cite sources.\n\n', ''])
+def test_copilot_instructions_leave_the_users_own_file(wired, own_text):
+    """An earlier version's section in `copilot-instructions.md` goes; the user's text stays."""
+    assert run_host_setup(['--host', 'copilot', '--yes']) == 0
+    current = wired.copilot / 'instructions' / 'daecore-continuity.instructions.md'
+    earlier = wired.copilot / 'copilot-instructions.md'
+    earlier.write_text(own_text + current.read_text(encoding='utf-8'), encoding='utf-8')
+    record.write_record((*record.read_record(), record.RecordedTarget(
+        'copilot', earlier, RemovalSpec(kind='markdown-remove-section', md_section=CONSTITUTION_SECTION),
+        'Daecore continuity section in Copilot user instructions')))
+
+    assert run_host_setup(['--refresh-templates', '--yes', '--force']) == 0
+
+    assert current.is_file()
+    if own_text:
+        assert earlier.read_text(encoding='utf-8').strip() == own_text.strip()
+    else:
+        assert not earlier.exists()
+    assert earlier not in _recorded_paths()
 
 
 def test_one_file_recorded_twice_with_different_rules_is_refused(wired):

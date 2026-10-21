@@ -367,19 +367,22 @@ HOST_INTEGRATIONS: tuple[HostIntegration, ...] = (
         root=copilot_config_home,
         detect=_detect_copilot,
         artifacts=(
-            # The Copilot CLI loads user-level `copilot-instructions.md` in
-            # every session regardless of project. The VS Code Copilot Agent
-            # Host does not document reading this file; its supported tier
-            # comes from the natively-read shared MCP configuration below.
+            # The Copilot CLI loads user-level `instructions/*.instructions.md`
+            # files without an `applyTo` pattern in every session, beside the
+            # user's own `copilot-instructions.md`, so Daecore keeps a wholly
+            # Daecore-named file there and never section-merges the user's.
+            # The VS Code Copilot Agent Host does not document reading these
+            # files; its supported tier comes from the natively-read shared
+            # MCP configuration below.
             ArtifactSpec(
-                relpath='copilot-instructions.md',
+                relpath='instructions/daecore-continuity.instructions.md',
                 kind='markdown-section',
                 template=_CONSTITUTION_TEMPLATE,
                 removal=RemovalSpec(
                     kind='markdown-remove-section',
                     md_section=CONSTITUTION_SECTION,
                 ),
-                rationale='Daecore continuity section in Copilot user instructions',
+                rationale='Daecore continuity instructions for GitHub Copilot',
             ),
             ArtifactSpec(
                 relpath='mcp-config.json',

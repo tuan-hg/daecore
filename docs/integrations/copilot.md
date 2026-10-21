@@ -7,12 +7,15 @@ daecore setup --host copilot
 ## Files and loading
 
 The Copilot CLI home is `COPILOT_HOME` when set, otherwise `~/.copilot`.
-Setup writes a marked Daecore section in `copilot-instructions.md` and the
-`mcpServers.daecore` entry in `mcp-config.json` there.
+Setup writes Daecore's own instruction file,
+`instructions/daecore-continuity.instructions.md`, and the `mcpServers.daecore`
+entry in `mcp-config.json` there. The CLI loads that file in every session
+beside your own `copilot-instructions.md`; setup only removes a Daecore section
+an earlier version placed in yours.
 
 | Host surface | MCP registration | Shared instruction file |
 |---|---|---|
-| Copilot CLI | `<COPILOT_HOME>/mcp-config.json` | `<COPILOT_HOME>/copilot-instructions.md` |
+| Copilot CLI | `<COPILOT_HOME>/mcp-config.json` | `<COPILOT_HOME>/instructions/daecore-continuity.instructions.md` |
 | VS Code Copilot Agent Host | `~/.copilot/mcp-config.json` | Automatic loading is not claimed |
 | Cloud Copilot coding agent | Unsupported by this user-level setup | Unsupported |
 
@@ -33,7 +36,6 @@ above and the environment used to start each host. Run `daecore setup --check`
 and review `daecore setup --host copilot --refresh-templates`.
 For other connection failures, use [MCP troubleshooting](../troubleshooting.md#mcp-wiring).
 
-To unwire only Copilot, remove Daecore's marked instruction section and template
-line, then remove its owned `mcpServers.daecore` entry from each managed MCP
-file. Preserve surrounding instructions and other servers. Full removal is
-covered in [uninstalling](../usage.md#uninstalling).
+To unwire only Copilot, delete Daecore's instruction file, then remove its owned
+`mcpServers.daecore` entry from each managed MCP file. Preserve other servers.
+Full removal is covered in [uninstalling](../usage.md#uninstalling).

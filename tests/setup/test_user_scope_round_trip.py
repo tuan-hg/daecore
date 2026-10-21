@@ -65,7 +65,7 @@ def _expected_targets(env: dict[str, Path]) -> set[Path]:
         home / '.cursor' / 'mcp.json',
         codex / 'AGENTS.md',
         codex / 'config.toml',
-        copilot / 'copilot-instructions.md',
+        copilot / 'instructions' / 'daecore-continuity.instructions.md',
         copilot / 'mcp-config.json',
         home / '.copilot' / 'mcp-config.json',
         home / '.config/opencode/daecore-continuity.md',
@@ -89,7 +89,7 @@ def _markdown_targets(env: dict[str, Path]) -> list[Path]:
     return [
         env['claude'] / 'rules' / 'daecore-continuity.md',
         env['codex'] / 'AGENTS.md',
-        env['copilot'] / 'copilot-instructions.md',
+        env['copilot'] / 'instructions' / 'daecore-continuity.instructions.md',
     ]
 
 
@@ -332,7 +332,7 @@ def test_uninstall_deletes_wholly_owned_surfaces_instead_of_empty_husks(user_env
         user_env['home'] / '.cursor' / 'mcp.json',
         user_env['codex'] / 'AGENTS.md',
         user_env['codex'] / 'config.toml',
-        user_env['copilot'] / 'copilot-instructions.md',
+        user_env['copilot'] / 'instructions' / 'daecore-continuity.instructions.md',
         user_env['copilot'] / 'mcp-config.json',
         user_env['home'] / '.copilot' / 'mcp-config.json',
     ]
