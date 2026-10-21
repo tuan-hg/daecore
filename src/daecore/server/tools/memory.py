@@ -279,7 +279,7 @@ def update_citations(
             get_context().memory_store(), parsed.text, expected=EvidenceKind.MEMORY, operation='update_citations',
         )
     except EvidenceIdentityError as exc:
-        return _citations_failed('invalid_request', str(exc))
+        return _citations_failed('invalid_request', f'id: {exc}')
     if not isinstance(citations_revision, str) or not citations_revision.strip():
         return _citations_failed('invalid_request', 'citations_revision must be the current token.')
     try:
@@ -287,18 +287,18 @@ def update_citations(
     except InvalidModelDeclaration as exc:
         return _citations_failed('invalid_model', str(exc))
     try:
-        additions = normalize_citation_inputs(add)
+        additions = normalize_citation_inputs(add, field='add')
     except CitationError as exc:
         return _citations_failed(exc.code, str(exc))
     removals: list[str] = []
-    for edge in remove or []:
+    for index, edge in enumerate(remove or []):
         try:
             parsed = require_kind(str(edge).strip(), EvidenceKind.EDGE, operation='update_citations')
             # Resolve under the writer lock and revision check. A lost
             # response may name a citation the proven earlier change removed.
             removals.append(parsed.text)
         except EvidenceIdentityError as exc:
-            return _citations_failed('invalid_citation', str(exc))
+            return _citations_failed('invalid_citation', f'remove[{index}]: {exc}')
     if len(additions) + len(removals) > CITATION_DELTA_MAX:
         return _citations_failed(
             'citation_limit', f'at most {CITATION_DELTA_MAX} additions and removals per request.',

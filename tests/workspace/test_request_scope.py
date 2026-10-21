@@ -321,6 +321,15 @@ class TestCorpusSelectionFromRequest:
         assert selection.reason == 'workspace_disabled'
         assert selection.display_name == 'repo-a'
 
+    def test_an_unknown_name_is_named_by_position_and_never_repeated(self, tmp_path):
+        register_workspace(_entry('ws-a', tmp_path / 'a', 'repo-a'))
+        with pytest.raises(ValueError) as caught:
+            server.resolve_workspace_selection(['repo-a', 'SECRET-7f3a is a sentence'])
+        message = str(caught.value)
+        assert 'SECRET' not in message
+        # The position says which one, and the enabled names say what would work.
+        assert message == 'workspaces[1] names no workspace; enabled workspaces: repo-a'
+
     @pytest.mark.parametrize('selector', ['all', ['alpha']])
     def test_unreadable_registry_never_widens_membership(self, monkeypatch, selector):
         from daecore.server import scoping

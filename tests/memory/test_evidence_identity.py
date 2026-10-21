@@ -82,6 +82,15 @@ def test_malformed_references_are_refused(bad: str) -> None:
     assert classify(bad) is None
 
 
+@pytest.mark.parametrize("sent", [
+    "SECRET-7f3a is a whole sentence", "mem_SECRET-7f3a", "zzz_SECRET7f3a", "mem_" + "ab" * 40 + "SECRET",
+])
+def test_a_refusal_says_what_is_wrong_without_repeating_the_reference(sent: str) -> None:
+    with pytest.raises(MalformedEvidenceReference) as caught:
+        parse_lookup(sent)
+    assert "SECRET" not in str(caught.value) and str(caught.value).startswith("the reference ")
+
+
 def test_a_non_string_is_refused_by_type_not_by_coercion() -> None:
     for value in (None, 17, b"mem_" + b"a" * CANONICAL_BODY_LENGTH, object()):
         with pytest.raises(MalformedEvidenceReference):

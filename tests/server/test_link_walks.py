@@ -34,7 +34,7 @@ class Graph:
 
     def root(self, spec):
         if spec not in self.edges and not any(spec in targets for targets in self.edges.values()):
-            raise WalkRootError('not_available', f'{spec} is not available here')
+            raise WalkRootError('not_available', 'root is not available here')
         return spec, 'document'
 
     def phases(self, item, kind):

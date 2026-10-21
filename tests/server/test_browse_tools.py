@@ -204,6 +204,12 @@ def test_closed_filters_select_exactly(population, filters, expected):
     assert _ids(packet) == {getattr(population, name) for name in expected}
 
 
+def test_an_unknown_origin_workspace_is_refused_without_repeating_it(population):
+    packet = _call(population.tools['browse'], filters={'origin_workspace': 'SECRET-7f3a sentence'}, workspaces='all')
+    assert packet['code'] == 'invalid_filter' and 'SECRET' not in json.dumps(packet)
+    assert packet['error'].startswith('origin_workspace names no workspace; registered workspaces: ')
+
+
 @pytest.mark.parametrize(('filters', 'code'), [
     ({'unknown': 1}, 'invalid_filter'),
     ({'state': 'gone'}, 'invalid_filter'),

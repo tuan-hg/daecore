@@ -251,13 +251,13 @@ class IndexGraph:
         if spec.startswith(('mem_', 'imp_')):
             record = self._visible(spec)
             if record is None or record.pending_winner_for is not None:
-                raise WalkRootError('not_available', f'{spec} is not available here')
+                raise WalkRootError('not_available', 'root is not available here')
             if not self._walkable(record):
-                raise WalkRootError('retired', f'{spec} is retired; walk with history to start from it')
+                raise WalkRootError('retired', 'root is retired; walk with history to start from it')
             return spec, 'memory'
         if spec.startswith('doc_'):
             if self._document(spec) is None:
-                raise WalkRootError('not_available', f'{spec} is not available here')
+                raise WalkRootError('not_available', 'root is not available here')
             return spec, 'document'
         return self._passage(spec), 'document'
 
@@ -272,7 +272,7 @@ class IndexGraph:
         except AmbiguousEvidenceReference as exc:
             raise WalkRootError('ambiguous_root', str(exc)) from exc
         except EvidenceIdentityError as exc:
-            raise WalkRootError('not_available', f'{spec} is not available here') from exc
+            raise WalkRootError('not_available', 'root is not available here') from exc
 
     def resolve_reference(self, reference: str, *, memory_available: bool, current: bool | None = None) -> str:
         """Expand an inspection abbreviation only within this reader's evidence.
@@ -308,7 +308,7 @@ class IndexGraph:
         rows = hydrate_text_rows(self._conn, [row]) if row is not None else []
         visible = self._view.document(str(rows[0]['workspace_id']), str(rows[0]['source_path'])) if rows else None
         if visible is None:
-            raise WalkRootError('not_available', f'{passage} is not a current passage here')
+            raise WalkRootError('not_available', 'root is not a current passage here')
         stored = self._text(visible.id)
         outline = stored.outline() if stored is not None else None
         if outline is None:
@@ -339,18 +339,18 @@ class IndexGraph:
             if not self._request.history and any(
                 self._history_view.document(workspace, path) is not None for workspace in self._request.workspaces
             ):
-                raise WalkRootError('archived', f'{path} is archived; walk with history to start from it')
-            raise WalkRootError('not_available', f'{path} is not an indexed file of the selected workspaces')
+                raise WalkRootError('archived', 'root is an archived file; walk with history to start from it')
+            raise WalkRootError('not_available', 'root names no indexed file of the selected workspaces')
         if len(found) > 1:
             raise WalkRootError(
                 'ambiguous_root',
-                f'{path} names a file in several workspaces: ' + ', '.join(document.id for document in found),
+                'root names a file in several workspaces: ' + ', '.join(document.id for document in found),
             )
         if not anchor:
             return found[0].id
         landed = resolve_fragment(found[0], anchor, self._view)
         if landed is None or not landed.resolved:
-            raise WalkRootError('not_available', f'{path} has no heading #{anchor}')
+            raise WalkRootError('not_available', 'root names a heading its file does not have')
         return landed.target
 
     def phases(self, item: str, kind: str) -> tuple[str, ...]:

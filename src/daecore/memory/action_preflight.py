@@ -103,7 +103,7 @@ def _target_records(
         else OWNED_MEMORY_KINDS
     )
     resolved_ids: list[str] = []
-    for target_id in target_ids:
+    for index, target_id in enumerate(target_ids):
         try:
             canonical = resolve_record_reference(
                 store,
@@ -112,10 +112,12 @@ def _target_records(
                 operation=action.value,
             )
         except EvidenceIdentityError as exc:
+            # The refusal names the public argument, never the text sent.
+            field = f"ids[{index}]" if action is MemoryActionIntent.MERGE else "id"
             return None, None, _refuse(
                 action,
                 "action_preflight.invalid_target",
-                str(exc),
+                f"{field}: {exc}",
             )
         if canonical not in resolved_ids:
             resolved_ids.append(canonical)
@@ -245,7 +247,7 @@ def prepare_memory_action(
             return _refuse(
                 intent,
                 'action_preflight.invalid_correction',
-                str(exc),
+                f'correction_id: {exc}',
             )
         history = store.backend.correction_events(normalized_correction_id)
         events = [event for event in history if event.event_type == MemoryEventType.SUPERSEDED]

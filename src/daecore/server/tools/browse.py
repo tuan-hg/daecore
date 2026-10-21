@@ -59,6 +59,11 @@ def _read_context(workspaces, ctx):
 
     def resolve_workspace(name: str) -> str:
         from daecore.memory.filtering import resolve_origin_workspace, retained_origin_exists
+        from daecore.workspace.scope import (
+            AmbiguousWorkspaceError,
+            WorkspaceSuffixCollision,
+            display_label,
+        )
 
         def retained_origin(workspace_id):
             store = get_context().memory_store(prepare=False)
@@ -74,8 +79,15 @@ def _read_context(workspaces, ctx):
             workspace_id, _label = resolve_origin_workspace(registry, name, retained_origin=retained_origin)
         except PageError:
             raise
+        except WorkspaceSuffixCollision as exc:
+            raise PageError('metadata_unavailable', 'the workspace registry is damaged; run `daecore doctor`') from exc
+        except AmbiguousWorkspaceError as exc:
+            names = ', '.join(sorted(display_label(entry, registry) for entry in exc.matches))
+            raise PageError('invalid_filter', f'origin_workspace names more than one workspace: {names}') from exc
         except ValueError as exc:
-            raise PageError('invalid_filter', f'origin_workspace: {exc}') from exc
+            names = ', '.join(sorted(display_label(entry, registry) for entry in registry.workspaces)) or 'none'
+            raise PageError('invalid_filter',
+                            f'origin_workspace names no workspace; registered workspaces: {names}') from exc
         return workspace_id
 
     return selection, policy_snapshot, resolve_workspace

@@ -55,6 +55,12 @@ def test_public_inputs_are_closed_and_typed() -> None:
             normalize_citation_inputs(bad)
 
 
+def test_a_bad_entry_is_named_by_list_and_position_without_repeating_it() -> None:
+    with pytest.raises(CitationError) as caught:
+        normalize_citation_inputs([{'target_id': mem_ref('x')}, {'target_id': 'SECRET-7f3a sentence'}], field='add')
+    assert str(caught.value).startswith('add[1].target_id: the reference ') and 'SECRET' not in str(caught.value)
+
+
 def test_quotes_resolve_to_one_exact_byte_span() -> None:
     assert quote_span('naïve cache, naïve retry', 'cache', role='source_quote') == [7, 12]
     with pytest.raises(CitationError, match='does not occur'):

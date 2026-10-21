@@ -596,7 +596,7 @@ def test_mcp_unknown_named_workspace_does_not_fall_back_or_run_inference(fused_r
     body = _text(server_tools_recall.recall('passage memory', workspaces=['unknown']))
     assert json.loads(body)['outcome'] == 'refused'
     assert json.loads(body)['error']['code'] == 'invalid_request'
-    assert json.loads(body)['error']['message'].startswith('unknown workspace')
+    assert json.loads(body)['error']['message'].startswith('workspaces[0] names no workspace')
     assert not reranker.calls
 
 

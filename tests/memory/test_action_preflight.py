@@ -506,3 +506,16 @@ def test_imported_memory_admits_annotation_and_refuses_owned_rewrites(
         )
         assert refusal.code == "action_preflight.invalid_target"
         assert "imp_" in refusal.message
+
+
+def test_a_malformed_merge_target_is_named_by_position_without_repeating_it():
+    class UnreadStore:
+        def get(self, _id):
+            raise AssertionError('a malformed reference must be refused before store access')
+
+    result = _refusal(prepare_memory_action(
+        MemoryActionIntent.MERGE, store=UnreadStore(), target_memory_ids=[mem_ref('first'), 'SECRET-7f3a sentence'],
+        content='One merged statement.', correction_reason='Both notes say the same thing.',
+    ))
+    assert result.code == 'action_preflight.invalid_target'
+    assert result.message.startswith('ids[1]: the reference ') and 'SECRET' not in result.message

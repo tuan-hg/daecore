@@ -156,18 +156,18 @@ def _split(reference: object) -> tuple[EvidenceKind, str]:
     prefix, separator, body = text.partition("_")
     if not separator:
         raise MalformedEvidenceReference(
-            f"{text!r} is not a typed evidence reference; expected one of "
+            "the reference is not a typed evidence reference; expected one of "
             f"{_format_namespaces()}"
         )
     kind = _BY_VALUE.get(prefix)
     if kind is None:
         raise MalformedEvidenceReference(
-            f"{text!r} names no evidence namespace; expected one of "
+            "the reference names no evidence namespace; expected one of "
             f"{_format_namespaces()}"
         )
     if not _BODY_PATTERN.fullmatch(body):
         raise MalformedEvidenceReference(
-            f"{text!r} has a non-hexadecimal body; evidence bodies are "
+            "the reference has a non-hexadecimal body; evidence bodies are "
             "lowercase hexadecimal"
         )
     return kind, body
@@ -178,12 +178,12 @@ def parse_lookup(reference: object) -> EvidenceReference:
     kind, body = _split(reference)
     if len(body) < MINIMUM_LOOKUP_LENGTH:
         raise MalformedEvidenceReference(
-            f"{str(reference).strip()!r} is too short to identify anything; "
+            "the reference is too short to identify anything; "
             f"give at least {MINIMUM_LOOKUP_LENGTH} hexadecimal characters"
         )
     if len(body) > CANONICAL_BODY_LENGTH:
         raise MalformedEvidenceReference(
-            f"{str(reference).strip()!r} is longer than a canonical evidence "
+            "the reference is longer than a canonical evidence "
             f"reference ({CANONICAL_BODY_LENGTH} hexadecimal characters)"
         )
     return EvidenceReference(kind, body)
@@ -194,12 +194,12 @@ def parse_canonical(reference: object) -> EvidenceReference:
     parsed = parse_lookup(reference)
     if not parsed.is_canonical:
         raise MalformedEvidenceReference(
-            f"{parsed.text!r} is an abbreviation; durable evidence references "
+            "the reference is an abbreviation; durable evidence references "
             f"require all {CANONICAL_BODY_LENGTH} hexadecimal characters"
         )
     if reference != parsed.text:
         raise MalformedEvidenceReference(
-            f"{reference!r} is not the exact canonical spelling {parsed.text!r}"
+            f"the reference is not the exact canonical spelling {parsed.text!r}"
         )
     return parsed
 
@@ -279,12 +279,12 @@ def require_canonical_kind(
     parsed = require_kind(reference, expected, operation=operation)
     if not parsed.is_canonical:
         raise MalformedEvidenceReference(
-            f"{parsed.text!r} is an abbreviation; {operation} requires the "
+            f"the reference is an abbreviation; {operation} requires the "
             f"full {CANONICAL_BODY_LENGTH}-character evidence body"
         )
     if reference != parsed.text:
         raise MalformedEvidenceReference(
-            f"{reference!r} is not the exact canonical spelling {parsed.text!r}; "
+            f"the reference is not the exact canonical spelling {parsed.text!r}; "
             f"{operation} stores references without normalization"
         )
     return parsed

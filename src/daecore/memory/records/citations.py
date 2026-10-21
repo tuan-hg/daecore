@@ -164,44 +164,48 @@ def _normalize_quote(raw: object, *, name: str) -> str | None:
     return raw
 
 
-def normalize_citation_inputs(raw: object) -> tuple[CitationInput, ...]:
-    """Validate the public ``citations`` argument shape before any lookup."""
+def normalize_citation_inputs(raw: object, *, field: str = 'citations') -> tuple[CitationInput, ...]:
+    """Validate one public citation list, named ``field``, before any lookup.
+
+    A refusal names the list and the entry's position, never the text sent.
+    """
     if raw is None:
         return ()
     if not isinstance(raw, list):
-        raise CitationError('invalid_citation', 'citations must be a list of citation objects')
+        raise CitationError('invalid_citation', f'{field} must be a list of citation objects')
     if len(raw) > CITATION_DELTA_MAX:
         raise CitationError(
             'citation_limit',
-            f'at most {CITATION_DELTA_MAX} citations may be supplied in one request',
+            f'{field} takes at most {CITATION_DELTA_MAX} citations in one request',
         )
     inputs: list[CitationInput] = []
-    for item in raw:
+    for index, item in enumerate(raw):
+        entry = f'{field}[{index}]'
         if not isinstance(item, dict):
-            raise CitationError('invalid_citation', 'each citation must be an object')
+            raise CitationError('invalid_citation', f'{entry} must be a citation object')
         unknown = set(item) - _CITATION_INPUT_FIELDS
         if unknown:
             raise CitationError(
                 'invalid_citation',
-                'citation carries unknown field(s): ' + ', '.join(sorted(map(str, unknown))),
+                f'{entry} carries unknown field(s): ' + ', '.join(sorted(map(str, unknown))),
             )
         target = item.get('target_id')
         if not isinstance(target, str) or not target.strip():
-            raise CitationError('invalid_citation', 'citation target_id must be a non-empty string')
+            raise CitationError('invalid_citation', f'{entry}.target_id must be a non-empty string')
         try:
             parsed = parse_lookup(target.strip())
         except EvidenceIdentityError as exc:
-            raise CitationError('invalid_citation', str(exc)) from exc
+            raise CitationError('invalid_citation', f'{entry}.target_id: {exc}') from exc
         if parsed.kind not in _CITED_KINDS:
             raise CitationError(
                 'invalid_citation',
-                f'{parsed.text} is {parsed.kind.label} and cannot be cited; '
+                f'{entry}.target_id {parsed.text} is {parsed.kind.label} and cannot be cited; '
                 'cite a memory, a corpus passage or a document',
             )
         inputs.append(CitationInput(
             target_id=parsed.text,
-            source_quote=_normalize_quote(item.get('source_quote'), name='source_quote'),
-            target_quote=_normalize_quote(item.get('target_quote'), name='target_quote'),
+            source_quote=_normalize_quote(item.get('source_quote'), name=f'{entry}.source_quote'),
+            target_quote=_normalize_quote(item.get('target_quote'), name=f'{entry}.target_quote'),
         ))
     return tuple(inputs)
 

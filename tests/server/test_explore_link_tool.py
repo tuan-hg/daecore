@@ -387,6 +387,12 @@ def test_each_refusal_names_its_reason(tool, arguments, code):
     assert (packet['ok'], packet['code'], packet['retryable']) == (False, code, False)
 
 
+@pytest.mark.parametrize('root', ['docs/SECRET-7f3a.md', 'docs/guide.md#SECRET-7f3a', 'mem_SECRET-7f3a'])
+def test_a_walk_refusal_names_the_root_field_without_repeating_it(tool, root):
+    packet = _packet(tool, root=root)
+    assert packet['ok'] is False and 'SECRET' not in json.dumps(packet), packet
+
+
 @pytest.mark.parametrize('surface', ['walk', 'inspect'])
 def test_an_unavailable_index_refuses_retryably(tool, monkeypatch, surface):
     monkeypatch.setattr(serving_context(), 'searcher', lambda **_kwargs: None)

@@ -104,10 +104,12 @@ class TestResolveWorkspaceIds:
 
         register_workspace(_entry('ws-a', tmp_path / 'a', 'same-name'))
         register_workspace(_entry('ws-b', tmp_path / 'b', 'same-name'))
-        with pytest.raises(ValueError, match='ambiguous'):
+        with pytest.raises(ValueError, match=r'workspaces\[0\] names more than one workspace') as caught:
             server.resolve_workspace_selection(['same-name'])
         registry = load_registry()
         label = display_label(registry.get('ws-a'), registry)
+        # The refusal lists the qualified names that would work.
+        assert label in str(caught.value)
         assert server.resolve_workspace_selection([label]).workspace_ids == ('ws-a',)
 
 

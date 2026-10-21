@@ -81,9 +81,9 @@ def _admit_citations(factory, raw, *, name: str):
     from daecore.memory.records.citations import CitationError, normalize_citation_inputs
 
     try:
-        return normalize_citation_inputs(raw), None
+        return normalize_citation_inputs(raw, field=name), None
     except CitationError as exc:
-        return None, _failed(factory, exc.code, f'{name}: {exc}', refused=True)
+        return None, _failed(factory, exc.code, str(exc), refused=True)
 
 
 def _check_replacement(factory, store, *, citations, source, reason_citations, reason,
