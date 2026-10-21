@@ -14,6 +14,7 @@ import pytest
 from daecore._exclusive_lock import LockHeldError
 from daecore.daemon.runtime import lease_runtime_targets
 from daecore.inference import model_preparation as prepare_mod
+from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 from daecore.inference.model import _locking, blob_store
 from daecore.inference.model import assets as assets_mod
 from daecore.inference.model import cache as cache_mod
@@ -137,7 +138,7 @@ def test_reranker_claims_the_selected_realization_after_staging(
             self.session = _Session()
 
     owned, staged = [], []
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__="1.24.4"))
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__=ONNX_RUNTIME_VERSION))
     monkeypatch.setattr(reranker, "LoraOnnxReranker", _Reranker)
     monkeypatch.setattr(
         reranker, "_stage_rerank_bundle",

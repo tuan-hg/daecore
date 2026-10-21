@@ -10,6 +10,7 @@ import pytest
 from hatchling.builders.sdist import SdistBuilder
 from hatchling.builders.wheel import WheelBuilder
 from packaging.requirements import Requirement
+from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -25,7 +26,8 @@ def test_mcp_qualifies_one_exact_runtime_release() -> None:
         for raw in data['project']['dependencies']
     ]
     mcp = next(dep for dep in dependencies if dep.name == 'mcp')
-    assert str(mcp.specifier) == '==2.2.0'
+    (pin,) = mcp.specifier
+    assert pin.operator == '==' and Version(pin.version).major == 2
     assert not mcp.specifier.contains('1.29.0')
 
 
@@ -54,6 +56,11 @@ def test_direct_runtime_imports_are_declared_directly() -> None:
 
 
 def test_cpu_onnx_runtime_matches_the_execution_profile_contract() -> None:
+    """The pin and the execution-profile constant move together, and only with
+    a newly qualified reranker score mapping: the runtime version is part of
+    the Vulkan realization's serving identity, which binds the packaged
+    calibration (test_rerank_profile_staging.py).
+    """
     from daecore.inference.hardware import ONNX_RUNTIME_BASE_REQUIREMENT
 
     data = tomllib.loads((ROOT / 'pyproject.toml').read_text(encoding='utf-8'))

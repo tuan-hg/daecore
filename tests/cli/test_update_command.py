@@ -19,6 +19,7 @@ from daecore import package_build
 from daecore.cli.commands import update as up
 from daecore.daemon import activation, runtime, switching, update, update_state
 from daecore.daemon import update as daemon_update
+from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 _REFRESH_ACTION = up._ReconcileAction('schema', ('refresh', '--all'))
@@ -89,7 +90,7 @@ class CmdUpdateFlowTests:
             mock.patch.object(execution_profile, 'resolve_requested', resolve_on_the_test_host),
             mock.patch(
                 'daecore.inference.hardware.inspect_runtime_identity',
-                return_value=('cpu', '1.24.4'),
+                return_value=('cpu', ONNX_RUNTIME_VERSION),
             ),
             mock.patch(
                 'daecore.inference.accelerator.verify_runtime_provider',
@@ -240,7 +241,7 @@ class CmdUpdateFlowTests:
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.inference.hardware.inspect_runtime_identity',
-                    return_value=(runtime_mode, '1.24.4'),
+                    return_value=(runtime_mode, ONNX_RUNTIME_VERSION),
                     side_effect=runtime_mode_error,
                 ))
                 patches.enter_context(mock.patch(
@@ -896,7 +897,7 @@ class CmdUpdateFlowTests:
             requested_source='auto',
             profile=execution_profile.get_profile('cpu.r3'),
             runtime_target=str(active),
-            onnx_runtime_version='1.24.4',
+            onnx_runtime_version=ONNX_RUNTIME_VERSION,
             selection_reason='seeded for the noop case',
             verification_detail='seeded',
         )

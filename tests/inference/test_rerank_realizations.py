@@ -9,6 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.inference.hardware import (
+    ONNX_RUNTIME_BASE_REQUIREMENT,
+    ONNX_RUNTIME_VERSION,
+    VULKAN_RUNTIME_REQUIREMENT,
+)
 from daecore.inference.model.assets import ArtifactFile
 from daecore.inference.roles import lora_reranker as reranker
 from daecore.inference.sequence_budget import tokenizer_identity_fingerprints
@@ -25,8 +30,8 @@ def shared_bundle(tmp_path, monkeypatch):
     vulkan = dataclasses.replace(
         cuda, onnx_file="model.vulkan.onnx", precision="fp32",
         required_provider="WebGpuExecutionProvider",
-        runtime_requirement="onnxruntime==1.24.4",
-        plugin_requirement="onnxruntime-ep-webgpu==0.4.0",
+        runtime_requirement=ONNX_RUNTIME_BASE_REQUIREMENT,
+        plugin_requirement=VULKAN_RUNTIME_REQUIREMENT,
         geometry=dataclasses.replace(cuda.geometry, max_rows=8),
     )
     tokenizer = build_pair_tokenizer(tmp_path / "tokenizer.json")
@@ -70,7 +75,7 @@ def test_provider_change_reuses_one_download_and_ownership_bundle(shared_bundle,
     monkeypatch.setattr(reranker, "LoraOnnxReranker", construct)
     monkeypatch.setattr("daecore.inference.providers.ensure_cuda_ready", lambda _providers: None)
     monkeypatch.setattr("daecore.inference.model.cache.record_runtime_bundle", lambda bundle, **_kw: owned.append(bundle))
-    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__="1.24.4"))
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__=ONNX_RUNTIME_VERSION))
     results = [reranker.make_reranker(providers=[item.required_provider, "CPUExecutionProvider"])
                for item in spec.realizations]
 

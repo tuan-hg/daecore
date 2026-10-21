@@ -8,6 +8,7 @@ from unittest import mock
 
 import pytest
 
+from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 from daecore.inference.model import assets as ma
 from daecore.inference.model.assets import bundle_ready
 from daecore.inference.roles import lora_reranker as reranker
@@ -128,7 +129,7 @@ def test_make_reranker_stamps_contract_and_realization_identity(
     tmp_path: Path, monkeypatch,
 ) -> None:
     runtime = mock.Mock()
-    runtime.__version__ = "1.24.4"
+    runtime.__version__ = ONNX_RUNTIME_VERSION
     monkeypatch.setitem(sys.modules, "onnxruntime", runtime)
 
     class _Session:

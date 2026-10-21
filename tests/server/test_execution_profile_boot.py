@@ -12,7 +12,7 @@ import json
 import pytest
 
 from daecore.inference import profile as execution_profile
-from daecore.inference.hardware import VULKAN_PLUGIN_VERSION
+from daecore.inference.hardware import ONNX_RUNTIME_VERSION, VULKAN_PLUGIN_VERSION
 from daecore.inference.profile import ModelRole
 from daecore.server import boot as server_boot
 from daecore.server import health as server_health
@@ -34,7 +34,7 @@ def _record(profile_id: str) -> None:
         requested_source="auto",
         profile=execution_profile.get_profile(profile_id),
         runtime_target=None,
-        onnx_runtime_version="1.24.4",
+        onnx_runtime_version=ONNX_RUNTIME_VERSION,
         selection_reason="test",
         verification_detail="test",
     )
@@ -42,12 +42,12 @@ def _record(profile_id: str) -> None:
 
 def _providers(monkeypatch, values):
     monkeypatch.setattr("onnxruntime.get_available_providers", lambda: list(values))
-    monkeypatch.setattr("onnxruntime.__version__", "1.24.4")
-    monkeypatch.setattr("importlib.metadata.version", lambda _name: "1.24.4")
+    monkeypatch.setattr("onnxruntime.__version__", ONNX_RUNTIME_VERSION)
+    monkeypatch.setattr("importlib.metadata.version", lambda _name: ONNX_RUNTIME_VERSION)
     monkeypatch.setattr("onnxruntime.get_ep_devices", lambda: [])
 
 
-@pytest.mark.parametrize('plugin_version', ['0.4.0', '0.3.0', None])
+@pytest.mark.parametrize('plugin_version', [VULKAN_PLUGIN_VERSION, '0.3.0', None])
 def test_boot_discovers_plugin_and_checks_its_own_version(profile_home, monkeypatch, plugin_version):
     from importlib.metadata import PackageNotFoundError
     from types import SimpleNamespace
@@ -61,7 +61,7 @@ def test_boot_discovers_plugin_and_checks_its_own_version(profile_home, monkeypa
             if plugin_version is None:
                 raise PackageNotFoundError(name)
             return plugin_version
-        return '1.24.4'
+        return ONNX_RUNTIME_VERSION
     monkeypatch.setattr('importlib.metadata.version', version)
     monkeypatch.setattr('daecore.inference.vulkan.registered_devices',
                         lambda: [SimpleNamespace(ep_name='WebGpuExecutionProvider')])
@@ -164,7 +164,7 @@ def test_an_accelerated_profile_refuses_a_runtime_that_also_offers_directml(
     _providers(monkeypatch, [lead, 'CPUExecutionProvider'])
     monkeypatch.setattr(
         'importlib.metadata.version',
-        lambda name: VULKAN_PLUGIN_VERSION if name == 'onnxruntime-ep-webgpu' else '1.24.4',
+        lambda name: VULKAN_PLUGIN_VERSION if name == 'onnxruntime-ep-webgpu' else ONNX_RUNTIME_VERSION,
     )
     server_boot.common_boot(start_lifecycle_services=False)
     assert execution_profile.load_state().record.suspect is None

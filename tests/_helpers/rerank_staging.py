@@ -24,13 +24,14 @@ def _content(filename: str) -> bytes:
 
 
 def _fixture_realization(onnx_file: str = "onnx/model_int8.onnx", **overrides):
+    from daecore.inference.hardware import ONNX_RUNTIME_BASE_REQUIREMENT
     from daecore.inference.roles.lora_reranker import RealizationGeometry, RerankRealization
 
     return RerankRealization(**{
         "onnx_file": onnx_file,
         "precision": "int8",
         "required_provider": "CPUExecutionProvider",
-        "runtime_requirement": "onnxruntime==1.24.4",
+        "runtime_requirement": ONNX_RUNTIME_BASE_REQUIREMENT,
         "geometry": RealizationGeometry(
             max_tokens=512, floor_rows=1, max_rows=8, bytes_per_row_token=64 << 10,
             reference_ms_per_row=100,

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 from daecore.inference.roles import lora_reranker as reranker
 from daecore.storage.index import model_policy
 
@@ -29,7 +30,7 @@ def test_cuda_selects_the_correct_release_profile() -> None:
     # ORT places the graph's shape and mask nodes on CPU under CUDA; the
     # control provider is the declared allowance, proved at preparation.
     assert spec.include_cpu_control_provider is True
-    assert spec.runtime_requirement == "onnxruntime-gpu[cuda,cudnn]==1.24.4"
+    assert spec.runtime_requirement == f"onnxruntime-gpu[cuda,cudnn]=={ONNX_RUNTIME_VERSION}"
     assert spec.geometry.max_rows == 16
     assert spec.geometry.floor_rows == 1
     assert spec.geometry.max_tokens == bundle.max_seq_len
@@ -50,7 +51,7 @@ def test_unsupported_registered_runtime_refuses_before_staging(
     monkeypatch.setitem(
         sys.modules,
         "onnxruntime",
-        SimpleNamespace(__version__="1.25.0"),
+        SimpleNamespace(__version__='0.0.0'),
     )
     monkeypatch.setattr(
         reranker,
@@ -65,8 +66,8 @@ def test_unsupported_registered_runtime_refuses_before_staging(
         )
 
     message = str(exc_info.value)
-    assert "1.24.4" in message
-    assert "1.25.0" in message
+    assert ONNX_RUNTIME_VERSION in message
+    assert '0.0.0' in message
     assert f"daecore setup --accelerator {repair_mode}" in message
 
 

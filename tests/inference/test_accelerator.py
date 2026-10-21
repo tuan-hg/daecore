@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.inference.hardware import ONNX_RUNTIME_VERSION
+
 
 def test_windows_nvidia_hardware_with_cpu_runtime_recommends_cuda():
     """Resolution is vendor-based: NVIDIA hardware selects the CUDA profile
@@ -26,7 +28,7 @@ def test_windows_nvidia_hardware_with_cpu_runtime_recommends_cuda():
 
     assert plan is not None
     assert plan.provider == "CUDAExecutionProvider"
-    assert plan.install_requirements[-1] == "onnxruntime-gpu[cuda,cudnn]==1.24.4"
+    assert plan.install_requirements[-1] == f"onnxruntime-gpu[cuda,cudnn]=={ONNX_RUNTIME_VERSION}"
     assert plan.provider_mode == "cuda"
     assert "CUDA" in plan.label
 

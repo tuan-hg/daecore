@@ -1,4 +1,6 @@
 """Execution-profile metadata fixtures shared by index read/write tests."""
+
+from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 from daecore.inference.profile import (
     ModelRole,
     active_profile,
@@ -7,8 +9,6 @@ from daecore.inference.profile import (
     write_activation,
 )
 from daecore.storage.index import metadata
-
-ONNX_RUNTIME_VERSION = '1.24.4'
 
 
 def write_execution_profile(mode: str = 'cpu', runtime_target=None):

@@ -17,6 +17,7 @@ from unittest import mock
 import pytest
 
 from daecore.filesystem_walk import logical_path
+from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 from daecore.inference.model import assets as ma
 from daecore.inference.model.assets import bundle_ready
 from daecore.inference.roles import lora_reranker as L
@@ -264,7 +265,7 @@ class MakeRerankerArchitectureAwareTests:
     def test_registered_cuda_runtime_is_preloaded_before_staging(self):
         events = []
         runtime = mock.Mock()
-        runtime.__version__ = "1.24.4"
+        runtime.__version__ = ONNX_RUNTIME_VERSION
         def _preload(**_kwargs):
             print("preload diagnostic")
             events.append("preload")

@@ -31,7 +31,7 @@ def plugin(monkeypatch, tmp_path):
     calls = []
     device = SimpleNamespace(ep_name=hardware.VULKAN_PROVIDER)
     runtime = SimpleNamespace(
-        __version__='1.24.4',
+        __version__=hardware.ONNX_RUNTIME_VERSION,
         register_execution_provider_library=lambda *args: calls.append(args),
         get_ep_devices=lambda: [device],
     )
@@ -92,7 +92,7 @@ def test_wrong_plugin_version_never_registers(plugin, monkeypatch):
 
 def test_wrong_core_version_never_loads_the_plugin(plugin):
     runtime, calls = plugin.runtime, plugin.calls
-    runtime.__version__ = '1.25.0'
+    runtime.__version__ = '0.0.0'
     with pytest.raises(RuntimeError, match='requires ONNX Runtime'):
         vulkan.registered_devices()
     assert calls == []
@@ -287,8 +287,9 @@ def test_vulkan_install_plan_pins_both_components():
 
     plan = runtime_install_plan('vulkan')
     assert plan.provider == hardware.VULKAN_PROVIDER
-    assert plan.runtime_version == '1.24.4'
-    assert plan.install_requirements == ('onnxruntime==1.24.4', 'onnxruntime-ep-webgpu==0.4.0')
+    assert plan.runtime_version == hardware.ONNX_RUNTIME_VERSION
+    assert plan.install_requirements == (f'onnxruntime=={hardware.ONNX_RUNTIME_VERSION}',
+                                         f'onnxruntime-ep-webgpu=={hardware.VULKAN_PLUGIN_VERSION}')
 
 
 def _detected_status(plugin, monkeypatch):

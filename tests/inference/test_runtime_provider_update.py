@@ -21,7 +21,7 @@ def test_runtime_mode_uses_realized_provider_and_prefers_cuda():
                     "CUDAExecutionProvider",
                     "CPUExecutionProvider",
                 ],
-                "version": "1.24.4",
+                "version": hardware.ONNX_RUNTIME_VERSION,
             }
         ),
         stderr="",
@@ -37,20 +37,21 @@ def test_fixed_provider_plans_own_install_and_verification_contracts():
     vulkan = accelerator.runtime_install_plan("vulkan")
 
     assert cpu.provider == "CPUExecutionProvider"
-    assert cpu.install_requirements == ("onnxruntime==1.24.4",)
-    assert cpu.runtime_version == "1.24.4"
+    version, plugin = hardware.ONNX_RUNTIME_VERSION, hardware.VULKAN_PLUGIN_VERSION
+    assert cpu.install_requirements == (f"onnxruntime=={version}",)
+    assert cpu.runtime_version == version
     assert cuda.provider == "CUDAExecutionProvider"
     assert cuda.install_requirements == (
-        "onnxruntime==1.24.4",
-        "onnxruntime-gpu[cuda,cudnn]==1.24.4",
+        f"onnxruntime=={version}",
+        f"onnxruntime-gpu[cuda,cudnn]=={version}",
     )
-    assert cuda.runtime_version == "1.24.4"
+    assert cuda.runtime_version == version
     assert vulkan.provider == "WebGpuExecutionProvider"
     assert vulkan.install_requirements == (
-        "onnxruntime==1.24.4",
-        "onnxruntime-ep-webgpu==0.4.0",
+        f"onnxruntime=={version}",
+        f"onnxruntime-ep-webgpu=={plugin}",
     )
-    assert vulkan.runtime_version == "1.24.4"
+    assert vulkan.runtime_version == version
 
 
 def test_cpu_recovery_hint_names_only_the_managed_switch():
@@ -77,8 +78,8 @@ def test_candidate_gate_installs_then_proves_the_exact_provider():
         )
 
     assert installed == [
-        "onnxruntime==1.24.4",
-        "onnxruntime-ep-webgpu==0.4.0",
+        f"onnxruntime=={hardware.ONNX_RUNTIME_VERSION}",
+        f"onnxruntime-ep-webgpu=={hardware.VULKAN_PLUGIN_VERSION}",
     ]
     assert verify.call_count == 2
 
@@ -115,7 +116,7 @@ def test_provider_verifier_checks_version_and_disables_cpu_fallback():
 
     script = run.call_args.args[0]
     assert "onnxruntime-ep-webgpu" in script
-    assert "1.24.4" in script
+    assert hardware.ONNX_RUNTIME_VERSION in script
     assert "session.disable_cpu_ep_fallback" in script
     assert "arguments([target_provider], options=options)" in script
     assert "assert selected == target_provider" in script
@@ -161,14 +162,15 @@ def test_verifier_runs_only_through_the_runtimes_provider_helpers(monkeypatch, m
         return session
 
     runtime = ModuleType('onnxruntime')
-    runtime.__version__ = '1.24.4'
+    runtime.__version__ = hardware.ONNX_RUNTIME_VERSION
     runtime.SessionOptions = lambda: options
     runtime.InferenceSession = construct
     preloaded = []
     runtime.preload_dlls = lambda **kwargs: preloaded.append(kwargs)
     monkeypatch.setitem(sys.modules, 'onnxruntime', runtime)
     monkeypatch.setitem(sys.modules, 'onnxruntime.datasets', SimpleNamespace(get_example=lambda _: 'sigmoid.onnx'))
-    monkeypatch.setattr(importlib.metadata, 'version', lambda name: '0.4.0' if name == 'onnxruntime-ep-webgpu' else '1.24.4')
+    monkeypatch.setattr(importlib.metadata, 'version', lambda name: hardware.VULKAN_PLUGIN_VERSION
+                        if name == 'onnxruntime-ep-webgpu' else hardware.ONNX_RUNTIME_VERSION)
     helpers = {
         'available_provider_names': lambda: (plan.provider, *offered, 'CPUExecutionProvider'),
         'session_arguments': lambda providers, *, options=None: {'sess_options': options, 'route': providers},
