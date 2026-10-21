@@ -589,8 +589,9 @@ def test_mcp_unknown_named_workspace_does_not_fall_back_or_run_inference(fused_r
 
     monkeypatch.setattr(serving_context(), 'embed', unexpected_embedding)
     body = _text(server_tools_recall.recall('passage memory', workspaces=['unknown']))
-    assert json.loads(body)['code'] == 'invalid_request'
-    assert json.loads(body)['error'].startswith('unknown workspace')
+    assert json.loads(body)['outcome'] == 'refused'
+    assert json.loads(body)['error']['code'] == 'invalid_request'
+    assert json.loads(body)['error']['message'].startswith('unknown workspace')
     assert not reranker.calls
 
 

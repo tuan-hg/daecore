@@ -76,7 +76,14 @@ def _checked(fn, result, *, tool: str) -> dict:
     if packet['ok']:
         assert not {'code', 'error', 'retryable'} & body.keys()
     else:
-        assert body['code'] and body['error'] and isinstance(body['retryable'], bool)
+        # A failure is refused or an error, with one error object and only
+        # next-step facts beside it; nothing the request sent comes back.
+        assert body['outcome'] in ('refused', 'error')
+        assert set(body) <= {'duration_ms', 'outcome', 'error', 'notices'}, body
+        error = body['error']
+        assert set(error) <= {'code', 'message', 'retryable', 'action', 'by'}, error
+        assert error['code'] and error['message'] and isinstance(error['retryable'], bool)
+        assert error['by'] in ('agent', 'operator')
     assert body['duration_ms'] == packet['duration_ms']
     assert list(body)[:2] == ['duration_ms', 'outcome']
     assert len(result.content) == 1 and result.content[0].type == 'text'
@@ -158,12 +165,13 @@ def test_guard_outcome_reads_the_packet(harness):
     from daecore.server.tool_audit import result_outcome
 
     refused = harness['supersede_memory'](model='claude-test', target_memory_id='', correction_reason='x')
-    assert result_outcome(refused) == 'error:invalid_request'
-    assert MCP_CALLS.entries()[-1]['outcome'] == 'error:invalid_request'
+    assert result_outcome(refused) == 'refused:invalid_request'
+    assert MCP_CALLS.entries()[-1]['outcome'] == 'refused:invalid_request'
     created = harness['remember'](model='claude-test', content='guard outcome reads the packet', ctx=None)
     assert result_outcome(created) == 'completed'
     assert MCP_CALLS.entries()[-1]['outcome'] == 'completed'
-    assert result_outcome(SimpleNamespace(is_error=True, content=[SimpleNamespace(text=json.dumps({'outcome': 'refused', 'code': 'x'}))])) == 'refused:x'
+    rendered = {'outcome': 'refused', 'error': {'code': 'x', 'message': 'y', 'retryable': False, 'by': 'agent'}}
+    assert result_outcome(SimpleNamespace(is_error=True, content=[SimpleNamespace(text=json.dumps(rendered))])) == 'refused:x'
 
 
 # --------------------------------------------------------------------------- #
@@ -195,17 +203,17 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
     assert 'id' not in refused
 
     store = serving_context().memory_store()
-    for exc, code, retryable in (
-        (MemoryStoreWriteError('disk full'), 'write_not_persisted', False),
-        (StoreAccessBusyError('another process owns the store'), 'write_not_persisted', True),
-        (ValueError('not text'), 'invalid_request', False),
+    for exc, outcome, code, retryable, by in (
+        (MemoryStoreWriteError('disk full'), 'error', 'write_not_persisted', False, 'operator'),
+        (StoreAccessBusyError('another process owns the store'), 'error', 'write_not_persisted', True, 'agent'),
+        (ValueError('not text'), 'refused', 'invalid_request', False, 'agent'),
     ):
         def failing(*_args, _exc=exc, **_kwargs):
             raise _exc
         monkeypatch.setattr(store, 'remember', failing)
         failed = _checked(harness['remember'], harness['remember'](model='claude-test', content='a write that cannot land', ctx=None),
                           tool='remember')
-        assert failed['outcome'] == 'error' and failed['code'] == code and failed['retryable'] is retryable
+        assert (failed['outcome'], failed['code'], failed['retryable'], failed['by']) == (outcome, code, retryable, by)
         assert failed['error'] and 'id' not in failed
 
 
@@ -264,12 +272,12 @@ def test_citation_packets_on_every_branch(harness):
         (dict(change, citations_revision=updated['citations_revision'], add=None, remove=None), 'refused', 'empty_request'),
         (dict(change, citations_revision=updated['citations_revision'], add=None, remove=['not-an-edge']), 'refused', 'invalid_citation'),
         (dict(change, model='   '), 'refused', 'invalid_model'),
-        (dict(change, id=''), 'error', 'invalid_request'),
+        (dict(change, id=''), 'refused', 'invalid_request'),
         (dict(change, id=mem_ref('phantom'), citations_revision=updated['citations_revision']), 'refused', 'citation_source_unavailable'),
     ):
         packet = _checked(harness['update_citations'], harness['update_citations'](**kwargs), tool='update_citations')
         assert (packet['outcome'], packet['code']) == (outcome, code), packet
-        assert 'citations_revision' not in packet
+        assert not {'citations_revision', 'id'} & packet.keys()
     assert store.get(stored(store, cited['id'])).citations_revision == updated['citations_revision']
 
 
@@ -316,7 +324,7 @@ def test_correction_citation_packets(harness):
     refused = _checked(harness['supersede_memory'], harness['supersede_memory'](
         model='claude-test', target_memory_id=wrong['id'], correction_reason='measured',
         citations=[{'target_id': evidence['id']}]), tool='supersede_memory')
-    assert refused['outcome'] == 'error' and refused['code'] == 'invalid_request', 'a retire cites nothing'
+    assert refused['outcome'] == 'refused' and refused['code'] == 'invalid_request', 'a retire cites nothing'
     population = len(store.list_records(include_inactive=True))
     refused = _checked(harness['supersede_memory'], harness['supersede_memory'](
         model='claude-test', target_memory_id=wrong['id'], correction_reason='measured',
@@ -370,18 +378,19 @@ def test_correction_packets_on_every_branch(harness):
 
     invalid = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test', target_memory_id='', correction_reason='x'),
                        tool='supersede_memory')
-    assert invalid['outcome'] == 'error' and invalid['code'] == 'invalid_request' and invalid['tool'] == 'supersede_memory'
-    assert invalid['error'] == 'target_memory_id must be a non-empty string.'
+    assert invalid['outcome'] == 'refused' and invalid['code'] == 'invalid_request' and invalid['tool'] == 'supersede_memory'
+    assert invalid['error'] == 'target_memory_id must be a non-empty string.' and invalid['by'] == 'agent'
 
     missing = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
         target_memory_id=mem_ref('phantom'), correction_reason='x'), tool='supersede_memory')
     assert missing['outcome'] == 'refused' and 'target_missing' in missing['code']
-    assert missing['targets'] == [shown(mem_ref('phantom'))]
+    assert not {'targets', 'id'} & missing.keys(), 'a refusal never echoes the ids it was sent'
 
     identical = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
         target_memory_id=first.id, correction_reason='same words', new_content=first.content),
         tool='supersede_memory')
-    assert identical['ok'] is False and identical['targets'] == [shown(first.id)]
+    assert identical['outcome'] == 'refused' and identical['code'] == 'identical_content'
+    assert not {'targets', 'id'} & identical.keys()
 
     retired = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
         target_memory_id=first.id, correction_reason='Staff portal is 3002, not 3001.'), tool='supersede_memory')
@@ -391,7 +400,7 @@ def test_correction_packets_on_every_branch(harness):
 
     again = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
         target_memory_id=first.id, correction_reason='twice'), tool='supersede_memory')
-    assert again['ok'] is False and again['outcome'] in {'refused', 'error'}
+    assert (again['outcome'], again['code']) == ('refused', 'action_preflight.target_ineligible')
 
     reverted = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test', correction_id=retired['correction_id']),
                         tool='revert_correction')
@@ -434,11 +443,11 @@ def test_annotation_packets_on_every_branch(harness):
     record = serving_context().memory_store().remember('The staging cluster has no GPU.').record
     empty = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test', target_memory_id=record.id, content=''),
                      tool='annotate_memory')
-    assert empty['code'] == 'invalid_request' and empty['id'] == shown(record.id)
+    assert (empty['outcome'], empty['code']) == ('refused', 'invalid_request') and 'id' not in empty
 
     long_note = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
         target_memory_id=record.id, content='n' * (ANNOTATION_CONTENT_MAX + 1)), tool='annotate_memory')
-    assert long_note['outcome'] == 'refused' and long_note['id'] == shown(record.id)
+    assert long_note['outcome'] == 'refused' and 'id' not in long_note
 
     missing = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
         target_memory_id=mem_ref('phantom'), content='context'), tool='annotate_memory')
@@ -498,10 +507,10 @@ def test_annotation_packets_on_every_branch(harness):
               annotation_revision=noted['annotation_revision']), 'refused', 'annotation_revision_stale'),
         (dict(operation='edit', content='x', annotation_event_id=mem_ref('not-an-event'),
               annotation_revision=edited['annotation_revision']), 'refused', 'annotation_unknown'),
-        (dict(operation='edit', content='x'), 'error', 'invalid_request'),
+        (dict(operation='edit', content='x'), 'refused', 'invalid_request'),
         (dict(operation='withdraw', content='x', annotation_event_id=noted['annotation_event_id'],
-              annotation_revision=edited['annotation_revision']), 'error', 'invalid_request'),
-        (dict(operation='retitle', content='x'), 'error', 'invalid_request'),
+              annotation_revision=edited['annotation_revision']), 'refused', 'invalid_request'),
+        (dict(operation='retitle', content='x'), 'refused', 'invalid_request'),
         (dict(content='cites nothing', citations=[{'target_id': mem_ref('phantom')}]), 'refused', 'citation_target_unavailable'),
     ):
         packet = _checked(harness['annotate_memory'], harness['annotate_memory'](
@@ -555,7 +564,7 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
     call = harness[operation]
     packet = _checked(call, call(**kwargs[operation]), tool=operation)
     assert packet['outcome'] == 'error' and packet['ok'] is False
-    assert packet['retryable'] is True and packet['code'] == 'correction_failed'
+    assert packet['retryable'] is True and packet['code'] == 'correction_failed' and packet['by'] == 'agent'
     assert {record_id: store.get(record_id).is_current for record_id in before} == before
 
 
@@ -583,21 +592,21 @@ def test_inspection_packets_on_every_branch(harness):
 
     stale = _checked(harness['inspect'], harness['inspect'](id=mem_ref('phantom')),
                      tool='inspect')
-    assert stale['outcome'] == 'stale' and stale['code'] == 'stale_id' and stale['requested_id'] == shown(mem_ref('phantom'))
-    assert 'inspection' not in stale and stale['action'] == 'run recall again for a current id'
+    assert (stale['outcome'], stale['code'], stale['by']) == ('refused', 'stale_id', 'agent')
+    assert not {'inspection', 'requested_id'} & stale.keys() and stale['action'] == 'run recall again for a current id'
 
     invalid = _checked(harness['inspect'], harness['inspect'](id=''), tool='inspect')
-    assert invalid['outcome'] == 'invalid' and invalid['code'] == 'invalid_id'
-    assert invalid['action'] == 'use an exact id returned by recall' and invalid['requested_id'] == ''
+    assert invalid['outcome'] == 'refused' and invalid['code'] == 'invalid_id'
+    assert invalid['action'] == 'use an exact id returned by recall' and 'requested_id' not in invalid
 
     eventless = _checked(harness['inspect'], harness['inspect'](id=record.id, cursor='not-a-cursor'),
                          tool='inspect')
-    assert eventless['outcome'] == 'invalid' and eventless['code'] == 'invalid_request'
+    assert eventless['outcome'] == 'refused' and eventless['code'] == 'invalid_request'
     assert eventless['action'] == 'pass include: ["events"] with the cursor'
     continuation = _checked(harness['inspect'], harness['inspect'](id=record.id, include=['events'],
                                                                    cursor='not-a-cursor'), tool='inspect')
-    assert continuation['outcome'] == 'invalid_continuation' and continuation['code'] == 'invalid_continuation'
-    assert 'invalid_continuation' not in continuation and continuation['requested_id'] == shown(record.id)
+    assert continuation['outcome'] == 'refused' and continuation['code'] == 'invalid_continuation'
+    assert 'requested_id' not in continuation
 
 
 @pytest.mark.parametrize('field,lane', [('record', 'owned_memory'), ('occurrence', 'corpus')])
@@ -842,13 +851,15 @@ def test_recall_execution_failures_keep_their_coded_text(stubbed_recall, monkeyp
     monkeypatch.setattr(service, 'execute_search', refused)
     result = harness['recall']('q', ctx=None)
     packet = _checked(harness['recall'], result, tool='recall')
-    assert packet['code'] == 'retrieval_busy' and packet['retryable'] is True
-    assert json.loads(_text(result)) == {key: value for key, value in packet.items()
-                                         if key not in {'tool', 'ok', 'items', 'notices'}}
-    assert packet['error'] == 'readers saturated'
+    assert (packet['outcome'], packet['code'], packet['retryable']) == ('error', 'retrieval_busy', True)
+    # The reply carries no empty result, only the failure.
+    assert json.loads(_text(result)) == {
+        'duration_ms': packet['duration_ms'], 'outcome': 'error',
+        'error': {'code': 'retrieval_busy', 'message': 'readers saturated', 'retryable': True, 'by': 'agent'},
+    }
 
 
-def test_empty_degraded_recall_is_reported_as_degraded(stubbed_recall, monkeypatch):
+def test_an_unreadable_index_returns_empty_with_its_notice(stubbed_recall, monkeypatch):
     harness, channels = stubbed_recall
     channels['rows'] = []
     observations = []
@@ -860,8 +871,9 @@ def test_empty_degraded_recall_is_reported_as_degraded(stubbed_recall, monkeypat
 
     monkeypatch.setattr('daecore.server.reads.service.search_channels', unavailable)
     packet = _checked(harness['recall'], harness['recall']('missing evidence', ctx=None), tool='recall')
-    assert packet['items'] == [] and packet['outcome'] == 'degraded'
+    assert packet['items'] == [] and packet['outcome'] == 'empty'
     assert packet['notices']
+    # The operator's recall window still counts the reduced coverage.
     assert observations[-1]['state'] == 'degraded'
 
 
@@ -949,7 +961,7 @@ def test_build_notice_is_charged_before_the_metadata_budget_is_accepted(monkeypa
     kwargs = dict(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
     ordinary = packets.recall_packet(**kwargs)
     building = packets.recall_packet(**kwargs, index_building=True)
-    assert building['outcome'] == 'degraded' and building['notices'][0]['code'] == 'source_index_building'
+    assert building['outcome'] == 'empty' and building['notices'][0]['code'] == 'source_index_building'
     # Leave the same timing headroom the final serializer requires; no room
     # remains for the build notice itself.
     limit = packets.serialized_size(ordinary) + packets._DURATION_RESERVE_BYTES
@@ -1010,11 +1022,11 @@ _DEGRADING = {'code': 'memory_channel_degraded', 'message': 'reduced coverage'}
 @pytest.mark.parametrize(('notices', 'returned', 'expected'), [
     ([], 1, 'served'),
     ([], 0, 'empty'),
-    ([_DEGRADING], 1, 'degraded'),
-    ([_DEGRADING], 0, 'degraded'),
+    ([_DEGRADING], 1, 'served'),
+    ([_DEGRADING], 0, 'empty'),
 ])
-def test_recall_outcome_follows_one_precedence(notices, returned, expected):
-    """degraded outranks served and empty."""
+def test_recall_outcome_says_only_whether_evidence_came_back(notices, returned, expected):
+    """Reduced coverage is a notice and ranking confidence is `selection`; neither changes the outcome."""
     from daecore.retrieval.presentation import present_evidence
     from daecore.server.packets import recall_packet
 

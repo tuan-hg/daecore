@@ -164,7 +164,8 @@ def test_failed_query_warmup_keeps_the_existing_optional_notice(warming, mode):
     async def through_middleware():
         import anyio
 
-        ctx = SimpleNamespace(method='tools/call', params={'name': 'remember'})
+        ctx = SimpleNamespace(method='tools/call', params={'name': 'remember', 'arguments': {
+            'content': 'after failed warm-up', 'model': 'fixture-model'}})
 
         async def dispatch(_ctx):
             return await anyio.to_thread.run_sync(lambda: remember('after failed warm-up', model='fixture-model'))
@@ -252,7 +253,8 @@ def test_parked_remembers_do_not_occupy_execution_slots(warming, mode):
         async def scenario():
             limiter = anyio.to_thread.current_default_thread_limiter()
             before = limiter.borrowed_tokens
-            ctx = SimpleNamespace(method='tools/call', params={'name': 'remember'})
+            ctx = SimpleNamespace(method='tools/call', params={'name': 'remember', 'arguments': {
+                'content': 'parked', 'model': None}})
 
             async def execute(_ctx):
                 return await anyio.to_thread.run_sync(dispatch)
@@ -305,7 +307,8 @@ def test_similarity_wait_and_body_share_the_original_deadline(warming, monkeypat
             return await anyio.to_thread.run_sync(dispatch)
 
         return await tool_requests.ToolRequestMiddleware()(
-            SimpleNamespace(method='tools/call', params={'name': 'remember'}), execute)
+            SimpleNamespace(method='tools/call', params={'name': 'remember', 'arguments': {
+                'content': 'waits', 'model': None}}), execute)
 
     try:
         with pytest.raises(MCPError) as exc:

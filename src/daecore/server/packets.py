@@ -5,7 +5,11 @@ and its metadata travel together; there is no competing structuredContent copy.
 Return annotations remain the internal schema authority. The execution guard
 supplies the schema and admission clock, including on answered failures.
 
-Runtime refusals before tool execution remain typed MCP protocol errors.
+A failed packet is ``refused`` (the agent must change its request) or
+``error`` (Daecore failed), with flat ``code``, ``error``, ``retryable``,
+``by`` and optional ``action`` fields; the reply renders them as one ``error``
+object. Runtime refusals before tool execution remain typed MCP protocol
+errors.
 """
 import json
 import time
@@ -43,15 +47,41 @@ class ToolPacket(TypedDict):
     code: NotRequired[str]
     error: NotRequired[str]
     retryable: NotRequired[bool]
+    # Who acts on a failure: the agent (change the request or retry) or the operator.
+    by: NotRequired[Literal['agent', 'operator']]
+    action: NotRequired[str]
+
+
+FAILURE_OUTCOMES = ('refused', 'error')
+# Codes of a read the agent must change, even where trying again can then
+# succeed (a cursor to restart): the reply refuses the request rather than
+# reporting a failure of Daecore.
+REQUEST_CODES = frozenset({
+    'invalid_request', 'invalid_cursor', 'cursor_stale', 'invalid_filter', 'invalid_group',
+    'group_cardinality', 'walk_expired', 'query_too_long', 'response_limit',
+    # A walk's starting item that cannot be walked as asked.
+    'retired', 'archived', 'ambiguous_root', 'root_too_large', 'not_available',
+})
+
+
+def failure_outcome(code: str) -> str:
+    """``refused`` for a request the agent must change, else ``error``."""
+    return 'refused' if code in REQUEST_CODES else 'error'
 
 
 def envelope(tool: str, *, outcome: str, duration_ms: float, ok: bool = True, code: str | None = None,
-             error: str | None = None, retryable: bool = False) -> dict[str, Any]:
+             error: str | None = None, retryable: bool = False, action: str | None = None,
+             by: str | None = None) -> dict[str, Any]:
     packet = {'tool': tool, 'duration_ms': round(float(duration_ms), 1),
               'outcome': outcome, 'ok': bool(ok)}
     if not ok:
+        if outcome not in FAILURE_OUTCOMES:
+            raise ValueError(f'a failed {tool} reply is refused or error, not {outcome!r}')
         packet.update(code=code or 'operation_failed', error=error or 'The operation failed.',
-                      retryable=bool(retryable))
+                      retryable=bool(retryable),
+                      by=by or ('agent' if outcome == 'refused' or retryable else 'operator'))
+        if action:
+            packet['action'] = action
     return packet
 
 
@@ -98,10 +128,10 @@ class PendingToolResult:
 # Only fields that name Daecore items opt into shorter IDs. A path, heading,
 # excerpt or other string that looks like an ID is still the exact source data.
 _REFERENCE_FIELDS = frozenset({
-    'id', 'requested_id', 'reference', 'memory_id', 'record_id', 'event_id', 'edge_id',
+    'id', 'reference', 'memory_id', 'record_id', 'event_id', 'edge_id',
     'annotation_event_id', 'basis_event_id', 'correction_id', 'target_id', 'target_ids', 'parent_id',
     'linked_memory_ids', 'chain_head', 'superseded_by', 'replaced_by', 'replacement_of', 'merge_of', 'replaces',
-    'targets', 'retired', 'restored', 'citations_removed', 'added', 'removed', 'reasserted',
+    'retired', 'restored', 'citations_removed', 'added', 'removed', 'reasserted',
     'root', 'via', 'from', 'to', 'item', 'owner', 'passage',
 })
 # Maps keyed by the ids of the records they describe.
@@ -280,7 +310,7 @@ def _recall_metadata_size(packet: dict, view: ReplyView | None) -> int:
 
 def recall_error_packet(code: str, error: str, *, retryable: bool = False, duration_ms: float = 0.0) -> RecallPacket:
     return {
-        **envelope('recall', outcome='error', ok=False, code=code, error=error, retryable=retryable,
+        **envelope('recall', outcome=failure_outcome(code), ok=False, code=code, error=error, retryable=retryable,
                    duration_ms=duration_ms),
         'returned': 0, 'items': [], 'notices': [],
     }
@@ -300,11 +330,6 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
     notices = [dict(notice) for notice in (*response.notices, *notices)]
     if index_building and not bundle['items']:
         notices.append(tool_notice('source_index_building'))
-    # Unreadable support flags leave the evidence itself whole: recall served.
-    degraded = any(notice['code'] not in {
-                       'corpus_workspace_unresolved', 'recall_limit_reached', 'link_support_unavailable',
-                   }
-                   for notice in notices)
     all_items = []
 
     annotated: list[tuple[dict, list[dict]]] = []
@@ -324,7 +349,9 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
     items = [metadata(atom) for atom in bundle['items']]
     notes_omitted = _admit_notes(annotated)
     selection = _SELECTION_LABELS.get(bundle['selection']['status'])
-    outcome = 'degraded' if degraded else 'served' if items else 'empty'
+    # Ranking confidence lives in `selection` and reduced coverage in the
+    # notices, so the outcome says only whether evidence came back.
+    outcome = 'served' if items else 'empty'
     packet: RecallPacket = {
         **envelope('recall', outcome=outcome, duration_ms=duration_ms),
         'returned': len(items),
@@ -603,7 +630,7 @@ def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = N
     page = dict(page or {})
     items = list(page.get('items') or ())
     if code is not None:
-        outcome = 'error'
+        outcome = failure_outcome(code)
     else:
         outcome = 'degraded' if page.get('degradations') else 'served' if items else 'empty'
     packet: BrowsePacket = {
@@ -687,7 +714,7 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
                  error: str | None = None, retryable: bool = False, view: ReplyView | None = None) -> StatsPacket:
     result = dict(result or {})
     if code is not None:
-        outcome = 'error'
+        outcome = failure_outcome(code)
     elif result.get('degradations') or not result.get('complete', True):
         outcome = 'degraded'
     else:
@@ -767,7 +794,6 @@ class ExplorePacket(ToolPacket):
     status: NotRequired[str]
     cursor: NotRequired[str | None]
     links_changed: NotRequired[bool]
-    action: NotRequired[str]
     notices: NotRequired[list[Notice]]
     note: NotRequired[str]
 
@@ -785,11 +811,8 @@ def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = 
     words, with outcome ``empty``, instead of looking like a served walk.
     """
     if page is None:
-        packet: ExplorePacket = envelope('explore_link', outcome='error', ok=False, code=code, error=error,
-                                         retryable=retryable, duration_ms=duration_ms)
-        if action is not None:
-            packet['action'] = action
-        return packet
+        return envelope('explore_link', outcome=failure_outcome(code), ok=False, code=code, error=error,
+                        retryable=retryable, action=action, duration_ms=duration_ms)
     packet = {
         **envelope('explore_link', outcome='served', duration_ms=duration_ms),
         'root': page['root'], 'items': list(page['items']),
@@ -1014,7 +1037,6 @@ class CorrectionPacket(MutationPacket):
     notes_left: NotRequired[dict[str, int]]
     restored: NotRequired[list[str]]
     citations_removed: NotRequired[list[str]]
-    targets: NotRequired[list[str]]
 
 
 class AnnotationPacket(MutationPacket):
@@ -1080,8 +1102,6 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
         packet['retired'] = list(target_ids)
         if notes_left:
             packet['notes_left'] = dict(notes_left)
-    elif target_ids and not packet['ok']:
-        packet['targets'] = list(target_ids)
     if restored:
         packet['restored'] = list(restored)
     if retired:
@@ -1096,7 +1116,7 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
 def citations_packet(*, memory_id: str | None = None, citations_revision: str | None = None,
                      added=(), removed=(), reasserted=(), notices=(), **status) -> CitationsPacket:
     packet = envelope('update_citations', **status)
-    if memory_id is not None:
+    if memory_id is not None and packet['ok']:
         packet['id'] = memory_id
     if citations_revision is not None:
         packet['citations_revision'] = citations_revision
@@ -1113,7 +1133,7 @@ def annotation_packet(*, memory_id: str | None = None, annotation_event_id: str 
                       annotation_revision: str | None = None, active_notes: int | None = None,
                       **status) -> AnnotationPacket:
     packet = envelope('annotate_memory', **status)
-    if memory_id is not None:
+    if memory_id is not None and packet['ok']:
         packet['id'] = memory_id
     if annotation_event_id is not None:
         packet['annotation_event_id'] = annotation_event_id
@@ -1150,27 +1170,22 @@ class InspectionPayload(TypedDict, total=False):
 
 
 class InspectionPacket(ToolPacket):
-    requested_id: NotRequired[str]
-    action: NotRequired[str]
     inspection: NotRequired[InspectionPayload]
     notices: NotRequired[list[Notice]]
 
 
 def inspection_result(*, outcome: str, duration_ms: float, ok: bool = True,
                       code: str | None = None, error: str | None = None, action: str | None = None,
-                      inspection: dict | None = None, requested_id: str | None = None, notices=(),
-                      retryable: bool = False):
+                      inspection: dict | None = None, notices=(), retryable: bool = False):
     """One inspection package.
 
     A served record object carries its own ``id``; the envelope does not
-    repeat it. Only a failure echoes what was asked, as ``requested_id``.
+    repeat it, and a failure never echoes what was asked.
     """
     packet = envelope('inspect', outcome=outcome, ok=ok, code=code, error=error,
-                      retryable=retryable, duration_ms=duration_ms)
+                      retryable=retryable, action=action, duration_ms=duration_ms)
     if notices:
         packet['notices'] = list(notices)
-    if action is not None:
-        packet['action'] = action
     if ok:
         details = deepcopy(inspection or {})
         details.pop('id', None)
@@ -1178,8 +1193,6 @@ def inspection_result(*, outcome: str, duration_ms: float, ok: bool = True,
         if record and record.get('metadata') == {}:
             record.pop('metadata')
         packet['inspection'] = details
-    elif requested_id is not None:
-        packet['requested_id'] = requested_id
     return PendingToolResult(packet)
 
 
@@ -1238,7 +1251,7 @@ def activity_packet(page: dict | None, *, duration_ms: float, code: str | None =
     page = dict(page or {})
     items = [_activity_item(row) for row in page.get('items') or ()]
     if code is not None:
-        outcome = 'error'
+        outcome = failure_outcome(code)
     else:
         outcome = 'degraded' if page.get('degradations') else 'served' if items else 'empty'
     return {

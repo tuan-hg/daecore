@@ -404,7 +404,7 @@ def test_link_reads_without_a_memory_store_still_serve_documents(tool, monkeypat
     inspected = _links(tool, GUIDE_ID[:12])
     assert inspected['ok'] and inspected['inspection']['links']['of']['id'] == shown(GUIDE_ID)
     missing = _links(tool, 'mem_12345678')
-    assert (missing['ok'], missing['code'], missing['outcome']) == (False, 'stale_id', 'stale')
+    assert (missing['ok'], missing['code'], missing['outcome']) == (False, 'stale_id', 'refused')
 
 
 def _links(tool, reference, **arguments) -> dict:
@@ -528,7 +528,7 @@ def test_inspection_refuses_a_cursor_of_the_other_kind_and_an_unknown_id(tool):
     mixed = _links(tool, memory, cursor='not-a-links-cursor')
     assert (mixed['ok'], mixed['code']) == (False, 'invalid_cursor')
     unknown = _links(tool, 'mem_' + '0' * 64)
-    assert (unknown['ok'], unknown['outcome']) == (False, 'stale')
+    assert (unknown['ok'], unknown['outcome']) == (False, 'refused')
 
 
 @pytest.mark.parametrize('reader', ['links', 'walk', 'citation'])
@@ -636,7 +636,7 @@ def test_passage_ids_resolve_only_among_passages_a_reader_can_reach(tool):
     assert served['ok'] and served['inspection']['occurrence']['id'] == shown(ids[WS])
     # Full and abbreviated ids obey the same workspace restriction.
     hidden = inspected(ids['ws-off'][:14])
-    assert (hidden['ok'], hidden['outcome']) == (False, 'stale')
+    assert (hidden['ok'], hidden['outcome']) == (False, 'refused')
     assert shown(ids['ws-off']) not in json.dumps(hidden)
     assert inspected(ids['ws-off'])['code'] == 'stale_id'
 
@@ -697,7 +697,7 @@ def test_an_internal_failure_is_not_reported_as_the_callers_request(tool, monkey
     assert (packet['ok'], packet['code']) == (False, 'links_unavailable')
     monkeypatch.setattr('daecore.server.reads.links.inspect_links', broken)
     inspected = _links(tool, INSTALL)
-    assert (inspected['ok'], inspected['code'], inspected['outcome']) == (False, 'links_unavailable', 'unavailable')
+    assert (inspected['ok'], inspected['code'], inspected['outcome']) == (False, 'links_unavailable', 'error')
 
     def unopenable(**_kwargs):
         raise OSError('the index file is locked')

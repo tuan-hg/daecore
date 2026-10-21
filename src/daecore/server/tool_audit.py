@@ -74,13 +74,6 @@ _MCP_ERROR_NAMES = {
 }
 # The caller's own malformed request, refused before any tool ran.
 _REFUSAL_CODES = frozenset({MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE, INVALID_PARAMS})
-# Read replies report these with outcome 'error', but the caller's request must
-# change (bad input, or a cursor to restart): the audit counts them as refusals
-# so status never presents an agent's mistake as a failure of Daecore.
-_REQUEST_REPLY_CODES = frozenset({
-    'invalid_request', 'invalid_cursor', 'cursor_stale', 'invalid_filter',
-    'invalid_group', 'group_cardinality', 'walk_expired',
-})
 
 
 @contextmanager
@@ -136,14 +129,12 @@ def _call_outcome(audit: CallAudit, result: Any, failure: BaseException | None, 
                     _MCP_ERROR_NAMES.get(error.code, str(error.code)))
         return 'error', exception_text.type_name(failure)
     if audit.outcome is not None:
-        if audit.outcome == 'error' and audit.code in _REQUEST_REPLY_CODES:
-            return 'refused', audit.code
         return audit.outcome, audit.code
     if _is_error_reply(result):
         if audit.ran:
             return 'error', 'unrecognized_result'
-        # The SDK answered before any tool body ran: an argument value failed
-        # validation, or the tool name is not registered.
+        # The SDK answered before any tool body ran: the tool name is not
+        # registered, or a server never hardened left value checks to the SDK.
         return 'refused', 'invalid_arguments' if registered else 'unknown_tool'
     return 'completed', None
 
@@ -206,15 +197,16 @@ def result_outcome(result: Any) -> str:
     from daecore.server.packets import PendingToolResult
 
     if isinstance(result, PendingToolResult):
-        packet = result.packet
-        if packet['ok']:
+        if result.packet['ok']:
             return 'completed'
+        outcome, code = result.packet['outcome'], result.packet.get('code')
     else:
         if not getattr(result, 'is_error', False):
             return 'completed'
-        packet = json.loads(result.content[0].text)
-    kind = 'refused' if packet.get('outcome') == 'refused' else 'error'
-    code = packet.get('code')
+        # A rendered reply carries its failure as one error object.
+        body = json.loads(result.content[0].text)
+        outcome, code = body.get('outcome'), (body.get('error') or {}).get('code')
+    kind = 'refused' if outcome == 'refused' else 'error'
     return f'{kind}:{code}' if code else kind
 
 

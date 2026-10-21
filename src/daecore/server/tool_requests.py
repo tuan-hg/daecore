@@ -1,9 +1,9 @@
 """The request layer every ``tools/call`` passes before the SDK dispatches it.
 
 Only this layer sees every call: a refusal for an unknown argument name or an invalid value never reaches a tool
-body, and the reply's size is known only after serialization. It screens argument names against the published
-schemas, starts the tool's one deadline before readiness and SDK worker scheduling, and writes each call's audit
-row once its reply exists.
+body, and the reply's size is known only after serialization. It screens argument names and values against the
+published schemas, starts the tool's one deadline before readiness and SDK worker scheduling, and writes each
+call's audit row once its reply exists.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from mcp.shared.exceptions import MCPError
+from pydantic import ValidationError
 
 from daecore import read_posture
 from daecore.operations.frozen_read import FrozenReadRefused
@@ -31,6 +32,9 @@ _CONTENT_READINESS_TOOLS: set[str] = set()
 # dispatch; see `_refuse_unknown_arguments` for why that screen exists here
 # rather than being left to the SDK's own validation.
 _TOOL_ARGUMENT_NAMES: dict[str, frozenset[str]] = {}
+# Each tool's own argument validation, from the same registry; see
+# `_argument_problem` for why values are checked here first.
+_TOOL_ARGUMENT_VALIDATION: dict[str, Callable[[dict[str, Any]], Any]] = {}
 
 
 def _refuse_unknown_arguments(tool_name: str, arguments: Mapping, audit: tool_audit.CallAudit | None = None) -> None:
@@ -42,10 +46,9 @@ def _refuse_unknown_arguments(tool_name: str, arguments: Mapping, audit: tool_au
     the caller what IS accepted. Screening names here makes that one failure
     instructive; the call's audit row records the rejected names.
 
-    Only names are screened. A missing or wrong-typed field already names the
-    field it is about, so the SDK's validation stays the single owner of
-    those. No replacement is suggested: the nearest string is not the
-    intended argument often enough to be worth the confident wrong answer.
+    Values are checked next, by `_argument_problem`. No replacement name is
+    suggested: the nearest string is not the intended argument often enough
+    to be worth the confident wrong answer.
     """
     accepted = _TOOL_ARGUMENT_NAMES.get(tool_name)
     if accepted is None:
@@ -69,6 +72,36 @@ def _refuse_unknown_arguments(tool_name: str, arguments: Mapping, audit: tool_au
             'recovery': 're-read the tool schema; argument names are not interchangeable',
         },
     )
+
+
+def _argument_problem(tool_name: str, arguments: Mapping) -> str | None:
+    """Each invalid argument value, by field and rule, else None.
+
+    The tool's own validation runs here before the SDK runs it again: the
+    SDK's error text repeats every rejected value, and a reply never echoes
+    the agent's input, which can be long or private.
+    """
+    validate = _TOOL_ARGUMENT_VALIDATION.get(tool_name)
+    if validate is None:
+        return None
+    try:
+        validate(dict(arguments))
+    except ValidationError as exc:
+        return '; '.join(
+            f"{'.'.join(str(part) for part in error['loc']) or 'arguments'}: {error['msg']}"
+            for error in exc.errors(include_url=False, include_context=False, include_input=False)
+        )
+    return None
+
+
+def _argument_refusal(tool_name: str, problem: str, started: float):
+    from daecore.server.packets import PendingToolResult, envelope
+
+    return PendingToolResult(envelope(
+        tool_name, outcome='refused', ok=False, code='invalid_arguments', error=problem,
+        action="correct the named arguments; the tool's schema gives each one's type and values",
+        duration_ms=0.0,
+    )).serialize(started)
 
 
 def _registered(tool: str) -> bool:
@@ -106,10 +139,16 @@ class ToolRequestMiddleware:
                         frozen.admit(tool_name)
                     except FrozenReadRefused as exc:
                         raise MCPError(**exc.error) from exc
-                if isinstance(arguments, Mapping):
+                if isinstance(arguments, Mapping) or arguments is None:
                     # Before the readiness wait and worker scheduling: a call that
                     # cannot validate should not first pay for a model load.
-                    _refuse_unknown_arguments(tool_name, arguments, audit)
+                    if arguments is not None:
+                        _refuse_unknown_arguments(tool_name, arguments, audit)
+                    problem = _argument_problem(tool_name, arguments or {})
+                    if problem is not None:
+                        audit.outcome, audit.code = 'refused', 'invalid_arguments'
+                        result = _argument_refusal(tool_name, problem, started)
+                        return result
                 timeout_sec = protocol.TOOL_TIMEOUT_SEC
                 if frozen is None and tool_name in _CONTENT_READINESS_TOOLS:
                     await content_access.wait_content_path_ready_async(timeout_sec)
@@ -142,6 +181,7 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
         raise RuntimeError('MCPServer tool registry is unavailable')
     content_readiness_tools: set[str] = set()
     argument_names: dict[str, frozenset[str]] = {}
+    argument_validation: dict[str, Callable[[dict[str, Any]], Any]] = {}
     for name, tool in tools.items():
         metadata = getattr(tool, 'fn_metadata', None)
         model = getattr(metadata, 'arg_model', None)
@@ -159,12 +199,15 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
         # Arm the pre-dispatch name screen from the schema clients are served,
         # so the accepted set can never drift from the published contract.
         argument_names[name] = frozenset(parameters.get('properties', {}))
+        argument_validation[name] = metadata.validate_arguments
         if getattr(tool.fn, '_daecore_content_readiness', False):
             content_readiness_tools.add(name)
     _CONTENT_READINESS_TOOLS.clear()
     _CONTENT_READINESS_TOOLS.update(content_readiness_tools)
     _TOOL_ARGUMENT_NAMES.clear()
     _TOOL_ARGUMENT_NAMES.update(argument_names)
+    _TOOL_ARGUMENT_VALIDATION.clear()
+    _TOOL_ARGUMENT_VALIDATION.update(argument_validation)
 
 
 __all__ = ['ToolRequestMiddleware', 'harden_registered_tool_arguments']

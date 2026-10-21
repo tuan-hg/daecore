@@ -72,13 +72,39 @@ def test_an_activity_item_names_its_workspace_only_when_the_reply_does_not():
     assert packet['items'] == items
 
 
-def test_a_failure_names_no_workspace_and_keeps_its_refusal_fields():
-    packet = {**envelope('browse', outcome='error', ok=False, code='invalid_filter', error='bad', duration_ms=1.0),
+def test_a_failure_is_its_outcome_and_one_error_object():
+    packet = {**envelope('browse', outcome='refused', ok=False, code='invalid_filter', error='bad',
+                         action='fix the filter', duration_ms=1.0),
               'items': [], 'count': 0, 'cursor': None, 'order': None}
 
     body = render(packet, _WORKSPACE)
 
-    assert 'workspace' not in body and body['retryable'] is False and body['code'] == 'invalid_filter'
+    # No workspace, no empty result and nothing the request sent: only what to do next.
+    assert body == {'duration_ms': 1.0, 'outcome': 'refused', 'error': {
+        'code': 'invalid_filter', 'message': 'bad', 'retryable': False, 'action': 'fix the filter', 'by': 'agent'}}
+    assert packet['code'] == 'invalid_filter' and packet['items'] == [], 'the packet itself is left as it was'
+
+
+@pytest.mark.parametrize('outcome, retryable, by', [
+    ('refused', False, 'agent'), ('refused', True, 'agent'), ('error', True, 'agent'), ('error', False, 'operator'),
+])
+def test_a_failure_says_who_acts_on_it(outcome, retryable, by):
+    packet = envelope('recall', outcome=outcome, ok=False, code='x', error='y', retryable=retryable, duration_ms=1.0)
+
+    assert render(packet)['error']['by'] == by
+
+
+def test_a_failed_reply_keeps_its_notices():
+    notice = {'code': 'corpus_workspace_unresolved', 'message': 'no workspace'}
+    packet = {**envelope('inspect', outcome='refused', ok=False, code='stale_id', error='gone', duration_ms=1.0),
+              'notices': [notice]}
+
+    assert render(packet)['notices'] == [notice]
+
+
+def test_a_failure_outcome_is_refused_or_error():
+    with pytest.raises(ValueError, match='refused or error'):
+        envelope('inspect', outcome='stale', ok=False, code='stale_id', error='gone', duration_ms=1.0)
 
 
 @pytest.mark.parametrize('retry, shown', [

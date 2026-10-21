@@ -480,7 +480,8 @@ def test_gpu_embedding_failure_preserves_lexical_evidence_and_its_actual_cause(m
     assert 'CUDAExecutionProvider' not in notice['message'] and 'run_session' not in notice['message']
     assert not any(row['code'] == 'recall_limit_reached' for row in response.notices)
     packet = recall_packet(response=response, bundle=execution.bundle, duration_ms=0)
-    assert packet['outcome'] == 'degraded' and notice in packet['notices']
+    # The lexical evidence is served; the notice says what the GPU failure cost.
+    assert packet['outcome'] == 'served' and notice in packet['notices']
 
 
 def test_gpu_failure_without_a_safe_search_path_is_a_typed_refusal(monkeypatch):

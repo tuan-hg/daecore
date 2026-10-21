@@ -140,8 +140,6 @@ def remember(
             citations=requested_citations,
             corpus_resolver=corpus_citation_resolver(requested_citations),
         )
-        if not isinstance(outcome, RememberWriteResult):
-            raise TypeError("remember engine did not return a typed result")
     except (CitationError, MemoryRetiredError, MemoryWriteTimeError) as exc:
         if exc.retryable:
             return _remember_failed(exc.code, f'ERROR: {exc}', retryable=True)
@@ -150,7 +148,10 @@ def remember(
         return _remember_failed('write_not_persisted', f"ERROR: memory write was not persisted: {e}",
                                 retryable=isinstance(e, StoreAccessBusyError))
     except (TypeError, ValueError) as e:
-        return _remember_failed('invalid_request', f"ERROR: {e}")
+        return _remember_failed('invalid_request', f"REFUSED [invalid_request]: {e}")
+    # An engine that breaks its own contract is Daecore's failure, never the request's.
+    if not isinstance(outcome, RememberWriteResult):
+        raise TypeError("remember engine did not return a typed result")
 
     return _remember_result(outcome, notices=_uncited_files_notices(outcome))
 
@@ -204,11 +205,10 @@ def _remember_result(outcome, *, notices=()):
     ))
 
 
-def _citations_failed(code: str, message: str, *, memory_id: str | None = None, refused: bool = True,
-                      retryable: bool = False):
+def _citations_failed(code: str, message: str, *, refused: bool = True, retryable: bool = False):
     return PendingToolResult(citations_packet(
         outcome='refused' if refused else 'error', ok=False, code=code, error=message,
-        retryable=retryable, duration_ms=0, memory_id=memory_id,
+        retryable=retryable, duration_ms=0,
     ))
 
 
@@ -271,24 +271,24 @@ def update_citations(
     from daecore.memory.store import MemoryStoreWriteError
 
     if not isinstance(id, str) or not id.strip():
-        return _citations_failed('invalid_request', 'id must be a non-empty memory id.', refused=False)
+        return _citations_failed('invalid_request', 'id must be a non-empty memory id.')
     try:
         parsed = require_kind(id.strip(), EvidenceKind.MEMORY, operation='update_citations')
         memory_id = parsed.text if parsed.is_canonical else resolve_record_reference(
             get_context().memory_store(), parsed.text, expected=EvidenceKind.MEMORY, operation='update_citations',
         )
     except EvidenceIdentityError as exc:
-        return _citations_failed('invalid_request', str(exc), refused=False)
+        return _citations_failed('invalid_request', str(exc))
     if not isinstance(citations_revision, str) or not citations_revision.strip():
-        return _citations_failed('invalid_request', 'citations_revision must be the current token.', memory_id=memory_id, refused=False)
+        return _citations_failed('invalid_request', 'citations_revision must be the current token.')
     try:
         declared = declared_model(model)
     except InvalidModelDeclaration as exc:
-        return _citations_failed('invalid_model', str(exc), memory_id=memory_id)
+        return _citations_failed('invalid_model', str(exc))
     try:
         additions = normalize_citation_inputs(add)
     except CitationError as exc:
-        return _citations_failed(exc.code, str(exc), memory_id=memory_id)
+        return _citations_failed(exc.code, str(exc))
     removals: list[str] = []
     for edge in remove or []:
         try:
@@ -297,11 +297,10 @@ def update_citations(
             # response may name a citation the proven earlier change removed.
             removals.append(parsed.text)
         except EvidenceIdentityError as exc:
-            return _citations_failed('invalid_citation', str(exc), memory_id=memory_id)
+            return _citations_failed('invalid_citation', str(exc))
     if len(additions) + len(removals) > CITATION_DELTA_MAX:
         return _citations_failed(
             'citation_limit', f'at most {CITATION_DELTA_MAX} additions and removals per request.',
-            memory_id=memory_id,
         )
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     store = get_context().memory_store()
@@ -312,12 +311,11 @@ def update_citations(
             client=declared_client(agent_runtime), model=declared, session=agent_session,
         )
     except (CitationError, MemoryWriteTimeError) as exc:
-        return _citations_failed(exc.code, str(exc), memory_id=memory_id,
-                                 refused=not exc.retryable, retryable=exc.retryable)
+        return _citations_failed(exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as exc:
         return PendingToolResult(citations_packet(
             outcome='error', ok=False, code='write_not_persisted', error=str(exc),
-            retryable=isinstance(exc, StoreAccessBusyError), duration_ms=0, memory_id=memory_id,
+            retryable=isinstance(exc, StoreAccessBusyError), duration_ms=0,
         ))
     return PendingToolResult(citations_packet(
         outcome=result['outcome'], duration_ms=0, memory_id=memory_id,

@@ -178,6 +178,9 @@ def controlled_recall(ctx: Context) -> ToolPacket:
     response_write.prepare_return(result, bundle=bundle, request=ctx.request_context.request,
         request_id=ctx.request_context.request_id, requester='probe', retrieval_identity='test-ranking', eligible=True)
     return result.serialize(__import__('time').perf_counter())
+# Screen arguments against the replacement, as startup screens the registered tools.
+from daecore.server.tool_requests import harden_registered_tool_arguments
+harden_registered_tool_arguments(server.mcp)
 app = server.mcp.streamable_http_app()
 
 async def drive(*, fail=False):

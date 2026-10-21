@@ -465,11 +465,12 @@ def test_metadata_response_budget_counts_escaped_values_and_never_truncates_coun
                                           for index in range(20)]}, duration_ms=0)
     body = text_of(PendingToolResult(result).serialize(time.perf_counter()))
     packet = json.loads(body)
-    assert not result['ok'] and packet['code'] == 'response_limit' and 'ok' not in packet
+    assert not result['ok'] and packet['error']['code'] == 'response_limit' and 'ok' not in packet
     assert len(body) <= budget
     assert not {'totals', 'groups'} & packet.keys()
     if tool_name == 'browse':
-        assert 'items' not in packet and packet['cursor'] is None
+        # A refused page carries no items and no cursor to continue from.
+        assert not {'items', 'cursor'} & packet.keys()
 
 
 def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):

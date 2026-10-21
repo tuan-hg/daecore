@@ -513,7 +513,7 @@ def test_async_readiness_wait_does_not_consume_the_sdk_thread_pool(monkeypatch):
     async def _scenario():
         middleware = tool_requests.ToolRequestMiddleware()
         ctx = types.SimpleNamespace(
-            method='tools/call', params={'name': 'recall'},
+            method='tools/call', params={'name': 'recall', 'arguments': {'query': 'q'}},
         )
 
         async def _next(_ctx):
@@ -546,7 +546,7 @@ def test_middleware_prewait_is_charged_once_and_skips_the_sync_wait(monkeypatch)
     async def _scenario():
         middleware = tool_requests.ToolRequestMiddleware()
         ctx = types.SimpleNamespace(
-            method='tools/call', params={'name': 'recall'},
+            method='tools/call', params={'name': 'recall', 'arguments': {'query': 'q'}},
         )
 
         async def _next(_ctx):

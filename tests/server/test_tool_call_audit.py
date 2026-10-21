@@ -52,7 +52,7 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
             async def call(name: str, **arguments) -> dict:
                 result = await client.call_tool(name, arguments)
                 packet = json.loads(result.content[0].text)
-                calls.append((name, packet['outcome'], packet['code'] if result.is_error else None))
+                calls.append((name, packet['outcome'], packet['error']['code'] if result.is_error else None))
                 return packet
 
             saved = await call('remember', content=DECISION, model=MODEL, citations=[
@@ -79,17 +79,18 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
             await call('health')
 
             # Refused before any tool body: an unknown argument name, then an
-            # argument value the SDK's own validation rejects.
+            # argument value the tool's own validation rejects without repeating it.
             with pytest.raises(MCPError):
                 await client.call_tool('recall', {'query': 'cache', 'qeury': SECRET})
             calls.append(('recall', 'refused', 'invalid_arguments'))
-            result = await client.call_tool('browse', {'order': 7})
-            assert result.is_error
+            result = await client.call_tool('browse', {'order': [SECRET]})
+            assert result.is_error and SECRET not in result.content[0].text
+            assert json.loads(result.content[0].text)['error']['code'] == 'invalid_arguments'
             calls.append(('browse', 'refused', 'invalid_arguments'))
-            # A malformed page token is the caller's to fix: the reply still
-            # reports an error, while the audit counts a refusal.
+            # A malformed page token is the caller's to fix, so the reply refuses it.
             result = await client.call_tool('browse', {'cursor': 'not-a-cursor'})
-            assert json.loads(result.content[0].text)['code'] == 'invalid_cursor'
+            refused = json.loads(result.content[0].text)
+            assert (refused['outcome'], refused['error']['code']) == ('refused', 'invalid_cursor')
             calls.append(('browse', 'refused', 'invalid_cursor'))
 
     asyncio.run(session())
@@ -184,7 +185,7 @@ def test_a_write_that_fails_after_attribution_keeps_its_source(world, monkeypatc
             return json.loads(result.content[0].text)
 
     packet = asyncio.run(session())
-    assert (packet['outcome'], packet['code']) == (outcome, code)
+    assert (packet['outcome'], packet['error']['code']) == (outcome, code)
     [row] = [row for row in _rows() if row['tool'] == 'remember']
     assert (row['outcome'], row['code'], row['attribution_source']) == (outcome, code, 'host_reported')
     assert health_windows()['write_attribution']['by_client']['codex-mcp-client']['host_reported'] == before + 1

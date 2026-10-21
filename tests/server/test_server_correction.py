@@ -98,7 +98,7 @@ class _CorrectionToolCase:
 class SupersedeValidationTests(_CorrectionToolCase):
     def test_rejects_empty_target(self):
         result = _text(server_tools_correction.supersede_memory(model='claude-test', target_memory_id='', correction_reason='x'))
-        assert json.loads(result)['error'] == 'target_memory_id must be a non-empty string.'
+        assert json.loads(result)['error']['message'] == 'target_memory_id must be a non-empty string.'
 
     def test_rejects_empty_reason(self):
         result = _text(server_tools_correction.supersede_memory(model='claude-test', target_memory_id=mem_ref('x'), correction_reason=''))
@@ -277,7 +277,7 @@ class RevertToolTests(_CorrectionToolCase):
 
     def test_revert_rejects_empty_id(self):
         result = _text(server_tools_correction.revert_correction(model='claude-test', correction_id=''))
-        assert json.loads(result)['error'] == 'correction_id must be a non-empty string.'
+        assert json.loads(result)['error']['message'] == 'correction_id must be a non-empty string.'
 
     def test_colliding_short_correction_id_returns_full_choices_without_reverting_either(self):
         from unittest.mock import patch
@@ -299,7 +299,7 @@ class RevertToolTests(_CorrectionToolCase):
 
         assert refused['outcome'] == 'refused'
         for correction_id in correction_ids:
-            assert correction_id in refused['error']
+            assert correction_id in refused['error']['message']
         assert ([store.get(target.id).to_dict() for target in targets], store.backend.event_count()) == before
 
         restored = json.loads(_text(server_tools_correction.revert_correction(
@@ -495,8 +495,8 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         for result in results:
             packet = json.loads(_text(result))
             assert result.is_error
-            assert packet['code'] == 'pending_correction_collision'
-            assert 'finish that correction' in packet['error']
+            assert (packet['outcome'], packet['error']['code']) == ('refused', 'pending_correction_collision')
+            assert 'finish that correction' in packet['error']['message']
         assert len(store.list_events()) == events
         assert store.get(target.id).is_current
         assert store.get(second.id).is_current
@@ -534,8 +534,8 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         result = json.loads(_text(reply))
 
         assert reply.is_error
-        assert result['code'] == 'correction_failed'
-        assert 'pending correction target' in result['error']
+        assert (result['outcome'], result['error']['code']) == ('error', 'correction_failed')
+        assert 'pending correction target' in result['error']['message']
         assert [record.id for record in store.list_records(include_inactive=True)] == [target.id]
         assert not store.get(target.id).is_current
 

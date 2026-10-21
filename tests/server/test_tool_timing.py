@@ -41,8 +41,9 @@ def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, 
         clock[0] += 5  # Waiting for the SDK to select a worker.
         return operation()
 
+    arguments = {'recall': {'query': 'q'}, 'remember': {'content': 'x', 'model': None}}[name]
     result = asyncio.run(tool_requests.ToolRequestMiddleware()(
-        SimpleNamespace(method='tools/call', params={'name': name}), invoke,
+        SimpleNamespace(method='tools/call', params={'name': name, 'arguments': arguments}), invoke,
     ))
     expected = (7 if readiness else 0) + 5 + 3 + 2
     assert json.loads(result.content[0].text)['duration_ms'] == expected * 1000

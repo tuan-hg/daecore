@@ -70,10 +70,10 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
     payload = shown_packet(result)
     assert payload['code'] == 'invalid_id'
     assert payload['action'] == 'use an exact id returned by recall'
-    # Only a failure echoes what was asked, so the caller can tell which call failed.
-    assert payload['requested_id'] == ''
+    # A failure never echoes what was asked.
+    assert 'requested_id' not in payload
     assert result.is_error is True
-    assert payload['outcome'] == 'invalid' and payload['error']
+    assert payload['outcome'] == 'refused' and payload['error']
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

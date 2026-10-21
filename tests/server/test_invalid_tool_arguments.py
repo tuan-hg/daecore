@@ -7,7 +7,8 @@ field was "not permitted" and never which fields the tool does accept, and
 the server keeps no record that the call happened at all. The middleware
 therefore screens argument NAMES against the published schema first, so the
 one failure that teaches the caller nothing becomes both instructive and
-visible.
+visible. It then checks VALUES with the tool's own validation, because the
+SDK's error text would repeat what the caller sent.
 """
 from __future__ import annotations
 
@@ -56,6 +57,7 @@ def armed(monkeypatch):
             'citations', 'reason_citations', 'model',
         })},
     )
+    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_VALIDATION', {})
     monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', set())
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
 
@@ -171,6 +173,7 @@ def test_screen_is_armed_from_the_published_schema() -> None:
     tools = {tool.name: tool for tool in asyncio.run(srv.mcp.list_tools())}
     assert tool_requests._TOOL_ARGUMENT_NAMES, 'hardening did not arm the screen'
     assert set(tool_requests._TOOL_ARGUMENT_NAMES) == set(tools)
+    assert set(tool_requests._TOOL_ARGUMENT_VALIDATION) == set(tools)
     for name, tool in tools.items():
         assert tool_requests._TOOL_ARGUMENT_NAMES[name] == frozenset(
             tool.input_schema.get('properties', {})
@@ -181,10 +184,11 @@ def test_screen_is_armed_from_the_published_schema() -> None:
 def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tmp_path, mode):
     """Exercise the real middleware and SDK validator through both wire protocols.
 
-    Only unknown NAMES are screened by the middleware: a missing or wrong-typed field already produces a
-    message naming the field, so the SDK's own validation stays the one owner of those.
+    An unknown name refuses as a protocol error listing the accepted names. A missing or wrong-typed value
+    refuses as the tool's own reply, naming the field and the rule but never the value sent.
     """
     monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_NAMES', {})
+    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_VALIDATION', {})
     monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', set())
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     app = MCPServer('argument-refusal', middleware=[tool_requests.ToolRequestMiddleware()])
@@ -218,10 +222,17 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
             assert rows[0]['client_id'] == 'argument-client:ep-argument-retry'
             assert (rows[0]['outcome'], rows[0]['rejected_arguments']) == ('refused', ['wrong_name'])
 
-            for arguments in ({}, {'value': 'not an integer'}):
+            for arguments, rule in (({}, 'Field required'),
+                                    ({'value': 'private value SECRET-7f3a'}, 'Input should be a valid integer')):
                 result = await client.call_tool('probe', arguments)
                 assert result.is_error
-                assert 'value' in str(result.content)
+                text = result.content[0].text
+                assert 'SECRET-7f3a' not in text
+                body = json.loads(text)
+                assert body['outcome'] == 'refused'
+                assert body['error']['code'] == 'invalid_arguments'
+                assert (body['error']['retryable'], body['error']['by']) == (False, 'agent')
+                assert body['error']['message'].startswith(f'value: {rule}'), body
                 assert not reached
 
             result = await client.call_tool('probe', {'value': 7})
@@ -235,7 +246,7 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
                 ('read_audit', 'refused', 'invalid_arguments'),
                 ('read_audit', 'completed', None),
             ]
-            assert 'private argument value' not in json.dumps(rows) and 'not an integer' not in json.dumps(rows)
+            assert 'private argument value' not in json.dumps(rows) and 'SECRET-7f3a' not in json.dumps(rows)
             assert all(row['response_bytes'] > 0 for row in rows[1:])
 
     asyncio.run(run())

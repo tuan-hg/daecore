@@ -108,9 +108,8 @@ def inspect(
     t0 = time.perf_counter()
 
     def refused(error: str, action: str):
-        result = inspection_result(outcome='invalid', ok=False, code='invalid_request', error=error,
-                                   action=action, duration_ms=(time.perf_counter() - t0) * 1000,
-                                   requested_id=str(id))
+        result = inspection_result(outcome='refused', ok=False, code='invalid_request', error=error,
+                                   action=action, duration_ms=(time.perf_counter() - t0) * 1000)
         result.audit = {'records_read': 0}
         return result
 
@@ -137,20 +136,20 @@ def inspect(
         extras = read_inspection_extras(payload, serving=get_context())
         hits = 1
     except InspectionUnavailable as exc:
-        failure = ('unavailable', str(exc), 'retry shortly')
+        failure = ('inspection_unavailable', str(exc), 'retry shortly')
         retryable = True
         hits = 0
     except InvalidContinuation as exc:
         failure = ('invalid_continuation', str(exc), 'call inspect again without a cursor')
         hits = 0
     except AmbiguousEvidenceReference as exc:
-        failure = ('ambiguous', str(exc), _AMBIGUOUS_ACTION)
+        failure = ('ambiguous_id', str(exc), _AMBIGUOUS_ACTION)
         hits = 0
     except (EvidenceIdentityError, StaleEvidenceReference) as exc:
-        failure = ('stale', str(exc), 'run recall again for a current id')
+        failure = ('stale_id', str(exc), 'run recall again for a current id')
         hits = 0
     except RetrievalContractError as exc:
-        failure = ('invalid', str(exc), 'use an exact id returned by recall')
+        failure = ('invalid_id', str(exc), 'use an exact id returned by recall')
         hits = 0
     elapsed_ms = (time.perf_counter() - t0) * 1000
     if failure is None:
@@ -161,13 +160,11 @@ def inspect(
                                    notices=tool_notices(['delivered_queries_unavailable']) if unread else ())
         result.view = ReplyView(include=sections, inspection=extras)
     else:
-        outcome, error, action = failure
-        result = inspection_result(outcome=outcome, ok=False,
-                                   code={'stale': 'stale_id', 'invalid': 'invalid_id',
-                                         'ambiguous': 'ambiguous_id',
-                                         'unavailable': 'inspection_unavailable'}.get(outcome, outcome),
-                                   error=error, action=action, duration_ms=elapsed_ms,
-                                   requested_id=str(id), retryable=retryable)
+        code, error, action = failure
+        # Only a store that cannot serve the read is Daecore's failure.
+        result = inspection_result(outcome='error' if code == 'inspection_unavailable' else 'refused', ok=False,
+                                   code=code, error=error, action=action, duration_ms=elapsed_ms,
+                                   retryable=retryable)
     result.audit = {'records_read': hits}
     return result
 
@@ -190,9 +187,9 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started):
         access, notices = reader_access(workspaces, cwd=request_cwd(ctx))
     except LinkReadError as exc:
         retryable = exc.retryable
-        failure = ('unavailable', exc.code, str(exc), 'retry shortly')
+        failure = ('error', exc.code, str(exc), 'retry shortly')
     except ValueError as exc:
-        failure = ('invalid', 'invalid_request', str(exc), 'name an exact id and valid workspaces')
+        failure = ('refused', 'invalid_request', str(exc), 'name an exact id and valid workspaces')
     if failure is None:
         try:
             searcher = get_context().searcher(allow_build=False)
@@ -204,26 +201,25 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started):
         except LinkReadError as exc:
             retryable = exc.retryable
             restart = exc.code in ('invalid_cursor', 'cursor_stale')
-            failure = ('invalid_continuation' if restart else 'unavailable', exc.code, str(exc),
+            failure = ('refused' if restart else 'error', exc.code, str(exc),
                        'call inspect again without a cursor' if restart else 'retry shortly')
         except AmbiguousEvidenceReference as exc:
-            failure = ('ambiguous', 'ambiguous_id', str(exc), _AMBIGUOUS_ACTION)
+            failure = ('refused', 'ambiguous_id', str(exc), _AMBIGUOUS_ACTION)
         except (EvidenceIdentityError, WalkRootError) as exc:
-            failure = ('stale', getattr(exc, 'code', 'stale_id'), str(exc), 'use an id a read tool returned')
+            failure = ('refused', getattr(exc, 'code', 'stale_id'), str(exc), 'use an id a read tool returned')
         except ReadPoolUnavailable as exc:
             retryable = True
-            failure = ('unavailable', 'index_busy', str(exc), 'retry shortly')
+            failure = ('error', 'index_busy', str(exc), 'retry shortly')
         except Exception:  # noqa: BLE001 - the refusal names the lane; the log keeps the diagnosis
             if not read_posture.active():
                 logger.exception('inspect link view failed')
-            failure = ('unavailable', 'links_unavailable', 'links could not be read; run daecore doctor',
+            failure = ('error', 'links_unavailable', 'links could not be read; run daecore doctor',
                        'retry shortly')
     elapsed_ms = (time.perf_counter() - started) * 1000
     if failure is not None:
         outcome, code, error, action = failure
         return inspection_result(outcome=outcome, ok=False, code=code, error=error, action=action,
-                                 duration_ms=elapsed_ms, requested_id=str(reference), notices=notices,
-                                 retryable=retryable)
+                                 duration_ms=elapsed_ms, notices=notices, retryable=retryable)
     result = inspection_result(outcome='served', duration_ms=elapsed_ms, notices=notices, inspection={
         'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'link_inspection', 'lane': 'links', 'links': page,
     })

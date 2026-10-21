@@ -282,7 +282,7 @@ def test_observation_failure_preserves_the_tools_error_packet(monkeypatch, tmp_p
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(rolling, 'MCP_CALLS', rolling.RollingWindow())
-    result = PendingToolResult(envelope('recall', outcome='failed', duration_ms=1.0,
+    result = PendingToolResult(envelope('recall', outcome='error', duration_ms=1.0,
                          ok=False, code='test_failure', error='The lookup failed.')).serialize(time.perf_counter())
 
     def broken_observation(_):

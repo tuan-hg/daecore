@@ -299,7 +299,7 @@ async def main():
                 assert invalid_walk.is_error, invalid_walk
                 assert len(invalid_walk.content) == 1 and invalid_walk.structured_content is None
                 refused_walk = json.loads(invalid_walk.content[0].text)
-                assert refused_walk['code'] == 'invalid_request', refused_walk
+                assert refused_walk['error']['code'] == 'invalid_request', refused_walk
                 assert not {{'tool', 'ok'}} & refused_walk.keys(), refused_walk
                 health = await session.call_tool("health", {{}})
                 assert not health.is_error, health

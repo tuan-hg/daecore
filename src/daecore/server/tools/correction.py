@@ -42,8 +42,8 @@ def _finish(factory, *, outcome: str, code: str | None = None,
                                      duration_ms=0, **fields))
 
 
-def _failed(factory, code: str, message: str, *, refused: bool = False, **fields):
-    """A validation error or an authority refusal, with its text unchanged."""
+def _failed(factory, code: str, message: str, *, refused: bool = True, **fields):
+    """A refused request, or with ``refused=False`` Daecore's own failure, its text unchanged."""
     return _finish(factory,
                    outcome='refused' if refused else 'error', code=code, error=message, **fields)
 
@@ -312,7 +312,7 @@ def supersede_memory(
         except MemoryWriteTimeError as exc:
             return _failed(packet, exc.code, str(exc), refused=True)
         except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
-            return _failed(packet, 'correction_failed', str(exc),
+            return _failed(packet, 'correction_failed', str(exc), refused=False,
                            retryable=isinstance(exc, StoreAccessBusyError))
         winner = remembered.record
         # The canonical writer decides creation under its lock. A pre-lock get
@@ -346,7 +346,7 @@ def supersede_memory(
         # supersession commit activates it; nothing surfaces both records, so there
         # is no orphan to compensate. The pre-mint guard above already rejects the
         # common already-retired-target case before any mint happens.
-        return _failed(packet, 'correction_failed', str(e),
+        return _failed(packet, 'correction_failed', str(e), refused=False,
                        retryable=isinstance(e, StoreAccessBusyError))
 
     return _finish(packet,
@@ -581,7 +581,7 @@ def merge_memories(
     except MemoryWriteTimeError as exc:
         return _failed(packet, exc.code, str(exc), refused=True)
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
-        return _failed(packet, 'correction_failed', str(exc),
+        return _failed(packet, 'correction_failed', str(exc), refused=False,
                        retryable=isinstance(exc, StoreAccessBusyError))
     winner = remembered.record
     winner_created = (
@@ -611,7 +611,7 @@ def merge_memories(
         # recall — benign, never "all visible". A content-addressed retry re-finds it
         # and the merge commit activates it; nothing surfaces both, so no orphan to
         # compensate. The pre-mint guards above already reject the common refusals.
-        return _failed(packet, 'correction_failed', str(e),
+        return _failed(packet, 'correction_failed', str(e), refused=False,
                        retryable=isinstance(e, StoreAccessBusyError))
 
     return _finish(packet, outcome='merged', correction_id=result['correction_id'],
@@ -694,7 +694,7 @@ def revert_correction(
     except (CitationError, MemoryWriteTimeError) as exc:
         return _failed(packet, exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
-        return _failed(packet, 'correction_failed', str(e),
+        return _failed(packet, 'correction_failed', str(e), refused=False,
                        retryable=isinstance(e, StoreAccessBusyError))
 
     restored_ids = result.get('target_ids') or [result['target_id']]
@@ -855,7 +855,7 @@ def annotate_memory(
         retryable = bool(getattr(exc, 'retryable', False))
         return _failed(packet, exc.code, str(exc), refused=not retryable, retryable=retryable)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
-        return _failed(packet, 'correction_failed', str(e),
+        return _failed(packet, 'correction_failed', str(e), refused=False,
                        retryable=isinstance(e, StoreAccessBusyError))
 
     return _finish(packet, outcome=result['outcome'],

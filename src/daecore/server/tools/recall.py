@@ -34,6 +34,11 @@ from daecore.server.tools._arguments import Workspaces
 # Codes a caller can act on by retrying (after restarting without a cursor,
 # or once the busy reader frees up); validation and refusals are final.
 _RETRYABLE_CODES = frozenset({'cursor_stale', 'retrieval_busy', 'activity_changed'})
+# Notices that leave a recall's evidence whole. Any other notice means reduced
+# coverage, which the operator's recall window counts as degraded; the agent's
+# outcome says only whether evidence came back.
+_WHOLE_COVERAGE_NOTICES = frozenset({'corpus_workspace_unresolved', 'recall_limit_reached',
+                                     'link_support_unavailable'})
 
 
 def _recall_error(code: str, message: str, *, started: float, retryable: bool = False):
@@ -393,7 +398,8 @@ def recall(
 
     packet['duration_ms'] = round(elapsed_ms, 1)
     try:
-        record_recall(state=packet['outcome'], selection=str(bundle['selection']['status']),
+        reduced = any(notice['code'] not in _WHOLE_COVERAGE_NOTICES for notice in packet.get('notices', ()))
+        record_recall(state='degraded' if reduced else packet['outcome'], selection=str(bundle['selection']['status']),
                       depth=hits, duration_ms=elapsed_ms, stages={
                           name: value for name, value in (execution.stages or {}).items()
                           if name.endswith('_ms')})

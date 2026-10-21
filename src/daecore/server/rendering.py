@@ -28,6 +28,9 @@ _ITEM_WORKSPACES = frozenset({'recent_context'})
 # too, including those a saved retry outcome recorded before this rule existed.
 _EMPTY_LISTS_OMITTED = {tool: ('items', 'notices')
                         for tool in ('recall', 'recent_context', 'explore_link', 'browse')}
+# What a failed reply keeps beside its `error` object: only facts the agent
+# acts on next, never the empty result a success would have held.
+_FAILURE_KEPT = ('notices',)
 
 
 @dataclass(frozen=True)
@@ -52,6 +55,8 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
     """The agent-visible body of ``packet``; the packet itself is left as it was."""
     from daecore.server.tool_inventory import write_audit_tools
 
+    if not packet['ok']:
+        return _failure(packet)
     view = view or _PLAIN
     tool = packet['tool']
     omitted = _EMPTY_LISTS_OMITTED.get(tool, ())
@@ -62,8 +67,6 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
     if retry is not None and not retry['replayed'] and retry['result_availability'] == 'unchanged':
         # Only a replay or a change in what the retry window holds is news.
         del body['retry']
-    if not packet['ok']:
-        return body
     if view.workspace is not None:
         body = _after_envelope(body, 'workspace', view.workspace[1])
         if tool in _ITEM_WORKSPACES and body.get('items'):
@@ -74,6 +77,17 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
     line = _evidence_line(packet)
     if line is not None:
         body['evidence_policy'] = line
+    return body
+
+
+def _failure(packet: dict) -> dict:
+    """A refusal or error: its outcome, one error object and any next-step facts."""
+    error = {'code': packet['code'], 'message': packet['error'], 'retryable': packet['retryable']}
+    if 'action' in packet:
+        error['action'] = packet['action']
+    error['by'] = packet['by']
+    body = {'duration_ms': packet['duration_ms'], 'outcome': packet['outcome'], 'error': error}
+    body.update({key: packet[key] for key in _FAILURE_KEPT if packet.get(key)})
     return body
 
 

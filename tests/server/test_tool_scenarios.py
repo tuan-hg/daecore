@@ -122,10 +122,11 @@ def _run(scenario, expected: set[str]) -> None:
                 result = await client.call_tool(name, arguments)
                 (block,) = result.content
                 packet = json.loads(block.text)
-                # Only a failure carries a code; a reply names neither its tool nor success.
-                assert result.is_error is ('code' in packet) and not {'tool', 'ok'} & packet.keys(), packet
+                # Only a failure carries an error; a reply names neither its tool nor success.
+                assert result.is_error is ('error' in packet) and not {'tool', 'ok'} & packet.keys(), packet
                 used.add(name)
-                return packet
+                # Scenarios read a failure's code and guidance where the reply keeps them.
+                return {**packet, **packet['error']} if result.is_error else packet
 
             await scenario(call)
 

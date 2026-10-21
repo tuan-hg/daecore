@@ -60,10 +60,11 @@ def _through_middleware(tool_name: str, call):
 
 @pytest.fixture
 def unscreened(monkeypatch):
-    """These handlers take no published arguments, so no name is screened."""
+    """These handlers take no published arguments, so no name or value is screened."""
     from daecore.server import tool_requests
 
     monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_NAMES', {})
+    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_VALIDATION', {})
 
 
 def test_guarded_write_tool_leaves_one_completed_row(tmp_path, monkeypatch, unscreened) -> None:
