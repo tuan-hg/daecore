@@ -13,6 +13,63 @@ from tests._helpers.reranking import serving_reranker
 from tests.retrieval.test_searcher import searcher
 
 
+class _Counted:
+    """A serving session that reports a fixed query count and must never score."""
+
+    def __init__(self, tokens):
+        self.tokens = tokens
+
+    def query_window(self, _query):
+        return self.tokens, 128
+
+    def rerank(self, *_args, **_kwargs):  # pragma: no cover - counting never scores
+        raise AssertionError('the window check scored passages')
+
+
+@pytest.mark.parametrize('tokens', [128, 129])
+def test_a_serving_reranker_counts_the_query_before_search(monkeypatch, tokens):
+    lifetime = serving_reranker(monkeypatch, _Counted(tokens))
+    if tokens <= 128:
+        lifetime.check_query('a question it reads whole')
+        return
+    with pytest.raises(QueryWindowExceeded) as caught:
+        lifetime.check_query('a question it would cut')
+    assert (caught.value.model, caught.value.tokens, caught.value.limit) == ('reranker', 129, 128)
+
+
+def test_a_reranker_that_will_not_score_counts_nothing(monkeypatch):
+    class _Uncountable(_Counted):
+        def query_window(self, _query):  # pragma: no cover - must not be asked
+            raise AssertionError('counted a query no reranker will read')
+
+    lifetime = serving_reranker(monkeypatch, _Uncountable(500))
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
+    lifetime.check_query('the operator turned reranking off')
+
+
+def test_the_window_is_checked_before_any_search_work(monkeypatch):
+    from daecore.server.lifecycle import get_context
+    from daecore.server.reads import recall as recall_reads
+
+    snapshots = []
+
+    class _Refusing:
+        def check_query(self, _query):
+            raise QueryWindowExceeded(model='reranker', tokens=141, limit=128)
+
+    class _Searcher:
+        reranker = _Refusing()
+
+        def read_snapshot(self, **_kwargs):  # pragma: no cover - must not be reached
+            snapshots.append(True)
+            raise AssertionError('searched before the window check')
+
+    monkeypatch.setattr(get_context(), 'query_searcher', lambda: _Searcher())
+    with pytest.raises(QueryWindowExceeded):
+        recall_reads.search_channels('a long question', [('a long question', [.1])], result_type='memory')
+    assert snapshots == []
+
+
 class RegisteredRerankerBoundaryTests:
     @pytest.fixture(autouse=True)
     def _index_directory(self, tmp_path):

@@ -233,6 +233,13 @@ class LoraOnnxReranker:
             self._geometry.observe_budget(reading)
             self._budget_observed_at = _time.monotonic()
 
+    def query_window(self, query: str) -> tuple[int, int] | None:
+        """This query's content tokens and the registered limit, or None without a sequence profile."""
+        if self.sequence_profile is None:
+            return None
+        tokens = len(self.tokenizer.encode(query, add_special_tokens=False).ids)
+        return tokens, self.sequence_profile.query_content_tokens
+
     def _encode_query(self, query: str):
         """Encode and enforce the registered query-content envelope."""
 

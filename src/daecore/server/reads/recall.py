@@ -72,6 +72,8 @@ def search_channels(
             searcher = get_context().query_searcher()
             if searcher is None:
                 raise FileNotFoundError('the search index has not been built')
+            # Recall reads the whole question or refuses it before any search work.
+            searcher.reranker.check_query(query_text)
             with searcher.read_snapshot(
                 workspace_ids=resolved_scoping.workspace_ids if result_type != 'memory' else (),
                 include_memory=result_type != 'corpus',

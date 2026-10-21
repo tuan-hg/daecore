@@ -101,6 +101,15 @@ def test_query_boundary_does_not_change_passage_tokens(query_tokens: int) -> Non
     assert len(query_encoding.ids) == query_tokens
 
 
+def test_the_query_window_counts_what_scoring_reads() -> None:
+    instance = _envelope_only_reranker()
+
+    assert instance.query_window(_content(128)) == (128, RERANK_QUERY_CONTENT_TOKENS)
+    assert instance.query_window(_content(129)) == (129, RERANK_QUERY_CONTENT_TOKENS)
+    # The count agrees with scoring's own boundary: the longest window it reads whole.
+    assert len(instance._encode_query(_content(128)).ids) == 128
+
+
 def test_query_overflow_is_typed_before_pair_assembly() -> None:
     instance = _envelope_only_reranker()
 

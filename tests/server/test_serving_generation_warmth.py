@@ -36,6 +36,9 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
             return [[0.0] * 768 for _ in texts]
 
     class Reranker:
+        def query_window(self, _query):
+            return None  # No registered query envelope to count against.
+
         def rerank(self, _query, passages, **_kwargs):
             if _query == 'warmup retrieval query':
                 primes.append(threading.current_thread().name)

@@ -63,6 +63,8 @@ class _StubSearcher:
     """Records the channel spec the fused pass is asked to rank."""
 
     chunk_count = 8
+    # No reranker scores this ranking, so none counts the query.
+    reranker = SimpleNamespace(check_query=lambda _query: None)
 
     def __init__(
         self,
@@ -168,6 +170,9 @@ class _CountingReranker:
 
     def __init__(self):
         self.calls: list[list[str]] = []
+
+    def query_window(self, _query):
+        return None  # No registered query envelope to count against.
 
     def rerank(self, query, passages, batch_size=16):  # noqa: ARG002
         passages = list(passages)

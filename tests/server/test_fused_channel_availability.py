@@ -19,6 +19,9 @@ from tests._helpers.search_membership import membership_connection, memory_store
 
 
 class _StubSearcher:
+    # No reranker scores this ranking, so none counts the query.
+    reranker = SimpleNamespace(check_query=lambda _query: None)
+
     def __init__(self, *, corpus_rowids, memory_rowids, ranked):
         self._corpus = corpus_rowids
         self._memory = memory_rowids

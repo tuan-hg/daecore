@@ -297,6 +297,22 @@ class RerankerLifetime:
                 with self._lock:
                     self._active -= 1
 
+    def check_query(self, query: str) -> None:
+        """Refuse, before any search work, a query the reranker would read only in part.
+
+        Only a session that will score the query counts it: a profile without
+        a reranker, the operator's ``off`` and a degraded reranker read nothing.
+        The limit holds whatever the registered overflow action would do.
+        """
+        if not rerank_requested():
+            return
+        from daecore.inference.sequence_budget import QueryWindowExceeded
+
+        with self.session() as (session, _degradation):
+            window = session.query_window(query) if session is not None else None
+        if window is not None and window[0] > window[1]:
+            raise QueryWindowExceeded(model='reranker', tokens=window[0], limit=window[1])
+
     def failed(self, session, error: BaseException, *, context: str | None = None) -> RerankDegradation:
         """Count a failed session once, even when several active calls fail."""
         from daecore.inference.execution import accelerator_failure

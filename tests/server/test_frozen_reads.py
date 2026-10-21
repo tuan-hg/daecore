@@ -88,6 +88,9 @@ def frozen_world(monkeypatch):
         def __init__(self):
             self.calls = []
 
+        def query_window(self, _query):
+            return None  # No registered query envelope to count against.
+
         def rerank(self, query, passages, **_kwargs):
             texts = list(passages)
             self.calls.append((query, texts))
