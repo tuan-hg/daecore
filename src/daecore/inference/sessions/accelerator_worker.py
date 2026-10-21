@@ -614,7 +614,8 @@ class _WorkerClient:
             if seconds <= 0:
                 code = 'gpu_availability_timeout' if availability_limited else 'gpu_request_deadline'
                 raise AcceleratorError(code, provider=provider, operation=operation)
-            deadline = time.perf_counter() + seconds if math.isfinite(seconds) else None
+            started = time.perf_counter()
+            deadline = started + seconds if math.isfinite(seconds) else None
             call = _Call(operation, payload, maximum=maximum, start=start, generation=generation,
                          provider=provider, deadline=deadline, ticket=lease.identity, quiet=quiet)
             lease.retain()
@@ -632,9 +633,8 @@ class _WorkerClient:
             except BaseException:
                 lease.release()
                 raise
-            started = time.perf_counter()
             try:
-                call.done.wait(max(0., deadline - started) if deadline is not None else None)
+                call.done.wait(max(0., deadline - time.perf_counter()) if deadline is not None else None)
             except BaseException:
                 with call.lock:
                     call.abandoned = True
@@ -645,7 +645,11 @@ class _WorkerClient:
                 raise
             finally:
                 if operation in _MEMORY_PROBES and budget is not None:
-                    budget.wait_remaining = max(0., budget.wait_remaining - (time.perf_counter() - started))
+                    # A probe its availability wait ran out on has spent all of
+                    # it, even when the platform ends the wait slightly early.
+                    budget.wait_remaining = (
+                        0. if availability_limited and not call.done.is_set()
+                        else max(0., budget.wait_remaining - (time.perf_counter() - started)))
             with call.lock:
                 if not call.done.is_set():
                     call.abandoned = True
