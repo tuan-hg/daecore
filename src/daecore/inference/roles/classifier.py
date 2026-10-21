@@ -64,6 +64,7 @@ from daecore.inference.batch_geometry import (
     plan_batches,
 )
 from daecore.inference.execution import (
+    GPU_PROVIDERS,
     AcceleratorError,
     inference_batch,
     is_capacity_refusal,
@@ -73,7 +74,7 @@ from daecore.inference.execution import (
 from daecore.inference.hardware import CPU_PROVIDER
 from daecore.inference.profile import ModelRole
 from daecore.inference.roles import classifier_artifacts as artifacts
-from daecore.inference.sessions.accelerator_worker import create_resident_session
+from daecore.inference.sessions.accelerator_worker import create_resident_session, device_capacity
 from daecore.inference.sessions.locked_session import LockedSession
 from daecore.inference.sessions.provider_faults import (
     CAPACITY,
@@ -105,10 +106,13 @@ PREMISE_CHARS = 1100
 # row policy: an accelerated
 # one plans against the live device budget, the CPU one serves single rows.
 BATCH_SIZE = 48
-# How long a capacity refusal keeps an accelerated primary off before it is
-# tried again: long enough that the write path does not rebuild a session
-# per call while another application holds the device, short enough that a
-# freed device is back in use within a minute.
+# How often a primary moved off for capacity is re-checked. The check asks the
+# serving worker for free memory only and rebuilds nothing until the device can
+# hold the session and one full-length row, so a long call returns between batches.
+_RESTORE_CHECK_SECONDS = 5.0
+# How long a primary stays off when its circuit ledger cannot be read, or when
+# its device refuses it again within this hold of a restore attempt, so a
+# device whose free memory flickers cannot cost a rebuild every few seconds.
 _CAPACITY_HOLD_SECONDS = 60.0
 
 
@@ -329,14 +333,16 @@ class FacetClassifier:
         # and each planned native batch share one re-entrant lock. Planning,
         # tokenization, execution and recovery cannot cross a transition.
         # Release it between batches so callers can interleave. After a
-        # capacity refusal the primary is held off
-        # for a while so the write path does not rebuild an accelerated
-        # session on every call while another application holds the device.
+        # capacity refusal the primary is re-checked between batches and
+        # rebuilt only once its device has room, so no path rebuilds an
+        # accelerated session while another application holds the device.
         self._tier_lock = threading.RLock()
         self._session_peers = weakref.WeakSet((self,))
         self._session_key = None
         self._session_generation = 0
         self._primary_hold_until = 0.0
+        self._primary_contended = False
+        self._restore_attempted_at: float | None = None
         self._entail_idx: int | None = None
         self._version: str | None = (
             contract.classifier_version
@@ -681,9 +687,9 @@ class FacetClassifier:
         """Build on the current tier, falling through the tiers on a provider fault.
 
         Construction is governed like execution: a capacity refusal holds the
-        primary off for a while without counting an incident (the device is
-        contended, not faulty); any other provider fault counts one incident
-        on that tier; an input error and a failure on the CPU floor
+        primary off until its device has room, counting no incident (the
+        device is contended, not faulty); any other provider fault counts one
+        incident on that tier; an input error and a failure on the CPU floor
         propagate. Called under the transition lock.
         """
         from daecore.inference import profile as execution_profile
@@ -704,7 +710,7 @@ class FacetClassifier:
                     record_failure(exc)
                     raise
                 if kind == CAPACITY or isinstance(exc, AcceleratorError) and exc.temporary:
-                    self._hold_primary()
+                    self._hold_for_capacity()
                 else:
                     self._record_fault(circuits, lead, reason)
                 self._drop_session()
@@ -732,8 +738,45 @@ class FacetClassifier:
             self._hold_primary()
             return execution_profile.Decision(execution_profile.BLOCKED, 'unavailable', reason, -1)
 
-    def _hold_primary(self) -> None:
-        self._primary_hold_until = time.monotonic() + _CAPACITY_HOLD_SECONDS
+    def _hold_primary(self, seconds: float = _CAPACITY_HOLD_SECONDS) -> None:
+        self._primary_hold_until = time.monotonic() + seconds
+
+    def _hold_for_capacity(self) -> None:
+        """Hold off a primary whose device has no room, counting nothing.
+
+        It is re-checked within seconds, unless it was refused again within
+        a minute of a restore attempt: then it stays off for the full hold.
+        """
+        attempted = self._restore_attempted_at
+        flapping = attempted is not None and time.monotonic() - attempted < _CAPACITY_HOLD_SECONDS
+        self._primary_contended = True
+        self._hold_primary(_CAPACITY_HOLD_SECONDS if flapping else _RESTORE_CHECK_SECONDS)
+
+    def _primary_has_room(self) -> bool | None:
+        """Whether the primary's device can hold its session and one
+        full-length row now, read in the worker whose admission will judge
+        them; ``None`` when that cannot be measured. Nothing is built or
+        released, and no worker is started."""
+        assert self._tiers is not None
+        primary = self._tiers[0]
+        realization = self._realization_for(primary)
+        geometry = realization.geometry if realization is not None else None
+        if geometry is None or primary not in GPU_PROVIDERS:
+            return None
+        try:
+            reading = device_capacity(primary, self.model_dir / 'model.onnx')
+        except AcceleratorError as exc:
+            # The check is advisory and owns no deadline, like a session's own
+            # memory reading: a busy device or a spent allowance is checked
+            # again shortly, and with no worker to ask, room is unknown and the
+            # restore's own admission decides.
+            return False if exc.temporary else None
+        if reading is None:
+            return False  # nothing could be measured for this request
+        capacity, size = reading
+        if not capacity.known or size is None:
+            return None
+        return size + geometry.batch_bytes(1, geometry.max_tokens) <= capacity.available_bytes
 
     def _advance_tier(self, reason: str) -> bool:
         """Point at the next tier, announcing the fallthrough; False on the floor."""
@@ -764,33 +807,40 @@ class FacetClassifier:
         return True
 
     def _yield_for_capacity(self, reason: str) -> bool:
-        """Finish on the next tier after a refusal geometry cannot shrink.
+        """Continue on the next tier after a refusal geometry cannot shrink.
 
         Contention is not a provider fault: nothing is counted, the
-        fallthrough is announced, and the primary is retried after a hold.
-        Called under the transition lock.
+        fallthrough is announced, and the primary returns once its device
+        has room. Called under the transition lock.
         """
-        self._hold_primary()
+        self._hold_for_capacity()
         return self._fall_through(reason)
 
     def _maybe_restore_primary(self) -> None:
-        """Return to the primary tier when its circuit admits it and no
-        capacity hold stands."""
+        """Return to the primary tier when its circuit admits it, no hold
+        stands and, after a capacity refusal, its device has room again."""
         from daecore.inference import profile as execution_profile
 
         with self._tier_lock:
             if self._tiers is None or self._tier_index == 0 or self._session is None:
                 return
-            if time.monotonic() < self._primary_hold_until:
+            now = time.monotonic()
+            if now < self._primary_hold_until:
                 return
             primary = self._tiers[0]
             decision = self._provider_admission(execution_profile.default_circuits(), primary)
             if decision.use == execution_profile.BLOCKED:
                 return
+            if self._primary_contended and self._primary_has_room() is False:
+                self._hold_primary(_RESTORE_CHECK_SECONDS)
+                return
+            self._primary_contended = False
+            self._restore_attempted_at = now
             self._tier_index = 0
             self._drop_session()
             # A primary that cannot be rebuilt counts its fault and lands
-            # back on the tier that was serving, or an earlier one.
+            # back on the tier that was serving, or an earlier one; a
+            # refused build is held off again.
             self._build_on_current_tier()
 
     def _run_direct(
@@ -908,10 +958,11 @@ class FacetClassifier:
         CPU. A refused allocation halves that
         length's ceiling and re-plans everything still pending; a batch that
         ran like paged overflow halves the ceiling for everything still
-        pending; a single row the device refuses finishes the call on the
-        next tier. Whenever the session is replaced mid-call — a rebuild that
-        fell through, another thread's transition — the pending rows, the
-        faulted batch's included, are re-planned against the session now
+        pending; a single row the device refuses moves the call to the next
+        tier, which serves it until the primary's device has room again.
+        Whenever the session is replaced mid-call — a rebuild that fell
+        through, a restore, another thread's transition — the pending rows,
+        the faulted batch's included, are re-planned against the session now
         serving.
         """
         lengths: list[int] | None = None
@@ -942,6 +993,10 @@ class FacetClassifier:
             with self._admission():
                 if self._session is None:
                     self._load()
+                elif self._primary_contended:
+                    # A capacity move returns between batches; a provider
+                    # fault waits for a later call.
+                    self._maybe_restore_primary()
                 generation = self._session_generation
                 geometry = self._geometry
                 fixed_rows = self._fixed_rows
@@ -1013,8 +1068,9 @@ class FacetClassifier:
             if already_loaded and self._architecture in {
                 artifacts.ARCHITECTURE_DIRECT_MULTILABEL, artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS,
             }:
-                # A first construction that just fell through finishes on
-                # that tier; restoration belongs to a subsequent call.
+                # A first construction that just fell through is not rebuilt
+                # here: a fault waits for a later call, and a capacity move
+                # for room between batches.
                 self._maybe_restore_primary()
         if self._architecture in {
             artifacts.ARCHITECTURE_DIRECT_MULTILABEL,

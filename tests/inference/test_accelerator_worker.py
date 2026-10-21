@@ -283,6 +283,41 @@ def test_memory_budget_is_read_in_the_serving_worker_and_stale_proxies_cannot_re
         client.shutdown()
 
 
+def test_capacity_for_a_model_the_worker_does_not_hold_is_read_in_the_worker(monkeypatch, tmp_path):
+    """The restore probe reads the executor's device and the model's cost
+    there, and never starts a worker of its own."""
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    model = tmp_path / 'bundle' / 'model.onnx'
+    model.parent.mkdir()
+    model.write_bytes(b'graph' * 100)
+    client = worker._WorkerClient(worker_main=_memory_after_ready, start_timeout_sec=5.0)
+    monkeypatch.setattr(worker, '_CLIENT', client)
+    try:
+        with pytest.raises(worker.AcceleratorWorkerCrashed):
+            worker.device_capacity('CUDAExecutionProvider', model)
+        assert client._process is None
+        client._start_locked(deadline=time.perf_counter() + 5)
+        reading, estimate = worker.device_capacity('CUDAExecutionProvider', model)
+        assert int(reading.adapter) == client._process.pid != os.getpid()
+        assert reading.known and reading.daecore_bytes == 5000
+        assert estimate == model.stat().st_size, 'an unlearned model is estimated at its staged size'
+    finally:
+        client.shutdown()
+
+
+@pytest.mark.parametrize('change', [
+    {'surprise': True}, {'provider': 'CPUExecutionProvider'}, {'model_path': 'model.onnx'},
+])
+def test_capacity_probe_rejects_a_malformed_request_before_reading(monkeypatch, tmp_path, change):
+    from daecore.inference.memory_budget import MEMORY_BUDGET
+
+    monkeypatch.setattr(MEMORY_BUDGET, 'observe', lambda *_args, **_kwargs: pytest.fail('read before validation'))
+    message = {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1, 'operation': 'device_capacity',
+               'provider': 'CUDAExecutionProvider', 'model_path': str((tmp_path / 'model.onnx').resolve())}
+    with pytest.raises(ValueError):
+        worker._handle_worker_request({**message, **change}, sessions={})
+
+
 def test_native_child_crash_becomes_a_parent_exception() -> None:
     client = worker._WorkerClient(
         worker_main=_crash_after_ready,

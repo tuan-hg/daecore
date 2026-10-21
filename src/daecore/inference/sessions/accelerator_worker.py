@@ -46,7 +46,10 @@ from daecore.inference.execution import (
 )
 from daecore.subprocesses import windowless_spawn_context
 
-_PROTOCOL_SCHEMA = 7
+_PROTOCOL_SCHEMA = 8
+# Best-effort readings: bounded by, and charged to, the request's availability
+# allowance rather than its operation deadline.
+_MEMORY_PROBES = frozenset({'session_memory', 'device_capacity'})
 _START_TIMEOUT_SEC = 20.0
 _RELEASE_TIMEOUT_SEC = 2.0
 _SHUTDOWN_TIMEOUT_SEC = 2.0
@@ -412,6 +415,22 @@ def _handle_worker_request(
         reading = sessions[str(message['session_id'])].session.device_memory()
         return None if reading is None else asdict(reading)
 
+    if operation == "device_capacity":
+        required = {"schema", "request_id", "operation", "provider", "model_path"}
+        if set(message) != required:
+            raise ValueError("Accelerator device-capacity request has unexpected fields")
+        provider = _validate_providers([message["provider"]])[0]
+        model_path = Path(str(message["model_path"]))
+        if not model_path.is_absolute() or model_path.suffix.casefold() != ".onnx":
+            raise ValueError("Accelerator model path must name an absolute ONNX file")
+        from daecore.inference.memory_budget import MEMORY_BUDGET
+
+        capacity = MEMORY_BUDGET.observe(provider)
+        return {
+            'capacity': asdict(capacity),
+            'estimate_bytes': MEMORY_BUDGET.estimate(provider, model_path, adapter=capacity.adapter),
+        }
+
     if operation == "release_session":
         required = {"schema", "request_id", "operation", "session_id"}
         if set(message) != required:
@@ -588,7 +607,7 @@ class _WorkerClient:
             maximum = timeout_sec or NATIVE_OPERATION_SECONDS
             budget = request_budget()
             seconds = budget.operation_seconds(float('inf')) if budget is not None else float('inf')
-            availability_limited = (operation == 'session_memory' and budget is not None
+            availability_limited = (operation in _MEMORY_PROBES and budget is not None
                                     and budget.wait_remaining < seconds)
             if availability_limited:
                 seconds = budget.wait_remaining
@@ -625,14 +644,14 @@ class _WorkerClient:
                                  generation=completed[1])
                 raise
             finally:
-                if operation == 'session_memory' and budget is not None:
+                if operation in _MEMORY_PROBES and budget is not None:
                     budget.wait_remaining = max(0., budget.wait_remaining - (time.perf_counter() - started))
             with call.lock:
                 if not call.done.is_set():
                     call.abandoned = True
                     code = 'gpu_availability_timeout' if availability_limited else 'gpu_request_deadline'
                     raise AcceleratorError(code, provider=provider, operation=operation)
-                if budget is not None and operation != 'session_memory':
+                if budget is not None and operation not in _MEMORY_PROBES:
                     budget.wait_remaining = max(0., budget.wait_remaining - call.admission_wait)
                     if budget.batch_waits:
                         budget.batch_waits[-1]['wait_ms'] += call.admission_wait * 1000
@@ -1248,6 +1267,32 @@ def create_resident_session(
         return LockedSession(session, memory=memory, plan=plan)
 
 
+def device_capacity(provider: str, model_path: Path):
+    """The serving worker's capacity for a model it does not hold, and the
+    model's learned construction cost there.
+
+    Like a session's ``device_memory``, this reads the executor's device,
+    never the caller's DXGI budget or CUDA runtime, and starts no worker.
+    Returns ``(Capacity, estimate_bytes)``, or ``None`` when the request has
+    no measurement allowance left or the reply is malformed; worker and
+    admission failures propagate to the caller.
+    """
+    from daecore.inference.memory_budget import Capacity
+
+    budget = request_budget()
+    if budget is not None and budget.wait_remaining <= 0:
+        return None
+    result, _generation = _CLIENT.request(
+        'device_capacity', {'provider': provider, 'model_path': str(model_path)},
+        timeout_sec=NATIVE_OPERATION_SECONDS, start=False, provider=provider,
+    )
+    try:
+        estimate = result['estimate_bytes']
+        if estimate is not None and (type(estimate) is not int or estimate < 0):
+            return None
+        return Capacity(**result['capacity']), estimate
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def reset_accelerator_worker_for_tests() -> None:
@@ -1261,5 +1306,6 @@ __all__ = [
     "AcceleratorWorkerCrashed",
     "AcceleratorWorkerError",
     "create_resident_session",
+    "device_capacity",
     "reset_accelerator_worker_for_tests",
 ]

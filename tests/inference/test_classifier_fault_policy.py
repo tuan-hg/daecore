@@ -1,5 +1,6 @@
 """The classifier's provider-fault policy: one retry, then fallthrough, then recovery by campaign."""
 import threading
+import time
 import weakref
 
 import pytest
@@ -56,6 +57,8 @@ def _classifier(
     classifier._tier_lock = threading.RLock()
     classifier._session_generation = 1
     classifier._primary_hold_until = 0.0
+    classifier._primary_contended = False
+    classifier._restore_attempted_at = None
 
     def build():
         tier = classifier._tiers[classifier._tier_index]
@@ -285,9 +288,16 @@ def test_cold_classify_does_not_restore_the_provider_that_just_failed_constructi
     assert circuits.decide(ROLE, CUDA).use == execution_profile.BLOCKED
 
 
-def test_a_device_with_no_room_for_the_session_is_contention_not_a_fault(monkeypatch, circuits):
+def test_a_device_with_no_room_for_the_session_is_contention_not_a_fault(monkeypatch, circuits, tmp_path):
+    from tests._helpers.memory_capacity import capacity
+
     rebuilds: list = []
     classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds, capacity_builds={CUDA})
+    classifier._realizations = classifier_artifacts.CLASSIFIER_BUNDLE.realizations
+    classifier.model_dir = tmp_path
+    free = [100 << 20]
+    # The worker that would serve the primary reports its room.
+    monkeypatch.setattr(cc, 'device_capacity', lambda provider, _path: (capacity(free[0], provider=provider), 1 << 30))
     classifier._session = None
     classifier._build_on_current_tier()
     assert classifier._lead_provider == CPU
@@ -296,10 +306,61 @@ def test_a_device_with_no_room_for_the_session_is_contention_not_a_fault(monkeyp
     # The hold keeps the primary off: nothing moves until it lapses.
     classifier._maybe_restore_primary()
     assert classifier._tier_index == 1
+    # A lapsed hold reads free memory only: a device still short of room
+    # rebuilds nothing and is checked again within seconds.
     classifier._primary_hold_until = 0.0
+    classifier._maybe_restore_primary()
+    assert classifier._tier_index == 1 and rebuilds == [CUDA, CPU]
+    assert 0 < classifier._primary_hold_until - time.monotonic() <= cc._RESTORE_CHECK_SECONDS
+    classifier._primary_hold_until = 0.0
+    free[0] = 6 << 30
     monkeypatch.setattr(classifier, '_build_session', lambda: rebuilds.append('restored'))
     classifier._maybe_restore_primary()
     assert classifier._tier_index == 0 and rebuilds[-1] == 'restored'
+
+
+@pytest.mark.parametrize(('answer', 'expected'), [
+    ('no worker', 'restored'),
+    ('busy', 'held'),
+    ('no allowance', 'held'),
+    ('deadline', 'held'),
+])
+def test_an_unanswered_room_check_rebuilds_only_when_no_worker_can_answer(
+    monkeypatch, circuits, tmp_path, answer, expected,
+):
+    """With no worker to ask, room is unknown and the restore's own admission
+    decides. A busy device, or a request with nothing left to measure with, is
+    checked again shortly: the check is advisory, so even an expiry reported as
+    the request's deadline never aborts the call it serves."""
+    from daecore.inference.execution import AcceleratorError
+    from daecore.inference.sessions.accelerator_worker import AcceleratorWorkerCrashed
+
+    rebuilds: list = []
+    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilds, capacity_builds={CUDA})
+    classifier._realizations = classifier_artifacts.CLASSIFIER_BUNDLE.realizations
+    classifier.model_dir = tmp_path
+    classifier._session = None
+    classifier._build_on_current_tier()
+    outcomes = {
+        'no worker': AcceleratorWorkerCrashed(exit_code=None, operation='device_capacity'),
+        'busy': AcceleratorError('gpu_queue_timeout'),
+        'no allowance': None,
+        'deadline': AcceleratorError('gpu_request_deadline'),
+    }
+
+    def device_capacity(_provider, _path):
+        if isinstance(outcomes[answer], Exception):
+            raise outcomes[answer]
+        return outcomes[answer]
+
+    monkeypatch.setattr(cc, 'device_capacity', device_capacity)
+    monkeypatch.setattr(classifier, '_build_session', lambda: rebuilds.append('restored'))
+    classifier._primary_hold_until = 0.0
+    classifier._maybe_restore_primary()
+    assert rebuilds == [CUDA, CPU, *(['restored'] if expected == 'restored' else [])]
+    assert classifier._tier_index == (0 if expected == 'restored' else 1)
+    if expected == 'held':
+        assert 0 < classifier._primary_hold_until - time.monotonic() <= cc._RESTORE_CHECK_SECONDS
 
 
 def test_the_floor_cannot_be_built_propagates_the_construction_error(monkeypatch, circuits):

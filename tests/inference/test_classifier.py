@@ -119,6 +119,8 @@ class OnnxConstructionBoundaryTests:
             classifier._tier_lock = threading.RLock()
             classifier._session_generation = 0
             classifier._primary_hold_until = 0.0
+            classifier._primary_contended = False
+            classifier._restore_attempted_at = None
             classifier._realizations = classifier_artifacts.CLASSIFIER_BUNDLE.realizations
             classifier._fixed_rows = None
             with (

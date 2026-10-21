@@ -6,8 +6,10 @@ bucket the moment the device refuses it or pages it, and never silently
 drops or duplicates a row.
 """
 import threading
+import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -70,6 +72,9 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
     classifier._tier_lock = threading.RLock()
     classifier._session_generation = 1
     classifier._primary_hold_until = 0.0
+    classifier._primary_contended = False
+    classifier._restore_attempted_at = None
+    classifier.model_dir = Path('classifier-under-test')
     classifier._geometry = SessionGeometry(GEOMETRY, None if budget_mib is None else _reading(budget_mib))
     classifier._realizations = classifier_artifacts.CLASSIFIER_BUNDLE.realizations
     classifier._fixed_rows = None
@@ -327,6 +332,108 @@ def test_a_single_refused_row_finishes_the_call_on_the_next_tier_without_an_inci
     assert classifier._primary_hold_until > 0
     assert execution_profile.default_circuits().snapshot_all() == {}
     assert 'falls through CUDAExecutionProvider -> CPUExecutionProvider' in capsys.readouterr().err
+
+
+class _ContendedDevice:
+    """The primary's device as the worker reports it, on a test clock.
+
+    Each row the CPU floor answers advances the clock two seconds, so one
+    long call spans a held primary's re-check interval. ``room`` is what the
+    worker reports; while ``refuse`` holds, CUDA raises ``fault`` for any row.
+    """
+
+    def __init__(self, monkeypatch, classifier):
+        self.classifier = classifier
+        self.now = 1_000.0
+        self.room = False
+        self.refuse = True
+        self.fault = RuntimeError('CUDA out of memory')
+        self.checks: list[float] = []
+        self.answered: list[tuple[str, int]] = []
+        self.on_floor_row = lambda rows: None
+        monkeypatch.setattr(cc, 'time', SimpleNamespace(monotonic=lambda: self.now, perf_counter=time.perf_counter))
+        monkeypatch.setattr(cc, 'device_capacity', self._device_capacity)
+
+    def _device_capacity(self, provider, model_path):
+        assert provider == 'CUDAExecutionProvider'
+        assert model_path == self.classifier.model_dir / 'model.onnx'
+        self.checks.append(self.now)
+        return capacity(6 << 30 if self.room else 100 * MIB, provider=provider), 1 << 30
+
+    def direct_probs(self, batch):
+        provider = self.classifier._lead_provider
+        if provider == 'CUDAExecutionProvider' and self.refuse:
+            raise self.fault
+        self.answered.append((provider, len(batch)))
+        if provider == 'CPUExecutionProvider':
+            self.now += 2.0
+            self.on_floor_row(self.served('CPUExecutionProvider'))
+        return [[0.1, 0.2, 0.3, 0.4, 0.5] for _ in batch]
+
+    def served(self, provider: str) -> int:
+        return sum(rows for lead, rows in self.answered if lead == provider)
+
+
+def test_a_long_call_returns_to_the_primary_once_its_device_has_room(monkeypatch):
+    """A primary moved off for capacity is re-checked between batches by
+    free memory alone and rebuilt once its device can hold it, so a long
+    call stays on the floor only while the contention lasts."""
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256, rebuilt_budget_mib=7256)
+    device = _ContendedDevice(monkeypatch, classifier)
+
+    def contention_clears(rows):
+        if rows == 5:
+            device.room, device.refuse = True, False
+
+    device.on_floor_row = contention_clears
+    texts = ['x' * 768] * 24
+    posteriors = [{} for _ in texts]
+    classifier._classify_planned(texts, device.direct_probs, posteriors, None)
+    assert classifier.builds == ['CPUExecutionProvider', 'CUDAExecutionProvider']
+    # Refused at t=1000, then checked every five seconds: no room at 1006,
+    # room at 1012, with nothing rebuilt in between.
+    assert device.checks == [1006.0, 1012.0]
+    assert device.served('CPUExecutionProvider') == 6
+    assert device.served('CUDAExecutionProvider') == len(texts) - 6
+    assert all(posteriors)
+    assert classifier._tier_index == 0
+    assert execution_profile.default_circuits().snapshot_all() == {}
+
+
+def test_a_primary_refused_again_soon_after_returning_stays_off_for_a_minute(monkeypatch):
+    """Free memory can read high while the device still refuses a row; the
+    second refusal holds the primary off for a minute, not one re-check
+    interval, so a flickering device cannot cost a rebuild every few seconds."""
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256, rebuilt_budget_mib=7256)
+    device = _ContendedDevice(monkeypatch, classifier)
+    device.room = True
+
+    def refuses_until_second_fallthrough(_rows):
+        device.refuse = len(classifier.builds) < 3
+
+    device.on_floor_row = refuses_until_second_fallthrough
+    texts = ['x' * 768] * 40
+    posteriors = [{} for _ in texts]
+    classifier._classify_planned(texts, device.direct_probs, posteriors, None)
+    assert classifier.builds == ['CPUExecutionProvider', 'CUDAExecutionProvider'] * 2
+    # Restored at 1006 and refused at once; the next check waits until 1066.
+    assert device.checks == [1006.0, 1066.0]
+    assert all(posteriors)
+    assert execution_profile.default_circuits().snapshot_all() == {}
+
+
+def test_a_faulting_primary_is_not_restored_within_the_call(monkeypatch):
+    """A provider fault is the circuit's to retry at a later call: time on
+    the floor never rebuilds the faulting tier mid-call, whatever its room."""
+    classifier = _planned_classifier(monkeypatch, budget_mib=7256)
+    device = _ContendedDevice(monkeypatch, classifier)
+    device.room = True
+    device.fault = RuntimeError('Could not find an implementation for GatherElements')
+    texts = ['x' * 768] * 40
+    classifier._classify_planned(texts, device.direct_probs, [{} for _ in texts], None)
+    assert classifier.builds == ['CPUExecutionProvider']
+    assert device.checks == []
+    assert device.served('CPUExecutionProvider') == len(texts)
 
 
 def test_a_refused_row_on_the_floor_propagates(monkeypatch):
