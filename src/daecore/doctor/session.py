@@ -36,7 +36,6 @@ from daecore.doctor.contracts import (
 )
 from daecore.doctor.guidance import action_for_reason
 from daecore.doctor.identity import SubjectIdentity
-from daecore.doctor.render import progress_factory
 from daecore.doctor.results import summarize_checks
 from daecore.doctor.runner import CampaignRunner
 from daecore.doctor.store import ReceiptStore
@@ -149,10 +148,14 @@ def run_doctor(
     *,
     home_dir: Path | str | None = None,
     config_override: Any | None = None,
-    show_progress: bool = True,
+    progress_factory: Any | None = None,
     scratch_root: Path | str | None = None,
 ) -> DoctorResult:
-    """Run every available required proof under one pinned observation lease."""
+    """Run every available required proof under one pinned observation lease.
+
+    ``progress_factory`` is the runner's live progress, such as the CLI's
+    :class:`~daecore.doctor.render.CheckProgress`.
+    """
     started_monotonic = time.monotonic()
     started_at = datetime.now(UTC)
     home = resolve_assurance_home(home_dir, config_override)
@@ -224,7 +227,7 @@ def run_doctor(
             scratch_capacity=lambda: _scratch_capacity(scratch_root),
             unavailable=provider_set.unavailable, blocker=blocker,
         )
-        return runner.run(progress_factory=progress_factory() if show_progress else None)
+        return runner.run(progress_factory=progress_factory)
 
 
 __all__ = ["run_doctor"]

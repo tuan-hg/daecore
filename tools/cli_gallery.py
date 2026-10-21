@@ -97,10 +97,24 @@ def status():
 
 
 def doctor():
-    from daecore.doctor.render import render_human
+    from dataclasses import replace
+
+    from daecore.doctor.contracts import DoctorVerdict
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.render import TITLE, render_human
     from tests._helpers.doctor import doctor_result
 
-    render_human(doctor_result())
+    checks = tuple(check for area in doctor_result().areas for check in area.checks)
+    seconds = {check.check_id: 0.4 for check in checks}
+    # Every check passes; then a check that could not run, with its fix.
+    unavailable = tuple(
+        replace(check, verdict=DoctorVerdict.FAILED, available=False, reason_code='model_probe_unavailable',
+                action=action_for_reason('model_probe_unavailable'))
+        if check.check_id == 'models.inference.health' else check
+        for check in checks)
+    for result in (doctor_result(), doctor_result(checks=unavailable)):
+        with term.lifecycle(TITLE, stream=sys.stdout) as rail:
+            render_human(result, rail=rail, stream=sys.stdout, seconds=seconds)
 
 
 def preview():

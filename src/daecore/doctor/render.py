@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 from collections.abc import Iterable, Mapping
 
 from daecore import term
@@ -16,6 +17,15 @@ from daecore.doctor.contracts import (
 )
 from daecore.term.safety import safe_text
 
+TITLE = 'Checking Daecore'
+# Each area settles as one rail row; its problems sit beneath it.
+_AREA_ROWS = {
+    AreaPresentation.PASS: ('ok', None),
+    AreaPresentation.ATTENTION: ('warn', 'needs attention'),
+    AreaPresentation.FAILED: ('fail', 'failed'),
+    AreaPresentation.UNVERIFIED: ('warn', 'could not run'),
+    AreaPresentation.NOT_APPLICABLE: ('skip', 'not applicable'),
+}
 # Guidance that is only "Run `command`." reads as the bare command on a fix: line.
 _SINGLE_COMMAND = re.compile(r'Run `([^`]+)`\.')
 _PRESENTATION = {
@@ -370,57 +380,109 @@ def tally(areas: Iterable[AreaResult]) -> str:
     attention = sum(check.verdict is DoctorVerdict.ATTENTION for check in checks)
     inapplicable = sum(check.verdict is DoctorVerdict.NOT_APPLICABLE for check in checks)
     parts = [f'{passed} passed'] if passed else []
-    for count, label in ((failed, 'failed'), (unavailable, 'unavailable'),
+    for count, label in ((failed, 'failed'), (unavailable, 'could not run'),
                          (attention, 'need attention'), (inapplicable, 'not applicable')):
         if count:
             parts.append(f'{count} {label}')
     return ' · '.join(parts)
 
 
-def progress_factory(stream=None):
-    """Return a total-aware factory for Doctor's one scoped live row."""
-    output = stream or sys.stderr
+class CheckProgress:
+    """Doctor's live row: the loader names what Doctor is doing throughout.
 
-    def create(total: int):
-        return term.Progress(
-            "Diagnosing . . .",
-            total,
-            stream=output,
-            gradient=("#3B82F6", "#22D3EE"),
-        )
+    The command shows the preparation before the first check; the runner then
+    names each check as it starts, with the size a check measured in bytes
+    reads, and the results are saved after the last. A check's time runs until
+    the next one starts, kept by health id for the area rows.
+    """
 
-    return create
+    def __init__(self, stream=None) -> None:
+        self._stream = stream or sys.stdout
+        self.seconds: dict[str, float] = {}
+        self._task = None
+        self._plan = None
+        self._current: str | None = None
+        self._started = 0.0
+
+    def __call__(self, _total: int) -> CheckProgress:
+        # The runner's progress factory: this one live row serves every check.
+        return self
+
+    def __enter__(self) -> CheckProgress:
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._end_check()
+        self.phase('Saving the results')
+
+    def phase(self, label: str | None) -> None:
+        """Show ``label`` on the loader in place of what it showed; None clears it."""
+        if self._task is not None:
+            task, self._task = self._task, None
+            task.stop()
+        if label is not None:
+            self._task = term.task(label, stream=self._stream)
+            self._task.__enter__()
+
+    def begin(self, health, plan) -> None:
+        self._end_check()
+        self._current, self._plan, self._started = health.health_id, plan, time.monotonic()
+        self.phase(_action(plan.action))
+        if plan.work_unit == 'bytes':
+            self._task.set_note(term.format_bytes(plan.work_units))
+
+    def set_note(self, note: str) -> None:
+        if self._current is not None:
+            self._task.set_note(_action(note))
+
+    def update(self, done: int) -> None:
+        if self._current is not None and self._plan.work_unit == 'bytes':
+            self._task.set_note(f'{term.format_bytes(done)} of {term.format_bytes(self._plan.work_units)}')
+
+    def _end_check(self) -> None:
+        if self._current is not None:
+            self.seconds[self._current] = time.monotonic() - self._started
+            self._current = None
 
 
-def render_human(result: DoctorResult, *, verbose: bool = False, stream=None) -> None:
+def _action(text: str) -> str:
+    """A check's action as a live label: ``Checking X . . .`` reads ``Checking X``."""
+    return str(text or '').removesuffix('. . .').strip()
+
+
+def render_human(result: DoctorResult, *, rail, verbose: bool = False, stream=None,
+                 seconds: Mapping[str, float] | None = None) -> None:
+    """Close Doctor's rail: each area with its time, problems beneath it, then the counts.
+
+    ``rail`` is the rail the checks ran in, or a child flow inside another
+    command's rail, which keeps that command's verdict. ``seconds`` maps each
+    check to the time :class:`CheckProgress` measured.
+    """
     output = stream or sys.stdout
-    width = term.term_width(output)
-    term.header("Daecore Doctor", stream=output)
-    labels = {
-        AreaPresentation.PASS: ('ok', ''),
-        AreaPresentation.ATTENTION: ('warn', 'needs attention'),
-        AreaPresentation.FAILED: ('fail', 'failed'),
-        AreaPresentation.UNVERIFIED: ('warn', 'unavailable'),
-        AreaPresentation.NOT_APPLICABLE: ('skip', 'not applicable'),
-    }
+    seconds = seconds or {}
+    # The rail's connector takes the first column of each problem line.
+    width = term.term_width(output) - 1
+    connector = term.style(term.glyph('│', output), 'dim', stream=output)
     for area in result.areas:
-        status, detail = labels[area.presentation]
-        term.report([(status, area.name, detail)], stream=output)
+        status, detail = _AREA_ROWS[area.presentation]
+        spent = sum(seconds.get(check.check_id, 0.0) for check in area.checks)
+        term.step(status, area.name, detail=detail, elapsed=term._fmt_secs(spent) if spent else None,
+                  persistent=True, stream=output)
         for check in area.checks:
             if not verbose and check.verdict in {DoctorVerdict.PASS, DoctorVerdict.NOT_APPLICABLE}:
                 continue
-            lines = check_lines(check, width=width, verbose=verbose,
-                                stream=output)
+            lines = check_lines(check, width=width, verbose=verbose, stream=output)
             if lines:
-                term.block('\n'.join(lines), stream=output, styled=True)
+                term.block('\n'.join(connector + line for line in lines), stream=output, styled=True)
     if verbose and result.diagnostics:
         for name in ('findings', 'repairs', 'breaches'):
             for item in result.diagnostics.get(name, ()):
                 text = ' · '.join(str(item[key]) for key in ('name', 'recipe', 'issue_key', 'state', 'reason_code')
                                    if item.get(key) is not None)
-                term.step('info', name.rstrip('s'), detail=text, stream=output)
+                term.step('info', name.rstrip('s'), detail=text, persistent=True, stream=output)
         if result.diagnostics.get('truncated'):
-            term.step('info', 'Diagnostic context is limited to 20 entries per section', stream=output)
+            term.step('info', 'Diagnostic context is limited to 20 entries per section', persistent=True,
+                      stream=output)
     if result.blocker is not None:
         term.panel(
             "Blocked evidence",
@@ -441,13 +503,9 @@ def render_human(result: DoctorResult, *, verbose: bool = False, stream=None) ->
     status = "fail" if result.blocker else summary_status(
         result.areas, result.verdict, completed=result.completed,
     )
-    term.summary(
-        " · ".join(parts),
-        elapsed=term._fmt_secs(result.duration_ms / 1000),
-        ok={"warn": None, "ok": True, "fail": False}[status],
-        stream=output,
-    )
+    rail.finish({'ok': 'complete', 'warn': 'partial', 'fail': 'failed'}[status],
+                title=' · '.join(part for part in parts if part) or None)
 
 
-__all__ = ['check_lines', 'detail_for_counts', 'message_for_reason', 'summary_status',
-           'tally', 'progress_factory', 'render_human']
+__all__ = ['TITLE', 'CheckProgress', 'check_lines', 'detail_for_counts', 'message_for_reason',
+           'summary_status', 'tally', 'render_human']

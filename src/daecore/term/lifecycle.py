@@ -258,7 +258,11 @@ class LifecycleRail:
         return _wrap_row(body, live_width(self._s), prefix=self._live_prefix(), hang=self._live_prefix())
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
-        if not self._live or self._display_state() is None or self._suspended:
+        if not self._live or self._suspended:
+            return
+        if self._display_state() is None:
+            # A rail with no stage shows nothing once its last activity ends.
+            self._stop_live_row()
             return
         description, detail = self._display_state()
         if self._rich is None:
@@ -549,7 +553,11 @@ class ChildFlow:
 
     def _set_live_state(self, *, reset_clock: bool = False) -> None:
         state = self._display_state()
-        if not self._live or state is None or self._suspended:
+        if not self._live or self._suspended:
+            return
+        if state is None:
+            # Nothing runs once the last activity ends; no finished row stays.
+            self._stop_live_row()
             return
         label, detail = state
         if self._rich is None:

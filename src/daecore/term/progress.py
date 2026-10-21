@@ -210,24 +210,6 @@ def _bar(done: int, total: int, width: int, *, stream=None) -> str:
     return f"[{'#' * filled}{'.' * (width - filled)}]"
 
 
-def _cells(done: int, total: int, width: int, *, stream=None, gradient=None) -> str:
-    """Bar cells; the Doctor gradient tints the fill only on a color UTF-8 TTY."""
-    if gradient is None or not use_color(stream) or not use_unicode(stream):
-        return _bar(done, total, width, stream=stream)
-    frac = max(0.0, min(1.0, (done / total) if total > 0 else 0.0))
-    whole = min(width, int(round(frac * width)))
-    begin = tuple(int(gradient[0][index:index + 2], 16) for index in (1, 3, 5))
-    end = tuple(int(gradient[1][index:index + 2], 16) for index in (1, 3, 5))
-    denominator = max(1, width - 1)
-    filled = ''.join(
-        '\x1b[38;2;{};{};{}m'.format(*(round(a + (b - a) * index / denominator)
-                                      for a, b in zip(begin, end, strict=True)))
-        + _BAR_FILLED
-        for index in range(whole)
-    )
-    return (filled + '\x1b[0m' if whole else '') + style(_BAR_EMPTY * (width - whole), 'dim', stream=stream)
-
-
 def _bar_row(
     label: str,
     done: int,
@@ -240,7 +222,6 @@ def _bar_row(
     note: str = '',
     elapsed: str = '',
     stream=None,
-    gradient=None,
 ) -> str:
     """Operation and timing first; measured work and notes wrap without loss."""
     dot = glyph('·', stream)
@@ -254,7 +235,7 @@ def _bar_row(
     inline_cells = room - _visible_len(header) - len(meta) - 4 - extra
     inline = inline_cells >= 6
     cells = max(6, min(cells, inline_cells if inline else room - len(meta) - 2 - extra))
-    measured = (_cells(done, total, cells, stream=stream, gradient=gradient)
+    measured = (_bar(done, total, cells, stream=stream)
                 + '  ' + style(meta, 'dim', stream=stream))
     lead = style(prefix, 'dim', stream=stream)
 
@@ -277,7 +258,6 @@ def _start_rich_bar(
     width: int,
     *,
     prefix: str = ' ',
-    gradient: tuple[str, str] | None = None,
 ):
     """A transient Rich region drawing :func:`_bar_row`.
 
@@ -298,7 +278,7 @@ def _start_rich_bar(
                 str(task.description), int(task.completed), int(task.total or 0),
                 width=rp.console.width, cells=width, prefix=prefix,
                 eta=str(task.fields.get('eta') or ''), note=str(task.fields.get('note') or ''),
-                elapsed=_fmt_secs(task.elapsed or 0.0), stream=stream, gradient=gradient,
+                elapsed=_fmt_secs(task.elapsed or 0.0), stream=stream,
             )
             return Text.from_ansi(row, no_wrap=True)
 
@@ -333,7 +313,6 @@ class Progress:
         eta_min_updates: int = 3,
         show_eta: bool = True,
         work_total: int | None = None,
-        gradient: tuple[str, str] | None = None,
     ) -> None:
         # Call sites disagree on whether to pre-indent the label; the register
         # owns the margin, so normalize once and every tier renders the same
@@ -352,19 +331,6 @@ class Progress:
         self.eta_min_elapsed = max(0.0, float(eta_min_elapsed))
         self.eta_min_updates = max(1, int(eta_min_updates))
         self.show_eta = bool(show_eta)
-        if gradient is not None and (
-            not isinstance(gradient, tuple)
-            or len(gradient) != 2
-            or any(
-                not isinstance(color, str)
-                or len(color) != 7
-                or not color.startswith('#')
-                or any(character not in '0123456789abcdefABCDEF' for character in color[1:])
-                for color in gradient
-            )
-        ):
-            raise ValueError('progress gradient must contain two #RRGGBB colors')
-        self.gradient = gradient
         self._start = time.monotonic()
         self._last_render = 0.0
         self._last_frame_key: tuple[int, str, int] | None = None
@@ -556,8 +522,6 @@ class Progress:
             # The margin matches static rows: the rail connector when borrowed.
             prefix = self._rail._live_prefix() if self._borrowed_live else ' '
             rich_options = {'prefix': prefix}
-            if self.gradient is not None:
-                rich_options['gradient'] = self.gradient
             self._rich = _start_rich_bar(
                 self.stream,
                 self.label,

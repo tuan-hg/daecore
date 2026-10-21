@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import time
+from contextlib import nullcontext
 
 from daecore import exit_codes, term
 from daecore.cli import data
@@ -61,57 +62,62 @@ def render_admission_refusal(args, refusal) -> int:
             action=refusal.recovery_action,
         )
     else:
-        term.header("Daecore Doctor", stream=sys.stdout)
-        term.step(
-            "warn",
-            "Complete diagnosis is unavailable",
-            detail=f"{refusal.reason}; owner: {owner}",
-            stream=sys.stdout,
-        )
-        if refusal.recovery_action:
+        from daecore.doctor.render import TITLE
+
+        with term.lifecycle(TITLE, stream=sys.stdout) as rail:
             term.step(
-                "info",
-                "Action",
-                detail=refusal.recovery_action,
+                "warn",
+                "Complete diagnosis is unavailable",
+                detail=f"{refusal.reason}; owner: {owner}",
+                fix=refusal.recovery_action,
                 stream=sys.stdout,
             )
-        term.summary("Diagnosis incomplete", ok=None, stream=sys.stdout)
+            rail.finish("partial", title="Diagnosis incomplete")
     return exit_codes.FAILED
 
 
 def cmd_doctor(args, *, config_override=None) -> int:
     """Run all applicable checks and render their one completed result."""
     from daecore.doctor.contracts import ScanCompleteness
-    from daecore.doctor.render import render_human
+    from daecore.doctor.render import TITLE, CheckProgress, render_human
     from daecore.doctor.session import run_doctor
     from daecore.status.snapshot import setup_absent
 
     machine = bool(getattr(args, 'json', False))
-    if setup_absent():
-        # Every check would only restate that setup has not run.
-        missing = 'Daecore is not set up for this account yet'
+    # One rail carries the live check, each area's row and the counted verdict.
+    with nullcontext() if machine else term.lifecycle(TITLE, stream=sys.stdout) as rail:
+        if setup_absent():
+            # Every check would only restate that setup has not run.
+            missing = 'Daecore is not set up for this account yet'
+            if machine:
+                emit_failure(RuntimeError(missing), duration_ms=0, reason_code='not_set_up',
+                             owner='setup', action='daecore setup')
+            else:
+                term.precondition(missing, 'setup', stream=sys.stdout)
+                rail.finish('failed', title='Nothing was checked')
+            return exit_codes.FAILED
+        started = time.monotonic()
+        progress = None if machine else CheckProgress(sys.stdout)
+        if progress is not None:
+            progress.phase('Preparing the checks')
+        try:
+            result = run_doctor(config_override=config_override, progress_factory=progress)
+        except Exception as exc:  # noqa: BLE001 - one truthful CLI result boundary
+            duration_ms = round((time.monotonic() - started) * 1000)
+            if machine:
+                emit_failure(exc, duration_ms=duration_ms)
+            else:
+                progress.phase(None)
+                rail.finish('failed', title='Diagnosis did not complete', detail=str(exc))
+            return exit_codes.FAILED
+        finally:
+            if progress is not None:
+                progress.phase(None)
         if machine:
-            emit_failure(RuntimeError(missing), duration_ms=0, reason_code='not_set_up',
-                         owner='setup', action='daecore setup')
+            data.emit_json(result.as_dict(), stream=sys.stdout)
         else:
-            term.header('Daecore Doctor', stream=sys.stdout)
-            term.precondition(missing, 'setup', stream=sys.stdout)
-        return exit_codes.FAILED
-    started = time.monotonic()
-    try:
-        result = run_doctor(config_override=config_override, show_progress=not machine)
-    except Exception as exc:  # noqa: BLE001 - one truthful CLI result boundary
-        duration_ms = round((time.monotonic() - started) * 1000)
-        if machine:
-            emit_failure(exc, duration_ms=duration_ms)
-        else:
-            term.header('Daecore Doctor', stream=sys.stdout)
-            term.step('fail', 'Diagnosis did not complete', detail=str(exc), stream=sys.stdout)
-        return exit_codes.FAILED
-    if machine:
-        data.emit_json(result.as_dict(), stream=sys.stdout)
-    else:
-        render_human(result, verbose=bool(getattr(args, 'verbose', False)), stream=sys.stdout)
+            render_human(result, rail=rail, verbose=bool(getattr(args, 'verbose', False)), stream=sys.stdout,
+                         seconds=progress.seconds)
     if (result.scan.completeness is ScanCompleteness.INTERRUPTED and result.blocker
             and result.blocker['reason_code'] == 'operator_interrupted'):
         return exit_codes.INTERRUPTED

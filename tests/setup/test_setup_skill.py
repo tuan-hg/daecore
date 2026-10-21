@@ -106,7 +106,7 @@ def test_doctor_checks_shared_guidance_without_a_selected_host(no_detected_hosts
     skill_files()[0].unlink()
     with yield_operation_admission():
         with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI):
-            result = run_doctor(show_progress=False)
+            result = run_doctor()
     check = next(check for area in result.areas for check in area.checks if check.check_id == 'host.integrations.health')
     assert check.available
     assert check.reason_code == 'host_integration_drift'

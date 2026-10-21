@@ -43,7 +43,7 @@ def test_command_routes_machine_output_without_repair_controls(monkeypatch, caps
     args = argparse.Namespace(json=True, verbose=False)
 
     assert cmd_doctor(args) == exit_codes.FAILED
-    assert calls[0] == {"config_override": None, "show_progress": False}
+    assert calls[0] == {"config_override": None, "progress_factory": None}
     payload = json.loads(capsys.readouterr().out)
     assert payload['verdict'] == 'failed'
     assert payload['command'] == 'doctor' and 'ok' not in payload

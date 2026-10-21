@@ -414,7 +414,6 @@ class CampaignRunner:
                 if progress_factory is not None and total_work > 0
                 else nullcontext(None)
             )
-            completed_work = 0
             with progress_context as progress:
                 for health in ordered:
                     if health.health_id in records:
@@ -423,7 +422,7 @@ class CampaignRunner:
                     plan = plans[health.health_id]
                     local_done = 0
                     if progress is not None:
-                        progress.set_note(plan.action)
+                        progress.begin(health, plan)
 
                     def advance(
                         done: int,
@@ -431,17 +430,17 @@ class CampaignRunner:
                         *,
                         _work_units: int = plan.work_units,
                     ) -> None:
-                        nonlocal completed_work, local_done
+                        nonlocal local_done
                         if isinstance(done, bool) or not isinstance(done, int):
                             raise ValueError("provider progress must use integer work units")
                         if done < local_done or done > _work_units:
                             raise ValueError("provider progress left its measured work bound")
-                        completed_work += done - local_done
                         local_done = done
                         if progress is not None:
                             if action is not None:
                                 progress.set_note(action)
-                            progress.update(completed_work)
+                            # Each check reports its own work, in its own unit.
+                            progress.update(done)
 
                     try:
                         result = provider.observe_campaign(health, plan, advance)

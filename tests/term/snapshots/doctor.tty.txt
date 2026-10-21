@@ -1,12 +1,26 @@
-Daecore Doctor
-  ✓ Runtime & configuration
-  ✓ Models & acceleration
-  ✓ Storage & encryption
-  ✓ Memory lifecycle
-  ✓ Index & retrieval
-  ✓ Background services
-  ✓ Monitoring & repair
-  ✓ Host integrations
-  ✓ Recovery
-
-✓ 13 passed · <t>
+┌  Checking Daecore
+│  Runtime & configuration · <t>
+│  Models & acceleration · <t>
+│  Storage & encryption · <t>
+│  Memory lifecycle · <t>
+│  Index & retrieval · <t>
+│  Background services · <t>
+│  Monitoring & repair · <t>
+│  Host integrations · <t>
+│  Recovery · <t>
+└  ✓ 13 passed · <t>
+┌  Checking Daecore
+│  Runtime & configuration · <t>
+│  ▲ Models & acceleration · <t> — could not run
+│    ▲ Model inference: Model verification could not finish while accelerator
+│      resources were unavailable.
+│      fix: Wait for GPU work or memory pressure to clear, then rerun `daecore
+│           doctor`.
+│  Storage & encryption · <t>
+│  Memory lifecycle · <t>
+│  Index & retrieval · <t>
+│  Background services · <t>
+│  Monitoring & repair · <t>
+│  Host integrations · <t>
+│  Recovery · <t>
+└  ▲ 12 passed · 1 could not run · <t>

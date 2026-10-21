@@ -18,7 +18,6 @@ def test_absent_authority_is_partial_unsealed_and_non_provisioning(tmp_path) -> 
             repo_root=tmp_path,
             index_path=home / "index.db",
         ),
-        show_progress=False,
     )
 
     assert result.scan.completeness.value == "partial"
@@ -103,7 +102,6 @@ def test_session_holds_and_releases_one_campaign_lease(
             repo_root=tmp_path,
             index_path=tmp_path / "index.db",
         ),
-        show_progress=False,
     )
 
     assert result == "doctor-result"
@@ -144,7 +142,6 @@ def test_active_campaign_returns_typed_interrupted_result_without_waiting(
             repo_root=tmp_path,
             index_path=tmp_path / "index.db",
         ),
-        show_progress=False,
     )
 
     assert result.scan.completeness.value == "interrupted"

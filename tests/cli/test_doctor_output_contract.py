@@ -33,7 +33,7 @@ def test_full_result_keeps_health_separate_from_completion(monkeypatch, capsys, 
     assert payload['completed'] and payload['evidence_persisted']
     assert len(payload['areas']) == 9
     assert len(payload['scan']['providers']) == 13
-    assert calls == [{'config_override': None, 'show_progress': False}]
+    assert calls == [{'config_override': None, 'progress_factory': None}]
 
 
 @pytest.mark.parametrize('completeness,reason,code', [
@@ -61,9 +61,9 @@ def test_compact_checklist_and_verbose_use_the_same_complete_result(monkeypatch,
     monkeypatch.setattr('daecore.doctor.session.run_doctor', lambda **kw: result)
     assert cmd_doctor(Namespace(json=False, verbose=False)) == 1
     compact = capsys.readouterr().out
-    assert 'Daecore Doctor' in compact
-    assert 'unavailable' in compact
-    assert '12 passed' in compact and '1 unavailable' in compact
+    assert 'Checking Daecore' in compact
+    assert 'could not run' in compact
+    assert '12 passed' in compact and '1 could not run' in compact
     assert '1 failed' not in compact and 'PASS' not in compact and '....' not in compact
     assert 'observed 2026' not in compact
     assert '0.0s' in compact

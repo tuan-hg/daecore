@@ -320,7 +320,7 @@ def test_keyboard_interrupt_seals_interrupted_receipt_without_evidence_or_repair
     )
 
 
-def test_progress_is_created_after_all_plans_with_exact_total_work() -> None:
+def test_progress_is_created_after_all_plans_and_names_each_check_with_its_own_work() -> None:
     runner, catalog, calls = _runner()
     progress_calls = []
 
@@ -331,6 +331,9 @@ def test_progress_is_created_after_all_plans_with_exact_total_work() -> None:
 
         def __exit__(self, *_exc):
             progress_calls.append(("exit",))
+
+        def begin(self, health, plan):
+            progress_calls.append(("begin", health.health_id))
 
         def set_note(self, note):
             progress_calls.append(("note", note))
@@ -351,6 +354,11 @@ def test_progress_is_created_after_all_plans_with_exact_total_work() -> None:
     )
     assert progress_calls[1] == ("enter",)
     assert progress_calls[-1] == ("exit",)
+    assert [call[1] for call in progress_calls if call[0] == "begin"] == [
+        health.health_id for health in catalog.ordered_health_contracts
+    ]
+    # Each check counts its own work units, not the campaign's running total.
+    assert {call[1] for call in progress_calls if call[0] == "update"} == {3}
 
 
 def test_deferred_provider_events_seal_before_campaign_receipt() -> None:

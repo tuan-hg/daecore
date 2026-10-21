@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -13,28 +14,43 @@ class _Tty(io.StringIO):
         return True
 
 
-def test_progress_scopes_the_exact_blue_to_cyan_gradient(monkeypatch) -> None:
-    from daecore.doctor.render import progress_factory
+def test_the_loader_names_each_phase_and_check_and_the_size_it_reads() -> None:
+    from types import SimpleNamespace
 
-    stream = _Tty()
-    captured = {}
+    from daecore import term
+    from daecore.doctor.render import CheckProgress
 
-    class Progress:
-        def __init__(self, label, total, **kwargs):
-            captured.update(label=label, total=total, **kwargs)
+    seen = []
+    progress = CheckProgress(io.StringIO())
+    stores = SimpleNamespace(health_id="storage.encryption.health")
+    hosts = SimpleNamespace(health_id="host.integrations.health")
+    with term.observe_progress(lambda label, _done, _total, note: seen.append((label, note))):
+        progress.phase("Preparing the checks")
+        with progress(2) as live:
+            live.begin(stores, SimpleNamespace(action="Checking encrypted stores . . .", work_unit="bytes",
+                                               work_units=3 << 29))
+            live.update(1 << 29)
+            live.begin(hosts, SimpleNamespace(action="Checking host integrations . . .", work_unit="targets",
+                                              work_units=3))
+            live.update(3)
+        # Sealing runs inside the runner after its last check; the command then clears the loader.
+        live.update(3 << 29)
+        progress.phase(None)
 
-    monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 80)
-    monkeypatch.setattr("daecore.term.Progress", Progress)
-
-    progress_factory(stream)(17)
-
-    assert captured["label"] == "Diagnosing . . ."
-    assert captured["total"] == 17
-    assert captured["gradient"] == ("#3B82F6", "#22D3EE")
-    assert captured["stream"] is stream
+    assert seen == [
+        ("Preparing the checks", ""),
+        ("Checking encrypted stores", ""),
+        ("Checking encrypted stores", "1.5 GiB"),
+        ("Checking encrypted stores", "512 MiB of 1.5 GiB"),
+        ("Checking host integrations", ""),
+        ("Saving the results", ""),
+    ]
+    # Each check's time runs until the next one starts.
+    assert set(progress.seconds) == {"storage.encryption.health", "host.integrations.health"}
 
 
 def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
+    from daecore import term
     from daecore.assurance.contracts import AssuranceArea
     from daecore.doctor.contracts import (
         AreaResult,
@@ -44,7 +60,7 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
         ScanCompleteness,
         ScanResult,
     )
-    from daecore.doctor.render import render_human
+    from daecore.doctor.render import TITLE, render_human
 
     checks = tuple(
         CheckResult(
@@ -83,21 +99,25 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
     monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.setattr("daecore.term.term_width", lambda _stream=None: 80)
 
-    render_human(result, stream=stream)
+    with term.lifecycle(TITLE, stream=stream) as rail:
+        render_human(result, rail=rail, stream=stream, seconds={"test.0.health": 2.0})
 
     rendered = stream.getvalue()
-    assert rendered.startswith("\n\x1b[1mDaecore Doctor\x1b[0m\n")
-    assert 'Runtime & configuration' in rendered and 'Runtime configuration:' in rendered
+    plain = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in rendered.splitlines()]
+    assert plain[0] == "┌  Checking Daecore"
     assert r'\x1b[' not in rendered, 'Doctor must preserve its own styling'
     assert '....' not in rendered and 'FAILED' not in rendered
     assert 'Proof 1' not in rendered  # passing checks expand only in verbose
-    assert "\x1b[32m✓\x1b[0m" in rendered
-    assert "The health proof returned invalid evidence." in rendered
-    assert '1 failed' in rendered
+    # The area's row carries its time; its problem sits beneath it inside the rail.
+    area = next(index for index, line in enumerate(plain) if 'Runtime & configuration' in line)
+    assert plain[area] == "│  ✗ Runtime & configuration · 2.0s — failed"
+    assert plain[area + 1].startswith("│    ✗ Runtime configuration: The health proof returned invalid evidence.")
+    assert plain[-1].startswith("└  ✗ 8 passed · 1 failed · diagnosis partial")
 
 
 @pytest.mark.parametrize("blocked", [False, True])
 def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
+    from daecore import term
     from daecore.assurance.contracts import AssuranceArea
     from daecore.doctor.contracts import (
         CheckResult,
@@ -106,7 +126,7 @@ def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
         ScanCompleteness,
         ScanResult,
     )
-    from daecore.doctor.render import render_human
+    from daecore.doctor.render import TITLE, render_human
     from daecore.doctor.results import summarize_checks
 
     checks = tuple(
@@ -125,8 +145,9 @@ def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
         if blocked else None,
     )
     output = _Tty()
-    render_human(result, stream=output)
-    assert "unavailable" in output.getvalue()
+    with term.lifecycle(TITLE, stream=output) as rail:
+        render_human(result, rail=rail, stream=output)
+    assert "could not run" in output.getvalue()
     assert "✗" in output.getvalue().splitlines()[-1]
     if blocked:
         assert "Restore access." in output.getvalue()

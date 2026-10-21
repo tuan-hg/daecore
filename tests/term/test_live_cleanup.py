@@ -167,6 +167,16 @@ def test_interrupted_borrowed_bar_restores_parent(terminal, monkeypatch, owner):
         assert 'Parent work' in '\n'.join(terminal_screen(terminal.getvalue()))
 
 
+@pytest.mark.parametrize('kind', ['lifecycle', 'child'])
+def test_a_flow_clears_its_live_row_once_its_last_activity_ends(terminal, kind):
+    with term.lifecycle('Operation', stream=terminal) if kind == 'lifecycle' else term.child_flow(stream=terminal) as flow:
+        with term.task('Checking stores', stream=terminal):
+            pass
+        # Nothing is running, so no finished activity keeps spinning on screen.
+        assert not any('Checking stores' in row for row in terminal_screen(terminal.getvalue()))
+        flow.finish('complete')
+
+
 def test_task_cancellation_is_distinct_from_failure(terminal, monkeypatch):
     monkeypatch.setattr(logging.getLogger(), 'handlers', [])
     with pytest.raises(KeyboardInterrupt), term.task('Cancelled work', stream=terminal):
