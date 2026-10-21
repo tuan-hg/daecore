@@ -10,6 +10,7 @@ from daecore.evidence_identity import EvidenceIdentityError, abbreviate
 def render_inspection_markdown(payload: dict) -> str:
     lane = payload.get('lane')
     peers: list[str] = [str(payload.get('id') or '')]
+    peers.extend((payload.get('expanded_bodies') or {}).keys())
     lineage = payload.get('lineage') or {}
     peers.extend(
         str(value)
@@ -159,6 +160,10 @@ def render_inspection_markdown(payload: dict) -> str:
             lines.append('')
         elif payload.get('lineage_note'):
             lines += [f"_{payload['lineage_note']}_", '']
+        if payload.get('expanded_bodies'):
+            lines += ['## Related bodies', '']
+            for reference, content in payload['expanded_bodies'].items():
+                lines += [f'### {shown(reference)}', '', content, '']
         lines += [
             f"## Events ({events.get('total', 0)} retained; showing "
             f"{events.get('returned', 0)})",
