@@ -148,9 +148,9 @@ def browse(
     ))] = 'newest_first',
     include: Annotated[list[BrowseSection] | None, Field(description=(
         'Distinct names. `record_facts` adds, by item id in item order, each applicable classification state, '
-        'citation count, lifecycle and tier at read time (`more.record_facts` counts the rows); a complete '
-        'classification is a stored stamp, not a claim about truth or currency. `full_text` adds each '
-        'item\'s whole body in place of its preview, so a page may hold fewer items.'
+        'citation count, lifecycle and tier; a complete classification is a stored stamp, not a claim about '
+        'truth or currency. `full_text` adds each item\'s whole body in place of its preview, so a page may '
+        'hold fewer items. `totals` counts every page exactly, or says why it could not.'
     ))] = None,
     cursor: Annotated[str | None, Field(description=(
         'The `cursor` the previous page returned, with every other argument unchanged. Omit to start.'
@@ -216,6 +216,7 @@ def browse(
         page = read_exact_page(
             request, searcher=searcher, memory_backend=store.backend if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
+            count_totals='totals' in sections,
         )
     except (PageError, FilterError) as exc:
         return failed(exc.code, str(exc))

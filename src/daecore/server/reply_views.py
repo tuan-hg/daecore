@@ -58,7 +58,7 @@ def include_sections(tool: str, reference: str | None = None) -> tuple[str, ...]
     if tool == 'fetch_stats':
         return _STATS_SECTIONS
     if tool == 'browse':
-        return ('record_facts', 'full_text')
+        return ('record_facts', 'full_text', 'totals')
     return ()
 
 
@@ -167,6 +167,7 @@ class BrowseView(TypedDict, total=False):
     population: dict[str, Any]
     record_facts: list[dict[str, Any]]
     full_text: list[BrowseFullTextView]
+    totals: dict[str, Any]
     more: dict[str, int]
 
 
@@ -477,5 +478,7 @@ def browse_view(packet: dict, *, include: frozenset[str]) -> dict:
         view['cursor'] = packet['cursor']
     if population := _population(packet):
         view['population'] = population
-    _sections(view, {'record_facts': facts, 'full_text': packet.get('full_text')}, include)
+    # Totals exist only when asked for, so they never count as more to ask for.
+    _sections(view, {'record_facts': facts, 'full_text': packet.get('full_text'), 'totals': packet.get('totals')},
+              include)
     return _result(packet, view, BrowseView)

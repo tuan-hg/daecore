@@ -1,7 +1,7 @@
 """The exact-search request and its detached browse projection."""
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from daecore.memory.filtering import Filters
 from daecore.server.reads.exact import ExactPrefix, ExactRequest, continuation_for
@@ -21,6 +21,7 @@ class BrowseReadPage(TypedDict):
     order: str
     population: dict
     degradations: list[str]
+    totals: NotRequired[dict]
 
 
 def browse_request(filters: Filters, *, order: str = 'newest_first') -> ExactRequest:
@@ -65,6 +66,11 @@ def browse_projection(prefix: ExactPrefix) -> BrowseReadPage:
             if not facts.current:
                 item.update(invalid_at=_shown_time(facts.invalid_at, 'instant'), replaced_by=facts.superseded_by)
         items.append(item)
-    return {'items': items, 'full_text': [{'id': match.id, 'content': match.body} for match in prefix.matches],
-            'cursor': continuation_for(prefix), 'order': prefix.request.order,
-            'population': prefix.population(), 'degradations': list(prefix.degradations)}
+    page: BrowseReadPage = {
+        'items': items, 'full_text': [{'id': match.id, 'content': match.body} for match in prefix.matches],
+        'cursor': continuation_for(prefix), 'order': prefix.request.order,
+        'population': prefix.population(), 'degradations': list(prefix.degradations),
+    }
+    if prefix.totals is not None:
+        page['totals'] = dict(prefix.totals)
+    return page

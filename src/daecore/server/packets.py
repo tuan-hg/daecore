@@ -599,6 +599,7 @@ class BrowsePacket(ToolPacket):
     order: str | None
     population: NotRequired[dict[str, Any]]
     full_text: NotRequired[list[BrowseFullText]]
+    totals: NotRequired[dict[str, Any]]
     notices: NotRequired[list[Notice]]
 
 
@@ -651,6 +652,8 @@ def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = N
         packet['population'] = page['population']
     if page.get('full_text') is not None:
         packet['full_text'] = [dict(entry) for entry in page['full_text']]
+    if page.get('totals') is not None:
+        packet['totals'] = dict(page['totals'])
     if page.get('degradations'):
         packet['notices'] = tool_notices(page['degradations'])
     return packet

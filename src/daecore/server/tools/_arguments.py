@@ -34,7 +34,7 @@ GroupDimension = Literal[
     'contributor_action', 'source_provider', 'facet', 'strict_facet', 'lifecycle', 'tier', 'origin_workspace',
 ]
 Focus = Literal['general', 'decision', 'constraint', 'mechanism', 'procedure', 'trap']
-BrowseSection = Literal['record_facts', 'full_text']
+BrowseSection = Literal['record_facts', 'full_text', 'totals']
 StatsSection = Literal['attribution', 'classification', 'citations', 'facets', 'links', 'snapshot']
 # Inspect's sections for either lane; the tool refuses a name from the other one.
 InspectSection = Literal[

@@ -442,7 +442,8 @@ no lifecycle credit.
           "items": {
             "enum": [
               "record_facts",
-              "full_text"
+              "full_text",
+              "totals"
             ],
             "type": "string"
           },
@@ -453,7 +454,7 @@ no lifecycle credit.
         }
       ],
       "default": null,
-      "description": "Distinct names. `record_facts` adds, by item id in item order, each applicable classification state, citation count, lifecycle and tier at read time (`more.record_facts` counts the rows); a complete classification is a stored stamp, not a claim about truth or currency. `full_text` adds each item's whole body in place of its preview, so a page may hold fewer items."
+      "description": "Distinct names. `record_facts` adds, by item id in item order, each applicable classification state, citation count, lifecycle and tier; a complete classification is a stored stamp, not a claim about truth or currency. `full_text` adds each item's whole body in place of its preview, so a page may hold fewer items. `totals` counts every page exactly, or says why it could not."
     },
     "order": {
       "default": "newest_first",

@@ -184,6 +184,7 @@ class ExactPrefix:
     omissions: tuple[Omission, ...]
     degradations: tuple[str, ...]
     _continuation: _Continuation = field(repr=False)
+    totals: dict | None = None
 
     def population(self) -> dict:
         filters = self.request.population
@@ -201,6 +202,8 @@ class ExactPage:
     degradations: tuple[str, ...]
     work: ScanWork
     _continuation: _Continuation = field(repr=False)
+    # The whole population's exact counts from this page's snapshot, when asked.
+    totals: dict | None = None
 
     def prefix(self, count: int | None = None) -> ExactPrefix:
         count = len(self.matches) if count is None else count
@@ -215,7 +218,7 @@ class ExactPage:
         omissions = tuple(item for item in self.omissions if item.position in positions)
         codes = tuple(dict.fromkeys((*self.degradations, *(item.code for item in omissions))))
         return ExactPrefix(self.request, self.workspace_ids, self.matches[:count], positions, omissions,
-                           codes, replace(self._continuation, resume=resume))
+                           codes, replace(self._continuation, resume=resume), self.totals)
 
 
 def continuation_for(prefix: ExactPrefix) -> str | None:
@@ -343,8 +346,13 @@ class _Lane:
 
 
 def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selection, policy_snapshot,
-                    cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS) -> ExactPage:
-    """One detached page at the common confirmed frontier of all active lanes."""
+                    cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS,
+                    count_totals: bool = False) -> ExactPage:
+    """One detached page at the common confirmed frontier of all active lanes.
+
+    ``count_totals`` also counts the whole population in the same snapshot and
+    clock, with fetch_stats' engine: exact counts, or why there are none.
+    """
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.database import ReadPoolUnavailable
@@ -419,6 +427,11 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
             if query:
                 for lane in lanes:
                     remaining -= lane.scan(remaining)
+            totals = None
+            if count_totals:
+                counted = _count(snapshot, filters, selection, now_text=now_text,
+                                 deadline=time.monotonic() + DEFAULT_STATS_LIMITS.seconds)
+                totals = counted.totals if counted.complete else {'complete': False, 'reason': counted.reason}
             snapshot.recheck()
         unfinished = [lane.after for lane in lanes if not lane.exhausted]
         frontier = ((max(unfinished) if request.order == 'newest_first' else min(unfinished))
@@ -435,7 +448,7 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
                          tuple(entry.position for entry in shown),
                          tuple(entry for entry in shown if isinstance(entry, Omission)),
                          tuple(snapshot.degradations), work,
-                         _Continuation(binding, snapshot.state, 'browse', now_text, resume))
+                         _Continuation(binding, snapshot.state, 'browse', now_text, resume), totals)
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise PageError('cursor_stale', 'data changed during the read; restart without a cursor') from exc
     except ReadPoolUnavailable as exc:
@@ -1203,6 +1216,71 @@ class StatsLimits:
 DEFAULT_STATS_LIMITS = StatsLimits()
 
 
+@dataclass
+class _Count:
+    facts: list[dict[str, Any]]
+    contributions: dict[str, list[dict[str, Any]]]
+    corpus: dict[str, Any] | None
+    confirmed_ids: list[str] | None
+    complete: bool
+    reason: str | None
+
+    @property
+    def totals(self) -> dict[str, int]:
+        corpus = self.corpus['total'] if self.corpus else 0
+        owned = sum(1 for fact in self.facts if fact['type'] == 'owned')
+        imported = sum(1 for fact in self.facts if fact['type'] == 'imported')
+        return {'records': len(self.facts) + corpus, 'mem_': owned, 'imp_': imported, 'corp_': corpus}
+
+
+def _count(snapshot, filters: Filters, selection, *, now_text: str, deadline: float,
+           group_by: tuple[str, ...] = (), include: frozenset[str] = frozenset(),
+           limits: StatsLimits = DEFAULT_STATS_LIMITS, clock: Callable[[], float] = time.monotonic) -> _Count:
+    """The eligible population's facts, gathered before ``deadline``.
+
+    A lane the population needs that cannot be opened is not a lane with zero
+    records: the count is incomplete and says why.
+    """
+    count = _Count([], {}, None, None, True, None)
+    if 'memory_store_unavailable' in snapshot.degradations:
+        count.complete, count.reason = False, 'the memory store could not be opened'
+    elif 'corpus_index_unavailable' in snapshot.degradations:
+        count.complete, count.reason = False, (
+            'the source index could not be opened; count memory alone with id_prefix mem_ and imp_'
+        )
+    elif 'corpus_workspace_unresolved' in snapshot.degradations:
+        count.complete, count.reason = False, (
+            'this directory resolves to no workspace, so no source passages were counted; '
+            'name a workspace, or count memory alone with id_prefix mem_ and imp_'
+        )
+    try:
+        with _sql_budget((snapshot.reader._connection() if snapshot.reader else None,
+                          snapshot.searcher.conn if snapshot.searcher else None), deadline, clock=clock):
+            if count.complete and snapshot.reader is not None and filters.wants_memory:
+                count.facts, count.complete, count.reason = _record_facts(
+                    snapshot.reader, filters, consent=snapshot.policy['consent'], now_text=now_text,
+                    budget_deadline=deadline, include=include, dimensions=group_by,
+                    link_read=snapshot.link_read(filters, selection), limits=limits, clock=clock,
+                )
+            needs_contributions = 'attribution' in include or any(
+                dimension.startswith(('creator_', 'contributor_')) for dimension in group_by
+            )
+            if snapshot.reader is not None and count.facts and count.complete and needs_contributions:
+                count.contributions, count.complete, count.reason = _contributions(
+                    snapshot.reader, {fact['id'] for fact in count.facts}, budget_deadline=deadline,
+                    include_contributors=bool(set(group_by) & _CONTRIBUTOR_DIMENSIONS), clock=clock,
+                )
+            if count.complete and snapshot.searcher is not None and filters.wants_corpus:
+                if filters.query:
+                    count.confirmed_ids = _confirmed_corpus(snapshot.searcher, selection, filters,
+                                                            deadline=deadline, clock=clock)
+                count.corpus = _corpus_facts(snapshot.searcher, selection, filters, group_by, include=include,
+                                             confirmed_ids=count.confirmed_ids, max_groups=limits.groups)
+    except _StatsBudgetExceeded:
+        count.complete, count.reason = False, 'the aggregate exceeded its time budget'
+    return count
+
+
 class _StatsRead(TypedDict):
     population: dict
     unit: str
@@ -1294,52 +1372,11 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
             snapshot = _Snapshot(searcher=searcher, memory_backend=memory_backend, selection=selection,
                                  policy_snapshot=policy_snapshot, stack=stack, wants_corpus=filters.wants_corpus,
                                  wants_memory=filters.wants_memory, wants_links=filters.links is not None)
-            facts: list[dict[str, Any]] = []
-            complete, reason = True, None
-            # A lane the population needs that cannot be opened is not a
-            # lane with zero records: the count is incomplete and says why.
-            if 'memory_store_unavailable' in snapshot.degradations:
-                complete, reason = False, 'the memory store could not be opened'
-            elif 'corpus_index_unavailable' in snapshot.degradations:
-                complete, reason = False, (
-                    'the source index could not be opened; count memory alone with id_prefix mem_ and imp_'
-                )
-            elif 'corpus_workspace_unresolved' in snapshot.degradations:
-                complete, reason = False, (
-                    'this directory resolves to no workspace, so no source passages were counted; '
-                    'name a workspace, or count memory alone with id_prefix mem_ and imp_'
-                )
-            contributions: dict[str, list[dict[str, Any]]] = {}
-            corpus = None
-            confirmed_ids = None
             deadline = started + limits.seconds
-            try:
-                with _sql_budget((snapshot.reader._connection() if snapshot.reader else None,
-                                  snapshot.searcher.conn if snapshot.searcher else None), deadline, clock=clock):
-                    if complete and snapshot.reader is not None and filters.wants_memory:
-                        facts, complete, reason = _record_facts(
-                            snapshot.reader, filters, consent=snapshot.policy['consent'], now_text=_now_text(),
-                            budget_deadline=started + limits.seconds,
-                            include=include, dimensions=group_by,
-                            link_read=snapshot.link_read(filters, selection), limits=limits, clock=clock,
-                        )
-                    needs_contributions = 'attribution' in include or any(
-                        dimension.startswith(('creator_', 'contributor_')) for dimension in group_by
-                    )
-                    if snapshot.reader is not None and facts and complete and needs_contributions:
-                        contributions, complete, reason = _contributions(
-                            snapshot.reader, {fact['id'] for fact in facts},
-                            budget_deadline=started + limits.seconds,
-                            include_contributors=bool(set(group_by or ()) & _CONTRIBUTOR_DIMENSIONS), clock=clock,
-                        )
-                    if complete and snapshot.searcher is not None and filters.wants_corpus:
-                        if filters.query:
-                            confirmed_ids = _confirmed_corpus(snapshot.searcher, selection, filters,
-                                                              deadline=deadline, clock=clock)
-                        corpus = _corpus_facts(snapshot.searcher, selection, filters, group_by,
-                                               include=include, confirmed_ids=confirmed_ids, max_groups=limits.groups)
-            except _StatsBudgetExceeded:
-                complete, reason = False, 'the aggregate exceeded its time budget'
+            count = _count(snapshot, filters, selection, now_text=_now_text(), deadline=deadline,
+                           group_by=group_by, include=include, limits=limits, clock=clock)
+            facts, contributions, corpus = count.facts, count.contributions, count.corpus
+            confirmed_ids, complete, reason = count.confirmed_ids, count.complete, count.reason
             spent = clock() - started
             # Link counts read the index whatever lanes the population reads,
             # in the time the counts above left. Running out of it omits only
@@ -1366,12 +1403,8 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
             return result
         aggregated = clock()
         owned = [fact for fact in facts if fact['type'] == 'owned']
-        imported = [fact for fact in facts if fact['type'] == 'imported']
         corpus_total = corpus['total'] if corpus else 0
-        measures = {
-            'totals': {'records': len(facts) + corpus_total, 'mem_': len(owned), 'imp_': len(imported),
-                       'corp_': corpus_total},
-        }
+        measures = {'totals': count.totals}
         if 'attribution' in include:
             creators = {fact['id']: next((item for item in contributions.get(fact['id'], []) if item['creator']), None)
                         for fact in facts}

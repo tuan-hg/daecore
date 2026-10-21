@@ -89,6 +89,35 @@ def _ids(packet) -> set[str]:
     return {item['id'] for item in packet['items']}
 
 
+@pytest.mark.parametrize('filters', [
+    MEMORY_ONLY, {'id_prefix': ['mem_'], 'state': 'all'}, {'id_prefix': ['mem_', 'imp_'], 'contains': 'port'},
+    # This population has no source index, so both counts stop and say so.
+    {'contains': 'port'},
+])
+def test_totals_count_the_listed_population_as_fetch_stats_does(population, filters):
+    from tests._helpers.replies import rendered
+
+    reply = rendered(population.tools['browse'](filters=filters, workspaces='all', include=['totals']))
+    stats = _call(population.tools['fetch_stats'], filters=filters, workspaces='all')
+    if stats.get('complete') is False:
+        assert reply['totals'] == {'complete': False, 'reason': stats['reason']}
+    else:
+        assert reply['totals'] == stats['totals'] and reply['totals']['records'] >= len(reply['items'])
+    # Unasked, there are no totals and nothing says more could be asked for.
+    plain = rendered(population.tools['browse'](filters=filters, workspaces='all'))
+    assert 'totals' not in plain and 'totals' not in plain.get('more', {})
+
+
+def test_totals_out_of_time_say_why_and_give_no_number(population, monkeypatch):
+    from daecore.server.reads import exact
+    from tests._helpers.replies import rendered
+
+    monkeypatch.setattr(exact, 'DEFAULT_STATS_LIMITS', exact.StatsLimits(seconds=0))
+    reply = rendered(population.tools['browse'](filters=MEMORY_ONLY, workspaces='all', include=['totals']))
+    assert reply['totals'] == {'complete': False, 'reason': 'the aggregate exceeded its time budget'}
+    assert reply['items']
+
+
 def test_items_name_their_workspace_publicly_and_a_removed_one_by_its_id(population):
     from daecore.workspace.identity import mint_workspace_id
     from tests._helpers.replies import rendered
