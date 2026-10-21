@@ -989,9 +989,20 @@ class HealthPacket(ToolPacket):
     notices: NotRequired[list[Notice]]
 
 
+class CurrentMemoryState(TypedDict):
+    id: str
+    state: Literal['current', 'retired', 'pending']
+    replaced_by: NotRequired[str]
+    correction_id: NotRequired[str]
+    reason: NotRequired[str | None]
+    correction_action: NotRequired[Literal['applied', 'reverted']]
+
+
 class MutationRetry(TypedDict):
     replayed: bool
     result_availability: Literal['unchanged', 'changed', 'unavailable']
+    message: NotRequired[str]
+    current: NotRequired[list[CurrentMemoryState]]
 
 
 class MutationPacket(ToolPacket):

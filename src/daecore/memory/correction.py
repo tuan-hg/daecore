@@ -96,6 +96,59 @@ class CorrectionError(ValueError):
     target, source-anchored class, or unknown correction."""
 
 
+class CorrectionDependencyError(CorrectionError):
+    """An undo would invalidate another still-applied correction."""
+
+    code = 'correction_has_dependents'
+
+
+def current_memory_state(
+    backend: Any, record: MemoryRecord, *, include_correction: bool = True, correction: MemoryEvent | None = None,
+) -> dict[str, Any]:
+    """Body-free current state for a changed retry or an exact retired re-save.
+
+    Attribute a correction only through its event, not a winner's birth marker.
+    Walk replacement links to an available current memory; never disclose a held
+    or erased successor merely because its identifier remains in an old record.
+    """
+    from daecore.memory.consent import imported_record_is_eligible
+
+    state: dict[str, Any] = {
+        'id': record.id,
+        'state': 'current' if record.is_current else 'pending' if record.pending_winner_for else 'retired',
+    }
+    seen = {record.id}
+    successor = record.superseded_by
+    while successor and successor not in seen:
+        seen.add(successor)
+        replacement = backend.get_record(successor)
+        if replacement is None or not imported_record_is_eligible(replacement):
+            break
+        if replacement.is_current:
+            state['replaced_by'] = replacement.id
+            break
+        successor = replacement.superseded_by
+    if correction is not None:
+        state.update(correction_id=correction.metadata['correction_id'], reason=correction.reason,
+                     correction_action='reverted' if correction.event_type == MemoryEventType.CORRECTION_REVERTED else 'applied')
+    elif include_correction:
+        author = next((entry for entry in reversed(author_chain(record))
+                       if entry.get('action') in ('superseded', 'reverted')), None)
+        if author and (correction_id := author.get('correction_id')):
+            for event in reversed(backend.correction_events(correction_id)):
+                meta = event.metadata or {}
+                applied = (event.event_type == MemoryEventType.SUPERSEDED and event.record_id == record.id
+                           and _matches_correction_revision(record, event, meta.get('winner_id')))
+                reverted = (event.event_type == MemoryEventType.CORRECTION_REVERTED
+                            and author['action'] == 'reverted'
+                            and (event.record_id == record.id or meta.get('winner_id') == record.id))
+                if applied or reverted:
+                    state.update(correction_id=correction_id, reason=event.reason,
+                                 correction_action='reverted' if reverted else 'applied')
+                    break
+    return state
+
+
 def _cite_winner(
     winner: MemoryRecord | None,
     citations: tuple[Any, ...],
@@ -719,6 +772,43 @@ def merge_records(
 # Revert (reversibility primitive)
 # --------------------------------------------------------------------------
 
+
+def _authored_winner(event: MemoryEvent) -> str | None:
+    """The winner this operation's inverse retires, never a reused bystander."""
+    meta = event.metadata or {}
+    return meta.get('winner_id') if meta.get('replacement_created') or meta.get('winner_activated') else None
+
+
+def _refuse_undo_dependencies(store: Any, correction_id: str, event: MemoryEvent) -> None:
+    """Under the writer lock, require dependents to be undone before their basis.
+
+    A later retirement can restore the winner on undo; reuse can leave another
+    target pointing at it. Both depend on an authored winner surviving. A reused
+    winner is not retired by this inverse, regardless of its older birth markers.
+    """
+    ordered: list[str] = []
+    visited: set[str] = set()
+    pending = [(correction_id, event, False)]
+    while pending:
+        current_id, current_event, expanded = pending.pop()
+        if expanded:
+            if current_id != correction_id:
+                ordered.append(current_id)
+            continue
+        if current_id in visited:
+            continue
+        visited.add(current_id)
+        pending.append((current_id, current_event, True))
+        if winner_id := _authored_winner(current_event):
+            for dependent in store.backend.correction_dependents(current_id, winner_id):
+                pending.append((dependent.metadata['correction_id'], dependent, False))
+    if ordered:
+        raise CorrectionDependencyError(
+            'Later corrections depend on this correction. Revert these first, in order: '
+            + ', '.join(ordered) + f'; then revert {correction_id}. Nothing was changed.'
+        )
+
+
 def revert_correction(
     store: Any,
     correction_id: str,
@@ -784,6 +874,7 @@ def revert_correction(
     )
 
     def _mutate(get_record, now):
+        _refuse_undo_dependencies(store, correction_id, event)
         target = get_record(target_id)
         if target is None:
             raise CorrectionError(f"correction {correction_id!r} target {target_id!r} not found")
@@ -792,25 +883,6 @@ def revert_correction(
                 f"correction {correction_id!r} no longer owns target "
                 f"{target.id!r}; refusing to overwrite its current revision"
             )
-        if cycle_back_winner:
-            # Fail-closed against forking the chain: if this correction's authored
-            # replacement was ITSELF later superseded by a FURTHER correction,
-            # restoring the target now would leave it active alongside that live
-            # successor. Refuse — revert the newer correction first (LIFO). A winner
-            # superseded back onto the same target (a crashed prior revert's cycle-back,
-            # superseded_by == target_id) or pure-retired (None) is not a live fork.
-            w = get_record(winner_id)
-            if (
-                w is not None
-                and (w.metadata or {}).get(SAC_REPLACEMENT_MARKER) == target_id
-                and not w.is_current
-                and w.superseded_by not in (None, target_id)
-            ):
-                raise CorrectionError(
-                    f"correction {correction_id!r}: its replacement {winner_id!r} was itself "
-                    f"superseded (by {w.superseded_by!r}); revert that newer correction first "
-                    'to avoid forking the chain'
-                )
         _restore_snapshot(target, meta['snapshot'], now=now)
         append_author(target, build_author_entry(
             runtime=runtime, session=session, model=model, action='reverted',
@@ -913,23 +985,7 @@ def _revert_merge(
     }
 
     def _mutate(get_record, now):
-        # Fail-closed against forking the chain: if the consolidated winner was
-        # ITSELF later superseded by a further correction, restoring all merged
-        # targets now would leave them active alongside that live successor. Refuse
-        # — revert the newer correction first. A winner pure-retired with no successor
-        # (superseded_by None, e.g. by this revert's own crashed retry) is not a fork.
-        _w = get_record(winner_id) if winner_id else None
-        if (
-            _w is not None
-            and (_w.metadata or {}).get(SAC_MERGE_MARKER)
-            and not _w.is_current
-            and _w.superseded_by is not None
-        ):
-            raise CorrectionError(
-                f"merge {correction_id!r}: the consolidated record {winner_id!r} was itself "
-                f"superseded (by {_w.superseded_by!r}); revert that newer correction first "
-                'to avoid forking the chain'
-            )
+        _refuse_undo_dependencies(store, correction_id, events[0])
         # Validate every target before mutating any (all-or-nothing). A SUPERSEDED
         # record can't be re-superseded, so the only ways out of SUPERSEDED are this
         # revert or a forget — both leave state != SUPERSEDED, which this guard
@@ -1456,6 +1512,7 @@ def withdraw_annotation(
 
 __all__ = [
     'AUTHORS_KEY',
+    'CorrectionDependencyError',
     'CorrectionError',
     'SAC_MERGE_MARKER',
     'SAC_REPLACEMENT_MARKER',
@@ -1467,6 +1524,7 @@ __all__ = [
     'build_author_entry',
     'capture_snapshot',
     'correction_summary',
+    'current_memory_state',
     'is_annotate_denied',
     'is_source_anchored',
     'merge_records',

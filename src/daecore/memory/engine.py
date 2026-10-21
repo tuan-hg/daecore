@@ -538,11 +538,18 @@ class Engine:
                             f'memory content matches inactive revision {existing.id!r} '
                             'pending for another correction; finish that correction or use different content'
                         )
-                    raise ValueError(
-                        f'memory content matches inactive revision {existing.id!r}; '
-                        'inspect or revert its correction before remembering '
-                        'that exact content again'
-                    )
+                    from daecore.memory.canonical.errors import MemoryRetiredError
+                    from daecore.memory.correction import current_memory_state
+
+                    state = current_memory_state(self._b, existing)
+                    detail = f'memory content matches inactive revision {existing.id!r}, which is retired.'
+                    if replacement := state.get('replaced_by'):
+                        detail += f' Current replacement: {replacement}. Inspect that replacement.'
+                    if correction := state.get('correction_id'):
+                        detail += f" Correction {correction} ({state['correction_action']}): {state.get('reason') or 'No reason recorded.'}"
+                        if state['correction_action'] == 'applied':
+                            detail += ' Revert that correction if it was mistaken.'
+                    raise MemoryRetiredError(detail + ' Otherwise save a materially different statement; nothing was written.')
                 reinforced = self._reaffirm_existing_locked(
                     existing,
                     evidence=evidence,

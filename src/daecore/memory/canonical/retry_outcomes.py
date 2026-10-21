@@ -150,6 +150,7 @@ class MutationInvocation:
         self.connection = None
         self.replay = None
         self.availability = 'unchanged'
+        self.current: list[dict] = []
         self.references: set[str] = set()
         self.started = self.finished = self.failed = False
         self._resources = ExitStack()
@@ -223,8 +224,12 @@ class MutationInvocation:
 
     def _disclose(self, row):
         from daecore.memory.consent import imported_record_is_eligible
+        from daecore.memory.correction import current_memory_state
 
         available = row['result_json'] is not None
+        saved = json.loads(row['result_json']) if available else {}
+        positions = saved.pop('_correction_positions', {})
+        changed = []
         for ref in self.connection.execute(
             'SELECT * FROM mutation_invocation_references WHERE request_digest=?', (self.request_digest,),
         ).fetchall():
@@ -235,8 +240,15 @@ class MutationInvocation:
                 break
             if self._revision(record) != ref['revision']:
                 self.availability = 'changed'
+                changed.append(record)
         if available:
-            return json.loads(row['result_json'])
+            for record in changed:
+                correction = (self.backend.latest_correction_for_record(record.id, after=positions[record.id])
+                              if record.id in positions else None)
+                self.current.append(current_memory_state(
+                    self.backend, record, include_correction=False, correction=correction[1] if correction else None,
+                ))
+            return saved
         self.availability = 'unavailable'
         return {'tool': self.operation, 'outcome': row['outcome'], 'ok': True, 'duration_ms': 0.0}
 
@@ -292,6 +304,7 @@ class MutationInvocation:
         required = set(record_ids)
         self.references.update(required)
         rows = []
+        positions = {}
         available = True
         for reference in sorted(self.references):
             record = self.backend.get_record(reference)
@@ -300,13 +313,17 @@ class MutationInvocation:
                     available = False
             else:
                 rows.append((self.request_digest, record.id, record.incarnation_id, self._revision(record)))
+                # A body-free append position distinguishes corrections applied
+                # after this result from old history, including winner-side reuse.
+                latest = self.backend.latest_correction_for_record(record.id)
+                positions[record.id] = latest[0] if latest else 0
         # The hour can end while the request runs, and another request may
         # already have pruned the binding. Saving then would leave an outcome no
         # retry can replay, or reference rows without their binding.
         if self.connection.execute(
             'UPDATE mutation_invocations SET outcome=?,result_json=? '
             'WHERE request_digest=? AND outcome IS NULL AND created_ms>?',
-            (packet['outcome'], canonical_json(packet) if available else None, self.request_digest,
+            (packet['outcome'], canonical_json({**packet, '_correction_positions': positions}) if available else None, self.request_digest,
              _now_ms() - RETRY_WINDOW_MS),
         ).rowcount != 1:
             self.connection.rollback()

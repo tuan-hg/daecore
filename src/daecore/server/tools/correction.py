@@ -651,7 +651,7 @@ def revert_correction(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.correction import CorrectionError
+    from daecore.memory.correction import CorrectionDependencyError, CorrectionError
     from daecore.memory.correction import revert_correction as _revert_correction
 
     # Aliased: this MCP tool is itself named `revert_correction`, so import the
@@ -689,6 +689,8 @@ def revert_correction(
             model=model,
             reason=reason,
         )
+    except CorrectionDependencyError as exc:
+        return _failed(packet, exc.code, str(exc), refused=True)
     except (CitationError, MemoryWriteTimeError) as exc:
         return _failed(packet, exc.code, str(exc), refused=not exc.retryable, retryable=exc.retryable)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:

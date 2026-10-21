@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import closing
 from datetime import timedelta
 
@@ -142,6 +143,153 @@ def test_a_retried_save_returns_its_neighbors_as_they_stand_now():
     # The save itself is unchanged; only the candidates are read as they are now.
     assert replay['retry'] == {'replayed': True, 'result_availability': 'unchanged'}
     assert [item['id'] for item in replay['neighbors']] == [shown(kept.id)]
+
+
+@pytest.mark.parametrize('replacement', [None, 'The corrected fact.'])
+def test_changed_save_replay_explains_current_state_and_does_not_write(replacement):
+    from daecore.server.tools import correction
+
+    original = write('A fact to correct after the response was lost.')
+    store = get_context().memory_store()
+    changed = shown_packet(correction.supersede_memory(
+        target_memory_id=original['id'], new_content=replacement,
+        correction_reason='The source corrected this fact.', model='claude-test'))
+    assert changed['ok'], changed
+    before = [record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()
+    replay = write('A fact to correct after the response was lost.')
+    assert replay['outcome'] == original['outcome'] and replay['id'] == original['id']
+    retry = replay['retry']
+    assert retry['replayed'] and retry['result_availability'] == 'changed'
+    assert 'succeeded earlier' in retry['message'] and 'wrote nothing' in retry['message']
+    (current,) = retry['current']
+    assert current['id'] == original['id'] and current['state'] == 'retired'
+    assert current['correction_id'] == changed['correction_id']
+    assert current['reason'] == 'The source corrected this fact.'
+    if replacement:
+        assert current['replaced_by'] == changed['id']
+    assert 'revert' in retry['message'].lower() and 'inspect' in retry['message'].lower()
+    assert 'materially different statement' in retry['message'] and 'reword' not in json.dumps(replay).lower()
+    assert ([record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()) == before
+
+
+def test_changed_replay_does_not_blame_a_correction_for_an_annotation():
+    from daecore.server.tools import correction
+
+    original = write('A fact with later context.')
+    annotated = shown_packet(correction.annotate_memory(
+        target_memory_id=original['id'], content='Additional context.', model='claude-test'))
+    assert annotated['ok'], annotated
+    replay = write('A fact with later context.')
+    assert replay['retry']['result_availability'] == 'changed'
+    (current,) = replay['retry']['current']
+    assert current == {'id': original['id'], 'state': 'current'}
+    assert 'correction' not in replay['retry']['message'].lower()
+
+
+def test_changed_replay_does_not_blame_a_retirement_already_in_the_original_result():
+    from daecore.server.tools import correction
+
+    original = write('A retirement whose later change is only metadata.')
+    arguments = dict(target_memory_id=original['id'], correction_reason='Withdraw this claim.', model='claude-test')
+    retired = shown_packet(correction.supersede_memory(**arguments))
+    assert retired['ok'], retired
+    annotated = shown_packet(correction.annotate_memory(
+        target_memory_id=original['id'], content='Context added after retirement.', model='claude-test'))
+    assert annotated['ok'], annotated
+    replay = shown_packet(correction.supersede_memory(**arguments))
+    assert replay['retry']['result_availability'] == 'changed'
+    assert replay['retry']['current'] == [{'id': original['id'], 'state': 'retired'}]
+    assert 'correction' not in replay['retry']['message'].lower()
+
+
+@pytest.mark.parametrize('merge', [False, True])
+def test_changed_replay_names_a_correction_that_reused_its_still_current_winner(merge):
+    from daecore.server.tools import correction
+
+    body = 'An existing winner reused by a later correction.'
+    original = write(body)
+    first = write('A first earlier version of the winner.')
+    arguments = dict(new_content=body, correction_reason='Use the already saved winner.', model='claude-test')
+    if merge:
+        second = write('A second earlier version of the winner.')
+        changed = shown_packet(correction.merge_memories(target_memory_ids=[first['id'], second['id']], **arguments))
+    else:
+        changed = shown_packet(correction.supersede_memory(target_memory_id=first['id'], **arguments))
+    assert changed['ok'] and changed['id'] == original['id'], changed
+    (current,) = write(body)['retry']['current']
+    assert current['state'] == 'current'
+    assert current['correction_id'] == changed['correction_id']
+    assert current['reason'] == arguments['correction_reason']
+    undone = shown_packet(correction.revert_correction(
+        correction_id=changed['correction_id'], reason='These were independent claims.', model='claude-test'))
+    assert undone['ok'], undone
+    (current,) = write(body)['retry']['current']
+    assert current['state'] == 'current' and current['correction_action'] == 'reverted'
+    assert current['correction_id'] == changed['correction_id']
+    assert current['reason'] == 'These were independent claims.'
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_unavailable_changed_replay_keeps_identifiers_and_correction_details_redacted():
+    from daecore.server.tools import correction
+
+    original = write('Erase the result, including its correction disclosure.')
+    retired = shown_packet(correction.supersede_memory(
+        target_memory_id=original['id'], correction_reason='A private reason.', model='claude-test'))
+    store = get_context().memory_store()
+    record = store.get(stored(store, original['id']))
+    with store._locked():
+        store.backend.commit_erasure({record.id: record.incarnation_id})
+    replay = write('Erase the result, including its correction disclosure.')
+    assert replay['retry'] == {'replayed': True, 'result_availability': 'unavailable'}
+    assert 'id' not in replay
+    assert original['id'] not in json.dumps(replay) and retired['correction_id'] not in json.dumps(replay)
+    assert 'A private reason.' not in json.dumps(replay)
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_pending_replacement_is_distinct_from_a_retired_resave():
+    store = get_context().memory_store()
+    target = store.remember('The target of an unfinished correction.').record
+    store.remember('An unfinished replacement.', _pending_winner_for=target.id)
+    refused = write('An unfinished replacement.')
+    assert not refused['ok'] and refused['code'] != 'memory_retired'
+    assert 'pending for another correction' in refused['error']
+
+
+@pytest.mark.parametrize('replacement', [None, 'A corrected statement after expiry.'])
+def test_expired_retry_refuses_exact_retired_content_with_its_correction(monkeypatch, replacement):
+    from daecore.server.tools import correction
+
+    original = write('Do not resurrect this retired statement.')
+    changed = shown_packet(correction.supersede_memory(
+        target_memory_id=original['id'], new_content=replacement,
+        correction_reason='This statement was wrong.', model='claude-test'))
+    clock = time.time_ns()
+    monkeypatch.setattr(time, 'time_ns', lambda: clock + 3_600_000_000_001)
+    store = get_context().memory_store()
+    before = store.list_events()
+    refused = write('Do not resurrect this retired statement.')
+    assert (refused['outcome'], refused['code']) == ('refused', 'memory_retired')
+    assert original['id'] in refused['error'] and changed['correction_id'] in refused['error']
+    assert 'This statement was wrong.' in refused['error']
+    if replacement:
+        assert changed['id'] in refused['error']
+    assert store.list_events() == before
+
+
+def test_dependency_undo_is_a_refusal_naming_the_safe_order():
+    from daecore.server.tools import correction
+
+    original = write('An original claim for an unsafe undo.')
+    first = shown_packet(correction.supersede_memory(
+        target_memory_id=original['id'], new_content='The corrected unsafe-undo claim.',
+        correction_reason='Correct the original.', model='claude-test'))
+    later = shown_packet(correction.supersede_memory(
+        target_memory_id=first['id'], correction_reason='Withdraw the replacement.', model='claude-test'))
+    refused = shown_packet(correction.revert_correction(correction_id=first['correction_id'], model='claude-test'))
+    assert (refused['outcome'], refused['code']) == ('refused', 'correction_has_dependents')
+    assert later['correction_id'] in refused['error'] and 'first' in refused['error']
 
 
 @pytest.mark.parametrize('failure', [

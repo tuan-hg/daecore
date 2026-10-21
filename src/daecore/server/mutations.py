@@ -97,6 +97,16 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                     result.validate(function)
                     return audited(result)
             result.packet['retry'] = {'replayed': replayed, 'result_availability': invocation.availability}
+            if replayed and invocation.availability == 'changed':
+                message = ('The original call succeeded earlier; this call wrote nothing. '
+                           'The current state is shown below. Inspect the replacement where one is listed, '
+                           'otherwise inspect the memory.')
+                if any(item.get('correction_action') == 'applied' for item in invocation.current):
+                    message += ' Revert the named correction if it was mistaken.'
+                if any(item.get('correction_action') == 'reverted' for item in invocation.current):
+                    message += ' A named correction has already been reverted.'
+                message += ' To save new information, save a materially different statement.'
+                result.packet['retry'].update(message=message, current=invocation.current)
             if attribution_notices:
                 from daecore.server.notices import tool_notices
 

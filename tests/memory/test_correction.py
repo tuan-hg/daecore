@@ -37,11 +37,12 @@ def _remember(store: MemoryStore, content: str, **kwargs):
     return store.remember(content, **kwargs).record
 
 
-def _hidden_winner(store: MemoryStore, content: str, target_id: str):
+def _hidden_winner(store: MemoryStore, content: str, target_id: str, *, now=NOW):
     return _remember(
         store,
         content,
         _pending_winner_for=target_id,
+        now=now,
     )
 
 
@@ -214,6 +215,101 @@ def test_revert_refuses_to_overwrite_a_later_revision(store) -> None:
 
     with pytest.raises(CorrectionError, match="already been reverted"):
         revert_correction(store, first["correction_id"], now=NOW + timedelta(seconds=3))
+
+
+@pytest.mark.parametrize('merge', [False, True])
+@pytest.mark.parametrize('dependent', ['retire', 'replace', 'reuse', 'merge_reuse'])
+def test_undo_refuses_dependents_atomically_and_safe_order_restores_state(store, merge, dependent):
+    first = _remember(store, 'Original claim.')
+    other = _remember(store, 'Other original claim.')
+    winner = _hidden_winner(store, 'Corrected claim.', first.id)
+    if merge:
+        correction = merge_records(store, [first.id, other.id], reason='Consolidate.',
+                                   winner=winner, winner_created=True, activate_winner=True, now=NOW)
+    else:
+        correction = supersede_record(store, first.id, reason='Correct.',
+                                      winner=winner, winner_created=True, activate_winner=True, now=NOW)
+    winner = store.get(winner.id)
+    at = NOW + timedelta(seconds=1)
+    if dependent == 'retire':
+        later = supersede_record(store, winner.id, reason='Withdraw.', now=at)
+    elif dependent == 'replace':
+        newer = _hidden_winner(store, 'Newer corrected claim.', winner.id)
+        later = supersede_record(store, winner.id, reason='Correct again.', winner=newer,
+                                 winner_created=True, activate_winner=True, now=at)
+    else:
+        extra = _remember(store, 'Independently recorded claim.')
+        if dependent == 'merge_reuse':
+            extra_two = _remember(store, 'Another independently recorded claim.')
+            later = merge_records(store, [extra.id, extra_two.id], reason='Reuse consolidated claim.',
+                                  winner=winner, now=at)
+        else:
+            later = supersede_record(store, extra.id, reason='Reuse corrected claim.', winner=winner, now=at)
+
+    # Compare the entire canonical database, including events and projection work.
+    def database_state():
+        conn = store.backend._connection()
+        tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+        return {name: [tuple(row) for row in conn.execute('SELECT * FROM "' + name.replace('"', '""') + '"')]
+                for name in tables}
+
+    before = database_state()
+    with pytest.raises(CorrectionError) as refused:
+        revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=1))
+    assert later['correction_id'] in str(refused.value)
+    assert 'first' in str(refused.value).lower()
+    assert database_state() == before
+
+    revert_correction(store, later['correction_id'], now=at + timedelta(seconds=2))
+    revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=3))
+    assert store.get(first.id).is_current and store.get(other.id).is_current
+    assert not store.get(winner.id).is_current
+    if dependent in ('reuse', 'merge_reuse'):
+        assert store.get(extra.id).is_current
+        if dependent == 'merge_reuse':
+            assert store.get(extra_two.id).is_current
+    elif dependent == 'replace':
+        assert not store.get(newer.id).is_current
+
+
+def test_undo_names_transitive_dependencies_in_safe_order_even_at_the_same_time(store):
+    first = _remember(store, 'First claim.')
+    second = _hidden_winner(store, 'Second claim.', first.id)
+    c1 = supersede_record(store, first.id, reason='First correction.', winner=second,
+                          winner_created=True, activate_winner=True, now=NOW)
+    third = _hidden_winner(store, 'Third claim.', second.id)
+    c2 = supersede_record(store, second.id, reason='Second correction.', winner=third,
+                          winner_created=True, activate_winner=True, now=NOW)
+    c3 = supersede_record(store, third.id, reason='Retire third.', now=NOW)
+    with pytest.raises(CorrectionError) as refused:
+        revert_correction(store, c1['correction_id'], now=NOW)
+    message = str(refused.value)
+    assert c3['correction_id'] in message and c2['correction_id'] in message
+    assert message.index(c3['correction_id']) < message.index(c2['correction_id'])
+    for correction in (c3, c2, c1):
+        revert_correction(store, correction['correction_id'], now=NOW)
+    assert store.get(first.id).is_current
+    assert not store.get(second.id).is_current and not store.get(third.id).is_current
+
+
+def test_reused_winners_earlier_merge_marker_does_not_block_valid_undo(store):
+    old = _remember(store, 'Old fragment.')
+    old_two = _remember(store, 'Another old fragment.')
+    winner = _hidden_winner(store, 'Existing consolidated claim.', old.id)
+    merge_records(store, [old.id, old_two.id], reason='Earlier unrelated merge.', winner=winner,
+                  winner_created=True, activate_winner=True, now=NOW)
+    first = _remember(store, 'First new fragment.')
+    second = _remember(store, 'Second new fragment.')
+    reused = merge_records(store, [first.id, second.id], reason='Reuse existing claim.',
+                           winner=store.get(winner.id), now=NOW + timedelta(seconds=1))
+    newer = _hidden_winner(store, 'Latest consolidated claim.', winner.id, now=NOW + timedelta(seconds=2))
+    supersede_record(store, winner.id, reason='Later replacement.', winner=newer,
+                     winner_created=True, activate_winner=True, now=NOW + timedelta(seconds=2))
+    result = revert_correction(store, reused['correction_id'], now=NOW + timedelta(seconds=3))
+    assert not result['replacement_retired']
+    assert store.get(first.id).is_current and store.get(second.id).is_current
+    assert not store.get(winner.id).is_current and store.get(winner.id).superseded_by == newer.id
+    assert store.get(newer.id).is_current
 
 
 def test_a_replacement_carries_the_earliest_date_its_claims_were_first_recorded(store) -> None:

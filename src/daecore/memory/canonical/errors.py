@@ -24,6 +24,13 @@ class MemoryWriteTimeError(ValueError):
     retryable = False
 
 
+class MemoryRetiredError(ValueError):
+    """An exact-content write would revive a retired revision."""
+
+    code = 'memory_retired'
+    retryable = False
+
+
 class MemoryStoreIntegrityError(RuntimeError):
     """Stored memory cannot be read completely under the current contract."""
 
@@ -47,6 +54,7 @@ __all__ = [
     "MemoryStoreIntegrityError",
     "MemoryStoreReadError",
     "MemoryQueryChanged",
+    "MemoryRetiredError",
     "MemoryStoreLockTimeout",
     "MemoryStoreWriteError",
     "MemoryWriteTimeError",

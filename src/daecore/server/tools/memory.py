@@ -7,7 +7,7 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from daecore.memory.canonical.errors import MemoryWriteTimeError
+from daecore.memory.canonical.errors import MemoryRetiredError, MemoryWriteTimeError
 
 # mcp is bound before tools is imported
 from daecore.server.attribution import (
@@ -142,7 +142,7 @@ def remember(
         )
         if not isinstance(outcome, RememberWriteResult):
             raise TypeError("remember engine did not return a typed result")
-    except (CitationError, MemoryWriteTimeError) as exc:
+    except (CitationError, MemoryRetiredError, MemoryWriteTimeError) as exc:
         if exc.retryable:
             return _remember_failed(exc.code, f'ERROR: {exc}', retryable=True)
         return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')

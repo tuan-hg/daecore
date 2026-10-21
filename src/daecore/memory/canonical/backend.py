@@ -1684,6 +1684,44 @@ class SqlcipherBackend:
         )
         return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
 
+    def correction_dependents(self, correction_id: str, winner_id: str) -> list[MemoryEvent]:
+        """Active later corrections that retire or reuse this correction's winner.
+
+        Follow indexed references, including winner-side references on another
+        target's event. Append order distinguishes corrections even at equal
+        timestamps. Unrelated history and already reverted operations stay out.
+        """
+        rows = self._connection().execute(
+            'SELECT e.payload FROM durable_reference_index r JOIN events e ON e.event_id=r.owner_id '
+            "WHERE r.target_id=? AND r.owner_kind='event' AND e.event_type=? "
+            "AND (e.record_id=? OR json_extract(e.payload, '$.metadata.winner_id')=?) "
+            'AND e.rowid > (SELECT MAX(rowid) FROM events '
+            "WHERE json_extract(payload, '$.metadata.correction_id')=?) "
+            'AND NOT EXISTS (SELECT 1 FROM events undo '
+            "WHERE json_extract(undo.payload, '$.metadata.correction_id')="
+            "json_extract(e.payload, '$.metadata.correction_id') AND undo.event_type=?) "
+            'ORDER BY e.rowid',
+            (winner_id, MemoryEventType.SUPERSEDED.value, winner_id, winner_id, correction_id,
+             MemoryEventType.CORRECTION_REVERTED.value),
+        )
+        return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
+
+    def latest_correction_for_record(self, record_id: str, *, after: int = 0) -> tuple[int, MemoryEvent] | None:
+        """The last correction touching a target or winner, after an append position.
+
+        Winner reuse and its undo also change the winner, without retiring it or
+        adding a birth marker. The reference index covers both sides of the event.
+        """
+        row = self._connection().execute(
+            'SELECT e.rowid, e.payload FROM durable_reference_index r JOIN events e ON e.event_id=r.owner_id '
+            "WHERE r.target_id=? AND r.owner_kind='event' AND e.event_type IN (?, ?) "
+            "AND (e.record_id=? OR json_extract(e.payload, '$.metadata.winner_id')=?) "
+            'AND e.rowid>? ORDER BY e.rowid DESC LIMIT 1',
+            (record_id, MemoryEventType.SUPERSEDED.value, MemoryEventType.CORRECTION_REVERTED.value,
+             record_id, record_id, after),
+        ).fetchone()
+        return (int(row[0]), MemoryEvent.from_dict(json.loads(row[1]))) if row is not None else None
+
     def subject_events_for_records(
         self, record_ids: Iterable[str],
     ) -> dict[str, list[MemoryEvent]]:
