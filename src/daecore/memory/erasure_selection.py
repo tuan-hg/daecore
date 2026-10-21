@@ -180,7 +180,10 @@ def _compile(connection, raw):
 
     if not isinstance(raw, dict) or not raw:
         raise ForgetError('filter must be a non-empty JSON object; use --all for all retained memory')
-    if not set(raw) - {'strict', 'match', 'id_prefix'}:
+    # Null or blank words filter nothing, so they never stand in for a predicate.
+    words = raw.get('contains')
+    blank = words is None or (isinstance(words, str) and not words.strip())
+    if not set(raw) - {'strict', 'match', 'id_prefix'} - ({'contains'} if blank else set()):
         raise ForgetError('filter needs a memory predicate; use state: all or --all for an unrestricted selection')
     unsupported = set(raw) & {'links', 'source_provider', 'archived'}
     if unsupported:

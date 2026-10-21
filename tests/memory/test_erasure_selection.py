@@ -365,7 +365,9 @@ def test_json_input_refuses_ambiguous_or_empty_filters(raw):
 
 @pytest.mark.parametrize('filters', [{}, {'links': {}}, {'source_provider': 'codex'}, {'archived': True},
                                     {'id_prefix': ['imp_']}, {'id_prefix': ['corp_']}, {'unknown': True},
-                                    {'strict': False}, {'id_prefix': ['mem_']}])
+                                    {'strict': False}, {'id_prefix': ['mem_']},
+                                    # Words that filter nothing are no predicate either.
+                                    {'contains': '   '}, {'contains': None}, {'contains': '', 'match': 'phrase'}])
 def test_unsupported_filters_never_select_a_larger_population(population, filters):
     config, store = population
     store.remember('unrelated owned memory', now=_NOW)
