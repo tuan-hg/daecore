@@ -20,6 +20,35 @@ def _config():
     )
 
 
+def test_a_profile_without_reranking_is_not_labeled_as_a_ranking_failure(monkeypatch):
+    from daecore.inference import profile
+    from daecore.retrieval.reranking import RerankerLifetime
+    from daecore.server.reads import service
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    # CPU's registered no-reranker posture does not set the operator override.
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=False))
+    lifetime = RerankerLifetime()
+    assert lifetime.status == 'off' and lifetime.degradation is None
+    results = RecallCorpusResults([
+        {'chunk_id': corp_ref(f'cpu-{index}'), 'text': f'CPU result {index}', 'hybrid_rank': index + 1}
+        for index in range(12)
+    ])
+    monkeypatch.setattr(get_context(), 'config', _config)
+    monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
+    monkeypatch.setattr(service, 'resolve_workspace_selection',
+                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    monkeypatch.setattr(service, 'search_channels', lambda *_a, **_kw: (results, None, {}))
+
+    response = service.execute_search(RetrievalRequest.search('query', result_type='corpus')).response
+
+    assert response.ok and len(response.items) == 10
+    assert response.selection['status'] == 'reranker_not_configured'
+    assert response.ranking['reranker_state'] == 'not_configured'
+    assert all(not item['selection_confident'] for item in response.items)
+
+
 @pytest.mark.parametrize('served', [True, False], ids=['filtered-ranked-memory', 'operator-off'])
 def test_ranking_describes_the_operation_after_scored_memory_is_filtered(monkeypatch, served):
     from daecore.server.reads import service

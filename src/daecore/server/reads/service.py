@@ -13,7 +13,7 @@ from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
 from daecore.retrieval.presentation import evidence_kind, evidence_reference
-from daecore.retrieval.reranking import rerank_requested
+from daecore.retrieval.reranking import rerank_configured, rerank_requested
 from daecore.server.lifecycle import ServingWarming, get_context
 from daecore.server.reads.clamps import validate_query
 from daecore.server.reads.degradation import (
@@ -239,6 +239,8 @@ def _ranking_identity(
         reranker_state = 'not_run_no_candidates'
     elif not rerank_requested():
         reranker_state = 'operator_off'
+    elif not rerank_configured():
+        reranker_state = 'not_configured'
     else:
         reranker_state = 'unavailable'
     pipeline = (
@@ -488,7 +490,7 @@ def _execute_search(
         healthy=bool(rerank_served and rerank_degradation is None
                      and embedder_degradation is None
                      and corpus_index_degradation is None and memory_index_degradation is None),
-        reranker_configured=rerank_requested(),
+        reranker_configured=rerank_served or rerank_configured(),
     )
     from daecore.retrieval.context_composer import CompositionBudgetExceeded
 

@@ -181,10 +181,12 @@ class RecallSurfaceTests(unittest.TestCase):
         ]
         fake_context = {'items': items, 'filtered_total': 0,
                         'filtered_reasons': {}}
+        # A profile that registers no reranker, as CPU's does, whatever this machine has.
         with patch('daecore.retrieval.context_composer.prepare_memory_context',
                    return_value=fake_context), \
              patch.object(server_search_service, 'search_channels',
                           return_value=([], [], {})), \
+             patch('daecore.inference.profile.placement', return_value=types.SimpleNamespace(served=False)), \
              patch.object(serving_context(), 'memory_store', autospec=True) as fake_store:
             fake_store.return_value = types.SimpleNamespace(
                 backend=_InertStoreBackend(),
@@ -196,9 +198,9 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertNotIn('kind', json.loads(body)['items'][0])
         # The one passage arrived whole: nothing points at another call.
         self.assertNotIn('inspect(id)', body)
-        # This search serves no reranking, so its selection is not confident and
-        # the reply names the exact search for the query's words in its scope.
-        self.assertEqual(json.loads(body)['selection'], 'unconfirmed')
+        # Without a reranker the selection is not confident, by design rather than
+        # failure, and the reply names the exact search for the query's words.
+        self.assertEqual(json.loads(body)['selection'], 'unconfirmed_no_reranker')
         # The acronym is the query's distinctive spelling, so it alone anchors the search.
         self.assertIn('browse(filters={"contains": "PNG", "match": "all"}, workspaces="all")',
                       json.loads(body)['next'])

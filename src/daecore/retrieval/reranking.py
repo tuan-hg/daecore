@@ -79,6 +79,15 @@ def _reranking_unserved() -> bool:
         return False
 
 
+def rerank_configured() -> bool:
+    """Whether both the operator and the active profile ask for reranking.
+
+    An unreadable profile is left to the serving failure path, rather than
+    mislabeled as an installation that deliberately has no reranker.
+    """
+    return rerank_requested() and not _reranking_unserved()
+
+
 def _breaker_degradation() -> RerankDegradation:
     """The shared breaker's refusal, as this searcher's degradation."""
     from daecore.inference.profile import ModelRole, breaker_snapshot
@@ -351,4 +360,4 @@ class RerankerLifetime:
             return self.succeeded(session)
 
 
-__all__ = ['RerankDegradation', 'RerankerLifetime', 'rerank_requested', 'resolve_rerank_mode']
+__all__ = ['RerankDegradation', 'RerankerLifetime', 'rerank_configured', 'rerank_requested', 'resolve_rerank_mode']
