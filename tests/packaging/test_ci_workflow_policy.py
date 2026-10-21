@@ -333,6 +333,14 @@ def test_lint_covers_the_workflow_files(test_workflow) -> None:
     assert 'actionlint' in body and 'ruff check' in body
 
 
+def test_lint_installs_the_ruff_range_the_project_declares(test_workflow) -> None:
+    """A second copy of Ruff's range in the workflow kept linting with an older
+    release after the project adopted a newer one."""
+    body = _runs(test_workflow, 'lint')
+    assert "['optional-dependencies']['dev']" in body and 'pyproject.toml' in body
+    assert 'ruff>' not in body and 'ruff<' not in body and 'ruff=' in body
+
+
 def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> None:
     """Marker filtering happens after collection, so every test module is
     imported here. The research extras are not installed: the evaluation
