@@ -37,6 +37,17 @@ def test_a_serving_reranker_counts_the_query_before_search(monkeypatch, tokens):
     assert (caught.value.model, caught.value.tokens, caught.value.limit) == ('reranker', 129, 128)
 
 
+def test_a_count_that_fails_degrades_to_fusion_order_like_scoring(monkeypatch):
+    class _Failing(_Counted):
+        def query_window(self, _query):
+            raise RuntimeError('tokenizer unavailable')
+
+    lifetime = serving_reranker(monkeypatch, _Failing(0))
+    # No refusal and no index fault: the search goes on and keeps fusion order.
+    lifetime.check_query('a question')
+    assert lifetime.degradation is not None and 'tokenizer unavailable' in lifetime.degradation.reason
+
+
 def test_a_reranker_that_will_not_score_counts_nothing(monkeypatch):
     class _Uncountable(_Counted):
         def query_window(self, _query):  # pragma: no cover - must not be asked

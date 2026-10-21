@@ -309,7 +309,14 @@ class RerankerLifetime:
         from daecore.inference.sequence_budget import QueryWindowExceeded
 
         with self.session() as (session, _degradation):
-            window = session.query_window(query) if session is not None else None
+            if session is None:
+                return
+            try:
+                window = session.query_window(query)
+            except Exception as exc:  # noqa: BLE001 - a counting fault degrades like a scoring fault
+                # Scoring would meet the same fault; fusion order serves, as it would then.
+                self.failed(session, exc, context='query count')
+                return
         if window is not None and window[0] > window[1]:
             raise QueryWindowExceeded(model='reranker', tokens=window[0], limit=window[1])
 
