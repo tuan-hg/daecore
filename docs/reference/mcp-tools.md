@@ -174,13 +174,13 @@ retry or what to fix.
 Description:
 
 ```text
-The first choice for exact selection, chronology and counts: list records
-that meet exact criteria, such as words in their own text, author, time,
+The first choice for exact selection and chronology: list records that
+meet exact criteria, such as words in their own text, author, time,
 workspace, labels, lifecycle or links. Use it when every match matters
-rather than the best, to trace how a topic changed over time, to count with
-`include: ["totals"]`, or when recall falls short. Nothing is ranked by
-relevance; `fetch_stats` breaks the population down and `inspect` reads
-one item whole.
+rather than the best, to trace a topic over time, or when recall falls
+short. Nothing is ranked by relevance. `fetch_stats` counts and groups the
+same population; `include: ["totals"]` gives a listing's exact size;
+`inspect` reads one item whole.
 
 By default it lists current eligible memory (installation-global) and the
 selected workspaces' source passages, archived documents only with
@@ -1286,7 +1286,7 @@ procedures or lessons, including a question that arises midway, and before
 asking the user to reconstruct a past decision. Skip self-contained tasks
 and questions the evidence at hand answers. Recall saves no memory;
 `remember` saves a settled insight. Neighbors: `browse` (first choice for
-exact words, dates and counts), `recent_context` (recent activity),
+exact words and dates), `recent_context` (recent activity),
 `inspect` (one id in full), `explore_link` (one item's links).
 
 `items`, in rank order, carry a short `id` (`mem_` owned memory, `imp_`

@@ -170,7 +170,7 @@ def recall(
     asking the user to reconstruct a past decision. Skip self-contained tasks
     and questions the evidence at hand answers. Recall saves no memory;
     `remember` saves a settled insight. Neighbors: `browse` (first choice for
-    exact words, dates and counts), `recent_context` (recent activity),
+    exact words and dates), `recent_context` (recent activity),
     `inspect` (one id in full), `explore_link` (one item's links).
 
     `items`, in rank order, carry a short `id` (`mem_` owned memory, `imp_`

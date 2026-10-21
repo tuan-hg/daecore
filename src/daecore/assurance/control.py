@@ -76,11 +76,11 @@ def assurance_declarations() -> FeatureDeclarations:
                 title="Evidence navigation",
                 purpose=(
                     "Read one known record id exactly, follow its links, answer exact "
-                    "metadata questions, and diagnose assurance findings."
+                    "count and metadata questions, and diagnose assurance findings."
                 ),
                 use_when=(
                     "a returned id needs its exact record, history, provenance or links, "
-                    "or a question needs exact metadata rather than relevance."
+                    "or a question needs exact counts or metadata, not relevance."
                 ),
                 avoid_when="the need is open-ended relevance search; recall owns that.",
             ),
