@@ -26,9 +26,10 @@ take none; change their source.
 
 Notes leave the memory's body, lifecycle, tier, classification and ranking
 unchanged. Recall shows a bounded preview and inspect every note.
-Additions require fewer than four active notes. At capacity, edit an
-existing note to refine it, or withdraw one before adding. Editing uses
-the same slot; withdrawal frees it.
+Additions require fewer than four active notes. At capacity the refusal
+lists them in `notes`, each with its `annotation_event_id` and
+`annotation_revision`: edit one to refine it, or withdraw one before
+adding. Editing uses the same slot; withdrawal frees it.
 Withdrawing removes the note and its citations from the active view;
 every version stays retained in history.
 
@@ -1619,7 +1620,7 @@ and refusals say whether to retry or what to fix.
   "additionalProperties": false,
   "properties": {
     "correction_id": {
-      "description": "The `corr_` id supersede_memory or merge_memories returned (short form or unique prefix of at least 8 characters), not a memory id. If the result was lost, inspect a target's retained history for it.",
+      "description": "The `corr_` id supersede_memory or merge_memories returned (short form or unique prefix of at least 8 characters), not a memory id; a memory id is refused with the correction that last changed it. If the result was lost, inspect a target's retained history for it.",
       "type": "string"
     },
     "model": {
@@ -1856,10 +1857,10 @@ the link.
 Returns `outcome` `updated` with the new full `citations_revision` and the
 `edge_` ids `added`, `removed` and `reasserted`, or `already_applied`
 when a lost response's change is still in force. `citations_revision_stale`
-means another change came first: inspect the memory for the current token
-and decide again. An identical retry within an hour replays the committed
-result (`retry.replayed`); errors and refusals say whether to retry or
-what to fix.
+means another change came first; its message names the current token, and
+inspect shows what changed, so decide again. An identical retry within an
+hour replays the committed result (`retry.replayed`); errors and refusals
+say whether to retry or what to fix.
 ```
 
 <details>

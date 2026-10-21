@@ -17,6 +17,7 @@ from daecore.evidence_identity import (
     EvidenceIdentityError,
     EvidenceKind,
     UnknownEvidenceReference,
+    parse_lookup,
 )
 from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
@@ -70,6 +71,27 @@ def _refuse(
     message: str,
 ) -> MemoryActionRefusal:
     return MemoryActionRefusal(action=action, code=code, message=message)
+
+
+def _memory_given_as_correction(store: Any, reference: str) -> str | None:
+    """For a memory id passed where a correction id belongs, the correction to undo instead."""
+    try:
+        parsed = parse_lookup(reference)
+        if parsed.kind is not EvidenceKind.MEMORY:
+            return None
+        memory_id = parsed.text if parsed.is_canonical else resolve_record_reference(
+            store, parsed.text, expected=EvidenceKind.MEMORY, operation='correction reversion')
+    except (EvidenceIdentityError, UnknownEvidenceReference):
+        return None
+    latest = store.backend.latest_correction_for_record(memory_id)
+    if latest is None or latest[1].event_type is not MemoryEventType.SUPERSEDED:
+        return (f'{memory_id} is a memory id, not a correction id, and no correction in force last changed it; '
+                'inspect it with include ["events"] for its history.')
+    event = latest[1]
+    correction_id = (event.metadata or {}).get('correction_id')
+    effect = 'retired it' if event.record_id == memory_id else 'made it the replacement'
+    return (f'{memory_id} is a memory id, not a correction id. Correction {correction_id} {effect}; '
+            f'pass correction_id {correction_id} to undo that correction.')
 
 
 def _target_records(
@@ -247,7 +269,7 @@ def prepare_memory_action(
             return _refuse(
                 intent,
                 'action_preflight.invalid_correction',
-                f'correction_id: {exc}',
+                _memory_given_as_correction(store, correction_id.strip()) or f'correction_id: {exc}',
             )
         history = store.backend.correction_events(normalized_correction_id)
         events = [event for event in history if event.event_type == MemoryEventType.SUPERSEDED]
@@ -326,7 +348,8 @@ def prepare_memory_action(
                 return _refuse(
                     intent,
                     "action_preflight.invalid_content",
-                    f"annotation content exceeds {ANNOTATION_CONTENT_MAX} characters.",
+                    f"the note is {len(normalized_content)} characters; a note holds at most "
+                    f"{ANNOTATION_CONTENT_MAX}.",
                 )
         return PreparedMemoryAction(
             action=intent,

@@ -278,6 +278,10 @@ def test_citation_packets_on_every_branch(harness):
     assert already_applied['outcome'] == 'already_applied' and not already_applied['retry']['replayed']
     assert already_applied['added'] == [] and already_applied['removed'] == []
 
+    stale = _checked(harness['update_citations'], harness['update_citations'](
+        **dict(change, add=[{'target_id': evidence['id']}], remove=None)), tool='update_citations')
+    # The refusal names the token to use now, never the one the caller sent.
+    assert updated['citations_revision'] in stale['error'] and change['citations_revision'] not in stale['error']
     for kwargs, outcome, code in (
         (dict(change, add=[{'target_id': evidence['id']}], remove=None), 'refused', 'citations_revision_stale'),
         (dict(change, citations_revision=updated['citations_revision'], add=None, remove=None), 'refused', 'empty_request'),
@@ -464,6 +468,7 @@ def test_annotation_packets_on_every_branch(harness):
     long_note = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
         id=record.id, content='n' * (ANNOTATION_CONTENT_MAX + 1)), tool='annotate_memory')
     assert long_note['outcome'] == 'refused' and 'id' not in long_note
+    assert f'the note is {ANNOTATION_CONTENT_MAX + 1} characters' in long_note['error']
 
     missing = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
         id=mem_ref('phantom'), content='context'), tool='annotate_memory')

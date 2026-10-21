@@ -1060,11 +1060,18 @@ class CorrectionPacket(MutationPacket):
     citations_dropped: NotRequired[list[str]]
 
 
+class NoteHandle(TypedDict):
+    annotation_event_id: str
+    annotation_revision: str
+
+
 class AnnotationPacket(MutationPacket):
     id: NotRequired[str]
     annotation_event_id: NotRequired[str]
     annotation_revision: NotRequired[str]
     active_notes: NotRequired[int]
+    # A full memory's active notes, on the refusal that names them.
+    notes: NotRequired[list[NoteHandle]]
 
 
 def remember_packet(*, memory_id: str | None = None, citations_revision: str | None = None,
@@ -1163,7 +1170,7 @@ def citations_packet(*, memory_id: str | None = None, citations_revision: str | 
 
 def annotation_packet(*, memory_id: str | None = None, annotation_event_id: str | None = None,
                       annotation_revision: str | None = None, active_notes: int | None = None,
-                      **status) -> AnnotationPacket:
+                      notes=(), **status) -> AnnotationPacket:
     packet = envelope('annotate_memory', **status)
     if memory_id is not None and packet['ok']:
         packet['id'] = memory_id
@@ -1173,6 +1180,8 @@ def annotation_packet(*, memory_id: str | None = None, annotation_event_id: str 
         packet['annotation_revision'] = annotation_revision
     if active_notes is not None:
         packet['active_notes'] = active_notes
+    if notes:
+        packet['notes'] = [dict(note) for note in notes]
     return packet
 
 

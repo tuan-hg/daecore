@@ -251,10 +251,10 @@ def update_citations(
     Returns `outcome` `updated` with the new full `citations_revision` and the
     `edge_` ids `added`, `removed` and `reasserted`, or `already_applied`
     when a lost response's change is still in force. `citations_revision_stale`
-    means another change came first: inspect the memory for the current token
-    and decide again. An identical retry within an hour replays the committed
-    result (`retry.replayed`); errors and refusals say whether to retry or
-    what to fix.
+    means another change came first; its message names the current token, and
+    inspect shows what changed, so decide again. An identical retry within an
+    hour replays the committed result (`retry.replayed`); errors and refusals
+    say whether to retry or what to fix.
     """
 
     from daecore.evidence_identity import (

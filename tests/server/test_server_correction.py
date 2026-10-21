@@ -423,6 +423,25 @@ class RevertToolTests(_CorrectionToolCase):
         assert not store.get(targets[0].id).is_current
         assert store.get(targets[1].id).is_current
 
+    def test_a_memory_id_given_to_revert_names_the_correction_to_undo(self):
+        import re
+
+        store = self._fresh_store()
+        rec = store.remember('The cache holds an hour.').record
+        corrected = json.loads(_text(server_tools_correction.supersede_memory(model='claude-test',
+            id=rec.id, correction_reason='it holds a day', new_content='The cache holds a day.')))
+
+        for memory_id, effect in ((rec.id, 'retired it'), (store.get(rec.id).superseded_by, 'made it the replacement')):
+            refused = json.loads(_text(server_tools_correction.revert_correction(model='claude-test',
+                correction_id=memory_id)))
+            assert refused['error']['code'] == 'action_preflight.invalid_correction'
+            assert effect in refused['error']['message']
+            (named,) = set(re.findall(r'corr_[0-9a-f]+', refused['error']['message']))
+            assert named.startswith(corrected['correction_id'])
+
+        reverted = json.loads(_text(server_tools_correction.revert_correction(model='claude-test', correction_id=named)))
+        assert reverted['outcome'] == 'reverted' and store.get(rec.id).is_current
+
     def test_revert_unknown_correction_errors(self):
         result = _text(server_tools_correction.revert_correction(model='claude-test', correction_id=corr_ref('nope')))
         assert 'action_preflight.correction_missing' in result
@@ -430,6 +449,25 @@ class RevertToolTests(_CorrectionToolCase):
 
 
 class AnnotateToolTests(_CorrectionToolCase):
+    def test_a_full_memory_lists_its_notes_so_one_can_be_withdrawn_without_a_read(self):
+        from daecore.memory.records.contracts import ANNOTATIONS_CAP
+
+        rec = self._fresh_store().remember('The deploy window is Tuesday.').record
+        for index in range(ANNOTATIONS_CAP):
+            _text(server_tools_correction.annotate_memory(model='claude-test', id=rec.id, content=f'Context {index}.'))
+
+        refused = json.loads(_text(server_tools_correction.annotate_memory(model='claude-test',
+            id=rec.id, content='One more note.')))
+        assert refused['error']['code'] == 'annotation_capacity'
+        assert len(refused['notes']) == ANNOTATIONS_CAP
+        assert all(set(note) == {'annotation_event_id', 'annotation_revision'} for note in refused['notes'])
+
+        withdrawn = json.loads(_text(server_tools_correction.annotate_memory(model='claude-test',
+            id=rec.id, operation='withdraw', content=None, **refused['notes'][0])))
+        added = json.loads(_text(server_tools_correction.annotate_memory(model='claude-test',
+            id=rec.id, content='One more note.')))
+        assert (withdrawn['outcome'], added['outcome']) == ('withdrawn', 'annotated')
+
     def test_rejects_empty_content(self):
         rec = self._fresh_store().remember('A memory.').record
         result = _text(server_tools_correction.annotate_memory(model='claude-test',

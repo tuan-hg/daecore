@@ -28,8 +28,9 @@ _INTERNAL_FIELDS = ('tool', 'ok')
 _EMPTY_LISTS_OMITTED = {tool: ('items', 'notices')
                         for tool in ('recall', 'recent_context', 'explore_link', 'browse')}
 # What a failed reply keeps beside its `error` object: only facts the agent
-# acts on next, never the empty result a success would have held.
-_FAILURE_KEPT = ('notices',)
+# acts on next, never the empty result a success would have held, such as a
+# full memory's notes to edit or withdraw.
+_FAILURE_KEPT = ('notices', 'notes')
 
 
 @dataclass(frozen=True)

@@ -1412,7 +1412,9 @@ def _require_annotation_room(target: MemoryRecord, active: list[dict[str, Any]])
         raise AnnotationError(
             'annotation_capacity',
             f'{target.id} carries {len(active)} active notes, the most a memory holds; '
-            'edit or withdraw one before adding another',
+            'edit or withdraw one of the notes listed before adding another',
+            notes=[{'annotation_event_id': entry['event_id'], 'annotation_revision': entry['revision']}
+                   for entry in active],
         )
 
 

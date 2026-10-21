@@ -57,10 +57,11 @@ def _failed(factory, code: str, message: str, *, refused: bool = True, **fields)
                    outcome='refused' if refused else 'error', code=code, error=message, **fields)
 
 
-def _failed_from(factory, exc):
+def _failed_from(factory, exc, **fields):
     """A domain exception's failure, refused or Daecore's own by ``exception_outcome``."""
     retryable = bool(getattr(exc, 'retryable', False))
-    return _failed(factory, exc.code, str(exc), refused=exception_outcome(exc) == 'refused', retryable=retryable)
+    return _failed(factory, exc.code, str(exc), refused=exception_outcome(exc) == 'refused', retryable=retryable,
+                   **fields)
 
 
 def _carried(result):
@@ -663,7 +664,8 @@ def merge_memories(
 def revert_correction(
     correction_id: Annotated[str, Field(description=(
         'The `corr_` id supersede_memory or merge_memories returned (short form or unique prefix of at least 8 '
-        "characters), not a memory id. If the result was lost, inspect a target's retained history for it."
+        "characters), not a memory id; a memory id is refused with the correction that last changed it. If the "
+        "result was lost, inspect a target's retained history for it."
     ))],
     model: Model,
     reason: Annotated[str | None, Field(description='Optional note on why the correction is undone.')] = None,
@@ -780,9 +782,10 @@ def annotate_memory(
 
     Notes leave the memory's body, lifecycle, tier, classification and ranking
     unchanged. Recall shows a bounded preview and inspect every note.
-    Additions require fewer than four active notes. At capacity, edit an
-    existing note to refine it, or withdraw one before adding. Editing uses
-    the same slot; withdrawal frees it.
+    Additions require fewer than four active notes. At capacity the refusal
+    lists them in `notes`, each with its `annotation_event_id` and
+    `annotation_revision`: edit one to refine it, or withdraw one before
+    adding. Editing uses the same slot; withdrawal frees it.
     Withdrawing removes the note and its citations from the active view;
     every version stays retained in history.
 
@@ -891,7 +894,7 @@ def annotate_memory(
                 annotation_revision=annotation_revision.strip(), **attribution,
             )
     except (AnnotationError, CitationError, MemoryWriteTimeError) as exc:
-        return _failed_from(packet, exc)
+        return _failed_from(packet, exc, notes=getattr(exc, 'notes', ()))
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         return _failed(packet, 'correction_failed', str(e), refused=False,
                        retryable=isinstance(e, StoreAccessBusyError))

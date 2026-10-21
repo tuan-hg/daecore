@@ -27,11 +27,14 @@ MORE_NOTES_HINT = 'More notes; inspect.'
 
 
 class AnnotationError(ValueError):
-    """A note request cannot be applied as asked; ``code`` is stable."""
+    """A note request cannot be applied as asked; ``code`` is stable. ``notes``
+    holds the memory's active notes when it is full, so editing or withdrawing
+    one needs no read first."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, notes: list[dict[str, str]] | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.notes = list(notes or ())
 
 
 def _copied_notes(entries: Any) -> list[dict[str, Any]]:
