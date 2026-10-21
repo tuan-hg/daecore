@@ -195,11 +195,12 @@ def prepare_memory_context(
     pending_reader = getattr(store, 'pending_projection_records', None)
     if callable(pending_reader):
         seen_ids = {hit.record.id for hit in raw_hits}
-        # Newest first, so the request's eligibility applies before the one-item choice.
+        # Newest first, so the request's eligibility applies before the one-item choice;
+        # a chosen write the ranking already holds leaves the sidecar empty.
         for record in reversed(pending_reader(limit=PENDING_SCAN)):
-            if record.id in seen_ids or (pending_admits is not None and not pending_admits(record)):
+            if pending_admits is not None and not pending_admits(record):
                 continue
-            hit = score_memory(record, query, consent=consent_for(record))
+            hit = None if record.id in seen_ids else score_memory(record, query, consent=consent_for(record))
             if hit is not None:
                 raw_hits.append(hit)
                 pending_ids.add(record.id)
