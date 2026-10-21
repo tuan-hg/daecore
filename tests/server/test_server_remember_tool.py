@@ -471,3 +471,14 @@ def test_neighbors_are_compact_with_closeness_and_openings_cut_at_a_word():
     assert long_text.startswith(near_item['excerpt'][:-1]) and long_text[len(near_item['excerpt']) - 1] == ' '
     assert far_item['excerpt'] == 'Payments retry with jitter.'
     assert len(json.dumps(packet['neighbors'], ensure_ascii=False, separators=(',', ':')).encode()) < 400
+
+
+def test_a_neighbor_opening_is_bounded_in_bytes_in_any_script():
+    store = get_context().memory_store()
+    # Three bytes a character: an 80-character opening would be 240 bytes.
+    long_text = '決済ゲートウェイの再試行回数は十月の障害レビューで重複請求が確認された後に三回へ減らされた'
+    near = store.remember(long_text, content_types=['observation']).record
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(near.id, 0.8)])
+    (item,) = write('The payment gateway retries three times.')['neighbors']
+    assert item['excerpt'].endswith('\N{HORIZONTAL ELLIPSIS}') and len(item['excerpt'].encode('utf-8')) <= 80
+    assert long_text.startswith(item['excerpt'][:-1]) and len(item['excerpt']) > 20

@@ -1060,9 +1060,11 @@ def remember_packet(*, memory_id: str | None = None, citations_revision: str | N
     return packet
 
 
-# Enough opening words to tell whether a neighbor states the same claim; three
-# neighbors stay near 500 bytes, and inspect reads one in full.
-NEIGHBOR_EXCERPT_CHARS = 80
+# Enough opening words to tell whether a neighbor states the same claim,
+# counted in UTF-8 bytes so three neighbors stay near 500 bytes in any script;
+# inspect reads one in full.
+NEIGHBOR_EXCERPT_BYTES = 80
+_ELLIPSIS = '…'
 
 
 def memory_neighbors(records, closeness=()) -> list[MemoryNeighbor]:
@@ -1077,11 +1079,13 @@ def memory_neighbors(records, closeness=()) -> list[MemoryNeighbor]:
     shown = []
     for record, value in zip(records, closeness or (None,) * len(records), strict=True):
         excerpt = ' '.join(record.content.split())
-        if len(excerpt) > NEIGHBOR_EXCERPT_CHARS:
-            cut = excerpt[:NEIGHBOR_EXCERPT_CHARS - 1]
+        encoded = excerpt.encode('utf-8')
+        if len(encoded) > NEIGHBOR_EXCERPT_BYTES:
+            # Room for the ellipsis; a character the cut would split is dropped.
+            cut = encoded[:NEIGHBOR_EXCERPT_BYTES - len(_ELLIPSIS.encode('utf-8'))].decode('utf-8', 'ignore')
             # End on a word unless the text has no space to end on.
             boundary = cut.rfind(' ')
-            excerpt = (cut[:boundary] if boundary > 0 else cut).rstrip() + '…'
+            excerpt = (cut[:boundary] if boundary > 0 else cut).rstrip() + _ELLIPSIS
         item: MemoryNeighbor = {'id': record.id}
         if value is not None:
             item['closeness'] = round(float(value), 2)
