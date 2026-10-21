@@ -50,6 +50,11 @@ joined by “and.” For the deployment example, semantic matching can find word
 about retaining a successful release, while lexical matching can help with the
 specific words used in a build procedure.
 
+Each model reads a bounded query: the query embedding takes 128 tokens including
+its task prefix, about 98 English words, and the reranker 128 query tokens.
+Search refuses a question longer than either window reads whole, saying how far
+to shorten it, rather than ranking a shortened question.
+
 Dense candidate search first compares compact sign codes, then rescores a bounded
 shortlist using quantized vectors. This is approximate: later reranking cannot
 recover a passage that never reaches its candidate pool.
@@ -104,16 +109,18 @@ conversion that can be carried over to unrelated scores.
 
 There is also a small fallback size. If too few leading candidates clear the
 threshold, the selector can still return that small prefix, marking the weaker
-items as unconfirmed. If calibration is unavailable or incompatible, or the
-ranking lacks the required healthy scores, it returns the small fallback
-directly in the existing order. If fewer candidates exist, only those candidates
-can return. An empty candidate
-list stays empty. Search does not invent filler to reach a target size.
+items as below the threshold. If calibration is unavailable or incompatible, the
+ranking lacks the required healthy scores, or the profile runs no reranker,
+nothing estimates relevance: the selector returns a deeper prefix in the existing
+order, marked unconfirmed, and names a profile without a reranker apart from a
+failure, since that is its normal state. If fewer candidates exist, only those
+candidates can return. An empty candidate list stays empty. Search does not
+invent filler to reach a target size.
 
 Reranking scores at most 50 candidates. With valid calibration, recall keeps the
 leading candidates with at least 75% estimated relevance, returning at most 20
 ranked items. It fills a short selection to 3 if that many candidates exist;
-without usable calibration or healthy ranking, it returns at most that fallback.
+without calibrated reranking it returns up to 10 candidates in fusion order.
 CLI search caps the selected list at 10.
 
 The MCP `recall` request has no result-count argument. A longer query does not

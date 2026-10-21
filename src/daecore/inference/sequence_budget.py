@@ -106,6 +106,21 @@ class RerankQueryOverflow(ValueError):
         )
 
 
+class QueryWindowExceeded(ValueError):
+    """A ranking model would read only part of a query.
+
+    Recall refuses such a query rather than rank a shortened question: no
+    retrieval stage reads it whole. ``tokens`` and ``limit`` are counted in
+    the named model's own terms.
+    """
+
+    def __init__(self, *, model: str, tokens: int, limit: int) -> None:
+        self.model = str(model)
+        self.tokens = int(tokens)
+        self.limit = int(limit)
+        super().__init__(f"the {self.model} reads at most {self.limit} query tokens; this query has {self.tokens}")
+
+
 def content_tokenizer_fingerprint(tokenizer_json: str | Path) -> str:
     """Hash only tokenizer fields that determine content-token identities."""
 
@@ -335,6 +350,7 @@ __all__ = [
     "RERANK_SCORE_TRANSFORM",
     "RERANK_SINGLE_TEMPLATE_TOKENS",
     "RETRIEVAL_PASSAGE_TOTAL_TOKENS",
+    "QueryWindowExceeded",
     "RerankQueryOverflow",
     "RerankSequenceProfile",
     "content_tokenizer_fingerprint",

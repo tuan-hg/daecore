@@ -212,7 +212,7 @@ lifecycle credit.
         }
       ],
       "default": null,
-      "description": "Optional closed object; an omitted key restricts nothing. `id_prefix`: a nonempty subset of `mem_`, `imp_`, `corp_`. `state`: `current` (default), `retired` or `all`. `created_by` and `contributed_by`: objects with `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` (created, reaffirmed, reinforced, annotated, superseded, reverted, cited) and `from` / `to` dates, all matching one and the same retained event. `source_provider`: an exact provider string such as `codex`, for imported memory. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD dates; for memory the day it was recorded, for a source passage its document's own date (undated passages sort last and fall outside these bounds). `facet`: trap, decision, constraint, mechanism, procedure or observation, with `strict` (default true: the current classifier's contract cut over stored scores, which only records it scored can pass; false: the broader stored labels). `scored`: true for records the current classifier scored, false for the rest, stamped by an older or foreign classifier or by none; with a `facet`, false needs `strict: false`. `lifecycle` (`active`, `dormant`: outside the active working set, not wrong or erased) and `tier` (`short`, `long`): owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: up to 200 characters of words a record's own text holds, ignoring case, accents and punctuation; a word with `_`, `.`, `/`, `-` or inner capitals matches only that whole identifier, ignoring case. `match`, with `contains`: `all` (default: every word, in any order), `any` (at least one) or `phrase` (the words in that order). `links` (memory only): `type` cites, links_to, replaced_by or any (default); `direction` out (default), in or both; for citations a memory makes (cites, out) `status` current, modified, stale or unresolved as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true also lists passages of archived documents (in an `archive` or `archived` folder, sealed by configuration, or marked Archived, Superseded and the like in their opening status), each marked `archived: true`.",
+      "description": "Optional closed object; an omitted key restricts nothing. `id_prefix`: a nonempty subset of `mem_`, `imp_`, `corp_`. `state`: `current` (default), `retired` or `all`. `created_by` and `contributed_by`: objects with `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` (created, reaffirmed, reinforced, annotated, superseded, reverted, cited) and `from` / `to` dates, all matching one and the same retained event. `source_provider`: an exact provider string such as `codex`, for imported memory. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD dates; for memory the day it was recorded, for a source passage its document's own date (undated passages sort last and fall outside these bounds). `facet`: trap, decision, constraint, mechanism, procedure or observation, with `strict` (default true: the current classifier's contract cut over stored scores, which only records it scored can pass; false: the broader stored labels). `scored`: true for records the current classifier scored, false for the rest, stamped by an older or foreign classifier or by none; with a `facet`, false needs `strict: false`. `lifecycle` (`active`, `dormant`: outside the active working set, not wrong or erased) and `tier` (`short`, `long`): owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: up to 200 characters of words a record's own text holds, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier, ignoring case. `match`, with `contains`: `all` (default: every word, in any order), `any` (at least one) or `phrase` (the words in that order). `links` (memory only): `type` cites, links_to, replaced_by or any (default); `direction` out (default), in or both; for citations a memory makes (cites, out) `status` current, modified, stale or unresolved as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true also lists passages of archived documents (in an `archive` or `archived` folder, sealed by configuration, or marked Archived, Superseded and the like in their opening status), each marked `archived: true`.",
       "title": "Filters"
     },
     "include": {
@@ -832,7 +832,7 @@ Errors report `retryable`; follow any recovery guidance they give.
       "title": "Focus"
     },
     "query": {
-      "description": "One short natural-language evidence question, such as \"Why was this retry limit chosen?\". Include a known condition when it changes the answer; avoid speculative alternatives or long lists of terms.",
+      "description": "One short natural-language evidence question of at most about 80 words, such as \"Why was this retry limit chosen?\"; a longer one is refused. Include a known condition when it changes the answer; avoid speculative alternatives or long lists of terms.",
       "title": "Query",
       "type": "string"
     },
@@ -998,8 +998,9 @@ so a later change reaches this memory.
 Returns `outcome` `created` or `reaffirmed`, the short `id`,
 `citations_revision` for update_citations, and `notices` only when
 something needs attention. A new memory lists up to three `neighbors`,
-the closest current memories with dates and opening words: candidates to
-compare, never detected duplicates; correct one whose claim this changes.
+the closest current memories with closeness, dates and opening words:
+candidates to compare, never detected duplicates; correct one whose
+claim this changes.
 A `similar_memory` notice marks a nearly identical one; it never merges
 claims. An identical retry within an hour replays the committed result
 (`retry.replayed`); errors and refusals say whether to retry or what to
@@ -1261,8 +1262,8 @@ Use when how a topic changed over dated records answers the question:
 when it first appeared, how a decision changed. Not relevance: `recall`
 finds the best explanation and `recent_context` shows recent activity
 without a topic. Words match exactly, ignoring case and accents; a term
-with `_`, `.`, `/`, `-` or inner capitals matches only that whole
-identifier. Generated titles and headings never match; nothing is
+with `_`, `.`, `/` or `-` matches only that whole identifier.
+Generated titles and headings never match; nothing is
 ranked, scored or read by a model.
 
 Each item has a short `id` (inspect reads it whole), `content` (its own

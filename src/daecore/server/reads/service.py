@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from daecore import exception_text, read_posture
+from daecore.inference.sequence_budget import QueryWindowExceeded
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.retrieval.prefix_selection import MAX_SELECTED
@@ -291,6 +292,22 @@ def _degradation_notices(
     return notices
 
 
+def _query_too_long(request: RetrievalRequest, query: str, exc: QueryWindowExceeded, *,
+                    operation_now, started: float) -> RetrievalExecution:
+    """Refuse a question a ranking model would read only in part, saying how far to shorten it."""
+    words = len(query.split())
+    readable = max(1, words * exc.limit // exc.tokens)
+    return RetrievalExecution(
+        request=request, query=query, operation_now=operation_now,
+        response=RetrievalResponse.failure(
+            request, mode='search', code='query_too_long',
+            error=(f'Recall reads about {readable} words of one question; this one has about {words} '
+                   f'({exc.tokens} {exc.model} tokens, limit {exc.limit}). Ask one shorter question that keeps '
+                   'the names, dates and conditions that matter, or split it into separate recalls.'),
+        ), elapsed_ms=(time.perf_counter() - started) * 1000,
+    )
+
+
 def execute_search(
     request: RetrievalRequest, *, focus: str | None = None, bounded: bool = True,
     result_limit: int = MAX_SELECTED,
@@ -338,14 +355,17 @@ def _execute_search(
         corpus_selection = resolved_scoping
     corpus_attempted = corpus_selection is not None and corpus_selection.state == 'pinned'
     memory_only = request.result_type != 'corpus' and not corpus_attempted
-    query_pairs, embedder_degradation = _embed_query_or_degrade(
-        query,
-        degradation_code=(
-            _MEMORY_EMBEDDER_DEGRADATION
-            if memory_only else _CORPUS_EMBEDDER_DEGRADATION
-        ),
-        staging_as_degradation=memory_only,
-    )
+    try:
+        query_pairs, embedder_degradation = _embed_query_or_degrade(
+            query,
+            degradation_code=(
+                _MEMORY_EMBEDDER_DEGRADATION
+                if memory_only else _CORPUS_EMBEDDER_DEGRADATION
+            ),
+            staging_as_degradation=memory_only,
+        )
+    except QueryWindowExceeded as exc:
+        return _query_too_long(request, query, exc, operation_now=operation_now, started=started)
     query_embedding = query_pairs[0][1]
     corpus_index_degradation = None
     memory_index_degradation = None
@@ -378,6 +398,10 @@ def _execute_search(
         # The request adapter publishes the same retryable refusal as startup
         # admission. Cold resources do not mean a search found no evidence.
         raise
+    except QueryWindowExceeded as exc:
+        # The reranker's window can end before the embedder's, as code and
+        # paths spend more of its tokens.
+        return _query_too_long(request, query, exc, operation_now=operation_now, started=started)
     except AcceleratorError as exc:
         return RetrievalExecution(
             request=request, query=query, operation_now=operation_now,
@@ -465,6 +489,7 @@ def _execute_search(
         healthy=bool(rerank_served and rerank_degradation is None
                      and embedder_degradation is None
                      and corpus_index_degradation is None and memory_index_degradation is None),
+        reranker_configured=rerank_requested(),
     )
     from daecore.retrieval.context_composer import CompositionBudgetExceeded
 

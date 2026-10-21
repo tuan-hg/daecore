@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from daecore.retrieval.prefix_selection import (
+    UNCONFIRMED_RESULTS,
     Calibration,
     CalibrationBinding,
     CalibrationCatalog,
@@ -91,7 +92,7 @@ def test_a_lower_ceiling_keeps_the_threshold_and_fallback(calibrated):
         ([.9] * 10 + [.8] * 12 + [.7] * 8, 10, 12),
     ):
         result = select_prefix(_rows(probabilities), calibration=calibration, binding=BINDING, healthy=True, limit=10)
-        assert [item['id'] for item in result.items] == list(range(expected_depth if calibrated else 3))
+        assert [item['id'] for item in result.items] == list(range(expected_depth if calibrated else 10))
         assert result.omitted_qualifying == (omitted if calibrated else None)
         assert result.estimated_precision == (pytest.approx(probabilities[0]) if calibrated else None)
         assert sum(item['selection_confident'] for item in result.items) == (
@@ -125,17 +126,27 @@ def test_limit_disclosure_counts_only_the_qualified_candidate_tail(qualified, to
     ({'binding': replace(BINDING, pipeline_sha256='e' * 64)}, 'calibration_rejected'),
     ({'calibration_error': 'invalid catalog'}, 'calibration_rejected'),
     ({'healthy': False}, 'ranking_degraded'),
+    # A profile without a reranker is named apart from a failure, whatever else held.
+    ({'reranker_configured': False}, 'reranker_not_configured'),
+    ({'reranker_configured': False, 'healthy': False}, 'reranker_not_configured'),
 ])
-def test_every_unavailable_path_returns_only_three_and_clears_inherited_confidence(change, status):
-    rows = _rows([.99] * 10)
+def test_every_unavailable_path_returns_up_to_ten_and_clears_inherited_confidence(change, status):
+    rows = _rows([.99] * 15)
     for row in rows:
         row['usefulness_probability'] = .99
         row['selection_confident'] = True
     result = select_prefix(rows, **(dict(calibration=_calibration(), binding=BINDING, healthy=True) | change))
-    assert [item['id'] for item in result.items] == [0, 1, 2]
+    assert [item['id'] for item in result.items] == list(range(UNCONFIRMED_RESULTS))
     assert result.status == status
     assert result.calibration_id is None and result.estimated_precision is None
     assert all(item['usefulness_probability'] is None and not item['selection_confident'] for item in result.items)
+
+
+def test_unconfirmed_ranking_is_never_padded_and_honors_a_lower_ceiling():
+    assert [item['id'] for item in select_prefix(_rows([.99] * 4), calibration=None, binding=None,
+                                                 healthy=False).items] == [0, 1, 2, 3]
+    capped = select_prefix(_rows([.99] * 15), calibration=None, binding=None, healthy=False, limit=5)
+    assert [item['id'] for item in capped.items] == [0, 1, 2, 3, 4]
 
 
 @pytest.mark.parametrize('scores', [[1., None], [float('nan')], [float('inf')], [True], [0., 1.]])
@@ -143,7 +154,7 @@ def test_invalid_or_incomplete_order_cannot_earn_confidence(scores):
     rows = [{'id': i, 'rerank_score': score} for i, score in enumerate(scores)]
     result = select_prefix(rows, calibration=_calibration(), binding=BINDING, healthy=True)
     assert result.status == 'ranking_invalid'
-    assert [item['id'] for item in result.items] == list(range(min(3, len(scores))))
+    assert [item['id'] for item in result.items] == list(range(min(UNCONFIRMED_RESULTS, len(scores))))
 
 
 @pytest.mark.parametrize('probabilities', [[None], [True], [float('nan')], [1.01], [-.01], [.2, .9]])
@@ -231,15 +242,15 @@ def test_packaged_loader_reads_once_and_never_borrows_another_provider(tmp_path,
         selector._registered_calibrations.cache_clear()
 
 
-def test_missing_package_keeps_a_small_explicit_fallback(tmp_path, monkeypatch):
+def test_missing_package_keeps_an_explicit_unconfirmed_fallback(tmp_path, monkeypatch):
     from daecore.retrieval import prefix_selection as selector
 
     monkeypatch.setattr(selector, 'files', lambda _: tmp_path)
     selector._registered_calibrations.cache_clear()
     try:
-        result = select_prefix(_rows([.99] * 10), calibration=selector.registered_calibration(BINDING),
+        result = select_prefix(_rows([.99] * 12), calibration=selector.registered_calibration(BINDING),
                                binding=BINDING, healthy=True)
-        assert result.status == 'calibration_unavailable' and len(result.items) == 3
+        assert result.status == 'calibration_unavailable' and len(result.items) == UNCONFIRMED_RESULTS
         assert not result.confident
     finally:
         selector._registered_calibrations.cache_clear()

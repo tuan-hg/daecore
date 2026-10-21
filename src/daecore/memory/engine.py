@@ -569,7 +569,8 @@ class Engine:
             similar_memory_id = (
                 eligible[0][0].id if eligible and eligible[0][1] >= float(self._similar_memory_threshold) else None
             )
-            closest = tuple(record for record, cosine in eligible if cosine >= NEIGHBOR_MIN_COSINE)
+            closest = tuple((record, cosine) for record, cosine in eligible
+                            if cosine >= NEIGHBOR_MIN_COSINE)[:NEIGHBORS_SHOWN]
             resolved_content_type = (
                 content_type or _primary_content_type(resolved_content_types)
             )
@@ -653,7 +654,8 @@ class Engine:
                 classification=self._classification_state(record),
                 warnings=tuple(warnings),
                 similar_memory_id=similar_memory_id,
-                neighbors=closest[:NEIGHBORS_SHOWN],
+                neighbors=tuple(record for record, _cosine in closest),
+                neighbor_closeness=tuple(cosine for _record, cosine in closest),
             )
 
     def _classification_state(self, record: MemoryRecord) -> ClassificationState:

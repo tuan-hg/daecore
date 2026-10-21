@@ -44,6 +44,9 @@ def test_repeated_phrase_prefix_mismatch_keeps_overlapping_candidates():
     ('foo-bar', 'x FOO-BAR y', 'FOO-BAR'),
     ('fooBar', 'foo bar foobars', None),
     ('fooBar', 'FOOBAR', 'FOOBAR'),
+    # Capitalization never makes a whole identifier, so a joined spelling still matches.
+    ('LongMemEval', 'the LongMemEval-S run', 'LongMemEval'),
+    ('longmemeval', 'the LongMemEval-S run', 'LongMemEval'),
     ('résumé', 'a RESUME entry', 'RESUME'),
     ('as_of', 'café 😀 e\u0301 AS_OF.', 'AS_OF'),
     ('STRASSE_name', 'Straße_name', 'Straße_name'),
@@ -80,7 +83,7 @@ def test_identifiers_are_units_and_phrases_confirm_the_same_occurrence(mode, bod
 def test_compilation_preserves_native_tokens_and_refuses_truncation():
     query = compile_query('fooBar as_of café CAFE', mode='all', limits=QueryLimits(200))
     assert [part.words for part in query.parts] == [('foobar',), ('as', 'of'), ('cafe',), ('cafe',)]
-    assert identifier_terms('fooBar as_of ./src/a.py as_of') == ('fooBar', 'as_of', './src/a.py')
+    assert identifier_terms('fooBar as_of ./src/a.py as_of') == ('as_of', './src/a.py')
     for value in (None, '', '!!!', 'a' * 201, ' '.join(f'w{i}' for i in range(33))):
         with pytest.raises(QueryError):
             compile_query(value, mode='all', limits=QueryLimits(200))

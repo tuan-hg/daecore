@@ -471,3 +471,34 @@ def test_gpu_failure_without_a_safe_search_path_is_a_typed_refusal(monkeypatch):
     response = service.execute_search(RetrievalRequest.search('query', result_type='corpus')).response
     assert not response.ok and response.code == 'gpu_queue_timeout' and response.retryable
     assert 'WebGpuExecutionProvider' in response.error
+
+
+@pytest.mark.parametrize('model', ['embedder', 'reranker'])
+def test_a_query_a_ranking_model_cannot_read_whole_is_refused_not_cut(monkeypatch, model):
+    from daecore.inference.sequence_budget import QueryWindowExceeded
+    from daecore.server.reads import service
+
+    searched = []
+
+    def embed(query):
+        if model == 'embedder':
+            raise QueryWindowExceeded(model='embedder', tokens=160, limit=128)
+        return [(query, [.1])]
+
+    def channels(*_a, **_kw):
+        # The reranker's window can end first; it is reached only after the embedder read the query.
+        searched.append(True)
+        raise QueryWindowExceeded(model='reranker', tokens=160, limit=128)
+
+    monkeypatch.setattr(get_context(), 'config', _config)
+    monkeypatch.setattr(service, 'resolve_workspace_selection',
+                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    monkeypatch.setattr(get_context(), 'embed', embed)
+    monkeypatch.setattr(service, 'search_channels', channels)
+    response = service.execute_search(RetrievalRequest.search(' '.join(['word'] * 150))).response
+
+    assert not response.ok and response.code == 'query_too_long' and not response.retryable
+    assert response.error.startswith('Recall reads about 120 words of one question; this one has about 150 ')
+    assert f'(160 {model} tokens, limit 128)' in response.error and 'one shorter question' in response.error
+    # The embedder's refusal comes before any search; an index fault never stands in for it.
+    assert searched == ([] if model == 'embedder' else [True])

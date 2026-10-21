@@ -212,6 +212,17 @@ class RecallPacket(ToolPacket):
 # Bounds serialized metadata inside the whole response bound, so metadata
 # cannot crowd out evidence; evidence is never removed to fit metadata.
 RECALL_METADATA_BUDGET_BYTES = 8_000
+# What the agent reads about ranking: whether relevance was confirmed and, for
+# an installation without a reranker, that this is its normal state. A
+# confident, empty or historical selection carries no label.
+_SELECTION_LABELS = {
+    'low_confidence_best_available': 'low_confidence',
+    'reranker_not_configured': 'unconfirmed_no_reranker',
+    'ranking_degraded': 'unconfirmed',
+    'calibration_unavailable': 'unconfirmed',
+    'calibration_rejected': 'unconfirmed',
+    'ranking_invalid': 'unconfirmed',
+}
 # Fitting uses zero for ``duration_ms``; reserve room for the final clock stamp.
 _DURATION_RESERVE_BYTES = 16
 
@@ -329,13 +340,13 @@ def recall_packet(*, response, bundle: dict, as_of_status: dict | None,
 
     items = [metadata(atom) for atom in bundle['items']]
     notes_omitted = _admit_notes(annotated)
-    selection = bundle['selection']['status']
+    selection = _SELECTION_LABELS.get(bundle['selection']['status'])
     outcome = ('current_fallback' if historical_fallback is not None else 'degraded' if degraded
                else 'served' if items else 'empty')
     packet: RecallPacket = {
         **envelope('recall', outcome=outcome, duration_ms=duration_ms),
         'returned': len(items),
-        **({'selection': selection} if selection not in {'confident', 'no_candidates', 'historical'} else {}),
+        **({'selection': selection} if selection else {}),
         'items': items, 'notices': notices,
     }
     if notes_omitted:
@@ -419,9 +430,9 @@ def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]], view: ReplyV
     """Give the evidence what the metadata leaves of the whole response bound.
 
     The composer packed the evidence to the full bound. Whatever the metadata
-    takes is taken back from the longest passages first; each shortened
-    passage says so with its original length, and no identity is dropped.
-    The composed bundle itself is left as it was.
+    takes is taken back from the lowest ranks first, as the composer packs;
+    each shortened passage says so with its original length, and no identity
+    is dropped. The composed bundle itself is left as it was.
     """
     from daecore.retrieval.context_composer import (
         RESPONSE_BUDGET_BYTES,
@@ -991,8 +1002,8 @@ class MutationPacket(ToolPacket):
 class MemoryNeighbor(TypedDict):
     # A current memory close to a new one: a candidate to compare, not a duplicate.
     id: str
+    closeness: NotRequired[float]
     recorded_at: str
-    first_recorded_at: NotRequired[str]
     excerpt: str
 
 
@@ -1041,24 +1052,32 @@ def remember_packet(*, memory_id: str | None = None, citations_revision: str | N
     return packet
 
 
-NEIGHBOR_EXCERPT_CHARS = 160
+# Enough opening words to tell whether a neighbor states the same claim; three
+# neighbors stay near 500 bytes, and inspect reads one in full.
+NEIGHBOR_EXCERPT_CHARS = 80
 
 
-def memory_neighbors(records) -> list[MemoryNeighbor]:
-    """Candidates to compare with a new memory: id, times and the opening words."""
-    from daecore.memory.correction import first_recorded_at
+def memory_neighbors(records, closeness=()) -> list[MemoryNeighbor]:
+    """Candidates to compare with a new memory: id, closeness, save time and opening words.
+
+    ``closeness`` is each record's cosine similarity to the new memory, in
+    order. A replayed save lists its neighbors as they read now, without it.
+    """
     from daecore.time_utils import format_seconds
 
+    records = list(records)
     shown = []
-    for record in records:
+    for record, value in zip(records, closeness or (None,) * len(records), strict=True):
         excerpt = ' '.join(record.content.split())
         if len(excerpt) > NEIGHBOR_EXCERPT_CHARS:
-            excerpt = excerpt[:NEIGHBOR_EXCERPT_CHARS - 1].rstrip() + '…'
-        item: MemoryNeighbor = {'id': record.id, 'recorded_at': format_seconds(record.created_at),
-                                'excerpt': excerpt}
-        first = format_seconds(first_recorded_at(record))
-        if first < item['recorded_at']:
-            item['first_recorded_at'] = first
+            cut = excerpt[:NEIGHBOR_EXCERPT_CHARS - 1]
+            # End on a word unless the text has no space to end on.
+            boundary = cut.rfind(' ')
+            excerpt = (cut[:boundary] if boundary > 0 else cut).rstrip() + '…'
+        item: MemoryNeighbor = {'id': record.id}
+        if value is not None:
+            item['closeness'] = round(float(value), 2)
+        item.update(recorded_at=format_seconds(record.created_at), excerpt=excerpt)
         shown.append(item)
     return shown
 

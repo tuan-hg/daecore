@@ -7,7 +7,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.inference.sequence_budget import RerankQueryOverflow
+from daecore.inference.sequence_budget import QueryWindowExceeded, RerankQueryOverflow
 from daecore.storage.index import chunk_projection, connections
 from tests._helpers.reranking import serving_reranker
 from tests.retrieval.test_searcher import searcher
@@ -61,25 +61,16 @@ class RegisteredRerankerBoundaryTests:
         assert passages == ['registered long-shape passage'] * 4
         assert batch_size == 4
 
-    def test_query_overflow_bypasses_only_the_reranker(self, request):
-        instance, session = self._searcher_with_overflow('bypass')
+    @pytest.mark.parametrize('action', ['bypass', 'refuse'])
+    def test_query_overflow_refuses_the_query_instead_of_ranking_part_of_it(self, request, action):
+        instance, session = self._searcher_with_overflow(action)
         request.addfinalizer(instance.close)
         with mock.patch.object(searcher, '_profile_recall') as profile, \
-                mock.patch('sys.stderr', new_callable=io.StringIO) as stderr:
-            scores, degradation = instance._score_passages(
-                'private query body', [1], texts=instance._read_texts([1]), reranker=session,
-            )
-
-        assert scores is None
-        assert degradation.code == 'rerank-query-overflow'
-        profile.assert_called_once_with('search_rerank_query_overflow')
-        message = stderr.getvalue()
-        assert '129 content tokens' in message
-        assert 'fusion-order candidates' in message
-        assert 'private query body' not in message
-
-    def test_query_overflow_refusal_is_not_converted_to_bypass(self, request):
-        instance, session = self._searcher_with_overflow('refuse')
-        request.addfinalizer(instance.close)
-        with pytest.raises(RerankQueryOverflow):
+                mock.patch('sys.stderr', new_callable=io.StringIO) as stderr, \
+                pytest.raises(QueryWindowExceeded) as caught:
             instance._score_passages('private query body', [1], texts=instance._read_texts([1]), reranker=session)
+
+        assert (caught.value.model, caught.value.tokens, caught.value.limit) == ('reranker', 129, 128)
+        assert isinstance(caught.value.__cause__, RerankQueryOverflow)
+        profile.assert_called_once_with('search_rerank_query_overflow')
+        assert 'private query body' not in stderr.getvalue()

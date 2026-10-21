@@ -148,8 +148,9 @@ def _runs(text: str, native):
 
 
 def _identifier(text: str) -> bool:
-    return any(char in text for char in '_./-') or any(
-        left.islower() and right.isupper() for left, right in zip(text, text[1:], strict=False))
+    # Capitalization never makes a term whole: `LongMemEval` must also find
+    # `LongMemEval-S`, as `longmemeval` does.
+    return any(char in text for char in '_./-')
 
 
 def identifier_terms(text: str) -> tuple[str, ...]:

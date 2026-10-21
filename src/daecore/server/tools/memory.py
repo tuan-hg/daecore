@@ -81,8 +81,9 @@ def remember(
     Returns `outcome` `created` or `reaffirmed`, the short `id`,
     `citations_revision` for update_citations, and `notices` only when
     something needs attention. A new memory lists up to three `neighbors`,
-    the closest current memories with dates and opening words: candidates to
-    compare, never detected duplicates; correct one whose claim this changes.
+    the closest current memories with closeness, dates and opening words:
+    candidates to compare, never detected duplicates; correct one whose
+    claim this changes.
     A `similar_memory` notice marks a nearly identical one; it never merges
     claims. An identical retry within an hour replays the committed result
     (`retry.replayed`); errors and refusals say whether to retry or what to
@@ -199,7 +200,7 @@ def _remember_result(outcome, *, notices=()):
     return PendingToolResult(remember_packet(
         outcome=outcome.disposition.value, duration_ms=0,
         memory_id=stored.id, citations_revision=citations_revision_for(stored) if stored.is_owned else None,
-        notices=notices, neighbors=memory_neighbors(outcome.neighbors),
+        notices=notices, neighbors=memory_neighbors(outcome.neighbors, outcome.neighbor_closeness),
     ))
 
 

@@ -128,15 +128,14 @@ def test_health_windows_report_calls_by_tool_and_outcome(monkeypatch):
     assert windows['mcp_calls']['count'] == 2
 
 
-def test_a_query_overflow_bypass_is_neither_served_nor_degraded(monkeypatch):
+def test_served_attempts_are_not_degraded_and_a_failed_one_is(monkeypatch):
     monkeypatch.setattr(rolling, 'RERANK_ATTEMPTS', rolling.RollingWindow())
     monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
     rolling.record_rerank_attempt('served', 30.0)
-    rolling.record_rerank_attempt('rerank-query-overflow', None)
-    rolling.record_rerank_attempt('rerank-query-overflow', None)
+    rolling.record_rerank_attempt('cached', 1.0)
     snapshot = rolling.RERANK_ATTEMPTS.snapshot()
-    assert snapshot['count'] == 3
-    assert rolling.rerank_degraded_count(snapshot) == 0, 'two over-long queries are not a degraded reranker'
+    assert snapshot['count'] == 2
+    assert rolling.rerank_degraded_count(snapshot) == 0
     assert rolling.health_windows()['rerank_attempts']['objective']['breached'] is False
     assert rolling.FAULTS.snapshot()['count'] == 0
     rolling.record_rerank_attempt('rerank-failed', None)

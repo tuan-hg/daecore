@@ -104,7 +104,8 @@ def test_similarity_notice_names_the_match_while_saving_the_new_text():
     assert packet['outcome'] == 'created'
     body = json.dumps(packet)
     assert body.count(shown(kept.id)) == 2, 'the notice and the neighbor list each name the match once'
-    assert packet['neighbors'] == [{'id': shown(kept.id), 'recorded_at': format_seconds(kept.created_at),
+    assert packet['neighbors'] == [{'id': shown(kept.id), 'closeness': 0.99,
+                                    'recorded_at': format_seconds(kept.created_at),
                                     'excerpt': 'the existing memory text'}]
     assert 'Saved separately' in body and 'Inspect' in body
     assert 'merge' in body and 'supersede' in body and 'length:' not in body
@@ -113,9 +114,11 @@ def test_similarity_notice_names_the_match_while_saving_the_new_text():
     events_before = store.list_events()
     replay = write('An alternate phrasing of the existing memory.')
     assert replay['id'] == packet['id'] and replay['outcome'] == 'created'
-    # Retry history keeps committed facts, not the suggestion; neighbors are read again.
+    # Retry history keeps committed facts, not the suggestion; neighbors are read
+    # again, without the closeness only the original comparison measured.
     assert 'notices' not in replay
-    assert replay['neighbors'] == packet['neighbors']
+    assert replay['neighbors'] == [{key: value for key, value in item.items() if key != 'closeness'}
+                                   for item in packet['neighbors']]
     assert replay['retry']['replayed'] is True
     assert store.list_events() == events_before
 
@@ -304,3 +307,19 @@ def test_replacement_classification_cannot_start_before_the_final_commit(monkeyp
                  if item.record_id == winner and item.op == 'classify')
     record = store.get(winner)
     assert store.complete_classification(stage, FakeClassifier().classify(record.content)) == 'stamped'
+
+
+def test_neighbors_are_compact_with_closeness_and_openings_cut_at_a_word():
+    store = get_context().memory_store()
+    long_text = ('The retry budget for the payment gateway was set to three attempts after the '
+                 'October incident review showed duplicate charges at five.')
+    near = store.remember(long_text, content_types=['observation']).record
+    far = store.remember('Payments retry with jitter.', content_types=['observation']).record
+    store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(near.id, 0.8312), (far.id, 0.4)])
+    packet = write('The payment gateway retries three times.')
+    near_item, far_item = packet['neighbors']
+    assert (near_item['closeness'], far_item['closeness']) == (0.83, 0.4)
+    assert near_item['excerpt'].endswith('…') and len(near_item['excerpt']) <= 80
+    assert long_text.startswith(near_item['excerpt'][:-1]) and long_text[len(near_item['excerpt']) - 1] == ' '
+    assert far_item['excerpt'] == 'Payments retry with jitter.'
+    assert len(json.dumps(packet['neighbors'], ensure_ascii=False, separators=(',', ':')).encode()) < 400

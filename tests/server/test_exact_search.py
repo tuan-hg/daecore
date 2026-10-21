@@ -253,12 +253,12 @@ def test_unicode_literal_candidates_never_exclude_confirmed_bodies(exact_populat
 @pytest.mark.parametrize('order', ['recorded_asc', 'recorded_desc'])
 def test_unrestricted_literal_candidates_still_have_bounded_progress(exact_population, order):
     searcher, backend, deps = exact_population
-    records = [make_record(f'unrelated {index}') for index in range(7)] + [make_record('ﬃ')]
+    records = [make_record(f'unrelated {index}') for index in range(7)] + [make_record('ﬃ_')]
     commit_test_records(backend, records)
     for index, record in enumerate(records):
         add_passage(searcher, f'{index}.md', record.content, '2026-09-01')
-    # Lower-to-upper makes a literal whose only component is unsafe to narrow.
-    request = browse_request(compile_filters({'contains': 'fFi'}, resolve_workspace=lambda value: value), order=order)
+    # A joiner makes a whole identifier whose only component is unsafe to narrow.
+    request = browse_request(compile_filters({'contains': 'ffi_'}, resolve_workspace=lambda value: value), order=order)
     cursor, seen, empty = None, [], False
     for _ in range(30):
         page = read_exact_page(request, **deps, cursor=cursor,
@@ -271,7 +271,7 @@ def test_unrestricted_literal_candidates_still_have_bounded_progress(exact_popul
             break
     else:
         pytest.fail('unrestricted candidates did not advance')
-    assert empty and seen == ['ﬃ', 'ﬃ']
+    assert empty and seen == ['ﬃ_', 'ﬃ_']
 
 
 def test_presets_bind_their_own_revision_and_not_the_fitted_length(exact_population):

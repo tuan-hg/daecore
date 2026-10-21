@@ -968,11 +968,14 @@ def test_build_notice_is_charged_before_the_metadata_budget_is_accepted(monkeypa
         packets.recall_packet(**kwargs)
 
 
-@pytest.mark.parametrize('status', [
-    'confident', 'no_candidates', 'historical', 'low_confidence_best_available',
-    'calibration_unavailable', 'calibration_rejected', 'ranking_degraded', 'ranking_invalid',
+@pytest.mark.parametrize('status,label', [
+    ('confident', None), ('no_candidates', None), ('historical', None),
+    ('low_confidence_best_available', 'low_confidence'),
+    ('reranker_not_configured', 'unconfirmed_no_reranker'),
+    ('calibration_unavailable', 'unconfirmed'), ('calibration_rejected', 'unconfirmed'),
+    ('ranking_degraded', 'unconfirmed'), ('ranking_invalid', 'unconfirmed'),
 ])
-def test_recall_counts_the_prefix_and_only_displays_exceptional_selection(status):
+def test_recall_counts_the_prefix_and_only_displays_exceptional_selection(status, label):
     from daecore.server.packets import recall_packet
 
     ranks = () if status == 'no_candidates' else (1, 2, 3)
@@ -984,7 +987,7 @@ def test_recall_counts_the_prefix_and_only_displays_exceptional_selection(status
                            as_of_status=None, duration_ms=10)
     assert packet['returned'] == len(ranks)
     assert [row['content'] for row in packet['items']] == [f'passage {rank}' for rank in ranks]
-    assert packet.get('selection') == (None if status in {'confident', 'no_candidates', 'historical'} else status)
+    assert packet.get('selection') == label
     assert bundle['selection']['status'] == status, 'credit and monitoring keep their internal selection state'
 
 

@@ -2,9 +2,10 @@
 
 A recall without a confident selection, or with nothing to return, ends with
 one ``next`` line naming the ``browse`` call that searches each record's own
-text for the query's terms: its identifiers, else its longest topic words.
-The line reports a limit of this one result. It keeps the request's
-workspaces, reads no session state and never follows a confident result.
+text for the query's terms: its identifiers and distinctive spellings, else
+its longest topic words. The line reports a limit of this one result. It keeps
+the request's workspaces and date bounds, reads no session state and never
+follows a confident result.
 """
 from __future__ import annotations
 
@@ -26,6 +27,17 @@ _FALLBACK_WORDS = 4
 # What `filters.contains` accepts.
 _CONTAINS_CHARS = 200
 _LANES = {'memory': ['mem_', 'imp_'], 'corpus': ['corp_']}
+# How the line opens, by what the recall delivered.
+_LEADS = {
+    'empty': 'Nothing matched by relevance.',
+    'low_confidence': 'No result reached the relevance threshold.',
+    'unconfirmed': 'Relevance is unconfirmed.',
+}
+
+
+def _distinctive(word: str) -> bool:
+    """A spelling that names one thing: a capital past its first letter, or a digit."""
+    return any(char.isupper() for char in word[1:]) or any(char.isdigit() for char in word)
 
 
 def _terms(query: str) -> list[str]:
@@ -39,8 +51,6 @@ def _terms(query: str) -> list[str]:
     for term in identifier_terms(text):
         if not _ABBREVIATION.fullmatch(term):
             identifiers.setdefault(term.casefold(), term)
-    if identifiers:
-        return list(identifiers.values())
     # The index's own words, as written: a symbol the tokenizer joins to a
     # word stays with it, so the search names what the index holds.
     with TextMatcher() as matcher:
@@ -49,6 +59,12 @@ def _terms(query: str) -> list[str]:
     for word in (text[span.start:span.end] for span in spans):
         if len(word) > 1 and word.casefold() not in _STOP_WORDS:
             words.setdefault(word.casefold(), word)
+    # Identifiers and distinctive spellings such as MemoryStore or BM25 narrow
+    # an all-words search most; words inside an identifier are not repeated.
+    named = [*identifiers.values(), *(word for key, word in words.items()
+                                      if _distinctive(word) and not any(key in name for name in identifiers))]
+    if named:
+        return named[:_FALLBACK_WORDS]
     # A stable sort keeps the earlier of two equally long words.
     longest = set(sorted(words.values(), key=len, reverse=True)[:_FALLBACK_WORDS])
     return [word for word in words.values() if word in longest]
@@ -72,18 +88,30 @@ def _contains(terms: list[str]) -> str | None:
     return None
 
 
-def recall_next(query: str, *, workspaces: str | list[str], result_type: str | None) -> str | None:
-    """The ``next`` line for a recall that fell short, or None without a usable term."""
+def recall_next(query: str, *, workspaces: str | list[str], result_type: str | None,
+                recorded_from: str | None = None, recorded_to: str | None = None,
+                state: str = 'empty') -> str | None:
+    """The ``next`` line for a recall that fell short, or None without a usable term.
+
+    ``state`` says what the recall delivered: nothing, items below the
+    relevance threshold, or items whose relevance could not be confirmed.
+    """
     contains = _contains(_terms(query))
     if contains is None:
         return None
     filters: dict = {'contains': contains, 'match': 'all'}
     if result_type in _LANES:
         filters['id_prefix'] = _LANES[result_type]
+    # Browse reads both bounds as recall does: the day a memory was saved, a
+    # passage's own or document date, undated passages left out.
+    if recorded_from is not None:
+        filters['recorded_from'] = recorded_from
+    if recorded_to is not None:
+        filters['recorded_to'] = recorded_to
     arguments = f'filters={json.dumps(filters, ensure_ascii=False)}'
     if workspaces != 'current':
         arguments += f', workspaces={json.dumps(workspaces, ensure_ascii=False)}'
-    return (f"No confident match. browse({arguments}) searches each record's text for these words; "
+    return (f"{_LEADS[state]} browse({arguments}) searches each record's text for these words; "
             'an empty result is not proof.')
 
 

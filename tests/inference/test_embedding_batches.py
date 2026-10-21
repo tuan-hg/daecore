@@ -6,6 +6,7 @@ import pytest
 
 from daecore.inference.model.registry import EMBED_MODEL_SPECS, RealizationGeometry
 from daecore.inference.roles import embedding
+from daecore.inference.sequence_budget import QueryWindowExceeded
 from tests._helpers.memory_capacity import capacity
 
 
@@ -223,4 +224,6 @@ def test_rebuild_publishes_only_fully_configured_tokenizers(monkeypatch):
         finally:
             finish.set()
         rebuilt.result(timeout=2)
-    assert len(encoder.tokenize(['word ' * 100], input_role='query')[0].ids) == 4
+    assert len(encoder.tokenize(['word word'], input_role='query')[0].ids) == 2
+    with pytest.raises(QueryWindowExceeded):
+        encoder.tokenize(['word ' * 100], input_role='query')

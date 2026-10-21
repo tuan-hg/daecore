@@ -14,7 +14,9 @@ from daecore.memory.records.lifecycle import Attention
 from daecore.memory.records.schema import MemoryRecord
 from daecore.time_utils import utc_now
 
-_TOKEN_RE = re.compile(r'[A-Za-z0-9_./-]+')
+# Words in any script: an ASCII-only pattern found no term in a query such as
+# "phở" or "数据库", and a query without terms admitted every record.
+_TOKEN_RE = re.compile(r'[\w./-]+')
 
 
 @dataclass(frozen=True)
@@ -58,9 +60,10 @@ def score_memory(
     """Score one record on query/content term overlap alone.
 
     Returns None when the record is structurally ineligible (closed revision
-    without ``include_retired``) or shares no term with a non-empty query.
-    The score is the fraction of query terms the record matches — a pure
-    relevance quantity with no lifecycle or classifier contribution.
+    without ``include_retired``) or shares no term with the query; a query
+    with no terms matches nothing. The score is the fraction of query terms
+    the record matches — a pure relevance quantity with no lifecycle or
+    classifier contribution.
     """
     # Closed revisions are excluded from normal recall. Historical lookup opts in
     # so a query can find an older revision and resolve its successor chain.
@@ -73,9 +76,9 @@ def score_memory(
     q_terms = _tokens(query)
     r_terms = _tokens(_record_text(record))
     overlap = q_terms & r_terms
-    if q_terms and not overlap:
+    if not overlap:
         return None
-    score = round(len(overlap) / len(q_terms), 6) if q_terms else 0.0
+    score = round(len(overlap) / len(q_terms), 6)
     reasons = [f'overlap={len(overlap)}/{len(q_terms)}']
     return MemorySearchHit(record=record, score=score, reasons=reasons)
 

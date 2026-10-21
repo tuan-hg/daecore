@@ -17,6 +17,10 @@ from daecore import read_posture
 
 MAX_SELECTED = 20
 FALLBACK_RESULTS = 3
+# Without calibrated reranker scores nothing estimates relevance, so the
+# fusion order is shown deeper, marked unconfirmed and never padded. This is
+# outside the calibrated policy: FALLBACK_RESULTS stays its healthy minimum.
+UNCONFIRMED_RESULTS = 10
 MIN_RESULT_USEFULNESS = 0.75
 FIXED_DEPTHS = (3, 5, 10, 20)
 SELECTOR_POLICY = 'relevance-threshold'
@@ -213,19 +217,23 @@ def prefix_depth(probabilities: list[float]) -> int:
 def select_prefix(
     ranked: list[dict], *, calibration: Calibration | None,
     binding: CalibrationBinding | None, healthy: bool, calibration_error: str | None = None,
-    limit: int = MAX_SELECTED,
+    limit: int = MAX_SELECTED, reranker_configured: bool = True,
 ) -> SelectedPrefix:
     """Select without sorting, mutating inputs or trusting partial rerank scores.
 
     A reader may request a lower delivery ceiling within the qualified policy;
-    this changes neither the score mapping nor the relevance threshold.
+    this changes neither the score mapping nor the relevance threshold. A
+    profile without a reranker serves fusion order by design, which is named
+    apart from a reranker that should have served and did not.
     """
     if type(limit) is not int or not FALLBACK_RESULTS <= limit <= MAX_SELECTED:
         raise ValueError(f'selection limit must be between {FALLBACK_RESULTS} and {MAX_SELECTED}')
     if not ranked:
         return SelectedPrefix((), 'no_candidates')
     status = None
-    if not healthy:
+    if not reranker_configured:
+        status = 'reranker_not_configured'
+    elif not healthy:
         status = 'ranking_degraded'
     elif calibration_error:
         status = 'calibration_rejected'
@@ -240,8 +248,8 @@ def select_prefix(
     ):
         status = 'ranking_invalid'
     if status is not None:
-        return SelectedPrefix(tuple({**item, 'usefulness_probability': None,
-                                     'selection_confident': False} for item in ranked[:FALLBACK_RESULTS]), status)
+        return SelectedPrefix(tuple({**item, 'usefulness_probability': None, 'selection_confident': False}
+                                    for item in ranked[:min(limit, UNCONFIRMED_RESULTS)]), status)
     probabilities = [calibration.probability(score) for score in scores[:limit]]
     selected = prefix_depth(probabilities)
     confident = selected > 0

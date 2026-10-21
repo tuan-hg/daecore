@@ -13,6 +13,7 @@ from daecore.inference.model.registry import (
     _register_custom,
     embed_model_fingerprint,
 )
+from daecore.inference.sequence_budget import QueryWindowExceeded
 
 
 @pytest.fixture
@@ -70,18 +71,27 @@ def test_managed_close_releases_native_memory_before_another_model_runs(embeddin
 
 def test_role_inputs_include_prefix_and_special_tokens_in_total_budget(embedding):
     text = ' '.join(['x'] * 20)
-    assert embedding.model.tokenize([text], input_role='query')[0].ids == [1, 3, 5, 5, 2]
+    # A query that fits its window, counting prefix and special tokens, is read whole.
+    assert embedding.model.tokenize(['x x'], input_role='query')[0].ids == [1, 3, 5, 5, 2]
+    np.testing.assert_array_equal(list(embedding.embed(['x x'], input_role='query')), [[16.0]])
+    # A longer one is refused, never cut; a passage is still bounded by its own window.
+    with pytest.raises(QueryWindowExceeded) as caught:
+        embedding.model.tokenize([text], input_role='query')
+    assert (caught.value.model, caught.value.tokens, caught.value.limit) == ('embedder', 23, 5)
+    with pytest.raises(QueryWindowExceeded):
+        list(embedding.embed([text], input_role='query'))
     assert embedding.model.tokenize([text], input_role='passage')[0].ids == [1, 4, 5, 5, 5, 5, 5, 5, 2]
-    np.testing.assert_array_equal(list(embedding.embed([text], input_role='query')), [[16.0]])
     np.testing.assert_array_equal(list(embedding.embed([text])), [[37.0]])
 
 
 def test_concurrent_query_and_passage_calls_share_session_without_tokenizer_mutation(embedding):
     session = embedding.model.model
     roles = ['query', 'passage'] * 20
+    # A query must fit its window whole; a passage is bounded by its own.
+    texts = {'query': 'x x', 'passage': 'x ' * 20}
 
     def run(role):
-        return float(list(embedding.embed(['x ' * 20], input_role=role))[0][0])
+        return float(list(embedding.embed([texts[role]], input_role=role))[0][0])
 
     with ThreadPoolExecutor(max_workers=8) as executor:
         results = list(executor.map(run, roles))
@@ -110,12 +120,13 @@ def test_separate_planning_views_keep_native_inputs_and_one_footprint(embedding)
     assert watcher.model.model.execution_identity == original_session.execution_identity
     assert footprints() == before
     assert watcher._geometry is not embedding._geometry
-    texts = ['x', 'x ' * 20, 'x ' * 2]
+    texts = {'passage': ['x', 'x ' * 20, 'x ' * 2], 'query': ['x', 'x ' * 2]}
     for role in ('passage', 'query'):
-        np.testing.assert_array_equal(list(watcher.embed(texts, input_role=role)),
-                                      list(embedding.embed(texts, input_role=role)))
+        np.testing.assert_array_equal(list(watcher.embed(texts[role], input_role=role)),
+                                      list(embedding.embed(texts[role], input_role=role)))
+    inputs = {'passage': 'x ' * 20, 'query': 'x x'}
     with ThreadPoolExecutor(max_workers=2) as pool:
-        calls = [pool.submit(lambda view, role: list(view.embed(['x ' * 20], input_role=role)), view, role)
+        calls = [pool.submit(lambda view, role: list(view.embed([inputs[role]], input_role=role)), view, role)
                  for view, role in [(watcher, 'passage'), (embedding, 'query')] * 10]
         assert [float(call.result(timeout=5)[0][0]) for call in calls] == [37.0, 16.0] * 10
     watcher.close()

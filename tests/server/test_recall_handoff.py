@@ -9,7 +9,8 @@ import pytest
 from daecore.server.recall_handoff import recall_next
 from daecore.storage.index.text_match import QueryLimits, TextMatcher, compile_query
 
-_LINE = re.compile(r"No confident match\. browse\(filters=(\{.*?\})(?:, workspaces=(.+))?\) searches each "
+_LINE = re.compile(r"(?:Nothing matched by relevance|No result reached the relevance threshold|Relevance is "
+                   r"unconfirmed)\. browse\(filters=(\{.*?\})(?:, workspaces=(.+))?\) searches each "
                    r"record's text for these words; an empty result is not proof\.")
 
 
@@ -24,11 +25,33 @@ def _contains(query: str) -> str:
     return _browse_arguments(recall_next(query, workspaces='current', result_type=None))['filters']['contains']
 
 
-def test_the_query_identifiers_are_searched_whole():
+def test_identifiers_and_distinctive_spellings_lead_the_search():
     line = recall_next('Why does as_of skip retired revisions in MemoryStore?', workspaces='current',
                        result_type=None)
 
     assert _browse_arguments(line) == {'filters': {'contains': 'as_of MemoryStore', 'match': 'all'}}
+    # Capitals past the first letter and digits mark a name even without an identifier.
+    assert _contains('When did the LongMemEval decision change?') == 'LongMemEval'
+    assert _contains('Why did BM25 lose to the dense lane?') == 'BM25'
+    # A word already inside an identifier is not searched again.
+    assert _contains('Is MemoryStore.get slower than MemoryStore?') == 'MemoryStore.get'
+
+
+@pytest.mark.parametrize(('state', 'lead'), [
+    ('empty', 'Nothing matched by relevance.'),
+    ('low_confidence', 'No result reached the relevance threshold.'),
+    ('unconfirmed', 'Relevance is unconfirmed.'),
+])
+def test_the_line_says_what_the_recall_delivered(state, lead):
+    assert recall_next('retry budget', workspaces='current', result_type=None, state=state).startswith(lead + ' ')
+
+
+def test_the_search_keeps_the_request_date_bounds():
+    line = recall_next('retry budget', workspaces='current', result_type=None,
+                       recorded_from='2026-09-01', recorded_to='2026-09-30')
+
+    assert _browse_arguments(line)['filters'] == {'contains': 'retry budget', 'match': 'all',
+                                                  'recorded_from': '2026-09-01', 'recorded_to': '2026-09-30'}
 
 
 def test_without_identifiers_the_four_longest_topic_words_keep_their_order():

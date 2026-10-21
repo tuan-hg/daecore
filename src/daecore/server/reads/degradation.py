@@ -16,15 +16,22 @@ def embed_query_or_degrade(
     degradation_code: str = CORPUS_EMBEDDER_UNAVAILABLE,
     staging_as_degradation: bool = False,
 ):
-    """Encode all forms once, or retain the original lexical query and its fault."""
+    """Encode all forms once, or retain the original lexical query and its fault.
+
+    A query longer than the embedder reads is the request's fault, not the
+    embedder's: it reaches the caller, which refuses it.
+    """
 
     from daecore.inference.model.registry import ModelStagingInProgress
+    from daecore.inference.sequence_budget import QueryWindowExceeded
 
     try:
         return get_context().embed(query), None
     except ModelStagingInProgress:
         if not staging_as_degradation:
             raise
+    except QueryWindowExceeded:
+        raise
     except Exception as exc:  # noqa: BLE001 - lexical retrieval remains available
         from daecore.inference.execution import record_failure
 

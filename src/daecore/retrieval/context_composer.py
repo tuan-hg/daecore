@@ -330,16 +330,48 @@ def _fair_share(sizes: list[int], budget: int) -> int | None:
     raise AssertionError('sizes over budget always leave one share')
 
 
+# Over the budget, the lowest ranks are shortened first. Every item keeps
+# MIN_EXCERPT_BYTES; items then regain text in rank order up to
+# RANK_EXCERPT_BYTES each, so the top ranks are protected up to that cap; only
+# when every item has its cap does any regain more, again in rank order. A
+# lower rank never keeps more of its passage than the cap while a higher one
+# is cut. Bytes are counted by the caller's content measure.
+MIN_EXCERPT_BYTES = 600
+RANK_EXCERPT_BYTES = 6_000
+
+
+def _rank_allowances(sizes: list[int], budget: int) -> list[int] | None:
+    """Per-slot byte allowances in rank order; None when everything fits whole.
+
+    When even the minimum excerpts cannot all fit, every slot gets an equal
+    share instead: no identity is dropped to make room.
+    """
+    if sum(sizes) <= budget:
+        return None
+    allowances = [min(size, MIN_EXCERPT_BYTES) for size in sizes]
+    if sum(allowances) > budget:
+        cap = _fair_share(sizes, budget)
+        return [min(size, cap) for size in sizes]
+    remaining = budget - sum(allowances)
+    for limit in (RANK_EXCERPT_BYTES, None):
+        for index, size in enumerate(sizes):
+            grant = min(remaining, max(0, (size if limit is None else min(size, limit)) - allowances[index]))
+            allowances[index] += grant
+            remaining -= grant
+    return allowances
+
+
 def fit_excerpts(items: list[dict], budget: int, *, content_size: Callable[[str], int] = _content_size) -> None:
-    """Shorten excerpts in place to ``budget``, slot by slot, then within each slot.
+    """Shorten excerpts in place to ``budget``, slot by slot in rank order, then within each slot.
 
     Every excerpt stays an exact prefix of its passage; ``excerpt_exact`` and
     the passage's original length remain the disclosure of any shortening.
     """
-    slot_cap = _fair_share([sum(content_size(p['excerpt']) for p in _passages(item)) for item in items], budget)
-    if slot_cap is None:
+    allowances = _rank_allowances(
+        [sum(content_size(p['excerpt']) for p in _passages(item)) for item in items], budget)
+    if allowances is None:
         return
-    for item in items:
+    for item, slot_cap in zip(items, allowances, strict=True):
         passages = [passage for passage in _passages(item) if passage['excerpt']]
         sizes = [content_size(passage['excerpt']) for passage in passages]
         cap = _fair_share(sizes, slot_cap)

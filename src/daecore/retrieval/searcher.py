@@ -32,7 +32,7 @@ from daecore.retrieval.channel_fusion import (
     RERANK_MAX,
     FusedSearchResults,
 )
-from daecore.retrieval.reranking import RerankDegradation, RerankerLifetime, rerank_requested
+from daecore.retrieval.reranking import RerankerLifetime, rerank_requested
 from daecore.retrieval.resource_budget import INDEX_PAGE_CACHE_KIB
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.database import DB_ERRORS, DB_OPERATIONAL_ERRORS
@@ -597,7 +597,7 @@ class SemanticSearcher:
         """One complete score vector, or this call's explicit degradation."""
         if not atom_ids:
             return {}, None
-        from daecore.inference.sequence_budget import RerankQueryOverflow
+        from daecore.inference.sequence_budget import QueryWindowExceeded, RerankQueryOverflow
         from daecore.retrieval.candidate_cache import RERANK_SCORES
 
         score_stats = stats if stats is not None else {}
@@ -606,19 +606,11 @@ class SemanticSearcher:
                 reranker, query_text, [(texts[atom][0].hex(), texts[atom][1]) for atom in atom_ids], stats=score_stats,
             )
         except RerankQueryOverflow as exc:
-            if exc.action != 'bypass':
-                raise
+            # Recall answers the whole question or refuses it. The registered
+            # overflow action belongs to the ranking contract and stays as
+            # qualified; it only decides how the reranker stops.
             _profile_recall('search_rerank_query_overflow')
-            degradation = RerankDegradation(
-                code='rerank-query-overflow',
-                reason=f'query has {exc.actual_tokens} content tokens; limit {exc.limit}',
-            )
-            stderr_note(
-                f'daecore: reranker bypassed because the query has '
-                f'{exc.actual_tokens} content tokens (limit {exc.limit}); '
-                'returning fusion-order candidates',
-            )
-            return None, degradation
+            raise QueryWindowExceeded(model='reranker', tokens=exc.actual_tokens, limit=exc.limit) from exc
         except Exception as exc:  # noqa: BLE001 - model failure keeps fusion order
             return None, self.reranker.failed(reranker, exc)
         if not score_stats.get('cached_pairs'):

@@ -132,8 +132,9 @@ def _corpus_query_log_row(
 @mcp_tool_guard('recall', breach_check=True, content_readiness=True)
 def recall(
     query: Annotated[str, Field(description=(
-        'One short natural-language evidence question, such as "Why was this retry limit chosen?". Include a '
-        'known condition when it changes the answer; avoid speculative alternatives or long lists of terms.'
+        'One short natural-language evidence question of at most about 80 words, such as "Why was this retry '
+        'limit chosen?"; a longer one is refused. Include a known condition when it changes the answer; avoid '
+        'speculative alternatives or long lists of terms.'
     ))],
     focus: Annotated[str | None, Field(description=(
         'Presentation only: changes neither the ranking nor source wording, so do not repeat a '
@@ -334,9 +335,13 @@ def recall(
     view = ReplyView(workspace=current_workspace(
         workspaces, corpus_selection.workspace_ids if corpus_selection is not None else ()))
     # The search's own confidence, not history's: an earlier state has no selection of its own.
-    confident = (execution.response.selection or {}).get('status') == 'confident'
-    next_step = (None if confident and bundle['items']
-                 else recall_next(query, workspaces=workspaces, result_type=resolved_type))
+    status = (execution.response.selection or {}).get('status')
+    next_step = (None if status == 'confident' and bundle['items'] else recall_next(
+        query, workspaces=workspaces, result_type=resolved_type,
+        recorded_from=recorded_from, recorded_to=recorded_to,
+        state=('empty' if not bundle['items'] else
+               'low_confidence' if status == 'low_confidence_best_available' else 'unconfirmed'),
+    ))
     try:
         packet = recall_packet(
             response=execution.response, bundle=bundle, as_of_status=as_of_status,
@@ -525,8 +530,8 @@ def timeline(
     when it first appeared, how a decision changed. Not relevance: `recall`
     finds the best explanation and `recent_context` shows recent activity
     without a topic. Words match exactly, ignoring case and accents; a term
-    with `_`, `.`, `/`, `-` or inner capitals matches only that whole
-    identifier. Generated titles and headings never match; nothing is
+    with `_`, `.`, `/` or `-` matches only that whole identifier.
+    Generated titles and headings never match; nothing is
     ranked, scored or read by a model.
 
     Each item has a short `id` (inspect reads it whole), `content` (its own

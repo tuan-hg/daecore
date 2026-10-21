@@ -197,8 +197,9 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertNotIn('inspect(id)', body)
         # This search serves no reranking, so its selection is not confident and
         # the reply names the exact search for the query's words in its scope.
-        self.assertEqual(json.loads(body)['selection'], 'ranking_degraded')
-        self.assertIn('browse(filters={"contains": "PNG export sizes", "match": "all"}, workspaces="all")',
+        self.assertEqual(json.loads(body)['selection'], 'unconfirmed')
+        # The acronym is the query's distinctive spelling, so it alone anchors the search.
+        self.assertIn('browse(filters={"contains": "PNG", "match": "all"}, workspaces="all")',
                       json.loads(body)['next'])
 
     def test_recall_zero_result_states_the_absence_it_actually_proves(self):

@@ -61,6 +61,19 @@ def test_overlap_normalizes_edges_but_keeps_identifiers(content, query, score, r
         assert hit.score == score
 
 
+@pytest.mark.parametrize('content,query,score', [
+    # A query without a shared term never admits a record, whatever its script.
+    ('The scheduler uses cron.', '数据库在哪里', None),
+    ('The scheduler uses cron.', '???', None),
+    # Words outside ASCII are terms too.
+    ('Tuấn ăn phở mỗi sáng.', 'phở', 1.0),
+    ('Le café ouvre tôt.', 'café tard', 0.5),
+])
+def test_terms_come_from_every_script_and_an_empty_query_matches_nothing(content, query, score) -> None:
+    hit = score_memory(make_record(content), query)
+    assert (hit.score if hit else None) == score
+
+
 def test_search_matches_term_before_sentence_period(store: MemoryStore) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
     hit = store.remember("The scheduler uses cron.", now=now).record

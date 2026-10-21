@@ -95,7 +95,14 @@ def test_default_budget_preserves_twenty_long_passages_and_their_framing(focus):
     assert len(packet['items']) == 20
     for source, presented in zip(items, packet['items'], strict=True):
         assert presented['content'] and source['text'].startswith(presented['content'])
-        assert presented['shortened'] and presented['original_chars'] == len(source['text'])
+        assert presented.get('shortened', False) == (presented['content'] != source['text'])
+        if presented.get('shortened'):
+            assert presented['original_chars'] == len(source['text'])
+    # The lowest ranks give way first: the leading passage arrives whole, the last
+    # is cut, and no lower rank keeps more of its passage than a higher one.
+    lengths = [len(presented['content']) for presented in packet['items']]
+    assert not packet['items'][0].get('shortened') and packet['items'][-1]['shortened']
+    assert all(later <= earlier + 8 for earlier, later in zip(lengths, lengths[1:], strict=False))
 
 
 def test_focus_only_changes_cues_and_every_selected_identity_remains():
@@ -154,8 +161,8 @@ def test_pending_previews_disclose_only_actual_shortening(text):
         assert 'inspection_hint' not in packet
 
 
-def test_final_shortening_disclosures_fit_the_metadata_budget():
-    from daecore.server.packets import RECALL_METADATA_BUDGET_BYTES
+def test_final_shortening_disclosures_fit_the_metadata_budget(monkeypatch):
+    from daecore.server import packets
 
     items = [_item(number, str(number) + ' evidence ' * 170) for number in range(20)]
     for number, item in enumerate(items):
@@ -163,9 +170,18 @@ def test_final_shortening_disclosures_fit_the_metadata_budget():
     bundle = _compose(items)
     assert all(item['excerpt_exact'] for item in bundle['items']), 'only the packet needs to shorten these passages'
     before = copy.deepcopy(bundle)
+    with monkeypatch.context() as unbounded:
+        unbounded.setattr(composer, 'RESPONSE_BUDGET_BYTES', 10 ** 6)
+        whole = packaged(bundle)
+    assert not any(item.get('shortened') for item in whole['items'])
+    # Leave metadata exactly the room its unshortened form needs (with the
+    # clock reserve), so every disclosure the final shortening adds must
+    # displace optional metadata.
+    monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES', rendered_size(
+        {**whole, 'items': [{**item, 'content': ''} for item in whole['items']]}) + 16)
     packet = packaged(bundle)
     metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
-    assert rendered_size(metadata) <= RECALL_METADATA_BUDGET_BYTES
+    assert rendered_size(metadata) <= packets.RECALL_METADATA_BUDGET_BYTES
     assert rendered_size(packet) <= composer.RESPONSE_BUDGET_BYTES
     assert packet['metadata_omitted'] and 'inspect(id)' in packet['inspection_hint']
     assert [item['id'] for item in packet['items']] == [shown(item['chunk_id']) for item in items]
@@ -323,7 +339,7 @@ def test_excerpts_start_at_the_passage_words_and_name_the_parser_frame_once(monk
         ('docs/source.md', '## Rollback'), ('notes/deploy.md', '## Rollback'), (None, None)]
 
 
-def test_short_passages_stay_whole_while_the_longest_share_the_overflow(monkeypatch):
+def test_short_passages_stay_whole_and_the_lower_ranked_long_passage_gives_way_first(monkeypatch):
     monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 6000)
     items = [_item(0, 'long ' * 2000), _item(1, 'short passage one'), _item(2, 'longer ' * 1000),
              _item(3, 'short passage two')]
@@ -331,9 +347,11 @@ def test_short_passages_stay_whole_while_the_longest_share_the_overflow(monkeypa
     exact = [item['excerpt_exact'] for item in bundle['items']]
     assert exact == [False, True, False, True]
     assert bundle['budget']['evidence_bytes_used'] <= 6000
-    # The two long passages split what the short ones leave, not an equal quarter each.
-    long_sizes = [len(item['excerpt'].encode()) for item in bundle['items'] if not item['excerpt_exact']]
-    assert min(long_sizes) > 6000 // 4 and max(long_sizes) - min(long_sizes) <= 8
+    # The lower-ranked long passage keeps only its minimum excerpt; the higher-ranked
+    # one keeps what the rest leave, more than an equal split would give it.
+    first, third = (len(item['excerpt'].encode()) for item in bundle['items'] if not item['excerpt_exact'])
+    assert composer.MIN_EXCERPT_BYTES - len('longer ') < third <= composer.MIN_EXCERPT_BYTES
+    assert first > 6000 // 2
     packet = packaged(bundle)
     assert [item['content'] for item in packet['items']][1::2] == ['short passage one', 'short passage two']
 

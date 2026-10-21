@@ -39,8 +39,10 @@ class RememberWriteResult:
     warnings: tuple[str, ...] = ()
     similar_memory_id: str | None = None
     # The closest current memories, nearest first, as read under the writer
-    # lock: candidates to compare, never detected duplicates.
+    # lock: candidates to compare, never detected duplicates. Each one's
+    # cosine closeness to the new memory follows in the same order.
     neighbors: tuple[MemoryRecord, ...] = ()
+    neighbor_closeness: tuple[float, ...] = ()
 
     @property
     def workspace_id(self) -> str | None:

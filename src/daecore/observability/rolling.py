@@ -119,22 +119,16 @@ def record_recall(*, state: str, selection: str, depth: int, duration_ms: float,
                       if name.endswith('_ms') and isinstance(value, int | float) and not isinstance(value, bool)})
 
 
-# A reranker outcome the request decided, not the reranker: the query exceeded
-# its content envelope and the call served fusion order by design.
-RERANK_BYPASS_OUTCOMES = frozenset({'rerank-query-overflow'})
-
-
 def record_rerank_attempt(outcome: str, duration_ms: float | None = None, *, provider_fault: bool = True) -> None:
     RERANK_ATTEMPTS.record(outcome=outcome, duration_ms=None if duration_ms is None else round(duration_ms, 1))
-    if provider_fault and outcome not in {'served', 'cached'} and outcome not in RERANK_BYPASS_OUTCOMES:
+    if provider_fault and outcome not in {'served', 'cached'}:
         FAULTS.record('rerank:' + outcome)
 
 
 def rerank_degraded_count(snapshot: dict) -> int:
-    """Attempts the reranker failed to serve; a per-query bypass is neither served nor degraded."""
+    """Attempts the reranker failed to serve; an over-long query is refused before it counts."""
     by_outcome = snapshot.get('by_outcome') or {}
-    excluded = sum(int(count) for outcome, count in by_outcome.items()
-                   if outcome in {'served', 'cached'} or outcome in RERANK_BYPASS_OUTCOMES)
+    excluded = sum(int(count) for outcome, count in by_outcome.items() if outcome in {'served', 'cached'})
     return int(snapshot.get('count', 0)) - excluded
 
 
@@ -168,6 +162,6 @@ def health_windows() -> dict:
     }
 
 
-__all__ = ['FAULTS', 'MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'RERANK_BYPASS_OUTCOMES', 'WRITE_ATTRIBUTIONS',
+__all__ = ['FAULTS', 'MCP_CALLS', 'RECALLS', 'RERANK_ATTEMPTS', 'WRITE_ATTRIBUTIONS',
            'FaultWindow', 'RollingWindow', 'health_windows', 'record_mcp_call', 'record_recall',
            'record_rerank_attempt', 'record_write_attribution', 'rerank_degraded_count']

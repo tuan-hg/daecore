@@ -107,6 +107,10 @@ def _render_search(response, *, verbose: bool) -> None:
                      inspect=f"daecore search --inspect {pending['reference']}", stream=sys.stdout)
     if status == 'low_confidence_best_available':
         term.report([('warn', 'low confidence: showing the best available matches', '')], stream=sys.stdout)
+    elif items and status == 'reranker_not_configured':
+        # The installation's normal posture, not a fault.
+        term.report([('info', 'no reranker on this installation: matches are in search order', '')],
+                    stream=sys.stdout)
     elif items and status != 'confident':
         term.report([('warn', 'confidence unavailable: showing best-available matches', '')], stream=sys.stdout)
     for notice in response.notices:

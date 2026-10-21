@@ -27,6 +27,7 @@ from daecore.inference.execution import (
     request_lock,
 )
 from daecore.inference.model.registry import EmbedModelSpec
+from daecore.inference.sequence_budget import QueryWindowExceeded
 from daecore.inference.sessions.accelerator_worker import (
     AcceleratorWorkerCrashed,
     needs_session_rebuild,
@@ -59,6 +60,11 @@ class _RoleEncoder(CustomTextEmbedding):
         query_tokenizer.enable_truncation(
             max_length=spec.query_max_seq_len or spec.max_seq_len
         )
+        # Counts a query whole, so one longer than its window is refused
+        # rather than silently cut.
+        query_counter = Tokenizer.from_str(tokenizer.to_str())
+        query_counter.no_truncation()
+        query_counter.no_padding()
         # Prepare all fallible tokenizer state before allocating a replacement.
         # A failed reload must not leave an unowned native session behind.
         session = LockedSession(create_resident_session(
@@ -70,13 +76,20 @@ class _RoleEncoder(CustomTextEmbedding):
         ))
         self.model = session
         self.tokenizer, self._query_tokenizer = tokenizer, query_tokenizer
+        self._query_counter = query_counter
         self.special_token_to_id = special_token_to_id
 
     def tokenize(self, documents, *, input_role="passage", **kwargs):
+        documents = list(documents)
         if input_role == "passage":
             tokenizer, prefix = self.tokenizer, self.input_spec.document_prefix
         elif input_role == "query":
             tokenizer, prefix = self._query_tokenizer, self.input_spec.query_prefix
+            window = self.input_spec.query_max_seq_len or self.input_spec.max_seq_len
+            for text in documents:
+                tokens = len(self._query_counter.encode(prefix + text).ids)
+                if tokens > window:
+                    raise QueryWindowExceeded(model='embedder', tokens=tokens, limit=window)
         else:
             raise ValueError("embedding input_role must be passage or query")
         # Prefix and special tokens are inside the role's total envelope.

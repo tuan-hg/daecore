@@ -23,6 +23,7 @@ import daecore.server.tools.recall as server_tools_recall
 
 # The real query-log writer, bound before fixtures replace it for capture.
 from daecore.observability.query_log import append_recall as write_query_entry
+from daecore.retrieval.prefix_selection import UNCONFIRMED_RESULTS
 from daecore.retrieval.searcher import SemanticSearcher  # noqa: E402
 from daecore.retrieval.selection import ChunkSelection
 from daecore.server.lifecycle import get_context as serving_context
@@ -386,7 +387,8 @@ def test_separate_passages_keep_valid_query_log_counts(
     _text(server_tools_recall.recall('how does the deploy pipeline work?'))
 
     rows = captured['results']
-    assert len([row for row in rows if row['shown'] == 'delivered']) == 3
+    # Unconfirmed ranking delivers every candidate up to its cap: all six here.
+    assert len([row for row in rows if row['shown'] == 'delivered']) == 6
     assert not any(row.get('drop_reason') == 'stitched_into_sibling' for row in rows)
 
     # Write the captured recall through the real writer. A stored entry is
@@ -511,7 +513,7 @@ def test_mcp_reports_rejected_calibration_without_losing_ranked_evidence(fused_r
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', rejected)
     body = _text(server_tools_recall.recall('passage memory'))
     assert 'Relevance calibration was rejected' in body
-    assert len(json.loads(body)['items']) == 3
+    assert len(json.loads(body)['items']) == UNCONFIRMED_RESULTS, 'twelve candidates, unconfirmed'
     assert len(reranker.calls) == 1
 
 
@@ -843,9 +845,9 @@ def test_recall_as_of_resolves_history_over_the_fused_results(
     monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', resolve)
     body = _text(server_tools_recall.recall('how does the deploy pipeline work?', as_of='2020-01-01'))
     assert len(reranker.calls) == 1
-    assert applied['selected_count'] == 3
+    assert applied['selected_count'] == 6
     packet = json.loads(body)
-    assert packet['as_of']['omitted'] == 3
+    assert packet['as_of']['omitted'] == 6
     assert packet['as_of']['out_of_period'] == 0
     assert {gap['reason'] for gap in packet['historical_gaps']} == {'mirror_not_historical'}
     assert packet['as_of']['applied'] is True
@@ -880,9 +882,9 @@ def test_historical_gap_in_a_retained_slot_does_not_count_as_an_omitted_slot(fus
 
     monkeypatch.setattr('daecore.memory.as_of.resolve_selected_as_of', partial_history)
     packet = shown_packet(server_tools_recall.recall('how does the deploy pipeline work?', as_of='2020-01-01'))
-    assert observed['selected'] == 3
+    assert observed['selected'] == UNCONFIRMED_RESULTS
     assert packet['as_of'] == {'requested': '2020-01-01', 'applied': True,
-                               'substituted': 2, 'omitted': 1, 'out_of_period': 0}
+                               'substituted': 2, 'omitted': UNCONFIRMED_RESULTS - 2, 'out_of_period': 0}
     assert len(packet['historical_gaps']) == 2 and len(packet['items']) == 2
 
 
@@ -1019,7 +1021,7 @@ def test_native_recall_repeats_execution_and_focus_changes_only_presentation(fus
     shown_items = {}
     for focus in (*FOCUS_VALUES, 'general'):
         body = json.loads(_text(server_tools_recall.recall('memory and corpus evidence', focus=focus)))
-        assert len(body['items']) == 3 and 'focus_map' not in body
+        assert len(body['items']) == UNCONFIRMED_RESULTS and 'focus_map' not in body
         # Ids, order, words, roles and times never move; a focus adds only its strength.
         shown_items[focus] = [{key: value for key, value in item.items() if key != 'focus_strength'}
                               for item in body['items']]
@@ -1042,14 +1044,16 @@ def test_native_query_accounting_includes_every_computed_candidate(fused_recall,
     monkeypatch.setattr(reranker, 'rerank', scores)
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **kwargs: logged.update(kwargs))
     body = _text(server_tools_recall.recall('memory and corpus evidence'))
-    assert len(json.loads(body)['items']) == 3
+    assert len(json.loads(body)['items']) == UNCONFIRMED_RESULTS
     assert len(logged['results']) == len(reranker.calls[0]) == 12
     assert len({row.get('memory_id') or row['chunk_id'] for row in logged['results']}) == 12
     delivered = [row for row in logged['results'] if row['shown'] == 'delivered']
-    assert [row['rank'] for row in delivered] == [1, 2, 3]
-    assert logged['channel_status']['memory']['delivered_rows'] == 1
-    assert logged['channel_status']['memory']['computed_only_rows'] == 5
-    assert logged['channel_status']['corpus']['computed_only_rows'] == 4
+    # Unconfirmed, the first ten of the reranked order arrive: memory note 0, the six
+    # longer corpus passages, then three more memory notes.
+    assert [row['rank'] for row in delivered] == list(range(1, UNCONFIRMED_RESULTS + 1))
+    assert logged['channel_status']['memory']['delivered_rows'] == 4
+    assert logged['channel_status']['memory']['computed_only_rows'] == 2
+    assert logged['channel_status']['corpus']['computed_only_rows'] == 0
 
 
 @pytest.mark.parametrize('failure_kind', ['integrity', 'read'])

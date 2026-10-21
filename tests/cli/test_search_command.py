@@ -253,7 +253,7 @@ def test_piped_search_prints_a_one_paragraph_passage_whole(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize('status,probability', [('confident', .93), ('low_confidence_best_available', .31),
-                                             ('ranking_degraded', None)])
+                                             ('ranking_degraded', None), ('reranker_not_configured', None)])
 def test_cards_distinguish_estimates_from_unavailable_ranking(monkeypatch, capsys, status, probability):
     from dataclasses import replace
 
@@ -277,6 +277,9 @@ def test_cards_distinguish_estimates_from_unavailable_ranking(monkeypatch, capsy
     else:
         assert f'estimated usefulness {probability:.0%}' in text
     assert ('▲ 1 result' if status != 'confident' else '✓ 1 result') in text
+    # An installation without a reranker is told so plainly, not warned of a fault.
+    assert ('no reranker on this installation' in text) is (status == 'reranker_not_configured')
+    assert ('confidence unavailable' in text) is (status == 'ranking_degraded')
 
 
 def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
