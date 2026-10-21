@@ -431,12 +431,19 @@ def test_unknown_prior_disable_state_blocks_publication(
     isolated_control: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from daecore.enablement import sentinel_path
+
     lease = _maintenance_lease()
-    monkeypatch.setattr(
-        intent_module.os,
-        "lstat",
-        lambda _path: (_ for _ in ()).throw(PermissionError("denied")),
-    )
+    sentinel, real_lstat = os.fspath(sentinel_path("user")), os.lstat
+
+    def lstat(path, *args, **kwargs):
+        # Only the disable-state probe fails; Python 3.14's pathlib also
+        # routes Path.lstat through os.lstat for unrelated checks.
+        if os.fspath(path) == sentinel:
+            raise PermissionError("denied")
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(intent_module.os, "lstat", lstat)
     try:
         with pytest.raises(MaintenanceIntentError, match="disable state"):
             begin_maintenance_intent(lease=lease)
