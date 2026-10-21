@@ -42,6 +42,7 @@ capability discovery and the setup skill.
 - [Documents and indexing](architecture/documents.md): discovery, parsing, document structure and synchronization.
 - [Tests](https://github.com/tuan-hg/daecore/blob/main/docs/development/tests.md)
 - [Schema versioning](https://github.com/tuan-hg/daecore/blob/main/docs/development/schema-versioning.md)
+- [Dependency updates](https://github.com/tuan-hg/daecore/blob/main/docs/development/dependencies.md)
 - [Documentation style](https://github.com/tuan-hg/daecore/blob/main/docs/development/style.md)
 - [Evaluation tools](https://github.com/tuan-hg/daecore/blob/main/eval/README.md)
 - [Security reporting](https://github.com/tuan-hg/daecore/blob/main/SECURITY.md)

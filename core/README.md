@@ -26,9 +26,12 @@ From the repository root, with the development interpreter:
 
 ```text
 python -m pip wheel ./core --no-deps --wheel-dir core-wheels
-python -m pip install --no-index --find-links core-wheels daecore-core
+python -m pip install --force-reinstall --no-deps --no-index --find-links core-wheels daecore-core
 python core/smoke.py
 ```
+
+`--force-reinstall` matters after a crate update: the core keeps its package
+version, so pip would otherwise keep the build already installed.
 
 Build artifacts go under `CARGO_TARGET_DIR`, or `core/target` if unset. Each invocation
 creates a fresh private build directory. Downloaded sources are checksum checked on
