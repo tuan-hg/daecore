@@ -67,7 +67,35 @@ def test_visible_revert_correction_command_restores_the_exact_target(
 
         assert code == exit_codes.OK
         assert store.get(target.id).is_current
-        assert target.id in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert target.id in out and '✓ Correction reverted' in out
+    finally:
+        store.close()
+
+
+def test_revert_json_prints_only_the_record_on_stdout(tmp_path, monkeypatch, capsys) -> None:
+    import json
+
+    from daecore import exit_codes
+    from daecore.cli.commands.memory import verbs
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.store import MemoryStore
+
+    store = MemoryStore(store_config(tmp_path))
+    try:
+        target = store.remember('the retained correction target').record
+        correction = supersede_record(store, target.id, reason='retire an incorrect statement')
+        monkeypatch.setattr(verbs, '_memory_store', lambda: store)
+
+        code = verbs.cmd_correction_revert(types.SimpleNamespace(
+            correction_id=correction['correction_id'], reason=None, json=True,
+        ))
+
+        captured = capsys.readouterr()
+        assert code == exit_codes.OK
+        payload = json.loads(captured.out)
+        assert (payload['schema_version'], payload['ok'], payload['target_id']) == (1, True, target.id)
+        assert 'Lexical recall restored' in captured.err
     finally:
         store.close()
 
@@ -106,7 +134,7 @@ def test_retired_forget_spellings_are_unparseable(argv: list[str]) -> None:
         (
             ['daecore', 'memory', 'revert', corr_ref('123'), '--reason', 'oops'],
             'cmd_correction_revert',
-            {'cmd': 'memory', 'memory_cmd': 'revert', 'correction_id': corr_ref('123'), 'reason': 'oops'},
+            {'cmd': 'memory', 'memory_cmd': 'revert', 'correction_id': corr_ref('123'), 'reason': 'oops', 'json': False},
         ),
         (
             ['daecore', 'memory', 'send', 'receive.json'],
@@ -279,7 +307,29 @@ def test_revert_store_failures_name_the_exact_retry(monkeypatch, capsys, failure
     monkeypatch.setattr('daecore.memory.correction.revert_correction', _fail)
 
     code = cmd_correction_revert(types.SimpleNamespace(correction_id=corr_ref('123'), reason=None))
-    err = capsys.readouterr().err
+    out = capsys.readouterr().out
     assert code == exit_codes.FAILED
-    assert title in err and f'daecore memory revert {corr_ref("123")}' in err
-    assert 'Traceback' not in err
+    assert title in out and f'daecore memory revert {corr_ref("123")}' in out
+    assert ('Revert may be incomplete' if failure == 'io' else 'Nothing reverted') in out
+    assert 'Traceback' not in out
+
+
+def test_a_failed_json_revert_prints_one_error_envelope(monkeypatch, capsys) -> None:
+    import json
+
+    from daecore import exit_codes
+    from daecore.cli.commands.memory.verbs import cmd_correction_revert
+    from daecore.memory.correction import CorrectionError
+
+    def _refuse(*_args, **_kwargs):
+        raise CorrectionError('correction has already been reverted')
+
+    monkeypatch.setattr('daecore.cli.commands.memory.verbs._memory_store', lambda: None)
+    monkeypatch.setattr('daecore.memory.correction.revert_correction', _refuse)
+
+    code = cmd_correction_revert(types.SimpleNamespace(correction_id=corr_ref('123'), reason=None, json=True))
+    captured = capsys.readouterr()
+    assert code == exit_codes.FAILED
+    assert json.loads(captured.out) == {'schema_version': 1, 'ok': False, 'code': 'revert.refused',
+                                        'error': 'correction has already been reverted'}
+    assert captured.err == ''

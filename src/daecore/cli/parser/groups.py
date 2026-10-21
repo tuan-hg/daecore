@@ -102,6 +102,10 @@ def _wire_memory(memory_sub):
     )
     memory_revert_p.add_argument('correction_id', help='The correction ID to revert')
     memory_revert_p.add_argument('--reason', help='Reason recorded with the revert')
+    memory_revert_p.add_argument(
+        '--json', action='store_true',
+        help='Emit a versioned JSON result',
+    )
     memory_revert_p.set_defaults(
         memory_func=lazy('commands.memory.verbs', 'cmd_correction_revert'),
     )

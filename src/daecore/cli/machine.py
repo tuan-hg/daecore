@@ -110,6 +110,7 @@ CONTRACTED: frozenset[str] = frozenset({
     'remember',
     'forget',
     'memory reclassify',
+    'memory revert',
     'status',
     'sources',
     'sync',

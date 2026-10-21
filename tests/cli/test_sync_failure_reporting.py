@@ -32,7 +32,7 @@ def test_a_partial_sync_does_not_deny_the_work_it_already_did(
 
     captured = capsys.readouterr()
     rendered = captured.out + captured.err
-    assert 'only some applicable sources synchronized' in rendered
+    assert 'Only some applicable sources synchronized' in rendered
     assert 'no state changed' not in rendered
     assert 'daecore sync connect' not in rendered
     assert 'daecore sync' in rendered
@@ -57,6 +57,6 @@ def test_a_failed_mirror_with_no_corpus_does_not_claim_corpus_success(
     ):
         assert cmd_sync(_args()) == exit_codes.FAILED
 
-    rendered = capsys.readouterr().err
+    rendered = capsys.readouterr().out
     assert 'the corpus is reconciled' not in rendered
     assert 'native' in rendered.lower()

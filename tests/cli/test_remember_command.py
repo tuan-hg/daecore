@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import exit_codes
+from daecore import exit_codes, term
 from daecore.cli.commands.memory import remember as command
 from daecore.config import ResourcesConfig
 from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
@@ -18,6 +18,13 @@ from daecore.memory.records.remember import (
     RememberWriteResult,
 )
 from tests._helpers.records import make_record
+
+
+def _render_human(result):
+    import sys
+
+    with term.lifecycle('Saving a memory', stream=sys.stdout) as flow:
+        command._render_success(result, json_mode=False, flow=flow)
 
 
 class _TtyWithoutInput:
@@ -118,8 +125,8 @@ def test_oversized_utf8_stream_reports_size_before_a_cut_codepoint() -> None:
 @pytest.mark.parametrize(
     ('disposition', 'human_label'),
     [
-        (RememberDisposition.CREATED, 'new memory saved'),
-        (RememberDisposition.REAFFIRMED, 'existing memory reaffirmed'),
+        (RememberDisposition.CREATED, 'New memory saved'),
+        (RememberDisposition.REAFFIRMED, 'Existing memory reaffirmed'),
     ],
 )
 def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
@@ -132,7 +139,7 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
         ClassificationState.PENDING,
     )
 
-    command._render_success(result, json_mode=False)
+    _render_human(result)
     human = capsys.readouterr().out
     command._render_success(result, json_mode=True)
     payload = json.loads(capsys.readouterr().out)
@@ -158,7 +165,7 @@ def test_optional_similar_memory_hint_preserves_the_saved_identity(capsys) -> No
         record, RememberDisposition.CREATED, ClassificationState.PENDING,
         similar_memory_id=similar.id,
     )
-    command._render_success(result, json_mode=False)
+    _render_human(result)
     human = capsys.readouterr().out
     command._render_success(result, json_mode=True)
     payload = json.loads(capsys.readouterr().out)
@@ -288,7 +295,7 @@ def test_store_access_contention_is_a_typed_busy_failure(
     if json_mode:
         assert json.loads(captured.out)['code'] == 'remember.store_busy'
     else:
-        assert 'memory store busy' in captured.err
+        assert 'Memory store busy' in captured.out
 
 
 def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys) -> None:

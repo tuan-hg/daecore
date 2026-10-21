@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from contextlib import nullcontext
 from dataclasses import replace
 from typing import TextIO
 
@@ -62,6 +63,7 @@ def _emit_error(
     json_mode: bool,
     code: str,
     title: str,
+    flow=None,
 ) -> int:
     if json_mode:
         machine.emit_error(
@@ -69,12 +71,15 @@ def _emit_error(
             schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
             code=code,
         )
+    elif flow is not None:
+        flow.finish('failed', title=title[:1].upper() + title[1:], detail=message)
     else:
         term.step("fail", title, detail=message, stream=sys.stderr)
     return exit_codes.FAILED
 
 
-def _render_success(result: RememberWriteResult, *, json_mode: bool) -> None:
+def _render_success(result: RememberWriteResult, *, json_mode: bool, flow=None) -> None:
+    """Render the saved memory: its rows inside ``flow``, then the verdict that closes it."""
     payload = result.as_payload()
     if json_mode:
         machine.emit_success(
@@ -84,20 +89,17 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool) -> None:
         return
 
     labels = {
-        RememberDisposition.CREATED: "new memory saved",
-        RememberDisposition.REAFFIRMED: "existing memory reaffirmed",
+        RememberDisposition.CREATED: "New memory saved",
+        RememberDisposition.REAFFIRMED: "Existing memory reaffirmed",
     }
-    term.summary(
-        f"{labels[result.disposition]}: {payload['memory_id']}",
-        stream=sys.stdout,
-    )
     if result.similar_memory_id is not None:
-        term.step('info', 'Possible duplicate', detail=result.similar_memory_id, stream=sys.stdout)
+        term.step('info', 'Possible duplicate', detail=result.similar_memory_id, persistent=True, stream=sys.stdout)
     workspace = payload['workspace_id'] or 'unattributed'
     term.step(
         "info",
         "Provenance",
         detail=f"workspace: {workspace} | source: {payload['origin_subtype']}",
+        persistent=True,
         stream=sys.stdout,
     )
     if result.classification is ClassificationState.PENDING:
@@ -105,6 +107,7 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool) -> None:
             "info",
             "Classification",
             detail="completes in the background; inspect shows the result",
+            persistent=True,
             stream=sys.stdout,
         )
     elif result.classification is ClassificationState.UNAVAILABLE:
@@ -112,9 +115,11 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool) -> None:
             "warn",
             "Classification",
             detail="unavailable; run daecore memory reclassify to repair it",
+            stream=sys.stdout,
         )
     for warning in result.warnings:
-        term.step("warn", "Remembered with degraded policy", detail=warning)
+        term.step("warn", "Remembered with degraded policy", detail=warning, stream=sys.stdout)
+    flow.finish('complete', title=labels[result.disposition], detail=payload['memory_id'])
 
 
 def cmd_remember(args) -> int:
@@ -188,54 +193,57 @@ def cmd_remember(args) -> int:
             )
         return result
 
-    try:
-        result = _write()
-        if not isinstance(result, RememberWriteResult):
-            raise RuntimeError("remember engine did not return a typed result")
-    except KeyboardInterrupt:
-        if json_mode:
-            machine.emit_error(
-                "write outcome is unknown; inspect memory before retrying",
-                schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
-                code="remember.interrupted",
+    # The content is read first, so the rail never runs while input is typed.
+    with nullcontext() if json_mode else term.lifecycle('Saving a memory', stream=sys.stdout) as flow:
+        try:
+            with term.loading('Writing to the encrypted store', flow=flow):
+                result = _write()
+            if not isinstance(result, RememberWriteResult):
+                raise RuntimeError("remember engine did not return a typed result")
+        except KeyboardInterrupt:
+            if json_mode:
+                machine.emit_error(
+                    "write outcome is unknown; inspect memory before retrying",
+                    schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
+                    code="remember.interrupted",
+                )
+            else:
+                flow.finish('interrupted', detail="write outcome is unknown; inspect memory before retrying")
+            return exit_codes.INTERRUPTED
+        except (MemoryStoreLockTimeout, StoreAccessBusyError) as exc:
+            return _emit_error(
+                str(exc),
+                json_mode=json_mode,
+                code="remember.store_busy",
+                title="memory store busy",
+                flow=flow,
             )
-        else:
-            term.aborted(
-                "write outcome is unknown; inspect memory before retrying",
-                stream=sys.stderr,
+        except (TypeError, ValueError) as exc:
+            return _emit_error(
+                str(exc),
+                json_mode=json_mode,
+                code="remember.refused",
+                title="memory write refused",
+                flow=flow,
             )
-        return exit_codes.INTERRUPTED
-    except (MemoryStoreLockTimeout, StoreAccessBusyError) as exc:
-        return _emit_error(
-            str(exc),
-            json_mode=json_mode,
-            code="remember.store_busy",
-            title="memory store busy",
-        )
-    except (TypeError, ValueError) as exc:
-        return _emit_error(
-            str(exc),
-            json_mode=json_mode,
-            code="remember.refused",
-            title="memory write refused",
-        )
-    except (MemoryStoreWriteError, OSError) as exc:
-        return _emit_error(
-            str(exc),
-            json_mode=json_mode,
-            code="remember.store_io_failed",
-            title="memory store I/O failed",
-        )
-    except Exception as exc:  # noqa: BLE001 -- contracted CLI boundary
-        if not json_mode:
-            raise
-        return _emit_error(
-            str(exc),
-            json_mode=True,
-            code="remember.failed",
-            title="memory write failed",
-        )
-    _render_success(result, json_mode=json_mode)
+        except (MemoryStoreWriteError, OSError) as exc:
+            return _emit_error(
+                str(exc),
+                json_mode=json_mode,
+                code="remember.store_io_failed",
+                title="memory store I/O failed",
+                flow=flow,
+            )
+        except Exception as exc:  # noqa: BLE001 -- contracted CLI boundary
+            if not json_mode:
+                raise
+            return _emit_error(
+                str(exc),
+                json_mode=True,
+                code="remember.failed",
+                title="memory write failed",
+            )
+        _render_success(result, json_mode=json_mode, flow=flow)
     return exit_codes.OK
 
 

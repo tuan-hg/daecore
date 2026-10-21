@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from contextlib import nullcontext
 from typing import Any
 
 from daecore import exit_codes, term
@@ -32,45 +33,64 @@ def cmd_sync(args) -> int:
     action = getattr(args, 'sync_action', None)
     mode = getattr(args, 'sync_mode', 'manual')
     if action not in {None, 'connect', 'disconnect'}:
-        return _emit_result(SyncResult(
+        result = SyncResult(
             mode=str(action), ok=False, exit_code=exit_codes.USAGE,
             summary='use `daecore sources` to inspect source state',
-        ), json_mode=json_mode)
-
-    def finish(result: SyncResult) -> int:
+        )
         if json_mode:
-            _attach_runtime_state(result)
-        return _emit_result(result, json_mode=json_mode)
+            return _emit_result(result, json_mode=True)
+        term.step('fail', result.summary, stream=sys.stderr)
+        return result.exit_code
 
-    try:
-        if action == 'connect' or (action is None and mode != 'off'):
-            _pin_accepted_gpu_reserve()
-        if action == 'connect':
-            return finish(_connect_result(args))
-        if action == 'disconnect':
-            return finish(_disconnect_result(args))
-        if mode == 'off':
-            return finish(_off_result(args))
-        if mode == 'auto':
-            return finish(_auto_result(args))
-        return finish(_manual_result(args))
-    except Exception as exc:  # noqa: BLE001 - contracted JSON still emits one object
-        if json_mode:
-            return _emit_result(
-                SyncResult(
-                    mode=action or mode,
-                    ok=False,
-                    exit_code=exit_codes.FAILED,
-                    summary='synchronization failed',
-                    error=str(exc),
-                ),
-                json_mode=True,
-            )
-        raise
+    # Human output is one rail; --json keeps stdout for its one envelope.
+    with nullcontext() if json_mode else term.lifecycle(_title(args, action, mode), stream=sys.stdout) as flow:
+        def finish(result: SyncResult) -> int:
+            if json_mode:
+                _attach_runtime_state(result)
+            return _emit_result(result, json_mode=json_mode, flow=flow)
+
+        try:
+            if action == 'connect' or (action is None and mode != 'off'):
+                _pin_accepted_gpu_reserve()
+            if action == 'connect':
+                return finish(_connect_result(args, flow))
+            if action == 'disconnect':
+                return finish(_disconnect_result(args, flow))
+            if mode == 'off':
+                return finish(_off_result(args, flow))
+            if mode == 'auto':
+                return finish(_auto_result(args, flow))
+            return finish(_manual_result(args, flow))
+        except Exception as exc:  # noqa: BLE001 - contracted JSON still emits one object
+            if json_mode:
+                return _emit_result(
+                    SyncResult(
+                        mode=action or mode,
+                        ok=False,
+                        exit_code=exit_codes.FAILED,
+                        summary='synchronization failed',
+                        error=str(exc),
+                    ),
+                    json_mode=True,
+                )
+            raise
 
 
-def _emit_result(result: SyncResult, *, json_mode: bool) -> int:
-    """Render one domain result without putting UI dependencies in sync."""
+def _title(args, action: str | None, mode: str) -> str:
+    if action is not None:
+        source = getattr(args, 'source_ref', None) or 'a source'
+        verb, noun = ('Connecting', 'connection') if action == 'connect' else ('Disconnecting', 'disconnection')
+        return f'Previewing {noun} of {source}' if getattr(args, 'dry_run', False) else f'{verb} {source}'
+    return {'off': 'Turning off automatic sync',
+            'auto': 'Syncing sources and turning on automatic sync'}.get(mode, 'Syncing sources')
+
+
+def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
+    """Render one domain result without putting UI dependencies in sync.
+
+    Human output reports each lane inside ``flow``, the command's rail, then
+    closes it with the result.
+    """
     if json_mode:
         if result.ok:
             machine.emit_success(
@@ -84,43 +104,45 @@ def _emit_result(result: SyncResult, *, json_mode: bool) -> int:
                 **result.payload(),
             )
         return result.exit_code
-    if result.exit_code == exit_codes.OK:
-        term.summary(result.summary, stream=sys.stdout)
-    elif result.exit_code in (exit_codes.PARTIAL, exit_codes.DRIFT):
-        term.step('warn', result.summary, stream=sys.stdout)
-    else:
-        term.step(
-            'fail', result.summary, detail=result.error, stream=sys.stderr,
-        )
+    shown = set()
+
+    def fix(command: str) -> None:
+        # Several lanes often share one repair; it is shown once.
+        if command not in shown:
+            shown.add(command)
+            term.fix_hint(command, stream=sys.stdout)
+
     for lane in result.lanes:
+        label = f'{lane.family} {lane.source_ref or lane.lane_id}'
         for warning in lane.warnings:
-            term.step(
-                'warn',
-                f'{lane.family} {lane.source_ref or lane.lane_id}',
-                detail=warning,
-                stream=sys.stdout,
-            )
+            term.step('warn', label, detail=warning, stream=sys.stdout)
         if lane.ok:
             if lane.next_action:
-                term.step(
-                    'info',
-                    f'{lane.family} {lane.source_ref or lane.lane_id}',
-                    detail=lane.detail,
-                    stream=sys.stdout,
-                )
-                term.fix_hint(lane.next_action, stream=sys.stderr)
+                term.step('info', label, detail=lane.detail, persistent=True, stream=sys.stdout)
+                fix(lane.next_action)
             continue
-        stream = sys.stdout if result.exit_code != exit_codes.FAILED else sys.stderr
         term.step(
             'fail' if result.exit_code == exit_codes.FAILED else 'warn',
-            f'{lane.family} {lane.source_ref or lane.lane_id}',
+            label,
             detail=lane.detail,
-            stream=stream,
+            stream=sys.stdout,
         )
         if lane.repair:
-            term.fix_hint(lane.repair, stream=sys.stderr)
+            fix(lane.repair)
     if result.repair and result.exit_code != exit_codes.OK:
-        term.fix_hint(result.repair, stream=sys.stderr)
+        fix(result.repair)
+    title = result.summary[:1].upper() + result.summary[1:]
+    detail = result.error if result.error != result.summary else None
+    if result.declined:
+        flow.finish('skip', title=result.declined, detail=result.error)
+    elif result.dry_run:
+        flow.finish('complete', title='Preview only', detail=result.summary)
+    elif result.exit_code == exit_codes.OK:
+        flow.finish('complete', title=title)
+    elif result.exit_code in (exit_codes.PARTIAL, exit_codes.DRIFT):
+        flow.finish('partial', title=title, detail=detail)
+    else:
+        flow.finish('failed', title=title, detail=detail)
     return result.exit_code
 
 
@@ -145,22 +167,25 @@ def _attach_runtime_state(result: SyncResult) -> None:
     result.source_state_error = snapshot.error
 
 
-def _manual_result(args) -> SyncResult:
+def _catch_up(args, flow) -> list[LaneResult]:
     from daecore.sync.catchup import catch_up_all
 
-    lanes = catch_up_all(refresh=lambda entry: _refresh_for_sync(args, entry))
-    return _lanes_to_result('manual', lanes, success='sources are current')
+    with term.loading('Catching up sources', flow=flow):
+        return catch_up_all(refresh=lambda entry: _refresh_for_sync(args, entry))
 
 
-def _auto_result(args) -> SyncResult:
+def _manual_result(args, flow=None) -> SyncResult:
+    return _lanes_to_result('manual', _catch_up(args, flow), success='sources are current')
+
+
+def _auto_result(args, flow=None) -> SyncResult:
     from daecore.daemon.sync_policy import (
         SyncPolicyError,
         replace_sync_policy,
         restore_sync_policy_preimage,
     )
-    from daecore.sync.catchup import catch_up_all
 
-    lanes = catch_up_all(refresh=lambda entry: _refresh_for_sync(args, entry))
+    lanes = _catch_up(args, flow)
     if any(not lane.ok for lane in lanes):
         result = _lanes_to_result('auto', lanes, success='')
         result.summary = (
@@ -226,7 +251,7 @@ def _auto_result(args) -> SyncResult:
     )
 
 
-def _off_result(args) -> SyncResult:
+def _off_result(args, flow=None) -> SyncResult:
     from daecore.daemon.sync_policy import SyncPolicyError, replace_sync_policy
     from daecore.sync.snapshot import load_source_snapshot
 
@@ -267,13 +292,14 @@ def _off_result(args) -> SyncResult:
     )
 
 
-def _connect_result(args) -> SyncResult:
+def _connect_result(args, flow=None) -> SyncResult:
     from daecore.memory.consent import SourceConsentError
     from daecore.sync.consent import apply_connect, plan_connect
 
     source_ref = str(args.source_ref or '')
     try:
-        plan = plan_connect(source_ref)
+        with term.loading('Reading the source', flow=flow):
+            plan = plan_connect(source_ref)
     except SourceConsentError as exc:
         return SyncResult(
             mode='connect',
@@ -294,7 +320,8 @@ def _connect_result(args) -> SyncResult:
         )
     if plan.already_current:
         try:
-            outcome = apply_connect(plan)
+            with term.loading('Mirroring the source', flow=flow):
+                outcome = apply_connect(plan)
         except SourceConsentError as exc:
             return SyncResult(
                 mode='connect',
@@ -311,6 +338,7 @@ def _connect_result(args) -> SyncResult:
         )
     if not _approve_plan(
         args,
+        flow,
         title=f'Connect {plan.source_ref}',
         detail=(
             f'{plan.display_attribution} · {plan.mirror_path} · '
@@ -335,9 +363,11 @@ def _connect_result(args) -> SyncResult:
                 if json_refusal
                 else None
             ),
+            declined='Source not connected',
         )
     try:
-        outcome = apply_connect(plan)
+        with term.loading('Mirroring the source', flow=flow):
+            outcome = apply_connect(plan)
     except SourceConsentError as exc:
         return SyncResult(
             mode='connect',
@@ -366,13 +396,14 @@ def _connect_result(args) -> SyncResult:
     )
 
 
-def _disconnect_result(args) -> SyncResult:
+def _disconnect_result(args, flow=None) -> SyncResult:
     from daecore.memory.consent import SourceConsentError
     from daecore.sync.consent import apply_disconnect, plan_disconnect
 
     source_ref = str(args.source_ref or '')
     try:
-        plan = plan_disconnect(source_ref)
+        with term.loading('Reading the mirror', flow=flow):
+            plan = plan_disconnect(source_ref)
     except SourceConsentError as exc:
         return SyncResult(
             mode='disconnect',
@@ -393,7 +424,8 @@ def _disconnect_result(args) -> SyncResult:
         )
     if plan.already_disconnected:
         try:
-            outcome = apply_disconnect(plan)
+            with term.loading('Removing the mirror', flow=flow):
+                outcome = apply_disconnect(plan)
         except SourceConsentError as exc:
             return SyncResult(
                 mode='disconnect',
@@ -410,6 +442,7 @@ def _disconnect_result(args) -> SyncResult:
         )
     if not _approve_plan(
         args,
+        flow,
         title=f'Disconnect {plan.source_ref}',
         detail=(
             f'removes {term.count(plan.record_count, "mirrored record")} from '
@@ -436,9 +469,11 @@ def _disconnect_result(args) -> SyncResult:
                 if json_refusal
                 else None
             ),
+            declined='Source not disconnected',
         )
     try:
-        outcome = apply_disconnect(plan)
+        with term.loading('Removing the mirror', flow=flow):
+            outcome = apply_disconnect(plan)
     except SourceConsentError as exc:
         return SyncResult(
             mode='disconnect',
@@ -467,17 +502,25 @@ def _disconnect_result(args) -> SyncResult:
     )
 
 
-def _approve_plan(args, *, title: str, detail: str, prompt: str) -> bool:
+def _approve_plan(args, flow, *, title: str, detail: str, prompt: str) -> bool:
     from daecore.approval import approve_binary
 
-    if bool(getattr(args, 'json', False)) and not bool(getattr(args, 'yes', False)):
+    assume_yes = bool(getattr(args, 'yes', False))
+    if bool(getattr(args, 'json', False)) and not assume_yes:
         return False
-    term.step('warn', title, detail=detail, stream=sys.stderr)
+    # Human approval happens inside the command's rail; --json keeps stdout for its envelope.
+    out = sys.stderr if flow is None else sys.stdout
+    term.step('warn', title, detail=detail, stream=out)
+    if flow is not None:
+        flow.stage('approval', 'Approval', detail='--yes' if assume_yes else 'interactive confirmation')
     decision = approve_binary(
         prompt=prompt,
-        assume_yes=bool(getattr(args, 'yes', False)),
+        assume_yes=assume_yes,
         dry_run=False,
+        stream=out,
     )
+    if decision.approved and flow is not None:
+        flow.approval_granted(detail='--yes approval recorded' if assume_yes else 'interactive approval granted')
     return decision.approved
 
 
@@ -566,7 +609,8 @@ def _restart(args) -> int:
     if bool(getattr(args, 'json', False)):
         with contextlib.redirect_stdout(sys.stderr):
             return cmd_restart(args)
-    return cmd_restart(args)
+    # The restart renders inside sync's rail.
+    return cmd_restart(args, flow=term.child_flow(stream=sys.stdout))
 
 
 __all__ = ['cmd_sync']
@@ -589,4 +633,5 @@ def _refresh_for_sync(args: argparse.Namespace, entry: Any | None) -> int:
         # useful, but it must stay on stderr in that mode.
         with contextlib.redirect_stdout(sys.stderr):
             return cmd_refresh(child)
-    return cmd_refresh(child)
+    # The refresh renders inside sync's rail.
+    return cmd_refresh(child, flow=term.child_flow(stream=sys.stdout))

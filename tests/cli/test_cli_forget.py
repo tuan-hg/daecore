@@ -137,8 +137,8 @@ def test_wrong_typed_confirmation_schedules_nothing(cli, monkeypatch, capsys):
 
     assert rc == exit_codes.FAILED
     assert list_requests(cli.config) == []
-    err = capsys.readouterr().err
-    assert 'confirmation did not match' in err
+    out = capsys.readouterr().out
+    assert 'confirmation did not match' in out
 
 
 def test_exact_typed_confirmation_schedules_with_permanence_disclosure(
@@ -224,9 +224,9 @@ def test_piped_stdin_cannot_satisfy_the_typed_confirmation(
 
     assert rc == exit_codes.FAILED
     assert list_requests(cli.config) == []
-    err = capsys.readouterr().err
-    assert 'non-interactive' in err
-    assert '--yes' in err
+    out = capsys.readouterr().out
+    assert 'non-interactive' in out
+    assert '--yes' in out
 
     def _closed_pipe(_prompt=''):
         raise EOFError
@@ -236,7 +236,7 @@ def test_piped_stdin_cannot_satisfy_the_typed_confirmation(
     rc = cmd_forget(_args(target=record.id))
     assert rc == exit_codes.FAILED
     assert list_requests(cli.config) == []
-    assert 'input stream closed' in capsys.readouterr().err
+    assert 'input stream closed' in capsys.readouterr().out
 
 
 def test_json_without_yes_refuses_before_any_mutation(cli, capsys):
@@ -269,9 +269,9 @@ def test_imported_reference_refuses_with_source_owned_remedy(cli, capsys):
     rc = cmd_forget(_args(target=imp_ref('native'), yes=True))
 
     assert rc == exit_codes.FAILED
-    err = capsys.readouterr().err
-    assert 'imported source-owned memory' in err
-    assert 'source agent' in err
+    out = capsys.readouterr().out
+    assert 'imported source-owned memory' in out
+    assert 'source agent' in out
 
 
 def test_scope_shape_usage_errors(cli, capsys):

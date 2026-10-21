@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import sys
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 
 from daecore import live_output
@@ -646,6 +646,24 @@ class ChildFlow:
 def child_flow(*, stream=None) -> ChildFlow:
     """Create a subordinate renderer for a composed command."""
     return ChildFlow(stream=stream)
+
+
+@contextmanager
+def loading(label: str, *, flow):
+    """Show the shared loader beside ``label`` in ``flow`` while the body runs.
+
+    It leaves no row: the command reports the outcome, a failure included,
+    so nothing is told twice. Without a flow, as under ``--json``, it shows
+    nothing.
+    """
+    if flow is None:
+        yield
+        return
+    flow._begin_activity(label)
+    try:
+        yield
+    finally:
+        flow._end_activity()
 
 
 class _SuspendedLiveOutput:

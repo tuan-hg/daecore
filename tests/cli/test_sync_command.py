@@ -131,7 +131,7 @@ def test_bare_sync_does_not_restart_and_does_not_write_policy(
         _catchup_home(tmp_path, monkeypatch),
         patch(
             'daecore.cli.commands.retrieval.refresh.cmd_refresh',
-            side_effect=lambda child: refresh_calls.append(child) or exit_codes.OK,
+            side_effect=lambda child, **_flow: refresh_calls.append(child) or exit_codes.OK,
         ),
         patch('daecore.cli.commands.restart.cmd_restart') as restart,
         patch('daecore.daemon.sync_policy.replace_sync_policy') as write_policy,
@@ -191,7 +191,7 @@ def test_bare_sync_reports_new_sources_without_granting_consent(
     assert rc == exit_codes.OK
     assert 'additional sources are available' in rendered.out
     assert 'native codex' in rendered.out
-    assert 'daecore sync connect codex' in rendered.err
+    assert 'daecore sync connect codex' in rendered.out
 
 
 def test_empty_registry_catch_up_is_success(tmp_path, monkeypatch):
@@ -317,7 +317,7 @@ def test_sync_auto_enables_only_after_every_lane_succeeds(
     write_policy.assert_not_called()
     restart.assert_not_called()
     rendered = capsys.readouterr()
-    assert 'only some applicable sources synchronized' in (rendered.out + rendered.err)
+    assert 'Only some applicable sources synchronized' in (rendered.out + rendered.err)
 
 
 @pytest.mark.parametrize('json_mode', [False, True], ids=['human', 'json'])
@@ -368,7 +368,7 @@ def test_hard_refresh_is_one_failed_corpus_lane(tmp_path, monkeypatch, capsys):
 
     assert rc == exit_codes.FAILED
     refresh.assert_not_called()
-    rendered = capsys.readouterr().err
+    rendered = capsys.readouterr().out
     assert 'hard configuration change' in rendered or 'configuration' in rendered
     assert 'daecore refresh --all' in rendered
 
@@ -407,7 +407,7 @@ def _auto_sync_seams(
         ),
         patch(
             'daecore.cli.commands.restart.cmd_restart',
-            side_effect=lambda _a: recorded.append(('restart', None)) or restart_rc,
+            side_effect=lambda _a, **_flow: recorded.append(('restart', None)) or restart_rc,
         ),
     ):
         yield recorded
@@ -431,7 +431,7 @@ def test_sync_auto_restart_failure_restores_prior_policy(tmp_path, monkeypatch, 
         ('restart', None),
         ('restore', b'prior-policy'),
     ]
-    rendered = capsys.readouterr().err
+    rendered = capsys.readouterr().out
     assert 'did not become active' in rendered or 'prior policy' in rendered
 
 
@@ -592,8 +592,8 @@ def test_interactive_connect_decline_does_not_print_a_json_remedy(
 
     captured = capsys.readouterr()
     assert rc == exit_codes.FAILED
-    assert 'JSON' not in captured.err
-    assert 'left unchanged' in captured.err
+    assert 'JSON' not in captured.out
+    assert 'left unchanged' in captured.out
     apply_connect.assert_not_called()
 
 
@@ -803,7 +803,7 @@ def test_sync_refreshes_only_the_workspace_the_index_does_not_match(tmp_path, mo
         _served_index(**({} if reason == 'given-up' else {reason: {'ws-b'}})),
         patch(
             'daecore.cli.commands.retrieval.refresh.cmd_refresh',
-            side_effect=lambda child: refreshed.append(child) or exit_codes.OK,
+            side_effect=lambda child, **_flow: refreshed.append(child) or exit_codes.OK,
         ),
     ):
         if reason == 'given-up':
@@ -824,7 +824,7 @@ def test_sync_catches_up_several_workspaces_in_one_build(tmp_path, monkeypatch, 
         ),
         patch(
             'daecore.cli.commands.retrieval.refresh.cmd_refresh',
-            side_effect=lambda child: refreshed.append(child) or exit_codes.OK,
+            side_effect=lambda child, **_flow: refreshed.append(child) or exit_codes.OK,
         ),
     ):
         if cause == 'unreadable-record':

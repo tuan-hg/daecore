@@ -40,6 +40,8 @@ class SyncResult:
     repair: str | None = None
     error: str | None = None
     dry_run: bool = False
+    # What stayed unchanged when approval was declined; human output only.
+    declined: str | None = None
 
     def __post_init__(self) -> None:
         if self.ok != (self.exit_code == 0):

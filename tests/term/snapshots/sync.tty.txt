@@ -1,0 +1,10 @@
+┌  Syncing sources
+│  · native codex — available; not connected
+│    fix: daecore sync connect codex
+└  ✓ Sources are current; additional sources are available · <t>
+┌  Saving a memory
+│  · Provenance — workspace: ws-0a1b2c3d | source: cli
+│  · Classification — completes in the background; inspect shows the
+│    result
+│  mem_0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3d
+└  ✓ New memory saved · <t>

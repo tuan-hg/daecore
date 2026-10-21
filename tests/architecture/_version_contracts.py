@@ -297,6 +297,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_cli_memory.py', rows={
+            'src/daecore/cli/commands/memory/verbs.py:REVERT_RESULT_SCHEMA_VERSION': 'cli.revert-result',
+        },
+    ),
+    **_group(
         kind='semantic-identity', compatibility='digest-identity', disposition='current',
         test_owner='tests/agent_use/test_capabilities.py', rows={
             'src/daecore/agent_use/capabilities.py:'

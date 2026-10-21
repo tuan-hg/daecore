@@ -177,6 +177,22 @@ def test_a_flow_clears_its_live_row_once_its_last_activity_ends(terminal, kind):
         flow.finish('complete')
 
 
+def test_loading_shows_its_label_only_while_the_body_runs(terminal, capsys):
+    with term.lifecycle('Operation', stream=terminal) as flow:
+        with term.loading('Reading the store', flow=flow):
+            assert any('Reading the store' in row for row in terminal_screen(terminal.getvalue()))
+        with pytest.raises(ValueError), term.loading('Writing the store', flow=flow):
+            raise ValueError('disk failed')
+        flow.finish('failed', title='Nothing written')
+    screen = '\n'.join(terminal_screen(terminal.getvalue()))
+    # The command reports the outcome; the loader leaves no row and tells no failure itself.
+    assert 'Reading the store' not in screen and 'Writing the store' not in screen
+    assert screen.count('✗') == 1 and '✗ Nothing written' in screen
+    with term.loading('Without a flow', flow=None):
+        pass
+    assert capsys.readouterr() == ('', '')
+
+
 def test_task_cancellation_is_distinct_from_failure(terminal, monkeypatch):
     monkeypatch.setattr(logging.getLogger(), 'handlers', [])
     with pytest.raises(KeyboardInterrupt), term.task('Cancelled work', stream=terminal):

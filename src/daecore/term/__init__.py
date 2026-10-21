@@ -25,6 +25,7 @@ from daecore.term.lifecycle import (  # noqa: F401
     _reset_interrupt_receipt,
     child_flow,
     lifecycle,
+    loading,
     suspend_live_output,
 )
 from daecore.term.live_region import screen as screen

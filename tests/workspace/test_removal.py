@@ -252,7 +252,7 @@ def test_removal_preview_is_read_only_and_reports_pending_state(installation, mo
     assert after == {**before, **created}
 
 
-def test_removal_preview_keeps_its_impact_on_strict_ascii_stderr(installation, monkeypatch):
+def test_removal_preview_keeps_its_impact_on_a_strict_ascii_stream(installation, monkeypatch):
     import io
     import sys
     from pathlib import Path
@@ -265,7 +265,8 @@ def test_removal_preview_keeps_its_impact_on_strict_ascii_stderr(installation, m
     first, _second, _base, _memory = installation
     output = io.BytesIO()
     stream = io.TextIOWrapper(output, encoding='ascii', errors='strict')
-    monkeypatch.setattr(sys, 'stderr', stream)
+    # The preview renders inside the removal's rail on stdout.
+    monkeypatch.setattr(sys, 'stdout', stream)
     with operation_scope('daecore.cli.unregister.preview', initiator=Initiator.CLI, trace_routine_lifecycle=False):
         assert cmd_remove(SimpleNamespace(workspace=first.workspace_id, dry_run=True, yes=False, json=False)) == 0
     stream.flush()
@@ -346,8 +347,9 @@ def test_declined_cli_removal_uses_the_skip_convention(installation, monkeypatch
         payload = json.loads(captured.out)
         assert payload['cancelled'] and not payload['pending'] and not payload['ok']
     else:
-        assert 'removal not approved' in captured.err
-        assert 'removal incomplete' not in captured.err
+        # A declined approval ends with the skip mark and what stayed unchanged.
+        assert '‒ Nothing removed' in captured.out and 'declined' in captured.out
+        assert 'removal incomplete' not in captured.out
     assert load_registry() == before
 
 

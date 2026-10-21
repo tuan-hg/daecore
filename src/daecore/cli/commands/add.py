@@ -29,7 +29,7 @@ def _plan_payload(plan) -> dict:
             'complete': plan.pending_admission_count == 0, 'index_build_required': bool(plan.document_count)}
 
 
-def _render_plan(plan, payload) -> None:
+def _render_plan(plan, payload, out) -> None:
     from daecore.workspace.reattach import ReattachPlan
 
     rows = [('workspace', payload['workspace']), ('root', str(Path(payload['root'])))]
@@ -48,10 +48,10 @@ def _render_plan(plan, payload) -> None:
             from daecore.workspace.identity import qualified_name
 
             rows.append(('name shared', qualified_name(plan.entry.display_name, plan.entry.workspace_id)))
-    term.panel('Workspace', rows, stream=sys.stderr)
+    term.panel('Workspace', rows, stream=out)
 
 
-def _apply_intake(plan, flow) -> tuple[int, str, dict]:
+def _apply_intake(plan, flow, out) -> tuple[int, str, dict]:
     from daecore.config import load_config
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
     from daecore.inference.residency import ResidencyEscalationRequired
@@ -77,28 +77,28 @@ def _apply_intake(plan, flow) -> tuple[int, str, dict]:
         # The membership transaction changed the configuration signature.
         root_config = load_config()
         pin_gpu_reserve_mb(root_config.resources.gpu_reserve_mb)
-        with term.suspend_live_output(stream=sys.stderr):
+        with term.suspend_live_output(stream=out):
             stats = rebuild_index(root_config, registry, workspace_id=entry.workspace_id,
                                   workspace_config_overrides={entry.workspace_id: plan.workspace_config})
     except ResidencyEscalationRequired as exc:
-        term.step('fail', 'Index build requires exclusive maintenance', detail=str(exc), stream=sys.stderr)
-        term.fix_hint('daecore refresh', stream=sys.stderr)
+        term.step('fail', 'Index build requires exclusive maintenance', detail=str(exc), stream=out)
+        term.fix_hint('daecore refresh', stream=out)
         return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
                 'workspace registered; index build deferred to offline maintenance', {'registered': True})
     except Exception as exc:  # noqa: BLE001 - registration is durable; corpus build is retryable
-        term.step('fail', 'Indexing failed', detail=term.reason(exc), stream=sys.stderr)
-        term.step('warn', 'Workspace registration retained', detail=entry.display_name, stream=sys.stderr)
-        term.fix_hint('daecore refresh', stream=sys.stderr)
+        term.step('fail', 'Indexing failed', detail=term.reason(exc), stream=out)
+        term.step('warn', 'Workspace registration retained', detail=entry.display_name, stream=out)
+        term.fix_hint('daecore refresh', stream=out)
         return (exit_codes.FAILED if plan.is_update else exit_codes.PARTIAL,
                 'workspace registered; its files are not searchable yet', {'registered': True})
     pending = stats.get('publication_incomplete') or stats.get('corpus_pending') or stats.get('unavailable_workspaces')
     if pending:
-        term.step('warn', 'Publication did not complete', detail=str(pending), stream=sys.stderr)
-        term.fix_hint('daecore refresh', stream=sys.stderr)
+        term.step('warn', 'Publication did not complete', detail=str(pending), stream=out)
+        term.fix_hint('daecore refresh', stream=out)
         return exit_codes.PARTIAL, 'workspace registered; index publication remains incomplete', {'registered': True, 'publication_complete': False}
     from daecore.workspace.scope import selector_argument
 
-    term.step('info', 'Ingestion evidence', detail=f'daecore sources --workspace {selector_argument(entry, registry)}', stream=sys.stderr)
+    term.step('info', 'Ingestion evidence', detail=f'daecore sources --workspace {selector_argument(entry, registry)}', stream=out)
     # The shared total also holds other workspaces and saved or imported memory.
     workspace_chunks = stats['workspace_chunks'].get(entry.workspace_id, 0)
     return exit_codes.OK, f"{term.count(workspace_chunks, 'chunk')} in workspace '{entry.display_name}'", {
@@ -107,7 +107,7 @@ def _apply_intake(plan, flow) -> tuple[int, str, dict]:
     }
 
 
-def _apply_reattach(plan, flow) -> tuple[int, str, dict]:
+def _apply_reattach(plan, flow, out) -> tuple[int, str, dict]:
     from daecore.config import load_config
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
     from daecore.workspace.reattach import ReattachRefused, run_reattach
@@ -116,7 +116,7 @@ def _apply_reattach(plan, flow) -> tuple[int, str, dict]:
     flow.stage('apply', 'Moving workspace', detail=plan.new_root)
     try:
         pin_gpu_reserve_mb(load_config().resources.gpu_reserve_mb)
-        with term.suspend_live_output(stream=sys.stderr):
+        with term.suspend_live_output(stream=out):
             stats = run_reattach(plan, build_corpus=intake.rebuild_registered_workspace)
     except ReattachRefused as exc:
         return exit_codes.FAILED, str(exc), {}
@@ -126,7 +126,7 @@ def _apply_reattach(plan, flow) -> tuple[int, str, dict]:
         current = load_registry().get(plan.workspace_id)
         # The registry stores forward slashes; the plan holds the native spelling.
         moved = current is not None and root_key(current.root_path) == root_key(plan.new_root)
-        term.step('fail', 'Reattachment did not complete', detail=str(exc), stream=sys.stderr)
+        term.step('fail', 'Reattachment did not complete', detail=str(exc), stream=out)
         return (exit_codes.PARTIAL if moved else exit_codes.FAILED,
                 'workspace root moved; corpus rebuild pending' if moved else 'workspace root was not moved', {'root_moved': moved})
     pending = stats.get('publication_incomplete') or stats.get('corpus_pending') or stats.get('unavailable_workspaces')
@@ -137,7 +137,7 @@ def _apply_reattach(plan, flow) -> tuple[int, str, dict]:
     }
 
 
-def _run(args, flow) -> tuple[int, str, dict]:
+def _run(args, flow, out) -> tuple[int, str, dict]:
     from daecore.approval import approve_binary
     from daecore.workspace.reattach import ReattachPlan
     from daecore.workspace.recovery import recover_workspace_configuration
@@ -153,7 +153,7 @@ def _run(args, flow) -> tuple[int, str, dict]:
     if not preview:
         recovery = recover_workspace_configuration()
         if recovery.status == 'pending':
-            term.step('warn', 'Prior reattachment is still pending', detail=recovery.detail, stream=sys.stderr)
+            term.step('warn', 'Prior reattachment is still pending', detail=recovery.detail, stream=out)
     flow.stage('preflight', 'Resolving workspace intake', detail=str(getattr(args, 'path', '') or 'current directory'))
     with intake.resolve_intake(getattr(args, 'path', None), reattach=getattr(args, 'reattach', None), preview=preview) as plan:
         payload = _plan_payload(plan)
@@ -161,37 +161,43 @@ def _run(args, flow) -> tuple[int, str, dict]:
             return exit_codes.OK if plan.complete else exit_codes.PARTIAL, plan.detail, payload
         flow.stage('resolved', 'Resolved workspace intake', detail=str(Path(payload['root'])))
         if not as_json:
-            _render_plan(plan, payload)
+            _render_plan(plan, payload, out)
         if preview:
             return exit_codes.OK, 'Preview only; nothing registered or indexed.', payload
         if isinstance(plan, intake.WorkspaceIntakePlan) and plan.is_update:
             term.step('info', 'Workspace is registered but has no published corpus',
-                      detail='resuming its first index build', stream=sys.stderr if as_json else sys.stdout)
+                      detail='resuming its first index build', persistent=True, stream=out)
         prompt = (f"Move '{plan.display_name}' to {plan.new_root} and rebuild its corpus?" if isinstance(plan, ReattachPlan)
                   else f"{'Rebuild' if plan.is_update else 'Register'} '{plan.entry.display_name}'"
                   + (' and build its corpus?' if plan.document_count else '?'))
         flow.stage('approval', 'Approval', detail='--yes' if assume_yes else 'interactive confirmation')
-        decision = approve_binary(prompt=prompt, assume_yes=assume_yes, dry_run=False, stream=sys.stderr)
+        decision = approve_binary(prompt=prompt, assume_yes=assume_yes, dry_run=False, stream=out)
         if not decision.approved:
-            return exit_codes.FAILED, decision.detail or 'workspace intake was not approved', payload
+            detail = decision.detail or 'workspace intake was not approved'
+            flow.finish('skip', detail=detail, title='Workspace not moved' if isinstance(plan, ReattachPlan)
+                        else 'Workspace not rebuilt' if plan.is_update else 'Workspace not added')
+            return exit_codes.FAILED, detail, payload
         flow.approval_granted(detail='--yes approval recorded' if assume_yes else 'interactive approval granted')
-        code, detail, result = _apply_reattach(plan, flow) if isinstance(plan, ReattachPlan) else _apply_intake(plan, flow)
+        code, detail, result = (_apply_reattach(plan, flow, out) if isinstance(plan, ReattachPlan)
+                                else _apply_intake(plan, flow, out))
         return code, detail, {**payload, **result, 'complete': code == exit_codes.OK}
 
 
 def cmd_add(args) -> int:
     as_json, preview = bool(getattr(args, 'json', False)), bool(getattr(args, 'dry_run', False))
     root = Path(getattr(args, 'path', None) or '.').absolute()
-    with term.lifecycle(f"{'Previewing' if preview else 'Adding'} {root}", stream=sys.stderr) as flow:
+    # The JSON result owns stdout; human output keeps the rail beside the prompt there.
+    out = sys.stderr if as_json else sys.stdout
+    with term.lifecycle(f"{'Previewing' if preview else 'Adding'} {root}", stream=out) as flow:
         try:
-            code, detail, payload = _run(args, flow)
+            code, detail, payload = _run(args, flow, out)
         except intake.WorkspaceIntakeDisabled as exc:
             code, detail, payload = exit_codes.DISABLED, str(exc), {}
         except Exception as exc:  # noqa: BLE001 - preserve the command's one result boundary
             code, detail, payload = exit_codes.FAILED, str(exc), {}
-            term.fix_hint('daecore add --help', stream=sys.stderr)
-        if code != exit_codes.OK:
-            term.step('warn' if code == exit_codes.PARTIAL else 'fail', detail, stream=sys.stderr)
+            term.fix_hint('daecore add --help', stream=out)
+        if code != exit_codes.OK and not flow.finished:
+            term.step('warn' if code == exit_codes.PARTIAL else 'fail', detail, stream=out)
         flow.finish('complete' if preview and code == exit_codes.OK else 'ready' if code == exit_codes.OK
                     else 'partial' if code == exit_codes.PARTIAL else 'failed', detail=detail,
                     title='Preview only' if preview and code == exit_codes.OK else

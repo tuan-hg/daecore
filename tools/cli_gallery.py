@@ -121,9 +121,56 @@ def preview():
     from daecore.cli.commands.remove import _render_plan
 
     # A string path keeps one spelling on every platform.
-    _render_plan(SimpleNamespace(entry=SimpleNamespace(root_path=r'C:\work\Atlas', availability='active'),
-                                inventory=SimpleNamespace(chunk_count=986, documents=range(124))), 'Atlas')
-    term.summary('Preview only; nothing changed')
+    with term.lifecycle('Previewing removal of Atlas', stream=sys.stdout) as flow:
+        _render_plan(SimpleNamespace(entry=SimpleNamespace(root_path=r'C:\work\Atlas', availability='active'),
+                                    inventory=SimpleNamespace(chunk_count=986, documents=range(124))), 'Atlas',
+                     stream=sys.stdout)
+        flow.finish('complete', title='Preview only', detail='nothing removed')
+
+
+def forget():
+    """Scheduling permanent erasure: the impact being approved, the approval, then the receipt."""
+    from datetime import UTC, datetime
+
+    from daecore.cli.commands.forget import _emit_schedule_receipt, _render_impact
+
+    ids = tuple(f'mem_{index}{"0a1b2c3d" * 8}'[:68] for index in range(3))
+    plan = SimpleNamespace(record_count=3, scope={'kind': 'record', 'reference': ids[0]}, direct_match_count=1,
+                           historical_count=2, shared_origin_count=0, record_ids=ids, quarantined_count=0,
+                           unattributable_held_count=0)
+    with term.lifecycle('Scheduling permanent erasure', stream=sys.stdout) as flow:
+        _render_impact(plan)
+        flow.stage('approval', 'Approval', detail='typed confirmation')
+        flow.approval_granted(detail='typed confirmation matched')
+        _emit_schedule_receipt(SimpleNamespace(request_id='fr_0a1b2c3d4e5f', record_count=3,
+                                               execute_after=datetime(2026, 10, 21, 17, tzinfo=UTC)),
+                               json_mode=False)
+        flow.finish('complete', title='Erasure scheduled')
+
+
+def sync():
+    """A catch-up that finds a source not yet connected, then a saved memory."""
+    from daecore.cli.commands.memory.remember import _render_success
+    from daecore.cli.commands.sync import _emit_result
+    from daecore.memory.records.remember import ClassificationState, RememberDisposition
+    from daecore.sync.result import LaneResult, SyncResult
+
+    lanes = [LaneResult(lane_id='ws-0a1b2c3d', family='corpus', source_ref='atlas@0a1b2c3d', ok=True,
+                        detail='current'),
+             LaneResult(lane_id='imported:codex', family='native', source_ref='codex', ok=True,
+                        detail='available; not connected', next_action='daecore sync connect codex',
+                        applicable=False)]
+    with term.lifecycle('Syncing sources', stream=sys.stdout) as flow:
+        _emit_result(SyncResult(mode='manual', ok=True, exit_code=0, lanes=lanes,
+                                summary='sources are current; additional sources are available'),
+                     json_mode=False, flow=flow)
+    saved = SimpleNamespace(
+        disposition=RememberDisposition.CREATED, similar_memory_id=None, warnings=(),
+        classification=ClassificationState.PENDING,
+        as_payload=lambda: {'memory_id': f'mem_{"0a1b2c3d" * 8}', 'workspace_id': 'ws-0a1b2c3d',
+                            'origin_subtype': 'cli'})
+    with term.lifecycle('Saving a memory', stream=sys.stdout) as flow:
+        _render_success(saved, json_mode=False, flow=flow)
 
 
 def errors():
@@ -281,7 +328,7 @@ def live():
 SCREENS = {'front': render_front_door,
            'help': lambda: build_parser().print_help(), 'search': search,
            'sources': sources, 'status': status, 'doctor': doctor,
-           'preview': preview, 'errors': errors, 'prompts': prompts,
+           'preview': preview, 'forget': forget, 'sync': sync, 'errors': errors, 'prompts': prompts,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
            'refused': refused, 'progress': progress, 'setup': setup}
 # Timed demonstrations: never part of 'all' or the snapshot set.

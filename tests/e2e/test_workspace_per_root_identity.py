@@ -162,8 +162,8 @@ def test_absorbing_a_path_inside_a_registered_root_is_refused(tmp_path, capsys):
     capsys.readouterr()
 
     assert _absorb(a / "docs") != 0
-    err = capsys.readouterr().err
-    assert "inside a registered workspace" in err
+    out = capsys.readouterr().out
+    assert "inside a registered workspace" in out
     assert len(load_registry().workspaces) == 1
 
 
@@ -203,10 +203,10 @@ def test_colliding_names_refuse_reattachment_with_copyable_names(tmp_path, capsy
     capsys.readouterr()
 
     assert _absorb(destination, reattach="widget") != 0
-    err = capsys.readouterr().err
-    assert "matches 2 workspaces" in err
+    out = capsys.readouterr().out
+    assert "matches 2 workspaces" in out
     for entry in load_registry().workspaces:
-        assert qualified_name(entry.display_name, entry.workspace_id) in err
+        assert qualified_name(entry.display_name, entry.workspace_id) in out
 
 
 def test_reattachment_moves_the_root_and_keeps_the_identity(tmp_path, capsys):
@@ -246,8 +246,8 @@ def test_absorbing_a_parent_over_a_registered_workspace_is_refused(
     capsys.readouterr()
 
     assert _absorb(parent) != 0
-    err = capsys.readouterr().err
-    assert "contains registered workspaces" in err
+    out = capsys.readouterr().out
+    assert "contains registered workspaces" in out
     assert len(load_registry().workspaces) == 1
 
 

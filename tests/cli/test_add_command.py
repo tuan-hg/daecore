@@ -311,9 +311,9 @@ def test_repeat_absorb_refuses_to_narrow_a_registered_workspace_root(
     rc = _add(child)
 
     assert rc == exit_codes.FAILED
-    err = capsys.readouterr().err
-    assert 'inside a registered workspace' in err
-    assert str(registered_root) in err
+    out = capsys.readouterr().out
+    assert 'inside a registered workspace' in out
+    assert str(registered_root) in out
 
 
 def test_add_refuses_a_disabled_registered_workspace_before_planning(
@@ -360,7 +360,7 @@ def test_add_refuses_a_disabled_registered_workspace_before_planning(
 
     assert rc == exit_codes.DISABLED
     assert load_registry().get(workspace_id).disabled is True
-    rendered = capsys.readouterr().err
+    rendered = capsys.readouterr().out
     assert "Workspace is disabled" in rendered
     assert f"daecore enable {default_display_name(root)}" in rendered
 
@@ -386,11 +386,11 @@ def test_add_build_failure_keeps_registry_and_returns_partial(tmp_path, capsys):
     assert rc == exit_codes.PARTIAL
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
-    err = capsys.readouterr().err
-    assert "Workspace registration retained" in err
-    assert "Indexing failed" in err
-    assert "workspace registered; its files are not searchable yet" in err
-    assert "Indexing failed" in err        # build failure surfaced, not a traceback
+    out = capsys.readouterr().out
+    assert "Workspace registration retained" in out
+    assert "Indexing failed" in out
+    assert "workspace registered; its files are not searchable yet" in out
+    assert "Indexing failed" in out        # build failure surfaced, not a traceback
 
 
 def test_repeat_absorb_repairs_a_registered_workspace_without_a_publication(
@@ -440,7 +440,7 @@ def test_add_withholds_ready_when_global_fallback_publication_is_incomplete(
     rc = cmd_add(SimpleNamespace(path=str(root), yes=True))
 
     assert rc == exit_codes.PARTIAL
-    rendered = capsys.readouterr().err
+    rendered = capsys.readouterr().out
     assert "Publication did not complete" in rendered
     assert "Ready" not in rendered
 
@@ -454,19 +454,19 @@ def test_add_emits_loading_states(tmp_path, capsys):
     )
     rc = _add(root)
     assert rc == 0
-    err = capsys.readouterr().err
+    out = capsys.readouterr().out
 
     # Captured lifecycle output is compact: transient loader/progress and
     # routine success states stay off the log; the final verdict remains.
-    assert "resolving sources" not in err
-    assert "ingesting" not in err
-    assert "registered workspace" not in err
-    assert "index updated" not in err
+    assert "resolving sources" not in out
+    assert "ingesting" not in out
+    assert "registered workspace" not in out
+    assert "index updated" not in out
     from tests.term.shape import closing_verdicts
-    assert any(row.startswith('Workspace ready —') for row in closing_verdicts(err))
-    assert err.index('Workspace registered') < err.index('Workspace files indexed') < err.index('Workspace ready')
+    assert any(row.startswith('Workspace ready —') for row in closing_verdicts(out))
+    assert out.index('Workspace registered') < out.index('Workspace files indexed') < out.index('Workspace ready')
     # capsys is not a TTY -> the plain/ASCII term tier; never raw ANSI.
-    assert "\x1b[" not in err
+    assert "\x1b[" not in out
 
 
 @pytest.mark.parametrize('leftover', ['daecore.toml', '.daecoreignore'])
@@ -489,10 +489,10 @@ def test_add_not_a_directory(tmp_path, capsys):
     missing = tmp_path / "nope"
     rc = cmd_add(SimpleNamespace(path=str(missing), yes=True))
     assert rc == 1
-    err = capsys.readouterr().err
-    assert "not a directory" in err
+    out = capsys.readouterr().out
+    assert "not a directory" in out
     # reject + actionable next-step hint (spec's "reject + hint" phrasing).
-    assert "daecore add" in err
+    assert "daecore add" in out
 
 
 def test_add_empty_workspace_registers_without_indexing(tmp_path, capsys):
@@ -525,8 +525,8 @@ def test_add_toml_less_workspace_emits_no_daecore_toml(tmp_path, capsys):
     rc = _add(root)
     assert rc == 0
     captured = capsys.readouterr()
-    assert captured.err.count("┌  Adding ") == 1
-    assert sum(v.startswith("Workspace ready —") for v in closing_verdicts(captured.err)) == 1
+    assert captured.out.count("┌  Adding ") == 1
+    assert sum(v.startswith("Workspace ready —") for v in closing_verdicts(captured.out)) == 1
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
     # The load-bearing assertion: absorb wrote no daecore.toml.
@@ -595,14 +595,14 @@ def test_add_path_derived_identity_warns_but_proceeds(tmp_path, capsys):
 
     rc = _add(root)
     assert rc == 0
-    err = capsys.readouterr().err
-    assert "no git provenance" in err
+    out = capsys.readouterr().out
+    assert "no git provenance" in out
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
 
 
 def test_add_yes_and_interactive_yes_apply_the_same_resolved_plan(
-    tmp_path, monkeypatch,
+    tmp_path, monkeypatch, capsys,
 ):
     root = tmp_path / 'repo-parity'
     _make_workspace(
@@ -650,6 +650,10 @@ def test_add_yes_and_interactive_yes_apply_the_same_resolved_plan(
     monkeypatch.setattr('builtins.input', lambda: 'n')
     declined_rc = cmd_add(SimpleNamespace(path=str(root), yes=False))
     assert (declined_rc, captured, built) == (1, [], [])
+    # A declined approval says what stayed unchanged instead of failing.
+    declined = capsys.readouterr().out
+    assert '‒ Workspace not added' in declined and 'operator declined the plan' in declined
+    assert '✗' not in declined
     monkeypatch.setattr('builtins.input', lambda: 'y')
     interactive_rc = cmd_add(SimpleNamespace(path=str(root), yes=False))
     yes_rc = cmd_add(SimpleNamespace(path=str(root), yes=True))
@@ -693,7 +697,7 @@ def test_add_refuses_when_the_approved_configuration_changes(tmp_path, monkeypat
     assert cmd_add(SimpleNamespace(path=str(root), yes=False)) == 1
     assert load_registry().workspaces == ()
     assert built == []
-    rendered = capsys.readouterr().err
+    rendered = capsys.readouterr().out
     assert 'interactive approval granted' in rendered
     assert 'approved workspace intake no longer matches disk' in rendered
 
@@ -752,7 +756,7 @@ def test_add_refuses_a_config_change_that_lands_after_the_final_check(tmp_path, 
     monkeypatch.setattr(intake, 'validate_intake_plan', validate_then_change)
 
     assert cmd_add(SimpleNamespace(path=str(root), yes=True)) == exit_codes.FAILED
-    assert 'configuration authority existence changed after approval' in capsys.readouterr().err
+    assert 'configuration authority existence changed after approval' in capsys.readouterr().out
     assert load_registry().workspaces == ()
 
 
@@ -770,7 +774,7 @@ def test_add_refuses_while_the_settings_file_is_invalid(tmp_path, capsys):
     authority.write_bytes(broken)
 
     assert cmd_add(SimpleNamespace(path=str(root), yes=True)) == exit_codes.FAILED
-    assert 'did you mean daemon.keep_running' in capsys.readouterr().err
+    assert 'did you mean daemon.keep_running' in capsys.readouterr().out
     assert load_registry().workspaces == ()
     assert authority.read_bytes() == broken
 
@@ -819,15 +823,15 @@ def test_add_residency_escalation_keeps_registration_and_refuses_neutrally(
     registry = load_registry()
     assert registry is not None and len(registry.workspaces) == 1
 
-    err = capsys.readouterr().err
+    out = capsys.readouterr().out
     # Tailored neutral refusal, in the refresh live-escalation register.
-    assert "exclusive maintenance" in err
-    assert "daecore refresh" in err
+    assert "exclusive maintenance" in out
+    assert "daecore refresh" in out
     # The decision's neutral one-sentence reason surfaced verbatim (no telemetry).
-    assert decision.reason in err
+    assert decision.reason in out
     # NOT the generic build-failure branch, and never a raw traceback.
-    assert "indexing failed" not in err
-    assert "Traceback" not in err
+    assert "indexing failed" not in out
+    assert "Traceback" not in out
 
 
 def test_a_failed_rebuild_after_a_root_move_reports_the_move_and_a_retry_stays_incomplete(
