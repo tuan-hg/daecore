@@ -10,8 +10,9 @@ from daecore.server.recall_handoff import recall_next
 from daecore.storage.index.text_match import QueryLimits, TextMatcher, compile_query
 
 _LINE = re.compile(r"(?:Nothing matched by relevance|No result reached the relevance threshold|Relevance is "
-                   r"unconfirmed)\. browse\(filters=(\{.*?\})(?:, workspaces=(.+))?\) searches each "
-                   r"record's text for these words; an empty result is not proof\.")
+                   r"unconfirmed)\. browse\(filters=(\{.*?\})(?:, workspaces=(.+))?\) lists records whose "
+                   r"text contains all these words\. Browse cannot apply the question's meaning as a filter; "
+                   r"an empty result is not proof\.")
 
 
 def _browse_arguments(line: str) -> dict:
@@ -106,3 +107,11 @@ def test_the_terms_form_one_valid_search_within_the_contains_bound():
 
 def test_a_query_without_a_topic_term_names_no_search():
     assert recall_next('What is it, and why?', workspaces='all', id_prefix=None) is None
+
+
+def test_handoff_names_a_listing_and_discloses_the_lost_semantic_constraint():
+    line = recall_next('Which BM25 regressions were caused by MemoryStore?', workspaces='current',
+                       id_prefix=('mem_',), recorded_from='2026-09-01', recorded_to='2026-09-30')
+    assert 'lists' in line and 'meaning' in line
+    assert 'recorded_from' in line and '2026-09-01' in line and 'recorded_to' in line and '2026-09-30' in line
+    assert 'count' not in line and line.endswith('an empty result is not proof.')

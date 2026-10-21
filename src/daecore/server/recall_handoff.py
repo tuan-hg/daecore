@@ -109,7 +109,8 @@ def recall_next(query: str, *, workspaces: str | list[str], id_prefix: tuple[str
     arguments = f'filters={json.dumps(filters, ensure_ascii=False)}'
     if workspaces != 'current':
         arguments += f', workspaces={json.dumps(workspaces, ensure_ascii=False)}'
-    return (f"{_LEADS[state]} browse({arguments}) searches each record's text for these words; "
+    return (f"{_LEADS[state]} browse({arguments}) lists records whose text contains all these words. "
+            "Browse cannot apply the question's meaning as a filter; "
             'an empty result is not proof.')
 
 
