@@ -1278,6 +1278,10 @@ def _count(snapshot, filters: Filters, selection, *, now_text: str, deadline: fl
                                              confirmed_ids=count.confirmed_ids, max_groups=limits.groups)
     except _StatsBudgetExceeded:
         count.complete, count.reason = False, 'the aggregate exceeded its time budget'
+    else:
+        # The SQL budget stops statements only: work between and after them can still run past the deadline.
+        if count.complete and clock() >= deadline:
+            count.complete, count.reason = False, 'the aggregate exceeded its time budget'
     return count
 
 

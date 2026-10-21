@@ -96,6 +96,22 @@ def test_requested_report_failure_is_not_hidden_by_default_counts(exact_populati
     assert 'totals' not in requested
 
 
+def test_browse_totals_finishing_after_their_deadline_are_incomplete(exact_population, monkeypatch):
+    """The SQL budget interrupts statements only, and the source-passage count
+    checks no clock of its own, so the counting core must check its deadline
+    once it has finished."""
+    from daecore.server.reads import exact
+
+    searcher, _backend, deps = exact_population
+    add_passage(searcher, 'a.md', 'one passage', '2026-10-17')
+    # A deadline that has passed as the count starts, and a progress handler that never fires.
+    monkeypatch.setattr(exact, 'DEFAULT_STATS_LIMITS', StatsLimits(seconds=0))
+    monkeypatch.setattr(exact, 'STATS_PROGRESS_OPS', 10**9)
+    filters = compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda value: value)
+    page = read_exact_page(browse_request(filters), **deps, count_totals=True)
+    assert page.totals == {'complete': False, 'reason': 'the aggregate exceeded its time budget'}
+
+
 def test_creator_grouping_still_reads_attribution_without_a_report(exact_population, monkeypatch):
     _, backend, deps = exact_population
     commit_test_records(backend, [make_record('one memory')])
