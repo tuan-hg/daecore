@@ -100,6 +100,7 @@ def _memory_item(
         'channel': 'generated_memory',
         'kind': 'owned_memory' if record.is_owned else 'source_projection',
         'memory_id': record.id,
+        'workspace_id': record.workspace_id,
         'revision_identity': record.correction_revision_identity,
         'incarnation_id': record.incarnation_id,
         'created_at': (
@@ -246,6 +247,7 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
         'text': exact_text,
         'header_length': result.get('header_length') or 0,
         'source': result.get('source'),
+        'workspace_id': result.get('workspace_id'),
         'source_path': result.get('source_path'),
         'section_path': result.get('section_path'),
         'score': result.get('score'),

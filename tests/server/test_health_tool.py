@@ -406,7 +406,7 @@ def test_health_counts_archived_source_per_workspace(indexed):
         conn.commit()
     name = next(entry.display_name for entry in load_registry_cached().workspaces if entry.workspace_id == 'ws-test')
     assert surfaces()[0]['archive'] == [
-        {'workspace': name, 'workspace_id': 'ws-test', 'documents': 2, 'passages': 3},
+        {'workspace': name, 'documents': 2, 'passages': 3},
     ]
     registry = load_registry()
     save_registry(replace(registry, workspaces=tuple(replace(entry, disabled=True) for entry in registry.workspaces)))
@@ -432,7 +432,7 @@ def test_health_archive_counts_do_not_include_shadowed_parent_copies(indexed):
         conn.commit()
     registry = load_registry()
     parent = registry.get('ws-test')
-    expected = [{'workspace': parent.display_name, 'workspace_id': 'ws-test', 'documents': 1, 'passages': 1}]
+    expected = [{'workspace': parent.display_name, 'documents': 1, 'passages': 1}]
     assert surfaces()[0]['archive'] == expected
     nested = replace(parent, workspace_id='ws-nested', display_name='Nested', root_path=parent.root_path + '/nested',
                      source_ref=mint_workspace_source_ref('Nested', 'ws-nested'))

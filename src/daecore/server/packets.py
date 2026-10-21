@@ -786,6 +786,7 @@ class ExploreItem(TypedDict):
     content: NotRequired[str]
     links: NotRequired[list[ExploreLink]]
     shortened: NotRequired[bool]
+    workspace_id: NotRequired[str | None]
     file: NotRequired[str]
     heading: NotRequired[list[str]]
     outline: NotRequired[ExploreOutline]
@@ -974,7 +975,6 @@ class CitationHealth(TypedDict):
 class ArchiveCounts(TypedDict):
     # One workspace's archived (sealed) source: what current recall leaves out.
     workspace: str
-    workspace_id: str
     documents: int
     passages: int
 

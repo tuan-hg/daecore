@@ -78,10 +78,12 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
     from daecore.storage.index import connections
     from daecore.storage.index.document_state import IndexLinkView
     from daecore.workspace.registry import load_registry_cached
+    from daecore.workspace.scope import display_label
 
     try:
         registry = load_registry_cached()
-        names = {entry.workspace_id: entry.display_name for entry in registry.workspaces if not entry.disabled}
+        names = {entry.workspace_id: display_label(entry, registry)
+                 for entry in registry.workspaces if not entry.disabled}
         roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
         conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
         try:
@@ -107,7 +109,7 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
             logger.warning('archived source could not be counted', exc_info=True)
         return None
     return [
-        {'workspace': names[workspace], 'workspace_id': workspace,
+        {'workspace': names[workspace],
          'documents': int(documents.get(workspace, 0)), 'passages': int(passages.get(workspace, 0))}
         for workspace in sorted((set(documents) | set(passages)) & set(names), key=str)
     ]

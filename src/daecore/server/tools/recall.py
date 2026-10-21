@@ -23,11 +23,8 @@ from daecore.server.packets import (
     recall_packet,
 )
 from daecore.server.reads.clamps import validate_query
-from daecore.server.rendering import ReplyView
-from daecore.server.scoping import (
-    current_workspace,
-    resolve_request_workspace,
-)
+from daecore.server.rendering import reply_view
+from daecore.server.scoping import resolve_request_workspace
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
 
@@ -174,20 +171,21 @@ def recall(
     (one id in full), `explore_link` (one item's links).
 
     `items`, in rank order, carry a short `id` (`mem_` owned memory, `imp_`
-    imported memory, `corp_` source passage), `content`, `source_path` and
-    `section_path`. A memory adds `recorded_at` (saved, UTC to the second)
-    and, as a replacement, `first_recorded_at` (when its claim was first
-    recorded). `shortened` with `original_chars` marks a passage cut to fit
-    (inspect reads it whole); `below_relevance_threshold` a weak match. Where
-    they apply: `corrected` and optional `correction` (what a `mem_` replaced
-    and why), `annotations` (note count and dated preview), `support` (cited
-    evidence `changed`, `gone` or probably `moved`: verify the source, then
-    re-cite with update_citations or correct with supersede_memory), `links`
-    (a memory's `cites` and `links_to`, by direction) and `file_links` (links
-    written in a passage's file, not the passage). `selection` appears when
-    relevance is unconfirmed, and `next` (then, or after an empty result)
-    names an exact `browse` search; `pending` marks a just-saved memory not
-    yet searchable. An empty result does not prove absence.
+    imported memory, `corp_` source passage), `content`, `source_path`,
+    `section_path` and, when not the reply's, its `workspace`. A memory adds
+    `recorded_at` (saved, UTC to the second) and, as a replacement,
+    `first_recorded_at` (when its claim was first recorded). `shortened` with
+    `original_chars` marks a passage cut to fit (inspect reads it whole);
+    `below_relevance_threshold` a weak match. Where they apply: `corrected`
+    and optional `correction` (what a `mem_` replaced and why), `annotations`
+    (note count and dated preview), `support` (cited evidence `changed`,
+    `gone` or probably `moved`: verify the source, then re-cite with
+    update_citations or correct with supersede_memory), `links` (a memory's
+    `cites` and `links_to`, by direction) and `file_links` (links written in a
+    passage's file, not the passage). `selection` appears when relevance is
+    unconfirmed, and `next` (then, or after an empty result) names an exact
+    `browse` search; `pending` marks a just-saved memory not yet searchable.
+    An empty result does not prove absence.
 
     Excerpts are indexed snapshots, not live reads: check the source with host
     tools when currency or a conflict matters, and correct a `corp_` claim at
@@ -248,8 +246,7 @@ def recall(
     from daecore.server.recall_handoff import recall_next
 
     support_notices = _mark_support(bundle, workspaces=workspaces, cwd=request_cwd)
-    view = ReplyView(workspace=current_workspace(
-        workspaces, corpus_selection.workspace_ids if corpus_selection is not None else ()))
+    view = reply_view(workspaces, corpus_selection.workspace_ids if corpus_selection is not None else ())
     status = (execution.response.selection or {}).get('status')
     next_step = (None if status == 'confident' and bundle['items'] else recall_next(
         query, workspaces=workspaces, id_prefix=request.id_prefix,
@@ -436,8 +433,8 @@ def recent_context(
     retired, held or disabled material is left out. Each item has a short
     `id`, `activity_at`, `activity_kind` (such as `source_changed`, `created`,
     `imported`, `annotated`, `corrected`, `merged`) and, where known,
-    `source_path`, `origin` and, when it differs from the reply's `workspace`,
-    `workspace_id`. A memory change carries a
+    `source_path`, `origin` and, when it differs from the reply's, its
+    `workspace` (null for none). A memory change carries a
     bounded `content` excerpt (`shortened` when cut), a note change the note
     itself, and a withdrawn note no text. A changed document carries its
     `title` and heading `outline` instead; git shows the exact change.
@@ -501,4 +498,4 @@ def recent_context(
         return failed('activity_unavailable', 'recent activity could not be read; run daecore doctor')
     return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000),
                              audit={'records_read': len(page['items'])},
-                             view=ReplyView(workspace=current_workspace('current', selection.workspace_ids)))
+                             view=reply_view('current', selection.workspace_ids))

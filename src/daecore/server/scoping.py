@@ -13,6 +13,7 @@ evidence.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -140,22 +141,27 @@ def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWork
     return CorpusWorkspaceSelection.pinned(*sorted(set(ids)))
 
 
-def current_workspace(workspaces, workspace_ids) -> tuple[str, str] | None:
-    """The id and public name a request for the ``current`` workspace resolved to.
-
-    Every reply to such a request names its workspace, so the caller sees
-    which source documents counted. Any other request named its workspaces
-    itself, and an unresolved one already carries the notice saying why.
-    """
+def workspace_names() -> dict[str, str]:
+    """Every registered workspace's public name by id; empty when the registry cannot be read."""
     from daecore.workspace.scope import display_label
 
-    if workspaces != 'current' or len(workspace_ids) != 1:
-        return None
     registry = load_registry_or_none()
     if registry is None:
+        return {}
+    return {entry.workspace_id: display_label(entry, registry) for entry in registry.workspaces}
+
+
+def workspace_name(workspace_id: str | None, names: Mapping[str, str]) -> str | None:
+    """How a reply names a workspace: by its public name, never its internal id.
+
+    A removed workspace's id is the one name that still selects its retained
+    memory, so it stands for itself; any other scope, such as an import
+    source's, is no workspace.
+    """
+    from daecore.workspace.identity import is_workspace_id
+
+    if workspace_id is None:
         return None
-    [workspace_id] = workspace_ids
-    for entry in registry.workspaces:
-        if entry.workspace_id == workspace_id:
-            return workspace_id, display_label(entry, registry)
-    return None
+    if workspace_id in names:
+        return names[workspace_id]
+    return workspace_id if is_workspace_id(workspace_id) else None

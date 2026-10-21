@@ -24,8 +24,8 @@ from daecore.server.packets import (
     fitted_browse_packet,
     stats_packet,
 )
-from daecore.server.rendering import ReplyView
-from daecore.server.scoping import current_workspace, resolve_workspace_selection
+from daecore.server.rendering import reply_view
+from daecore.server.scoping import resolve_workspace_selection
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
 
@@ -225,7 +225,7 @@ def browse(
         if not read_posture.active():
             logger.exception('browse metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
-    view = ReplyView(include=sections, workspace=current_workspace(workspaces, selection.workspace_ids))
+    view = reply_view(workspaces, selection.workspace_ids, include=sections)
     packet = fitted_browse_packet(lambda count: browse_projection(page.prefix(count)), len(page.matches),
                                   duration_ms=(time.perf_counter() - started) * 1000, view=view)
     return PendingToolResult(packet, audit={'records_read': packet['count']}, view=view)
@@ -312,7 +312,7 @@ def fetch_stats(
         if not read_posture.active():
             logger.exception('fetch_stats metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
-    view = ReplyView(include=sections, workspace=current_workspace(workspaces, selection.workspace_ids))
+    view = reply_view(workspaces, selection.workspace_ids, include=sections)
     return PendingToolResult(stats_packet(result, duration_ms=(time.perf_counter() - started) * 1000, view=view),
                              audit={'records_read': int((result.get('totals') or {}).get('records', 0))}, view=view)
 

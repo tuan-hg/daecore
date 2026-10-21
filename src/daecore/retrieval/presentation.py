@@ -87,6 +87,8 @@ class PresentedEvidence(TypedDict):
     rank: int
     id: str
     roles: list[str] | None
+    # A passage's or imported memory's workspace, which the reply names publicly.
+    workspace_id: NotRequired[str | None]
     source_path: NotRequired[str]
     section_path: NotRequired[str]
     recorded_at: NotRequired[str]
@@ -220,6 +222,8 @@ def present_evidence(item: dict, rank: int, focus: str) -> PresentedEvidence:
             result[flag] = True
     if result.get('shortened'):
         result['original_chars'] = item['original_length']
+    if kind != 'owned_memory':
+        result['workspace_id'] = item.get('workspace_id')
     # The excerpt starts at the passage's own words, so the file and heading
     # path the parser framed it with are named here once.
     for field, limit in (('source_path', 160), ('section_path', 120)):
@@ -257,7 +261,7 @@ def present_evidence(item: dict, rank: int, focus: str) -> PresentedEvidence:
 # and the response-level inspection hint remain even when the details do not fit.
 # Note text is trimmed separately; its disclosure header is required.
 OPTIONAL_METADATA = ('file_links', 'links', 'first_recorded_at', 'recorded_at', 'section_path', 'correction',
-                     'source_path')
+                     'workspace_id', 'source_path')
 
 # Per-memory note preview bounds and the response-wide bound on every note block.
 NOTES_PER_MEMORY_MAX = 2

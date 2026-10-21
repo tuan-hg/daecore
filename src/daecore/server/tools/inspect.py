@@ -15,8 +15,7 @@ from pydantic import Field
 from daecore import read_posture
 from daecore.server.notices import tool_notices
 from daecore.server.packets import InspectionPacket, inspection_result
-from daecore.server.rendering import ReplyView
-from daecore.server.scoping import current_workspace
+from daecore.server.rendering import ReplyView, reply_view
 from daecore.server.tool_runtime import mcp_tool_guard
 
 logger = logging.getLogger(__name__)
@@ -229,5 +228,5 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started):
         'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'link_inspection', 'lane': 'links', 'links': page,
     })
     result.audit = {'records_read': len(page['items'])}
-    result.view = ReplyView(workspace=current_workspace(workspaces, access.workspaces))
+    result.view = reply_view(workspaces, access.workspaces)
     return result

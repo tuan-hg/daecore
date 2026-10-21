@@ -25,6 +25,7 @@ from daecore.server.packets import (
     shortened_references,
     stats_packet,
 )
+from daecore.server.rendering import ReplyView, render
 from daecore.server.reply_views import (
     IncludeError,
     InspectionExtras,
@@ -291,12 +292,16 @@ def test_included_occurrence_counts_and_provenance_preserve_explicit_unknowns():
     packet['inspection']['occurrence'].update(passage_count=None, workspace_id=None)
     result = inspection_view(packet, include=frozenset({'occurrence'}), extras=InspectionExtras())
     assert result['occurrence']['passage_count'] is None
-    assert result['occurrence']['workspace_id'] is None
+    assert result['occurrence']['workspace'] is None
     assert result['occurrence']['parent_id'] is None
     packet = memory_packet()
     packet['inspection']['record']['workspace_id'] = None
     result = inspection_view(packet, include=frozenset({'provenance'}), extras=InspectionExtras())
-    assert result['provenance']['workspace_id'] is None
+    assert result['provenance']['workspace'] is None
+    # A passage names its workspace publicly by default and in its occurrence detail.
+    result = inspection_view(passage_packet(), include=frozenset({'occurrence'}), extras=InspectionExtras(workspace='repo'))
+    assert result['workspace'] == 'repo' and result['occurrence']['workspace'] == 'repo'
+    assert 'workspace_id' not in json.dumps(result)
 
 
 @pytest.mark.parametrize('tool,reference', [('inspect', mem_ref()), ('inspect', imp_ref()),
@@ -325,8 +330,8 @@ def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
               'population': {'id_prefix': ['mem_', 'imp_'], 'filters': {'created_by': {'client': 'Codex'}}}}
     packet = stats_packet(source, duration_ms=1)
     before = copy.deepcopy(packet)
-    hidden = stats_view(packet, include=frozenset(), scope_workspace_id=None)
-    full = stats_view(packet, include=frozenset(include_sections('fetch_stats')), scope_workspace_id=None)
+    hidden = stats_view(packet, include=frozenset(), workspace_names={})
+    full = stats_view(packet, include=frozenset(include_sections('fetch_stats')), workspace_names={})
     assert 'complete' not in hidden and hidden['totals']['records'] == 0
     assert hidden['population'] == {'id_prefix': ['mem_', 'imp_']}
     assert full['groups'] == source['groups']
@@ -336,7 +341,7 @@ def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
     assert 'more' not in full
     assert packet == before
     packet.update(complete=False, reason='The count could not finish.')
-    result = stats_view(packet, include=frozenset(), scope_workspace_id=None)
+    result = stats_view(packet, include=frozenset(), workspace_names={})
     assert result['complete'] is False and result['reason'] == packet['reason']
 
 
@@ -356,8 +361,8 @@ def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():
     packet = browse_packet({'items': rows, 'cursor': None, 'order': 'newest_first',
                             'population': {'id_prefix': ['mem_', 'imp_', 'corp_'], 'filters': {}}}, duration_ms=1)
     before = copy.deepcopy(packet)
-    hidden = browse_view(packet, include=frozenset(), scope_workspace_id='ws-a')
-    full = browse_view(packet, include=frozenset({'record_facts'}), scope_workspace_id='ws-a')
+    hidden = browse_view(packet, include=frozenset())
+    full = browse_view(packet, include=frozenset({'record_facts'}))
     assert hidden['more'] == {'record_facts': 2}
     assert full['record_facts'] == [{'id': rows[0]['id'], 'classification': 'pending', 'citations': 0},
                                     {'id': rows[1]['id'], 'tier': 'short'}]
@@ -365,8 +370,11 @@ def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():
     assert [item['id'] for item in full['items']] == [item['id'] for item in rows]
     assert full['items'][0]['roles'] is None and full['items'][0]['recorded_at'] is None
     assert full['items'][0]['created_by'] == {'client': 'Codex'}
-    assert 'workspace_id' not in full['items'][0] and full['items'][1]['workspace_id'] == 'ws-b'
-    assert full['items'][2]['workspace_id'] is None
+    # The view keeps each id; the rendering names it, or not for the reply's own workspace.
+    assert [item['workspace_id'] for item in full['items']] == ['ws-a', 'ws-b', None]
+    shown = render(packet, ReplyView(include=frozenset({'record_facts'}), workspace=('ws-a', 'a'),
+                                     workspace_names={'ws-a': 'a', 'ws-b': 'b'}))
+    assert [item.get('workspace', '-') for item in shown['items']] == ['-', 'b', None]
     assert full['items'][1]['current'] is False and full['items'][1]['shortened'] is True
     # A retired revision says when it stopped being current and what replaced it.
     assert (full['items'][1]['invalid_at'], full['items'][1]['replaced_by']) == ('2026-01-03T09:30:00Z', mem_ref('three'))
@@ -383,7 +391,8 @@ def test_failure_packet_is_preserved_without_any_view_requirements(view):
     packet = {'tool': 'inspect', 'ok': False, 'outcome': 'refused', 'duration_ms': 0,
               'code': 'unavailable', 'error': 'Unavailable', 'retryable': False,
               'notices': [], 'requested_id': 'bad', 'action': 'retry'}
-    options = {'extras': InspectionExtras()} if view is inspection_view else {'scope_workspace_id': None}
+    options = ({'extras': InspectionExtras()} if view is inspection_view
+               else {'workspace_names': {}} if view is stats_view else {})
     assert view(packet, include=frozenset(), **options) == packet
 
 

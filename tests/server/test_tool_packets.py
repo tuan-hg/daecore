@@ -15,7 +15,7 @@ import daecore.server.tools.admin as server_tools_admin
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.packets import InspectionPacket, RememberPacket
 from daecore.server.rendering import SOURCE_EVIDENCE_LINE, ReplyView
-from tests._helpers.evidence_ids import corp_ref, mem_ref, shown, stored
+from tests._helpers.evidence_ids import corp_ref, imp_ref, mem_ref, shown, stored
 from tests._helpers.replies import serialized
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -44,6 +44,17 @@ def test_packet_credit_matches_the_durable_return_rule(monkeypatch, confidence):
         assert link['lifecycle_credit'] is (confidence is True and rank <= 2)
         assert item.get('below_relevance_threshold', False) is (confidence is not True)
         assert 'credit_eligible' not in item
+
+
+def test_a_card_carries_the_workspace_of_a_passage_or_imported_memory_only():
+    from daecore.retrieval.presentation import present_evidence
+
+    passage = present_evidence({'chunk_id': corp_ref('card'), 'workspace_id': 'ws-a'}, 1, 'general')
+    imported = present_evidence({'memory_id': imp_ref('card'), 'workspace_id': None}, 2, 'general')
+    owned = present_evidence({'memory_id': mem_ref('card'), 'workspace_id': 'ws-a'}, 3, 'general')
+    assert (passage['workspace_id'], imported['workspace_id']) == ('ws-a', None)
+    # Owned memory is installation-global; where it was written is inspect's provenance.
+    assert 'workspace_id' not in owned
 
 
 def _metadata(fn):

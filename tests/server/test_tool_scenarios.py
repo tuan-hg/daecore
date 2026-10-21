@@ -323,7 +323,7 @@ def test_recent_activity_and_operational_state_are_read_only_views(world):
 
         state = await call('health')
         assert state['content']['current_memories'] == 1
-        assert state['archive'] == [{'workspace': 'test', 'workspace_id': WS, 'documents': 1, 'passages': 0}]
+        assert state['archive'] == [{'workspace': 'test', 'documents': 1, 'passages': 0}]
         assert set(state['citations']) == {'stale_for_30_days', 'checked'}
         # Both reads left memory exactly as it was.
         assert len(world.store.list_events()) == before

@@ -60,15 +60,24 @@ def test_one_evidence_line_marks_every_reply_that_returns_stored_text(packet, li
     assert render(packet).get('evidence_policy') == line
 
 
-def test_an_activity_item_names_its_workspace_only_when_the_reply_does_not():
+def test_an_item_names_its_workspace_publicly_unless_the_reply_does():
+    removed = 'ws-' + 'a' * 26
     items = [{'id': 'mem_0123', 'content': 'here', 'workspace_id': 'ws-test'},
-             {'id': 'corp_4567', 'content': 'elsewhere', 'workspace_id': 'ws-other'}]
-    packet = _served('recent_context', items=copy.deepcopy(items), count=2)
+             {'id': 'corp_4567', 'content': 'elsewhere', 'workspace_id': 'ws-other'},
+             {'id': 'mem_89ab', 'content': 'nowhere', 'workspace_id': None},
+             {'id': 'mem_cdef', 'content': 'kept after removal', 'workspace_id': removed},
+             {'id': 'imp_0123', 'content': 'an import scope', 'workspace_id': 'src-local'}]
+    packet = _served('recent_context', items=copy.deepcopy(items), count=5)
+    names = {'ws-test': 'test', 'ws-other': 'other'}
 
-    named, unnamed = render(packet, _WORKSPACE), render(packet)
+    named = render(packet, ReplyView(workspace=('ws-test', 'test'), workspace_names=names))
+    unnamed = render(packet, ReplyView(workspace_names=names))
 
-    assert [item.get('workspace_id') for item in named['items']] == [None, 'ws-other']
-    assert [item['workspace_id'] for item in unnamed['items']] == ['ws-test', 'ws-other']
+    # The reply's own workspace goes unsaid, and an item in none says so. A
+    # removed workspace's id still selects its memory; an import scope is no workspace.
+    assert [item.get('workspace', '-') for item in named['items']] == ['-', 'other', None, removed, None]
+    assert [item.get('workspace', '-') for item in unnamed['items']] == ['test', 'other', '-', removed, None]
+    assert not any('workspace_id' in item for item in [*named['items'], *unnamed['items']])
     assert packet['items'] == items
 
 

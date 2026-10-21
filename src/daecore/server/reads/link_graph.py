@@ -735,6 +735,8 @@ class IndexGraph:
             text, cut = excerpt(record.content if record is not None else '')
             if record is not None and not record.is_current:
                 shown['retired'] = True
+            if record is not None and reached.item.startswith('imp_'):
+                shown['workspace_id'] = record.workspace_id
         else:
             text, cut = self._document_excerpt(reached, shown)
         if text is not None:
@@ -747,6 +749,7 @@ class IndexGraph:
         document = self._document(reached.item)
         if document is None:
             return '', False
+        shown['workspace_id'] = document.visible.workspace_id
         shown['file'] = document.visible.path
         if document.visible.archived:
             shown['archived'] = True

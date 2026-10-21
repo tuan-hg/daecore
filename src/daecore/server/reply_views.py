@@ -14,6 +14,7 @@ expanded bodies are present, their actual size is the authority.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
@@ -39,6 +40,8 @@ class InspectionExtras:
     creator_client: str | None = None
     creator_model: str | None = None
     corpus_date_basis: str | None = None
+    # The inspected item's workspace, by public name.
+    workspace: str | None = None
 
 
 class IncludeError(ValueError):
@@ -81,6 +84,7 @@ class _EvidenceView(TypedDict):
 class MemoryInspectionView(_EvidenceView, total=False):
     created_by: dict[str, str]
     source_provider: str
+    workspace: str
     created_at: str
     first_recorded_at: str
     updated_at: str
@@ -110,6 +114,7 @@ class MemoryInspectionView(_EvidenceView, total=False):
 
 
 class PassageInspectionView(_EvidenceView, total=False):
+    workspace: str
     source_path: str
     section_path: str
     source_document: dict[str, Any]
@@ -291,6 +296,8 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
         provider = (record.get('metadata') or {}).get('_daecore_source_kind')
         if isinstance(provider, str) and provider:
             view['source_provider'] = provider
+        if extras.workspace is not None:
+            view['workspace'] = extras.workspace
     if record.get('classification') not in (None, 'complete'):
         view['classification'] = record['classification']
     if record.get('current') is False:
@@ -324,8 +331,8 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     successor = lineage.get('superseded_by')
     if successor:
         view['replaced_by'] = successor
-    provenance = {key: record[key] for key in ('workspace_id', 'origin', 'origin_subtype', 'continuity')
-                  if key in record}
+    provenance = {'workspace': extras.workspace} if 'workspace_id' in record else {}
+    provenance.update({key: record[key] for key in ('origin', 'origin_subtype', 'continuity') if key in record})
     for key in ('provenance', 'metadata'):
         if record.get(key):
             provenance[key] = record[key]
@@ -358,8 +365,11 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
 
 def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtras) -> dict:
     occurrence = payload['occurrence']
-    view = {**_non_null(occurrence, ('id', 'content', 'source_path', 'section_path', 'source_document')),
-            'roles': inspection_roles(payload)}
+    view = _non_null(occurrence, ('id', 'content'))
+    if extras.workspace is not None:
+        view['workspace'] = extras.workspace
+    view.update(_non_null(occurrence, ('source_path', 'section_path', 'source_document')))
+    view['roles'] = inspection_roles(payload)
     if occurrence.get('corpus_state') == 'sealed':
         view['archived'] = True
     for key in ('date', 'corpus_date', 'created_at', 'updated_at'):
@@ -369,11 +379,16 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
                      else passage_basis('date', None) if key == 'date' else FIRST_INDEXED)
             if basis is not None:
                 view[key + '_basis'] = basis
+    detail = {key: occurrence[key] for key in (
+        'origin', 'origin_subtype', 'governance', 'corpus_state', 'parent_id',
+        'passage_ordinal', 'passage_count', 'title', 'source') if key in occurrence}
+    if 'workspace_id' in occurrence:
+        detail['workspace'] = extras.workspace
+    if 'workspace_root' in occurrence:
+        detail['workspace_root'] = occurrence['workspace_root']
     _sections(view, {
         'context': payload.get('context'), 'hashes': occurrence.get('identities'),
-        'occurrence': {key: occurrence[key] for key in (
-            'origin', 'origin_subtype', 'governance', 'corpus_state', 'parent_id',
-            'passage_ordinal', 'passage_count', 'title', 'source', 'workspace_id', 'workspace_root') if key in occurrence},
+        'occurrence': detail,
         'scores': {key: occurrence[key] for key in _SCORE_FIELDS if key in occurrence},
     }, include)
     return view
@@ -397,10 +412,20 @@ def _population(packet: dict) -> dict:
     return {'id_prefix': lanes} if lanes is not None and set(lanes) != set(requested) else {}
 
 
-def stats_view(packet: dict, *, include: frozenset[str], scope_workspace_id: str | None) -> dict:
+def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mapping[str, str]) -> dict:
+    from daecore.server.scoping import workspace_name
+
     if not packet['ok']:
         return deepcopy(packet)
     view = {key: packet[key] for key in ('totals', 'groups') if key in packet}
+    groups = view.get('groups')
+    if groups and 'origin_workspace' in groups['dimensions']:
+        # A bucket keyed by workspace names it as every reply does.
+        view['groups'] = {**groups, 'buckets': [
+            {**bucket, 'key': {**bucket['key'], 'origin_workspace': workspace_name(
+                bucket['key']['origin_workspace'], workspace_names)}}
+            for bucket in groups['buckets']
+        ]}
     if packet.get('complete') is False:
         view['complete'] = False
         view.update(_non_null(packet, ('reason',)))
@@ -416,7 +441,7 @@ def stats_view(packet: dict, *, include: frozenset[str], scope_workspace_id: str
     return _result(packet, view, StatsView)
 
 
-def browse_view(packet: dict, *, include: frozenset[str], scope_workspace_id: str | None) -> dict:
+def browse_view(packet: dict, *, include: frozenset[str]) -> dict:
     if not packet['ok']:
         return deepcopy(packet)
     items, facts = [], []
@@ -434,7 +459,8 @@ def browse_view(packet: dict, *, include: frozenset[str], scope_workspace_id: st
         shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider')))
         if item.get('archived'):
             shown['archived'] = True
-        if 'workspace_id' in item and item['workspace_id'] != scope_workspace_id:
+        if 'workspace_id' in item:
+            # The rendering names it, or leaves it out for the reply's own workspace.
             shown['workspace_id'] = item['workspace_id']
         if item.get('current') is False:
             shown['current'] = False

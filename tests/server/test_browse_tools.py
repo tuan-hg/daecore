@@ -89,6 +89,18 @@ def _ids(packet) -> set[str]:
     return {item['id'] for item in packet['items']}
 
 
+def test_items_name_their_workspace_publicly_and_a_removed_one_by_its_id(population):
+    from daecore.workspace.identity import mint_workspace_id
+    from tests._helpers.replies import rendered
+
+    removed = mint_workspace_id(set())
+    kept = population.store.remember('kept after its workspace was removed', workspace_id=removed).record
+    reply = rendered(population.tools['browse'](filters={'id_prefix': ['mem_']}, workspaces='all'))
+    # Its id is the one name that still selects the memory, as origin_workspace.
+    assert {item['id']: item.get('workspace') for item in reply['items']}[shown(kept.id)] == removed
+    assert 'workspace_id' not in json.dumps(reply)
+
+
 @pytest.mark.parametrize('name', ['browse', 'fetch_stats'])
 def test_origin_filter_resolves_a_removed_id_from_retained_memory(population, name):
     from daecore.workspace.identity import mint_workspace_id
@@ -470,7 +482,7 @@ def test_metadata_response_budget_counts_escaped_values_and_never_truncates_coun
 
     if tool_name == 'fetch_stats':
         result = stats_packet({'complete': True, 'totals': {'records': 100}, 'groups': {
-            'buckets': [{'key': {'creator_model': ('\\"' * 98) + str(index)}, 'records': 1}
+            'dimensions': ['creator_model'], 'overlapping': False, 'buckets': [{'key': {'creator_model': ('\\"' * 98) + str(index)}, 'records': 1}
                         for index in range(100)]}}, duration_ms=0)
     else:
         result = browse_packet({'items': [{'id': f'corp_{index:064x}', 'content': 'a' * 240,

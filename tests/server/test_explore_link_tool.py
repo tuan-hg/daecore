@@ -163,6 +163,14 @@ def test_walk_rendering_has_the_shared_evidence_policy(tool, source):
     assert packet['evidence_policy'] == (SOURCE_EVIDENCE_LINE if source else EVIDENCE_LINE)
 
 
+def test_a_file_names_its_workspace_by_public_name(tool):
+    from tests._helpers.replies import rendered
+
+    reply = rendered(tool.explore(root='docs/guide.md', workspaces='all'))
+    assert {item['workspace'] for item in reply['items'] if 'file' in item} == {'test'}
+    assert 'workspace_id' not in json.dumps(reply)
+
+
 def test_a_walk_that_reaches_nothing_says_so_plainly(tool):
     with closing(connections.open_db(tool.base)) as conn:
         record = tool.store.remember('A lone note with nothing to follow.').record

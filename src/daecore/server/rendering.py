@@ -8,6 +8,7 @@ arrives in the call's :class:`ReplyView`.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,8 +22,6 @@ _SOURCE_PREFIXES = ('corp_', 'doc_')
 _STORED_TEXT = {'recall': ('items', 'pending'), 'recent_context': ('items',), 'browse': ('items',),
                 'explore_link': ('items',)}
 _INTERNAL_FIELDS = ('tool', 'ok')
-# Activity items that name their workspace; browse's view applies the same rule.
-_ITEM_WORKSPACES = frozenset({'recent_context'})
 # Read replies' lists whose absence reads exactly as their emptiness. Every
 # list a write reply carries (ids added, removed, retired and so on) qualifies
 # too, including those a saved retry outcome recorded before this rule existed.
@@ -39,16 +38,36 @@ class ReplyView:
 
     ``include`` holds the validated optional sections a caller asked for.
     ``workspace`` is the id and public name a request for the ``current``
-    workspace resolved to; every such reply names it. ``inspection`` holds
-    the facts an inspection read beside the shared inspection payload.
+    workspace resolved to; every such reply names it. ``workspace_names``
+    gives every registered workspace's public name by id, so items name
+    theirs the same way. ``inspection`` holds the facts an inspection read
+    beside the shared inspection payload.
     """
 
     include: frozenset[str] = frozenset()
     workspace: tuple[str, str] | None = None
+    workspace_names: Mapping[str, str] | None = None
     inspection: Any = None
 
 
 _PLAIN = ReplyView()
+
+
+def reply_view(workspaces, workspace_ids, **fields) -> ReplyView:
+    """A reply view naming every workspace by public name, from one registry read.
+
+    A request for the ``current`` workspace also names the one it resolved
+    to, so the caller sees which source documents counted. Any other request
+    named its workspaces itself, and an unresolved one already carries the
+    notice saying why.
+    """
+    from daecore.server.scoping import workspace_names
+
+    names = workspace_names()
+    current = None
+    if workspaces == 'current' and len(workspace_ids) == 1 and workspace_ids[0] in names:
+        current = (workspace_ids[0], names[workspace_ids[0]])
+    return ReplyView(workspace=current, workspace_names=names, **fields)
 
 
 def render(packet: dict, view: ReplyView | None = None) -> dict:
@@ -69,15 +88,25 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
         del body['retry']
     if view.workspace is not None:
         body = _after_envelope(body, 'workspace', view.workspace[1])
-        if tool in _ITEM_WORKSPACES and body.get('items'):
-            # An item from the workspace the reply names says nothing new.
-            body['items'] = [{key: value for key, value in item.items()
-                              if not (key == 'workspace_id' and value == view.workspace[0])}
-                             for item in body['items']]
+    if tool in _STORED_TEXT and body.get('items'):
+        body['items'] = [_item_workspace(item, view) for item in body['items']]
     line = _evidence_line(packet)
     if line is not None:
         body['evidence_policy'] = line
     return body
+
+
+def _item_workspace(item: dict, view: ReplyView) -> dict:
+    """``item`` naming its workspace by public name, and saying nothing when
+    that is the workspace the reply names or, with none named, when it has none."""
+    if 'workspace_id' not in item:
+        return item
+    from daecore.server.scoping import workspace_name
+
+    shown = {key: value for key, value in item.items() if key != 'workspace_id'}
+    if item['workspace_id'] != (view.workspace[0] if view.workspace is not None else None):
+        shown['workspace'] = workspace_name(item['workspace_id'], view.workspace_names or {})
+    return shown
 
 
 def _failure(packet: dict) -> dict:
@@ -105,9 +134,9 @@ def _projected(packet: dict, view: ReplyView) -> dict:
 
     if tool == 'inspect':
         return inspection_view(packet, include=view.include, extras=view.inspection or InspectionExtras())
-    scope = view.workspace[0] if view.workspace is not None else None
-    project = stats_view if tool == 'fetch_stats' else browse_view
-    return project(packet, include=view.include, scope_workspace_id=scope)
+    if tool == 'fetch_stats':
+        return stats_view(packet, include=view.include, workspace_names=view.workspace_names or {})
+    return browse_view(packet, include=view.include)
 
 
 def _evidence_line(packet: dict) -> str | None:
