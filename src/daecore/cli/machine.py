@@ -30,9 +30,8 @@ import json
 import sys
 from collections.abc import Callable
 from contextvars import ContextVar
-from typing import Any, TypeVar
+from typing import Any
 
-_T = TypeVar('_T')
 _result_started: ContextVar[bool] = ContextVar('cli_result_started', default=False)
 
 
@@ -78,9 +77,9 @@ def chrome(message: str) -> None:
     print(message, file=sys.stderr)
 
 
-def guard_json_call(
-    operation: Callable[[], _T], *, enabled: bool, schema_version: int,
-) -> tuple[bool, _T | None]:
+def guard_json_call[T](
+    operation: Callable[[], T], *, enabled: bool, schema_version: int,
+) -> tuple[bool, T | None]:
     """Run one machine-report builder and preserve a parseable failure path.
 
     Human invocations retain the ordinary exception boundary. When machine

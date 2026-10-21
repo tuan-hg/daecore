@@ -49,7 +49,7 @@ dependencies = [
     # resolution on that API line; MCP 1 cannot import this server.
     # The response-write observer uses the SDK's stdio descriptor handling.
     # Qualify SDK changes through the HTTP and real-pipe transport tests.
-    "mcp==2.2.0",
+    "mcp==2.3.0",
     # Daecore uses AnyIO directly in launcher/setup probes and Starlette
     # directly in the HTTP transport wrappers.  They are MCP dependencies
     # today, but remain explicit here because those imports are Daecore's
@@ -157,7 +157,7 @@ dev = [
     # Cap on ruff to avoid CI red on unrelated PRs when ruff ships a new
     # rule release. Bump the upper bound when intentionally adopting a
     # new rule set; rerun `ruff check` first to confirm clean.
-    "ruff>=0.6,<0.10",
+    "ruff>=0.6,<0.18",
     # Hypothesis drives generated-input tests where it adds meaningful
     # invariant coverage; it is not a quota for every module.
     "hypothesis>=6.110",
@@ -274,7 +274,9 @@ target-version = "py312"
 # that predate the rule carry `# noqa: BLE001 untriaged` and may only decrease
 # (tests/architecture/test_broad_catches.py).
 select = ["E", "F", "I", "W", "UP", "B", "BLE"]
-ignore = ["E501"]  # line-length handled separately
+# E501: line length is handled separately. UP042: StrEnum would change what
+# str() and f-strings print for these enums' members, a behavior change.
+ignore = ["E501", "UP042"]
 
 [tool.ruff.lint.per-file-ignores]
 # cli/__init__.py interleaves imports with load-order-sensitive statements on

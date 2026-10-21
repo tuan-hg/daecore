@@ -172,15 +172,15 @@ def _enforce_public_tool_rate_limit(tool_name: str, ctx: Any | None) -> None:
     get_context().tool_limits.check(tool_name, ctx)
 
 
-def run_mcp_tool(
+def run_mcp_tool[T](
     tool_name: str,
     ctx: Any | None,
-    fn: Callable[[], _T],
+    fn: Callable[[], T],
     *,
     breach_check: bool = False,
     content_readiness: bool = False,
-    finalize: Callable[[_T], _T] | None = None,
-) -> _T:
+    finalize: Callable[[T], T] | None = None,
+) -> T:
     """Run ``fn`` under the configured native MCP tool deadline.
 
     Every registered public tool passes through this guard, so the rate
@@ -213,7 +213,7 @@ def run_mcp_tool(
     call = _TimedExecution(tool_name, client_id, deadline_started, timeout_sec)
     execution_started_at = call.execution_started_at
 
-    def _run_body() -> _T:
+    def _run_body() -> T:
         # Admission, lazy imports and worker scheduling precede execution.
         now = time.perf_counter()
         if now >= deadline_started + timeout_sec:
@@ -221,7 +221,7 @@ def run_mcp_tool(
         execution_started_at.append(time.perf_counter())
         return fn()
 
-    def _run_guarded() -> _T:
+    def _run_guarded() -> T:
         from daecore.inference.execution import inference_request
         from daecore.operations.contract import Initiator
         from daecore.operations.errors import OperationRefusedError
@@ -407,7 +407,7 @@ class _TimedExecution:
         return result
 
 
-async def run_http_tool(path: str, fn: Callable[[], _T]) -> _T:
+async def run_http_tool[T](path: str, fn: Callable[[], T]) -> T:
     """Run an authenticated, validated HTTP body under the shared tool deadline."""
     call = _TimedExecution(path, 'cli', time.perf_counter(), protocol.TOOL_TIMEOUT_SEC)
     serving = get_context()
