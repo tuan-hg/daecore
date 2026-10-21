@@ -654,12 +654,16 @@ def _update_receipt(
     flow=None,
     remains_disabled: bool = False,
     source_refresh: bool = False,
+    index_rebuild: tuple[str, dict | None] | None = None,
 ) -> None:
     """Render one closing summary for the version transition and daemon state.
 
     A data migration failure is an update failure even when the runtime pointer
     already moved. It must not receive the same panel or wording as a fully
-    converged update."""
+    converged update. ``index_rebuild`` is the restarted Daecore's
+    :func:`~daecore.daemon.status.rebuild_outlook`: a rebuild the new version
+    needs runs in the background, saying when live sync resumes, or a durable
+    pause holds it and the receipt names the action."""
     if not ok:
         if host_rc:
             term.fix_hint('daecore setup', stream=sys.stdout)
@@ -683,24 +687,42 @@ def _update_receipt(
     rows = [('Version', ver, ('cyan', 'bold'))]
     if release_notes_url is not None:
         rows.append(('Release notes', release_notes_url))
+    # The wordmark already names Daecore, so its state leads the row.
     if remains_disabled:
-        daemon_state = 'disabled · run `daecore enable` when ready'
+        rows.append(('Disabled', 'run `daecore enable` when ready'))
+    elif restarted:
+        rows.append(('Online', 'open agent sessions reconnect on their next request'))
     else:
-        daemon_state = (
-            'online · open agent sessions reconnect on their next request'
-            if restarted
-            else 'starts on the next tool call'
-        )
-    rows.append(('Daecore', daemon_state.replace('·', term.glyph('·', sys.stdout))))
+        rows.append(('Stopped', 'starts on the next tool call'))
+    outlook, pause = index_rebuild or (None, None)
+    if outlook == 'background':
+        rows.append(('Index', f'rebuilding in the background {term.glyph("·", sys.stdout)} '
+                              'live sync resumes when it finishes'))
     if flow is not None:
-        flow.complete_stage()
+        # The one work row spans the whole update; the verdict carries its time.
+        flow.complete_stage(timed=False)
         term.brand_panel(rows, stream=sys.stdout)
     else:
         term.panel('Update Daecore', rows, stream=sys.stdout)
+    if outlook == 'paused':
+        # A durable pause keeps the rebuild from running by itself.
+        term.step('warn', 'Index rebuild paused', detail=pause.get('detail') or None,
+                  fix=pause.get('required_action') or None, stream=sys.stdout)
+    if flow is None:
         term.summary(
             'Updated',
             elapsed=elapsed, stream=sys.stdout,
         )
+
+
+def _index_rebuild_outlook() -> tuple[str, dict | None] | None:
+    """What becomes of the index rebuild the restarted Daecore needs for the new version's policy."""
+    from daecore.daemon.status import build_snapshot, rebuild_outlook
+
+    try:
+        return rebuild_outlook(build_snapshot())
+    except Exception:  # noqa: BLE001 - a status probe never fails the receipt
+        return None
 
 
 def render_not_applied(outcome, *, flow=None) -> None:
@@ -1310,7 +1332,7 @@ def _cmd_update(
     t_start = time.monotonic()
     if flow is not None:
         # One work row stands for preparing, installing and verifying: it
-        # settles with their total time once the receipt confirms success.
+        # settles once the receipt confirms success, under the verdict's time.
         flow.stage(
             'preflight',
             'Preparing the update',
@@ -1642,6 +1664,8 @@ def _cmd_update(
         flow=flow,
         remains_disabled=remains_disabled,
         source_refresh=source_hash is not None,
+        index_rebuild=(_index_rebuild_outlook()
+                       if outcome.daemon_restarted and final_rc == exit_codes.OK else None),
     )
     if flow is not None:
         failure_detail = _unfinished_update_detail(

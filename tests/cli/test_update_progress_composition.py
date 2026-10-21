@@ -7,6 +7,8 @@ import subprocess
 import sys
 from unittest import mock
 
+import pytest
+
 from daecore.cli.commands import update as update
 
 
@@ -84,9 +86,7 @@ def test_disabled_update_receipt_names_the_enable_boundary() -> None:
             host_rc=0, restarted=False, ok=True, remains_disabled=True,
         )
 
-    assert ('Daecore', 'disabled · run `daecore enable` when ready') in (
-        panel.call_args.args[1]
-    )
+    assert ('Disabled', 'run `daecore enable` when ready') in panel.call_args.args[1]
 
 
 def test_final_failure_names_every_unfinished_step() -> None:
@@ -195,3 +195,46 @@ def test_large_failed_build_keeps_full_log_and_bounds_terminal_output(tmp_path, 
     assert update._run([sys.executable, '-c', "print('next step passed')"], quiet=True) == 0
     assert log.read_text(encoding='utf-8') == complete
     assert capsys.readouterr().err == ''
+
+
+def test_a_rebuild_the_new_version_needs_is_handed_to_the_background() -> None:
+    with mock.patch.object(update.term, 'panel') as panel, mock.patch.object(update.term, 'summary'):
+        update._update_receipt('0.1.0', '0.2.0', '1.0s', host_rc=0, restarted=True, ok=True,
+                               index_rebuild=('background', None))
+
+    label, text = panel.call_args.args[1][-1]
+    assert label == 'Index'
+    assert text.startswith('rebuilding in the background') and text.endswith('live sync resumes when it finishes')
+
+
+def test_a_paused_rebuild_names_its_action_instead_of_promising_one() -> None:
+    pause = {'detail': 'did not publish after 3 attempts', 'required_action': 'run `daecore sync` to retry'}
+    with (mock.patch.object(update.term, 'panel') as panel, mock.patch.object(update.term, 'summary'),
+          mock.patch.object(update.term, 'step') as step):
+        update._update_receipt('0.1.0', '0.2.0', '1.0s', host_rc=0, restarted=True, ok=True,
+                               index_rebuild=('paused', pause))
+
+    assert all(row[0] != 'Index' for row in panel.call_args.args[1])
+    step.assert_called_once_with('warn', 'Index rebuild paused', detail='did not publish after 3 attempts',
+                                 fix='run `daecore sync` to retry', stream=sys.stdout)
+
+
+_DUE = {'corpus_pending': True, 'hard_refresh_required': False}
+
+
+@pytest.mark.parametrize('snapshot, expected', [
+    ({'live_updates': {'corpus': {'enabled': True}, 'configuration': _DUE}}, ('background', None)),
+    ({'live_updates': {'corpus': {'enabled': True, 'pause': {'required_action': 'run `daecore sync`'}},
+                       'configuration': _DUE}}, ('paused', {'required_action': 'run `daecore sync`'})),
+    # The worker defers every rebuild while the store is locked.
+    ({'live_updates': {'corpus': {'enabled': True}, 'configuration': _DUE}, 'locked': {'active': True}}, None),
+    ({'live_updates': {'corpus': {'enabled': False}, 'configuration': _DUE}}, None),
+    ({'live_updates': {'corpus': {'enabled': True},
+                       'configuration': {'corpus_pending': True, 'hard_refresh_required': True}}}, None),
+    ({'live_updates': {'corpus': {'enabled': True}, 'configuration': {'corpus_pending': False}}}, None),
+    ({'live_updates': None}, None),
+])
+def test_only_a_rebuild_automatic_sync_will_run_is_handed_off(snapshot, expected) -> None:
+    from daecore.daemon.status import rebuild_outlook
+
+    assert rebuild_outlook(snapshot) == expected

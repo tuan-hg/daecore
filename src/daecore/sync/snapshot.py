@@ -360,6 +360,9 @@ def _workspace_record(
     elif availability == 'catchup':
         lifecycle = LIFECYCLE_PENDING
         repair = 'daecore sync'
+    elif policy.automatic and daemon_alive and corpus.get('waiting_for') == 'index_rebuild':
+        # Live sync resumes by itself once the index rebuild publishes.
+        lifecycle = LIFECYCLE_PENDING
     elif policy.automatic and daemon_alive and watcher_state != 'active':
         lifecycle = LIFECYCLE_UNKNOWN
         repair = 'daecore sync --auto'

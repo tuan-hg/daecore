@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import sys
 import time
-from contextlib import suppress
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 
 from daecore.term.capabilities import LiveDimensions, _resolve, glyph, style, use_color, use_unicode
 from daecore.term.lifecycle import _mark_interrupt_receipt, _start_state_line
@@ -31,6 +32,29 @@ from daecore.term.rendering import (
     step,
 )
 from daecore.term.safety import safe_text
+
+# Work with no terminal, such as a daemon rebuild, still reports its measured
+# progress: the observer receives each loader's and bar's label, counts and note.
+_OBSERVER: ContextVar = ContextVar('daecore_progress_observer', default=None)
+
+
+@contextmanager
+def observe_progress(callback):
+    """Send this context's progress to ``callback(label, done, total, note)``.
+
+    A loader reports ``None`` counts. An observer error never reaches the work.
+    """
+    token = _OBSERVER.set(callback)
+    try:
+        yield
+    finally:
+        _OBSERVER.reset(token)
+
+
+def _notify(observer, label, done, total, note) -> None:
+    if observer is not None:
+        with suppress(Exception):
+            observer(label, done, total, note)
 
 
 class _Task:
@@ -56,9 +80,11 @@ class _Task:
         self._rich = None
         self._rail = None
         self._note = ''
+        self._observer = _OBSERVER.get()
 
     def __enter__(self) -> _Task:
         self._t0 = time.monotonic()
+        _notify(self._observer, self.label, None, None, '')
         self._rail = _active_lifecycle_rail(self._s)
         if self._rail is not None:
             self._rail._begin_activity(self.label)
@@ -120,6 +146,7 @@ class _Task:
         if text == self._note or self._done:
             return
         self._note = text
+        _notify(self._observer, self.label, None, None, text)
         if self._rail is not None:
             self._rail._update_activity(text or None)
         elif self._rich is not None:
@@ -364,6 +391,7 @@ class Progress:
         self._rich = None
         self._rail = None
         self._borrowed_live = False
+        self._observer = _OBSERVER.get()
 
     def rebaseline_eta(self) -> None:
         """Retire the current estimate and re-measure from here.
@@ -567,6 +595,7 @@ class Progress:
         if text == self._note:
             return
         self._note = text
+        _notify(self._observer, self.label, self._done, self.total, text)
         if self._rich is not None:
             now = time.monotonic()
             if now - getattr(self, '_last_note_render', 0.0) < 0.1:
@@ -585,6 +614,7 @@ class Progress:
             return
         self._done = min(int(done), self.total)
         self._work_done = min(self._work_total, self._done if work_done is None else int(work_done))
+        _notify(self._observer, self.label, self._done, self.total, self._note)
         now = time.monotonic()
         eta = self._eta(now - self._start)
         if self._rail is not None and self._rail._update_progress(

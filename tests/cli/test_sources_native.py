@@ -457,3 +457,15 @@ def test_sources_names_native_items_the_daemon_could_not_mirror(tmp_path, monkey
     assert rc == exit_codes.OK
     assert 'raw_memories.md: passage 3 is too large' in out
     assert '3 more not shown' in out
+
+
+def test_a_workspace_waiting_for_the_index_rebuild_is_pending_without_a_repair():
+    from daecore.memory.consent import LIFECYCLE_PENDING
+
+    entry = SimpleNamespace(workspace_id='ws-atlas', source_ref='atlas', display_name='Atlas',
+                            root_path='C:/atlas', disabled=False, availability='available')
+    snapshot = _snapshot(workspaces=(entry,),
+                         watcher={'corpus': {'state': 'waiting', 'waiting_for': 'index_rebuild'}})
+    (record,) = [source for source in snapshot.sources if source.kind == 'corpus']
+
+    assert record.lifecycle == LIFECYCLE_PENDING and record.repair is None

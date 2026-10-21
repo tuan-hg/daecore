@@ -138,3 +138,29 @@ def test_summary_survives_an_unavailable_terminal_probe():
     stream = Stream()
     term.summary('Updated', elapsed='4m 03s', stream=stream)
     assert 'Updated - 4m 03s' in stream.getvalue()
+
+
+def test_progress_without_a_terminal_reaches_an_observer():
+    seen = []
+    with term.observe_progress(lambda *update: seen.append(update)):
+        with term.task('Planning sources', stream=io.StringIO()) as loader:
+            loader.set_note('3 planned')
+        with term.Progress('Embedding texts', 4, stream=io.StringIO()) as bar:
+            bar.update(2)
+            bar.set_note('2 reused')
+    with term.Progress('Embedding texts', 4, stream=io.StringIO()) as bar:
+        bar.update(4)
+
+    assert seen == [
+        ('Planning sources', None, None, ''), ('Planning sources', None, None, '3 planned'),
+        ('Embedding texts', 2, 4, ''), ('Embedding texts', 2, 4, '2 reused'),
+    ]
+
+
+def test_a_failing_progress_observer_never_reaches_the_work():
+    def broken(*_update):
+        raise RuntimeError('observer fault')
+
+    with term.observe_progress(broken), term.Progress('Embedding texts', 1, stream=io.StringIO()) as bar:
+        bar.update(1)
+        bar.set_note('done')

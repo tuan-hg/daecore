@@ -252,8 +252,28 @@ def _mapping(value: Any) -> dict[str, Any] | None:
     return dict(value) if isinstance(value, dict) else None
 
 
+def rebuild_outlook(snapshot: dict[str, Any]) -> tuple[str, dict[str, Any] | None] | None:
+    """What becomes of the rebuild the served index needs for the current policy.
+
+    Health compares the served index with the policy. Automatic sync rebuilds
+    it in the background (``("background", None)``) unless a durable corpus
+    pause holds it until the operator acts (``("paused", pause)``). None when
+    no rebuild is due, a geometry change waits for an explicit refresh, or a
+    locked store defers it until content access returns.
+    """
+    live = snapshot.get("live_updates") or {}
+    corpus, configuration = live.get("corpus") or {}, live.get("configuration") or {}
+    locked = (snapshot.get("locked") or {}).get("active")
+    if (not corpus.get("enabled") or not configuration.get("corpus_pending")
+            or configuration.get("hard_refresh_required") or locked):
+        return None
+    pause = corpus.get("pause")
+    return ("paused", pause) if isinstance(pause, dict) else ("background", None)
+
+
 __all__ = [
     "HEALTH_PROBE_TIMEOUT_SEC",
     "build_snapshot",
     "default_daecore_home",
+    "rebuild_outlook",
 ]

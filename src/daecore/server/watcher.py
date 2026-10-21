@@ -55,6 +55,13 @@ class WatcherService:
         # Newly watched roots whose catch-up sweep failed, by failures so far.
         self._watcher_unswept: dict[str, int] = {}
         self._watcher_root_config = None
+        # Why corpus routing is empty on purpose: 'index_rebuild' while the
+        # served index lags the current policy, 'configuration' while a refresh
+        # or restart must apply it first. Each wait is recorded once.
+        self._corpus_wait: str | None = None
+        self._corpus_wait_recorded: str | None = None
+        # The installation-wide rebuild in progress, for health.
+        self._index_rebuild: dict[str, object] | None = None
         self._native_watcher_observer = None
         self._native_watcher_handler = None
         self._native_watcher_watches: dict[str, object] | None = None
@@ -139,6 +146,7 @@ class WatcherService:
             except Exception:  # noqa: BLE001 - invalid live policy fails closed
                 routing_cfg = None
             if routing_cfg is None:
+                self._corpus_wait = 'configuration'
                 return {}
             served_exists = index_exists(Path(routing_cfg.index_path))
             if served_exists and not self._serving.index_build_in_progress():
@@ -147,6 +155,7 @@ class WatcherService:
                 except Exception:  # noqa: BLE001 - unreadable serving state fails closed
                     revision_applied = False
                 if not revision_applied:
+                    self._corpus_wait = 'index_rebuild'
                     return {}
         resolved: dict[str, Config] = {}
         if reg is not None:
@@ -170,6 +179,7 @@ class WatcherService:
                 )
         with self._config_lock:
             self._watcher_workspace_configs = resolved
+            self._corpus_wait = None
         # Each build reads the served receipts, at boot and after every
         # publication, so a stale receipt is found without waiting for an edit.
         try:
@@ -437,8 +447,22 @@ class WatcherService:
         return self._corpus_mutation.rebuild_workspace(scope)
 
     def rebuild_all(self) -> bool | None:
-        """Republish every workspace in one generation; None when an expected fence deferred it."""
-        return self._corpus_mutation.rebuild_all()
+        """Republish every workspace in one generation; None when an expected fence deferred it.
+
+        While it runs, health reports when it started and its latest measured stage.
+        """
+        from daecore import term
+
+        def observe(label, done, total, note):
+            self._index_rebuild = {**rebuild, 'stage': label, 'done': done, 'total': total, 'note': note or None}
+
+        rebuild = {'started_at': time.time(), 'stage': None, 'done': None, 'total': None, 'note': None}
+        self._index_rebuild = rebuild
+        try:
+            with term.observe_progress(observe):
+                return self._corpus_mutation.rebuild_all()
+        finally:
+            self._index_rebuild = None
 
     def _remember_workspace_config(self, workspace_id: str, config: Config) -> None:
         """Route later events for a discovered workspace through its resolved config."""
@@ -602,6 +626,8 @@ class WatcherService:
             corpus_state = 'stopping'
         elif self._watcher_started:
             corpus_state = 'active'
+        elif self._corpus_wait is not None:
+            corpus_state = 'waiting'
         else:
             corpus_state = 'not_running'
         # Corpus and native-memory automation share the installation policy;
@@ -626,6 +652,10 @@ class WatcherService:
             'corpus': {
                 'enabled': enabled,
                 'state': corpus_state,
+                # What a 'waiting' watcher waits for, and any installation-wide
+                # rebuild in progress: start time and latest measured stage.
+                'waiting_for': self._corpus_wait if corpus_state == 'waiting' else None,
+                'index_rebuild': self._index_rebuild,
                 'policy_error': policy_error,
                 'watch_count': self._watcher_watch_count,
                 'requested_watch_count': self._watcher_requested_watch_count,
@@ -1213,6 +1243,17 @@ class WatcherService:
                 return
             self._watcher_requested_watch_count = len(specs)
             if not specs:
+                wait = self._corpus_wait
+                if wait is not None:
+                    # Routing stays empty on purpose until the served index
+                    # carries the current policy; coverage retries quietly.
+                    if wait != self._corpus_wait_recorded:
+                        self._corpus_wait_recorded = wait
+                        watch_events.append_reindex_event({
+                            'kind': 'watcher_deferred', 'reason': wait,
+                            'workspace_count': len(entries), 'pid': os.getpid(),
+                        })
+                    return
                 stderr_note(
                     "daecore: automatic sync is on but no source dirs resolved; "
                     "skipping watcher."
@@ -1274,6 +1315,7 @@ class WatcherService:
             self._watcher_watches = scheduled_watches
             self._watcher_root_config = config
             self._watcher_started = True
+            self._corpus_wait_recorded = None
             self._watcher_watch_count = len(scheduled_specs)
             # The lifecycle availability monitor owns the boot-time baseline.
             # Do not reseed it here: this watcher may start after a config rebuild
@@ -1318,8 +1360,10 @@ class WatcherService:
                 if self._lifecycle_stopping.is_set():
                     return
                 if sweep.paths:
+                    from daecore import term
+
                     stderr_note(
-                        f"daecore: replaying {len(sweep.paths)} edit(s) made between "
+                        f"daecore: replaying {term.count(len(sweep.paths), 'edit')} made between "
                         "warmup and watcher start"
                     )
                 self._deliver_sweep(sweep)

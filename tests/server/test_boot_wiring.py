@@ -472,6 +472,61 @@ def test_watch_start_waits_for_root_proof_and_adds_each_verified_workspace(monke
         assert not any(row['kind'] == 'watcher_failed' for row in _events())
 
 
+def test_a_pending_index_rebuild_defers_watching_once_and_then_starts(monkeypatch, tmp_path):
+    # A served index older than the current policy keeps routing empty on
+    # purpose: each coverage pass waits quietly instead of failing.
+    from daecore import config as configuration
+    from daecore.server.workspace_lifecycle import WorkspaceLifecycle
+    from daecore.storage.index import generations
+
+    _workspaces(tmp_path, ['docs'])
+    applied = [False]
+    monkeypatch.setattr(observers, 'Observer', PollingObserver)
+    monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
+    monkeypatch.setattr(WorkspaceLifecycle, 'verified_for_watching', lambda _self, _entry: True)
+    monkeypatch.setattr(generations, 'index_exists', lambda _path: True)
+    monkeypatch.setattr(configuration, 'corpus_revision_is_applied', lambda _cfg: applied[0])
+    config = replace(config_for_index(tmp_path / 'index.db'), is_global=True)
+    with lifecycle.ServingContext(config) as serving:
+        service = serving.watchers
+        service.start_corpus()
+        service.start_corpus()
+        assert [(row['reason'], row['workspace_count']) for row in _events()
+                if row['kind'] == 'watcher_deferred'] == [('index_rebuild', 1)]
+        assert not any(row['kind'] == 'watcher_failed' for row in _events())
+        corpus = service.snapshot()['corpus']
+        assert corpus['state'] == 'waiting' and corpus['waiting_for'] == 'index_rebuild'
+
+        applied[0] = True
+        service.start_corpus()
+        assert _event('watcher_started')['watch_count'] == 1
+        corpus = service.snapshot()['corpus']
+        assert corpus['state'] == 'active' and corpus['waiting_for'] is None
+
+
+def test_a_rebuild_in_progress_reports_its_latest_stage_until_it_ends(monkeypatch, tmp_path):
+    import io
+
+    from daecore import term
+
+    seen = []
+    with lifecycle.ServingContext(config_for_index(tmp_path / 'index.db')) as serving:
+        service = serving.watchers
+
+        def rebuild():
+            with term.Progress('Embedding texts', 8, stream=io.StringIO()) as bar:
+                bar.update(3)
+                seen.append(service.snapshot()['corpus']['index_rebuild'])
+            return True
+
+        monkeypatch.setattr(service._corpus_mutation, 'rebuild_all', rebuild)
+        assert service.rebuild_all() is True
+        (running,) = seen
+        assert (running['stage'], running['done'], running['total']) == ('Embedding texts', 3, 8)
+        assert isinstance(running['started_at'], float)
+        assert service.snapshot()['corpus']['index_rebuild'] is None
+
+
 def test_empty_watch_set_still_reports_failure_without_pending_roots(monkeypatch, tmp_path):
     _workspaces(tmp_path, [])
     monkeypatch.setattr(observers, 'Observer', PollingObserver)

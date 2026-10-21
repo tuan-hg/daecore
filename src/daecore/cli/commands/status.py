@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -296,6 +297,35 @@ def _render_recent_work(snapshot, stream, dot):
         term.step('warn', 'Some recent command records are unreadable', stream=stream)
 
 
+def _sync_label(snapshot, corpus, dot):
+    """Automatic sync, and why live sync is waiting when it is."""
+    if snapshot.sync.error:
+        return 'unavailable'
+    if not snapshot.sync.automatic:
+        return 'off'
+    if corpus.get('state') != 'waiting':
+        return 'on'
+    if corpus.get('waiting_for') == 'index_rebuild':
+        return f'on {dot} paused until the index rebuild finishes'
+    return f'on {dot} paused until the new settings apply'
+
+
+def _rebuild_label(rebuild, dot):
+    """The running installation-wide rebuild: its latest stage and start."""
+    parts = ['running']
+    stage = rebuild.get('stage')
+    if isinstance(stage, str) and stage:
+        stage = stage[:1].lower() + stage[1:]
+        done, total = rebuild.get('done'), rebuild.get('total')
+        if type(done) is int and type(total) is int and total > 0:
+            stage += f' {done:,} of {total:,}'
+        parts.append(stage)
+    started = rebuild.get('started_at')
+    if isinstance(started, int | float):
+        parts.append(f'started {term.format_ago(time.time() - started)}')
+    return f' {dot} '.join(parts)
+
+
 def render_status(snapshot, *, verbose=False, stream=None):
     stream = stream or sys.stdout
     dot = term.glyph('·', stream)
@@ -310,12 +340,15 @@ def render_status(snapshot, *, verbose=False, stream=None):
 
         device = re.sub(r'^GPU \d+: ', '', daemon.device).partition(' (UUID:')[0]
         compute = f'{device} {dot} {compute}'
+    corpus = (snapshot.live_updates or {}).get('corpus') or {}
+    rebuild = corpus.get('index_rebuild')
     term.panel('Installation', [
         ('state', _installation_state(snapshot).replace('·', dot)),
         ('last update', _last_outcome(snapshot, _LAST_UPDATE, never='none recorded', dot=dot)),
         ('last backup', _last_outcome(snapshot, _LAST_BACKUP, dot=dot,
                                       never=f'none yet {dot} daecore memory backup <path>')),
-        ('automatic sync', 'unavailable' if snapshot.sync.error else 'on' if snapshot.sync.automatic else 'off'),
+        ('automatic sync', _sync_label(snapshot, corpus, dot)),
+        *((('index rebuild', _rebuild_label(rebuild, dot)),) if isinstance(rebuild, dict) else ()),
         ('compute', compute),
         ('disk use', _disk_label(snapshot.resources.get('disk', {}), dot)),
     ], stream=stream)

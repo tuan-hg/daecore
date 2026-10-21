@@ -339,3 +339,28 @@ def test_deleted_non_admission_format_uses_a_read_only_report_lookup(watched_cor
     assert writes == [('ws-test', path)]
     assert reads and all(item['source_path'] == 'docs/data.csv' for item in reads)
     assert all(item['workspace_id'] == 'ws-test' for item in reads)
+
+
+def test_a_pending_refresh_or_restart_is_recorded_once_while_coverage_retries(monkeypatch):
+    from daecore.server import watch_events
+
+    events, pending = [], {'hard': True}
+    monkeypatch.setattr(watch_events, 'append_reindex_event', events.append)
+    monkeypatch.setattr('daecore.config.load_authority_document', lambda: object())
+    monkeypatch.setattr('daecore.config.validate_authority_document', lambda doc, registry: None)
+    monkeypatch.setattr('daecore.config.config_from_authority',
+                        lambda doc, registry=None: SimpleNamespace(authority_geometry_hash='served'))
+    monkeypatch.setattr('daecore.config.hard_refresh_required', lambda config: pending['hard'])
+    monkeypatch.setattr('daecore.config.project_corpus_plane', lambda config, requested: config)
+    monkeypatch.setattr(watch_routing, '_STAGED_ACTION', None)
+    served = SimpleNamespace(authority_geometry_hash='served')
+
+    for _ in range(3):
+        assert watch_routing.automatic_corpus_config(served, None) is None
+    assert [event['required_action'] for event in events] == ['daecore refresh']
+    pending['hard'] = False
+    assert watch_routing.automatic_corpus_config(served, None) is served
+    # A refresh that becomes due again later is a new pending state.
+    pending['hard'] = True
+    assert watch_routing.automatic_corpus_config(served, None) is None
+    assert [event['required_action'] for event in events] == ['daecore refresh', 'daecore refresh']

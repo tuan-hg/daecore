@@ -308,12 +308,16 @@ class LifecycleRail:
         self._transient = None
         self._settled = None
 
-    def complete_stage(self) -> None:
-        """Record a selected stage after its caller confirms completion."""
+    def complete_stage(self, *, timed: bool = True) -> None:
+        """Record a selected stage after its caller confirms completion.
+
+        ``timed=False`` leaves the time to the closing verdict, for a stage
+        that spans the whole run.
+        """
         label = self._settled
         if not label:
             return
-        elapsed = _fmt_secs(max(0.0, time.monotonic() - self._stage_started))
+        elapsed = _fmt_secs(max(0.0, time.monotonic() - self._stage_started)) if timed else None
         self._discard_active()
         step('ok', label, elapsed=elapsed, persistent=True, stream=self._s)
 
@@ -509,7 +513,7 @@ class ChildFlow:
             # through the ordinary terminal boundary, respecting other output.
             _emit_text(self._s, f'  {safe_text(label)}' + (f' {glyph("—", self._s)} {safe_text(detail)}' if detail else '') + '\n')
 
-    def complete_stage(self) -> None:
+    def complete_stage(self, *, timed: bool = True) -> None:
         """The parent owns completed major stages, not composed child work."""
 
     def finish(self, status: str, *, detail: str | None = None, title: str | None = None) -> None:

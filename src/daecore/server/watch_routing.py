@@ -11,6 +11,10 @@ from daecore.filesystem_walk import logical_relative_path
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events
 
+# The pending refresh or restart last recorded as staged. Coverage retries ask
+# again every few seconds while it waits, so each pending state is recorded once.
+_STAGED_ACTION: str | None = None
+
 
 def _pause_retains_corpus_work(pause) -> bool:
     """Retain events only when repairing policy will not rescan the corpus.
@@ -220,6 +224,7 @@ def automatic_corpus_config(config: Config, registry) -> Config | None:
     adopt a hard geometry edit or unrelated process settings.  Synthetic test
     configs carry no authority identity and retain their supplied behavior.
     """
+    global _STAGED_ACTION
     if getattr(config, 'authority_geometry_hash', None) is None:
         return config
 
@@ -238,14 +243,16 @@ def automatic_corpus_config(config: Config, registry) -> Config | None:
         requested.authority_geometry_hash != config.authority_geometry_hash
     )
     if served_hard_pending or daemon_reload_pending:
-        watch_events.append_reindex_event({
-            'kind': 'config_rebuild_staged',
-            'scope': '*',
-            'required_action': (
-                'daecore refresh' if served_hard_pending else 'daecore restart'
-            ),
-        })
+        action = 'daecore refresh' if served_hard_pending else 'daecore restart'
+        if action != _STAGED_ACTION:
+            _STAGED_ACTION = action
+            watch_events.append_reindex_event({
+                'kind': 'config_rebuild_staged',
+                'scope': '*',
+                'required_action': action,
+            })
         return None
+    _STAGED_ACTION = None
 
     from daecore.config import project_corpus_plane
 

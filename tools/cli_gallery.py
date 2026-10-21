@@ -147,13 +147,18 @@ def lifecycle():
 def update():
     from daecore.cli.commands.update import _update_receipt
 
-    for disabled in (False, True):
+    # Online, disabled, online with the index rebuild a new policy needs, and
+    # that rebuild held by a durable pause.
+    paused = ('paused', {'detail': "automatic configuration rebuild for '*' did not publish after 3 attempts",
+                         'required_action': 'run `daecore sync` to retry the cache-aware build'})
+    for disabled, rebuild in ((False, None), (True, None), (False, ('background', None)), (False, paused)):
         with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
             flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
             term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
             term.step('info', 'Verifying installation', stream=sys.stdout)
             _update_receipt('0.2.0', '0.2.0', '2m 40s', host_rc=0, restarted=not disabled,
-                            ok=True, flow=flow, source_refresh=True, remains_disabled=disabled)
+                            ok=True, flow=flow, source_refresh=True, remains_disabled=disabled,
+                            index_rebuild=rebuild)
             flow.finish('complete', title='Updated')
 
 
