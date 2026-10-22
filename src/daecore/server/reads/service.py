@@ -762,9 +762,12 @@ def execute_inspection(request: RetrievalRequest, *, show=None) -> RetrievalExec
 
 def execute_retrieval(request: RetrievalRequest) -> RetrievalExecution:
     if request.mode == 'search':
+        from daecore.time_utils import calendar
+
         # The CLI receives whole selected passages, including pending memory.
         # Only the MCP adapter packs evidence into a host context allowance.
-        return execute_search(request, bounded=False, result_limit=CLI_RESULT_LIMIT)
+        # Its dates are local days; the protocol payload keeps canonical times.
+        return execute_search(request, bounded=False, result_limit=CLI_RESULT_LIMIT, selection_calendar=calendar())
     return execute_inspection(request)
 
 

@@ -44,6 +44,28 @@ def indexed(configured):
     return configured
 
 
+def test_health_shows_its_index_and_fault_times_in_the_request_calendar(indexed, monkeypatch):
+    from datetime import timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+    from daecore.observability import rolling
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    with closing(connections.open_db(indexed.index_path)) as conn:
+        metadata.set_meta(conn, 'indexed_at', '1700000000')
+        conn.commit()
+    monkeypatch.setattr(rolling.time, 'time', lambda: 1700000600.5)
+    rolling.FAULTS.record('provider_fault')
+    packet, _readiness = surfaces(telemetry=True)
+    # Stored as epoch seconds; shown to the second with the offset then in force.
+    assert packet['index']['indexed_at'] == '2023-11-14T17:13:20-05:00'
+    assert packet['faults']['last_at'] == '2023-11-14T17:23:20-05:00'
+    # The resource agents read for index inventory shows the same time.
+    assert json.loads(application.resource_index_stats())['indexed_at'] == '2023-11-14T17:13:20-05:00'
+
+
 @pytest.mark.parametrize('provenance', ['unconfigured', 'pending-candidate', 'corrupt'])
 def test_profile_provenance_is_not_confused_with_a_provider_fault(indexed, monkeypatch, provenance):
     monkeypatch.setattr(profile, 'active_profile', lambda: ActiveProfile(FLOOR_PROFILE, provenance, None, 'Profile provenance detail'))
@@ -135,7 +157,7 @@ def test_index_statistics_failure_uses_the_current_response_contract(configured,
         raise OSError('index is unreadable')
     monkeypatch.setattr(profiles, 'read_index_profile', unreadable)
     result = json.loads(application.resource_index_stats())
-    assert result['schema_version'] == 2 and result['capacity'] is None
+    assert result['schema_version'] == 3 and result['capacity'] is None
     assert result['error'] == 'index is unreadable'
     assert 'scale_status' not in result and 'scale_notice' not in result
 

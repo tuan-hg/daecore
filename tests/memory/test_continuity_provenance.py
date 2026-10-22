@@ -120,13 +120,16 @@ def test_the_rendered_sentence_is_descriptive_and_names_no_source() -> None:
         assert 'source' not in sentence.replace('sources', '')
 
 
-@pytest.mark.parametrize('first_seen', ['2026-01-02T03:04:05Z', '2026-01-02T03:04:05.250000Z'])
-def test_valid_sightings_render_as_stored_through_the_utc_calendar(first_seen) -> None:
-    from daecore.time_utils import UTC_CALENDAR
+def test_sightings_show_through_the_renderer_given_and_as_stored_without_one() -> None:
+    from datetime import timedelta, timezone
 
-    # Valid provenance holds its times in canonical form, so their exact UTC rendering repeats them.
-    provenance = {**GOOD, 'first_seen_at': first_seen}
+    from daecore.local_zone import tzinfo_zone
+    from daecore.time_utils import LocalCalendar
+
+    provenance = {**GOOD, 'first_seen_at': '2026-01-02T03:04:05.250000Z'}
     assert validate_continuity_provenance(provenance) == provenance
-    shown = describe_continuity_provenance(
-        provenance, converted=True, show=lambda instant: UTC_CALENDAR.show(instant, exact=True))
-    assert shown == describe_continuity_provenance(provenance, converted=True)
+    local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    assert 'first seen 2026-01-01T22:04:05-05:00, last seen 2026-05-06T02:08:09-05:00.' in (
+        describe_continuity_provenance(provenance, converted=True, show=local.show))
+    assert 'first seen 2026-01-02T03:04:05.250000Z, last seen 2026-05-06T07:08:09Z.' in (
+        describe_continuity_provenance(provenance, converted=True))

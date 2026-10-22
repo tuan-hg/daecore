@@ -32,6 +32,7 @@ from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.dating import (
     STORED_BASIS_SQL,
     dated_sql,
+    day_placement,
     passage_basis,
     sort_key_sql,
 )
@@ -48,7 +49,7 @@ from daecore.storage.index.text_match import (
     MatchSpan,
     TextMatcher,
 )
-from daecore.time_utils import sortable_time
+from daecore.time_utils import UTC_CALENDAR, Calendar, sortable_time
 
 STATS_PROGRESS_OPS = 1_000
 ORDERS = ('newest_first', 'oldest_first')
@@ -348,11 +349,12 @@ class _Lane:
 
 def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selection, policy_snapshot,
                     cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS,
-                    count_totals: bool = False) -> ExactPage:
+                    count_totals: bool = False, calendar: Calendar = UTC_CALENDAR) -> ExactPage:
     """One detached page at the common confirmed frontier of all active lanes.
 
     ``count_totals`` also counts the whole population in the same snapshot and
-    clock, with fetch_stats' engine: exact counts, or why there are none.
+    clock, with fetch_stats' engine: exact counts, or why there are none. A
+    passage dated only by its day sorts at its midnight in ``calendar``.
     """
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
@@ -360,11 +362,15 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
     from daecore.storage.index.payloads import hydrate_text_rows
 
     filters = request.population
-    # A date selection binds through its outer bounds; under the UTC calendar
-    # those identify it, as each date is one whole UTC day.
     predicates = {item.name: plain_filter(getattr(filters, item.name)) for item in fields(filters)
                   if item.name not in ('public', 'query', 'recorded', 'contributed')}
     predicates['query'] = [filters.query.text, filters.query.mode] if filters.query else None
+    # A date selection binds by its dates and spans: around a skipped day or a
+    # clamped range, different dates can share the same outer bounds.
+    for name in ('recorded', 'contributed'):
+        dates = getattr(filters, name)
+        predicates[name] = None if dates is None else [
+            [None if day is None else day.isoformat() for day in dates.days], plain_filter(dates.spans)]
     binding = digest([predicates, request.order, selection.workspace_ids])
     decoded = decode_cursor(cursor, kind='browse', frozen_time=True, undated=True)
     if decoded and decoded['request'] != binding:
@@ -410,7 +416,7 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
                 def corpus_fetch(position, size):
                     return _corpus_rows(snapshot.searcher, selection, filters, order=request.order,
                                         after=(position.sort_at, position.id) if position else None,
-                                        limit=size, membership=membership)
+                                        limit=size, membership=membership, calendar=calendar)
 
                 def corpus_project(rows):
                     # Text is read as rows are consumed, so a scan that stops
@@ -690,13 +696,14 @@ def _corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]
     return clauses, params
 
 
-def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tuple[str, str] | None, limit: int | None, membership: bytes | None = None):
+def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tuple[str, str] | None, limit: int | None, membership: bytes | None = None,
+                 calendar: Calendar = UTC_CALENDAR):
     """Ordered passage rows whose text the caller reads with ``hydrate_text_rows``."""
     conn = searcher.conn
     direction = 'DESC' if order == 'newest_first' else 'ASC'
     # A passage orders by its own date, else its document's date; one known
     # only by when its revision was first indexed comes after every date.
-    key = sort_key_sql('c', descending=direction == 'DESC')
+    key = sort_key_sql('c', descending=direction == 'DESC', calendar=calendar)
     clauses, predicate_params = _corpus_predicate(filters, selection)
     params: list[Any] = [*predicate_params]
     if after is not None:
@@ -714,15 +721,16 @@ def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tu
     if limit is not None:
         page_sql += ' LIMIT ?'
         params.append(limit)
-    return conn.execute(
-        f'WITH page AS MATERIALIZED ({page_sql}) '
-        'SELECT c.id, c.content_ref, c.header_length, c.source, c.source_path, c.section_path, c.workspace_id, '
-        'c.content_types, c.facet_posteriors, c.classifier_version, c.tau_version, c.corpus_state, '
-        'page.timeline_at, page.timeline_basis, page.timeline_precision, page.recorded_key, '
-        f"{STORED_BASIS_SQL.format(alias='c')} AS stored_basis FROM page JOIN chunks c ON c.id = page.id "
-        f'ORDER BY page.recorded_key {direction}, page.id {direction}',
-        tuple(params),
-    ).fetchall()
+    with day_placement(conn, calendar):
+        return conn.execute(
+            f'WITH page AS MATERIALIZED ({page_sql}) '
+            'SELECT c.id, c.content_ref, c.header_length, c.source, c.source_path, c.section_path, c.workspace_id, '
+            'c.content_types, c.facet_posteriors, c.classifier_version, c.tau_version, c.corpus_state, '
+            'page.timeline_at, page.timeline_basis, page.timeline_precision, page.recorded_key, '
+            f"{STORED_BASIS_SQL.format(alias='c')} AS stored_basis FROM page JOIN chunks c ON c.id = page.id "
+            f'ORDER BY page.recorded_key {direction}, page.id {direction}',
+            tuple(params),
+        ).fetchall()
 
 
 class _Snapshot:

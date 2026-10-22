@@ -735,7 +735,7 @@ def test_whole_second_record_times_are_inside_their_day_and_ordered(population):
                 workspaces='all', order='oldest_first')
 
     assert [item['id'] for item in day['items']] == [shown(whole.id), shown(later.id)]
-    assert day['items'][0]['recorded_at'] == '2026-01-05T23:59:59Z'
+    assert day['items'][0]['recorded_at'] == '2026-01-05T23:59:59+00:00'
 
 
 def test_a_deadline_on_a_whole_second_is_compared_as_a_time_not_as_text(monkeypatch):

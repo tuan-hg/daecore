@@ -23,6 +23,7 @@ from typing import Any, TypedDict
 from daecore.memory.records.contracts import forgotten_count
 from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reads.dating import passage_basis
+from daecore.time_utils import UTC_CALENDAR
 
 _ENVELOPE = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
 _MEMORY_SECTIONS = ('events', 'delivered_queries', 'scores', 'lineage', 'lifecycle', 'hashes', 'bodies', 'provenance')
@@ -31,6 +32,22 @@ _STATS_SECTIONS = ('attribution', 'classification', 'citations', 'facets', 'link
 _SCORE_FIELDS = ('facet_posteriors', 'facet_confidence', 'classifier_version', 'tau_version',
                  'content_types', 'content_type', 'declared_types', 'declared_by', 'classification')
 _CITATION_FIELDS = ('edge_id', 'target_id', 'source_quote', 'source_span', 'target_quote', 'target_span', 'at')
+# The times Daecore wrote in an inspection view, as key paths; '[]' steps into every list item. A
+# source's own stamps (a passage's dates, a record's stored metadata) are absent, so they stay as written.
+_WRITTEN_TIMES = (
+    ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),
+    ('citations', '[]', 'at'), ('notes', '[]', 'at'), ('notes', '[]', 'citations', '[]', 'at'),
+    ('events', 'rows', '[]', 'created_at'), ('delivered_queries', 'rows', '[]', 'created_at'),
+    # The citations an event keeps whole: one since removed, a past note version's, a correction reason's.
+    ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
+    ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),
+    ('events', 'rows', '[]', 'metadata', 'reason_citations', '[]', 'at'),
+    ('lifecycle', 'dormant_at'), ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'),
+    ('lifecycle', 'last_credited_at'), ('lineage', 'correction', 'at'), ('lineage', 'authors', '[]', 'at'),
+    ('lineage', 'predecessors', '[]', 'invalid_at'), ('lineage', 'archived_notes', '[]', 'at'),
+    ('lineage', 'archived_notes', '[]', 'citations', '[]', 'at'),
+    ('provenance', 'continuity', 'first_seen_at'), ('provenance', 'continuity', 'last_seen_at'),
+)
 
 
 @dataclass(frozen=True)
@@ -227,6 +244,37 @@ def _non_null(value: dict, fields) -> dict:
     return {key: value[key] for key in fields if value.get(key) is not None}
 
 
+def _shown_times(view: dict, calendar) -> dict:
+    """A copy of ``view`` with each time Daecore wrote shown by ``calendar``."""
+    from daecore.time_utils import parse_time
+
+    def show(node, path):
+        key, rest = path[0], path[1:]
+        if key == '[]':
+            for item in node if isinstance(node, list) else ():
+                show(item, rest)
+        elif isinstance(node, dict) and key in node:
+            if rest:
+                show(node[key], rest)
+            elif isinstance(node[key], str) and (instant := parse_time(node[key])) is not None:
+                node[key] = calendar.show(instant)
+
+    view = deepcopy(view)
+    for path in _WRITTEN_TIMES:
+        show(view, path)
+    return view
+
+
+def _same_second(first: str | None, second: str | None, calendar) -> bool:
+    """Whether two stored times show as the same second in ``calendar``."""
+    from daecore.time_utils import parse_time
+
+    first_at, second_at = parse_time(first), parse_time(second)
+    if first_at is None or second_at is None:
+        return first == second
+    return calendar.show(first_at) == calendar.show(second_at)
+
+
 def _sections(view: dict, sections: dict, include: frozenset[str], *, counts: dict | None = None) -> None:
     more = {}
     for name, value in sections.items():
@@ -292,17 +340,17 @@ def _events(section: dict, *, notes: list[dict], citations: list[dict]) -> dict:
     return {**section, 'rows': rows}
 
 
-def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtras) -> dict:
+def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtras, calendar) -> dict:
     record = payload['record']
     owned = record['id'].startswith('mem_')
     view = {**_non_null(record, ('id', 'content', 'created_at')),
             **({'origin_workspaces': list(extras.origin_workspaces)} if extras.origin_workspaces else {}),
             'roles': inspection_roles(payload)}
-    # Shown only when corrections carried an earlier claim than the record itself.
-    if record.get('first_recorded_at') not in (None, record.get('created_at')):
-        view['first_recorded_at'] = record['first_recorded_at']
-    if record.get('updated_at') is not None and record['updated_at'] != record.get('created_at'):
-        view['updated_at'] = record['updated_at']
+    # Shown only when corrections carried an earlier claim than the record itself, and like the
+    # update time, only when it shows a different second than the creation time.
+    for key in ('first_recorded_at', 'updated_at'):
+        if record.get(key) is not None and not _same_second(record[key], record.get('created_at'), calendar):
+            view[key] = record[key]
     if owned:
         creator = _known_creator({'client': extras.creator_client, 'model': extras.creator_model})
         if creator:
@@ -420,7 +468,10 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
     return view
 
 
-def inspection_view(packet: dict, *, include: frozenset[str], extras: InspectionExtras) -> dict:
+def inspection_view(packet: dict, *, include: frozenset[str], extras: InspectionExtras, calendar=None) -> dict:
+    """The inspection's default view with the sections included, the times Daecore wrote shown by
+    ``calendar`` (UTC by default) once the duplicate checks have compared their stored values."""
+    calendar = calendar or UTC_CALENDAR
     if not packet['ok']:
         return deepcopy(packet)
     payload = packet['inspection']
@@ -438,8 +489,9 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
             view['continuation'] = payload['continuation']
         return _result(packet, view, DocumentPageView)
     if 'record' in payload:
-        return _result(packet, _memory_view(payload, include, extras), MemoryInspectionView)
-    return _result(packet, _passage_view(payload, include, extras), PassageInspectionView)
+        return _result(packet, _shown_times(_memory_view(payload, include, extras, calendar), calendar),
+                       MemoryInspectionView)
+    return _result(packet, _shown_times(_passage_view(payload, include, extras), calendar), PassageInspectionView)
 
 
 def _population(packet: dict) -> dict:

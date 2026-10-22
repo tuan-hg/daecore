@@ -41,7 +41,7 @@ def test_browse_sorts_filters_and_names_the_source_date(mirror):
     page = rendered(tools['browse'](order='oldest_first', filters={'id_prefix': ['mem_', 'imp_']}))
     assert [item['id'] for item in page['items']] == [shown(record.id), shown(local.id)]
     first = page['items'][0]
-    assert first['recorded_at'] == '2026-09-05T10:00:00Z' and first['time_basis'] == 'source_written'
+    assert first['recorded_at'] == '2026-09-05T10:00:00+00:00' and first['time_basis'] == 'source_written'
     selected = rendered(tools['browse'](filters={'id_prefix': ['imp_'], 'recorded_from': '2026-09-05',
                                                 'recorded_to': '2026-09-05'}, include=['totals']))
     assert [item['id'] for item in selected['items']] == [shown(record.id)]
@@ -68,14 +68,52 @@ def test_recall_filters_and_shows_the_source_date(mirror):
     result = rendered(tools['recall']('Source clock', id_prefix=['imp_'],
                                      recorded_from='2026-09-05', recorded_to='2026-09-05'))
     assert [item['id'] for item in result.get('items', [])] == [shown(record.id)], result
-    assert result['items'][0]['recorded_at'] == '2026-09-05T10:00:00Z'
+    assert result['items'][0]['recorded_at'] == '2026-09-05T10:00:00+00:00'
     assert result['items'][0]['time_basis'] == 'source_written'
+    # The daemon's protocol payload keeps canonical times.
     wire = execute_retrieval(RetrievalRequest.search('Source clock', id_prefix=['imp_'],
                                                     recorded_from='2026-09-05', recorded_to='2026-09-05')).response.items[0]
     assert wire['created_at'].startswith('2026-10-21')
     assert wire['recorded_at'] == '2026-09-05T10:00:00Z' and wire['time_basis'] == 'source_written'
     outside = rendered(tools['recall']('Source clock', id_prefix=['imp_'], recorded_from='2026-10-21'))
     assert outside['outcome'] == 'empty' and not outside.get('items') and not outside.get('pending')
+
+
+def test_every_reader_selects_the_local_day_of_an_evening_source_time(mirror, monkeypatch):
+    from datetime import timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+    from daecore.retrieval.contracts import RetrievalRequest
+    from daecore.server.reads.service import execute_retrieval
+
+    tools, base, store, record = mirror
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    # Written at 22:00 on September 4 there, which is September 5 in UTC.
+    record.metadata[SOURCE_WRITTEN_AT_KEY] = '2026-09-05T03:00:00Z'
+    set_exact_record_state(store, [record])
+    evening, morning = {'recorded_from': '2026-09-04', 'recorded_to': '2026-09-04'}, {'recorded_from': '2026-09-05'}
+    # Before indexing, recall's just-saved check finds it; browse and statistics read the store.
+    assert [item['id'] for item in rendered(tools['recall']('Source clock', id_prefix=['imp_'], **evening))
+            .get('pending', [])] == [shown(record.id)]
+    assert not rendered(tools['recall']('Source clock', id_prefix=['imp_'], **morning)).get('pending')
+    page = rendered(tools['browse'](filters={'id_prefix': ['imp_'], **evening}, include=['totals']))
+    assert [item['id'] for item in page['items']] == [shown(record.id)]
+    assert page['items'][0]['recorded_at'] == '2026-09-04T22:00:00-05:00'
+    assert page['totals'] == rendered(tools['fetch_stats'](filters={'id_prefix': ['imp_'], **evening}))['totals']
+    assert rendered(tools['browse'](filters={'id_prefix': ['imp_'], **morning}))['outcome'] == 'empty'
+    with closing(connections.open_db(base)) as conn:
+        index_projection.project_record(conn, record, [1., 0., 0.], consent=consent_state())
+        conn.commit()
+    # Indexed, recall ranks it under the same day, and the CLI's search selects that day too while its
+    # protocol payload keeps the canonical time.
+    ranked = rendered(tools['recall']('Source clock', id_prefix=['imp_'], **evening))
+    assert [item['id'] for item in ranked.get('items', [])] == [shown(record.id)], ranked
+    assert ranked['items'][0]['recorded_at'] == '2026-09-04T22:00:00-05:00'
+    wire = execute_retrieval(RetrievalRequest.search('Source clock', id_prefix=['imp_'], **evening)).response
+    assert [item['recorded_at'] for item in wire.items] == ['2026-09-05T03:00:00Z']
+    assert not execute_retrieval(RetrievalRequest.search('Source clock', id_prefix=['imp_'], **morning)).response.items
 
 
 def test_pending_imports_use_the_same_date_filter(mirror):
@@ -87,13 +125,14 @@ def test_pending_imports_use_the_same_date_filter(mirror):
     assert not outside.get('pending')
 
 
-def test_source_dates_are_filtered_on_their_utc_day(mirror):
+def test_source_dates_are_filtered_by_their_instant_not_their_written_day(mirror):
     tools, _base, store, record = mirror
+    # Written on September 5 at +05:30, which is September 4 in the tests' UTC calendar.
     record.metadata[SOURCE_WRITTEN_AT_KEY] = '2026-09-05T01:30:00+05:30'
     set_exact_record_state(store, [record])
     result = rendered(tools['browse'](filters={'id_prefix': ['imp_'], 'recorded_from': '2026-09-04',
                                               'recorded_to': '2026-09-04'}))
-    assert result['items'][0]['recorded_at'] == '2026-09-04T20:00:00Z'
+    assert result['items'][0]['recorded_at'] == '2026-09-04T20:00:00+00:00'
     assert result['items'][0]['time_basis'] == 'source_written'
     pending = rendered(tools['recall']('Source clock', id_prefix=['imp_'],
                                       recorded_from='2026-09-04', recorded_to='2026-09-04'))
@@ -105,7 +144,7 @@ def test_a_missing_source_stamp_is_not_presented_as_source_written(mirror):
     record.metadata.pop(SOURCE_WRITTEN_AT_KEY)
     set_exact_record_state(store, [record])
     result = rendered(tools['browse'](filters={'id_prefix': ['imp_']}))
-    assert result['items'][0]['recorded_at'] == '2026-10-21T00:00:00Z'
+    assert result['items'][0]['recorded_at'] == '2026-10-21T00:00:00+00:00'
     assert result['items'][0]['time_basis'] == 'recorded'
 
 

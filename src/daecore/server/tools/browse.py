@@ -127,8 +127,8 @@ def browse(
         '`created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; '
         '`contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. '
         '`source_provider`: an exact provider such as `codex`, for imported memory. `recorded_from` / '
-        '`recorded_to`: inclusive YYYY-MM-DD dates; owned memory when saved, imports when their text was '
-        "written, passages by their document date (undated passages fall outside). `facet`, with `strict` (default "
+        '`recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was '
+        "written, passages by document date (undated ones fall outside). `facet`, with `strict` (default "
         "true: the current classifier's contract cut, which only records it scored can pass; false: the "
         'broader stored labels). `scored`: whether the current classifier scored the record; with a `facet`, '
         'false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or '
@@ -223,7 +223,7 @@ def browse(
         page = read_exact_page(
             request, searcher=searcher, memory_backend=store.backend if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,
-            count_totals='totals' in sections,
+            count_totals='totals' in sections, calendar=calendar,
         )
     except (PageError, FilterError) as exc:
         return failed(exc.code, str(exc))

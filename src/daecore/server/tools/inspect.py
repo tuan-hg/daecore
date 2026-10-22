@@ -148,7 +148,7 @@ def inspect(
 
             calendar = process_calendar()
             payload = execute_inspection(
-                request, show=lambda instant: calendar.show(instant, exact=True),
+                request, show=calendar.show,
             ).response.inspection or {}
             extras = read_inspection_extras(payload, serving=get_context())
             hits = 1
@@ -183,7 +183,7 @@ def inspect(
         unread = (payload.get('delivered_queries') or {}).get('unavailable') is True
         result = inspection_result(outcome='served', duration_ms=elapsed_ms, inspection=payload,
                                    notices=tool_notices(['delivered_queries_unavailable']) if unread else ())
-        result.view = ReplyView(include=sections, inspection=extras)
+        result.view = ReplyView(include=sections, inspection=extras, calendar=calendar)
         try:
             pager.pack(result)
         except PageError as exc:

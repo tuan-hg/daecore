@@ -153,11 +153,11 @@ def recall(
         'memory, `imp_` imported memory, `corp_` source passages.'
     ))] = ID_PREFIXES,
     recorded_from: Annotated[str | None, Field(description=(
-        'Inclusive YYYY-MM-DD UTC day: owned memory by when saved, imported text by its source write time, '
+        'Inclusive YYYY-MM-DD local day: owned memory by when saved, imported text by its source write time, '
         "passages by their own or document date; undated passages fall outside. Null for none."
     ))] = None,
     recorded_to: Annotated[str | None, Field(description=(
-        'Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or before it, read as `recorded_from` is. '
+        'Inclusive YYYY-MM-DD local day: rank only evidence dated on or before it, read as `recorded_from` is. '
         'Null for none.'
     ))] = None,
     ctx: Context | None = None,
@@ -176,7 +176,7 @@ def recall(
     imported memory, `corp_` source passage), `content`, `source_path`,
     `section_path` and, when not the reply's, its `workspace`; `origin_workspaces`
     names the several that saved one memory's text. A
-    memory adds its UTC `recorded_at` (when saved or an import's text written,
+    memory adds its local `recorded_at` (when saved or an import's text written,
     per `time_basis`); a replacement adds `first_recorded_at`.
     `shortened` with `original_chars` marks a passage cut to
     fit (inspect reads it whole); `below_relevance_threshold` a weak match.
@@ -472,8 +472,11 @@ def recent_context(
     from daecore.server.scoping import current_selection, load_registry_or_none
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, ReadPoolUnavailable
     from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
+    from daecore.time_utils import calendar as process_calendar
 
     started = time.perf_counter()
+    # One calendar shows this request's times.
+    calendar = process_calendar()
 
     def failed(code: str, message: str):
         return PendingToolResult(activity_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
@@ -513,6 +516,7 @@ def recent_context(
         return failed('retrieval_busy', str(exc))
     except Exception:  # noqa: BLE001 - any storage failure is a structured refusal, never empty activity
         return failed('activity_unavailable', 'recent activity could not be read; run daecore doctor')
-    return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000),
+    return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000,
+                                             calendar=calendar),
                              audit={'records_read': len(page['items'])},
                              view=reply_view('current', selection.workspace_ids))

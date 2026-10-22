@@ -116,6 +116,8 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     assert lifecycle['policy_id'] == 'owned-lifecycle'
     assert 'stored dormancy boundary' in lifecycle['attention_reason']
     assert 'short-term automatically' in lifecycle['tier_reason']
+    # Promotion counts UTC days, whatever calendar shows the times.
+    assert 'distinct UTC day(s)' in lifecycle['tier_reason']
     assert 'created' in lifecycle['basis_reason']
     assert payload['delivered_queries'] == {
         'total': 0,

@@ -163,6 +163,8 @@ dev = [
     # Hypothesis drives generated-input tests where it adds meaningful
     # invariant coverage; it is not a quota for every module.
     "hypothesis>=6.110",
+    # Calendar tests pin named zones; Windows has no system zone database.
+    "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [project.urls]

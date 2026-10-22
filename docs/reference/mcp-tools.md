@@ -437,7 +437,7 @@ or what to fix.
         }
       ],
       "default": null,
-      "description": "An omitted key restricts nothing. `id_prefix`: a nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. `source_provider`: an exact provider such as `codex`, for imported memory. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD dates; owned memory when saved, imports when their text was written, passages by their document date (undated passages fall outside). `facet`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `facet`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; null or blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true adds passages of archived documents (an `archive` or `archived` folder, configuration, or an opening status such as Superseded), each marked `archived: true`."
+      "description": "An omitted key restricts nothing. `id_prefix`: a nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. `source_provider`: an exact provider such as `codex`, for imported memory. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `facet`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `facet`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; null or blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true adds passages of archived documents (an `archive` or `archived` folder, configuration, or an opening status such as Superseded), each marked `archived: true`."
     },
     "include": {
       "anyOf": [
@@ -1307,7 +1307,7 @@ exact words and dates), `recent_context` (recent activity),
 imported memory, `corp_` source passage), `content`, `source_path`,
 `section_path` and, when not the reply's, its `workspace`; `origin_workspaces`
 names the several that saved one memory's text. A
-memory adds its UTC `recorded_at` (when saved or an import's text written,
+memory adds its local `recorded_at` (when saved or an import's text written,
 per `time_basis`); a replacement adds `first_recorded_at`.
 `shortened` with `original_chars` marks a passage cut to
 fit (inspect reads it whole); `below_relevance_threshold` a weak match.
@@ -1380,7 +1380,7 @@ Errors say whether to retry or what to fix.
         }
       ],
       "default": null,
-      "description": "Inclusive YYYY-MM-DD UTC day: owned memory by when saved, imported text by its source write time, passages by their own or document date; undated passages fall outside. Null for none."
+      "description": "Inclusive YYYY-MM-DD local day: owned memory by when saved, imported text by its source write time, passages by their own or document date; undated passages fall outside. Null for none."
     },
     "recorded_to": {
       "anyOf": [
@@ -1392,7 +1392,7 @@ Errors say whether to retry or what to fix.
         }
       ],
       "default": null,
-      "description": "Inclusive YYYY-MM-DD UTC day: rank only evidence dated on or before it, read as `recorded_from` is. Null for none."
+      "description": "Inclusive YYYY-MM-DD local day: rank only evidence dated on or before it, read as `recorded_from` is. Null for none."
     },
     "workspaces": {
       "anyOf": [

@@ -198,6 +198,11 @@ def resource_capabilities() -> str:
         ],
         "posture_semantics": catalog.pop("posture_semantics"),
         "health_scope": catalog.pop("health_scope"),
+        "times": (
+            "Times Daecore wrote show this machine's local time with the offset then in force, to the "
+            "second; YYYY-MM-DD filters select local calendar days, 1601-01-03 through 9999-12-28; times "
+            "and dates a source wrote show as written; everything is stored in UTC."
+        ),
         "constitution_identity": constitution_identity(),
         # The instruction block carries only the constitution's procedure; a host
         # without persistent instructions reads the complete text here.
@@ -250,6 +255,7 @@ def resource_index_stats() -> str:
     """Read-only SQLite index statistics for agent inventory checks."""
     from daecore.retrieval.capacity import assess_capacity
     from daecore.security.lock_state import assert_unlocked
+    from daecore.time_utils import calendar, shown_epoch
 
     assert_unlocked()
     config = get_context().config()
@@ -257,7 +263,7 @@ def resource_index_stats() -> str:
         profile = profiles.read_index_profile(config.index_path)
     except Exception as exc:  # noqa: BLE001 — resources stay readable diagnostics.
         payload = {
-            'schema_version': 2,
+            'schema_version': 3,
             'index_path': str(config.index_path),
             'resolved_index_path': str(config.index_path),
             'generation': None,
@@ -283,7 +289,7 @@ def resource_index_stats() -> str:
 
     capacity = assess_capacity(profile.chunk_count, observation=get_context().search_capacity())
     payload = {
-        'schema_version': 2,
+        'schema_version': 3,
         'index_path': str(config.index_path),
         'resolved_index_path': str(resolved_index_path),
         'generation': profile.generation,
@@ -298,7 +304,8 @@ def resource_index_stats() -> str:
             'rrf_k': RRF_K_DEFAULT,
         },
         'schema': profile.schema_version,
-        'indexed_at': profile.indexed_at,
+        # When the index last finished, as an agent's replies show times.
+        'indexed_at': shown_epoch(profile.indexed_at, calendar()),
         'last_index_duration_ms': profile.last_index_duration_ms,
         'source_counts': profile.source_counts,
         'capacity': capacity.as_dict(),

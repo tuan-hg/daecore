@@ -77,6 +77,32 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
     assert plan.direct_match_count == len(expected_ids) and plan.historical_count == 0
 
 
+def test_a_forget_date_filter_selects_local_days_as_browse_does(population, monkeypatch):
+    from datetime import timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+
+    config, store = population
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    # Saved at 21:30 on August 28 there, which is August 29 in UTC.
+    saved = datetime(2026, 8, 29, 2, 30, tzinfo=UTC)
+    evening = make_record('saved in the evening there', created_at=saved, updated_at=saved,
+                          dormant_at=datetime(2100, 1, 1, tzinfo=UTC))
+    store.backend.commit_record_events([evening], [MemoryEvent(record_id=evening.id, event_type='created',
+                                                               created_at=saved, metadata={})])
+    filters = {'recorded_from': '2026-08-28', 'recorded_to': '2026-08-28'}
+    compiled = compile_filters({'id_prefix': ['mem_'], **filters}, resolve_workspace=lambda value: value,
+                               calendar=local)
+    deps = dict(searcher=None, memory_backend=store.backend, selection=CorpusWorkspaceSelection.pinned(),
+                policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
+    assert {match.id for match in read_exact_page(browse_request(compiled), **deps).matches} == {evening.id}
+    assert set(plan_forget(config, filters=filters, now=_NOW).record_ids) == {evening.id}
+    with pytest.raises(ForgetError, match='no owned memory matches'):
+        plan_forget(config, filters={'recorded_from': '2026-08-29', 'recorded_to': '2026-08-29'}, now=_NOW)
+
+
 def test_a_stored_tier_this_version_cannot_read_belongs_to_neither_tier(population):
     """A retired pin is neither short nor long, so a tier erasure refuses rather than choose."""
     config, store = population

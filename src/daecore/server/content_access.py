@@ -201,6 +201,10 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
         watcher.assert_recall_allowed()
     except Exception as exc:  # Fail closed even if the integrity module cannot load.
         if breach_error_type is not None and isinstance(exc, breach_error_type):
+            from daecore.time_utils import calendar, parse_time
+
+            # Raised before any tool body runs, so the refusal shows its time itself.
+            detected = parse_time(exc.state.detected_at)
             raise MCPError(
                 code=MCP_TOOL_CONFIG_ERROR_CODE,
                 message=(
@@ -212,7 +216,7 @@ def _assert_recall_breach_gate(tool_name: str) -> None:
                     'breach_active': True,
                     'kind': exc.state.kind,
                     'stream': exc.state.stream,
-                    'detected_at': exc.state.detected_at,
+                    'detected_at': exc.state.detected_at if detected is None else calendar().show(detected),
                 },
             ) from exc
         raise MCPError(

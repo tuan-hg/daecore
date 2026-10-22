@@ -11,6 +11,7 @@ from daecore.time_utils import (
     format_seconds,
     leading_instant,
     parse_time,
+    shown_epoch,
     utc_instant,
 )
 
@@ -37,11 +38,17 @@ def test_a_compact_time_is_utc_cut_to_whole_seconds():
 def test_the_utc_calendar_shows_stored_times_and_selects_whole_utc_days():
     saved = datetime(2026, 10, 21, 23, 52, 9, 123456, tzinfo=UTC)
     assert UTC_CALENDAR.show(saved) == '2026-10-21T23:52:09Z'
-    assert UTC_CALENDAR.show(saved, exact=True) == '2026-10-21T23:52:09.123456Z'
     # One span of whole UTC days, inclusive at stored precision; an open end stays open.
     assert UTC_CALENDAR.select(date(2026, 10, 20), date(2026, 10, 21)) == DateSelection(
         (date(2026, 10, 20), date(2026, 10, 21)), (('2026-10-20T00:00:00.000000Z', '2026-10-21T23:59:59.999999Z'),))
     assert UTC_CALENDAR.select(None, date(2026, 10, 21)).spans == ((None, '2026-10-21T23:59:59.999999Z'),)
+
+
+def test_a_stored_epoch_shows_as_its_instant_or_as_unknown():
+    assert shown_epoch(1792626729.5, UTC_CALENDAR) == shown_epoch('1792626729', UTC_CALENDAR) == '2026-10-21T23:52:09Z'
+    # Text that is not a number, or a number no time can name, is unknown rather than an error.
+    for stored in (None, 'bad', 'nan', 'inf', '-inf', '1e100', 1e12, -1e12):
+        assert shown_epoch(stored, UTC_CALENDAR) is None, stored
 
 
 def test_a_date_selection_tests_and_renders_its_spans():
@@ -69,6 +76,14 @@ def test_a_filter_date_is_a_canonical_ascii_calendar_date(written):
     with pytest.raises(ValueError):
         civil_date(written)
     assert civil_date('2026-10-05') == date(2026, 10, 5) and civil_date(None) is None
+
+
+@pytest.mark.parametrize('written', ['1601-01-02', '1500-06-01', '0001-01-01', '9999-12-29', '9999-12-31'])
+def test_a_filter_date_falls_where_every_system_can_bound_its_local_day(written):
+    # Windows converts from 1601, and a local day's bounds need the day either side.
+    with pytest.raises(ValueError, match='from 1601-01-03 through 9999-12-28'):
+        civil_date(written)
+    assert (civil_date('1601-01-03'), civil_date('9999-12-28')) == (date(1601, 1, 3), date(9999, 12, 28))
 
 
 def test_parse_time_rejects_unprovable_values():

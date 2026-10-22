@@ -236,9 +236,10 @@ documents require `filters.archived: true`.
 memory when its section's text was written (`source_written`), and a passage its
 own or its document's date. A passage without such a date shows `first_indexed`,
 sorts last in both directions and falls outside date bounds. A date known only
-to the day carries `time_precision: "day"`. Recall, browse and statistics use
-the same inclusive UTC-day bounds, `recorded_from` and `recorded_to`; those
-bounds belong inside `filters` for the exact tools. Dates mentioned in a
+to the day carries `time_precision: "day"` and sorts at its local midnight.
+Recall, browse and statistics use the same inclusive local-day bounds,
+`recorded_from` and `recorded_to`; those bounds belong inside `filters` for the
+exact tools. Dates mentioned in a
 memory's prose do not change its recorded date.
 
 A continuation can remain even after a short or empty page, because confirmation

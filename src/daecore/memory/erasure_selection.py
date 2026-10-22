@@ -190,8 +190,12 @@ def _compile(connection, raw):
         raise ForgetError('forget does not support these filters: ' + ', '.join(sorted(unsupported)))
     if 'id_prefix' in raw and raw['id_prefix'] != ['mem_']:
         raise ForgetError('forget selects owned mem_ memory only; imported memories and file passages are source-owned')
+    from daecore.time_utils import calendar
+
+    # Its dates are local days, as an agent's filter dates are.
     return compile_filters({**raw, 'id_prefix': ['mem_']},
-                           resolve_workspace=lambda token: _resolve_workspace(connection, token)[0])
+                           resolve_workspace=lambda token: _resolve_workspace(connection, token)[0],
+                           calendar=calendar())
 
 
 def _direct_matches(connection, filters, *, at, deadline, workspace_scope):

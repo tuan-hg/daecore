@@ -1,4 +1,5 @@
-"""Canonical wall-clock helpers — tz-aware UTC now, ISO-8601 ``Z`` formatting.
+"""Canonical wall-clock helpers — tz-aware UTC now, ISO-8601 ``Z`` formatting —
+and the calendars that show instants and select dates.
 
 Root leaf: any package (assurance, storage, server, memory) can take or render
 a timestamp without acquiring a memory-schema dependency. Parsing lives in
@@ -8,8 +9,10 @@ control-plane records without importing this package.
 from __future__ import annotations
 
 import re
+import threading
+from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta, timezone
 
 from daecore.relay_support.protocol import parse_time
 
@@ -33,6 +36,11 @@ def format_seconds(value: datetime) -> str:
     return format_time(value.replace(microsecond=0))
 
 
+# The dates a filter accepts, on every system: the widest range whose local days Windows, converting from
+# 1601, can bound exactly, as a day's bounds need the day either side.
+_FIRST_FILTER_DATE, _LAST_FILTER_DATE = date(1601, 1, 3), date(9999, 12, 28)
+
+
 def civil_date(value: str | None) -> date | None:
     """A ``YYYY-MM-DD`` filter date, checked without choosing a calendar."""
     if value is None:
@@ -40,9 +48,12 @@ def civil_date(value: str | None) -> date | None:
     if not isinstance(value, str) or re.fullmatch(r'\d{4}-\d{2}-\d{2}', value) is None:
         raise ValueError('date bounds must use YYYY-MM-DD')
     try:
-        return date.fromisoformat(value)
+        day = date.fromisoformat(value)
     except ValueError as exc:
         raise ValueError('date bounds must be valid calendar dates') from exc
+    if not _FIRST_FILTER_DATE <= day <= _LAST_FILTER_DATE:
+        raise ValueError(f'date bounds must be from {_FIRST_FILTER_DATE} through {_LAST_FILTER_DATE}')
+    return day
 
 
 def _range_sql(expression: str, low: str | None, high: str | None, parameters: list[str]) -> str:
@@ -104,9 +115,9 @@ class Calendar:
     a caller that passes none gets :data:`UTC_CALENDAR`.
     """
 
-    def show(self, instant: datetime, *, exact: bool = False) -> str:
-        """An instant as a reply shows it: to the second, or ``exact`` at its stored precision."""
-        return format_time(instant) if exact else format_seconds(instant)
+    def show(self, instant: datetime) -> str:
+        """An instant as a reply shows it, to the second."""
+        return format_seconds(instant)
 
     def select(self, first: date | None, last: date | None) -> DateSelection:
         """The instants dated ``first`` through ``last``: here one span of whole UTC days."""
@@ -114,14 +125,196 @@ class Calendar:
         upper = None if last is None else sortable_time(datetime.combine(last, time.max, UTC).isoformat())
         return DateSelection((first, last), ((lower, upper),))
 
+    def place(self, day: date) -> str:
+        """Where a record dated only ``day`` sorts among instants: here its UTC midnight."""
+        return datetime.combine(day, time.min, UTC).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+
 
 # Times and days as stored, for every caller that is not an agent's request.
 UTC_CALENDAR = Calendar()
 
+# A local calendar computes in whole microseconds since 1970: exact, and free of
+# the year limits of a date one day past the last.
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_EPOCH_DAY = _EPOCH.toordinal()
+_MICROSECOND = timedelta(microseconds=1)
+_DAY = 86_400_000_000
+# The instants a sortable time can name, years 1 through 9999.
+_FIRST = (datetime.min.replace(tzinfo=UTC) - _EPOCH) // _MICROSECOND
+_LAST = (datetime.max.replace(tzinfo=UTC) - _EPOCH) // _MICROSECOND
+# How far apart a local calendar reads a zone's offset around a midnight.
+_SAMPLE = 3_600_000_000
+# Midnights a local calendar keeps, well above an index's distinct day-only dates.
+_KEPT_MIDNIGHTS = 50_000
+
+# Half-open ranges [low, high) of microseconds, sorted and disjoint; None is unbounded.
+_Ranges = list[tuple[int | None, int | None]]
+
+
+def _sortable_at(micros: int) -> str:
+    return (_EPOCH + timedelta(microseconds=micros)).isoformat(timespec='microseconds').replace('+00:00', 'Z')
+
+
+def _intersect(left: _Ranges, right: _Ranges) -> _Ranges:
+    out: _Ranges = []
+    i = j = 0
+    while i < len(left) and j < len(right):
+        (left_low, left_high), (right_low, right_high) = left[i], right[j]
+        low = right_low if left_low is None else left_low if right_low is None else max(left_low, right_low)
+        high = right_high if left_high is None else left_high if right_high is None else min(left_high, right_high)
+        if low is None or high is None or low < high:
+            out.append((low, high))
+        if left_high is None or (right_high is not None and right_high < left_high):
+            j += 1
+        else:
+            i += 1
+    return out
+
+
+def _complement(ranges: _Ranges) -> _Ranges:
+    out: _Ranges = []
+    low = None
+    for start, end in ranges:
+        if start is not None:
+            out.append((low, start))
+        if end is None:
+            return out
+        low = end
+    out.append((low, None))
+    return out
+
+
+class LocalCalendar(Calendar):
+    """A zone's calendar: local wall times, and the instants whose local date falls in a range.
+
+    ``zone`` gives local time minus UTC at a UTC instant from ``zone.first``
+    through ``zone.last``, as :class:`daecore.local_zone.Zone` does. A date's
+    bounds come from the zone's offsets within a day either side of its
+    midnight, read hourly and bisected to the microsecond at each change, so
+    they are exact while consecutive offset changes are more than an hour
+    apart; real zones keep an offset for days. A midnight whose surrounding
+    day the zone cannot convert falls at its UTC midnight. The zone is fixed
+    for the calendar's life, so each midnight is computed once.
+    """
+
+    def __init__(self, zone) -> None:
+        self._zone = zone
+        self._first = (zone.first - _EPOCH) // _MICROSECOND
+        self._last = (zone.last - _EPOCH) // _MICROSECOND
+        self._midnights: dict[int, tuple[tuple[int, int | None], ...]] = {}
+
+    def show(self, instant: datetime) -> str:
+        """An instant as a reply shows it: local wall time to the second, with the offset then in force.
+
+        An instant the zone cannot convert shows in UTC.
+        """
+        utc = instant.astimezone(UTC)
+        micros = (utc - _EPOCH) // _MICROSECOND
+        if not self._first <= micros <= self._last:
+            return format_seconds(utc)
+        # The offset at the exact instant, which an offset changing within a second needs to show
+        # the date a filter selects by.
+        offset = timedelta(microseconds=self._offset(micros))
+        return (utc + offset).replace(microsecond=0, tzinfo=timezone(offset)).isoformat()
+
+    def select(self, first: date | None, last: date | None) -> DateSelection:
+        """The instants whose local date is ``first`` through ``last``.
+
+        A repeated midnight counts from its first occurrence and a missing one
+        from the first instant that exists; a day that returns to the one
+        before for a while yields several spans, and a day the zone skipped none.
+        """
+        everything: _Ranges = [(None, None)]
+        lower = everything if first is None else [*self._from_midnight(first.toordinal())]
+        upper = everything if last is None else _complement([*self._from_midnight(last.toordinal() + 1)])
+        spans = []
+        for low, high in _intersect(lower, upper):
+            if (high is not None and high <= _FIRST) or (low is not None and low > _LAST):
+                continue
+            spans.append((None if low is None or low <= _FIRST else _sortable_at(low),
+                          None if high is None or high > _LAST else _sortable_at(high - 1)))
+        return DateSelection((first, last), tuple(spans))
+
+    def place(self, day: date) -> str:
+        """Where a record dated only ``day`` sorts: the first instant of that local day, or the
+        first instant after it when the zone skipped the day."""
+        return _sortable_at(self._from_midnight(day.toordinal())[0][0])
+
+    def _offset(self, micros: int) -> int:
+        offset = self._zone.offset(_EPOCH + timedelta(microseconds=micros)) // _MICROSECOND
+        if not -_DAY < offset < _DAY:
+            raise ValueError(f'the time zone {self._zone.name} gave an offset of a day or more')
+        return offset
+
+    def _from_midnight(self, day: int) -> tuple[tuple[int, int | None], ...]:
+        """The instants whose local time is at or after the midnight that starts ``day``, a date ordinal."""
+        kept = self._midnights.get(day)
+        if kept is not None:
+            return kept
+        midnight = (day - _EPOCH_DAY) * _DAY
+        # Every offset is under a day, so before this window the local date is earlier and after it later.
+        start, end = midnight - _DAY, midnight + _DAY
+        if start < self._first or end > self._last:
+            merged = [(midnight, None)]
+        else:
+            ranges = [(max(low, midnight - offset), high) for low, high, offset in self._runs(start, end)
+                      if max(low, midnight - offset) < high]
+            merged = []
+            for low, high in [*ranges, (end, None)]:
+                if merged and merged[-1][1] == low:
+                    merged[-1] = (merged[-1][0], high)
+                else:
+                    merged.append((low, high))
+        if len(self._midnights) >= _KEPT_MIDNIGHTS:
+            self._midnights.clear()
+        kept = self._midnights[day] = tuple(merged)
+        return kept
+
+    def _runs(self, start: int, end: int) -> Iterator[tuple[int, int, int]]:
+        """``(low, high, offset)``: the constant-offset runs from ``start`` to ``end``."""
+        low, offset = start, self._offset(start)
+        sample = start
+        while sample < end:
+            following = min(sample + _SAMPLE, end)
+            later = self._offset(following)
+            while later != offset:
+                before, after = max(sample, low), following
+                while after - before > 1:
+                    middle = (before + after) // 2
+                    if self._offset(middle) == offset:
+                        before = middle
+                    else:
+                        after = middle
+                yield low, after, offset
+                low, offset = after, self._offset(after)
+            sample = following
+        yield low, end, offset
+
+
+_machine_calendar: Calendar | None = None
+_machine_calendar_lock = threading.Lock()
+
 
 def calendar() -> Calendar:
-    """The calendar an agent's request shows times and selects days in; tests replace it here."""
-    return UTC_CALENDAR
+    """The calendar an agent's request shows times and selects days in: this machine's zone, read
+    once per process, so a zone change applies from the next start. Tests replace it here."""
+    global _machine_calendar
+    with _machine_calendar_lock:
+        if _machine_calendar is None:
+            from daecore.local_zone import machine_zone
+
+            _machine_calendar = LocalCalendar(machine_zone())
+        return _machine_calendar
+
+
+def shown_epoch(value: float | str | None, calendar: Calendar) -> str | None:
+    """Epoch seconds, stored as a number or its text, as ``calendar`` shows the instant; a value that
+    is no number, or names no representable time, stays None like an unknown one."""
+    try:
+        instant = None if value is None else _EPOCH + timedelta(seconds=float(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return None if instant is None else calendar.show(instant)
 
 
 def utc_instant(value: str | None) -> str | None:
@@ -176,5 +369,5 @@ def sortable_time(value: str | None) -> str | None:
         return None
 
 
-__all__ = ['Calendar', 'DateSelection', 'UTC_CALENDAR', 'calendar', 'civil_date', 'format_seconds', 'format_time',
-           'leading_instant', 'parse_time', 'sortable_time', 'utc_instant', 'utc_now']
+__all__ = ['Calendar', 'DateSelection', 'LocalCalendar', 'UTC_CALENDAR', 'calendar', 'civil_date', 'format_seconds',
+           'format_time', 'leading_instant', 'parse_time', 'shown_epoch', 'sortable_time', 'utc_instant', 'utc_now']

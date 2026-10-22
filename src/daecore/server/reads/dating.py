@@ -8,8 +8,14 @@ filters. Each item names where its date came from.
 """
 from __future__ import annotations
 
+import functools
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import date
+
 from daecore.retrieval.corpus_date import DATED_IN_DOCUMENT, LAST_COMMITTED
 from daecore.storage.index.schema import CORPUS_DATE_BASIS_KEY
+from daecore.time_utils import UTC_CALENDAR, Calendar
 
 FIRST_INDEXED = 'first_indexed'
 UNKNOWN = 'unknown'
@@ -23,6 +29,9 @@ UNDATED_POSITIONS = frozenset({UNDATED_NEWEST_FIRST, UNDATED_OLDEST_FIRST})
 
 # The stored basis of a document's date, over the passage table alias given.
 STORED_BASIS_SQL = "json_extract({alias}.metadata, '$." + CORPUS_DATE_BASIS_KEY + "')"
+
+# The function a read registers so a date known only to the day sorts at its local midnight.
+_LOCAL_MIDNIGHT = 'daecore_local_midnight'
 
 
 def passage_basis(timeline_basis: str, stored_basis: object) -> str:
@@ -43,12 +52,39 @@ def dated_sql(alias: str) -> str:
     return f"{alias}.timeline_basis <> 'updated_at'"
 
 
-def sort_key_sql(alias: str, *, descending: bool) -> str:
+def sort_key_sql(alias: str, *, descending: bool, calendar: Calendar = UTC_CALENDAR) -> str:
     """A passage's sort position: its date, or a value that places an undated
-    passage after every dated record in the requested direction."""
+    passage after every dated record in the requested direction.
+
+    A date known only to the day is stored at its UTC midnight and sorts where
+    ``calendar`` places it, through the function :func:`day_placement`
+    registers for the statement.
+    """
     undated = UNDATED_NEWEST_FIRST if descending else UNDATED_OLDEST_FIRST
-    return f"CASE WHEN {dated_sql(alias)} THEN {alias}.timeline_at ELSE '{undated}' END"
+    dated = f'{alias}.timeline_at'
+    if calendar is not UTC_CALENDAR:
+        dated = f"CASE WHEN {alias}.timeline_precision = 'day' THEN {_LOCAL_MIDNIGHT}({dated}) ELSE {dated} END"
+    return f"CASE WHEN {dated_sql(alias)} THEN {dated} ELSE '{undated}' END"
+
+
+@contextmanager
+def day_placement(conn, calendar: Calendar) -> Iterator[None]:
+    """Let ``conn`` run :func:`sort_key_sql` for ``calendar`` within the block."""
+    if calendar is UTC_CALENDAR:
+        yield
+        return
+    conn.create_function(_LOCAL_MIDNIGHT, 1, functools.partial(_placed, calendar), deterministic=True)
+    try:
+        yield
+    finally:
+        conn.create_function(_LOCAL_MIDNIGHT, 1, None)
+
+
+# Kept for the process: a calendar's placements never change, and each page sorts every day-only row.
+@functools.lru_cache(maxsize=65_536)
+def _placed(calendar: Calendar, stored: str) -> str:
+    return calendar.place(date.fromisoformat(stored[:10]))
 
 
 __all__ = ['FIRST_INDEXED', 'STORED_BASIS_SQL', 'UNDATED_NEWEST_FIRST', 'UNDATED_OLDEST_FIRST',
-           'UNDATED_POSITIONS', 'UNKNOWN', 'dated_sql', 'passage_basis', 'sort_key_sql']
+           'UNDATED_POSITIONS', 'UNKNOWN', 'dated_sql', 'day_placement', 'passage_basis', 'sort_key_sql']

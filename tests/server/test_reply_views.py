@@ -136,10 +136,82 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
 def test_inspect_shows_when_the_claim_was_first_recorded_only_when_earlier():
     carried = inspection_view(memory_packet(first_recorded='2025-07-16T15:52:57.535642Z'), include=frozenset(),
                               extras=InspectionExtras())
-    assert carried['first_recorded_at'] == '2025-07-16T15:52:57.535642Z'
+    assert carried['first_recorded_at'] == '2025-07-16T15:52:57Z'
     assert carried['created_at'] == _AT.isoformat().replace('+00:00', 'Z')
     own = inspection_view(memory_packet(), include=frozenset(), extras=InspectionExtras())
     assert 'first_recorded_at' not in own
+    # An earlier claim within the same second would show the creation time twice.
+    within = inspection_view(memory_packet(first_recorded='2025-12-31T23:59:59.500000Z'), include=frozenset(),
+                             extras=InspectionExtras())
+    assert within['first_recorded_at'] == '2025-12-31T23:59:59Z'
+    same = inspection_view(memory_packet(first_recorded='2026-01-02T00:00:00.000001Z'), include=frozenset(),
+                           extras=InspectionExtras())
+    assert 'first_recorded_at' not in same
+
+
+def test_inspect_shows_the_times_daecore_wrote_in_the_request_calendar():
+    from datetime import timedelta, timezone
+
+    from daecore.local_zone import Zone, tzinfo_zone
+    from daecore.time_utils import LocalCalendar
+
+    local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    packet = memory_packet(first_recorded='2025-07-16T15:52:57.535642Z')
+    # Updated within the second it was created, so the update time is not shown.
+    packet['inspection']['record']['updated_at'] = '2026-01-02T00:00:00.400000Z'
+    before = copy.deepcopy(packet)
+    view = inspection_view(packet, include=frozenset({'events', 'lineage', 'provenance'}),
+                           extras=InspectionExtras(), calendar=local)
+    evening = '2026-01-01T19:00:00-05:00'
+    assert (view['created_at'], view['first_recorded_at']) == (evening, '2025-07-16T10:52:57-05:00')
+    assert 'updated_at' not in view
+    # Unless the offset changed within that second, so the two show different seconds.
+    shift = datetime(2026, 1, 2, 0, 0, 0, 400000, tzinfo=UTC)
+    shifting = LocalCalendar(Zone('shifting', lambda instant: timedelta(hours=-4 if instant >= shift else -5),
+                                  datetime(2000, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC)))
+    shifted = inspection_view(packet, include=frozenset(), extras=InspectionExtras(), calendar=shifting)
+    assert (shifted['created_at'], shifted['updated_at']) == (evening, '2026-01-01T20:00:00-04:00')
+    assert view['notes'][0]['at'] == view['citations'][0]['at'] == view['notes'][0]['citations'][0]['at'] == evening
+    assert [row['created_at'] for row in view['events']['rows']] == [evening]
+    assert view['lineage']['predecessors'][0]['invalid_at'] == evening
+    # The record's stored metadata is shown as stored, with its own times.
+    assert view['provenance']['metadata'][SAC_FIRST_RECORDED_KEY] == {'corr_prior': '2025-07-16T15:52:57.535642Z'}
+    assert packet == before
+    # A passage's dates are the source's: only the revision's first sighting is Daecore's.
+    passage = inspection_view(passage_packet(), include=frozenset(), extras=InspectionExtras(), calendar=local)
+    assert (passage['date'], passage['corpus_date'], passage['revision_first_seen_at']) == (
+        '2026-01-01', '2025-12-31', evening)
+
+
+def test_inspect_shows_the_citation_times_retained_events_keep_in_the_request_calendar():
+    from datetime import timedelta, timezone
+
+    from daecore.local_zone import tzinfo_zone
+    from daecore.time_utils import LocalCalendar
+
+    packet = memory_packet()
+    current = packet['inspection']['record']['citations'][0]
+    support = make_record('Earlier support.')
+    removed = build_citation_entry(
+        source_record=make_record('The memory.'), target=CitationTarget(support.id, support.content, {
+            'incarnation_id': support.incarnation_id, 'content_revision': support.correction_revision_identity,
+        }), source_quote=None, target_quote='Earlier', now=datetime(2025, 12, 31, 17, tzinfo=UTC))
+    # A citation since removed, a withdrawn note's and a correction reason's keep their whole entries.
+    packet['inspection']['events']['rows'] += [
+        {'event_id': evt_ref('cited'), 'event_type': 'citations_changed', 'created_at': current['at'],
+         'metadata': {'added': [current, removed]}},
+        {'event_id': evt_ref('withdrawn'), 'event_type': 'annotated', 'created_at': current['at'],
+         'metadata': {'content': 'A withdrawn note.', 'citations': [removed], 'revision': 'd' * 32}},
+        {'event_id': evt_ref('corrected'), 'event_type': 'superseded', 'created_at': current['at'],
+         'metadata': {'reason_citations': [removed]}},
+    ]
+    view = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras(),
+                           calendar=LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5)))))
+    cited, noted, corrected = view['events']['rows'][1:]
+    # The current citation is named by its id, as the memory shows it in full.
+    noon = '2025-12-31T12:00:00-05:00'
+    assert cited['metadata']['added'] == [{'edge_id': current['edge_id']}, {**removed, 'at': noon}]
+    assert noted['metadata']['citations'][0]['at'] == corrected['metadata']['reason_citations'][0]['at'] == noon
 
 
 @pytest.mark.parametrize('factory', [memory_packet, passage_packet])
@@ -206,7 +278,7 @@ def test_unknown_and_retired_memory_facts_survive():
     packet['inspection']['lineage']['superseded_by'] = mem_ref('next')
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(origin_workspaces=('alpha', 'beta')))
     assert result['roles'] is None and result['classification'] == 'pending'
-    assert result['current'] is False and result['invalid_at'] == _AT.isoformat()
+    assert result['current'] is False and result['invalid_at'] == '2026-01-02T00:00:00Z'
     assert result['replaced_by'] == mem_ref('next') and result['updated_at'] == '2026-02-02'
     assert result['origin_workspaces'] == ['alpha', 'beta'] and result['linked_memory_ids'] == [mem_ref('linked')]
     assert 'created_by' not in result
@@ -244,7 +316,7 @@ def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
     assert result['source_path'] == 'docs/a.md'
     assert result['date_basis'] == 'dated_in_document' and result['corpus_date_basis'] == 'last_committed'
     # A rebuild restarts the index's own time; only the revision's first sighting is shown.
-    assert result['revision_first_seen_at'] == _AT.isoformat()
+    assert result['revision_first_seen_at'] == '2026-01-02T00:00:00Z'
     assert not {'created_at', 'updated_at', 'created_at_basis', 'updated_at_basis'} & result.keys()
     assert result['occurrence']['passage_ordinal'] == 0
     assert result['scores']['declared_by'] == 'frontmatter'

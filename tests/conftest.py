@@ -58,6 +58,22 @@ def _isolated_rolling_windows(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _pinned_calendar(monkeypatch):
+    """Agent replies show times and select dates in UTC, whatever this machine's zone.
+
+    The provider otherwise reads the machine's zone, so replies would differ
+    between hosts. The pin is a local calendar over UTC, the path production
+    takes; a test of another zone pins its own through the same provider.
+    """
+    from datetime import UTC
+
+    from daecore import local_zone, time_utils
+
+    pinned = time_utils.LocalCalendar(local_zone.tzinfo_zone(UTC, 'UTC'))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: pinned)
+
+
+@pytest.fixture(autouse=True)
 def _allow_deterministic_test_key(_daecore_env_isolation, monkeypatch):
     """Keep encrypted-storage tests independent of the host's key providers.
 

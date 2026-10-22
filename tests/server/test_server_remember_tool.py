@@ -19,7 +19,7 @@ from daecore.server.lifecycle import get_context
 from daecore.server.packets import NEIGHBOR_EXCERPT_BYTES
 from daecore.server.tools import memory, recall
 from daecore.storage.index import chunk_projection, connections
-from daecore.time_utils import format_seconds, utc_now
+from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.mcp_context import request_context
 from tests._helpers.memory_state import set_exact_record_state
@@ -100,6 +100,8 @@ def test_projection_wakeup_failure_keeps_the_successful_write(monkeypatch):
 
 
 def test_similarity_notice_names_the_match_while_saving_the_new_text():
+    from daecore.time_utils import calendar
+
     store = get_context().memory_store()
     kept = store.remember('the existing memory text', content_types=['observation']).record
     store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(kept.id, 0.99)])
@@ -108,7 +110,7 @@ def test_similarity_notice_names_the_match_while_saving_the_new_text():
     body = json.dumps(packet)
     assert body.count(shown(kept.id)) == 2, 'the notice and the neighbor list each name the match once'
     assert packet['neighbors'] == [{'id': shown(kept.id), 'closeness': 0.99,
-                                    'recorded_at': format_seconds(kept.created_at),
+                                    'recorded_at': calendar().show(kept.created_at),
                                     'content': 'the existing memory text'}]
     assert 'Saved separately' in body and 'Inspect' in body
     assert 'merge' in body and 'supersede' in body and 'length:' not in body

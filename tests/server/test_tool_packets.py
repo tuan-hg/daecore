@@ -774,10 +774,10 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
     assert all(record.content not in json.dumps(packet) for record in originals)
     if winner is not None:
         presented = next(item for item in packet['items'] if item['id'] == shown(winner.id))
-        from daecore.time_utils import format_seconds, parse_time
+        from daecore.time_utils import calendar, parse_time
 
         (written,) = store.get(winner.id).metadata['annotations']
-        dated = {'content': note, 'at': format_seconds(parse_time(written['at']))}
+        dated = {'content': note, 'at': calendar().show(parse_time(written['at']))}
         assert presented['annotations'] == {'total': 1, 'items': [dated]}
         assert presented['correction'] == {'replaces': sorted(shown(record.id) for record in originals), 'reason': reason}
         assert 'replace earlier memories' in packet['inspection_hint']
@@ -942,7 +942,7 @@ def test_activity_internal_fields_cannot_expand_or_break_the_public_contract():
     from daecore.server.packets import ActivityPacket, activity_packet
 
     row = {'reference': mem_ref('future'), 'kind': 'owned_memory', 'text': 'evidence', 'excerpt': 'evidence',
-           'timeline_at': '2026-09-01', 'activity_at': '2026-09-01', 'activity_kind': 'created',
+           'timeline_at': '2026-09-01', 'activity_at': '2026-09-01T02:30:00.250000Z', 'activity_kind': 'created',
            'time_basis': 'created_at', 'time_precision': 'day', 'truncated': False,
            'future_internal_diagnostic': {'private': object()}, 'memory_id': mem_ref('duplicate'),
            'content': 'producer alias must not replace evidence', 'shortened': True}
@@ -950,6 +950,22 @@ def test_activity_internal_fields_cannot_expand_or_break_the_public_contract():
     assert TypeAdapter(ActivityPacket).validate_python(packet, strict=True) == packet
     assert packet['items'][0]['content'] == 'evidence'
     assert not {'future_internal_diagnostic', 'memory_id', 'shortened', 'reference', 'kind'} & packet['items'][0].keys()
+
+
+def test_activity_times_show_in_the_request_calendar():
+    from datetime import timedelta, timezone
+
+    from daecore.local_zone import tzinfo_zone
+    from daecore.server.packets import activity_packet
+    from daecore.time_utils import LocalCalendar
+
+    row = {'reference': mem_ref('evening'), 'activity_at': '2026-09-01T02:30:00.250000Z', 'activity_kind': 'created'}
+    local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    # Saved in the evening of August 31 there, to the second.
+    assert activity_packet({'items': [row]}, duration_ms=0, calendar=local)['items'][0]['activity_at'] == (
+        '2026-08-31T21:30:00-05:00')
+    with pytest.raises(ValueError, match='activity time'):
+        activity_packet({'items': [{**row, 'activity_at': '2026-09-01'}]}, duration_ms=0)
 
 
 def test_validator_cache_does_not_retain_short_lived_tool_closures(monkeypatch):
@@ -1181,7 +1197,8 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
         if index_present:
             assert packet['outcome'] in {'healthy', 'degraded'} and readiness.index == 'ready'
             assert set(packet['models']) == {'embedder', 'reranker', 'classifier'}
-            assert packet['index']['indexed_at'] == 1700000000.0
+            # Stored as epoch seconds, shown as the request calendar shows times.
+            assert packet['index']['indexed_at'] == '2023-11-14T22:13:20+00:00'
             assert packet['content'] == {'corpus_chunks': 0, 'current_memories': 0}
             assert packet['memory_search']['consistency'] == 'not_checked'
             assert not {'identity', 'components', 'caches', 'population'} & packet.keys()

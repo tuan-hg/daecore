@@ -145,7 +145,8 @@ def test_an_unacquired_store_changes_nothing_and_identical_retry_runs_once(
     assert wire['error']['code'] == ('memory_store_lock_failed' if faulted else 'memory_store_busy')
     assert (wire['error']['retryable'], wire['error']['by']) == ((False, 'operator') if faulted else (True, 'agent'))
     assert 'This attempt did not apply the requested change' in wire['error']['message']
-    recorded = 'last recorded holder: memory receive in process 4242 since 2026-10-22T12:00:03Z'
+    # The request calendar shows the holder's start; the tests pin it to UTC.
+    recorded = 'last recorded holder: memory receive in process 4242 since 2026-10-22T12:00:03+00:00'
     assert (recorded in wire['error']['message']) is named
     assert ('(EIO)' in wire['error']['message']) is faulted
     assert 'identical call' in wire['error']['action']

@@ -800,7 +800,9 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/retrieval/prefix_selection.py:writer:schema=3': 1,
         'src/daecore/observability/semconv.py:reader:version=2': 1,
         'src/daecore/server/application.py:writer:schema_version=1': 1,
-        'src/daecore/server/application.py:writer:schema_version=2': 3,
+        'src/daecore/server/application.py:writer:schema_version=2': 1,
+        # The index statistics resource shows its index time as a local timestamp from schema 3.
+        'src/daecore/server/application.py:writer:schema_version=3': 2,
     }),
     **_literal_group(disposition='retrieval-evaluation', rows={
         "src/daecore/inference/roles/classifier_artifacts.py:constructor:classifier_version='gliclass-std-base-v3-daecore-5facet-qint8-v2'": 1,

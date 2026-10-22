@@ -42,13 +42,15 @@ class ReplyView:
     workspace resolved to; every such reply names it. ``workspace_names``
     gives every registered workspace's public name by id, so items name
     theirs the same way. ``inspection`` holds the facts an inspection read
-    beside the shared inspection payload.
+    beside the shared inspection payload, and ``calendar`` the request's
+    calendar, which shows the times Daecore wrote in it.
     """
 
     include: frozenset[str] = frozenset()
     workspace: tuple[str, str] | None = None
     workspace_names: Mapping[str, str] | None = None
     inspection: Any = None
+    calendar: Any = None
 
 
 _PLAIN = ReplyView()
@@ -139,7 +141,8 @@ def _projected(packet: dict, view: ReplyView) -> dict:
     )
 
     if tool == 'inspect':
-        return inspection_view(packet, include=view.include, extras=view.inspection or InspectionExtras())
+        return inspection_view(packet, include=view.include, extras=view.inspection or InspectionExtras(),
+                               calendar=view.calendar)
     if tool == 'fetch_stats':
         return stats_view(packet, include=view.include, workspace_names=view.workspace_names or {})
     return browse_view(packet, include=view.include)

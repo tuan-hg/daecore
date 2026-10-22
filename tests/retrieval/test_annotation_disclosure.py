@@ -81,6 +81,21 @@ def test_response_wide_note_budget_is_admitted_round_robin_and_the_header_always
     assert all('hint' not in block for block in blocks if block['total'] == len(block['items']))
 
 
+def test_note_dates_are_measured_as_the_widest_offset_shows_them():
+    from datetime import timedelta, timezone
+
+    from daecore.local_zone import tzinfo_zone
+    from daecore.time_utils import LocalCalendar
+
+    # A historical offset keeps its seconds, the widest a shown time can be.
+    wide = LocalCalendar(tzinfo_zone(timezone(-timedelta(hours=5, seconds=21))))
+    note = 'n' * 400
+    blocks = _blocks(packaged(_bundle([_item(index, [note, note]) for index in range(12)]), calendar=wide))
+    assert {entry['at'][-9:] for block in blocks for entry in block['items']} == {'-05:00:21'}
+    serialized = sum(len(json.dumps(block['items'], ensure_ascii=False)) for block in blocks if block['items'])
+    assert serialized <= NOTE_PREVIEWS_CHARS_MAX
+
+
 def test_packet_budget_trims_note_text_before_labels_and_never_the_disclosure():
     items = [{**_item(index, ['m' * 300] * 4), 'source_path': f'docs/source-{index}.md'} for index in range(12)]
     packet = packaged(_bundle(items))

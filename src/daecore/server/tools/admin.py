@@ -207,7 +207,11 @@ def health(
     from daecore.observability.rolling import FAULTS, health_windows
     from daecore.security.lock_state import snapshot as lock_snapshot
     from daecore.storage.index import profiles, schema
+    from daecore.time_utils import calendar as process_calendar
+    from daecore.time_utils import shown_epoch
 
+    # One calendar shows this report's times.
+    calendar = process_calendar()
     config = get_context().config()
     notices = []
     profile = None
@@ -275,6 +279,7 @@ def health(
         'models': {}, 'selector': {'state': 'unavailable'},
         'storage': disk_counts, 'performance': health_windows(), 'faults': FAULTS.snapshot(),
     }
+    packet['faults']['last_at'] = shown_epoch(packet['faults']['last_at'], calendar)
     if not locked.locked:
         from daecore.inference.profile import ModelRole, active_profile, effective_suspect
         from daecore.retrieval.prefix_selection import calibration_status
@@ -321,7 +326,7 @@ def health(
         packet['index'] = {
             'generation': profile.generation,
             'schema_version': _number(profile.schema_version, int),
-            'indexed_at': _number(profile.indexed_at, float),
+            'indexed_at': shown_epoch(profile.indexed_at, calendar),
             'last_index_duration_ms': _number(profile.last_index_duration_ms, float),
         }
         if capacity.state == 'capacity_blocked':

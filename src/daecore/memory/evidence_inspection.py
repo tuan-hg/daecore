@@ -190,7 +190,7 @@ def _lifecycle_payload(record: MemoryRecord, *, now, state, show=None) -> dict[s
     else:
         tier_reason = (
             'short-term automatically; credited on '
-            f'{state.active_period_credited_days} distinct day(s) in the '
+            f'{state.active_period_credited_days} distinct UTC day(s) in the '
             f'current active period, {AUTO_PROMOTION_DISTINCT_DATES} promote'
         )
     return {

@@ -29,7 +29,7 @@ from daecore.retrieval.presentation import (
 )
 from daecore.server.notices import tool_notices
 from daecore.server.rendering import ReplyView, render
-from daecore.time_utils import UTC_CALENDAR, Calendar
+from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
 
 CHRONOLOGY_EXCERPT_CHARS = 800
 
@@ -85,7 +85,7 @@ def failure_text(exc: BaseException, calendar: Calendar | None = None) -> str:
 
     if isinstance(exc, MemoryWriteTimeError):
         shown = calendar or UTC_CALENDAR
-        return exc.describe(lambda instant: shown.show(instant, exact=True))
+        return exc.describe(shown.show)
     return str(exc)
 
 
@@ -889,7 +889,8 @@ class MemorySearchHealth(TypedDict):
 class IndexHealth(TypedDict):
     generation: int | None
     schema_version: int | None
-    indexed_at: float | None
+    # When the index last finished, as the request's calendar shows it.
+    indexed_at: str | None
     last_index_duration_ms: float | None
 
 
@@ -978,7 +979,8 @@ class FaultWindowSnapshot(TypedDict):
     window_seconds: int
     count: int
     by_kind: dict[str, int]
-    last_at: float | None
+    # The latest fault in the window, as the request's calendar shows it.
+    last_at: str | None
     capacity: int
     complete: bool
 
@@ -1277,7 +1279,7 @@ class ActivityPacket(ToolPacket):
     notices: NotRequired[list[Notice]]
 
 
-def _activity_item(row: dict) -> dict:
+def _activity_item(row: dict, calendar: Calendar) -> dict:
     # Internal activity rows can grow without expanding or breaking the MCP
     # contract. Copy only declared facts; content and shortening are computed.
     identity = row.get('reference')
@@ -1285,6 +1287,10 @@ def _activity_item(row: dict) -> dict:
         raise ValueError('chronology evidence requires its record id')
     item = {'id': identity, **{key: row[key] for key in ActivityItem.__annotations__
                                if key not in {'id', 'content', 'shortened'} and row.get(key) is not None}}
+    at = parse_time(item.get('activity_at'))
+    if at is None:
+        raise ValueError('chronology evidence requires its activity time')
+    item['activity_at'] = calendar.show(at)
     text = row.get('excerpt')
     if row.get('truncated'):
         item['shortened'] = True
@@ -1299,9 +1305,10 @@ def _activity_item(row: dict) -> dict:
 
 
 def activity_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
-                    retryable: bool = False) -> ActivityPacket:
+                    retryable: bool = False, calendar: Calendar = UTC_CALENDAR) -> ActivityPacket:
+    """The recent_context reply, its activity times shown by ``calendar``."""
     page = dict(page or {})
-    items = [_activity_item(row) for row in page.get('items') or ()]
+    items = [_activity_item(row, calendar) for row in page.get('items') or ()]
     if code is not None:
         outcome = failure_outcome(code)
     else:
