@@ -7,6 +7,7 @@ from contextlib import nullcontext
 
 from daecore import exit_codes, term
 from daecore.cli import data
+from daecore.cli.common import shown_error
 from daecore.doctor.contracts import (
     DOCTOR_JSON_SCHEMA_VERSION,
     DoctorVerdict,
@@ -29,7 +30,7 @@ def emit_failure(
         "evidence_persisted": False,
         "areas": [],
         "duration_ms": max(0, duration_ms),
-        "error": str(exc),
+        "error": shown_error(exc),
     }
     if reason_code is not None or owner is not None or action is not None:
         payload["blocker"] = {
@@ -108,7 +109,7 @@ def cmd_doctor(args, *, config_override=None) -> int:
                 emit_failure(exc, duration_ms=duration_ms)
             else:
                 progress.phase(None)
-                rail.finish('failed', title='Diagnosis did not complete', detail=str(exc))
+                rail.finish('failed', title='Diagnosis did not complete', detail=shown_error(exc))
             return exit_codes.FAILED
         finally:
             if progress is not None:

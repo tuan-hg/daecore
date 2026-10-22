@@ -352,7 +352,7 @@ def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
         engine = _checkpoint_engine(config)
         entries, unreadable = engine.managed_census()
     except (BackupRestoreError, CheckpointError, OSError) as exc:
-        entries, unreadable = (), (str(exc),)
+        entries, unreadable = (), (shown_error(exc),)
     kept = [(entry, _CHECKPOINT_REASONS.get(entry.checkpoint_id.rsplit('-', 1)[-1], 'checkpoint'))
             for entry in entries]
     failed = not kept and bool(unreadable)

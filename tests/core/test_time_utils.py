@@ -65,6 +65,11 @@ def test_shown_times_shows_the_times_at_their_paths_and_leaves_everything_else()
         'by': {'a': {'at': '1969-12-31T19:00:00-05:00'}, 'b': {}}}
     # The stored value is left as it was.
     assert stored['at'] == '2026-10-22T02:52:00.5Z' and stored['by']['a']['at'] == 0.5
+    # A path may end in a list's items or a mapping's values.
+    ending = {'times': [0, 'not a time'], 'by_id': {'corr_a': '2026-10-22T02:52:00Z'}, 'flag': [True]}
+    assert shown_times(ending, (('times', '[]'), ('by_id', '*'), ('flag', '[]'), ('absent', '*')), local) == {
+        'times': ['1969-12-31T19:00:00-05:00', 'not a time'], 'by_id': {'corr_a': '2026-10-21T21:52:00-05:00'},
+        'flag': [True]}
 
 
 def test_a_date_selection_tests_and_renders_its_spans():

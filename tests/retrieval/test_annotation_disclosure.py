@@ -89,11 +89,13 @@ def test_note_dates_are_measured_as_the_widest_offset_shows_them():
 
     # A historical offset keeps its seconds, the widest a shown time can be.
     wide = LocalCalendar(tzinfo_zone(timezone(-timedelta(hours=5, seconds=21))))
-    note = 'n' * 400
+    # Four such previews fit with UTC dates (2,032 characters) but not with these (2,064).
+    note = 'n' * 461
     blocks = _blocks(packaged(_bundle([_item(index, [note, note]) for index in range(12)]), calendar=wide))
     assert {entry['at'][-9:] for block in blocks for entry in block['items']} == {'-05:00:21'}
     serialized = sum(len(json.dumps(block['items'], ensure_ascii=False)) for block in blocks if block['items'])
     assert serialized <= NOTE_PREVIEWS_CHARS_MAX
+    assert sum(len(block['items']) for block in blocks) == 3
 
 
 def test_packet_budget_trims_note_text_before_labels_and_never_the_disclosure():

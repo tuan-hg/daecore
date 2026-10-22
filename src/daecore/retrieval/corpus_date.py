@@ -3,9 +3,9 @@
 A document's `corpus_date` is derived once at ingest and stamped onto every
 chunk of that document: a day (``YYYY-MM-DD``) where only a day is known, or a
 UTC instant (with fractional seconds when present) where a timestamp exists. A
-timestamp is converted to UTC before any day is taken from it, so a commit made
-late in the evening west of UTC belongs to the next UTC day. It orders corpus
-hits in browse's date order. Resolution order (first non-None wins) reflects
+timestamp keeps its instant: a day filter places it on the day that instant falls
+on in the request's calendar, never on the day written beside its offset. It
+orders corpus hits in browse's date order. Resolution order (first non-None wins) reflects
 descending author intent:
 
   1. frontmatter `date:` (or `updated:`) — explicit, authored.

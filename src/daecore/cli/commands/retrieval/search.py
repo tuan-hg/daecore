@@ -25,6 +25,12 @@ INSPECTION_TIMES = (
     ('lifecycle', 'last_credited_at'),
     ('lineage', 'predecessors', '[]', 'invalid_at'), ('lineage', 'correction', 'at'),
     ('lineage', 'authors', '[]', 'at'), ('occurrence', 'created_at'), ('occurrence', 'updated_at'),
+    # Stored metadata keeps a source's own stamps as written; these are the times Daecore wrote into it.
+    ('record', 'metadata', '_sac_correction', 'at'), ('record', 'metadata', '_sac_first_recorded', '*'),
+    ('record', 'metadata', 'authors', '[]', 'at'), ('record', 'metadata', '_daecore_imported_at'),
+    ('record', 'metadata', '_daecore_source_written_at'),
+    ('record', 'metadata', 'continuity_provenance', 'first_seen_at'),
+    ('record', 'metadata', 'continuity_provenance', 'last_seen_at'),
 )
 _ITEM_TIMES = (
     ('created_at',), ('recorded_at',), ('annotations', '[]', 'at'), ('lifecycle', 'dormant_at'),

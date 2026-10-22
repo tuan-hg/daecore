@@ -235,6 +235,14 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
     inspection['record']['continuity'] = {
         'converted': True, 'kinds': ['memory'], 'combined': 1, 'first_seen_at': '2026-10-01T12:00:00Z',
         'last_seen_at': '2026-10-02T12:00:00Z', 'summary': 'the daemon wrote this in UTC'}
+    # Stored metadata: the times Daecore wrote into it, and a source's own stamp.
+    inspection['record']['metadata'].update({
+        '_sac_correction': {'correction_id': 'corr_prior', 'at': '2026-10-22T02:52:00Z'},
+        '_sac_first_recorded': {'corr_prior': '2026-10-22T02:52:00Z'},
+        'authors': [{'action': 'authored', 'at': '2026-10-22T02:52:00Z'}],
+        '_daecore_imported_at': '2026-10-22T02:52:00Z', '_daecore_source_written_at': '2026-10-22T02:52:00Z',
+        'continuity_provenance': {'first_seen_at': '2026-10-22T02:52:00Z', 'last_seen_at': '2026-10-22T02:52:00Z'},
+        '_daecore_parser_date': '2026-10-22T02:52:00Z'})
     _evening(monkeypatch)
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
                         lambda request: RetrievalResponse.success_inspection(request, inspection))
@@ -244,6 +252,11 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
     assert shown['record']['created_at'] == shown['events']['rows'][0]['created_at'] == evening
     assert 'first seen 2026-10-01T07:00:00-05:00, last seen 2026-10-02T07:00:00-05:00' in (
         shown['record']['continuity']['summary'])
+    metadata = shown['record']['metadata']
+    assert (metadata['_sac_correction']['at'], metadata['_sac_first_recorded']['corr_prior'],
+            metadata['authors'][0]['at'], metadata['_daecore_imported_at'], metadata['_daecore_source_written_at'],
+            *metadata['continuity_provenance'].values()) == (evening,) * 7
+    assert metadata['_daecore_parser_date'] == '2026-10-22T02:52:00Z'
     assert cmd_search(_args(query=None, inspect=record.id)) == 0
     rendered = capsys.readouterr().out
     assert f'- `{evening}` `created`' in rendered and 'first seen 2026-10-01T07:00:00-05:00' in rendered

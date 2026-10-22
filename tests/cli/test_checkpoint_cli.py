@@ -180,7 +180,7 @@ def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path
     assert "ERROR:" not in captured.err
 
 
-@pytest.mark.parametrize("member", ["create_explicit", "plan_explicit_restore", "restore_explicit"])
+@pytest.mark.parametrize("member", ["create_explicit", "plan_explicit_restore", "restore_explicit", "managed_census"])
 def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypatch, tmp_path, capsys, member):
     from datetime import UTC, datetime, timedelta, timezone
 
@@ -204,7 +204,9 @@ def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypat
     if member == "create_explicit":
         rc = backup_commands.cmd_backup(_backup_args(tmp_path))
     else:
-        rc = backup_commands.cmd_restore(_restore_args(tmp_path))
+        # Without a name, restore lists the checkpoints it keeps.
+        rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None if member == "managed_census" else
+                                                       str(tmp_path / "checkpoint")))
 
     err = capsys.readouterr().err
     assert rc == exit_codes.FAILED

@@ -248,6 +248,39 @@ def test_receiver_clock_refusal_is_local_but_the_wire_reason_stays_canonical(mon
     assert '2026-10-22T02:52:00Z' in canonical['reason']
 
 
+@pytest.mark.parametrize('json_mode', [False, True])
+def test_receiver_busy_store_refusal_shows_its_holder_locally(monkeypatch, capsys, json_mode):
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore._exclusive_lock import LockHolder
+    from daecore.cli.commands.memory import transfer
+    from daecore.local_zone import tzinfo_zone
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
+    from daecore.transfer.contracts import TransferRefusal
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    busy = StoreAccessBusyError.held(
+        'waited 1 s for the store lease', LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), 'memory receive'))
+    # As publication refuses while another process holds the destination store.
+    refusal = TransferRefusal('destination_busy', f'another process holds the destination store: {busy}')
+    refusal.__cause__ = busy
+
+    def refuse():
+        raise refusal
+
+    monkeypatch.setattr('daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery', refuse)
+    monkeypatch.setattr(transfer, 'load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
+    monkeypatch.setattr(transfer, '_interactive_ready', lambda _stream: True)
+    assert transfer.cmd_receive(_args(json=json_mode)) == exit_codes.FAILED
+    captured = capsys.readouterr()
+    detail = json.loads(captured.out)['detail'] if json_mode else captured.err
+    assert 'memory receive in process 4242 since 2026-10-21T21:52:00-05:00' in ' '.join(detail.split())
+    assert '02:52:00Z' not in detail
+    assert refusal.reason.endswith('since 2026-10-22T02:52:00Z')
+
+
 @pytest.mark.parametrize('command', ['cmd_receive', 'cmd_send'])
 def test_a_non_interactive_terminal_is_refused_before_any_engine_call(monkeypatch, capsys, command) -> None:
     from daecore.cli.commands.memory import transfer as transfer_commands

@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 from daecore import exception_text, term
+from daecore.memory.canonical.access_lock import shown_message
+from daecore.time_utils import format_time
 from daecore.transfer import verification
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
@@ -199,7 +201,9 @@ def receive_continuity(
         return TransferOutcome(
             ok=False,
             role='destination',
-            detail=refusal.describe(show_time) if isinstance(refusal, SourceClockSkewRefusal) else refusal.reason,
+            # The wire and a peer's message keep their text; a busy store's holder here shows locally.
+            detail=(refusal.describe(show_time) if isinstance(refusal, SourceClockSkewRefusal)
+                    else shown_message(refusal, show_time or format_time)),
             request_id=request.request_id if request else None,
             refusal_code=refusal.code,
             endpoint=str(request.endpoint) if request else None,

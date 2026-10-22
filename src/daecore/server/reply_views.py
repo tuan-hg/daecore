@@ -47,6 +47,12 @@ _WRITTEN_TIMES = (
     ('lineage', 'predecessors', '[]', 'invalid_at'), ('lineage', 'archived_notes', '[]', 'at'),
     ('lineage', 'archived_notes', '[]', 'citations', '[]', 'at'),
     ('provenance', 'continuity', 'first_seen_at'), ('provenance', 'continuity', 'last_seen_at'),
+    # Stored metadata keeps a source's own stamps as written; these are the times Daecore wrote into it.
+    ('provenance', 'metadata', '_sac_correction', 'at'), ('provenance', 'metadata', '_sac_first_recorded', '*'),
+    ('provenance', 'metadata', 'authors', '[]', 'at'), ('provenance', 'metadata', '_daecore_imported_at'),
+    ('provenance', 'metadata', '_daecore_source_written_at'),
+    ('provenance', 'metadata', 'continuity_provenance', 'first_seen_at'),
+    ('provenance', 'metadata', 'continuity_provenance', 'last_seen_at'),
 )
 
 

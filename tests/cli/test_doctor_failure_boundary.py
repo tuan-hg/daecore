@@ -4,11 +4,14 @@ from __future__ import annotations
 import json
 from argparse import Namespace
 
+import pytest
+
 import daecore.cli.commands.doctor as doctor_command
 from daecore import exit_codes
 
 
 def test_failure_keeps_the_interrupted_scan_shape(monkeypatch, capsys) -> None:
+    monkeypatch.setattr("daecore.status.snapshot.setup_absent", lambda: False)
     monkeypatch.setattr(
         "daecore.doctor.session.run_doctor",
         lambda **_kwargs: (_ for _ in ()).throw(RuntimeError("proof failed")),
@@ -20,6 +23,7 @@ def test_failure_keeps_the_interrupted_scan_shape(monkeypatch, capsys) -> None:
     payload = json.loads(capsys.readouterr().out)
 
     assert code == exit_codes.FAILED
+    assert payload["error"] == "proof failed"
     assert payload["schema_version"] == 7
     assert "tier" not in payload
     assert payload["completed"] is False
@@ -32,3 +36,27 @@ def test_failure_keeps_the_interrupted_scan_shape(monkeypatch, capsys) -> None:
         "started_at": None,
         "ended_at": None,
     }
+
+
+@pytest.mark.parametrize("machine", [True, False])
+def test_a_busy_store_failure_names_its_holder_in_local_time(monkeypatch, capsys, machine) -> None:
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore._exclusive_lock import LockHolder
+    from daecore.local_zone import tzinfo_zone
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, "calendar", lambda: local)
+    busy = StoreAccessBusyError.held(
+        "waited 1 s for the store lease", LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), "memory receive"))
+    monkeypatch.setattr("daecore.status.snapshot.setup_absent", lambda: False)
+    monkeypatch.setattr("daecore.doctor.session.run_doctor", lambda **_kwargs: (_ for _ in ()).throw(busy))
+
+    code = doctor_command.cmd_doctor(Namespace(json=machine, verbose=False, project_root=None))
+    captured = capsys.readouterr()
+    shown = json.loads(captured.out)["error"] if machine else " ".join((captured.out + captured.err).split())
+    assert code == exit_codes.FAILED
+    assert "memory receive in process 4242 since 2026-10-21T21:52:00-05:00" in shown
+    assert "02:52:00Z" not in shown

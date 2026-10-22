@@ -179,7 +179,8 @@ def test_a_contribution_window_of_several_spans_keeps_only_their_events(chronolo
 
 
 @pytest.mark.parametrize('fraction', ['', '.999999'])
-def test_a_source_written_late_west_of_utc_is_found_on_its_utc_day(chronology, tmp_path, fraction):
+def test_a_source_written_late_west_of_utc_is_found_by_its_instant_not_its_written_day(
+        chronology, tmp_path, fraction):
     from daecore.parsers import builtin
     from daecore.storage.index import chunk_projection
     from tests._helpers.chunks import make_chunk, project_chunks

@@ -341,24 +341,30 @@ def shown_epoch(value: float | str | None, calendar: Calendar) -> str | None:
 def shown_times(value, paths, calendar: Calendar):
     """A copy of ``value`` with the times at ``paths`` shown by ``calendar``.
 
-    A path is a tuple of keys ending in the key that holds a time; ``'[]'`` steps into every item of a
-    list and ``'*'`` into every value of a mapping. Text that names its offset shows as an instant and a
-    number as epoch seconds; any other value, and a path that is absent, stays as it was.
+    A path is a tuple of steps whose last one holds a time: a key, ``'[]'`` for every item of a list or
+    ``'*'`` for every value of a mapping. Text that names its offset shows as an instant and a number as
+    epoch seconds; any other value, and a path that is absent, stays as it was.
     """
+    def shown(value):
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            return shown_epoch(value, calendar)
+        if isinstance(value, str) and (instant := parse_time(value)) is not None:
+            return calendar.show(instant)
+        return value
+
     def show(node, path):
         key, rest = path[0], path[1:]
-        if key == '[]' or key == '*':
-            items = node if key == '[]' and isinstance(node, list) else (
-                node.values() if key == '*' and isinstance(node, dict) else ())
-            for item in items:
-                show(item, rest)
-        elif isinstance(node, dict) and key in node:
+        if key == '[]':
+            slots = range(len(node)) if isinstance(node, list) else ()
+        elif key == '*':
+            slots = list(node) if isinstance(node, dict) else ()
+        else:
+            slots = (key,) if isinstance(node, dict) and key in node else ()
+        for slot in slots:
             if rest:
-                show(node[key], rest)
-            elif isinstance(node[key], int | float) and not isinstance(node[key], bool):
-                node[key] = shown_epoch(node[key], calendar)
-            elif isinstance(node[key], str) and (instant := parse_time(node[key])) is not None:
-                node[key] = calendar.show(instant)
+                show(node[slot], rest)
+            else:
+                node[slot] = shown(node[slot])
 
     value = copy.deepcopy(value)
     for path in paths:

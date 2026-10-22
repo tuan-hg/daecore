@@ -16,6 +16,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, tzinfo
 
+from daecore import exception_text
+
 logger = logging.getLogger(__name__)
 
 # Python's representable instants less a day at each end, so every local time stays representable.
@@ -131,9 +133,10 @@ def machine_zone() -> Zone:
     """This machine's zone, or the C runtime's local time when it cannot be read."""
     try:
         return windows_zone() if os.name == 'nt' else _system_zoneinfo()
-    except (OSError, LookupError, ValueError):
-        logger.warning('the time zone could not be read; local times follow the C runtime, '
-                       "which applies today's daylight-saving rules to past years", exc_info=True)
+    except (OSError, LookupError, ValueError) as exc:
+        # One line names the cause: a command line without logging would print a whole traceback.
+        logger.warning('the time zone could not be read (%s); local times follow the C runtime, '
+                       "which applies today's daylight-saving rules to past years", exception_text.reason(exc))
         return c_runtime_zone()
 
 

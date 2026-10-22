@@ -14,7 +14,7 @@ import pytest
 
 from daecore import local_zone
 from daecore.local_zone import Zone, tzinfo_zone
-from daecore.time_utils import LocalCalendar, sortable_time
+from daecore.time_utils import LocalCalendar, parse_time, sortable_time
 
 HOUR = timedelta(hours=1)
 FIRST = datetime(1601, 1, 2, tzinfo=UTC)
@@ -220,7 +220,24 @@ def test_windows_offsets_change_at_the_millisecond_windows_names():
 @windows
 def test_the_machine_zone_on_windows_is_its_dynamic_time_zone():
     now = datetime.now(UTC)
-    assert local_zone.machine_zone().offset(now) == now.astimezone().utcoffset()
+    machine = local_zone.machine_zone()
+    assert machine.offset(now) == now.astimezone().utcoffset()
+    # Past years follow their own rules, as the zone of the same name converts them, not today's.
+    named = local_zone.windows_zone(machine.name)
+    for instant in (datetime(2006, 3, 20, 12, tzinfo=UTC), datetime(2006, 10, 30, 12, tzinfo=UTC)):
+        assert machine.offset(instant) == named.offset(instant)
+
+
+@windows
+@pytest.mark.parametrize('key', ['Line Islands Standard Time', 'Dateline Standard Time', 'Central Standard Time'])
+def test_windows_bounds_the_first_and_last_accepted_dates_exactly(key):
+    calendar = LocalCalendar(local_zone.windows_zone(key))
+    for day in (date(1601, 1, 3), date(9999, 12, 28)):
+        ((start, end),) = calendar.select(day, day).spans
+        # Each span runs from the date's local midnight to the instant before the next one.
+        assert calendar.show(parse_time(start)).startswith(f'{day.isoformat()}T00:00:00')
+        after = parse_time(end) + timedelta(microseconds=1)
+        assert calendar.show(after).startswith(f'{(day + timedelta(days=1)).isoformat()}T00:00:00')
 
 
 def _posix(monkeypatch, *, tz=None, zone_file=True):
@@ -260,6 +277,8 @@ def test_an_unreadable_zone_falls_back_to_the_c_runtime(monkeypatch, caplog):
     with caplog.at_level('WARNING', logger='daecore.local_zone'):
         zone = local_zone.machine_zone()
     assert zone.name == 'C runtime'
-    assert 'could not be read' in caplog.text
+    # One line with the cause, never a traceback a command line would print whole.
+    assert 'could not be read' in caplog.text and 'Traceback' not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
     now = datetime.now(UTC)
     assert zone.offset(now) == now.astimezone().utcoffset()

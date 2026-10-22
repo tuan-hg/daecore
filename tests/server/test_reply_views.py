@@ -159,6 +159,12 @@ def test_inspect_shows_the_times_daecore_wrote_in_the_request_calendar():
     packet = memory_packet(first_recorded='2025-07-16T15:52:57.535642Z')
     # Updated within the second it was created, so the update time is not shown.
     packet['inspection']['record']['updated_at'] = '2026-01-02T00:00:00.400000Z'
+    packet['inspection']['record']['metadata'].update({
+        '_sac_correction': {'correction_id': 'corr_prior', 'at': '2026-01-02T00:00:00Z'},
+        'authors': [{'action': 'authored', 'at': '2026-01-02T00:00:00Z'}],
+        '_daecore_imported_at': '2026-01-02T00:00:00Z', '_daecore_source_written_at': '2026-01-02T00:00:00Z',
+        'continuity_provenance': {'first_seen_at': '2026-01-02T00:00:00Z', 'last_seen_at': '2026-01-02T00:00:00Z'},
+        '_daecore_parser_date': '2026-01-02T00:00:00Z'})
     before = copy.deepcopy(packet)
     view = inspection_view(packet, include=frozenset({'events', 'lineage', 'provenance'}),
                            extras=InspectionExtras(), calendar=local)
@@ -174,8 +180,12 @@ def test_inspect_shows_the_times_daecore_wrote_in_the_request_calendar():
     assert view['notes'][0]['at'] == view['citations'][0]['at'] == view['notes'][0]['citations'][0]['at'] == evening
     assert [row['created_at'] for row in view['events']['rows']] == [evening]
     assert view['lineage']['predecessors'][0]['invalid_at'] == evening
-    # The record's stored metadata is shown as stored, with its own times.
-    assert view['provenance']['metadata'][SAC_FIRST_RECORDED_KEY] == {'corr_prior': '2025-07-16T15:52:57.535642Z'}
+    # Stored metadata shows the times Daecore wrote into it locally, and a source's stamp as written.
+    metadata = view['provenance']['metadata']
+    assert metadata[SAC_FIRST_RECORDED_KEY] == {'corr_prior': '2025-07-16T10:52:57-05:00'}
+    assert (metadata['_sac_correction']['at'], metadata['authors'][0]['at'], metadata['_daecore_imported_at'],
+            metadata['_daecore_source_written_at'], *metadata['continuity_provenance'].values()) == (evening,) * 6
+    assert metadata['_daecore_parser_date'] == '2026-01-02T00:00:00Z'
     assert packet == before
     # A passage's dates are the source's: only the revision's first sighting is Daecore's.
     passage = inspection_view(passage_packet(), include=frozenset(), extras=InspectionExtras(), calendar=local)
