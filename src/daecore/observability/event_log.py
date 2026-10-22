@@ -30,6 +30,7 @@ from pathlib import Path
 from daecore import exception_text, read_posture
 from daecore.observability.rotate import append_with_rotation, read_rotated_lines
 from daecore.observability.semconv import runtime_issues_for_path
+from daecore.path_lock import serialized_path
 from daecore.relay_support.diagnostics import stderr_note
 
 # Log file names rooted under DAECORE_HOME.
@@ -122,8 +123,11 @@ def append_event(
         with diagnostic_log_write() as allowed:
             if not allowed:
                 return False
-            append_with_rotation(path, line, max_bytes=max_bytes)
-            appended = True
+            # The log's lock is reentrant: holding it here marks the row written before the
+            # lock's own release, which can fail on its own.
+            with serialized_path(path):
+                append_with_rotation(path, line, max_bytes=max_bytes)
+                appended = True
             if path.name == _MCP_EVENTS and kind in {'read_audit', 'write_audit'}:
                 from daecore.observability.usage import record_usage
 
