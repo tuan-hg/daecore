@@ -1876,11 +1876,6 @@ class SqlcipherBackend:
 # ----------------------------------------------------------------------
 
 
-# --------------------------------------------------------------------------
-# Historical validity — reconstructed from the append-only correction log
-# --------------------------------------------------------------------------
-
-
 __all__ = [
     'DURABLE_REFERENCE_INDEX_REVISION',
     'STORE_FILENAME',
