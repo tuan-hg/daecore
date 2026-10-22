@@ -144,7 +144,12 @@ def inspect(
         hits = 0
     try:
         if request is not None:
-            payload = execute_inspection(request).response.inspection or {}
+            from daecore.time_utils import calendar as process_calendar
+
+            calendar = process_calendar()
+            payload = execute_inspection(
+                request, show=lambda instant: calendar.show(instant, exact=True),
+            ).response.inspection or {}
             extras = read_inspection_extras(payload, serving=get_context())
             hits = 1
     except InspectionUnavailable as exc:

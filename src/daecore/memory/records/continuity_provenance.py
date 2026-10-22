@@ -92,8 +92,16 @@ def describe_continuity_provenance(
     provenance: dict[str, Any],
     *,
     converted: bool,
+    show=None,
 ) -> str:
-    """One plain sentence for inspection, recall, and agent-facing surfaces."""
+    """One plain sentence for inspection, recall, and agent-facing surfaces.
+
+    ``show`` renders the two sighting times, stored text by default.
+    """
+    from daecore.time_utils import parse_time
+
+    def seen(key: str) -> str:
+        return provenance[key] if show is None else show(parse_time(provenance[key]))
 
     kinds = ', '.join(provenance['kinds'])
     combined = int(provenance['combined'])
@@ -109,7 +117,7 @@ def describe_continuity_provenance(
     )
     return (
         f'{subject} ({kinds}):{folded} first seen '
-        f'{provenance["first_seen_at"]}, last seen {provenance["last_seen_at"]}. '
+        f'{seen("first_seen_at")}, last seen {seen("last_seen_at")}. '
         'It is ordinary owned memory here and can be annotated, superseded, '
         'merged, tiered, and forgotten.'
     )

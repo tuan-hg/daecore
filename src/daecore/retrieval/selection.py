@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from daecore.time_utils import DateSelection
+
 # Wildcard for every corpus partition; ``None`` scopes mean every partition.
 CORPUS_SCOPES = 'corpus:*'
 MEMORY_SCOPE = 'memory'
@@ -151,19 +153,15 @@ class ChunkSelection:
         return cls('c.source=?', (source,))
 
     @classmethod
-    def recorded_between(cls, lower: str | None, upper: str | None) -> ChunkSelection:
-        """Occurrences dated inside inclusive sortable UTC bounds: a memory by when
-        it was saved or its imported text was written, a passage by its own or
-        its document's date. A passage
-        known only by when it was indexed has no date, so it falls outside."""
-        from daecore.storage.index.search_atoms import dated_position_sql
+    def recorded_between(cls, dates: DateSelection) -> ChunkSelection:
+        """Occurrences dated within ``dates``: a memory by when it was saved or its
+        imported text was written, a passage by its own or its document's date,
+        and a date known only to the day by that day itself. A passage known only
+        by when it was indexed has no date, so it falls outside."""
+        from daecore.storage.index.search_atoms import dated_within_sql
 
-        position = dated_position_sql('c')
-        given = [(f'{position} {operator} ?', bound)
-                 for operator, bound in (('>=', lower), ('<=', upper)) if bound is not None]
-        if not given:
-            return cls(f'{position} IS NOT NULL')
-        return cls(' AND '.join(clause for clause, _bound in given), tuple(bound for _clause, bound in given))
+        sql, parameters = dated_within_sql('c', dates)
+        return cls(sql, parameters)
 
     def atom_predicate(self, atom_column: str) -> str:
         """The column name belongs to the caller's static SQL, never user input."""

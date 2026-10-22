@@ -143,21 +143,28 @@ def _shown_text(text: str | None, limit: int) -> dict[str, Any]:
     return {'content': bounded_prefix(text, limit), 'shortened': True, 'original_chars': len(text)}
 
 
-def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | None:
+def _lifecycle_payload(record: MemoryRecord, *, now, state, show=None) -> dict[str, Any] | None:
     """The derived lifecycle state with the exact evidence behind it.
 
     The record is stamped from ``state``, the one event-derived lifecycle,
     before this runs, so every value here is that derivation or computed from
     it plus the clock — never a separate authority. ``basis_event_*`` names
     the exact qualifying event the current deadline runs from, so the
-    derivation is inspectable rather than asserted.
+    derivation is inspectable rather than asserted. Its fields keep their
+    stored form; ``show`` renders the times its sentences name, canonically
+    by default.
     """
     if record.tier_mode is None:
         return None
+    render = show or format_time
+
+    def shown(value):
+        return None if value is None else render(value)
+
     tier = record.effective_tier(now)
     attention = record.attention_state(now)
-    boundary = _time(record.dormant_at)
-    inspected_at = _time(now)
+    boundary = shown(record.dormant_at)
+    inspected_at = shown(now)
     if attention is None:
         attention_reason = 'no owned-memory attention lifecycle applies'
     elif attention.value == 'active':
@@ -173,7 +180,7 @@ def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | 
     if record.auto_long_until is not None and now < record.auto_long_until:
         tier_reason = (
             'long-term automatically through '
-            f'{_time(record.auto_long_until)} from recurring delivery evidence'
+            f'{shown(record.auto_long_until)} from recurring delivery evidence'
         )
     elif attention is not None and attention.value == 'dormant':
         tier_reason = (
@@ -202,13 +209,13 @@ def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | 
         'basis_reason': (
             'latest qualifying lifecycle anchor is '
             f'{record.dormancy_basis_event_type} at '
-            f'{_time(record.dormancy_basis_event_at)}'
+            f'{shown(record.dormancy_basis_event_at)}'
         ),
     }
 
 
-def _record_payload(record: MemoryRecord) -> dict[str, Any]:
-    """Exact per-revision record evidence, typed by axis."""
+def _record_payload(record: MemoryRecord, *, show=None) -> dict[str, Any]:
+    """Exact per-revision record evidence, typed by axis; ``show`` renders times in its sentences."""
     return {
         'id': record.id,
         'incarnation_id': record.incarnation_id,
@@ -237,7 +244,7 @@ def _record_payload(record: MemoryRecord) -> dict[str, Any]:
         'citations_revision': citations_revision_for(record) if record.is_owned else None,
         'metadata': {key: value for key, value in record.metadata.items()
                      if key not in {ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY}},
-        'continuity': _continuity_payload(record),
+        'continuity': _continuity_payload(record, show=show),
     }
 
 
@@ -264,7 +271,7 @@ def _classification_state(store, record: MemoryRecord) -> str:
     return classification_state(record, pending=store.backend.has_pending_classification).value
 
 
-def _continuity_payload(record: MemoryRecord) -> dict[str, Any] | None:
+def _continuity_payload(record: MemoryRecord, *, show=None) -> dict[str, Any] | None:
     """Explain a memory that came from another device, in plain words.
 
     Owned memory converted by a continuity transfer looks exactly like memory
@@ -282,7 +289,7 @@ def _continuity_payload(record: MemoryRecord) -> dict[str, Any] | None:
         'first_seen_at': provenance.get('first_seen_at'),
         'last_seen_at': provenance.get('last_seen_at'),
         'combined': provenance.get('combined'),
-        'summary': describe_continuity_provenance(provenance, converted=converted),
+        'summary': describe_continuity_provenance(provenance, converted=converted, show=show),
     }
 
 
@@ -396,6 +403,7 @@ def _inspect_store_record(
     events_limit: int,
     events_offset: int,
     now,
+    show=None,
 ) -> dict[str, Any]:
     owned = record.is_owned
     # One indexed read serves the events page and detailed lifecycle history.
@@ -411,7 +419,7 @@ def _inspect_store_record(
         'id': record.id,
         'lane': 'owned_memory' if owned else 'mirrored_memory',
         'record': {
-            **_record_payload(record),
+            **_record_payload(record, show=show),
             # Readiness is derived from the stamp and the durable stage: a
             # pending record is explicitly unknown, never a default label.
             'classification': _classification_state(store, record),
@@ -422,7 +430,7 @@ def _inspect_store_record(
     }
     payload['annotations'] = _annotations_payload(record)
     if owned:
-        payload['lifecycle'] = _lifecycle_payload(record, now=now, state=state)
+        payload['lifecycle'] = _lifecycle_payload(record, now=now, state=state, show=show)
         payload['delivered_queries'] = _delivered_queries_payload(store, record.id)
         priors = sorted(store.predecessors_of(record.id), key=lambda r: r.id)
         payload['lineage'] = _lineage_payload(store, record, priors)
@@ -718,6 +726,7 @@ def inspect_evidence(
     cursor: str | None = None,
     now=None,
     selections=None,
+    show=None,
 ) -> dict[str, Any]:
     """Resolve one exact recall reference into its retained evidence.
 
@@ -736,6 +745,8 @@ def inspect_evidence(
 
     ``selections`` names, per kind, the accessible evidence for both full and
     shortened references, so hidden evidence cannot be read or cause ambiguity.
+    ``show`` renders the times named in its sentences; every time field keeps
+    its stored form, which enrichment and duplicate checks compare.
     """
     reference = str(reference or '').strip()
     if not reference:
@@ -764,6 +775,7 @@ def inspect_evidence(
                 events_limit=events_limit,
                 events_offset=events_offset,
                 now=at,
+                show=show,
             )
     if index_conn is not None:
         if reference.startswith('doc_'):
@@ -785,6 +797,7 @@ def inspect_evidence(
                         events_limit=events_limit,
                         events_offset=events_offset,
                         now=at,
+                        show=show,
                     )
             if page:
                 # A corpus occurrence has no paginated section, so it never

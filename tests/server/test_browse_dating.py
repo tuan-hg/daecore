@@ -66,6 +66,52 @@ def test_date_filters_admit_only_dated_passages(dated):
     assert counted['totals']['corp_'] == 1
 
 
+@pytest.mark.parametrize(('window', 'expected'), [
+    # A passage dated only by day matches by that date at either edge of a range.
+    ({'recorded_from': '2026-09-01', 'recorded_to': '2026-09-02'}, ['committed.md', 'legacy.md']),
+    ({'recorded_from': '2026-09-02', 'recorded_to': '2026-09-03'}, ['authored.md', 'committed.md']),
+    ({'recorded_to': '2026-09-02'}, ['committed.md', 'legacy.md']),
+    ({'recorded_from': '2026-09-03'}, ['authored.md']),
+])
+def test_a_day_only_passage_matches_by_its_written_date(dated, window, expected):
+    assert [item['source_path'] for item in _page(dated, window)['items']] == expected
+    counted = fetch_stats(compile_filters({'id_prefix': ['corp_'], **window}, resolve_workspace=lambda v: v),
+                          searcher=dated, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
+                          policy_snapshot=lambda: json.loads(json.dumps(POLICY)), group_by=None)
+    assert counted['totals']['corp_'] == len(expected)
+
+
+def test_a_selection_open_at_both_ends_still_bounds_day_only_dates(dated):
+    from daecore.time_utils import Calendar, DateSelection
+
+    class Clamped(Calendar):
+        # A bound beyond the calendar's conversion range opens its end; a date written as a day still
+        # bounds the passages dated only by day.
+        def select(self, first, last):
+            return DateSelection((first, last), ((None, None),))
+
+    filters = compile_filters({'id_prefix': ['corp_'], 'recorded_from': '2026-09-02'}, resolve_workspace=lambda v: v,
+                              calendar=Clamped())
+    dependencies = dict(searcher=dated, memory_backend=None, selection=CorpusWorkspaceSelection.pinned('a'),
+                        policy_snapshot=lambda: json.loads(json.dumps(POLICY)))
+    items = read_browse(filters, order='newest_first', **dependencies)['items']
+    assert [item['source_path'] for item in items] == ['authored.md', 'committed.md']
+    assert fetch_stats(filters, group_by=None, **dependencies)['totals']['corp_'] == 2
+
+
+def test_a_filter_compiled_without_a_request_calendar_selects_utc_days(monkeypatch):
+    from daecore import time_utils
+
+    def request_calendar():
+        raise AssertionError('only an agent request takes the request calendar')
+
+    monkeypatch.setattr(time_utils, 'calendar', request_calendar)
+    compiled = compile_filters({'recorded_from': '2026-09-02', 'recorded_to': '2026-09-02'},
+                               resolve_workspace=lambda v: v)
+    assert (compiled.recorded_from, compiled.recorded_to) == (
+        '2026-09-02T00:00:00.000000Z', '2026-09-02T23:59:59.999999Z')
+
+
 def test_an_undated_passage_continues_across_pages(dated, monkeypatch):
     from daecore.server.reads.exact import PageLimits
 

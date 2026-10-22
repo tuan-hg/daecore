@@ -37,7 +37,7 @@ from daecore.server.reads.degradation import (
 )
 from daecore.server.reads.recall import search_channels
 from daecore.server.scoping import load_registry_or_none, resolve_workspace_selection
-from daecore.time_utils import utc_now
+from daecore.time_utils import Calendar, DateSelection, sortable_time, utc_now
 
 CLI_RESULT_LIMIT = 10
 
@@ -94,8 +94,12 @@ def _memory_context(
     operation_now,
     query_embedding,
     index_degradation: str | None = None,
+    dates: DateSelection | None = None,
 ) -> dict[str, Any]:
-    """Hydrate the fused memory rows and run live store-side eligibility."""
+    """Hydrate the fused memory rows and run live store-side eligibility.
+
+    ``dates`` is the request's date selection, if it has one.
+    """
 
     from daecore.retrieval.context_composer import prepare_memory_context
     from daecore.server.reads.recall import MEMORY_STORE_UNAVAILABLE
@@ -146,13 +150,12 @@ def _memory_context(
                 'degraded': False, 'degradation_reason': None,
                 'dropped': [], 'filtered_total': 0, 'filtered_reasons': {},
             }
-        first_day, last_day = request.recorded_from or '', request.recorded_to or '9999-12-31'
-
         def pending_admits(record) -> bool:
-            # A just-saved memory answers only the kinds asked for and a period that includes its UTC day.
+            # A just-saved memory answers only the kinds asked for and a period that includes it, by the
+            # same selection the indexed search applies; one without a time sorts before every date.
             at, _basis = recorded_time(record.origin, record.created_at, record.metadata)
-            day = at[:10] if at is not None else ''
-            return record.id.startswith(request.memory_prefixes) and first_day <= day <= last_day
+            position = sortable_time(at) or ''
+            return record.id.startswith(request.memory_prefixes) and (dates is None or dates.contains(position))
 
         context = prepare_memory_context(
             store,
@@ -318,13 +321,15 @@ def _query_too_long(request: RetrievalRequest, query: str, exc: QueryWindowExcee
 
 def execute_search(
     request: RetrievalRequest, *, focus: str | None = None, bounded: bool = True,
-    result_limit: int = MAX_SELECTED,
+    result_limit: int = MAX_SELECTED, selection_calendar: Calendar | None = None,
+    display_calendar: Calendar | None = None,
 ) -> RetrievalExecution:
     from daecore.inference.execution import inference_request
     # MCP and HTTP supply their execution deadlines. Direct internal callers
     # receive the availability allowance without a transport timeout policy.
     with inference_request(deadline=None):
-        return _execute_search(request, focus=focus, bounded=bounded, result_limit=result_limit)
+        return _execute_search(request, focus=focus, bounded=bounded, result_limit=result_limit,
+                               selection_calendar=selection_calendar, display_calendar=display_calendar)
 
 
 def _execute_search(
@@ -333,16 +338,24 @@ def _execute_search(
     focus: str | None = None,
     bounded: bool = True,
     result_limit: int = MAX_SELECTED,
+    selection_calendar: Calendar | None = None,
+    display_calendar: Calendar | None = None,
 ) -> RetrievalExecution:
-    """Run one current-state relevance request through the fused authority."""
+    """Run one current-state relevance request through the fused authority.
+
+    ``selection_calendar`` resolves the request's dates and ``display_calendar``
+    shows the reply's times; each is UTC unless the caller passes one.
+    """
     if request.mode != 'search':
         raise ValueError('execute_search requires search mode')
 
     from daecore.retrieval.context_composer import (
         compose_context_bundle,
     )
-    from daecore.time_utils import utc_now
+    from daecore.time_utils import UTC_CALENDAR, civil_date, utc_now
 
+    selection_calendar = selection_calendar or UTC_CALENDAR
+    display_calendar = display_calendar or UTC_CALENDAR
     started = time.perf_counter()
     query = validate_query(request.query or '')
     operation_now = read_posture.content_time(utc_now)
@@ -387,13 +400,13 @@ def _execute_search(
     from daecore.storage.database import ReadPoolUnavailable
 
     period = None
-    if request.recorded_from is not None or request.recorded_to is not None:
+    first, last = civil_date(request.recorded_from), civil_date(request.recorded_to)
+    # One selection serves the indexed search and the just-saved check alike.
+    dates = None if first is None and last is None else selection_calendar.select(first, last)
+    if dates is not None:
         from daecore.retrieval.selection import ChunkSelection
-        from daecore.time_utils import utc_date_bound
 
-        period = ChunkSelection.recorded_between(
-            utc_date_bound(request.recorded_from), utc_date_bound(request.recorded_to, upper=True),
-        )
+        period = ChunkSelection.recorded_between(dates)
     try:
         corpus_results, memory_hits, memory_rank_metadata = (
             search_channels(
@@ -474,6 +487,7 @@ def _execute_search(
         operation_now=operation_now,
         query_embedding=query_embedding,
         index_degradation=memory_index_degradation,
+        dates=dates,
     )
     memory_fault = getattr(corpus_results, 'memory_degradation', None)
     if memory_fault:
@@ -509,7 +523,7 @@ def _execute_search(
     try:
         bundle = compose_context_bundle(
             query, prefix.items, selection=prefix.metadata(), memory_context=memory_context,
-            focus=focus or request.focus, bounded=bounded,
+            focus=focus or request.focus, bounded=bounded, calendar=display_calendar,
         )
     except CompositionBudgetExceeded:
         return RetrievalExecution(
@@ -683,8 +697,12 @@ def _visible_documents(conn, config) -> tuple[str, tuple]:
                          imports=tuple(consented_source_ids(consent_state()))).document_selection()
 
 
-def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
-    """Resolve one exact typed reference without models, logs, or mutation."""
+def execute_inspection(request: RetrievalRequest, *, show=None) -> RetrievalExecution:
+    """Resolve one exact typed reference without models, logs, or mutation.
+
+    ``show`` renders the times the inspection's sentences name; an MCP reply
+    passes its calendar's, and the HTTP protocol keeps stored text.
+    """
     if request.mode != 'inspect':
         raise ValueError('execute_inspection requires inspect mode')
 
@@ -721,6 +739,7 @@ def execute_inspection(request: RetrievalRequest) -> RetrievalExecution:
             include_bodies=request.include_bodies,
             cursor=request.cursor,
             now=read_posture.content_time(utc_now),
+            show=show,
             selections=(
                 {EvidenceKind.CORPUS: _visible_passages(config)}
                 if parsed.kind is EvidenceKind.CORPUS else

@@ -201,8 +201,11 @@ def browse(
     from daecore.server.reads.exact import read_exact_page
     from daecore.server.reads.pagination import PageError
     from daecore.server.reply_views import IncludeError, validate_include
+    from daecore.time_utils import calendar as process_calendar
 
     started = time.perf_counter()
+    # One calendar resolves this request's dates and shows its times.
+    calendar = process_calendar()
 
     def failed(code: str, message: str):
         return PendingToolResult(browse_packet(None, duration_ms=(time.perf_counter() - started) * 1000,
@@ -214,7 +217,7 @@ def browse(
         return failed('invalid_request', str(exc))
     try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
-        compiled = compile_filters(filters, resolve_workspace=resolve_workspace)
+        compiled = compile_filters(filters, resolve_workspace=resolve_workspace, calendar=calendar)
         request = browse_request(compiled, order=order)
         store, searcher = _lanes(compiled, links=compiled.links is not None)
         page = read_exact_page(
@@ -229,8 +232,8 @@ def browse(
             logger.exception('browse metadata read failed')
         return failed('metadata_unavailable', 'metadata could not be read; run daecore doctor')
     view = reply_view(workspaces, selection.workspace_ids, include=sections)
-    packet = fitted_browse_packet(lambda count: browse_projection(page.prefix(count)), len(page.matches),
-                                  duration_ms=(time.perf_counter() - started) * 1000, view=view)
+    packet = fitted_browse_packet(lambda count: browse_projection(page.prefix(count), calendar=calendar),
+                                  len(page.matches), duration_ms=(time.perf_counter() - started) * 1000, view=view)
     return PendingToolResult(packet, audit={'records_read': packet['count']}, view=view)
 
 
@@ -303,7 +306,9 @@ def fetch_stats(
         return failed('invalid_request', str(exc))
     try:
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
-        compiled = compile_filters(filters, resolve_workspace=resolve_workspace)
+        from daecore.time_utils import calendar as process_calendar
+
+        compiled = compile_filters(filters, resolve_workspace=resolve_workspace, calendar=process_calendar())
         dimensions = compile_group_by(group_by)
         store, searcher = _lanes(compiled, links=compiled.links is not None or 'links' in sections)
         result = _fetch_stats(

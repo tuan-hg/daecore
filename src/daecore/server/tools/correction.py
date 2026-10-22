@@ -29,6 +29,7 @@ from daecore.server.packets import (
     annotation_packet,
     correction_packet,
     exception_outcome,
+    failure_text,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import (
@@ -59,12 +60,18 @@ def _failed(factory, code: str, message: str, *, refused: bool = True, **fields)
 
 
 def _failed_from(factory, exc, **fields):
-    """A domain exception's failure, refused or Daecore's own by ``exception_outcome``."""
+    """A domain exception's failure, refused or Daecore's own by ``exception_outcome``.
+
+    Its only shown time is in the clock refusal, so the reply takes the request
+    calendar here.
+    """
+    from daecore.time_utils import calendar as process_calendar
+
     retryable = bool(getattr(exc, 'retryable', False))
     if isinstance(exc, CorrectionTargetChangedError):
         fields['action'] = 'Read the target and replacement again before choosing a correction.'
-    return _failed(factory, exc.code, str(exc), refused=exception_outcome(exc) == 'refused', retryable=retryable,
-                   **fields)
+    return _failed(factory, exc.code, failure_text(exc, process_calendar()),
+                   refused=exception_outcome(exc) == 'refused', retryable=retryable, **fields)
 
 
 def _carried(result):

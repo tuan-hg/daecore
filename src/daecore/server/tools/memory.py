@@ -25,6 +25,7 @@ from daecore.server.packets import (
     RememberPacket,
     citations_packet,
     exception_outcome,
+    failure_text,
     memory_neighbors,
     remember_packet,
 )
@@ -99,7 +100,9 @@ def remember(
     from daecore.memory.records.citations import CitationError, normalize_citation_inputs
     from daecore.memory.records.remember import RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
+    from daecore.time_utils import calendar as process_calendar
 
+    calendar = process_calendar()
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     try:
         declared = declared_model(model)
@@ -142,8 +145,8 @@ def remember(
         )
     except (CitationError, MemoryRetiredError, MemoryWriteTimeError) as exc:
         if exception_outcome(exc) == 'error':
-            return _remember_failed(exc.code, f'ERROR: {exc}', retryable=exc.retryable)
-        return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')
+            return _remember_failed(exc.code, f'ERROR: {failure_text(exc, calendar)}', retryable=exc.retryable)
+        return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {failure_text(exc, calendar)}')
     except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (MemoryStoreWriteError, OSError) as e:
@@ -154,7 +157,7 @@ def remember(
     if not isinstance(outcome, RememberWriteResult):
         raise TypeError("remember engine did not return a typed result")
 
-    return _remember_result(outcome, notices=_uncited_files_notices(outcome))
+    return _remember_result(outcome, calendar=calendar, notices=_uncited_files_notices(outcome))
 
 
 def _uncited_files_notices(outcome) -> list[dict]:
@@ -190,7 +193,7 @@ def _memory_only_home() -> bool:
     return registry is not None and not registry.workspaces
 
 
-def _remember_result(outcome, *, notices=()):
+def _remember_result(outcome, *, calendar, notices=()):
     """One projection of a committed write into its compact agent response,
     with any ``notices`` about the saved memory."""
     from daecore.memory.records.remember import ClassificationState
@@ -213,7 +216,7 @@ def _remember_result(outcome, *, notices=()):
     return PendingToolResult(remember_packet(
         outcome=outcome.disposition.value, duration_ms=0,
         memory_id=stored.id, citations_revision=citations_revision_for(stored) if stored.is_owned else None,
-        notices=notices, neighbors=memory_neighbors(outcome.neighbors, outcome.neighbor_closeness),
+        notices=notices, neighbors=memory_neighbors(outcome.neighbors, outcome.neighbor_closeness, calendar=calendar),
     ))
 
 
@@ -280,6 +283,7 @@ def update_citations(
     )
     from daecore.memory.reference import resolve_record_reference
     from daecore.memory.store import MemoryStoreWriteError
+    from daecore.time_utils import calendar as process_calendar
 
     if not isinstance(id, str) or not id.strip():
         return _citations_failed('invalid_request', 'id must be a non-empty memory id.')
@@ -322,8 +326,8 @@ def update_citations(
             client=declared_client(agent_runtime), model=declared, session=agent_session,
         )
     except (CitationError, MemoryWriteTimeError) as exc:
-        return _citations_failed(exc.code, str(exc), refused=exception_outcome(exc) == 'refused',
-                                 retryable=exc.retryable)
+        return _citations_failed(exc.code, failure_text(exc, process_calendar()),
+                                 refused=exception_outcome(exc) == 'refused', retryable=exc.retryable)
     except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (MemoryStoreWriteError, OSError) as exc:

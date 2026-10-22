@@ -42,6 +42,7 @@ from daecore.server.reads.pagination import (
     digest,
     encode_cursor,
 )
+from daecore.storage.index.search_atoms import day_position
 from daecore.storage.index.text_match import (
     CompiledQuery,
     MatchSpan,
@@ -359,8 +360,10 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
     from daecore.storage.index.payloads import hydrate_text_rows
 
     filters = request.population
+    # A date selection binds through its outer bounds; under the UTC calendar
+    # those identify it, as each date is one whole UTC day.
     predicates = {item.name: plain_filter(getattr(filters, item.name)) for item in fields(filters)
-                  if item.name not in ('public', 'query')}
+                  if item.name not in ('public', 'query', 'recorded', 'contributed')}
     predicates['query'] = [filters.query.text, filters.query.mode] if filters.query else None
     binding = digest([predicates, request.order, selection.workspace_ids])
     decoded = decode_cursor(cursor, kind='browse', frozen_time=True, undated=True)
@@ -642,15 +645,31 @@ def _corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]
                & ChunkSelection.workspaces(selection.workspace_ids))
     clauses = [f'({allowed.sql})']
     params: list[Any] = list(allowed.parameters)
-    if filters.recorded_from is not None or filters.recorded_to is not None:
+    recorded = filters.recorded
+    if recorded is not None:
         # A passage known only by when it was first indexed has no date to bound.
+        # A date known only to the day matches by that day, at its stored
+        # position; any other time by the selection's spans. One range covering
+        # both keeps a single seek on the timeline index, which an OR of the
+        # two would split in two.
         clauses.append(dated_sql('c'))
-    if filters.recorded_from is not None:
-        clauses.append('c.timeline_at >= ?')
-        params.append(filters.recorded_from)
-    if filters.recorded_to is not None:
-        clauses.append('c.timeline_at <= ?')
-        params.append(filters.recorded_to)
+        first_day, last_day = (None if day is None else day_position(day.isoformat()) for day in recorded.days)
+        covered = [(first_day, last_day), *([recorded.hull] if recorded.hull else [])]
+
+        def within(low, high, *parts):
+            for operator, bound in (('>=', low), ('<=', high)):
+                if bound is not None:
+                    parts += (f'c.timeline_at {operator} ?',)
+                    params.append(bound)
+            # A range open at both ends restricts nothing.
+            return ' AND '.join(parts) or '1'
+
+        lows, highs = [low for low, _ in covered], [high for _, high in covered]
+        clauses.append(within(None if None in lows else min(lows), None if None in highs else max(highs)))
+        day_arm = within(first_day, last_day, "c.timeline_precision = 'day'")
+        instants, instant_params = recorded.sql('c.timeline_at')
+        params.extend(instant_params)
+        clauses.append(f"(({day_arm}) OR (c.timeline_precision <> 'day' AND {instants}))")
     if filters.facet is not None and filters.strict:
         strong, strong_params = _corpus_facet_sql(filters.facet)
         clauses.append(strong)

@@ -41,7 +41,7 @@ def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
     monkeypatch.setattr(
         service,
         'execute_inspection',
-        lambda _request: SimpleNamespace(
+        lambda _request, *, show=None: SimpleNamespace(
             response=SimpleNamespace(inspection={'id': identity, 'kind': 'evidence_inspection',
                                                  'lane': 'owned_memory',
                                                  'record': {'id': identity, 'content': 'A memory.'}}),
@@ -72,7 +72,7 @@ def test_an_inspection_that_breaks_its_own_contract_is_daecores_error(monkeypatc
     from daecore.server.reads import service
     from daecore.server.tools import inspect as inspect_tools
 
-    def broken(_request):
+    def broken(_request, *, show=None):
         raise RetrievalContractError('inspection payload lacks its record')
 
     monkeypatch.setattr(service, 'execute_inspection', broken)
@@ -93,7 +93,7 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
     monkeypatch.setattr(
         service,
         'execute_inspection',
-        lambda _request: (_ for _ in ()).throw(
+        lambda _request, *, show=None: (_ for _ in ()).throw(
             AssertionError('invalid input must not execute inspection'),
         ),
     )

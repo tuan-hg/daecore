@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date
 from types import MappingProxyType
 from typing import Any
 
@@ -10,7 +11,7 @@ from daecore.classifier_facets import CLASSIFIER_FACETS
 from daecore.memory.canonical.query_projection import padded_time_sql
 from daecore.memory.records.authoring import model_key, model_key_sql
 from daecore.storage.index.text_match import CompiledQuery, QueryError, QueryLimits, compile_query
-from daecore.time_utils import utc_date_bound
+from daecore.time_utils import UTC_CALENDAR, Calendar, DateSelection, civil_date
 
 
 class FilterError(ValueError):
@@ -73,6 +74,11 @@ class Filters:
     source_provider: str | None = None
     recorded_from: str | None = None
     recorded_to: str | None = None
+    # The date selections that decide membership. Their outer bounds, which
+    # the browse cursor binds, are recorded_from/recorded_to above and
+    # contributed_by's from/to.
+    recorded: DateSelection | None = None
+    contributed: DateSelection | None = None
     facet: str | None = None
     # The cut a facet filter selects with: the pinned classifier's contract
     # thresholds over each record's stored posteriors (strict), or the
@@ -149,7 +155,26 @@ def _text(value: Any, name: str, *, limit: int = 200) -> str:
     return value.strip()
 
 
-def _attribution(raw: Any, name: str, allowed: frozenset[str]) -> dict[str, Any]:
+def _days(raw: Mapping, keys: tuple[str, str], label) -> dict[str, date]:
+    """The civil dates ``raw`` names under ``keys``, the first no later than the second."""
+    days = {}
+    for key in keys:
+        if key in raw:
+            try:
+                day = civil_date(raw[key])
+            except ValueError as exc:
+                raise FilterError('invalid_filter', f'{label(key)}: {exc}') from exc
+            if day is None:
+                raise FilterError('invalid_filter', f'{label(key)} must be a date')
+            days[key] = day
+    first, last = keys
+    if first in days and last in days and days[first] > days[last]:
+        raise FilterError('invalid_filter', f'{label(first)} must not be after {label(last)}')
+    return days
+
+
+def _attribution(raw: Any, name: str, allowed: frozenset[str],
+                 calendar: Calendar) -> tuple[dict[str, Any], DateSelection | None]:
     if not isinstance(raw, dict) or not raw:
         raise FilterError('invalid_filter', f'{name} must be an object with at least one predicate field')
     unknown = set(raw) - allowed
@@ -164,22 +189,21 @@ def _attribution(raw: Any, name: str, allowed: frozenset[str]) -> dict[str, Any]
         if not isinstance(action, str) or action not in ACTIONS:
             raise FilterError('invalid_filter', f'{name}.action must be one of ' + ', '.join(ACTIONS))
         out['action'] = action
-    for key, upper in (('from', False), ('to', True)):
-        if key in raw:
-            try:
-                bound = utc_date_bound(raw[key], upper=upper)
-            except ValueError as exc:
-                raise FilterError('invalid_filter', f'{name}.{key}: {exc}') from exc
-            if bound is None:
-                raise FilterError('invalid_filter', f'{name}.{key} must be a date')
-            out[key] = bound
-    if out.get('from') and out.get('to') and out['from'] > out['to']:
-        raise FilterError('invalid_filter', f'{name}.from must not be after {name}.to')
-    return out
+    days = _days(raw, ('from', 'to'), lambda key: f'{name}.{key}')
+    selection = calendar.select(days.get('from'), days.get('to')) if days else None
+    hull = (selection and selection.hull) or (None, None)
+    out.update({key: bound for key, bound in zip(('from', 'to'), hull, strict=True) if key in days})
+    return out, selection
 
 
-def compile_filters(raw: Any, *, resolve_workspace) -> Filters:
-    """Validate the closed public filter shape; ``resolve_workspace`` maps a public name."""
+def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = None) -> Filters:
+    """Validate the closed public filter shape; ``resolve_workspace`` maps a public name.
+
+    ``calendar`` resolves date filters: an agent's request passes the one it
+    captured, and other callers select UTC days.
+    """
+    if calendar is None:
+        calendar = UTC_CALENDAR
     if raw is None:
         return Filters()
     if not isinstance(raw, dict):
@@ -205,26 +229,23 @@ def compile_filters(raw: Any, *, resolve_workspace) -> Filters:
         values['state'] = raw['state']
         public['state'] = raw['state']
     if 'created_by' in raw:
-        values['created_by'] = _attribution(raw['created_by'], 'created_by', _ATTRIBUTION_KEYS)
+        values['created_by'], _ = _attribution(raw['created_by'], 'created_by', _ATTRIBUTION_KEYS, calendar)
         public['created_by'] = dict(values['created_by'])
     if 'contributed_by' in raw:
-        values['contributed_by'] = _attribution(raw['contributed_by'], 'contributed_by', _CONTRIBUTION_KEYS)
+        values['contributed_by'], values['contributed'] = _attribution(
+            raw['contributed_by'], 'contributed_by', _CONTRIBUTION_KEYS, calendar)
         public['contributed_by'] = dict(values['contributed_by'])
     if 'source_provider' in raw:
         values['source_provider'] = _text(raw['source_provider'], 'source_provider')
         public['source_provider'] = values['source_provider']
-    for key, upper in (('recorded_from', False), ('recorded_to', True)):
-        if key in raw:
-            try:
-                bound = utc_date_bound(raw[key], upper=upper)
-            except ValueError as exc:
-                raise FilterError('invalid_filter', f'{key}: {exc}') from exc
-            if bound is None:
-                raise FilterError('invalid_filter', f'{key} must be a date')
-            values[key] = bound
-            public[key] = raw[key]
-    if values.get('recorded_from') and values.get('recorded_to') and values['recorded_from'] > values['recorded_to']:
-        raise FilterError('invalid_filter', 'recorded_from must not be after recorded_to')
+    days = _days(raw, ('recorded_from', 'recorded_to'), str)
+    if days:
+        values['recorded'] = calendar.select(days.get('recorded_from'), days.get('recorded_to'))
+        hull = values['recorded'].hull or (None, None)
+        for key, bound in zip(('recorded_from', 'recorded_to'), hull, strict=True):
+            if key in days:
+                values[key] = bound
+                public[key] = raw[key]
     if 'facet' in raw:
         if raw['facet'] not in FACETS:
             raise FilterError('invalid_filter', 'facet must be one of ' + ', '.join(FACETS))
@@ -479,12 +500,11 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
         clauses.append('r.invalid_at IS NULL AND r.superseded_by IS NULL AND r.pending_winner_for IS NULL')
     elif filters.state == 'retired':
         clauses.append('NOT (r.invalid_at IS NULL AND r.superseded_by IS NULL AND r.pending_winner_for IS NULL)')
-    if filters.recorded_from is not None:
-        clauses.append('r.timeline_at >= ?')
-        params.append(filters.recorded_from)
-    if filters.recorded_to is not None:
-        clauses.append('r.timeline_at <= ?')
-        params.append(filters.recorded_to)
+    if filters.recorded is not None:
+        # A memory's timeline is always an instant, so its spans alone decide.
+        clause, clause_params = filters.recorded.sql('r.timeline_at')
+        clauses.append(clause)
+        params.extend(clause_params)
     stamp = {
         'version_expr': "json_extract(rec.payload, '$.classifier_version')",
         'tau_expr': "json_extract(rec.payload, '$.tau_version')",
@@ -540,12 +560,10 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
         event_types = ACTIONS[predicate['action']] if 'action' in predicate else tuple(EVENT_TYPE_ACTION)
         inner.append('e.event_type IN (' + ','.join('?' for _ in event_types) + ')')
         inner_params.extend(event_types)
-        if 'from' in predicate:
-            inner.append(f"{padded_time_sql('e.created_at')} >= ?")
-            inner_params.append(predicate['from'])
-        if 'to' in predicate:
-            inner.append(f"{padded_time_sql('e.created_at')} <= ?")
-            inner_params.append(predicate['to'])
+        if filters.contributed is not None:
+            clause, clause_params = filters.contributed.sql(padded_time_sql('e.created_at'))
+            inner.append(clause)
+            inner_params.extend(clause_params)
         clauses.append(
             f'EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id'
             + ''.join(' AND ' + clause for clause in inner) + ')'

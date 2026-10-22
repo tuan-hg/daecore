@@ -9,7 +9,7 @@ import re
 import secrets
 
 from daecore.server.reads.dating import UNDATED_POSITIONS
-from daecore.time_utils import sortable_time, utc_date_bound
+from daecore.time_utils import sortable_time
 
 _KEY = secrets.token_bytes(32)
 
@@ -43,13 +43,6 @@ def access_binding(policy) -> list:
                for entry in registry.get('workspaces') or ()),
         sorted([key, consent[key].get('source_id')] for key in eligible_consent_keys(consent)),
     ]
-
-
-def date_bound(value: str | None, *, upper=False) -> str | None:
-    try:
-        return utc_date_bound(value, upper=upper)
-    except ValueError as exc:
-        raise PageError('invalid_request', str(exc)) from exc
 
 
 def encode_cursor(request, state, after, *, kind: str, now: str | None = None) -> str:

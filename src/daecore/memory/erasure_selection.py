@@ -135,7 +135,7 @@ def _held_membership_known(row, filters):
     # retirement and must not quietly exclude a held row from current-state filters.
     if filters.state != 'all' and row['invalid_at'] is not None and not _sql_time_known(row['invalid_at']):
         return False
-    if (filters.recorded_from or filters.recorded_to) and not _sql_time_known(row['created_at']):
+    if filters.recorded is not None and not _sql_time_known(row['created_at']):
         return False
     if filters.lifecycle and not _sql_time_known(row['dormant_at']):
         return False

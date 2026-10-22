@@ -8,6 +8,7 @@ from daecore.memory.filtering import FilterError, compile_filters
 from daecore.server.reads.exact import PageLimits
 from daecore.server.reads.pagination import PageError
 from daecore.server.scoping import CorpusWorkspaceSelection
+from daecore.time_utils import Calendar, DateSelection
 from tests._helpers.records import commit_test_records, make_record
 from tests.retrieval.test_unique_text_ranking import _put
 from tests.server.test_exact_search import read_browse
@@ -132,6 +133,49 @@ def test_date_bounds_include_the_whole_day_and_report_the_date_basis(chronology)
     # A day shows as that day; an instant, in UTC to the second.
     assert sorted(item['recorded_at'] for item in result['items']) == [
         '2026-09-02', '2026-09-02T00:00:00Z', '2026-09-02T23:00:00Z']
+
+
+class _Gap(Calendar):
+    """A calendar whose clock went back: 2026-09-02 holds two stretches of time with a gap between."""
+
+    def select(self, first, last):
+        return DateSelection((first, last), (('2026-09-02T00:00:00.000000Z', '2026-09-02T03:59:59.999999Z'),
+                                             ('2026-09-02T08:00:00.000000Z', '2026-09-02T23:59:59.999999Z')))
+
+
+def _gap_dependencies(chronology):
+    searcher, backend, policy, _ = chronology
+    commit_test_records(backend, [make_record(f'anchor memory at {hour}', created_at=datetime(2026, 9, 2, hour,
+                                                                                               tzinfo=UTC))
+                                  for hour in (1, 5, 9)])
+    return dict(searcher=searcher, memory_backend=backend, selection=CorpusWorkspaceSelection.pinned('a'),
+                policy_snapshot=lambda: dict(policy))
+
+
+def test_a_date_selection_of_several_spans_holds_in_both_lanes_and_their_totals(chronology):
+    from daecore.server.reads.exact import fetch_stats
+
+    searcher = chronology[0]
+    _dated(searcher, 'day.md', 'anchor day-only source', '2026-09-02')
+    for hour in (1, 5, 9):
+        _dated(searcher, f'at-{hour}.md', f'anchor source at {hour}', f'2026-09-02T0{hour}:00:00Z')
+    dependencies = _gap_dependencies(chronology)
+    raw = {'contains': 'anchor', 'state': 'all', 'recorded_from': '2026-09-02', 'recorded_to': '2026-09-02'}
+    filters = compile_filters(raw, resolve_workspace=lambda value: value, calendar=_Gap())
+    # The day-only source matches by its date; instants in the gap fall outside in both lanes.
+    items = read_browse(filters, order='oldest_first', **dependencies)['items']
+    assert sorted(item['recorded_at'] for item in items) == [
+        '2026-09-02', '2026-09-02T01:00:00Z', '2026-09-02T01:00:00Z', '2026-09-02T09:00:00Z', '2026-09-02T09:00:00Z']
+    totals = fetch_stats(filters, group_by=None, **dependencies)['totals']
+    assert (totals['corp_'], totals['mem_']) == (3, 2)
+
+
+def test_a_contribution_window_of_several_spans_keeps_only_their_events(chronology):
+    dependencies = _gap_dependencies(chronology)
+    raw = {'contains': 'anchor', 'contributed_by': {'action': 'created', 'from': '2026-09-02', 'to': '2026-09-02'}}
+    filters = compile_filters(raw, resolve_workspace=lambda value: value, calendar=_Gap())
+    items = read_browse(filters, order='oldest_first', **dependencies)['items']
+    assert [item['recorded_at'] for item in items] == ['2026-09-02T01:00:00Z', '2026-09-02T09:00:00Z']
 
 
 @pytest.mark.parametrize('fraction', ['', '.999999'])

@@ -24,6 +24,27 @@ class MemoryWriteTimeError(ValueError):
     code = 'write_time_before_state'
     retryable = False
 
+    def __init__(self, message: str, *, record_id: str | None = None, at=None, latest=None):
+        super().__init__(message)
+        self.record_id, self.at, self.latest = record_id, at, latest
+
+    @classmethod
+    def precedes(cls, record_id: str, at, latest) -> MemoryWriteTimeError:
+        """The refusal for a change at ``at`` to ``record_id``, whose retained state is at ``latest``."""
+        from daecore.time_utils import format_time
+
+        error = cls('', record_id=record_id, at=at, latest=latest)
+        error.args = (error.describe(format_time),)
+        return error
+
+    def describe(self, show) -> str:
+        """This refusal with its two times rendered by ``show``."""
+        if self.at is None or self.latest is None:
+            return str(self)
+        return (f'the clock time {show(self.at)} precedes retained state at {show(self.latest)} '
+                f'for {self.record_id}; no change was saved. Correct the clock or wait until that time. '
+                'Existing timestamps were preserved.')
+
 
 class MemoryRetiredError(ValueError):
     """An exact-content write would revive a retired revision."""

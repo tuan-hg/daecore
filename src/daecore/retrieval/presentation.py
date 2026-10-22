@@ -1,6 +1,8 @@
 """Small, factual evidence labels for the recall package."""
 from typing import NotRequired, TypedDict
 
+from daecore.time_utils import Calendar
+
 
 # Focus is caller-declared PRESENTATION intent. It selects the reading guide and cue
 # emphasis only: it never changes the query, candidates, scores, order,
@@ -188,7 +190,8 @@ def strict_roles(item: dict) -> list[str]:
             sorted(role for role, threshold in CLASSIFIER_BUNDLE.contract_tau.items() if values[role] >= threshold))
 
 
-def present_evidence(item: dict, rank: int, focus: str) -> PresentedEvidence:
+def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | None = None) -> PresentedEvidence:
+    """One recall item's card; ``calendar`` shows its times (UTC by default)."""
     reference = evidence_reference(item)
     kind = evidence_kind(reference)
     result: PresentedEvidence = {'rank': rank, 'id': reference, 'roles': evidence_roles(item)}
@@ -245,16 +248,19 @@ def present_evidence(item: dict, rank: int, focus: str) -> PresentedEvidence:
     if item.get('origin_workspace_ids'):
         result['origin_workspace_ids'] = list(item['origin_workspace_ids'])
     if kind != 'corpus' and item.get('recorded_at'):
-        # A memory's times show under every focus, in UTC to the second: when it
-        # was saved (owned) or its text was written (imported). Corrections
-        # separately preserve when the owned claim was first recorded.
-        from daecore.time_utils import format_seconds, parse_time
+        # A memory's times show under every focus, to the second: when it was
+        # saved (owned) or its text was written (imported). Corrections
+        # separately preserve when the owned claim was first recorded, shown
+        # when that second is earlier; instants compare before either is shown.
+        from daecore.time_utils import UTC_CALENDAR, parse_time
 
-        result['recorded_at'] = format_seconds(parse_time(item['recorded_at']))
+        calendar = calendar or UTC_CALENDAR
+        recorded = parse_time(item['recorded_at'])
+        result['recorded_at'] = calendar.show(recorded)
         result['time_basis'] = item['time_basis']
-        first = item.get('first_recorded_at')
-        if first and (first := format_seconds(parse_time(first))) < result['recorded_at']:
-            result['first_recorded_at'] = first
+        first = parse_time(item['first_recorded_at']) if item.get('first_recorded_at') else None
+        if first is not None and first.replace(microsecond=0) < recorded.replace(microsecond=0):
+            result['first_recorded_at'] = calendar.show(first)
     return result
 
 

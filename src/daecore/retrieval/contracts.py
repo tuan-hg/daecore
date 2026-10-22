@@ -454,11 +454,11 @@ class RetrievalRequest:
 
     def __post_init__(self) -> None:
         from daecore.retrieval.presentation import FOCUS_VALUES
-        from daecore.time_utils import utc_date_bound
+        from daecore.time_utils import civil_date
 
         for name in ('recorded_from', 'recorded_to'):
             try:
-                utc_date_bound(getattr(self, name))
+                civil_date(getattr(self, name))
             except ValueError as exc:
                 raise RetrievalContractError(f'{name}: {exc}') from None
         if self.recorded_from and self.recorded_to and self.recorded_from > self.recorded_to:

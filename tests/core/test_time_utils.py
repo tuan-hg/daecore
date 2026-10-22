@@ -1,10 +1,21 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
-from daecore.time_utils import format_seconds, leading_instant, parse_time, utc_instant
+from daecore.time_utils import (
+    UTC_CALENDAR,
+    DateSelection,
+    civil_date,
+    format_seconds,
+    leading_instant,
+    parse_time,
+    utc_instant,
+)
+
+ARABIC_INDIC_DIGITS = str.maketrans('0123456789', ''.join(map(chr, range(0x0660, 0x066A))))
+FULLWIDTH_DIGITS = str.maketrans('0123456789', ''.join(map(chr, range(0xFF10, 0xFF1A))))
 
 
 def test_parse_time_accepts_z_and_normalizes_offsets_to_utc():
@@ -21,6 +32,43 @@ def test_a_compact_time_is_utc_cut_to_whole_seconds():
     # The fraction is cut, never rounded up into the next second, and the zone becomes UTC.
     assert format_seconds(saved) == '2026-10-08T02:20:55Z'
     assert format_seconds(datetime(2026, 10, 8, 2, 20, 55, tzinfo=UTC)) == '2026-10-08T02:20:55Z'
+
+
+def test_the_utc_calendar_shows_stored_times_and_selects_whole_utc_days():
+    saved = datetime(2026, 10, 21, 23, 52, 9, 123456, tzinfo=UTC)
+    assert UTC_CALENDAR.show(saved) == '2026-10-21T23:52:09Z'
+    assert UTC_CALENDAR.show(saved, exact=True) == '2026-10-21T23:52:09.123456Z'
+    # One span of whole UTC days, inclusive at stored precision; an open end stays open.
+    assert UTC_CALENDAR.select(date(2026, 10, 20), date(2026, 10, 21)) == DateSelection(
+        (date(2026, 10, 20), date(2026, 10, 21)), (('2026-10-20T00:00:00.000000Z', '2026-10-21T23:59:59.999999Z'),))
+    assert UTC_CALENDAR.select(None, date(2026, 10, 21)).spans == ((None, '2026-10-21T23:59:59.999999Z'),)
+
+
+def test_a_date_selection_tests_and_renders_its_spans():
+    first, second = ('2026-07-16T00:00:00.000000Z', '2026-07-16T03:59:59.999999Z'), ('2026-07-16T08:00:00.000000Z', None)
+    gap = DateSelection((date(2026, 7, 16), None), (first, second))
+    assert gap.hull == ('2026-07-16T00:00:00.000000Z', None)
+    assert [gap.contains(at) for at in ('2026-07-16T01:00:00.000000Z', '2026-07-16T05:00:00.000000Z',
+                                        '2027-01-01T00:00:00.000000Z')] == [True, False, True]
+    # Several spans sit inside their hull, so an index still seeks one range.
+    assert gap.sql('t') == ('((t >= ?) AND ((t >= ? AND t <= ?) OR (t >= ?)))', [
+        '2026-07-16T00:00:00.000000Z', *first, '2026-07-16T08:00:00.000000Z'])
+    assert UTC_CALENDAR.select(date(2026, 7, 16), None).sql('t') == ('(t >= ?)', ['2026-07-16T00:00:00.000000Z'])
+    assert DateSelection((None, None), ((None, None),)).sql('t') == ('1', [])
+    # No span selects no instant, unlike an absent bound.
+    skipped = DateSelection((date(2011, 12, 30), date(2011, 12, 30)), ())
+    assert (skipped.hull, skipped.contains('2011-12-30T12:00:00.000000Z'), skipped.sql('t')) == (None, False, ('0', []))
+
+
+@pytest.mark.parametrize('written', [
+    '2026-1-05', '20261005', '2026-10-05T00:00:00Z', ' 2026-10-05', '2026-02-30', '0000-01-01',
+    # Digits outside ASCII match a regular-expression digit; browse uses the date text as written.
+    '2026-10-05'.translate(ARABIC_INDIC_DIGITS), '2026-10-05'.translate(FULLWIDTH_DIGITS),
+])
+def test_a_filter_date_is_a_canonical_ascii_calendar_date(written):
+    with pytest.raises(ValueError):
+        civil_date(written)
+    assert civil_date('2026-10-05') == date(2026, 10, 5) and civil_date(None) is None
 
 
 def test_parse_time_rejects_unprovable_values():

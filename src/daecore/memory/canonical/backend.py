@@ -83,7 +83,6 @@ from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
     ProjectionObligation,
-    format_time,
     parse_time,
 )
 from daecore.operations.context import require_operation_authority
@@ -1028,11 +1027,7 @@ class SqlcipherBackend:
             except (ValueError, TypeError, OverflowError) as exc:
                 raise MemoryStoreIntegrityError(f'memory {record_id} has an invalid stored timestamp') from exc
             if at < latest:
-                raise MemoryWriteTimeError(
-                    f'the clock time {format_time(at)} precedes retained state at {format_time(latest)} '
-                    f'for {record_id}; no change was saved. Correct the clock or wait until that time. '
-                    'Existing timestamps were preserved.'
-                )
+                raise MemoryWriteTimeError.precedes(record_id, at, latest)
 
     def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
         """Records whose ``superseded_by`` points at ``record_id`` — the reverse

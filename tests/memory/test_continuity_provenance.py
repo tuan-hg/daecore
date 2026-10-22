@@ -118,3 +118,15 @@ def test_the_rendered_sentence_is_descriptive_and_names_no_source() -> None:
         assert 'annotated, superseded, merged, tiered, and forgotten' in sentence
         assert 'consent' not in sentence
         assert 'source' not in sentence.replace('sources', '')
+
+
+@pytest.mark.parametrize('first_seen', ['2026-01-02T03:04:05Z', '2026-01-02T03:04:05.250000Z'])
+def test_valid_sightings_render_as_stored_through_the_utc_calendar(first_seen) -> None:
+    from daecore.time_utils import UTC_CALENDAR
+
+    # Valid provenance holds its times in canonical form, so their exact UTC rendering repeats them.
+    provenance = {**GOOD, 'first_seen_at': first_seen}
+    assert validate_continuity_provenance(provenance) == provenance
+    shown = describe_continuity_provenance(
+        provenance, converted=True, show=lambda instant: UTC_CALENDAR.show(instant, exact=True))
+    assert shown == describe_continuity_provenance(provenance, converted=True)

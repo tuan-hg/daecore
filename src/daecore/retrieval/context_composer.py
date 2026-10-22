@@ -31,6 +31,7 @@ from daecore.retrieval.presentation import (
     focus_map,
     present_evidence,
 )
+from daecore.time_utils import Calendar
 
 CONTEXT_SCHEMA_VERSION = 8
 # The MCP adapter owns the final 40,000-byte delivery bound, including the
@@ -414,12 +415,13 @@ def _pack_passages(items: list[dict], budget: int | None) -> list[dict]:
 def compose_context_bundle(
     query: str, selected: list[dict] | tuple[dict, ...], *,
     selection: dict, memory_context: dict | None = None,
-    focus: str = DEFAULT_FOCUS, bounded: bool = True,
+    focus: str = DEFAULT_FOCUS, bounded: bool = True, calendar: Calendar | None = None,
 ) -> dict[str, Any]:
     """Render all selected identities in input order, without choosing evidence.
 
     MCP bounds excerpts to its response allowance. The CLI requests complete
     passages, with the same identities, order and presentation metadata.
+    ``calendar`` shows the items' times.
     """
     from daecore.retrieval.prefix_selection import MAX_SELECTED
 
@@ -439,7 +441,7 @@ def compose_context_bundle(
         atom['rank'] = rank
         for key in ('text', 'content', 'header_length'):
             atom.pop(key, None)
-        atom['presentation'] = present_evidence(atom, rank, focus)
+        atom['presentation'] = present_evidence(atom, rank, focus, calendar=calendar)
     reading_map = focus_map(delivered, focus)
     context = memory_context or {}
     pending = []

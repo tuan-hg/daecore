@@ -29,6 +29,7 @@ from daecore.retrieval.presentation import (
 )
 from daecore.server.notices import tool_notices
 from daecore.server.rendering import ReplyView, render
+from daecore.time_utils import UTC_CALENDAR, Calendar
 
 CHRONOLOGY_EXCERPT_CHARS = 800
 
@@ -76,6 +77,16 @@ def exception_outcome(exc: BaseException) -> str:
     from daecore.memory.canonical.errors import MemoryWriteTimeError
 
     return 'error' if getattr(exc, 'retryable', False) or isinstance(exc, MemoryWriteTimeError) else 'refused'
+
+
+def failure_text(exc: BaseException, calendar: Calendar | None = None) -> str:
+    """A domain exception's message as a reply shows it, the times it carries shown by ``calendar``."""
+    from daecore.memory.canonical.errors import MemoryWriteTimeError
+
+    if isinstance(exc, MemoryWriteTimeError):
+        shown = calendar or UTC_CALENDAR
+        return exc.describe(lambda instant: shown.show(instant, exact=True))
+    return str(exc)
 
 
 def envelope(tool: str, *, outcome: str, duration_ms: float, ok: bool = True, code: str | None = None,
@@ -329,12 +340,13 @@ def recall_error_packet(code: str, error: str, *, retryable: bool = False, durat
 
 
 def recall_packet(*, response, bundle: dict, duration_ms: float, index_building: bool = False, notices=(),
-                  next_step: str | None = None, view: ReplyView | None = None) -> RecallPacket:
+                  next_step: str | None = None, view: ReplyView | None = None,
+                  calendar: Calendar | None = None) -> RecallPacket:
     """Only agent-useful facts; diagnostics remain with the execution/health owners.
 
     ``next_step`` is the reply's ``next`` line, required metadata like a
     notice. Both bounds are fitted to the reply ``view`` renders, since that
-    is what the agent receives.
+    is what the agent receives, with note dates shown by ``calendar``.
     """
     from daecore.retrieval.context_composer import INSPECTION_HINT
     from daecore.server.notices import tool_notice
@@ -359,7 +371,7 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
         return item
 
     items = [metadata(atom) for atom in bundle['items']]
-    notes_omitted = _admit_notes(annotated)
+    notes_omitted = _admit_notes(annotated, calendar or UTC_CALENDAR)
     selection = _SELECTION_LABELS.get(bundle['selection']['status'])
     # Ranking confidence lives in `selection` and reduced coverage in the
     # notices, so the outcome says only whether evidence came back.
@@ -502,7 +514,7 @@ def _disclose(item: dict) -> None:
         block.pop('hint', None)
 
 
-def _admit_notes(annotated) -> bool:
+def _admit_notes(annotated, calendar: Calendar) -> bool:
     """Fill each memory's note preview round-robin under every bound at once.
 
     Candidates arrive in latest-change order per memory; admission walks the
@@ -513,10 +525,10 @@ def _admit_notes(annotated) -> bool:
     totals and inspection hints use the overall metadata budget. What one
     memory shows is the newest run of its notes, never a later note reached
     past a longer one it could not fit, so the preview cannot read as though
-    nothing stood between the notes it shows. Returns
-    whether any memory's notes were left out.
+    nothing stood between the notes it shows. Note dates are measured as
+    ``calendar`` shows them. Returns whether any memory's notes were left out.
     """
-    from daecore.time_utils import format_seconds, parse_time
+    from daecore.time_utils import parse_time
 
     for item, _notes in annotated:
         _disclose(item)
@@ -535,7 +547,7 @@ def _admit_notes(annotated) -> bool:
                 continue
             note = notes[len(shown)]
             # The date tells a later note from the memory's own recorded date.
-            candidate = {'content': str(note.get('content') or ''), 'at': format_seconds(parse_time(note['at']))}
+            candidate = {'content': str(note.get('content') or ''), 'at': calendar.show(parse_time(note['at']))}
             if sum(len(note['content']) for note in shown) + len(candidate['content']) > NOTE_TEXT_PER_MEMORY_MAX:
                 continue
             shown.append(candidate)
@@ -1092,14 +1104,14 @@ def remember_packet(*, memory_id: str | None = None, citations_revision: str | N
 NEIGHBOR_EXCERPT_BYTES = 64
 
 
-def memory_neighbors(records, closeness=()) -> list[MemoryNeighbor]:
+def memory_neighbors(records, closeness=(), *, calendar: Calendar | None = None) -> list[MemoryNeighbor]:
     """Candidates to compare with a new memory: id, closeness, save time and opening words.
 
     ``closeness`` is each record's cosine similarity to the new memory, in
     order. A replayed save lists its neighbors as they read now, without it.
+    ``calendar`` shows the save times.
     """
-    from daecore.time_utils import format_seconds
-
+    calendar = calendar or UTC_CALENDAR
     records = list(records)
     shown = []
     for record, value in zip(records, closeness or (None,) * len(records), strict=True):
@@ -1110,7 +1122,7 @@ def memory_neighbors(records, closeness=()) -> list[MemoryNeighbor]:
         item: MemoryNeighbor = {'id': record.id}
         if value is not None:
             item['closeness'] = round(float(value), 2)
-        item.update(recorded_at=format_seconds(record.created_at), content=opening)
+        item.update(recorded_at=calendar.show(record.created_at), content=opening)
         if opening != text:
             item['shortened'] = True
         shown.append(item)
@@ -1308,6 +1320,7 @@ __all__ = [
     'ExploreItem', 'ExploreLink', 'ExplorePacket', 'HealthPacket', 'InspectionPacket', 'RecallPacket',
     'RememberPacket', 'StatsPacket',
     'ToolPacket', 'activity_packet', 'annotation_packet', 'browse_packet', 'citations_packet',
-    'correction_packet', 'envelope', 'exception_outcome', 'explore_packet', 'inspection_result', 'memory_neighbors', 'recall_error_packet',
+    'correction_packet', 'envelope', 'exception_outcome', 'explore_packet', 'failure_text', 'inspection_result',
+    'memory_neighbors', 'recall_error_packet',
     'recall_packet', 'remember_packet', 'reply_body', 'stats_packet', 'PendingToolResult',
 ]

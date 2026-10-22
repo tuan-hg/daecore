@@ -75,6 +75,9 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
         result.audit = {**(result.audit or {}), 'attribution_source': attribution['source']}
         return result
 
+    from daecore.time_utils import calendar as process_calendar
+
+    calendar = process_calendar()
     try:
         store = get_context().memory_store()
         with MutationInvocation(store, tool_name, arguments, agent=agent,
@@ -91,7 +94,8 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
 
                     current = [store.get(memory_id) for memory_id in replay.pop('neighbors')]
                     if shown := memory_neighbors(
-                            record for record in current if record is not None and may_earn_lifecycle_events(record)):
+                            (record for record in current if record is not None and may_earn_lifecycle_events(record)),
+                            calendar=calendar):
                         replay['neighbors'] = shown
                 # A retry reports the original write, including its unknown or
                 # conflicting attribution. New host evidence cannot relabel it.
@@ -178,7 +182,8 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
         )))
     except MEMORY_STORE_ACQUISITION_ERRORS as exc:
         holder = getattr(exc, 'holder', None)
-        busy = 'The memory store is busy' + ('' if holder is None else f' (last recorded holder: {holder})')
+        busy = 'The memory store is busy' + (
+            '' if holder is None else f' (last recorded holder: {holder.describe(calendar.show)})')
         return audited(PendingToolResult(envelope(
             tool_name, outcome='error', ok=False, code='memory_store_busy', retryable=True,
             error=f'{busy}. This attempt did not apply the requested change. Retry the identical call.',

@@ -18,6 +18,7 @@ from daecore.storage.index.lexical import DDL as LEXICAL_DDL
 from daecore.storage.index.lexical import DELETE_BODY, INSERT_BODY
 from daecore.storage.index.lexical import initialize as initialize_lexical
 from daecore.storage.index.vector_encoding import _vector_dimension, code_bytes, sign_codes
+from daecore.time_utils import DateSelection
 
 # Float32 rows are invalidated per block so a write retires a bounded set of
 # cached accurate rows, never the whole generation.
@@ -66,22 +67,47 @@ def _timeline_choice_sql(day: str, instant: str, otherwise: str, *, columns=('da
 
 # Every occurrence has a timeline position. A day sorts at its UTC midnight; a
 # written text that is neither a day nor a UTC instant is not a date at all.
-_DAY_POSITION = "{column} || 'T00:00:00.000000Z'"
+_DAY_START = 'T00:00:00.000000Z'
+_DAY_POSITION = f"{{column}} || '{_DAY_START}'"
 _INSTANT_POSITION = "CASE WHEN length({column}) = 20 THEN substr({column}, 1, 19) || '.000000Z' ELSE {column} END"
 _TIMELINE_AT_SQL = _timeline_choice_sql(_DAY_POSITION, _INSTANT_POSITION, 'updated_at')
 _TIMELINE_BASIS_SQL = _timeline_choice_sql("'{column}'", "'{column}'", "'updated_at'")
 _TIMELINE_PRECISION_SQL = _timeline_choice_sql("'day'", "'instant'", "'instant'")
 
 
-def dated_position_sql(alias: str) -> str:
-    """The timeline position of a dated row under ``alias``: a passage's own or its
-    document's date, or a memory's recorded/source-written time; NULL for a passage known only by
-    when it was indexed. It reads columns that ``chunks`` and ``search_occurrences``
-    share, so one selection predicate holds on either."""
-    return _timeline_choice_sql(
-        _DAY_POSITION, _INSTANT_POSITION, f'CASE WHEN {alias}.memory_id IS NOT NULL THEN {alias}.updated_at END',
-        columns=(f'{alias}.date', f'{alias}.corpus_date'),
-    )
+def day_position(day: str) -> str:
+    """The stored timeline position of a date known only to ``day``."""
+    return day + _DAY_START
+
+
+def dated_within_sql(alias: str, dates: DateSelection) -> tuple[str, tuple[str, ...]]:
+    """Whether a row under ``alias`` is dated within ``dates``, with its parameters.
+
+    A date known only to the day matches by the civil days it falls between; a
+    written instant, or a memory's recorded/source-written time, by the
+    selection's spans. A passage known only by when it was indexed is undated
+    and never matches. It reads only columns that ``chunks`` and
+    ``search_occurrences`` share, so one predicate holds on either.
+    """
+    parameters: list[str] = []
+    days = tuple(None if day is None else day.isoformat() for day in dates.days)
+
+    def within(expression: str, low: str | None, high: str | None) -> str:
+        clauses = [f'{expression} {operator} ?' for operator, bound in (('>=', low), ('<=', high)) if bound is not None]
+        parameters.extend(bound for bound in (low, high) if bound is not None)
+        return f"({' AND '.join(clauses)})" if clauses else '1'
+
+    def instants(expression: str) -> str:
+        sql, values = dates.sql(expression)
+        parameters.extend(values)
+        return sql
+
+    arms = []
+    for column in (f'{alias}.date', f'{alias}.corpus_date'):
+        arms.append(f'WHEN {_is_day_sql(column)} THEN {within(column, *days)}')
+        arms.append(f'WHEN {_is_instant_sql(column)} THEN {instants(_INSTANT_POSITION.format(column=column))}')
+    arms.append(f'WHEN {alias}.memory_id IS NOT NULL THEN {instants(f"{alias}.updated_at")}')
+    return f"(CASE {' '.join(arms)} ELSE 0 END)", tuple(parameters)
 
 
 _VECTOR_VIEW_DDL ="""CREATE VIEW IF NOT EXISTS chunk_vectors AS

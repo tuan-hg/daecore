@@ -39,8 +39,13 @@ class LockHolder:
     def since_utc(self) -> str:
         return self.since.astimezone(datetime.UTC).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
 
+    def describe(self, show: Callable[[datetime.datetime], str] | None = None) -> str:
+        """The holder in words, its start time rendered by ``show`` (UTC by default)."""
+        since = self.since_utc if show is None else show(self.since)
+        return f'{self.operation or "an operation"} in process {self.pid} since {since}'
+
     def __str__(self) -> str:
-        return f'{self.operation or "an operation"} in process {self.pid} since {self.since_utc}'
+        return self.describe()
 
 
 def record_holder(handle: IO, operation: str | None = None, *, durable: bool = False) -> LockHolder:

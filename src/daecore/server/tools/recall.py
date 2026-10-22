@@ -224,6 +224,7 @@ def recall(
 
     from daecore.retrieval.contracts import RetrievalRequest
     from daecore.server.reads.service import execute_search
+    from daecore.time_utils import calendar as process_calendar
 
     try:
         request = RetrievalRequest.search(query, workspaces=workspaces, focus=resolved_focus,
@@ -231,7 +232,10 @@ def recall(
                                           recorded_from=recorded_from, recorded_to=recorded_to)
     except ValueError as e:
         return _invalid_request(str(e), started=t0)
-    execution = execute_search(request, focus=resolved_focus)
+    # One calendar selects this request's dates and shows its times.
+    calendar = process_calendar()
+    execution = execute_search(request, focus=resolved_focus, selection_calendar=calendar,
+                               display_calendar=calendar)
     if not execution.response.ok:
         return _recall_error(str(execution.response.code), str(execution.response.error), started=t0,
                              retryable=bool(execution.response.retryable))
@@ -271,7 +275,7 @@ def recall(
             response=execution.response, bundle=bundle,
             index_building=not bundle['items'] and get_context().index_build_in_progress(),
             duration_ms=(time.perf_counter() - t0) * 1000, notices=support_notices,
-            next_step=next_step, view=view,
+            next_step=next_step, view=view, calendar=calendar,
         )
     except CompositionBudgetExceeded:
         return _recall_error('composition_failed', 'Required recall notices exceed the response budget.', started=t0)
