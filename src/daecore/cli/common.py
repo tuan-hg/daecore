@@ -13,17 +13,10 @@ def shown_error(error: BaseException) -> str:
     A failure that wraps such a refusal, quoting its text and raised from it, shows that quote in
     local time too.
     """
-    from daecore.memory.canonical.access_lock import StoreAccessBusyError
-    from daecore.memory.canonical.errors import MemoryWriteTimeError
+    from daecore.memory.canonical.access_lock import shown_message
     from daecore.time_utils import calendar
 
-    timed = MemoryWriteTimeError | StoreAccessBusyError
-    if isinstance(error, timed):
-        return error.describe(calendar().show)
-    text, cause = str(error), error.__cause__
-    if isinstance(cause, timed) and str(cause) in text:
-        return text.replace(str(cause), cause.describe(calendar().show))
-    return text
+    return shown_message(error, calendar().show)
 
 
 @dataclass(frozen=True)

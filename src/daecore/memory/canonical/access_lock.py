@@ -44,7 +44,7 @@ from daecore._exclusive_lock import (
     read_holder,
     record_holder,
 )
-from daecore.memory.canonical.errors import MemoryStoreLockError
+from daecore.memory.canonical.errors import MemoryStoreLockError, MemoryWriteTimeError
 
 ACCESS_LOCK_FILENAME = '.store-access.lock'
 DEFAULT_ACCESS_TIMEOUT_SECONDS = 5.0
@@ -88,6 +88,22 @@ class StoreAccessBusyError(LockHeldError):
             since = self.holder.since_utc if show is None else show(self.holder.since)
             return f'{self.waited}; another thread holds it for {self.holder.operation} since {since}'
         return f'{self.waited}; its last recorded holder is {self.holder.describe(show)}'
+
+
+def shown_message(error: BaseException, show) -> str:
+    """An error's message with the times a busy store's holder or a clock refusal carries rendered by
+    ``show``, and any other message as written.
+
+    A failure that wraps such a refusal, quoting its text and raised from it, shows that quote rendered
+    by ``show`` too.
+    """
+    timed = StoreAccessBusyError | MemoryWriteTimeError
+    if isinstance(error, timed):
+        return error.describe(show)
+    text, cause = str(error), error.__cause__
+    if isinstance(cause, timed) and str(cause) in text:
+        return text.replace(str(cause), cause.describe(show))
+    return text
 
 
 def store_access_lock_path(home: str | Path) -> Path:
@@ -237,6 +253,7 @@ __all__ = [
     'ACCESS_LOCK_FILENAME',
     'DEFAULT_ACCESS_TIMEOUT_SECONDS',
     'StoreAccessBusyError',
+    'shown_message',
     'store_access',
     'store_access_lock_path',
 ]
