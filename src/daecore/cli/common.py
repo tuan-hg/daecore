@@ -6,6 +6,26 @@ from dataclasses import dataclass
 from daecore import term
 
 
+def shown_error(error: BaseException) -> str:
+    """An error's message as the command line shows it: the times a clock refusal or a busy store's
+    holder carries in local time, any other message as written.
+
+    A failure that wraps such a refusal, quoting its text and raised from it, shows that quote in
+    local time too.
+    """
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
+    from daecore.memory.canonical.errors import MemoryWriteTimeError
+    from daecore.time_utils import calendar
+
+    timed = MemoryWriteTimeError | StoreAccessBusyError
+    if isinstance(error, timed):
+        return error.describe(calendar().show)
+    text, cause = str(error), error.__cause__
+    if isinstance(cause, timed) and str(cause) in text:
+        return text.replace(str(cause), cause.describe(calendar().show))
+    return text
+
+
 @dataclass(frozen=True)
 class HostMemoryFloorRefusal:
     """What to tell an operator once no rerun can clear the refusal."""

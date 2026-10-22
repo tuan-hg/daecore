@@ -68,10 +68,13 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         term.step('fail', 'Environment variable invalid', detail=str(exc), stream=sys.stderr)
         return True
     try:
+        from daecore.cli.common import shown_error
         from daecore.config import (
             AuthorityConfigError,
             AuthorityMissingError,
         )
+        from daecore.memory.canonical.access_lock import StoreAccessBusyError
+        from daecore.memory.canonical.errors import MemoryWriteTimeError
         from daecore.memory.store import EcsRequiredButUnavailableError
         from daecore.operations.errors import OperationRefusedError
         from daecore.private_files import ControlCustodyError, custody_refusal
@@ -190,6 +193,11 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
             )
         else:
             _render_operation_refusal(exc.refusal, term, debug=debug)
+    elif isinstance(exc, MemoryWriteTimeError):
+        term.step('fail', 'Clock behind saved memory', detail=shown_error(exc), stream=sys.stderr)
+    elif isinstance(exc, StoreAccessBusyError):
+        term.step('fail', 'Memory store busy', detail=shown_error(exc),
+                  fix='retry after the other operation finishes', stream=sys.stderr)
     else:
         return False
     return True

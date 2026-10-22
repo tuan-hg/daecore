@@ -146,7 +146,9 @@ def test_status_exposes_failed_background_work_without_mutating_it(
     assert snapshot.background_tasks['failed_tasks'] == expected
     assert cmd_status(Namespace(json=True)) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload['background_tasks']['failed_tasks'] == expected
+    # The snapshot keeps epoch seconds for retry scheduling; the JSON shows them as times.
+    assert payload['background_tasks']['failed_tasks'] == {'artifact_prune': {
+        'failed_at': '1970-01-02T03:46:40+00:00', 'retry_at': '1970-01-02T03:51:40+00:00', 'error_type': 'OSError'}}
     assert 'private input detail' not in json.dumps(payload)
     assert cmd_status(Namespace(json=False)) == 0
     output = capsys.readouterr().out

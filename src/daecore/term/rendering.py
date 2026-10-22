@@ -691,16 +691,22 @@ def _fmt_eta_coarse(seconds: float) -> str:
 
 
 def format_when(value) -> str:
-    """A moment in local time: ``13 Oct 19:38``, with the year when it differs.
+    """A moment in local time: ``13 Oct 19:38``, with the year when it differs from this year's.
 
-    Accepts epoch seconds or a timezone-aware ``datetime``; zone names are
-    omitted because the reader's own clock is the reference.
+    Accepts epoch seconds or a timezone-aware ``datetime``. The machine's calendar gives both the
+    moment's local time and the current year; zone names are omitted because the reader's own clock is
+    the reference.
     """
     from datetime import datetime
 
-    moment = value if isinstance(value, datetime) else datetime.fromtimestamp(float(value)).astimezone()
-    moment = moment.astimezone()
-    if moment.year != datetime.now().astimezone().year:
+    from daecore.time_utils import calendar, epoch_instant, utc_now
+
+    local = calendar()
+    instant = value if isinstance(value, datetime) else epoch_instant(value)
+    if instant is None:
+        raise ValueError(f'not a moment: {value!r}')
+    moment = local.wall(instant)
+    if moment.year != local.wall(utc_now()).year:
         return f'{moment.day} {moment:%b %Y %H:%M}'
     return f'{moment.day} {moment:%b %H:%M}'
 

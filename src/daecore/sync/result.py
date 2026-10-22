@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-SYNC_RESULT_SCHEMA_VERSION = 2
+SYNC_RESULT_SCHEMA_VERSION = 3
 
 
 @dataclass(frozen=True)

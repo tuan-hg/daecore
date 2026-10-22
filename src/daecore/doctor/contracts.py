@@ -10,7 +10,13 @@ from enum import Enum
 from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.providers import ObservationVerdict, normalize_counts, normalize_details
 
-DOCTOR_JSON_SCHEMA_VERSION = 6
+DOCTOR_JSON_SCHEMA_VERSION = 7
+# The instants ``doctor --json`` shows in local time; observation records and scan digests keep UTC.
+DOCTOR_TIMES = (
+    ('areas', '[]', 'checks', '[]', 'observed_at'), ('scan', 'started_at'), ('scan', 'ended_at'),
+    ('diagnostics', 'findings', '[]', 'updated_at'), ('diagnostics', 'repairs', '[]', 'updated_at'),
+    ('diagnostics', 'breaches', '[]', 'opened_at'), ('diagnostics', 'breaches', '[]', 'updated_at'),
+)
 
 class DoctorVerdict(str, Enum):
     PASS = "pass"
@@ -319,7 +325,7 @@ class DoctorResult:
 
 __all__ = [
     'AreaPresentation', 'AreaResult', 'CheckResult', 'CheckSummary',
-    'DOCTOR_JSON_SCHEMA_VERSION', 'DoctorVerdict', 'doctor_verdict',
+    'DOCTOR_JSON_SCHEMA_VERSION', 'DOCTOR_TIMES', 'DoctorVerdict', 'doctor_verdict',
     'DoctorResult', 'ProviderRecord', 'ScanResult',
     'ScanCompleteness', 'ScanTerminal',
 ]

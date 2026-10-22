@@ -312,6 +312,36 @@ def test_retired_source_routes_refuse_before_work(monkeypatch, argv):
     assert result.value.code == 2
 
 
+def test_sources_json_shows_its_times_in_local_time(monkeypatch, capsys):
+    from argparse import Namespace
+    from datetime import timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.cli.commands import sources as command
+    from daecore.local_zone import tzinfo_zone
+
+    at = '2026-10-22T02:52:00+00:00'
+    observed = {
+        'complete': True, 'needs_action': False, 'generated_at': at,
+        'sources': [{'last_reconciled_at': at, 'decisions': {'summary': {'finalized_at': at}}}],
+        'watcher': {'corpus': {'index_rebuild': {'started_at': 1792637520.0}, 'pause': {'latched_at': at},
+                               'pauses': [{'latched_at': at}]},
+                    'workspace_lifecycle': {'workspaces': [{'missing_since': 1792637520.0,
+                                                            'removal_eligible_after': 1792637520.0}]}},
+    }
+    monkeypatch.setattr(command, 'build_sources_snapshot', lambda **_kwargs: observed)
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    assert command.cmd_sources(Namespace(json=True)) == 0
+    shown = json.loads(capsys.readouterr().out)
+    source, corpus = shown['sources'][0], shown['watcher']['corpus']
+    assert {shown['generated_at'], source['last_reconciled_at'], source['decisions']['summary']['finalized_at'],
+            corpus['index_rebuild']['started_at'], corpus['pause']['latched_at'], corpus['pauses'][0]['latched_at'],
+            *shown['watcher']['workspace_lifecycle']['workspaces'][0].values()} == {'2026-10-21T21:52:00-05:00'}
+    # The observation keeps UTC.
+    assert observed['generated_at'] == at
+
+
 def test_unreadable_consent_keeps_workspace_evidence_and_returns_partial(source_home, monkeypatch, capsys):
     from daecore.memory.consent import consent_path
 
@@ -324,7 +354,7 @@ def test_unreadable_consent_keeps_workspace_evidence_and_returns_partial(source_
         main()
     assert outcome.value.code == 4
     result = json.loads(capsys.readouterr().out)
-    assert result['ok'] is False and result['schema_version'] == 3
+    assert result['ok'] is False and result['schema_version'] == 4
     assert result['sections']['consent']['complete'] is False
     assert result['sections']['workspaces']['complete'] is True
     assert result['sources'][0]['decisions']['summary']['parser_files'] == 2

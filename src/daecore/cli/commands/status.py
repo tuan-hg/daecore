@@ -9,7 +9,7 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
-from daecore.status.snapshot import STATUS_SCHEMA_VERSION, build_status_snapshot
+from daecore.status.snapshot import STATUS_SCHEMA_VERSION, STATUS_TIMES, build_status_snapshot
 
 # Command types whose last outcome the Installation block reports.
 _LAST_UPDATE = 'daecore.cli.update'
@@ -97,6 +97,14 @@ def _payload(snapshot):
     complete = not _incomplete(snapshot)
     return {**snapshot.as_dict(), 'schema_version': STATUS_SCHEMA_VERSION, 'ok': complete,
             **({'error': 'some installation totals are unavailable'} if not complete else {})}
+
+
+def _shown(payload):
+    """The payload as ``--json`` emits it: a copy with its times local, so ages and watch comparisons
+    keep reading the canonical values."""
+    from daecore.time_utils import calendar, shown_times
+
+    return shown_times(payload, STATUS_TIMES, calendar())
 
 
 def _operation_name(value):
@@ -208,8 +216,6 @@ def _agent_rows(snapshot, dot):
 
 
 def _render_resource_details(snapshot, stream):
-    from datetime import datetime
-
     daemon = snapshot.daemon
     dot = term.glyph('·', stream)
     hardware = [(row.partition(': ')[0], row.partition(': ')[2].replace('·', dot))
@@ -248,7 +254,7 @@ def _render_resource_details(snapshot, stream):
             f"{term.format_duration_ms_with_seconds(recall['slowest'])} {dot} {term.count(recall['calls'], 'recall')}"))],
             stream=stream)
     lifetime = usage['all_time']
-    since = term.format_when(datetime.fromtimestamp(usage['started_at']).astimezone())
+    since = term.format_when(usage['started_at'])
     term.panel(f'MCP tool use {dot} all time', [_total_row(f"{term.count(lifetime['calls'], 'call')} since {since}"),
         *[(row['name'], f"{term.count(row['calls'], 'call')} {dot} "
                         f"{term.format_duration_ms_with_seconds(row['duration_ms'] / row['calls'])} avg.")
@@ -516,7 +522,7 @@ def cmd_status(args):
     if not ok or snapshot is None:
         return exit_codes.FAILED
     if as_json:
-        machine.emit_document(_payload(snapshot))
+        machine.emit_document(_shown(_payload(snapshot)))
     else:
         render_status(snapshot, verbose=bool(getattr(args, 'verbose', False)))
     return exit_codes.PARTIAL if _incomplete(snapshot) else exit_codes.OK
@@ -560,11 +566,12 @@ def _watch(args):
                 if not terminal and not changed:
                     continue
                 previous = compared
+                shown = _shown(payload)
                 if json_mode:
-                    machine.emit_document(payload, ndjson=True)
+                    machine.emit_document(shown, ndjson=True)
                     continue
                 stream = _ScreenBuffer(sys.stdout) if terminal else sys.stdout
-                term.step('info', payload['observed_at'], detail='Ctrl-C stops only this view', stream=stream)
+                term.step('info', shown['observed_at'], detail='Ctrl-C stops only this view', stream=stream)
                 if isinstance(snapshot, Exception):
                     term.step('warn', 'Status unavailable', detail=str(snapshot), stream=stream)
                 else:

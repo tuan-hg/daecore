@@ -124,6 +124,7 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool, flow=None) 
 
 def cmd_remember(args) -> int:
     """Keep one durable fact from direct text or redirected standard input."""
+    from daecore.cli.common import shown_error
     from daecore.config import load_config
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
     from daecore.memory.store import (
@@ -213,7 +214,7 @@ def cmd_remember(args) -> int:
             return exit_codes.INTERRUPTED
         except (MemoryStoreLockTimeout, StoreAccessBusyError) as exc:
             return _emit_error(
-                str(exc),
+                shown_error(exc),
                 json_mode=json_mode,
                 code="remember.store_busy",
                 title="memory store busy",
@@ -229,7 +230,7 @@ def cmd_remember(args) -> int:
             )
         except (TypeError, ValueError) as exc:
             return _emit_error(
-                str(exc),
+                shown_error(exc),
                 json_mode=json_mode,
                 code="remember.refused",
                 title="memory write refused",

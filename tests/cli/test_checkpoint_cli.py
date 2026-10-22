@@ -35,7 +35,7 @@ def _restore_args(tmp_path, **overrides):
     return SimpleNamespace(**fields)
 
 
-def _engine_stub(monkeypatch, config=None, **members):
+def _engine_stub(monkeypatch, config=None, *, render_plan=False, **members):
     """Pin the engine and config seams both commands resolve through."""
     resolved = SimpleNamespace(resources=ResourcesConfig()) if config is None else config
     monkeypatch.setattr(backup_commands, "load_config", lambda: resolved)
@@ -48,9 +48,10 @@ def _engine_stub(monkeypatch, config=None, **members):
         "_checkpoint_engine",
         lambda _config: SimpleNamespace(**members),
     )
-    monkeypatch.setattr(
-        backup_commands, "_restore_plan_lines", lambda *_a, **_k: list(PLAN_LINES)
-    )
+    if not render_plan:
+        monkeypatch.setattr(
+            backup_commands, "_restore_plan_lines", lambda *_a, **_k: list(PLAN_LINES)
+        )
     return resolved
 
 
@@ -142,6 +143,27 @@ def test_backup_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):
     assert captured.err == ""
 
 
+def test_backup_json_dates_are_local_but_the_manifest_stays_canonical(monkeypatch, tmp_path, capsys):
+    from datetime import timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.backup.checkpoint import verify
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    manifest = {'created_at': '2026-10-22T02:52:00.123456Z'}
+    _engine_stub(monkeypatch, create_explicit=_checkpoint_result)
+    monkeypatch.setattr(verify, 'load_manifest', lambda _path: (manifest, 'd' * 64))
+
+    assert backup_commands.cmd_backup(_backup_args(tmp_path, json=True)) == exit_codes.OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['created_at'] == '2026-10-21T21:52:00-05:00'
+    assert payload['schema_version'] == 2
+    assert payload['manifest_digest'] == 'a' * 64
+    assert manifest == {'created_at': '2026-10-22T02:52:00.123456Z'}
+
+
 def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path, capsys):
     def _fail(*_args, **_kwargs):
         raise BackupRestoreError("snapshot could not be verified")
@@ -156,6 +178,38 @@ def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path
     assert "snapshot could not be verified" in captured.err
     assert "fix:" in captured.err
     assert "ERROR:" not in captured.err
+
+
+@pytest.mark.parametrize("member", ["create_explicit", "plan_explicit_restore", "restore_explicit"])
+def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypatch, tmp_path, capsys, member):
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore._exclusive_lock import LockHolder
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.local_zone import tzinfo_zone
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, "calendar", lambda: local)
+    busy = StoreAccessBusyError.held(
+        "waited 1 s for the store lease",
+        LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), "memory receive"),
+    )
+
+    def _fail(*_args, **_kwargs):
+        raise CheckpointError(f"checkpoint source capture failed: {busy}") from busy
+
+    _engine_stub(monkeypatch, **{member: _fail})
+    if member == "create_explicit":
+        rc = backup_commands.cmd_backup(_backup_args(tmp_path))
+    else:
+        rc = backup_commands.cmd_restore(_restore_args(tmp_path))
+
+    err = capsys.readouterr().err
+    assert rc == exit_codes.FAILED
+    assert "memory receive in process 4242 since 2026-10-21T21:52:00-05:00" in " ".join(err.split())
+    assert "02:52:00Z" not in err
 
 
 def test_backup_filesystem_refusal_points_to_relocation(monkeypatch, tmp_path, capsys):
@@ -323,6 +377,13 @@ def test_restore_without_a_name_restores_the_picked_checkpoint(monkeypatch, tmp_
 
 
 def test_restore_json_without_a_name_lists_kept_checkpoints(monkeypatch, tmp_path, capsys):
+    from datetime import timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
     root, entries = _kept_checkpoints(tmp_path)
     _engine_stub(monkeypatch, managed_root=root, managed_census=lambda: (entries, ()))
 
@@ -333,6 +394,44 @@ def test_restore_json_without_a_name_lists_kept_checkpoints(monkeypatch, tmp_pat
     assert payload["action"] == "list"
     assert [item["name"] for item in payload["checkpoints"]] == [entry.checkpoint_id for entry in entries]
     assert [item["reason"] for item in payload["checkpoints"]] == ["scheduled", "before a change"]
+    assert [item['created_at'] for item in payload['checkpoints']] == [
+        '2026-10-14T09:00:00-05:00', '2026-10-14T04:00:00-05:00',
+    ]
+    assert payload['schema_version'] == 4
+    assert [entry.created_at.hour for entry in entries] == [14, 9]
+
+
+@pytest.mark.parametrize('json_mode', [False, True])
+def test_restore_preview_shows_local_capture_without_changing_the_plan(monkeypatch, tmp_path, capsys, json_mode):
+    from datetime import timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.backup.checkpoint.contracts import RestorePlan
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    path = tmp_path / 'checkpoint'
+    path.mkdir()
+    plan = RestorePlan(
+        path=path, checkpoint_id='cp-test', created_at='2026-10-22T02:52:00.123456Z',
+        manifest_digest='a' * 64, destination_home=tmp_path / 'destination', destination_home_id=None,
+        live_preimage_digest='b' * 64, erasure_generation=0, erasure_marker_count=0,
+        meta_included=True, project_count=1, record_count=2, key_envelope_count=1,
+        custody_binding_required=False, master_key=None,
+    )
+    _engine_stub(monkeypatch, render_plan=True, plan_explicit_restore=lambda *_a: plan)
+
+    assert backup_commands.cmd_restore(_restore_args(tmp_path, dry_run=True, yes=False, json=json_mode)) == exit_codes.OK
+    output = capsys.readouterr().out
+    assert '2026-10-21T21:52:00-05:00' in output
+    if json_mode:
+        payload = json.loads(output)
+        assert payload['schema_version'] == 4
+        assert payload['captured_at'] == '2026-10-21T21:52:00-05:00'
+        assert payload['manifest_digest'] == 'a' * 64
+    assert plan.created_at == '2026-10-22T02:52:00.123456Z'
+    assert plan.manifest_digest == 'a' * 64
 
 
 def test_restore_lists_readable_checkpoints_beside_a_damaged_one(monkeypatch, tmp_path, capsys):

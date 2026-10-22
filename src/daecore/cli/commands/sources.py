@@ -8,6 +8,7 @@ from daecore.cli import machine
 from daecore.cli.source_output import render_watcher
 from daecore.status.sources import (
     SOURCES_SCHEMA_VERSION,
+    SOURCES_TIMES,
     SourceSelectionError,
     build_sources_snapshot,
 )
@@ -148,11 +149,14 @@ def cmd_sources(args) -> int:
     result = (exit_codes.PARTIAL if not payload['complete'] else
               exit_codes.DRIFT if payload['needs_action'] else exit_codes.OK)
     if getattr(args, 'json', False):
+        from daecore.time_utils import calendar, shown_times
+
+        shown = shown_times(payload, SOURCES_TIMES, calendar())
         if result == exit_codes.OK:
-            machine.emit_success(payload, schema_version=SOURCES_SCHEMA_VERSION)
+            machine.emit_success(shown, schema_version=SOURCES_SCHEMA_VERSION)
         else:
             machine.emit_error('source information is incomplete' if not payload['complete'] else
-                               'source state needs attention', schema_version=SOURCES_SCHEMA_VERSION, **payload)
+                               'source state needs attention', schema_version=SOURCES_SCHEMA_VERSION, **shown)
     else:
         render_sources(payload, verbose=bool(getattr(args, 'verbose', False)))
     return result

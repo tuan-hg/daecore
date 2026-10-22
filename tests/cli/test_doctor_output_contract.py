@@ -7,8 +7,9 @@ from dataclasses import replace
 
 import pytest
 
+from daecore import time_utils
 from daecore.cli.commands.doctor import cmd_doctor
-from daecore.doctor.contracts import DoctorVerdict, ScanCompleteness
+from daecore.doctor.contracts import DOCTOR_TIMES, DoctorVerdict, ScanCompleteness
 from tests._helpers.doctor import doctor_result
 
 
@@ -27,13 +28,36 @@ def test_full_result_keeps_health_separate_from_completion(monkeypatch, capsys, 
                         lambda **kw: calls.append(kw) or result)
     assert cmd_doctor(Namespace(json=True)) == code
     payload = json.loads(capsys.readouterr().out)
-    assert payload == result.as_dict()
-    assert payload['schema_version'] == 6
+    # The result as the run returned it, its times shown in the machine's calendar.
+    assert payload == time_utils.shown_times(result.as_dict(), DOCTOR_TIMES, time_utils.calendar())
+    assert payload['schema_version'] == 7
     assert 'tier' not in payload
     assert payload['completed'] and payload['evidence_persisted']
     assert len(payload['areas']) == 9
     assert len(payload['scan']['providers']) == 13
     assert calls == [{'config_override': None, 'progress_factory': None}]
+
+
+def test_the_json_result_shows_its_times_in_local_time(monkeypatch, capsys):
+    from datetime import timedelta, timezone
+
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    at = '2026-10-22T02:52:00Z'
+    result = replace(doctor_result(DoctorVerdict.PASS), diagnostics={
+        'findings': [{'updated_at': at}], 'repairs': [{'updated_at': at}],
+        'breaches': [{'opened_at': at, 'updated_at': at}]})
+    monkeypatch.setattr('daecore.doctor.session.run_doctor', lambda **kw: result)
+    cmd_doctor(Namespace(json=True))
+    payload = json.loads(capsys.readouterr().out)
+    assert result.as_dict()['scan']['started_at'] == '2026-10-11T00:00:00Z'
+    assert {payload['scan']['started_at'], payload['scan']['ended_at'],
+            payload['areas'][0]['checks'][0]['observed_at']} == {'2026-10-10T19:00:00-05:00'}
+    diagnostics = payload['diagnostics']
+    assert {diagnostics['findings'][0]['updated_at'], diagnostics['repairs'][0]['updated_at'],
+            *diagnostics['breaches'][0].values()} == {'2026-10-21T21:52:00-05:00'}
 
 
 @pytest.mark.parametrize('completeness,reason,code', [

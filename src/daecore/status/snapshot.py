@@ -7,7 +7,32 @@ from typing import Any
 
 from daecore import exception_text
 
-STATUS_SCHEMA_VERSION = 12
+STATUS_SCHEMA_VERSION = 13
+
+# The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
+# carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
+LIVE_UPDATE_TIMES = (
+    ('corpus', 'index_rebuild', 'started_at'), ('corpus', 'pause', 'latched_at'),
+    ('corpus', 'pauses', '[]', 'latched_at'),
+    ('workspace_lifecycle', 'workspaces', '[]', 'missing_since'),
+    ('workspace_lifecycle', 'workspaces', '[]', 'removal_eligible_after'),
+)
+# The instants ``status --json`` shows in local time, epoch numbers and UTC text alike.
+STATUS_TIMES = (
+    ('observed_at',), ('daemon', 'started_at'),
+    ('daemon', 'execution_profile', 'verification', 'verified_at'),
+    ('daemon', 'execution_profile', 'acceleration_unfinished', 'recorded_at'),
+    ('daemon', 'execution_profile', 'pending', 'recorded_at'),
+    ('daemon', 'execution_profile', 'suspect', '*', 'recorded_at'),
+    ('daemon', 'execution_profile', 'provider_circuits', '*', 'degradation', 'recorded_at'),
+    ('index', 'last_flip'), ('workspaces', '[]', 'missing_since'), ('workspaces', '[]', 'removal_eligible_after'),
+    ('background_tasks', 'failed_tasks', '*', 'failed_at'), ('background_tasks', 'failed_tasks', '*', 'retry_at'),
+    ('maintenance', 'frozen_at'), ('inventory', '*', 'observed_at'),
+    ('operations', 'recent', '[]', 'recorded_at'), ('operations', 'last', '*', 'recorded_at'),
+    ('resources', 'disk', 'observed_at'),
+    ('tool_usage', 'started_at'), ('tool_usage', 'observed_at'), ('tool_usage', 'recent', 'last_call', 'at'),
+    *(('live_updates', *path) for path in LIVE_UPDATE_TIMES),
+)
 
 
 @dataclass(frozen=True, slots=True)

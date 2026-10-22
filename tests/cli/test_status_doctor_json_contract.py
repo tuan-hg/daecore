@@ -8,7 +8,8 @@ from argparse import Namespace
 from unittest import mock
 
 import daecore.cli.commands.status as status_command
-from daecore import exit_codes, term
+from daecore import exit_codes, term, time_utils
+from daecore.status.snapshot import STATUS_TIMES
 from tests._helpers.status import status_snapshot
 
 
@@ -25,7 +26,7 @@ def _status_args(**overrides):
     return Namespace(**values)
 
 
-def test_status_json_is_one_schema_twelve_snapshot() -> None:
+def test_status_json_is_one_schema_thirteen_snapshot() -> None:
     snapshot = status_snapshot()
     with mock.patch(
         'daecore.cli.commands.status.build_status_snapshot',
@@ -34,10 +35,11 @@ def test_status_json_is_one_schema_twelve_snapshot() -> None:
         code, payload = _run_json(status_command.cmd_status, _status_args())
 
     assert code == exit_codes.OK
-    expected = json.loads(json.dumps(snapshot.as_dict()))
+    # The snapshot as built, its times shown in the machine's calendar.
+    expected = json.loads(json.dumps(time_utils.shown_times(snapshot.as_dict(), STATUS_TIMES, time_utils.calendar())))
     assert payload == {
         **expected,
-        "schema_version": 12,
+        "schema_version": 13,
         "ok": True,
     }
     assert payload['live_updates'] == {}
@@ -52,6 +54,67 @@ def test_status_json_is_one_schema_twelve_snapshot() -> None:
     assert payload['workspaces'] == []
 
 
+def test_status_json_shows_its_times_in_local_time(monkeypatch) -> None:
+    from datetime import timedelta, timezone
+
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    snapshot = status_snapshot()
+    with mock.patch('daecore.cli.commands.status.build_status_snapshot', return_value=snapshot):
+        _, payload = _run_json(status_command.cmd_status, _status_args())
+    # An epoch number shows as the local time it names; the snapshot keeps the number.
+    assert payload['index']['last_flip'] == '1969-12-31T19:00:42-05:00'
+    assert snapshot.index.last_flip == 42.0
+
+
+def test_status_json_shows_every_nested_time_in_local_time(monkeypatch) -> None:
+    from dataclasses import replace
+    from datetime import timedelta, timezone
+
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    # The same instant as UTC text and as epoch seconds, wherever status carries one.
+    at, epoch = '2026-10-22T02:52:00+00:00', 1792637520.0
+    base = status_snapshot()
+    deadlines = {'missing_since': epoch, 'removal_eligible_after': epoch}
+    snapshot = replace(
+        base, observed_at=at, workspaces=(dict(deadlines),), maintenance={'frozen_at': at},
+        daemon=replace(base.daemon, started_at=epoch, execution_profile={
+            'verification': {'verified_at': at}, 'acceleration_unfinished': {'recorded_at': at},
+            'pending': {'recorded_at': at}, 'suspect': {'embedder': {'recorded_at': at}},
+            'provider_circuits': {'cuda': {'degradation': {'recorded_at': at}}}}),
+        background_tasks={'failed_tasks': {'artifact_prune': {'failed_at': epoch, 'retry_at': epoch}}},
+        inventory={name: {**section, 'observed_at': at} for name, section in base.inventory.items()},
+        operations={'recent': [{'recorded_at': at}], 'last': {'update': {'recorded_at': at}}},
+        resources={'disk': {'observed_at': at}},
+        tool_usage={'started_at': epoch, 'observed_at': epoch, 'recent': {'last_call': {'at': epoch}}},
+        live_updates={'corpus': {'index_rebuild': {'started_at': epoch}, 'pause': {'latched_at': at},
+                                 'pauses': [{'latched_at': at}]},
+                      'workspace_lifecycle': {'workspaces': [dict(deadlines)]}},
+    )
+    with mock.patch('daecore.cli.commands.status.build_status_snapshot', return_value=snapshot):
+        _, payload = _run_json(status_command.cmd_status, _status_args())
+    daemon, profile, usage, corpus = (payload['daemon'], payload['daemon']['execution_profile'],
+                                      payload['tool_usage'], payload['live_updates']['corpus'])
+    shown = [
+        payload['observed_at'], daemon['started_at'], profile['verification']['verified_at'],
+        profile['acceleration_unfinished']['recorded_at'], profile['pending']['recorded_at'],
+        profile['suspect']['embedder']['recorded_at'], profile['provider_circuits']['cuda']['degradation']['recorded_at'],
+        *payload['workspaces'][0].values(), *payload['background_tasks']['failed_tasks']['artifact_prune'].values(),
+        payload['maintenance']['frozen_at'], payload['inventory']['memory']['observed_at'],
+        payload['inventory']['corpus']['observed_at'], payload['operations']['recent'][0]['recorded_at'],
+        payload['operations']['last']['update']['recorded_at'], payload['resources']['disk']['observed_at'],
+        usage['started_at'], usage['observed_at'], usage['recent']['last_call']['at'],
+        corpus['index_rebuild']['started_at'], corpus['pause']['latched_at'], corpus['pauses'][0]['latched_at'],
+        *payload['live_updates']['workspace_lifecycle']['workspaces'][0].values(),
+    ]
+    assert len(shown) == 25 and set(shown) == {'2026-10-21T21:52:00-05:00'}
+
+
 def test_status_json_failure_stays_one_parseable_object() -> None:
     with mock.patch(
         'daecore.cli.commands.status.build_status_snapshot',
@@ -63,7 +126,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 12,
+        "schema_version": 13,
     }
 
 

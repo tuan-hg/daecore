@@ -41,9 +41,8 @@ from daecore.memory.forget import (
     schedule_forget,
     undo_forget,
 )
-from daecore.time_utils import format_time
 
-FORGET_RESULT_SCHEMA_VERSION = 2
+FORGET_RESULT_SCHEMA_VERSION = 3
 """Stable machine-output schema for every `forget` action's --json result."""
 
 _PERMANENCE_DISCLOSURE = (
@@ -98,20 +97,20 @@ def _scope_label(scope: dict) -> str:
     return 'ALL owned memory'
 
 
-def _request_payload(request: ForgetRequest) -> dict:
+def _request_payload(request: ForgetRequest, show) -> dict:
     return {
         'request_id': request.request_id,
         'status': request.status,
         'scope': dict(request.scope),
         'record_count': request.record_count,
         **_impact_counts(request),
-        'created_at': format_time(request.created_at),
-        'execute_after': format_time(request.execute_after),
+        'created_at': show(request.created_at),
+        'execute_after': show(request.execute_after),
         'undone_at': (
-            format_time(request.undone_at) if request.undone_at else None
+            show(request.undone_at) if request.undone_at else None
         ),
         'completed_at': (
-            format_time(request.completed_at) if request.completed_at else None
+            show(request.completed_at) if request.completed_at else None
         ),
         'last_error': request.last_error,
     }
@@ -196,10 +195,10 @@ def _render_impact(plan: ForgetPlan) -> None:
     term.step('info', 'For corrections, supersede the memory instead', persistent=True, stream=sys.stdout)
 
 
-def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool) -> None:
+def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool, show) -> None:
     if json_mode:
         machine.emit_success(
-            {'action': 'scheduled', **_request_payload(request)},
+            {'action': 'scheduled', **_request_payload(request, show)},
             schema_version=FORGET_RESULT_SCHEMA_VERSION,
         )
         return
@@ -208,7 +207,7 @@ def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool) -> None:
         [
             ('request_id', request.request_id),
             ('records', str(request.record_count)),
-            ('earliest_execution', format_time(request.execute_after)),
+            ('earliest_execution', show(request.execute_after)),
         ],
         stream=sys.stdout,
     )
@@ -221,7 +220,7 @@ def _emit_schedule_receipt(request: ForgetRequest, *, json_mode: bool) -> None:
     )
 
 
-def _schedule(args) -> int:
+def _schedule(args, show) -> int:
     json_mode = bool(args.json)
     reference = args.target
     if args.request is not None:
@@ -327,7 +326,7 @@ def _schedule(args) -> int:
                 fix='daecore forget status', json_mode=json_mode,
                 flow=flow, verdict='Nothing scheduled',
             )
-        _emit_schedule_receipt(request, json_mode=json_mode)
+        _emit_schedule_receipt(request, json_mode=json_mode, show=show)
         if flow is not None:
             flow.finish('complete', title='Erasure scheduled')
         return exit_codes.OK
@@ -354,7 +353,7 @@ def _reject_schedule_flags(args, action: str) -> int | None:
     return None
 
 
-def _status(args) -> int:
+def _status(args, show) -> int:
     rejected = _reject_schedule_flags(args, 'status')
     if rejected is not None:
         return rejected
@@ -374,7 +373,7 @@ def _status(args) -> int:
         machine.emit_success(
             {
                 'action': 'status',
-                'requests': [_request_payload(request) for request in requests],
+                'requests': [_request_payload(request, show) for request in requests],
             },
             schema_version=FORGET_RESULT_SCHEMA_VERSION,
         )
@@ -386,11 +385,11 @@ def _status(args) -> int:
     term.header('Forget requests', stream=sys.stdout)
     for request in requests:
         moment = (
-            f'completed_at={format_time(request.completed_at)}'
+            f'completed_at={show(request.completed_at)}'
             if request.completed_at
-            else f'undone_at={format_time(request.undone_at)}'
+            else f'undone_at={show(request.undone_at)}'
             if request.undone_at
-            else f'erases_after={format_time(request.execute_after)}'
+            else f'erases_after={show(request.execute_after)}'
         )
         term.step(
             'info',
@@ -412,7 +411,7 @@ def _status(args) -> int:
     return exit_codes.OK
 
 
-def _undo(args) -> int:
+def _undo(args, show) -> int:
     rejected = _reject_schedule_flags(args, 'undo')
     if rejected is not None:
         return rejected
@@ -436,7 +435,7 @@ def _undo(args) -> int:
             )
         if json_mode:
             machine.emit_success(
-                {'action': 'undone', **_request_payload(request)},
+                {'action': 'undone', **_request_payload(request, show)},
                 schema_version=FORGET_RESULT_SCHEMA_VERSION,
             )
             return exit_codes.OK
@@ -446,8 +445,11 @@ def _undo(args) -> int:
 
 
 def cmd_forget(args) -> int:
+    from daecore.time_utils import calendar
+
+    show = calendar().show
     if args.target == 'status':
-        return _status(args)
+        return _status(args, show)
     if args.target == 'undo':
-        return _undo(args)
-    return _schedule(args)
+        return _undo(args, show)
+    return _schedule(args, show)

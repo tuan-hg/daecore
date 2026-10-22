@@ -6,9 +6,16 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from daecore.status.inventory import corpus_counts
+from daecore.status.snapshot import LIVE_UPDATE_TIMES
 from daecore.sync.snapshot import load_source_snapshot
 
-SOURCES_SCHEMA_VERSION = 3
+SOURCES_SCHEMA_VERSION = 4
+# The instants ``sources --json`` shows in local time.
+SOURCES_TIMES = (
+    ('generated_at',), ('sources', '[]', 'last_reconciled_at'),
+    ('sources', '[]', 'decisions', 'summary', 'finalized_at'),
+    *(('watcher', *path) for path in LIVE_UPDATE_TIMES),
+)
 ATTENTION_LIMIT = 50
 
 

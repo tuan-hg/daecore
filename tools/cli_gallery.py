@@ -133,6 +133,7 @@ def forget():
     from datetime import UTC, datetime
 
     from daecore.cli.commands.forget import _emit_schedule_receipt, _render_impact
+    from daecore.time_utils import calendar
 
     ids = tuple(f'mem_{index}{"0a1b2c3d" * 8}'[:68] for index in range(3))
     plan = SimpleNamespace(record_count=3, scope={'kind': 'record', 'reference': ids[0]}, direct_match_count=1,
@@ -144,7 +145,7 @@ def forget():
         flow.approval_granted(detail='typed confirmation matched')
         _emit_schedule_receipt(SimpleNamespace(request_id='fr_0a1b2c3d4e5f', record_count=3,
                                                execute_after=datetime(2026, 10, 21, 17, tzinfo=UTC)),
-                               json_mode=False)
+                               json_mode=False, show=calendar().show)
         flow.finish('complete', title='Erasure scheduled')
 
 

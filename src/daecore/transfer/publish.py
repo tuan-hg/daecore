@@ -296,6 +296,27 @@ class _Arrival:
     request_id: str
 
 
+class SourceClockSkewRefusal(TransferRefusal):
+    """A source clock refusal with canonical wire text and separately rendered operator text."""
+
+    def __init__(self, horizon: datetime, now: datetime) -> None:
+        self.horizon, self.now = horizon, now
+        super().__init__('source_clock_skew', self.describe())
+
+    def describe(self, show: Callable[[datetime], str] | None = None) -> str:
+        from daecore.time_utils import format_time
+
+        show = show or format_time
+        return (
+            f'the source dates this memory {show(self.horizon)}, which is '
+            f'ahead of this machine ({show(self.now)}) by more than '
+            f'{CLOCK_SKEW_TOLERANCE}. Check both machines\' clocks. Saved '
+            'timestamps are unchanged by a clock correction; they require '
+            'review or waiting until they fall within the tolerance before '
+            'retrying. Nothing was published'
+        )
+
+
 def _plan_arrival(validator: MemberValidator, refused: set[str], *, now: datetime, request_id: str) -> _Arrival:
     """Check retained dates collected during validation for admitted memory.
 
@@ -307,20 +328,10 @@ def _plan_arrival(validator: MemberValidator, refused: set[str], *, now: datetim
     walks. Correcting a machine's clock cannot repair timestamps already
     stored, so the refusal must not promise that a clock change alone fixes it.
     """
-    from daecore.time_utils import format_time
-
     horizon = max((at for record_id, at in validator.record_latest_at.items()
                    if record_id not in refused), default=now)
     if horizon > now + CLOCK_SKEW_TOLERANCE:
-        raise TransferRefusal(
-            'source_clock_skew',
-            f'the source dates this memory {format_time(horizon)}, which is '
-            f'ahead of this machine ({format_time(now)}) by more than '
-            f'{CLOCK_SKEW_TOLERANCE}. Check both machines\' clocks. Saved '
-            'timestamps are unchanged by a clock correction; they require '
-            'review or waiting until they fall within the tolerance before '
-            'retrying. Nothing was published',
-        )
+        raise SourceClockSkewRefusal(horizon, now)
     return _Arrival(at=now, request_id=request_id)
 
 
@@ -817,6 +828,7 @@ def write_receipt_file(home: Path, request_id: str, document: dict[str, Any]) ->
 
 __all__ = [
     'PublicationReceipt',
+    'SourceClockSkewRefusal',
     'destination_emptiness_refusal',
     'payload_schema_refusal',
     'publish_received_transfer',

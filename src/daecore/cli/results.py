@@ -64,7 +64,9 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
     route = args.cmd
     if route == 'memory':
         route += ' ' + getattr(args, route + '_cmd')
-    message = str(error) or 'Command interrupted.'
+    from daecore.cli.common import shown_error
+
+    message = shown_error(error) or 'Command interrupted.'
     schema_version = _shared_version(route)
     if schema_version is not None:
         machine.emit_document({'schema_version': schema_version,
@@ -80,11 +82,13 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
                      action=refusal.recovery_action if refusal else None)
         return
     if route == 'search':
+        from daecore.cli.commands.retrieval.search import SEARCH_JSON_SCHEMA_VERSION
         from daecore.retrieval.contracts import RetrievalResponse
 
-        payload = RetrievalResponse.failure(None, mode='inspect' if args.inspect else 'search',
-                                            error=message, code=code,
-                                            retryable=bool(fields.get('retryable'))).to_payload()
+        payload = {**RetrievalResponse.failure(None, mode='inspect' if args.inspect else 'search',
+                                               error=message, code=code,
+                                               retryable=bool(fields.get('retryable'))).to_payload(),
+                   'schema_version': SEARCH_JSON_SCHEMA_VERSION}
     elif route in {'memory backup', 'memory restore'}:
         from daecore.cli.commands.memory.backup import (
             BackupOutcome,

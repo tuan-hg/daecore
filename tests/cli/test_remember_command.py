@@ -306,6 +306,72 @@ def test_an_unacquired_store_is_a_typed_failure(
     assert ('nothing was saved' in captured.out) is (failure == 'fault')
 
 
+def test_a_failure_quoting_a_busy_store_shows_the_quote_in_local_time(monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore._exclusive_lock import LockHolder
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.cli.common import shown_error
+    from daecore.local_zone import tzinfo_zone
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    busy = StoreAccessBusyError.held(
+        'waited 1 s for the store lease', LockHolder(4242, datetime(2026, 10, 22, 2, 52, tzinfo=UTC), 'memory receive'))
+    with pytest.raises(CheckpointError) as raised:
+        try:
+            raise busy
+        except StoreAccessBusyError as exc:
+            raise CheckpointError(f'checkpoint source capture failed: {exc}') from exc
+    assert str(raised.value).endswith('since 2026-10-22T02:52:00Z')
+    assert shown_error(raised.value) == (
+        'checkpoint source capture failed: waited 1 s for the store lease; its last recorded holder is '
+        'memory receive in process 4242 since 2026-10-21T21:52:00-05:00')
+
+
+@pytest.mark.parametrize('failure', ['busy', 'clock'])
+def test_a_refusal_names_its_times_in_local_time(failure, monkeypatch, capsys) -> None:
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore._exclusive_lock import LockHolder
+    from daecore.local_zone import tzinfo_zone
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
+    from daecore.memory.canonical.errors import MemoryWriteTimeError
+
+    at = datetime(2026, 10, 22, 2, 52, tzinfo=UTC)
+
+    class Store:
+        def __init__(self, _config):
+            pass
+
+        def remember(self, _content, **_kwargs):
+            if failure == 'busy':
+                raise StoreAccessBusyError.held('waited 1 s for the store lease', LockHolder(4242, at, 'memory receive'))
+            raise MemoryWriteTimeError.precedes('mem_x', at, at + timedelta(minutes=8))
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
+    monkeypatch.setattr('daecore.config.load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
+    monkeypatch.setattr(
+        'daecore.workspace.registry.current_process_scope',
+        lambda: SimpleNamespace(resolved=False, workspace_id=None),
+    )
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+
+    assert command.cmd_remember(SimpleNamespace(content='valid body', json=True)) == exit_codes.FAILED
+    error = json.loads(capsys.readouterr().out)['error']
+    assert error.startswith(
+        'waited 1 s for the store lease; its last recorded holder is memory receive in process 4242 since '
+        '2026-10-21T21:52:00-05:00' if failure == 'busy' else
+        'the clock time 2026-10-21T21:52:00-05:00 precedes retained state at 2026-10-21T22:00:00-05:00')
+
+
 def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys) -> None:
     record = make_record('committed before close failure', origin_subtype='cli')
 

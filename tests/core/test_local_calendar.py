@@ -149,6 +149,14 @@ def test_a_local_calendar_shows_wall_time_to_the_second_with_the_offset_then_in_
     assert paris.show(datetime(1900, 1, 1, 12, tzinfo=UTC)) == '1900-01-01T12:09:21+00:09:21'
 
 
+def test_a_local_calendar_gives_an_instant_its_wall_clock_time():
+    chicago = LocalCalendar(CHICAGO)
+    moment = chicago.wall(datetime(2025, 11, 2, 7, 10, 0, 500000, tzinfo=UTC))
+    assert (moment.isoformat(), moment.utcoffset()) == ('2025-11-02T01:10:00.500000-06:00', -6 * HOUR)
+    # An instant the zone cannot convert keeps UTC.
+    assert chicago.wall(datetime(1500, 6, 1, 12, tzinfo=UTC)).utcoffset() == timedelta(0)
+
+
 def test_dates_the_zone_cannot_convert_fall_at_their_utc_midnight():
     chicago = LocalCalendar(CHICAGO)
     # The zone converts from 1601. Filters refuse earlier dates, but stored dates can be earlier, and

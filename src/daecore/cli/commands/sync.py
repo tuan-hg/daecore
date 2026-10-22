@@ -92,16 +92,20 @@ def _emit_result(result: SyncResult, *, json_mode: bool, flow=None) -> int:
     closes it with the result.
     """
     if json_mode:
+        from daecore.status.snapshot import LIVE_UPDATE_TIMES
+        from daecore.time_utils import calendar, shown_times
+
+        # The instants a sync result carries, shown in local time.
+        payload = shown_times(result.payload(), (
+            ('sources', '[]', 'last_reconciled_at'), *(('watcher', *path) for path in LIVE_UPDATE_TIMES),
+        ), calendar())
         if result.ok:
-            machine.emit_success(
-                result.payload(),
-                schema_version=SYNC_RESULT_SCHEMA_VERSION,
-            )
+            machine.emit_success(payload, schema_version=SYNC_RESULT_SCHEMA_VERSION)
         else:
             machine.emit_error(
                 result.error or result.summary,
                 schema_version=SYNC_RESULT_SCHEMA_VERSION,
-                **result.payload(),
+                **payload,
             )
         return result.exit_code
     shown = set()

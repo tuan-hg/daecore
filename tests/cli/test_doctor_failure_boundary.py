@@ -20,7 +20,7 @@ def test_failure_keeps_the_interrupted_scan_shape(monkeypatch, capsys) -> None:
     payload = json.loads(capsys.readouterr().out)
 
     assert code == exit_codes.FAILED
-    assert payload["schema_version"] == 6
+    assert payload["schema_version"] == 7
     assert "tier" not in payload
     assert payload["completed"] is False
     assert payload["scan"] == {

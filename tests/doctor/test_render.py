@@ -173,6 +173,23 @@ def test_doctor_check_data_is_escaped_before_styling(monkeypatch):
     assert r'\x1b[2J' in plain
 
 
+def test_a_verbose_check_says_when_it_was_observed_in_local_time(monkeypatch):
+    from datetime import timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.contracts import CheckResult, DoctorVerdict
+    from daecore.doctor.render import check_lines
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    check = CheckResult('test', 'Test check', next(iter(AssuranceArea)), DoctorVerdict.FAILED,
+                        message='failed', action='retry', observed_at='2026-10-22T02:52:00Z')
+    rendered = '\n'.join(check_lines(check, width=100, verbose=True, stream=io.StringIO()))
+    assert 'observed 2026-10-21T21:52:00-05:00' in rendered
+
+
 @pytest.mark.parametrize(('action', 'expected'), [
     ('Run `daecore update`.', '      fix: daecore update'),
     ('Retry `daecore doctor` after the active scan finishes.',

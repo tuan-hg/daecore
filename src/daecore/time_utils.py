@@ -8,6 +8,7 @@ control-plane records without importing this package.
 """
 from __future__ import annotations
 
+import copy
 import re
 import threading
 from collections.abc import Iterator
@@ -119,6 +120,10 @@ class Calendar:
         """An instant as a reply shows it, to the second."""
         return format_seconds(instant)
 
+    def wall(self, instant: datetime) -> datetime:
+        """An instant at its wall-clock time, with the offset then in force: here UTC."""
+        return instant.astimezone(UTC)
+
     def select(self, first: date | None, last: date | None) -> DateSelection:
         """The instants dated ``first`` through ``last``: here one span of whole UTC days."""
         lower = None if first is None else sortable_time(datetime.combine(first, time.min, UTC).isoformat())
@@ -209,13 +214,23 @@ class LocalCalendar(Calendar):
         An instant the zone cannot convert shows in UTC.
         """
         utc = instant.astimezone(UTC)
+        local = self._local(utc)
+        return format_seconds(utc) if local is None else local.replace(microsecond=0).isoformat()
+
+    def wall(self, instant: datetime) -> datetime:
+        """An instant at its local wall-clock time, with the offset then in force; in UTC where the
+        zone cannot convert it."""
+        utc = instant.astimezone(UTC)
+        return self._local(utc) or utc
+
+    def _local(self, utc: datetime) -> datetime | None:
         micros = (utc - _EPOCH) // _MICROSECOND
         if not self._first <= micros <= self._last:
-            return format_seconds(utc)
+            return None
         # The offset at the exact instant, which an offset changing within a second needs to show
         # the date a filter selects by.
         offset = timedelta(microseconds=self._offset(micros))
-        return (utc + offset).replace(microsecond=0, tzinfo=timezone(offset)).isoformat()
+        return (utc + offset).replace(tzinfo=timezone(offset))
 
     def select(self, first: date | None, last: date | None) -> DateSelection:
         """The instants whose local date is ``first`` through ``last``.
@@ -307,14 +322,48 @@ def calendar() -> Calendar:
         return _machine_calendar
 
 
+def epoch_instant(value: float | str | None) -> datetime | None:
+    """Epoch seconds, stored as a number or its text, as an instant; None when the value is no number or
+    names no representable time."""
+    try:
+        return None if value is None else _EPOCH + timedelta(seconds=float(value))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def shown_epoch(value: float | str | None, calendar: Calendar) -> str | None:
     """Epoch seconds, stored as a number or its text, as ``calendar`` shows the instant; a value that
     is no number, or names no representable time, stays None like an unknown one."""
-    try:
-        instant = None if value is None else _EPOCH + timedelta(seconds=float(value))
-    except (TypeError, ValueError, OverflowError):
-        return None
+    instant = epoch_instant(value)
     return None if instant is None else calendar.show(instant)
+
+
+def shown_times(value, paths, calendar: Calendar):
+    """A copy of ``value`` with the times at ``paths`` shown by ``calendar``.
+
+    A path is a tuple of keys ending in the key that holds a time; ``'[]'`` steps into every item of a
+    list and ``'*'`` into every value of a mapping. Text that names its offset shows as an instant and a
+    number as epoch seconds; any other value, and a path that is absent, stays as it was.
+    """
+    def show(node, path):
+        key, rest = path[0], path[1:]
+        if key == '[]' or key == '*':
+            items = node if key == '[]' and isinstance(node, list) else (
+                node.values() if key == '*' and isinstance(node, dict) else ())
+            for item in items:
+                show(item, rest)
+        elif isinstance(node, dict) and key in node:
+            if rest:
+                show(node[key], rest)
+            elif isinstance(node[key], int | float) and not isinstance(node[key], bool):
+                node[key] = shown_epoch(node[key], calendar)
+            elif isinstance(node[key], str) and (instant := parse_time(node[key])) is not None:
+                node[key] = calendar.show(instant)
+
+    value = copy.deepcopy(value)
+    for path in paths:
+        show(value, path)
+    return value
 
 
 def utc_instant(value: str | None) -> str | None:
@@ -369,5 +418,6 @@ def sortable_time(value: str | None) -> str | None:
         return None
 
 
-__all__ = ['Calendar', 'DateSelection', 'LocalCalendar', 'UTC_CALENDAR', 'calendar', 'civil_date', 'format_seconds',
-           'format_time', 'leading_instant', 'parse_time', 'shown_epoch', 'sortable_time', 'utc_instant', 'utc_now']
+__all__ = ['Calendar', 'DateSelection', 'LocalCalendar', 'UTC_CALENDAR', 'calendar', 'civil_date', 'epoch_instant',
+           'format_seconds', 'format_time', 'leading_instant', 'parse_time', 'shown_epoch', 'shown_times',
+           'sortable_time', 'utc_instant', 'utc_now']

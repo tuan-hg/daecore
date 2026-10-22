@@ -114,7 +114,10 @@ def cmd_doctor(args, *, config_override=None) -> int:
             if progress is not None:
                 progress.phase(None)
         if machine:
-            data.emit_json(result.as_dict(), stream=sys.stdout)
+            from daecore.doctor.contracts import DOCTOR_TIMES
+            from daecore.time_utils import calendar, shown_times
+
+            data.emit_json(shown_times(result.as_dict(), DOCTOR_TIMES, calendar()), stream=sys.stdout)
         else:
             render_human(result, rail=rail, verbose=bool(getattr(args, 'verbose', False)), stream=sys.stdout,
                          seconds=progress.seconds)

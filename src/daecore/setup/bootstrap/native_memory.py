@@ -68,12 +68,13 @@ def _adopt_orphaned_bundle() -> dict | None:
         from daecore.setup.uninstall import (
             read_orphaned_manifest,
         )
+        from daecore.time_utils import calendar, parse_time
         manifest = read_orphaned_manifest()
         if manifest is None:
             return None
         count = manifest.get('record_count')
-        saved = manifest.get('created_at')
-        saved_txt = f', saved {saved[:10]}' if isinstance(saved, str) and saved else ''
+        saved = parse_time(manifest.get('created_at'))
+        saved_txt = f', saved {calendar().wall(saved).date().isoformat()}' if saved is not None else ''
         count_txt = term.count(count, 'record') if isinstance(count, int) else 'prior memory'
         term.step(
             'info',

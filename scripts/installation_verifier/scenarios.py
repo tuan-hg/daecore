@@ -27,7 +27,7 @@ _DOCTOR_AREA_NAMES = (
     "Host integrations",
     "Recovery",
 )
-_DOCTOR_SCHEMA_VERSION = 6
+_DOCTOR_SCHEMA_VERSION = 7
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _LOWER_HEX_32 = re.compile(r"[0-9a-f]{32}")
 _UPDATE_PROBE = Path(__file__).with_name('update_probe.py')
@@ -104,7 +104,7 @@ def poll_until(
 
 
 def published_index_chunks(outcome: runner.Outcome) -> int | None:
-    """Verify the served index count that `status --json` (schema 12) reports."""
+    """Verify the served index count that `status --json` (schema 13) reports."""
     if not outcome.ok:
         return None
     try:
@@ -123,7 +123,7 @@ def published_index_chunks(outcome: runner.Outcome) -> int | None:
     chunks = data.get('chunks')
     if (
         type(payload.get("schema_version")) is int
-        and payload["schema_version"] == 12
+        and payload["schema_version"] == 13
         and payload.get("ok") is True
         and type(chunks) is int
         and chunks > 0

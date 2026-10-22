@@ -291,6 +291,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_search_command.py', rows={
+            'src/daecore/cli/commands/retrieval/search.py:SEARCH_JSON_SCHEMA_VERSION': 'cli.search-result',
+        },
+    ),
+    **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_reclassification.py', rows={
             'src/daecore/cli/commands/memory/reclassify.py:'
             'RECLASSIFY_RESULT_SCHEMA_VERSION': 'cli.reclassify-result',

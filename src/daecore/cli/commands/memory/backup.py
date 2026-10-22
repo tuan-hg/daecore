@@ -20,13 +20,14 @@ from daecore.backup.checkpoint.contracts import CheckpointError
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.backup.core import resolve_encrypted_master_key
 from daecore.cli import data
+from daecore.cli.common import shown_error
 from daecore.config import load_config
 from daecore.storage.encrypted_snapshot import BackupRestoreError
 
-BACKUP_SCHEMA_VERSION = 1
+BACKUP_SCHEMA_VERSION = 2
 """Stable machine contract for `memory backup`."""
 
-RESTORE_SCHEMA_VERSION = 3
+RESTORE_SCHEMA_VERSION = 4
 """Stable machine contract for `memory restore`."""
 
 # Why Daecore kept a checkpoint, from the last part of its name.
@@ -61,7 +62,9 @@ class BackupOutcome:
     recovery_command: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        from daecore.time_utils import calendar, shown_times
+
+        return shown_times({
             'schema_version': BACKUP_SCHEMA_VERSION,
             'ok': self.ok,
             'destination': str(self.destination),
@@ -78,7 +81,7 @@ class BackupOutcome:
             'excluded': list(EXCLUDED_SURFACES),
             'verified': self.verified,
             'recovery_command': self.recovery_command,
-        }
+        }, (('created_at',),), calendar())
 
 
 @dataclass(frozen=True)
@@ -166,7 +169,7 @@ def _run_backup(config, destination: Path) -> BackupOutcome:
         )
     except (BackupRestoreError, CheckpointError, OSError) as exc:
         return BackupOutcome(
-            False, destination, str(exc),
+            False, destination, shown_error(exc),
             recovery_command=(
                 'daecore memory backup <new-path>  (a checkpoint is immutable; '
                 'choose a destination that does not exist)'
@@ -246,6 +249,9 @@ def _restore_plan_lines(plan) -> list[str]:
     indistinguishable from "erase everything", and the person approving it
     must be able to see that from the plan rather than from the result.
     """
+    from daecore.time_utils import calendar, shown_times
+
+    capture = shown_times({'created_at': plan.created_at}, (('created_at',),), calendar())
     contents = f'stores={plan.project_count}, records={plan.record_count}'
     if not plan.record_count:
         contents += ' — this checkpoint holds no memory; restoring it leaves '
@@ -254,7 +260,7 @@ def _restore_plan_lines(plan) -> list[str]:
                if _erasure_floor_unknown(plan) else 'permanently erased memory stays erased')
     return [
         f'checkpoint: {plan.path}',
-        f'captured: {plan.created_at} ({plan.checkpoint_id})',
+        f'captured: {capture["created_at"]} ({plan.checkpoint_id})',
         f'contains: {contents}',
         f'installation: {plan.destination_home}',
         *(f'damaged: {store.path} could not be verified ({store.reason}); what it holds '
@@ -292,7 +298,7 @@ def _run_restore(config, engine, plan) -> RestoreOutcome:
         return RestoreOutcome(
             False,
             plan.path,
-            str(exc),
+            shown_error(exc),
             approved=True,
             recovery_command='daecore status',
         )
@@ -327,8 +333,12 @@ def restore_listing(detail: str, *, checkpoints=(), unreadable=()) -> dict:
     """`memory restore --json` without a name: the checkpoints Daecore keeps,
     those it could not read, or why none could be listed. Only a restore
     result carries `checkpoint`, always the folder it restores from."""
-    return {'schema_version': RESTORE_SCHEMA_VERSION, 'ok': False, 'action': 'list', 'detail': detail,
-            'checkpoints': list(checkpoints), 'unreadable': list(unreadable)}
+    from daecore.time_utils import calendar, shown_times
+
+    return shown_times({
+        'schema_version': RESTORE_SCHEMA_VERSION, 'ok': False, 'action': 'list', 'detail': detail,
+        'checkpoints': list(checkpoints), 'unreadable': list(unreadable),
+    }, (('checkpoints', '[]', 'created_at'),), calendar())
 
 
 def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
@@ -379,6 +389,7 @@ def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
 
 def cmd_restore(args) -> int:
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
+    from daecore.time_utils import calendar, shown_times
 
     config = load_config()
     pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
@@ -423,7 +434,7 @@ def cmd_restore(args) -> int:
             if dry_run:
                 _engine, plan = _plan_restore(config, checkpoint)
                 if as_json:
-                    data.emit_json({
+                    data.emit_json(shown_times({
                         'schema_version': RESTORE_SCHEMA_VERSION, 'ok': True, 'action': 'preview',
                         'approved': False, 'checkpoint': str(plan.path), 'checkpoint_id': plan.checkpoint_id,
                         'manifest_digest': plan.manifest_digest, 'captured_at': plan.created_at,
@@ -436,7 +447,7 @@ def cmd_restore(args) -> int:
                         # Unconditional only while every store discloses its erasure floor.
                         'permanent_erasure_preserved': not _erasure_floor_unknown(plan),
                         'index_rebuild_required': True,
-                    })
+                    }, (('captured_at',),), calendar()))
                 else:
                     term.header('Restore preview', stream=sys.stdout)
                     for line in _restore_plan_lines(plan):
@@ -445,11 +456,11 @@ def cmd_restore(args) -> int:
                 return exit_codes.OK
             return _restore_approved_checkpoint(config, checkpoint, as_json=as_json, assume_yes=assume_yes)
     except (BackupRestoreError, CheckpointError, OSError) as exc:
-        outcome = RestoreOutcome(False, checkpoint, str(exc), recovery_command='daecore status')
+        outcome = RestoreOutcome(False, checkpoint, shown_error(exc), recovery_command='daecore status')
         if as_json:
             data.emit_json(outcome.to_dict())
         else:
-            term.step('fail', 'Checkpoint unavailable', detail=str(exc), stream=sys.stderr)
+            term.step('fail', 'Checkpoint unavailable', detail=shown_error(exc), stream=sys.stderr)
         return exit_codes.FAILED
 
 
@@ -463,7 +474,7 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
             outcome = RestoreOutcome(
                 False,
                 checkpoint,
-                str(exc),
+                shown_error(exc),
                 recovery_command='daecore status',
             )
         else:
@@ -477,7 +488,7 @@ def _restore_approved_checkpoint(config, checkpoint, *, as_json: bool, assume_ye
             engine, plan = _plan_restore(config, checkpoint)
             plan_lines = _restore_plan_lines(plan)
         except (BackupRestoreError, CheckpointError, OSError) as exc:
-            term.step('fail', 'Checkpoint unreadable', detail=str(exc), stream=sys.stderr)
+            term.step('fail', 'Checkpoint unreadable', detail=shown_error(exc), stream=sys.stderr)
             flow.finish('failed', detail='nothing was replaced')
             return exit_codes.FAILED
         for line in plan_lines:

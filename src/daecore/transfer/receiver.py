@@ -37,6 +37,7 @@ from daecore.transfer.contracts import (
 )
 from daecore.transfer.publish import (
     REPAIR_DOCTOR,
+    SourceClockSkewRefusal,
     destination_emptiness_refusal,
     payload_schema_refusal,
     publish_received_transfer,
@@ -122,6 +123,7 @@ class _Session:
     report: Progress
     approve_transfer: Callable[[TransferPresentation], bool]
     started: float
+    show_time: Callable[[datetime], str] | None = None
     timings: dict[str, float] = field(default_factory=dict)
     request: ReceiveRequest | None = None
     state: ReceiveRequestState | None = None
@@ -150,8 +152,9 @@ def receive_continuity(
     approve_transfer: Callable[[TransferPresentation], bool],
     on_request_ready: Callable[[ReceiveRequest, Path, bool], None] | None = None,
     progress: Progress | None = None,
+    show_time: Callable[[datetime], str] | None = None,
 ) -> TransferOutcome:
-    """Run the destination until publication, expiry, or a terminal refusal."""
+    """Run until publication, expiry, or refusal; ``show_time`` renders operator text only."""
     report = progress or _silent
     started = time.perf_counter()
     session: _Session | None = None
@@ -163,6 +166,7 @@ def receive_continuity(
             report=report,
             started=started,
         )
+        session.show_time = show_time
         from daecore.held_lock import acquire_held_lock
 
         lock_path = transfer_root(session.home) / 'receive.lock'
@@ -195,7 +199,7 @@ def receive_continuity(
         return TransferOutcome(
             ok=False,
             role='destination',
-            detail=refusal.reason,
+            detail=refusal.describe(show_time) if isinstance(refusal, SourceClockSkewRefusal) else refusal.reason,
             request_id=request.request_id if request else None,
             refusal_code=refusal.code,
             endpoint=str(request.endpoint) if request else None,
@@ -512,7 +516,9 @@ def _run(
             on_request_ready(request, session.receive_file, resumed)
         session.report(
             'listening',
-            f'{request.endpoint} until {request.expires_at.isoformat(timespec="seconds")}',
+            f'{request.endpoint} until '
+            + (session.show_time(request.expires_at) if session.show_time is not None
+               else request.expires_at.isoformat(timespec='seconds')),
         )
         return _listen(session, listener)
     finally:

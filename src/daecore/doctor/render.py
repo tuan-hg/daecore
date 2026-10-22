@@ -347,9 +347,12 @@ def check_lines(
     for detail in check.details:
         lines.extend('      ' + line for line in term._wrap_text(safe_text(detail), max(1, width - 6)))
     if verbose:
+        from daecore.time_utils import calendar, parse_time
+
         evidence: list[str] = []
         if check.observed_at:
-            evidence.append(f"observed {check.observed_at}")
+            observed = parse_time(check.observed_at)
+            evidence.append(f"observed {check.observed_at if observed is None else calendar().show(observed)}")
         if check.evidence_digest:
             evidence.append(f"evidence {check.evidence_digest[:12]}")
         if evidence:

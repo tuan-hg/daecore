@@ -115,6 +115,139 @@ def _args(**fields):
     return SimpleNamespace(**base)
 
 
+@pytest.mark.parametrize('json_mode', [False, True])
+@pytest.mark.parametrize('command', ['cmd_send', 'cmd_receive'])
+def test_transfer_prompts_show_local_expiry_without_changing_the_request(monkeypatch, capsys, command, json_mode):
+    from datetime import UTC, datetime, timedelta, timezone
+    from pathlib import Path
+
+    from daecore import time_utils
+    from daecore.cli.commands.memory import transfer
+    from daecore.local_zone import tzinfo_zone
+    from daecore.transfer.contracts import Endpoint, ReceiveRequest
+    from daecore.transfer.request import receive_file_bytes
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    request = ReceiveRequest('b' * 64, datetime(2026, 10, 22, 2, 52, tzinfo=UTC),
+                             Endpoint('192.0.2.10', 7700), b'\x30\x00', 'c' * 64, 'd' * 64)
+    original = receive_file_bytes(request)
+
+    def send(_config, *, approve_recipient, **_kwargs):
+        approve_recipient(request)
+        return TransferOutcome(False, 'source', 'declined', refusal_code='approval_declined')
+
+    def receive(_config, *, on_request_ready, **_kwargs):
+        on_request_ready(request, Path('receive.json'), False)
+        return TransferOutcome(False, 'destination', 'declined', refusal_code='approval_declined')
+
+    monkeypatch.setattr(transfer, 'load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
+    monkeypatch.setattr(transfer, '_interactive_ready', lambda _stream: True)
+    monkeypatch.setattr(transfer, 'send_continuity', send)
+    monkeypatch.setattr(transfer, 'receive_continuity', receive)
+    monkeypatch.setattr('daecore.approval.term.confirm', lambda *_a, **_k: False)
+
+    assert getattr(transfer, command)(_args(json=json_mode)) == exit_codes.FAILED
+    captured = capsys.readouterr()
+    assert '2026-10-21T21:52:00-05:00' in (captured.err if json_mode else captured.out)
+    assert receive_file_bytes(request) == original
+    if json_mode:
+        assert json.loads(captured.out)['schema_version'] == 1
+
+
+@pytest.mark.parametrize('json_mode', [False, True])
+def test_receiver_listening_progress_is_local_and_the_receive_file_is_unchanged(
+    monkeypatch, tmp_path, capsys, json_mode,
+):
+    import socket
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.cli.commands.memory import transfer
+    from daecore.config import Config
+    from daecore.local_zone import tzinfo_zone
+    from daecore.transfer import receiver, request
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.workspace import registry
+    from tests.transfer._harness import cli_operation
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    config = Config(tmp_path, None, home / 'index.db', '', '', (), memory_root=home / 'memory')
+    monkeypatch.setattr(transfer, 'load_config', lambda: config)
+    monkeypatch.setattr(transfer, '_interactive_ready', lambda _stream: True)
+    monkeypatch.setattr(registry, 'load_registry', lambda: registry.Registry((
+        registry.WorkspaceEntry('ws-test', 'test', str(tmp_path)),
+    )))
+    fixed = datetime(2030, 1, 1, 2, 52, tzinfo=UTC)
+    monkeypatch.setattr(receiver, 'new_receive_request',
+                        lambda *, endpoint, now: request.new_receive_request(endpoint=endpoint, now=fixed))
+
+    class Listener:
+        def getsockname(self):
+            return ('127.0.0.1', 7700)
+
+        def settimeout(self, _timeout):
+            pass
+
+        def accept(self):
+            raise TransferRefusal('approval_declined', 'stopped before accepting a connection')
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(socket, 'getaddrinfo', lambda *_a, **_k: [
+        (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('127.0.0.1', 7700)),
+    ])
+    monkeypatch.setattr(socket, 'create_server', lambda *_a, **_k: Listener())
+    receive_file = tmp_path / 'receive.json'
+    with cli_operation('memory receive'):
+        assert transfer.cmd_receive(_args(receive_file=str(receive_file), json=json_mode)) == exit_codes.FAILED
+    captured = capsys.readouterr()
+    assert '127.0.0.1:7700 until 2030-01-01T21:52:00-05:00' in (captured.err if json_mode else captured.out)
+    document = json.loads(receive_file.read_bytes())
+    assert document['expires_at'] == '2030-01-02T02:52:00Z'
+    parsed, _digest = request.read_receive_file(receive_file)
+    assert parsed.expected_fingerprint() == document['recipient_fingerprint']
+
+
+@pytest.mark.parametrize('json_mode', [False, True])
+def test_receiver_clock_refusal_is_local_but_the_wire_reason_stays_canonical(monkeypatch, capsys, json_mode):
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.cli.commands.memory import transfer
+    from daecore.local_zone import tzinfo_zone
+    from daecore.transfer.publish import SourceClockSkewRefusal
+    from daecore.transfer.wire import refusal_frame_fields
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    refusal = SourceClockSkewRefusal(
+        datetime(2026, 10, 24, 2, 52, tzinfo=UTC), datetime(2026, 10, 22, 2, 52, tzinfo=UTC),
+    )
+    canonical = refusal_frame_fields(refusal)
+
+    def refuse():
+        raise refusal
+
+    # A typed refusal at the engine boundary needs no daemon or peer connection.
+    monkeypatch.setattr('daecore.daemon.automatic_recovery.attempt_automatic_maintenance_recovery', refuse)
+    monkeypatch.setattr(transfer, 'load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
+    monkeypatch.setattr(transfer, '_interactive_ready', lambda _stream: True)
+    assert transfer.cmd_receive(_args(json=json_mode)) == exit_codes.FAILED
+    captured = capsys.readouterr()
+    detail = json.loads(captured.out)['detail'] if json_mode else captured.err
+    assert '2026-10-23T21:52:00-05:00' in detail
+    assert '2026-10-21T21:52:00-05:00' in detail
+    assert 'Nothing was published' in detail
+    assert refusal_frame_fields(refusal) == canonical
+    assert '2026-10-24T02:52:00Z' in canonical['reason']
+    assert '2026-10-22T02:52:00Z' in canonical['reason']
+
+
 @pytest.mark.parametrize('command', ['cmd_receive', 'cmd_send'])
 def test_a_non_interactive_terminal_is_refused_before_any_engine_call(monkeypatch, capsys, command) -> None:
     from daecore.cli.commands.memory import transfer as transfer_commands

@@ -109,7 +109,7 @@ def test_machine_contract_is_content_free_and_keeps_scan_truth_separate() -> Non
     )
 
     payload = result.as_dict()
-    assert payload["schema_version"] == 6
+    assert payload["schema_version"] == 7
     assert "tier" not in payload
     assert payload["scan"]["completeness"] == "complete"
     assert payload["scan"]["providers"][0]["work"] == {

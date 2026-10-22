@@ -337,5 +337,20 @@ class ProgressNoteTests(unittest.TestCase):
         self.assertEqual(line.count('x'), 200)
 
 
+def test_a_compact_moment_takes_its_time_and_the_year_from_the_machine_calendar(monkeypatch):
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    # Just after midnight UTC on New Year's Day is still the old year's evening here.
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2027, 1, 1, 0, 30, tzinfo=UTC))
+    assert term.format_when(datetime(2026, 12, 31, 3, 15, tzinfo=UTC)) == '30 Dec 22:15'
+    assert term.format_when(datetime(2027, 1, 1, 0, 15, tzinfo=UTC).timestamp()) == '31 Dec 19:15'
+    assert term.format_when(datetime(2025, 7, 1, 12, tzinfo=UTC)) == '1 Jul 2025 07:00'
+
+
 if __name__ == '__main__':  # pragma: no cover
     unittest.main()

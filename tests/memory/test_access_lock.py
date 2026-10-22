@@ -7,11 +7,14 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import timedelta, timezone
 from pathlib import Path
 
 import pytest
 
+from daecore.local_zone import tzinfo_zone
 from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
+from daecore.time_utils import LocalCalendar
 from tests._helpers.processes import kill_process_tree
 
 
@@ -39,7 +42,10 @@ def test_nonblocking_store_access_does_not_wait_for_another_thread(tmp_path):
     assert not thread.is_alive()
     holder = raised.value.holder
     assert (holder.pid, holder.operation) == (os.getpid(), 'writer')
-    assert 'holds it for writer since ' in str(raised.value)
+    assert str(raised.value).endswith(f'holds it for writer since {holder.since_utc}')
+    # A reader's calendar shows the same moment in its own time.
+    local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    assert raised.value.describe(local.show).endswith(f'holds it for writer since {local.show(holder.since)}')
     with store_access(tmp_path, operation='outer', timeout_seconds=0):
         with store_access(tmp_path, operation='nested', timeout_seconds=0):
             pass
@@ -69,6 +75,8 @@ def test_a_busy_lease_names_the_process_and_operation_holding_it(tmp_path):
     assert (recorded.pid, recorded.operation) == (holder_pid, 'memory receive')
     assert recorded.since.tzinfo is not None
     assert f'last recorded holder is memory receive in process {holder_pid} since ' in str(raised.value)
+    local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    assert raised.value.describe(local.show).endswith(f'since {local.show(recorded.since)}')
     # The next holder overwrites the record rather than appending to it.
     with store_access(tmp_path, operation='memory write', timeout_seconds=0):
         pass

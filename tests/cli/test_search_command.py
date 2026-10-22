@@ -191,9 +191,62 @@ def test_json_search_emits_exactly_one_versioned_object(monkeypatch, capsys) -> 
     assert cmd_search(_args(json=True)) == 0
 
     payload = json.loads(capsys.readouterr().out)
-    assert payload['schema_version'] == 7
+    assert payload['schema_version'] == 8
     assert payload['mode'] == 'search'
     assert payload['items'][0]['reference'] == 'mem_' + 'a' * 64
+
+
+def _evening(monkeypatch):
+    """Pin the command line's calendar to a zone five hours behind UTC."""
+    from datetime import timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+
+
+def test_json_search_shows_its_times_in_local_time(monkeypatch, capsys) -> None:
+    _evening(monkeypatch)
+
+    def served(request):
+        response = _search_response(request)
+        response.items[0].update(recorded_at='2026-10-22T02:52:00.123456Z', created_at='2026-10-22T02:52:00+00:00')
+        return response
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', served)
+    assert cmd_search(_args(json=True)) == 0
+    item = json.loads(capsys.readouterr().out)['items'][0]
+    assert item['recorded_at'] == item['created_at'] == '2026-10-21T21:52:00-05:00'
+
+
+def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_authority, monkeypatch, capsys):
+    from contextlib import closing
+    from datetime import UTC, datetime
+
+    from daecore.memory.evidence_inspection import inspect_evidence
+    from daecore.memory.store import MemoryStore
+
+    with closing(MemoryStore(store_config(tmp_path), encryption_key=b'r' * 32)) as store:
+        record = store.remember('An evening memory.', now=datetime(2026, 10, 22, 2, 52, tzinfo=UTC)).record
+        inspection = inspect_evidence(record.id, store=store)
+    # A memory carried from another device names when it was first and last seen there.
+    inspection['record']['continuity'] = {
+        'converted': True, 'kinds': ['memory'], 'combined': 1, 'first_seen_at': '2026-10-01T12:00:00Z',
+        'last_seen_at': '2026-10-02T12:00:00Z', 'summary': 'the daemon wrote this in UTC'}
+    _evening(monkeypatch)
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
+                        lambda request: RetrievalResponse.success_inspection(request, inspection))
+    evening = '2026-10-21T21:52:00-05:00'
+    assert cmd_search(_args(query=None, inspect=record.id, json=True)) == 0
+    shown = json.loads(capsys.readouterr().out)['inspection']
+    assert shown['record']['created_at'] == shown['events']['rows'][0]['created_at'] == evening
+    assert 'first seen 2026-10-01T07:00:00-05:00, last seen 2026-10-02T07:00:00-05:00' in (
+        shown['record']['continuity']['summary'])
+    assert cmd_search(_args(query=None, inspect=record.id)) == 0
+    rendered = capsys.readouterr().out
+    assert f'- `{evening}` `created`' in rendered and 'first seen 2026-10-01T07:00:00-05:00' in rendered
 
 
 @pytest.mark.parametrize(
@@ -269,7 +322,7 @@ def test_json_flag_conflict_emits_one_machine_usage_envelope(
     streams = capsys.readouterr()
     payload = json.loads(streams.out)
     assert streams.err == ''
-    assert payload['schema_version'] == 7
+    assert payload['schema_version'] == 8
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 

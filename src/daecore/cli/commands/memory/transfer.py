@@ -197,7 +197,9 @@ def _fingerprint_lines(label: str, digest: str, stream) -> None:
 
 def cmd_send(args) -> int:
     from daecore.approval import ApprovalStatus, approve_binary
+    from daecore.time_utils import calendar
 
+    show_time = calendar().show
     config = load_config()
     receive_file = Path(args.receive_file)
     as_json = bool(getattr(args, 'json', False))
@@ -209,7 +211,7 @@ def cmd_send(args) -> int:
         term.step('info', 'Destination', detail=str(request.endpoint), persistent=True, stream=chrome)
         term.step(
             'info', 'Request expires',
-            detail=request.expires_at.isoformat(timespec='seconds'),
+            detail=show_time(request.expires_at),
             persistent=True, stream=chrome,
         )
         term.step(
@@ -257,6 +259,9 @@ def cmd_send(args) -> int:
 def cmd_receive(args) -> int:
     from daecore.approval import ApprovalStatus, approve_binary
     from daecore.inference.memory_budget import pin_gpu_reserve_mb
+    from daecore.time_utils import calendar
+
+    show_time = calendar().show
 
     config = load_config()
     pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
@@ -278,7 +283,7 @@ def cmd_receive(args) -> int:
         term.step('info', 'Listening on', detail=str(request.endpoint), persistent=True, stream=chrome)
         term.step(
             'info', 'Expires',
-            detail=request.expires_at.isoformat(timespec='seconds'),
+            detail=show_time(request.expires_at),
             persistent=True, stream=chrome,
         )
         _fingerprint_lines('Recipient fingerprint', request.recipient_fingerprint, chrome)
@@ -344,6 +349,7 @@ def cmd_receive(args) -> int:
             approve_transfer=_approve,
             on_request_ready=_ready,
             progress=_progress(as_json),
+            show_time=show_time,
         )
         return _finish(outcome, as_json=as_json, flow=flow)
 

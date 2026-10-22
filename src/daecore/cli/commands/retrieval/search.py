@@ -7,17 +7,67 @@ from pathlib import Path
 from daecore import exit_codes, term
 from daecore.cli import data
 
+# ``search --json`` is the daemon's retrieval response with its times in local time, so it carries its
+# own version, not the protocol's.
+SEARCH_JSON_SCHEMA_VERSION = 8
+# The instants an inspection carries; a passage's own dates and a record's stored metadata stay as written.
+INSPECTION_TIMES = (
+    ('record', 'created_at'), ('record', 'first_recorded_at'), ('record', 'updated_at'),
+    ('record', 'invalid_at'), ('record', 'citations', '[]', 'at'),
+    ('record', 'continuity', 'first_seen_at'), ('record', 'continuity', 'last_seen_at'),
+    ('annotations', 'active', '[]', 'at'), ('annotations', 'active', '[]', 'citations', '[]', 'at'),
+    ('annotations', 'stale', '[]', 'at'), ('annotations', 'stale', '[]', 'citations', '[]', 'at'),
+    ('events', 'rows', '[]', 'created_at'), ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
+    ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),
+    ('events', 'rows', '[]', 'metadata', 'reason_citations', '[]', 'at'),
+    ('delivered_queries', 'rows', '[]', 'created_at'),
+    ('lifecycle', 'dormant_at'), ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'),
+    ('lifecycle', 'last_credited_at'),
+    ('lineage', 'predecessors', '[]', 'invalid_at'), ('lineage', 'correction', 'at'),
+    ('lineage', 'authors', '[]', 'at'), ('occurrence', 'created_at'), ('occurrence', 'updated_at'),
+)
+_ITEM_TIMES = (
+    ('created_at',), ('recorded_at',), ('annotations', '[]', 'at'), ('lifecycle', 'dormant_at'),
+    ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'), ('lifecycle', 'last_credited_at'),
+)
+
+
+def _shown_inspection(inspection: dict, local=None) -> dict:
+    """An inspection as the command line shows it in ``local``, the machine's calendar by default: a copy
+    with its times in local time, and its continuity sentence rebuilt from the sightings it names."""
+    from daecore.memory.records.continuity_provenance import describe_continuity_provenance
+    from daecore.time_utils import calendar, shown_times
+
+    local = local or calendar()
+    shown = shown_times(inspection, INSPECTION_TIMES, local)
+    continuity = (inspection.get('record') or {}).get('continuity')
+    if isinstance(continuity, dict) and continuity.get('summary'):
+        shown['record']['continuity']['summary'] = describe_continuity_provenance(
+            continuity, converted=bool(continuity.get('converted')), show=local.show)
+    return shown
+
+
+def _shown_payload(payload: dict) -> dict:
+    """A retrieval response as ``search --json`` emits it."""
+    from daecore.time_utils import calendar, shown_times
+
+    local = calendar()
+    shown = shown_times(payload, tuple(('items', '[]', *path) for path in _ITEM_TIMES), local)
+    if isinstance(payload.get('inspection'), dict):
+        shown['inspection'] = _shown_inspection(payload['inspection'], local)
+    return {**shown, 'schema_version': SEARCH_JSON_SCHEMA_VERSION}
+
 
 def _usage(message: str, *, machine_mode: bool, mode: str) -> int:
     if machine_mode:
         from daecore.retrieval.contracts import RetrievalResponse
 
-        data.emit_json(RetrievalResponse.failure(
+        data.emit_json(_shown_payload(RetrievalResponse.failure(
             None,
             mode=mode,
             error=message,
             code='invalid_request',
-        ).to_payload())
+        ).to_payload()))
         return exit_codes.USAGE
     from daecore.term.verb_help import render_usage_error
 
@@ -150,7 +200,7 @@ def _render_inspection(response) -> None:
         render_inspection_markdown,
     )
 
-    data.emit(render_inspection_markdown(response.inspection or {}), end='')
+    data.emit(render_inspection_markdown(_shown_inspection(response.inspection or {})), end='')
 
 
 def cmd_search(args):
@@ -174,20 +224,20 @@ def cmd_search(args):
         if machine_mode:
             from daecore.retrieval.contracts import RetrievalResponse
 
-            data.emit_json(RetrievalResponse.failure(
+            data.emit_json(_shown_payload(RetrievalResponse.failure(
                 request,
                 mode=request.mode,
                 error=str(exc),
                 code=exc.code,
                 retryable=exc.retryable,
-            ).to_payload())
+            ).to_payload()))
         else:
             term.step('fail', 'Search failed' if exc.code == 'deadline_exceeded' else 'Search unavailable',
                       detail=str(exc), stream=sys.stderr)
             term.fix_hint('daecore doctor', stream=sys.stderr)
         return exit_codes.FAILED
     if machine_mode:
-        data.emit_json(response.to_payload())
+        data.emit_json(_shown_payload(response.to_payload()))
     elif not response.ok:
         term.step(
             'fail',

@@ -67,6 +67,27 @@ class StoreAccessBusyError(LockHeldError):
     def __init__(self, message: str, *, holder: LockHolder | None = None) -> None:
         super().__init__(message)
         self.holder = holder
+        self.waited: str | None = None
+        self.thread = False
+
+    @classmethod
+    def held(cls, waited: str, holder: LockHolder | None, *, thread: bool = False) -> StoreAccessBusyError:
+        """The refusal after ``waited``, naming ``holder``, a thread of this process when ``thread``."""
+        error = cls('', holder=holder)
+        error.waited, error.thread = waited, thread
+        error.args = (error.describe(),)
+        return error
+
+    def describe(self, show=None) -> str:
+        """This refusal with its holder's start time rendered by ``show`` (UTC by default)."""
+        if self.waited is None:
+            return str(self)
+        if self.holder is None:
+            return f'{self.waited}; another process is replacing or writing the store'
+        if self.thread:
+            since = self.holder.since_utc if show is None else show(self.holder.since)
+            return f'{self.waited}; another thread holds it for {self.holder.operation} since {since}'
+        return f'{self.waited}; its last recorded holder is {self.holder.describe(show)}'
 
 
 def store_access_lock_path(home: str | Path) -> Path:
@@ -92,10 +113,7 @@ def _try_lock(handle: IO) -> bool:
 
 def _busy(path: Path, waited: str) -> StoreAccessBusyError:
     """The refusal naming the lease file's last recorded holder, when it has a well-formed one."""
-    holder = read_holder(path)
-    if holder is None:
-        return StoreAccessBusyError(f'{waited}; another process is replacing or writing the store')
-    return StoreAccessBusyError(f'{waited}; its last recorded holder is {holder}', holder=holder)
+    return StoreAccessBusyError.held(waited, read_holder(path))
 
 
 def _take(path: Path, operation: str, deadline: float, waited: str) -> tuple[IO, LockHolder]:
@@ -168,10 +186,7 @@ def store_access(
             # The thread holding the guard is itself still waiting for the
             # lease, so the file's record names what actually holds it.
             raise _busy(path, waited)
-        holder = entry[2]
-        raise StoreAccessBusyError(
-            f'{waited}; another thread holds it for {holder.operation} since {holder.since_utc}', holder=holder,
-        )
+        raise StoreAccessBusyError.held(waited, entry[2], thread=True)
     opened: IO | None = None
     try:
         with _registry_guard:

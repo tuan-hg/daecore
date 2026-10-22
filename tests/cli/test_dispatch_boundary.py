@@ -154,30 +154,30 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
             text=True, encoding='utf-8', timeout=20,
         )
         payload = json.loads(result.stdout)
-        assert payload['schema_version'] == 2 and payload['ok'] is False
+        assert payload['ok'] is False
         return result, payload
 
     sentinel = crash_home / 'disabled'
     sentinel.write_text('test fixture', encoding='utf-8')
     disabled, payload = invoke('forget', '--all', '--yes')
-    assert disabled.returncode == 5 and payload['code'] == 'disabled'
+    assert disabled.returncode == 5 and (payload['code'], payload['schema_version']) == ('disabled', 3)
     sentinel.unlink()
     lease = acquire_operation_admission_lease(exclusive=True)
     assert lease is not None
     with lease:
         busy, payload = invoke('remember', 'never admitted')
         assert busy.returncode != 0 and payload['retryable'] is True
-        assert payload['code'] == 'operation.admission_busy'
+        assert (payload['code'], payload['schema_version']) == ('operation.admission_busy', 2)
     # Neither refusal is allowed to reach the erasure or memory writer.
     assert not (crash_home / 'erasure.enc').exists()
     assert not (crash_home / 'projects').exists()
 
 
 @pytest.mark.parametrize(('route', 'version'), [
-    ('add', 1), ('remember', 2), ('forget', 2),
-    ('memory reclassify', 1), ('memory revert', 1), ('status', 12), ('sources', 3), ('sync', 2),
-    ('remove', 2), ('doctor', 6), ('search', 7), ('memory backup', 1),
-    ('memory restore', 3), ('relocate', 1), ('memory send', 1), ('memory receive', 1),
+    ('add', 1), ('remember', 2), ('forget', 3),
+    ('memory reclassify', 1), ('memory revert', 1), ('status', 13), ('sources', 4), ('sync', 3),
+    ('remove', 2), ('doctor', 7), ('search', 8), ('memory backup', 2),
+    ('memory restore', 4), ('relocate', 1), ('memory send', 1), ('memory receive', 1),
 ])
 @pytest.mark.parametrize('failure', [RuntimeError('preflight failed'), KeyboardInterrupt()])
 def test_every_machine_surface_keeps_its_schema_before_admission(
@@ -208,6 +208,26 @@ def test_every_machine_surface_keeps_its_schema_before_admission(
         assert payload['action'] == 'list' and 'checkpoint' not in payload
 
 
+def test_a_clock_refusal_reaching_the_boundary_is_designed_and_local(crash_home, monkeypatch, capsys):
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+    from daecore.memory.canonical.errors import MemoryWriteTimeError
+
+    at = datetime(2026, 10, 22, 2, 52, tzinfo=UTC)
+
+    def refuse(_args):
+        raise MemoryWriteTimeError.precedes('mem_x', at, at + timedelta(minutes=8))
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    code = _run_main_with(refuse, ['daecore', 'memory', 'backup', 'fixture'], monkeypatch, command='memory')
+    error = capsys.readouterr().err
+    assert code == 1 and 'Clock behind saved memory' in error and 'unexpected' not in error.lower()
+    assert 'the clock time 2026-10-21T21:52:00-05:00 precedes retained state at 2026-10-21T22:00:00-05:00' in error
+
+
 def test_a_custody_handler_crash_does_not_invent_no_change(crash_home, monkeypatch, capsys):
     def fail(_args):
         raise RuntimeError('custody outcome needs inspection')
@@ -216,7 +236,7 @@ def test_a_custody_handler_crash_does_not_invent_no_change(crash_home, monkeypat
                           monkeypatch, command='memory')
     assert code == 1
     payload = json.loads(capsys.readouterr().out)
-    assert payload == {'schema_version': 1, 'ok': False, 'code': 'command_failed',
+    assert payload == {'schema_version': 2, 'ok': False, 'code': 'command_failed',
                        'error': 'custody outcome needs inspection', 'outcome_unknown': True}
 
 

@@ -201,7 +201,57 @@ def test_forget_result_schema_version_is_pinned():
     # Version-contract literal pin (cli.forget-result): bumping the constant
     # must force a deliberate edit here, with the compatibility story told in
     # tests/architecture/_version_contracts.py.
-    assert FORGET_RESULT_SCHEMA_VERSION == 2
+    assert FORGET_RESULT_SCHEMA_VERSION == 3
+
+
+@pytest.mark.parametrize('json_mode', [False, True])
+def test_forget_shows_local_times_without_changing_the_request(cli, monkeypatch, capsys, json_mode):
+    from datetime import timezone
+
+    from daecore import time_utils
+    from daecore.local_zone import tzinfo_zone
+    from daecore.memory import forget
+
+    local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    monkeypatch.setattr(time_utils, 'calendar', lambda: local)
+    at = datetime(2026, 10, 22, 2, 52, 0, 123456, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at.astimezone(tz)
+
+    monkeypatch.setattr(forget, 'datetime', Clock)
+    record = _remember(cli.store, 'locally dated erasure')
+    assert cmd_forget(_args(target=record.id, yes=True, json=json_mode)) == exit_codes.OK
+    request = list_requests(cli.config)[0]
+    output = capsys.readouterr().out
+    assert '2026-10-22T21:52:00-05:00' in output
+    if json_mode:
+        payload = json.loads(output)
+        assert payload['created_at'] == '2026-10-21T21:52:00-05:00'
+        assert payload['undone_at'] is None and payload['completed_at'] is None
+    assert request.created_at == at and request.execute_after == at + FORGET_DELAY
+
+    assert cmd_forget(_args(target='status', request=request.request_id, json=json_mode)) == exit_codes.OK
+    assert '2026-10-22T21:52:00-05:00' in capsys.readouterr().out
+    at += timedelta(minutes=1)
+    assert cmd_forget(_args(target='undo', request=request.request_id, json=json_mode)) == exit_codes.OK
+    output = capsys.readouterr().out
+    if json_mode:
+        assert json.loads(output)['undone_at'] == '2026-10-21T21:53:00-05:00'
+    assert cmd_forget(_args(target='status', request=request.request_id, json=json_mode)) == exit_codes.OK
+    assert '2026-10-21T21:53:00-05:00' in capsys.readouterr().out
+    assert find_request(cli.config, request.request_id).undone_at == at
+
+    assert cmd_forget(_args(target=record.id, yes=True, json=json_mode)) == exit_codes.OK
+    capsys.readouterr()
+    pending = list_requests(cli.config)[0]
+    at += FORGET_DELAY + timedelta(minutes=1)
+    forget.execute_due_forgets(cli.config, now=at, store=cli.store)
+    assert cmd_forget(_args(target='status', request=pending.request_id, json=json_mode)) == exit_codes.OK
+    assert '2026-10-22T21:54:00-05:00' in capsys.readouterr().out
+    assert find_request(cli.config, pending.request_id).completed_at == at
 
 
 def test_piped_stdin_cannot_satisfy_the_typed_confirmation(

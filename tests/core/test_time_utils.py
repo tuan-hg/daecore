@@ -51,6 +51,22 @@ def test_a_stored_epoch_shows_as_its_instant_or_as_unknown():
         assert shown_epoch(stored, UTC_CALENDAR) is None, stored
 
 
+def test_shown_times_shows_the_times_at_their_paths_and_leaves_everything_else():
+    from daecore.local_zone import tzinfo_zone
+    from daecore.time_utils import LocalCalendar, shown_times
+
+    local = LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
+    stored = {'at': '2026-10-22T02:52:00.5Z', 'epoch': 100000, 'flag': True, 'note': 'not a time',
+              'rows': [{'at': '2026-10-22T02:52:00+00:00'}, {'at': None}], 'by': {'a': {'at': 0.5}, 'b': {}}}
+    paths = (('at',), ('epoch',), ('flag',), ('note',), ('rows', '[]', 'at'), ('by', '*', 'at'), ('absent', 'at'))
+    assert shown_times(stored, paths, local) == {
+        'at': '2026-10-21T21:52:00-05:00', 'epoch': '1970-01-01T22:46:40-05:00', 'flag': True,
+        'note': 'not a time', 'rows': [{'at': '2026-10-21T21:52:00-05:00'}, {'at': None}],
+        'by': {'a': {'at': '1969-12-31T19:00:00-05:00'}, 'b': {}}}
+    # The stored value is left as it was.
+    assert stored['at'] == '2026-10-22T02:52:00.5Z' and stored['by']['a']['at'] == 0.5
+
+
 def test_a_date_selection_tests_and_renders_its_spans():
     first, second = ('2026-07-16T00:00:00.000000Z', '2026-07-16T03:59:59.999999Z'), ('2026-07-16T08:00:00.000000Z', None)
     gap = DateSelection((date(2026, 7, 16), None), (first, second))

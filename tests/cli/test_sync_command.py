@@ -350,8 +350,8 @@ def test_a_native_item_too_large_to_mirror_warns_without_failing_the_sync(
     out = capsys.readouterr().out
     if json_mode:
         payload = json.loads(out)
-        # Lanes gained `warnings`: the exact machine contract is at version 2.
-        assert payload['schema_version'] == 2
+        # Lanes carry `warnings`, and the exact machine contract is at version 3.
+        assert payload['schema_version'] == 3
         [lane] = [lane for lane in payload['lanes'] if lane['lane_id'] == 'imported:codex']
         assert (lane['ok'], lane['detail'], lane['warnings']) == (True, 'current', [f'skipped {skipped}'])
     else:

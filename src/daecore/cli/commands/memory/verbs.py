@@ -17,6 +17,7 @@ def cmd_correction_revert(args):
     its revert snapshot; cycles back an authored replacement. Idempotent.
 
     Human output is a rail; ``--json`` prints the revert record instead."""
+    from daecore.cli.common import shown_error
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
     from daecore.memory.correction import CorrectionError, revert_correction
     from daecore.memory.store import MemoryStoreLockError, MemoryStoreLockTimeout
@@ -42,7 +43,7 @@ def cmd_correction_revert(args):
             return exit_codes.INTERRUPTED
         except (MemoryStoreLockTimeout, StoreAccessBusyError, CorrectionError, OSError) as exc:
             if isinstance(exc, MemoryStoreLockTimeout | StoreAccessBusyError):
-                code, label, detail, fix = 'store_busy', 'Memory store busy', str(exc), retry
+                code, label, detail, fix = 'store_busy', 'Memory store busy', shown_error(exc), retry
             elif isinstance(exc, MemoryStoreLockError):
                 code, label, detail, fix = 'store_lock_failed', 'Memory store lock failed', str(exc), 'daecore doctor'
             elif isinstance(exc, CorrectionError):

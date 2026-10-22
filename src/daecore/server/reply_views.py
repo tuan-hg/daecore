@@ -23,7 +23,7 @@ from typing import Any, TypedDict
 from daecore.memory.records.contracts import forgotten_count
 from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reads.dating import passage_basis
-from daecore.time_utils import UTC_CALENDAR
+from daecore.time_utils import UTC_CALENDAR, shown_times
 
 _ENVELOPE = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
 _MEMORY_SECTIONS = ('events', 'delivered_queries', 'scores', 'lineage', 'lifecycle', 'hashes', 'bodies', 'provenance')
@@ -242,27 +242,6 @@ def _known_creator(value: dict) -> dict[str, str]:
 
 def _non_null(value: dict, fields) -> dict:
     return {key: value[key] for key in fields if value.get(key) is not None}
-
-
-def _shown_times(view: dict, calendar) -> dict:
-    """A copy of ``view`` with each time Daecore wrote shown by ``calendar``."""
-    from daecore.time_utils import parse_time
-
-    def show(node, path):
-        key, rest = path[0], path[1:]
-        if key == '[]':
-            for item in node if isinstance(node, list) else ():
-                show(item, rest)
-        elif isinstance(node, dict) and key in node:
-            if rest:
-                show(node[key], rest)
-            elif isinstance(node[key], str) and (instant := parse_time(node[key])) is not None:
-                node[key] = calendar.show(instant)
-
-    view = deepcopy(view)
-    for path in _WRITTEN_TIMES:
-        show(view, path)
-    return view
 
 
 def _same_second(first: str | None, second: str | None, calendar) -> bool:
@@ -489,9 +468,10 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
             view['continuation'] = payload['continuation']
         return _result(packet, view, DocumentPageView)
     if 'record' in payload:
-        return _result(packet, _shown_times(_memory_view(payload, include, extras, calendar), calendar),
+        return _result(packet, shown_times(_memory_view(payload, include, extras, calendar), _WRITTEN_TIMES, calendar),
                        MemoryInspectionView)
-    return _result(packet, _shown_times(_passage_view(payload, include, extras), calendar), PassageInspectionView)
+    return _result(packet, shown_times(_passage_view(payload, include, extras), _WRITTEN_TIMES, calendar),
+                   PassageInspectionView)
 
 
 def _population(packet: dict) -> dict:
