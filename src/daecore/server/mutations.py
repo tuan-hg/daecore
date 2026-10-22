@@ -4,7 +4,7 @@ from __future__ import annotations
 import inspect
 
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
-from daecore.memory.canonical.errors import MemoryStoreWriteError
+from daecore.memory.canonical.errors import MemoryStoreLockTimeout, MemoryStoreWriteError
 from daecore.memory.canonical.retry_outcomes import (
     MutationInvocation,
     MutationRetryError,
@@ -21,6 +21,10 @@ from daecore.server.attribution import (
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import PendingToolResult, envelope, exception_outcome, memory_neighbors
 from daecore.server.scoping import resolve_request_workspace
+
+# Both failures precede acquisition. Tool bodies defer them to this boundary,
+# which rolls back the invocation before describing the attempt as unapplied.
+MEMORY_STORE_BUSY_ERRORS = (StoreAccessBusyError, MemoryStoreLockTimeout)
 
 # Only compact committed facts enter the durable replay ledger. Body text and
 # general diagnostics do not. Bounded authoring notice codes are retained
@@ -154,7 +158,14 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
         # A busy retry slot or a window that closed mid-call asks for the identical call again.
         return audited(PendingToolResult(envelope(tool_name, outcome=exception_outcome(exc), ok=False, code=exc.code,
                                                   error=str(exc), retryable=exc.retryable, duration_ms=0.0)))
-    except (MemoryStoreWriteError, StoreAccessBusyError, OSError):
+    except MEMORY_STORE_BUSY_ERRORS:
+        return audited(PendingToolResult(envelope(
+            tool_name, outcome='error', ok=False, code='memory_store_busy', retryable=True,
+            error='The memory store is busy. This attempt did not apply the requested change. Retry the identical call.',
+            action='Retry the identical call once. If it fails again, the operator runs `daecore doctor`.',
+            duration_ms=0.0,
+        )))
+    except (MemoryStoreWriteError, OSError):
         return audited(PendingToolResult(envelope(
             tool_name, outcome='error', ok=False, code='mutation_outcome_unconfirmed', retryable=True,
             error='The write may or may not have committed. An identical retry within the hour is safe: it '

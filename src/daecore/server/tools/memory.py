@@ -18,7 +18,7 @@ from daecore.server.attribution import (
     memory_producer_id,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.mutations import mutation_workspace
+from daecore.server.mutations import MEMORY_STORE_BUSY_ERRORS, mutation_workspace
 from daecore.server.packets import (
     CitationsPacket,
     PendingToolResult,
@@ -125,7 +125,6 @@ def remember(
         workspace_id=resolved_workspace_id,
         producer_id=memory_producer_id(agent_runtime),
     )
-    from daecore.memory.canonical.access_lock import StoreAccessBusyError
     if isinstance(prepared, MemoryActionRefusal):
         return _remember_failed(prepared.code, prepared.as_text())
     assert prepared.content is not None
@@ -145,9 +144,10 @@ def remember(
         if exception_outcome(exc) == 'error':
             return _remember_failed(exc.code, f'ERROR: {exc}', retryable=exc.retryable)
         return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')
-    except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
-        return _remember_failed('write_not_persisted', f"ERROR: memory write was not persisted: {e}",
-                                retryable=isinstance(e, StoreAccessBusyError))
+    except MEMORY_STORE_BUSY_ERRORS:
+        raise
+    except (MemoryStoreWriteError, OSError) as e:
+        return _remember_failed('write_not_persisted', f"ERROR: memory write was not persisted: {e}")
     except (TypeError, ValueError) as e:
         return _remember_failed('invalid_request', f"REFUSED [invalid_request]: {e}")
     # An engine that breaks its own contract is Daecore's failure, never the request's.
@@ -273,7 +273,6 @@ def update_citations(
         EvidenceKind,
         require_kind,
     )
-    from daecore.memory.canonical.access_lock import StoreAccessBusyError
     from daecore.memory.records.citations import (
         CITATION_DELTA_MAX,
         CitationError,
@@ -325,10 +324,12 @@ def update_citations(
     except (CitationError, MemoryWriteTimeError) as exc:
         return _citations_failed(exc.code, str(exc), refused=exception_outcome(exc) == 'refused',
                                  retryable=exc.retryable)
-    except (MemoryStoreWriteError, StoreAccessBusyError, OSError) as exc:
+    except MEMORY_STORE_BUSY_ERRORS:
+        raise
+    except (MemoryStoreWriteError, OSError) as exc:
         return PendingToolResult(citations_packet(
             outcome='error', ok=False, code='write_not_persisted', error=str(exc),
-            retryable=isinstance(exc, StoreAccessBusyError), duration_ms=0,
+            duration_ms=0,
         ))
     return PendingToolResult(citations_packet(
         outcome=result['outcome'], duration_ms=0, memory_id=memory_id,

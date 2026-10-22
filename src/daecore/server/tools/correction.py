@@ -9,7 +9,6 @@ from typing import Annotated, get_args
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from daecore.memory.canonical.access_lock import StoreAccessBusyError
 from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
 from daecore.memory.correction import CorrectionTargetChangedError
 
@@ -22,6 +21,7 @@ from daecore.server.attribution import (
     memory_producer_id,
 )
 from daecore.server.lifecycle import get_context
+from daecore.server.mutations import MEMORY_STORE_BUSY_ERRORS
 from daecore.server.packets import (
     AnnotationPacket,
     CorrectionPacket,
@@ -349,9 +349,10 @@ def supersede_memory(
             )
         except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
             return _failed_from(packet, exc)
-        except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
-            return _failed(packet, 'correction_failed', str(exc), refused=False,
-                           retryable=isinstance(exc, StoreAccessBusyError))
+        except MEMORY_STORE_BUSY_ERRORS:
+            raise
+        except (MemoryStoreWriteError, OSError, ValueError) as exc:
+            return _failed(packet, 'correction_failed', str(exc), refused=False)
         winner = remembered.record
         # The canonical writer decides creation under its lock. A pre-lock get
         # cannot distinguish a fresh mint from a concurrent exact insert.
@@ -379,15 +380,16 @@ def supersede_memory(
         )
     except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
         return _failed_from(packet, exc)
-    except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
+    except MEMORY_STORE_BUSY_ERRORS:
+        raise
+    except (CorrectionError, MemoryStoreWriteError, OSError) as e:
         # The replacement was minted behind a pending-winner fence, so a refused or
         # failed supersession leaves it out of recall — benign, never "both
         # visible". A content-addressed retry re-finds it (exact-dup), and the
         # supersession commit activates it; nothing surfaces both records, so there
         # is no orphan to compensate. The pre-mint guard above already rejects the
         # common already-retired-target case before any mint happens.
-        return _failed(packet, 'correction_failed', str(e), refused=False,
-                       retryable=isinstance(e, StoreAccessBusyError))
+        return _failed(packet, 'correction_failed', str(e), refused=False)
 
     return _finish(packet,
                    outcome='replaced' if result['mode'] == 'replace' else 'retired',
@@ -622,9 +624,10 @@ def merge_memories(
         )
     except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
         return _failed_from(packet, exc)
-    except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
-        return _failed(packet, 'correction_failed', str(exc), refused=False,
-                       retryable=isinstance(exc, StoreAccessBusyError))
+    except MEMORY_STORE_BUSY_ERRORS:
+        raise
+    except (MemoryStoreWriteError, OSError, ValueError) as exc:
+        return _failed(packet, 'correction_failed', str(exc), refused=False)
     winner = remembered.record
     winner_created = (
         remembered.disposition is RememberDisposition.CREATED
@@ -650,13 +653,14 @@ def merge_memories(
         )
     except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
         return _failed_from(packet, exc)
-    except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
+    except MEMORY_STORE_BUSY_ERRORS:
+        raise
+    except (CorrectionError, MemoryStoreWriteError, OSError) as e:
         # The winner was minted HIDDEN, so a refused/failed merge leaves it out of
         # recall — benign, never "all visible". A content-addressed retry re-finds it
         # and the merge commit activates it; nothing surfaces both, so no orphan to
         # compensate. The pre-mint guards above already reject the common refusals.
-        return _failed(packet, 'correction_failed', str(e), refused=False,
-                       retryable=isinstance(e, StoreAccessBusyError))
+        return _failed(packet, 'correction_failed', str(e), refused=False)
 
     return _finish(packet, outcome='merged', correction_id=result['correction_id'],
                    target_ids=list(result['target_ids']), memory_id=result['winner_id'],
@@ -741,9 +745,10 @@ def revert_correction(
         return _failed(packet, exc.code, str(exc), refused=True)
     except (CitationError, MemoryWriteTimeError) as exc:
         return _failed_from(packet, exc)
-    except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
-        return _failed(packet, 'correction_failed', str(e), refused=False,
-                       retryable=isinstance(e, StoreAccessBusyError))
+    except MEMORY_STORE_BUSY_ERRORS:
+        raise
+    except (CorrectionError, MemoryStoreWriteError, OSError) as e:
+        return _failed(packet, 'correction_failed', str(e), refused=False)
 
     restored_ids = result.get('target_ids') or [result['target_id']]
     return _finish(packet, outcome='reverted', restored=list(restored_ids),
@@ -901,9 +906,10 @@ def annotate_memory(
             )
     except (AnnotationError, CitationError, MemoryWriteTimeError) as exc:
         return _failed_from(packet, exc, notes=getattr(exc, 'notes', ()))
-    except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
-        return _failed(packet, 'correction_failed', str(e), refused=False,
-                       retryable=isinstance(e, StoreAccessBusyError))
+    except MEMORY_STORE_BUSY_ERRORS:
+        raise
+    except (CorrectionError, MemoryStoreWriteError, OSError) as e:
+        return _failed(packet, 'correction_failed', str(e), refused=False)
 
     return _finish(packet, outcome=result['outcome'],
                    annotation_event_id=result['annotation_event_id'],

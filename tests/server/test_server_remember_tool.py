@@ -11,6 +11,7 @@ import pytest
 
 from daecore import paths
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
+from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 from daecore.memory.projection_outbox import OutboxDrainer
 from daecore.memory.records.coordinates import Attention
 from daecore.memory.records.lifecycle import TierMode
@@ -297,6 +298,7 @@ def test_dependency_undo_is_a_refusal_naming_the_safe_order():
     OSError('timed out waiting for memory store lock'),
     OSError('disk write failed'),
     StoreAccessBusyError('store replacement owns the lease'),
+    MemoryStoreLockTimeout('the writer lock is occupied'),
 ])
 def test_unpersisted_write_errors_cannot_claim_success(monkeypatch, failure):
     store = get_context().memory_store()
@@ -306,7 +308,11 @@ def test_unpersisted_write_errors_cannot_claim_success(monkeypatch, failure):
     packet = write('An unpersisted write must be reported.')
     assert not packet['ok']
     body = json.dumps(packet)
-    assert str(failure) in body and 'memory write was not persisted' in body
+    if isinstance(failure, StoreAccessBusyError | MemoryStoreLockTimeout):
+        assert packet['code'] == 'memory_store_busy' and packet['retryable'] is True
+        assert 'This attempt did not apply the requested change' in body
+    else:
+        assert str(failure) in body and 'memory write was not persisted' in body
     assert store.list_records() == []
 
 

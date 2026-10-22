@@ -192,6 +192,7 @@ def test_guard_outcome_reads_the_packet(harness):
 
 def test_remember_packets_on_every_branch(harness, monkeypatch):
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
+    from daecore.memory.canonical.errors import MemoryStoreLockTimeout
     from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
     from daecore.memory.store import MemoryStoreWriteError
 
@@ -216,7 +217,8 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
     store = serving_context().memory_store()
     for exc, outcome, code, retryable, by in (
         (MemoryStoreWriteError('disk full'), 'error', 'write_not_persisted', False, 'operator'),
-        (StoreAccessBusyError('another process owns the store'), 'error', 'write_not_persisted', True, 'agent'),
+        (StoreAccessBusyError('another process owns the store'), 'error', 'memory_store_busy', True, 'agent'),
+        (MemoryStoreLockTimeout('writer lock timed out'), 'error', 'memory_store_busy', True, 'agent'),
         (ValueError('not text'), 'refused', 'invalid_request', False, 'agent'),
     ):
         def failing(*_args, _exc=exc, **_kwargs):
@@ -553,11 +555,15 @@ def test_annotation_packets_on_every_branch(harness):
     ('merge_memories', 'mint'), ('merge_memories', 'commit'),
     ('annotate_memory', 'commit'), ('revert_correction', 'commit'),
 ])
-def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, operation, phase):
+@pytest.mark.parametrize('failure', ['access_lease', 'writer_lock'])
+def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, operation, phase, failure):
     from daecore.memory import correction
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
+    from daecore.memory.canonical.errors import MemoryStoreLockTimeout
 
     store = serving_context().memory_store()
+    # A prior correction's publisher must not consume the outbox during this transaction check.
+    monkeypatch.setattr(serving_context(), 'notify_projection', lambda: True)
     first = store.remember('The service listens on port 3001.').record
     second = store.remember('The replacement service listens on port 3002.').record
     kwargs = {
@@ -571,10 +577,15 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
         retired = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
             id=first.id, correction_reason='retired'), tool='supersede_memory')
         kwargs[operation] = dict(model='claude-test', correction_id=retired['correction_id'])
-    before = {record.id: record.is_current for record in store.list_records(include_inactive=True)}
+    def domain_state():
+        return {table: [tuple(row) for row in store.backend._connection().execute(f'SELECT * FROM {table} ORDER BY rowid')]
+                for table in ('records', 'events', 'projection_outbox')}
+
+    before = domain_state()
 
     def busy(*_args, **_kwargs):
-        raise StoreAccessBusyError('canonical store is busy')
+        failure_type = StoreAccessBusyError if failure == 'access_lease' else MemoryStoreLockTimeout
+        raise failure_type('canonical store is busy')
 
     if phase == 'mint':
         monkeypatch.setattr(store, 'remember', busy)
@@ -585,8 +596,8 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
     call = harness[operation]
     packet = _checked(call, call(**kwargs[operation]), tool=operation)
     assert packet['outcome'] == 'error' and packet['ok'] is False
-    assert packet['retryable'] is True and packet['code'] == 'correction_failed' and packet['by'] == 'agent'
-    assert {record_id: store.get(record_id).is_current for record_id in before} == before
+    assert packet['retryable'] is True and packet['code'] == 'memory_store_busy' and packet['by'] == 'agent'
+    assert domain_state() == before
 
 
 # --------------------------------------------------------------------------- #

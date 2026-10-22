@@ -1,11 +1,13 @@
 """The six registered mutation tools share one durable retry boundary."""
 import json
-from contextlib import closing
+from contextlib import closing, contextmanager
 from typing import get_type_hints
 
 import pytest
 from pydantic import TypeAdapter
 
+from daecore.memory.canonical.access_lock import StoreAccessBusyError
+from daecore.memory.canonical.errors import MemoryStoreLockTimeout, MemoryStoreWriteError
 from daecore.memory.canonical.retry_outcomes import MUTATION_TOOLS, RETRY_WINDOW_MS
 from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
@@ -41,9 +43,7 @@ def counts(store):
                  for table in ('records', 'events', 'stamp_ledger', 'projection_outbox'))
 
 
-@pytest.mark.parametrize('operation', sorted(MUTATION_TOOLS))
-def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harness, operation):
-    manager, store = harness
+def mutation_arguments(manager, store, operation):
     first = store.remember(BODY).record
     second = store.remember('A distinct retained fact supplies another correction target.').record
     parameters = {
@@ -61,7 +61,13 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
                        correction_reason='Retirement will be reversed.', model=None)
         assert retired['ok'], retired
         parameters[operation] = {'correction_id': retired['correction_id']}
-    arguments = dict(parameters[operation], model=None)
+    return dict(parameters[operation], model=None)
+
+
+@pytest.mark.parametrize('operation', sorted(MUTATION_TOOLS))
+def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harness, operation):
+    manager, store = harness
+    arguments = mutation_arguments(manager, store, operation)
     original = call(manager, operation, **arguments)
     assert original['ok'] and not original['retry']['replayed'], original
     saved_rows = store.backend._connection().execute(
@@ -85,6 +91,55 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
     assert {k: v for k, v in replay.items() if k not in ignored} == {
         k: v for k, v in original.items() if k not in ignored}
     assert counts(store) == before
+
+
+def domain_rows(store):
+    return {table: [tuple(row) for row in store.backend._connection().execute(f'SELECT * FROM {table} ORDER BY rowid')]
+            for table in ('records', 'events', 'stamp_ledger', 'projection_outbox')}
+
+
+@pytest.mark.parametrize('operation', sorted(MUTATION_TOOLS))
+@pytest.mark.parametrize('failure_type', [StoreAccessBusyError, MemoryStoreLockTimeout])
+@pytest.mark.parametrize('acquisition', [1, 2], ids=['reservation', 'body'])
+def test_busy_acquisition_changes_nothing_and_identical_retry_runs_once(
+        harness, monkeypatch, operation, failure_type, acquisition):
+    manager, store = harness
+    # Keep the outbox pending: this test observes the mutation, not its independent publisher.
+    monkeypatch.setattr(get_context(), 'notify_projection', lambda: True)
+    arguments = mutation_arguments(manager, store, operation)
+    before = domain_rows(store)
+    locked = store._locked
+    attempts = 0
+
+    @contextmanager
+    def busy(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == acquisition:
+            raise failure_type('the store lock could not be acquired')
+        with locked(*args, **kwargs):
+            yield
+
+    with monkeypatch.context() as contention:
+        contention.setattr(store, '_locked', busy)
+        reply = manager.get_tool(operation).fn(**arguments)
+    assert attempts == acquisition
+    assert domain_rows(store) == before
+    wire = json.loads(reply.content[0].text)
+    assert wire['outcome'] == 'error'
+    assert wire['error']['code'] == 'memory_store_busy'
+    assert wire['error']['retryable'] is True and wire['error']['by'] == 'agent'
+    assert 'This attempt did not apply the requested change' in wire['error']['message']
+    assert 'Retry the identical call' in wire['error']['action']
+
+    applied = call(manager, operation, **arguments)
+    assert applied['ok'] and applied['retry']['replayed'] is False, applied
+    committed = domain_rows(store)
+    assert committed != before
+    replay = call(manager, operation, **arguments)
+    assert replay['ok'] and replay['retry']['replayed'] is True, replay
+    assert replay['outcome'] == applied['outcome']
+    assert domain_rows(store) == committed
 
 
 def test_no_tool_asks_for_a_retry_key(harness):
@@ -262,7 +317,8 @@ def test_notification_failure_is_after_commit_and_does_not_change_the_outcome(ha
     assert len(observed) == 1, 'a replay must not repeat background notifications'
 
 
-def test_uncertain_commit_error_guides_an_identical_retry_without_claiming_failure(harness, monkeypatch):
+@pytest.mark.parametrize('failure_type', [OSError, MemoryStoreWriteError])
+def test_uncertain_commit_error_guides_an_identical_retry_without_claiming_failure(harness, monkeypatch, failure_type):
     from daecore.memory.canonical.retry_outcomes import MutationInvocation
 
     manager, store = harness
@@ -270,7 +326,7 @@ def test_uncertain_commit_error_guides_an_identical_retry_without_claiming_failu
 
     def committed_then_lost(self, *args, **kwargs):
         complete(self, *args, **kwargs)
-        raise OSError('commit confirmation unavailable')
+        raise failure_type('commit confirmation unavailable')
 
     with monkeypatch.context() as uncertainty:
         uncertainty.setattr(MutationInvocation, 'complete', committed_then_lost)
