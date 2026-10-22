@@ -13,7 +13,6 @@ INSPECTION_BUDGET_BYTES = 24_000
 INSPECTION_BODY_LIMIT = 32
 _MEMORY = 'inspection'
 _DOCUMENT = 'inspection_document'
-_BODIES = 'inspection_bodies'
 
 
 def _decode(cursor, kind):
@@ -94,9 +93,12 @@ class InspectionPager:
             # Serialization stamps the final duration; leave room for its digits.
             return serialized_size(result.packet, result.view) + 16 <= INSPECTION_BUDGET_BYTES
 
-        if take(len(content)):
+        # Every character takes at least one rendered byte, so no page holds more
+        # characters than its byte budget; nothing longer is worth rendering.
+        end = min(len(content), offset + INSPECTION_BUDGET_BYTES)
+        if end == len(content) and take(end):
             return
-        low, high = offset, len(content) - 1
+        low, high = offset, end - 1
         while low < high:
             middle = (low + high + 1) // 2
             if take(middle):
@@ -127,12 +129,9 @@ class InspectionPager:
         if 'bodies' not in self.active or 'expanded_bodies' not in payload:
             continuation()
             return
-        after = ''
-        if self.page is not None:
-            body_page = _decode(self.page['after']['bodies'], _BODIES)
-            if body_page['request'] != record['id'] or body_page['state'] != state or not isinstance(body_page['after'], str):
-                raise PageError('invalid_continuation', 'the bodies continuation belongs to another memory')
-            after = body_page['after']
+        # The signed outer cursor already binds this memory, its incarnation and the
+        # sections, so the bodies position is just the last body id it delivered.
+        after = self.page['after']['bodies'] if self.page is not None else ''
         bodies = [(key, text) for key, text in sorted(payload.pop('expanded_bodies').items()) if key > after]
         # The root body and other requested sections retain their existing
         # contract. Measure the bodies and continuation after the same rendering
@@ -142,14 +141,14 @@ class InspectionPager:
         for index, (key, text) in enumerate(bodies):
             selected[key] = text
             if index + 1 < len(bodies):
-                pending['bodies'] = encode_cursor(record['id'], state, key, kind=_BODIES)
+                pending['bodies'] = key
             else:
                 pending.pop('bodies', None)
             continuation()
             too_large = serialized_size(result.packet, result.view, fields=('bodies', 'continuation')) > INSPECTION_BUDGET_BYTES
             if too_large and len(selected) > 1:
                 del selected[key]
-                pending['bodies'] = encode_cursor(record['id'], state, next(reversed(selected)), kind=_BODIES)
+                pending['bodies'] = next(reversed(selected))
                 break
             if too_large or len(selected) == INSPECTION_BODY_LIMIT:
                 break

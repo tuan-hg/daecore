@@ -351,3 +351,23 @@ def test_extracted_document_pages_keep_source_locations(served, extension):
         assert page['source_document'] == {key: value for key, value in extraction.items() if key != 'sections'} | {
             'locations': [{'page': 1}]}
         assert page['section_path'] == 'Guide' and len(wire.encode('utf-8')) <= 24_000
+
+
+def test_a_page_of_a_long_document_never_renders_more_text_than_fits(served, monkeypatch):
+    """No page can hold more characters than its byte budget, so fitting never renders
+    a longer slice of a large document than that."""
+    from daecore.server.reads import inspection_pages
+
+    tools, base, _store = served
+    reference = _write(base, '# Long\n' + 'plain words for paging\n' * 50_000)
+    tried = []
+    size = inspection_pages.serialized_size
+
+    def measured(packet, *args, **kwargs):
+        tried.append(len(packet['inspection']['document']['content']))
+        return size(packet, *args, **kwargs)
+
+    monkeypatch.setattr(inspection_pages, 'serialized_size', measured)
+    page = rendered(tools['inspect'](id=reference))
+    assert page['outcome'] == 'served' and page['shortened'] is True
+    assert max(tried) <= inspection_pages.INSPECTION_BUDGET_BYTES

@@ -520,11 +520,26 @@ def test_metadata_response_budget_counts_escaped_values_and_never_truncates_coun
     body = text_of(PendingToolResult(result).serialize(time.perf_counter()))
     packet = json.loads(body)
     assert not result['ok'] and packet['error']['code'] == 'response_limit' and 'ok' not in packet
-    assert len(body) <= budget
+    assert len(body.encode('utf-8')) <= budget
     assert not {'totals', 'groups'} & packet.keys()
     if tool_name == 'browse':
         # A refused page carries no items and no cursor to continue from.
         assert not {'items', 'cursor'} & packet.keys()
+
+
+def test_a_multibyte_aggregate_is_bounded_in_bytes_not_characters():
+    """Labels of three-byte characters fit 16,000 characters long before 16,000 bytes."""
+    import time
+
+    from daecore.server.packets import PendingToolResult, stats_packet
+
+    result = stats_packet({'complete': True, 'totals': {'records': 100}, 'groups': {
+        'dimensions': ['creator_model'], 'overlapping': False,
+        'buckets': [{'key': {'creator_model': '字' * 60 + str(index)}, 'records': 1} for index in range(100)]}},
+        duration_ms=0)
+    body = text_of(PendingToolResult(result).serialize(time.perf_counter()))
+    assert json.loads(body)['error']['code'] == 'response_limit'
+    assert len(body.encode('utf-8')) <= 16_000
 
 
 def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
@@ -972,3 +987,18 @@ def test_the_description_never_lets_an_empty_page_read_as_absence():
     assert 'A `cursor` means more may remain, even after a short or empty page' in description
     assert ('No cursor ends the scan; its notices name what it could not read, and nothing outside the '
             'selection was searched.') in description
+
+
+def test_a_cursor_continues_when_only_the_optional_sections_change():
+    """A cursor binds the selection, so a later page may ask for `totals` or `full_text`."""
+    server, _ = configured_server(_BASIC_TOML)
+    tools = {tool.name: tool.fn for tool in server.mcp._tool_manager.list_tools()}
+    records = [make_record(f'paged record {index}') for index in range(25)]
+    set_exact_record_state(serving_context().memory_store(), records)
+    first = json.loads(text_of(tools['browse'](filters={'id_prefix': ['mem_']}, workspaces='all')))
+    second = json.loads(text_of(tools['browse'](filters={'id_prefix': ['mem_']}, workspaces='all',
+                                                include=['totals', 'full_text'], cursor=first['cursor'])))
+    assert second['outcome'] != 'refused', second
+    listed = [item['id'] for item in first['items']] + [row['id'] for row in second['full_text']]
+    assert sorted(listed) == sorted(shown(record.id) for record in records)
+    assert second['totals']

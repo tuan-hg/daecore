@@ -120,6 +120,18 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
     ]
 
 
+def _registers_no_workspace() -> bool:
+    """Whether the workspace registry was read and holds no workspace; an
+    unreadable registry is not known to be empty."""
+    from daecore.server.scoping import load_registry_or_none
+
+    try:
+        registry = load_registry_or_none()
+    except Exception:  # noqa: BLE001 - a registry that cannot be read leaves health as it was
+        return False
+    return registry is not None and not registry.workspaces
+
+
 def _returnable_passages(resolved_index_path) -> int | None:
     """The source passages recall can return, counted with its own selection
     over the enabled, available workspaces; None when they cannot be read.
@@ -201,6 +213,9 @@ def health(
     profile = None
     memory_counts = {}
     memory_state, index_state = 'unavailable', 'unavailable'
+    # A readable registry with no workspace is a memory-only setup: it has no
+    # corpus to index, so a missing index is its normal state.
+    memory_only = _registers_no_workspace()
     locked = lock_snapshot()
     if locked.locked:
         memory_state = 'locked'
@@ -222,7 +237,7 @@ def health(
                 notices.append({'code': 'index_schema_mismatch',
                                 'message': 'The index needs rebuilding for the current runtime.',
                                 'action': 'Run daecore refresh --all.'})
-            if not profile.exists and index_state != 'building':
+            if not profile.exists and index_state != 'building' and not memory_only:
                 notices.append({'code': 'index_missing', 'message': 'No corpus index is available.',
                                 'action': 'Run daecore refresh.'})
         except Exception as exc:  # noqa: BLE001 - index failure must not hide memory readiness
@@ -254,8 +269,8 @@ def health(
     packet = {
         **envelope('health', outcome='healthy', duration_ms=0),
         'readiness': {'memory': memory_state, 'index': index_state},
-        'content': {'corpus_chunks': profile.corpus_chunk_count if profile is not None else None,
-                    'current_memories': memory_counts.get('current_memories')},
+        # Only a readable, compatible index can count the passages recall can return.
+        'content': {'corpus_chunks': None, 'current_memories': memory_counts.get('current_memories')},
         'memory_search': memory_search,
         'models': {}, 'selector': {'state': 'unavailable'},
         'storage': disk_counts, 'performance': health_windows(), 'faults': FAULTS.snapshot(),
@@ -323,8 +338,12 @@ def health(
                         'message': 'Repeated recent reranker attempts degraded.', 'action': 'Run daecore doctor.'})
     if notices:
         packet['notices'] = notices
+    # A memory-only setup's missing index degrades nothing, yet it serves nothing either.
+    index_expected = index_state == 'ready' or memory_only and index_state == 'missing'
+    if memory_only and index_state == 'missing':
+        packet['content']['corpus_chunks'] = 0  # No workspace, so no passage recall can return.
     packet['outcome'] = ('unavailable' if memory_state != 'ready' and index_state != 'ready' else
-                         'degraded' if notices or index_state != 'ready' or memory_state != 'ready' else 'healthy')
+                         'degraded' if notices or not index_expected or memory_state != 'ready' else 'healthy')
     readiness = HealthReadiness(memory=memory_state, index=index_state,
                                 chunk_count=profile.chunk_count if index_state in {'ready', 'building'} and profile is not None else 0)
     return _shown(PendingToolResult(packet, meta={HEALTH_READINESS_META_KEY: readiness.as_metadata()}), telemetry)

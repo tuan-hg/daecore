@@ -371,7 +371,7 @@ def _wire_daemon_verbs(sub):
     search_p.add_argument(
         '--inspect',
         metavar='REF',
-        help='Inspect one exact mem_, imp_ or corp_ result reference',
+        help='Inspect one exact mem_, imp_ or corp_ result, or a doc_ file or heading',
     )
     from daecore.retrieval.presentation import FOCUS_VALUES
     search_p.add_argument('--focus', choices=FOCUS_VALUES, default=None, help='Highlight a role without changing result order')

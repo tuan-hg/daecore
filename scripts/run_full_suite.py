@@ -43,6 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--eval-workers', type=int, default=2,
                         help='processes for the evaluation phase (default 2)')
     args = parser.parse_args(argv)
+    args.basetemp = args.basetemp.resolve()
     # pytest creates its base directory but not missing parents.
     args.basetemp.mkdir(parents=True, exist_ok=True)
     source = str(ROOT / 'src')

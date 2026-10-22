@@ -209,7 +209,7 @@ Search memory and workspace files in the same order your agents' recall uses, or
 |---|---|
 | `-h, --help` | Show help |
 | `QUERY` | Natural-language search query |
-| `--inspect REF` | Inspect one exact mem_, imp_ or corp_ result reference |
+| `--inspect REF` | Inspect one exact mem_, imp_ or corp_ result, or a doc_ file or heading |
 | `--focus FOCUS` | Highlight a role without changing result order. Choices: `general`, `decision`, `constraint`, `mechanism`, `procedure`, `trap`. |
 | `-w, --workspace WORKSPACE` | Workspace name or NAME@SUFFIX; repeat to include more workspaces |
 | `--all` | Search files from every enabled workspace |

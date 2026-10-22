@@ -148,7 +148,8 @@ def test_page_and_prefix_are_detached_and_projections_are_fresh(exact_population
     first = browse_projection(prefix)
     first['items'][0]['content'] = 'changed'
     second = browse_projection(prefix)
-    assert 'as_of' in second['items'][0]['content'] and len(second['items'][0]['content']) == 240
+    preview = second['items'][0]
+    assert 'as_of' in preview['content'] and len(preview['content']) <= 240 and preview['shortened']
     assert second['full_text'][0]['content'] == prefix.matches[0].body
     assert continuation_for(prefix) == continuation_for(prefix)
     following = read_exact_page(request, **deps, cursor=continuation_for(prefix))

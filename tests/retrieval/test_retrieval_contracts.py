@@ -102,9 +102,11 @@ def test_id_prefix_names_kinds_in_one_order_and_refuses_anything_else(tmp_path) 
     for prefixes in ([], ['doc_'], ['mem_', 'mem_'], 'mem_'):
         with pytest.raises(RetrievalContractError, match='nonempty subset'):
             RetrievalRequest.search('query', id_prefix=prefixes, cwd=str(tmp_path))
-    # Memory is installation-global; workspaces select only source passages.
-    with pytest.raises(RetrievalContractError, match='include corp_'):
-        RetrievalRequest.search('query', id_prefix=['mem_'], workspaces='all', cwd=str(tmp_path))
+    # Memory is installation-global and workspaces choose only source passages, so a memory-only search
+    # takes any valid choice; the service checks a named workspace against the registry.
+    for choice in ('all', ['docs']):
+        request = RetrievalRequest.search('query', id_prefix=['mem_'], workspaces=choice, cwd=str(tmp_path))
+        assert not request.searches_corpus
 
 
 def test_identity_shaped_text_remains_a_query(tmp_path) -> None:

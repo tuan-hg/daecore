@@ -1428,8 +1428,10 @@ class SqlcipherBackend:
 
         The stage binds the record's current incarnation and content, as a
         remembered write's does. Returns whether a stage was queued: a
-        missing, held, ineligible or stamped record, or one whose stage is
-        already queued, needs none. Call under the canonical writer lock.
+        missing, held, ineligible or stamped record, or one whose stage for
+        its current content is already queued, needs none. A queued stage bound
+        to earlier content, which the worker would reject, is replaced.
+        Call under the canonical writer lock.
         """
         from daecore.memory.records.coordinates import has_complete_facet_stamp
         from daecore.memory.records.schema import classification_eligible
@@ -1442,20 +1444,21 @@ class SqlcipherBackend:
         conn = self._connection()
         try:
             conn.execute('BEGIN IMMEDIATE')
+            binding = (str(record.incarnation_id), str(record.correction_revision_identity))
             queued = conn.execute(
-                "SELECT 1 FROM projection_outbox WHERE record_id = ? AND op = 'classify'", (record_id,),
+                "SELECT incarnation_id, content_revision FROM projection_outbox WHERE record_id = ? AND op = 'classify'",
+                (record_id,),
             ).fetchone()
-            if queued is None:
+            needed = queued is None or (queued[0], queued[1]) != binding
+            if needed:
                 _rows.enqueue_projection(
-                    conn, record_id, 'classify',
-                    incarnation_id=str(record.incarnation_id),
-                    content_revision=str(record.correction_revision_identity),
+                    conn, record_id, 'classify', incarnation_id=binding[0], content_revision=binding[1],
                 )
             conn.commit()
         except BaseException:
             conn.rollback()
             raise
-        return queued is None
+        return needed
 
     def pending_projection(
         self,

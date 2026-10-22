@@ -10,6 +10,24 @@ from tests._helpers.replies import rendered, shown_packet
 from tests.server.test_recall_support import served as served
 
 
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_unreadable_event_history_returns_a_safe_operator_error(served):
+    tools, _base, store = served
+    record = store.remember('A record whose history cannot be read.').record
+    conn = store.backend._connection()
+    conn.execute("UPDATE events SET payload='{}' WHERE record_id=?", (record.id,))
+    conn.commit()
+
+    reply = rendered(tools['inspect'](id=record.id))
+
+    assert reply['outcome'] == 'error'
+    assert reply['error'] == {
+        'code': 'memory_store_integrity', 'message': 'Stored memory history could not be read.',
+        'retryable': False, 'action': 'run daecore doctor', 'by': 'operator',
+    }
+    assert set(reply) == {'outcome', 'duration_ms', 'error'}
+
+
 def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
     from daecore.server.reads import service
     from daecore.server.tools import inspect as inspect_tools

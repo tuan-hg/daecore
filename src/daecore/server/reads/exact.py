@@ -137,7 +137,6 @@ class RecordFacts:
     """Detached facts shared by the two projections, never mutable SQL rows."""
     kind: Literal['owned_memory', 'source_projection']
     recorded_at: str | None
-    timeline_at: str | None
     time_basis: str
     time_precision: str
     current: bool
@@ -263,7 +262,7 @@ def _memory_match(row, *, creators, pending, now_text, matcher, query):
     recorded_at, time_basis = recorded_time(record.origin, record.created_at, record.metadata)
     facts = RecordFacts(
         kind='owned_memory' if owned else 'source_projection', recorded_at=recorded_at,
-        timeline_at=position.sort_at, time_basis=time_basis, time_precision='instant',
+        time_basis=time_basis, time_precision='instant',
         current=revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
                                     pending_winner_for=row['pending_winner_for']),
         roles=tuple(roles) if roles is not None else None,
@@ -297,7 +296,7 @@ def _corpus_match(row, *, matcher, query):
     roles = evidence_roles({**row, 'facet_posteriors': decode_posteriors(row.get('facet_posteriors'))})
     types = row.get('content_types')
     facts = RecordFacts(
-        kind='source_projection', recorded_at=row['timeline_at'], timeline_at=row['timeline_at'],
+        kind='source_projection', recorded_at=row['timeline_at'],
         time_basis=passage_basis(row['timeline_basis'], row['stored_basis']),
         time_precision=row['timeline_precision'], current=True,
         roles=tuple(roles) if roles is not None else None,

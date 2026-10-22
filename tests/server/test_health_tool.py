@@ -98,12 +98,19 @@ def test_health_measures_the_resolved_index_volume(indexed, tmp_path, monkeypatc
 
 
 def test_health_keeps_old_schema_diagnostics_but_refuses_install_readiness(indexed):
+    from tests._helpers.chunks import make_chunk, project_chunks
+
     with closing(connections.open_db(indexed.index_path)) as conn:
+        chunk = project_chunks([make_chunk('Corpus evidence', source='docs', source_path='docs/a.md', section_path='A',
+                                           workspace_id='ws-test')], source_name='docs')[0]
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
         metadata.set_meta(conn, 'schema_version', '1')
         conn.commit()
     packet, readiness = surfaces(telemetry=True)
     assert packet['index']['schema_version'] == 1
     assert readiness['index'] == 'unavailable' and readiness['chunk_count'] == 0
+    # An index recall cannot read gives no count of what recall can return.
+    assert packet['content']['corpus_chunks'] is None
     assert packet['outcome'] == 'degraded'
     assert 'index_schema_mismatch' in {notice['code'] for notice in packet['notices']}
 
@@ -149,6 +156,33 @@ def test_health_proves_the_memory_plane_without_an_index(configured):
     assert readiness['index'] == 'missing' and readiness['chunk_count'] == 0
     assert not get_context().snapshot().searcher_resident
     assert not get_context().snapshot().embedder_resident
+
+
+def test_a_home_with_no_workspace_needs_no_index(configured):
+    """A memory-only setup has no corpus to index, so its missing index is normal."""
+    from daecore.workspace.registry import registry_path
+
+    registry_path().unlink()
+    packet, readiness = surfaces()
+    assert 'index_missing' not in {notice['code'] for notice in packet.get('notices', ())}
+    assert packet['outcome'] == 'healthy', json.dumps(packet)
+    assert packet['content']['corpus_chunks'] == 0
+    assert readiness['index'] == 'missing'
+
+
+def test_a_home_with_no_workspace_and_no_memory_serves_nothing(configured, monkeypatch):
+    """The memory-only setup's missing index is normal, never a lane that can serve, so with
+    memory unavailable too the whole health is unavailable."""
+    from contextlib import nullcontext
+
+    from daecore.workspace.registry import registry_path
+
+    registry_path().unlink()
+    monkeypatch.setattr(get_context(), 'inspection_store', lambda: nullcontext(None))
+    packet, readiness = surfaces()
+    assert (readiness['memory'], readiness['index']) == ('unavailable', 'missing')
+    assert packet['outcome'] == 'unavailable', json.dumps(packet)
+    assert {notice['code'] for notice in packet['notices']} == {'memory_store_unavailable'}
 
 
 def test_health_reports_last_index_duration(indexed):

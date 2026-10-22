@@ -686,7 +686,7 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         result = json.loads(_text(reply))
 
         assert reply.is_error
-        assert (result['outcome'], result['error']['code']) == ('error', 'correction_failed')
+        assert (result['outcome'], result['error']['code']) == ('refused', 'correction_target_changed')
         assert 'pending correction target' in result['error']['message']
         assert [record.id for record in store.list_records(include_inactive=True)] == [target.id]
         assert not store.get(target.id).is_current

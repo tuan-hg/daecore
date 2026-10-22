@@ -99,6 +99,12 @@ class CorrectionError(ValueError):
     target, source-anchored class, or unknown correction."""
 
 
+class CorrectionTargetChangedError(CorrectionError):
+    """A prepared correction's target or replacement is no longer eligible."""
+
+    code = 'correction_target_changed'
+
+
 class CorrectionDependencyError(CorrectionError):
     """An undo would invalidate another still-applied correction."""
 
@@ -218,30 +224,38 @@ def _carry_to_winner(
     retires or the winner itself, and any past the winner's remaining room
     are dropped. One that would become an edge the winner already holds, such
     as another occurrence of a section it cites, adds nothing and never
-    replaces the winner's own binding.
+    replaces the winner's own binding. Citations of the same words from two
+    targets share one edge, which the first one kept takes: a stale one never
+    shuts out a still-current one that follows it.
     ``judge_documents`` judges document citations in batches no larger than
     the room left. A stale one frees its slot for the next batch, so a merge
     whose targets carry many stale document citations can judge each of them
     under the lock, at most 32 per target. A failed judgement refuses the
     whole correction rather than dropping evidence. Returns the citation
-    events and the carried and dropped target ids, each in the targets' order.
+    events and the carried and dropped target ids, each once and in the
+    targets' order.
     """
-    # The edge the winner would hold decides a duplicate, its own edges first.
+    # The edge the winner would hold decides a duplicate, its own edges first;
+    # a target's citation takes its edge only once it is kept.
     held = {entry['edge_id'] for entry in winner.citations}
-    candidates: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for target in targets:
-        for entry in target.citations:
-            rebound = rebind_citation_entry(entry, source_record=winner)
-            if rebound['edge_id'] not in held:
-                held.add(rebound['edge_id'])
-                candidates.append((entry, rebound))
+    candidates = [(entry, rebound) for target in targets for entry in target.citations
+                  if (rebound := rebind_citation_entry(entry, source_record=winner))['edge_id'] not in held]
     room = CITATIONS_PER_RECORD_MAX - len(winner.citations)
     pending = [index for index, (entry, _rebound) in enumerate(candidates)
                if entry['target_id'] not in retired and entry['target_id'] != winner.id]
     kept: dict[int, dict[str, Any]] = {}
     while pending and len(kept) < room:
-        # Judge only what can still fit; a stale citation frees its slot for the next batch.
-        batch, pending = pending[:room - len(kept)], pending[room - len(kept):]
+        # Judge only what can still fit, one citation per edge; a stale citation frees
+        # its slot, and the next citation of the same words, for the next batch.
+        batch, edges, deferred = [], set(), []
+        for index in pending:
+            edge = candidates[index][1]['edge_id']
+            if len(batch) < room - len(kept) and edge not in edges:
+                batch.append(index)
+                edges.add(edge)
+            else:
+                deferred.append(index)
+        pending = deferred
         documents = [candidates[index][0] for index in batch if cites_document(candidates[index][0])]
         statuses = judge_documents(documents) if documents else []
         judged = dict(zip((entry['edge_id'] for entry in documents), statuses, strict=True))
@@ -250,15 +264,20 @@ def _carry_to_winner(
             status = judged[entry['edge_id']] if cites_document(entry) else _memory_citation_status(entry, get_record)
             if status != 'stale':
                 kept[index] = rebound
-    entries = list(kept.values())
-    dropped = [entry['target_id'] for index, (entry, _rebound) in enumerate(candidates) if index not in kept]
+                held.add(rebound['edge_id'])
+        pending = [index for index in pending if candidates[index][1]['edge_id'] not in held]
+    # Candidate order is target order; a citation kept in a later batch keeps its place.
+    entries = [kept[index] for index in sorted(kept)]
+    # A citation whose edge another target's kept citation took was carried, not dropped.
+    dropped = list(dict.fromkeys(entry['target_id'] for index, (entry, rebound) in enumerate(candidates)
+                                 if index not in kept and rebound['edge_id'] not in held))
     if not entries:
         return [], [], dropped
     event = apply_citation_delta(
         winner, operation='correction', added=entries,
         client=runtime, model=model, session=session, now=now, correction_id=correction_id,
     )
-    return [event], [entry['target_id'] for entry in entries], dropped
+    return [event], list(dict.fromkeys(entry['target_id'] for entry in entries)), dropped
 
 
 def _uncite_winner(
@@ -487,12 +506,12 @@ def _require_correction_winner(
 ) -> MemoryRecord:
     """Validate the prepared replacement again before changing any target."""
     if fresh is None or fresh.incarnation_id != expected.incarnation_id:
-        raise CorrectionError('replacement memory is unavailable or was recreated; read it again')
+        raise CorrectionTargetChangedError('replacement memory is unavailable or was recreated; read it again')
     if not fresh.is_owned or (
         not fresh.is_current
         and not (activate and fresh.pending_winner_for in target_ids)
     ):
-        raise CorrectionError('replacement memory is neither current nor pending for this correction')
+        raise CorrectionTargetChangedError('replacement memory is neither current nor pending for this correction')
     return fresh
 
 
@@ -567,9 +586,9 @@ def supersede_record(
         # is authoritative against a concurrent supersede/forget, not stale.
         target = get_record(target_id)
         if target is None:
-            raise CorrectionError(f'supersede target {target_id!r} not found')
+            raise CorrectionTargetChangedError(f'supersede target {target_id!r} not found')
         if not target.is_current:
-            raise CorrectionError(
+            raise CorrectionTargetChangedError(
                 f'{target_id!r} is already retired; '
                 'nothing to supersede'
             )
@@ -757,9 +776,9 @@ def merge_records(
         for tid in targets:
             target = get_record(tid)
             if target is None:
-                raise CorrectionError(f'merge target {tid!r} not found')
+                raise CorrectionTargetChangedError(f'merge target {tid!r} not found')
             if not target.is_current:
-                raise CorrectionError(
+                raise CorrectionTargetChangedError(
                     f'{tid!r} is already retired; '
                     'nothing to merge'
                 )
@@ -1014,7 +1033,7 @@ def revert_correction(
                 now=now, correction_id=correction_id,
             ))
             changed.append(winner)
-        elif winner is not None and winner.is_current:
+        elif winner is not None:
             # The winner outlives the correction; only the citations it alone
             # introduced leave with it.
             citation_events, citations_removed = _uncite_winner(
@@ -1158,7 +1177,7 @@ def _revert_merge(
                     now=now, correction_id=correction_id,
                 ))
                 winner_retired = True
-            elif winner is not None and winner.is_current:
+            elif winner is not None:
                 # A bystander the consolidated body collapsed onto survives; only
                 # the citations this merge alone introduced leave with it.
                 citation_events, citations_removed = _uncite_winner(
@@ -1621,6 +1640,7 @@ __all__ = [
     'AUTHORS_KEY',
     'CorrectionDependencyError',
     'CorrectionError',
+    'CorrectionTargetChangedError',
     'SAC_MERGE_MARKER',
     'SAC_REPLACEMENT_MARKER',
     'annotate_record',

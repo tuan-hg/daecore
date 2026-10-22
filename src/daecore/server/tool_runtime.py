@@ -708,8 +708,8 @@ def _busy_error(tool_name: str, client_id: str) -> MCPError:
     action = 'Retry after a short wait. If this persists, the operator runs `daecore restart`.'
     return MCPError(
             code=MCP_TOOL_BUSY_ERROR_CODE,
-            message=(f'{tool_name} did not start, so nothing was changed: calls that timed out earlier still hold '
-                     f'every worker. {action}'),
+            message=(f'{tool_name} did not start, so nothing was changed: all {_MAX_ACTIVE_TIMED_WORKERS} tool '
+                     f'workers are in use. {action}'),
             data={
                 'tool': tool_name,
                 'client_id': client_id,

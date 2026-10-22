@@ -1,0 +1,86 @@
+"""A competing correction changes the request; a persistence fault needs repair."""
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from daecore.memory.canonical.errors import MemoryStoreWriteError
+from daecore.memory.correction import supersede_record
+from daecore.operations.contract import Initiator
+from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+from daecore.operations.runtime import operation_scope
+from tests._helpers.replies import rendered
+from tests.server.test_recall_support import served as served
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+@pytest.mark.parametrize('merge', [False, True])
+def test_a_competing_retirement_is_a_request_conflict(served, monkeypatch, merge):
+    tools, _base, store = served
+    target = store.remember('The policy before competing corrections.').record
+    other = store.remember('A second policy fragment.').record if merge else None
+    remember = store.remember
+
+    def compete():
+        with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
+            supersede_record(store, target.id, reason='Another session retired this policy.')
+
+    def interrupted_remember(*args, **kwargs):
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            writer.submit(compete).result(timeout=5)
+        return remember(*args, **kwargs)
+
+    monkeypatch.setattr(store, 'remember', interrupted_remember)
+    arguments = {'ids': [target.id, other.id]} if merge else {'id': target.id}
+    tool = tools['merge_memories' if merge else 'supersede_memory']
+    reply = rendered(tool(**arguments, new_content='The slower correction.',
+                          correction_reason='Update.', model=None))
+    assert (reply['outcome'], reply['error']['code'], reply['error']['by']) == (
+        'refused', 'correction_target_changed', 'agent')
+    assert reply['error']['retryable'] is False
+    assert 'read' in reply['error']['action'].lower()
+    assert not store.get(target.id).is_current
+    if other is not None:
+        assert store.get(other.id).is_current, 'a refused merge must not retire its other target'
+    records = store.list_records(include_inactive=True)
+    assert len(records) == 1 + int(merge)
+    assert {record.id for record in records if record.is_current} == ({other.id} if merge else set())
+
+
+def test_a_retirement_race_is_checked_again_under_the_correction_lock(served, monkeypatch):
+    from daecore.memory import correction
+
+    tools, _base, store = served
+    target = store.remember('The policy before two retirements.').record
+
+    def compete():
+        with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
+            return supersede_record(store, target.id, reason='The first retirement.')
+
+    def retire_after_preflight(*args, **kwargs):
+        with ThreadPoolExecutor(max_workers=1) as writer:
+            first = writer.submit(compete).result(timeout=5)
+        result = supersede_record(*args, **kwargs)
+        pytest.fail(f'a second retirement should have refused after {first}: {result}')
+
+    monkeypatch.setattr(correction, 'supersede_record', retire_after_preflight)
+    reply = rendered(tools['supersede_memory'](
+        id=target.id, new_content=None, correction_reason='A slower retirement.', model=None))
+    assert (reply['outcome'], reply['error']['code'], reply['error']['by']) == (
+        'refused', 'correction_target_changed', 'agent')
+    assert not store.get(target.id).is_current
+
+
+def test_a_persistence_fault_still_needs_the_operator(served, monkeypatch):
+    tools, _base, store = served
+    target = store.remember('A policy with no competing writer.').record
+
+    def fail(*_args, **_kwargs):
+        raise MemoryStoreWriteError('persistence could not be confirmed')
+
+    monkeypatch.setattr(store, 'remember', fail)
+    reply = rendered(tools['supersede_memory'](
+        id=target.id, new_content='A proposed replacement.', correction_reason='Update.', model=None))
+    assert (reply['outcome'], reply['error']['code'], reply['error']['by']) == (
+        'error', 'correction_failed', 'operator')
+    assert store.get(target.id).is_current

@@ -189,8 +189,15 @@ CORPUS_UNRESOLVED_CODE = "corpus_workspace_unresolved"
 _CHANNEL_NOTE = "; the source channel was empty and the global memory channel remained enabled."
 
 
-# How many enabled workspaces the notice names before it counts the rest.
+# How many enabled workspaces a reply names before it counts the rest.
 _NAMED_WORKSPACES_MAX = 8
+
+
+def named_workspaces(names: tuple[str, ...]) -> str:
+    """The first names a reply lists, then how many more; ``none`` without any."""
+    shown = ", ".join(names[:_NAMED_WORKSPACES_MAX]) or "none"
+    extra = len(names) - _NAMED_WORKSPACES_MAX
+    return shown + (f" and {extra} more" if extra > 0 else "")
 
 
 def unresolved_notice(
@@ -208,9 +215,7 @@ def unresolved_notice(
     cause, remedy = _reason_sentences(reason, display_name)
     tail = f" ({remedy})" if remedy else ""
     if enabled is not None:
-        shown = ", ".join(enabled[:_NAMED_WORKSPACES_MAX]) or "none"
-        extra = len(enabled) - _NAMED_WORKSPACES_MAX
-        tail += f"; enabled workspaces: {shown}" + (f" and {extra} more" if extra > 0 else "")
+        tail += f"; enabled workspaces: {named_workspaces(enabled)}"
     return f"{CORPUS_UNRESOLVED_CODE}: {cause}{tail}{_CHANNEL_NOTE}"
 
 

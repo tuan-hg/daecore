@@ -406,6 +406,36 @@ def test_an_unscored_unchanged_import_is_queued_once_a_classifier_is_available(t
     assert (again.skipped_unchanged, again.classification_deferred) == (1, 0)
 
 
+def test_a_stage_queued_for_earlier_text_is_replaced_for_the_current_text(tmp_path, monkeypatch):
+    """A stage bound to text the section no longer holds, which the worker
+    would reject, does not stand in for the current text's stage."""
+    from daecore.memory.deferred_classification import classify_obligation
+
+    fake_home = _wire_home(monkeypatch, tmp_path)
+    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
+    claude_memory.mkdir(parents=True)
+    note = claude_memory / 'feedback_rules.md'
+    note.write_text('Always use exact decimals.', encoding='utf-8')
+    source = discover_native_memory_sources(fake_home)[0]
+    _grant_consent(source)
+    cfg = _config(tmp_path)
+    import_native_memory_sources(cfg, [source], classifier=_BusyClassifier())
+    note.write_text('Always use exact decimals and round half to even.', encoding='utf-8')
+    import_native_memory_sources(cfg, [source], classifier=None)
+    store = MemoryStore(cfg)
+    [current] = [record for record in store.list_records() if 'half to even' in record.content]
+    [stale] = _queued_classification(store)
+    assert stale.content_revision != current.correction_revision_identity
+
+    report = import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('constraint'))
+
+    [stage] = _queued_classification(store)
+    assert report.classification_deferred == 1
+    assert (stage.record_id, stage.content_revision) == (current.id, current.correction_revision_identity)
+    assert classify_obligation(store, stage, classifier=_FakeClassifier('constraint')) == 'stamped'
+    assert store.get(current.id).content_types == ['constraint']
+
+
 def test_import_reattributes_prior_claude_records_when_root_registered(
     tmp_path, monkeypatch,
 ):

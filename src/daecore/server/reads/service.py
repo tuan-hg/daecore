@@ -302,12 +302,14 @@ def _query_too_long(request: RetrievalRequest, query: str, exc: QueryWindowExcee
                     operation_now, started: float) -> RetrievalExecution:
     """Refuse a question a ranking model would read only in part, saying how far to shorten it."""
     words = len(query.split())
-    readable = max(1, words * exc.limit // exc.tokens)
+    # Writing without spaces between words (Chinese, Japanese, Thai) is measured in characters.
+    unit, size = ('words', words) if words > 1 and len(query) <= 20 * words else ('characters', len(query))
+    readable = max(1, size * exc.limit // exc.tokens)
     return RetrievalExecution(
         request=request, query=query, operation_now=operation_now,
         response=RetrievalResponse.failure(
             request, mode='search', code='query_too_long',
-            error=(f'Recall reads about {readable} words of one question; this one has about {words} '
+            error=(f'Recall reads about {readable} {unit} of one question; this one has about {size} '
                    f'({exc.tokens} {exc.model} tokens, limit {exc.limit}). Ask one shorter question that keeps '
                    'the names, dates and conditions that matter, or split it into separate recalls.'),
         ), elapsed_ms=(time.perf_counter() - started) * 1000,
@@ -345,14 +347,13 @@ def _execute_search(
     query = validate_query(request.query or '')
     operation_now = read_posture.content_time(utc_now)
     config = get_context().config()
-    if not request.searches_corpus:
-        corpus_selection = None
-        resolved_scoping = None
-    else:
+    resolved_scoping = None
+    # Workspaces choose whose documents count. A name is checked on every search, since one that
+    # matches no workspace is a mistake either way; `current` and `all` need the registry only when
+    # documents are searched, so an unreadable registry never stops a memory search.
+    if request.searches_corpus or isinstance(request.workspaces, tuple):
         try:
-            resolved_scoping = resolve_workspace_selection(
-                request.workspaces, cwd=request.cwd,
-            )
+            selection = resolve_workspace_selection(request.workspaces, cwd=request.cwd)
         except ValueError as exc:
             # An unreadable registry carries its own code and is Daecore's failure.
             return RetrievalExecution(
@@ -360,7 +361,9 @@ def _execute_search(
                 response=RetrievalResponse.failure(request, mode='search', error=str(exc),
                                                    code=getattr(exc, 'code', 'invalid_request')),
             )
-        corpus_selection = resolved_scoping
+        if request.searches_corpus:
+            resolved_scoping = selection
+    corpus_selection = resolved_scoping
     # A selection with no workspace searches no corpus: a memory-only setup, or none enabled under `all`.
     corpus_attempted = corpus_selection is not None and bool(corpus_selection.workspace_ids)
     memory_only = bool(request.memory_prefixes) and not corpus_attempted

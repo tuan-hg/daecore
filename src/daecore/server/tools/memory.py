@@ -47,7 +47,7 @@ def _remember_failed(code: str, text: str, *, retryable: bool = False):
 def remember(
     content: Annotated[str, Field(description=(
         'The memory body: coherent free-form prose, leading with the claim, then its reason and any condition '
-        'that limits it; add a date only when the decision predates the write.'
+        'that limits it. Include event or applicability dates, including future plans; Daecore records the write time.'
     ))],
     model: Model,
     citations: CitationList = (),

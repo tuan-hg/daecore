@@ -11,6 +11,7 @@ from pydantic import Field
 
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
 from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
+from daecore.memory.correction import CorrectionTargetChangedError
 
 # mcp is bound before tools is imported
 from daecore.server.attribution import (
@@ -60,6 +61,8 @@ def _failed(factory, code: str, message: str, *, refused: bool = True, **fields)
 def _failed_from(factory, exc, **fields):
     """A domain exception's failure, refused or Daecore's own by ``exception_outcome``."""
     retryable = bool(getattr(exc, 'retryable', False))
+    if isinstance(exc, CorrectionTargetChangedError):
+        fields['action'] = 'Read the target and replacement again before choosing a correction.'
     return _failed(factory, exc.code, str(exc), refused=exception_outcome(exc) == 'refused', retryable=retryable,
                    **fields)
 
@@ -170,7 +173,8 @@ def supersede_memory(
     Null `citations` carry the target's citations that still resolve, as they
     were made, so one whose source has changed still reads `modified`; a
     source quote the new text does not hold exactly once is let go. The reply lists
-    `citations_carried` and the stale ones in `citations_dropped`. `[]`
+    `citations_carried`, and in `citations_dropped` the stale ones, any citing the
+    replacement and any past its room. `[]`
     carries none; an existing memory reused as the replacement keeps its own.
     Nothing is erased: the target stays retained for inspection
     and history. Every correction is audited with a correction id.
@@ -343,7 +347,7 @@ def supersede_memory(
                 _pending_winner_for=target_memory_id,
                 workspace_id=target.workspace_id,
             )
-        except MemoryWriteTimeError as exc:
+        except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
             return _failed_from(packet, exc)
         except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
             return _failed(packet, 'correction_failed', str(exc), refused=False,
@@ -373,7 +377,7 @@ def supersede_memory(
             carry_citations=carry,
             judge_documents=judge_document_citations,
         )
-    except (CitationError, MemoryWriteTimeError) as exc:
+    except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
         return _failed_from(packet, exc)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         # The replacement was minted behind a pending-winner fence, so a refused or
@@ -616,7 +620,7 @@ def merge_memories(
             _pending_winner_for=distinct[0],
             workspace_id=winner_workspace_id,
         )
-    except MemoryWriteTimeError as exc:
+    except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
         return _failed_from(packet, exc)
     except (MemoryStoreWriteError, StoreAccessBusyError, OSError, ValueError) as exc:
         return _failed(packet, 'correction_failed', str(exc), refused=False,
@@ -644,7 +648,7 @@ def merge_memories(
             carry_citations=carry,
             judge_documents=judge_document_citations,
         )
-    except (CitationError, MemoryWriteTimeError) as exc:
+    except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
         return _failed_from(packet, exc)
     except (CorrectionError, MemoryStoreWriteError, StoreAccessBusyError, OSError) as e:
         # The winner was minted HIDDEN, so a refused/failed merge leaves it out of
@@ -680,6 +684,8 @@ def revert_correction(
     replacement that coincided with an existing memory survives; only the
     citations that correction alone introduced are removed, and a citation
     history that no longer replays refuses the revert rather than guessing.
+    A revert that later corrections depend on is refused as
+    `correction_has_dependents`, naming them in an order that is safe to revert.
 
     Returns `outcome` `reverted`, the `restored` targets, the `retired`
     replacement if there was one, and `citations_removed`. Reverting an

@@ -655,7 +655,7 @@ def test_correction_commit_failure_persists_neither_record_nor_event(store, monk
 
 @pytest.mark.parametrize('state', ['missing', 'retired'])
 def test_pending_winner_refuses_a_target_that_cannot_own_the_correction(store, state):
-    from daecore.memory.store import MemoryStoreWriteError
+    from daecore.memory.correction import CorrectionTargetChangedError
 
     target_id = mem_ref('missing-correction-target')
     if state == 'retired':
@@ -664,7 +664,7 @@ def test_pending_winner_refuses_a_target_that_cannot_own_the_correction(store, s
         supersede_record(store, target_id, reason='retired before staging', now=NOW)
     before = [record.to_dict() for record in store.list_records(include_inactive=True)], len(store.list_events())
 
-    with pytest.raises(MemoryStoreWriteError, match='pending correction target.*current'):
+    with pytest.raises(CorrectionTargetChangedError, match='pending correction target.*current'):
         _hidden_winner(store, 'An orphan replacement must not be minted.', target_id)
 
     assert ([record.to_dict() for record in store.list_records(include_inactive=True)],

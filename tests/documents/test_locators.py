@@ -89,6 +89,20 @@ def test_an_ambiguous_quote_is_refused_with_where_it_occurs(outline) -> None:
         locate_citation(plain, scope='ws-a', path='notes.txt', quote='one two')
 
 
+def test_a_quote_repeated_on_one_line_is_placed_with_bounded_work(monkeypatch):
+    from daecore.documents.text import TextPositions
+
+    plain = outline_document('word ' * 50_000, markdown=False)
+    lookups = []
+    char_to_byte = TextPositions.char_to_byte
+    monkeypatch.setattr(TextPositions, 'char_to_byte',
+                        lambda positions, offset: lookups.append(offset) or char_to_byte(positions, offset))
+    with pytest.raises(LocatorError, match='occurs 50000 times in the cited document, on line 1;'):
+        locate_citation(plain, scope='ws-a', path='notes.txt', quote='word')
+    # Every match is counted, but only the first few are placed: the work does not grow with the count.
+    assert len(lookups) < 100
+
+
 def test_overlapping_rewrapped_passages_are_not_placed_as_unique():
     document = outline_document('a\na\na', markdown=False)
     assert passage_span(document, 'a a') is None

@@ -626,9 +626,10 @@ class StatsPacket(ToolPacket):
 
 
 def _metadata_packet_fits(packet: dict, budget: int, view: ReplyView | None) -> bool:
-    # Characters of the rendered body. Reserve timing digits for the final
+    # UTF-8 bytes of the rendered body, as browse measures: characters would
+    # understate multibyte text. Reserve timing digits for the final
     # serializer; all other fields are exact.
-    return len(reply_body({**packet, 'duration_ms': 0}, view)) + 32 <= budget
+    return serialized_size({**packet, 'duration_ms': 0}, view) + 32 <= budget
 
 
 # Bytes of the rendered browse reply, full text included; full text can be
@@ -812,8 +813,8 @@ class ExplorePacket(ToolPacket):
     note: NotRequired[str]
 
 
-# A page's items fit their own 24,000-character bound; the rest is the envelope.
-EXPLORE_PACKET_BUDGET_CHARS = 28_000
+# A page's items fit their own 24,000-byte bound; the rest is the envelope.
+EXPLORE_PACKET_BUDGET_BYTES = 28_000
 
 
 def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
@@ -842,7 +843,7 @@ def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = 
                           + ('; `skipped` counts the links left out.' if page['skipped'] else '.'))
     if notices:
         packet['notices'] = [dict(notice) for notice in notices]
-    if not _metadata_packet_fits(packet, EXPLORE_PACKET_BUDGET_CHARS, view):
+    if not _metadata_packet_fits(packet, EXPLORE_PACKET_BUDGET_BYTES, view):
         return {
             **envelope('explore_link', outcome='refused', ok=False, code='response_limit',
                        error='The walk page exceeds its response budget.', duration_ms=duration_ms),

@@ -499,8 +499,6 @@ class RetrievalRequest:
                 raise RetrievalContractError('search requires a non-empty query')
             if self.reference is not None or self.include_bodies or self.cursor is not None:
                 raise RetrievalContractError('reference, include_bodies, and cursor belong only to inspect mode')
-            if not self.searches_corpus and scope != 'current':
-                raise RetrievalContractError('workspace selection applies only to searches that include corp_')
         else:
             if self.reference is None:
                 raise RetrievalContractError('inspect requires a non-empty reference')

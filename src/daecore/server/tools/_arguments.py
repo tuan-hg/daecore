@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Annotated, Literal, NotRequired, TypedDict
 
-from pydantic import ConfigDict, Field, with_config
+from pydantic import AfterValidator, ConfigDict, Field, with_config
 
 IdPrefix = Literal['mem_', 'imp_', 'corp_']
 RecordState = Literal['current', 'retired', 'all']
@@ -98,11 +98,22 @@ class Filters(TypedDict, total=False):
     archived: bool
 
 
-Workspaces = Annotated[Literal['current', 'all'] | list[str], Field(description=(
-    "Whose source documents count: `current` (default: the request's own workspace, named in the reply's "
-    "`workspace`), `all`, or a list of exact workspace names. Broaden only for a reason in the task; an "
-    "empty result alone is not one. Saved and imported memory are installation-global whatever this says."
-))]
+def _own_workspace_when_null(choice):
+    """Null leaves the choice to the request's own workspace, spelled `current` from here on, so a
+    page cursor, an audit row and the code that reads the choice each see one value."""
+    return 'current' if choice is None else choice
+
+
+Workspaces = Annotated[
+    Literal['current', 'all'] | list[str] | None,
+    AfterValidator(_own_workspace_when_null),
+    Field(description=(
+        "Whose source documents count: `current` or null (default: the request's own workspace, named in the "
+        "reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. "
+        "Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory "
+        "are installation-global whatever this says."
+    )),
+]
 
 Model = Annotated[str | None, Field(description=(
     'Required: the exact ID of the model making this change. Check current-request or session model '

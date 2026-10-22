@@ -142,7 +142,8 @@ use an exact search or count when completeness matters.
 The composer then fits the selected passages into the response budget. For MCP,
 it shortens lower ranks first, protecting the leading ranks up to a per-item cap
 while retaining a minimum excerpt for each selected item. Identities and order
-stay unchanged. Cuts prefer whole words within the bound; `shortened` and
+stay unchanged. Cuts prefer whole words near the bound, and a long unbroken run
+such as a URL is shown in part rather than dropped; `shortened` and
 `original_chars` disclose missing text, and `inspect` reads the stored passage
 in full.
 The composer does not run another search, rerank the survivors, summarize their

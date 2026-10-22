@@ -763,13 +763,42 @@ def test_recall_can_be_restricted_to_memory_or_sources(fused_recall, monkeypatch
 
 @pytest.mark.parametrize('arguments', [
     {'id_prefix': ['documents']}, {'id_prefix': 7}, {'id_prefix': []}, {'id_prefix': ['mem_', 'mem_']},
-    {'id_prefix': ['mem_', 'imp_'], 'workspaces': 'all'},
     {'recorded_from': '2026-13-01'}, {'recorded_from': '2026-10-15', 'recorded_to': '2026-10-01'},
 ])
-def test_recall_restriction_refuses_unknown_values_and_a_memory_only_scope(fused_recall, arguments):
+def test_recall_restriction_refuses_unknown_values(fused_recall, arguments):
     fused_recall()
     refused = shown_packet(server_tools_recall.recall('how does the deploy pipeline work?', **arguments))
     assert refused['ok'] is False and refused['code'] == 'invalid_request' and refused['items'] == []
+
+
+@pytest.mark.parametrize('choice', ['all', ['test']])
+def test_a_memory_only_recall_takes_any_valid_workspace_choice(fused_recall, choice):
+    """Workspaces choose whose documents count; memory belongs to the whole installation."""
+    fused_recall()
+    packet = shown_packet(server_tools_recall.recall('memory note', id_prefix=['mem_', 'imp_'], workspaces=choice))
+    assert packet['ok'] and packet['items']
+    assert all(item['id'].startswith('mem_') for item in packet['items'])
+
+
+def test_a_memory_only_recall_still_refuses_a_workspace_name_that_matches_nothing(fused_recall):
+    _srv, reranker = fused_recall()
+    body = json.loads(_text(server_tools_recall.recall('memory note', id_prefix=['mem_'], workspaces=['unknown'])))
+    assert body['outcome'] == 'refused' and body['error']['code'] == 'invalid_request'
+    assert body['error']['message'].startswith('workspaces[0] names no workspace')
+    assert not reranker.calls
+
+
+def test_a_memory_only_recall_reads_the_workspace_list_only_to_check_names(fused_recall):
+    from daecore.workspace.registry import registry_path
+
+    fused_recall()
+    registry_path().write_text('not a registry', encoding='utf-8')
+    # Without names there is nothing to check, so an unreadable list cannot stop a memory search.
+    packet = shown_packet(server_tools_recall.recall('memory note', id_prefix=['mem_'], workspaces='all'))
+    assert packet['ok'] and packet['items']
+    # A name still has to be checked, and an unreadable list is Daecore's failure, not the agent's.
+    body = json.loads(_text(server_tools_recall.recall('memory note', id_prefix=['mem_'], workspaces=['test'])))
+    assert body['outcome'] == 'error' and body['error']['code'] == 'workspace_registry_unavailable'
 
 
 def test_a_recall_period_ranks_only_evidence_dated_inside_it(fused_recall):

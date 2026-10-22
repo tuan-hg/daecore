@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 from copy import deepcopy
-from datetime import datetime
 from typing import Any
 
 from daecore.memory.records.contracts import (
@@ -187,7 +186,7 @@ def note_versions(events: list[Any]) -> dict[tuple[str, str], dict[str, Any]]:
     return versions
 
 
-def annotations_at(events: list[Any], *, at: datetime | None = None) -> tuple[list[dict[str, Any]], bool]:
+def annotations_at(events: list[Any]) -> tuple[list[dict[str, Any]], bool]:
     """Replay from the last received note membership, then apply local edits.
 
     A received note is already known at receipt even if its author's clock
@@ -195,9 +194,9 @@ def annotations_at(events: list[Any], *, at: datetime | None = None) -> tuple[li
     only membership; content and exact versions still come from note events.
     Input events must retain durable append order across transfers.
     """
-    index = latest_arrival_index(events, at=at)
+    index = latest_arrival_index(events)
     if index is None:
-        return reduce_annotations([event for event in events if at is None or event.created_at <= at])
+        return reduce_annotations(list(events))
     receipt = events[index]
     active = set(receipt.metadata['active_annotation_ids'])
     prior = [event for event in events[:index]
@@ -206,8 +205,7 @@ def annotations_at(events: list[Any], *, at: datetime | None = None) -> tuple[li
     baseline, consistent = reduce_annotations(prior)
     if not consistent or {note['event_id'] for note in baseline} != active:
         return [], False
-    subsequent = [event for event in events[index + 1:] if at is None or event.created_at <= at]
-    return reduce_annotations([*prior, *subsequent])
+    return reduce_annotations([*prior, *events[index + 1:]])
 
 
 def annotations_match(materialized: list[dict[str, Any]], replayed: list[dict[str, Any]]) -> bool:

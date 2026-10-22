@@ -182,17 +182,21 @@ class RecallSurfaceTests(unittest.TestCase):
         ]
         fake_context = {'items': items, 'filtered_total': 0,
                         'filtered_reasons': {}}
-        # A profile that registers no reranker, as CPU's does, whatever this machine has.
-        with patch('daecore.retrieval.context_composer.prepare_memory_context',
-                   return_value=fake_context), \
-             patch.object(server_search_service, 'search_channels',
-                          return_value=([], [], {})), \
-             patch('daecore.inference.profile.placement', return_value=types.SimpleNamespace(served=False)), \
-             patch.object(serving_context(), 'memory_store', autospec=True) as fake_store:
-            fake_store.return_value = types.SimpleNamespace(
-                backend=_InertStoreBackend(),
-            )
-            body = _text(server_tools_recall.recall('PNG export sizes', workspaces='all'))
+
+        def recalled(context):
+            # A profile that registers no reranker, as CPU's does, whatever this machine has.
+            with patch('daecore.retrieval.context_composer.prepare_memory_context',
+                       return_value=context), \
+                 patch.object(server_search_service, 'search_channels',
+                              return_value=([], [], {})), \
+                 patch('daecore.inference.profile.placement', return_value=types.SimpleNamespace(served=False)), \
+                 patch.object(serving_context(), 'memory_store', autospec=True) as fake_store:
+                fake_store.return_value = types.SimpleNamespace(
+                    backend=_InertStoreBackend(),
+                )
+                return _text(server_tools_recall.recall('PNG export sizes', workspaces='all'))
+
+        body = recalled(fake_context)
         self.assertNotIn('focus', json.loads(body))
         self.assertEqual(len(json.loads(body)['items']), 1)
         self.assertEqual(json.loads(body)['items'][0]['id'], shown(mem_ref('m-abc')))
@@ -200,11 +204,13 @@ class RecallSurfaceTests(unittest.TestCase):
         # The one passage arrived whole: nothing points at another call.
         self.assertNotIn('inspect(id)', body)
         # Without a reranker the selection is not confident, by design rather than
-        # failure, and the reply names the exact search for the query's words.
+        # failure; that is the profile's normal ranking, so results offer no exact search.
         self.assertEqual(json.loads(body)['selection'], 'unconfirmed_no_reranker')
-        # The acronym is the query's distinctive spelling, so it alone anchors the search.
-        self.assertIn('browse(filters={"contains": "PNG", "match": "all"}, workspaces="all")',
-                      json.loads(body)['next'])
+        self.assertNotIn('next', json.loads(body))
+        # An empty result still names it. The acronym is the query's distinctive
+        # spelling, so it alone anchors the search.
+        empty = json.loads(recalled({**fake_context, 'items': []}))
+        self.assertIn('browse(filters={"contains": "PNG", "match": "all"}, workspaces="all")', empty['next'])
 
     def test_recall_zero_result_states_the_absence_it_actually_proves(self):
         from unittest.mock import patch

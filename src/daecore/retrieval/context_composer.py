@@ -171,8 +171,7 @@ def prepare_memory_context(
 
     None means projection coverage is unavailable; an empty list is a real
     empty ranking. This stage never retrieves, expands or limits the ranked
-    set. Historical substitution belongs to the temporal resolver.
-    ``pending_admits`` says which unprojected writes the request could return;
+    set. ``pending_admits`` says which unprojected writes the request could return;
     the sidecar considers the newest of them only.
     """
     from daecore.retrieval.channel_fusion import RERANK_MAX
@@ -379,7 +378,9 @@ def fit_excerpts(items: list[dict], budget: int, *, content_size: Callable[[str]
         if content_size(item['excerpt']) <= cap:
             continue
         excerpt = _bounded_prefix(item['excerpt'], cap, content_size=content_size)
-        if item['excerpt'].strip() and not excerpt.strip():
+        # Only an allowance below one character is impossible; a first character whose marks
+        # alone overflow it is left out whole, an empty but disclosed cut (operator, 2026-10-21).
+        if item['excerpt'].strip() and not excerpt.strip() and content_size(item['excerpt'][:1]) > cap:
             raise CompositionBudgetExceeded('selected evidence text cannot fit the context budget')
         item.update(excerpt=excerpt, excerpt_exact=False)
 
@@ -426,13 +427,13 @@ def compose_context_bundle(
         raise ValueError(f'focus must be one of {", ".join(FOCUS_VALUES)}')
     if len(selected) > MAX_SELECTED or selection.get('depth') != len(selected):
         raise ValueError('composition requires the selector\'s bounded complete prefix')
-    identities = [item.get('ranked_text_id') or item.get('search_text_id') or item.get('memory_id') or item.get('chunk_id') for item in selected]
+    identities = [item.get('search_text_id') or item.get('memory_id') or item.get('chunk_id') for item in selected]
     if any(not identity for identity in identities) or len(set(identities)) != len(identities):
         raise ValueError('selected evidence identities must be present and unique')
     budget = RESPONSE_BUDGET_BYTES if bounded else None
     delivered = _pack_passages(list(selected), budget)
-    if identities != [item.get('ranked_text_id') or item.get('search_text_id') or item.get('memory_id')
-                      or item.get('chunk_id') for item in delivered]:
+    if identities != [item.get('search_text_id') or item.get('memory_id') or item.get('chunk_id')
+                      for item in delivered]:
         raise RuntimeError('composition changed selected evidence identities or order')
     for rank, atom in enumerate(delivered, 1):
         atom['rank'] = rank

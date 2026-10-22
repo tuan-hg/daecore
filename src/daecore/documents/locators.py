@@ -242,15 +242,31 @@ def quote_spans(text: str, words: str, start: int = 0, end: int | None = None) -
         yield match.span(1)
 
 
+# How many matches an ambiguity refusal places. Matches sharing one line or
+# heading never reach four places, so the rest are counted, not kept or placed:
+# the refusal runs under the writer lock.
+_PLACED_MATCHES_MAX = 64
+
+
+def _first_and_count(spans: Iterator[tuple[int, int]]) -> tuple[list[tuple[int, int]], int]:
+    """The first spans an ambiguity refusal can place, and how many there are in all."""
+    first = list(islice(spans, _PLACED_MATCHES_MAX))
+    return first, len(first) + sum(1 for _ in spans)
+
+
 def _places(outline: DocumentOutline, positions: TextPositions, found: list[tuple[int, int]]) -> str:
     """Where the first matches lie: the heading holding each, else its line."""
     places: list[str] = []
+    line, counted = 1, 0
     for start, _ in found:
         entry = _holding(outline, positions.char_to_byte(start))
         if entry.ordinal:
             place = 'under ' + ' > '.join(entry.path)
         else:
-            place = 'on line ' + str(outline.text.count('\n', 0, start) + 1)
+            # Matches come in text order, so each stretch of text is counted once.
+            line += outline.text.count('\n', counted, start)
+            counted = start
+            place = f'on line {line}'
         if place not in places:
             places.append(place)
         if len(places) > 3:
@@ -328,20 +344,20 @@ def locate_citation(
             )
     file_fingerprint = outline.entries[0].subtree_fingerprint
     if quote is not None:
-        found = list(quote_spans(text, quote))
+        found, count = _first_and_count(quote_spans(text, quote))
         within = 'the cited document'
-        if len(found) > 1 and region_entry is not None:
+        if count > 1 and region_entry is not None:
             start, end = region_span or _char_range(positions, region_entry, subtree=True)
-            found = list(quote_spans(text, quote, start, end))
+            found, count = _first_and_count(quote_spans(text, quote, start, end))
             within = 'the cited passage' if region_span is not None else 'the cited heading'
-        if not found:
+        if not count:
             raise LocatorError('quote_not_found', (
                 f'target_quote does not occur in {within}; quote its words as written there '
                 '(spacing and line breaks may differ)'
             ))
-        if len(found) > 1:
+        if count > 1:
             raise LocatorError('ambiguous_quote', (
-                f'target_quote occurs {len(found)} times in {within}, '
+                f'target_quote occurs {count} times in {within}, '
                 f'{_places(outline, positions, found)}; quote more of the surrounding words so it occurs once'
             ))
         char_start, char_end = found[0]

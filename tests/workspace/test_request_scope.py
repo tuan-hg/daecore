@@ -346,6 +346,14 @@ class TestCorpusSelectionFromRequest:
         # The position says which one, and the enabled names say what would work.
         assert message == 'workspaces[1] names no workspace; enabled workspaces: repo-a'
 
+    def test_an_unknown_name_lists_enabled_workspaces_as_the_notice_does(self, tmp_path):
+        for index in range(10):
+            register_workspace(_entry(f'ws-{index}', tmp_path / f'r{index}', f'repo-{index:02d}'))
+        with pytest.raises(ValueError) as caught:
+            server.resolve_workspace_selection(['missing'])
+        assert str(caught.value) == ('workspaces[0] names no workspace; enabled workspaces: repo-00, repo-01, '
+                                     'repo-02, repo-03, repo-04, repo-05, repo-06, repo-07 and 2 more')
+
     @pytest.mark.parametrize('selector', ['all', ['alpha']])
     def test_unreadable_registry_never_widens_membership(self, monkeypatch, selector):
         from daecore.server import scoping

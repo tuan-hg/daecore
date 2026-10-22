@@ -214,6 +214,102 @@ def test_another_occurrence_of_a_cited_section_leaves_the_winners_citation_as_ma
     assert (result['citations_carried'], result['citations_dropped']) == ([], [])
 
 
+@pytest.mark.parametrize('stale_content', ['The old instruction.', 'The newer instruction.'])
+def test_a_stale_citation_of_the_same_words_never_shuts_out_a_current_one(store, stale_content) -> None:
+    """Two targets citing one section share one edge on the winner. Whichever target
+    the merge reads first, the still-current citation is the one carried."""
+    from daecore.memory.correction import merge_records
+    from tests._helpers.document_targets import document_target
+    from tests._helpers.evidence_ids import corp_ref
+
+    old, current = corp_ref('old occurrence'), corp_ref('current occurrence')
+    text = '# Guide\n\nRun the command twice.\n'
+    corpus = {old: document_target(old, text, near='Run the command twice.'),
+              current: document_target(current, text + '\n# Appendix\nUnrelated later words.\n',
+                                       near='Run the command twice.')}
+    other_content = ({'The old instruction.', 'The newer instruction.'} - {stale_content}).pop()
+    stale = _remember(store, stale_content, citations=(CitationInput(old),), corpus_resolver=corpus.get)
+    valid = _remember(store, other_content, citations=(CitationInput(current),), corpus_resolver=corpus.get)
+    winner = _remember(store, 'The consolidated instruction.')
+
+    def judge_documents(entries):
+        return ['stale' if entry['target_id'] == old else 'current' for entry in entries]
+
+    result = merge_records(
+        store, [stale.id, valid.id], reason='one instruction', winner=winner, winner_created=False,
+        activate_winner=False, carry_citations=True, judge_documents=judge_documents, now=NOW + timedelta(seconds=1),
+    )
+
+    assert _targets(store.get(winner.id)) == [current]
+    assert (result['citations_carried'], result['citations_dropped']) == ([current], [])
+
+
+@pytest.mark.parametrize('longer', ['One instruction.', 'Another instruction.'])
+def test_a_batch_judges_one_citation_per_edge_so_judging_stays_within_the_room(store, longer) -> None:
+    """Two targets citing the same words spend one judgement on them; the second is judged
+    only if the first proves stale, so current citations never cost more than the room."""
+    from daecore.memory.correction import merge_records
+    from tests._helpers.document_targets import document_target
+    from tests._helpers.evidence_ids import corp_ref
+
+    reference = corp_ref('one source')
+    body = 'First support. Second support.'
+    corpus = {reference: document_target(reference, f'# Guide\n\n{body}\n', near=body)}
+    targets = [
+        _remember(store, text, corpus_resolver=corpus.get, citations=tuple(
+            CitationInput(reference, target_quote=quote)
+            for quote in (('First support.', 'Second support.') if text == longer else ('First support.',))))
+        for text in ('One instruction.', 'Another instruction.')]
+    originals = [_remember(store, f'Existing support {index}.') for index in range(CITATIONS_PER_RECORD_MAX - 2)]
+    winner = _remember(store, 'A consolidated instruction.', citations=tuple(CitationInput(r.id) for r in originals))
+    judged: list[str] = []
+
+    def judge_documents(entries):
+        judged.extend(entry['target_quote'] for entry in entries)
+        return ['current'] * len(entries)
+
+    result = merge_records(store, [target.id for target in targets], reason='Consolidate.', winner=winner,
+                           carry_citations=True, judge_documents=judge_documents, now=NOW + timedelta(seconds=1))
+
+    assert len(store.get(winner.id).citations) == CITATIONS_PER_RECORD_MAX
+    assert (result['citations_carried'], result['citations_dropped']) == ([reference], [])
+    assert sorted(judged) == ['First support.', 'Second support.']
+
+
+def test_a_citation_judged_in_a_later_batch_still_lands_in_target_order(store) -> None:
+    """A current citation that waits behind a stale one of the same words is judged in a later
+    batch than the next target's citation, yet both are kept, and named, in target order."""
+    from daecore.memory.correction import merge_records
+    from daecore.memory.records.contracts import memory_id
+    from tests._helpers.document_targets import document_target
+    from tests._helpers.evidence_ids import corp_ref
+
+    old, current, other = corp_ref('old occurrence'), corp_ref('current occurrence'), corp_ref('other section')
+    text = '# Guide\n\nRun the command twice.\n'
+    corpus = {old: document_target(old, text, near='Run the command twice.'),
+              current: document_target(current, text + '\n# Appendix\nUnrelated later words.\n',
+                                       near='Run the command twice.'),
+              other: document_target(other, '# Logs\n\nLogs stay for a week.\n', near='Logs stay for a week.')}
+    cited = {'The old instruction.': old, 'The newer instruction.': current, 'Logs stay for a week.': other}
+    # A merge reads its targets in id order; these ids put the stale citation first and the
+    # independent one last, so the current citation of the stale words waits for a later batch.
+    assert sorted(cited, key=memory_id) == list(cited)
+    targets = [_remember(store, content, citations=(CitationInput(ref),), corpus_resolver=corpus.get)
+               for content, ref in cited.items()]
+    sources = [_remember(store, f'Existing support {index}.') for index in range(CITATIONS_PER_RECORD_MAX - 2)]
+    winner = _remember(store, 'Run the command twice; logs stay for a week.',
+                       citations=tuple(CitationInput(source.id) for source in sources))
+
+    def judge_documents(entries):
+        return ['stale' if entry['target_id'] == old else 'current' for entry in entries]
+
+    result = merge_records(store, [target.id for target in targets], reason='One instruction.', winner=winner,
+                           carry_citations=True, judge_documents=judge_documents, now=NOW + timedelta(seconds=1))
+
+    assert _targets(store.get(winner.id))[-2:] == [current, other]
+    assert (result['citations_carried'], result['citations_dropped']) == ([current, other], [])
+
+
 def test_carry_judges_no_more_documents_than_the_replacement_can_keep(store) -> None:
     """Judging runs under the commit lock, so it stops once the room is filled: a stale
     citation frees one slot, and what lies past the room is dropped without a read."""
@@ -242,7 +338,8 @@ def test_carry_judges_no_more_documents_than_the_replacement_can_keep(store) -> 
     assert judged == list(quotes[:3])
     carried = [entry['target_quote'] for entry in store.get(winner.id).citations if entry['target_id'] == pools]
     assert carried == list(quotes[1:3])
-    assert (result['citations_carried'], result['citations_dropped']) == ([pools, pools], [pools, pools])
+    # Each cited target is named once, though two of its citations were carried and two dropped.
+    assert (result['citations_carried'], result['citations_dropped']) == ([pools], [pools])
 
 
 def test_a_failed_document_lookup_refuses_the_correction_instead_of_dropping_evidence(store) -> None:

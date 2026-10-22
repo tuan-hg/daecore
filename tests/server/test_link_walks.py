@@ -112,13 +112,13 @@ def test_a_root_is_one_named_item():
 def test_each_page_limit_ends_a_page_and_the_pages_together_hold_the_whole_walk():
     graph = Graph(_star(300), text=100)
     whole, _pages = _walk(graph, WalkRequest('root'), limits=PageLimits(
-        items=10_000, links=10_000, chars=10_000_000, visited=10_000, examined=10_000,
+        items=10_000, links=10_000, item_bytes=10_000_000, visited=10_000, examined=10_000,
     ), ceilings=WalkLimits(visited=10_000, examined=10_000))
-    size = len(json.dumps(graph.present(whole[1]), ensure_ascii=False))
+    size = len(json.dumps(graph.present(whole[1]), ensure_ascii=False).encode('utf-8'))
     for limits, per_page in (
         (PageLimits(items=20), 20),
         (PageLimits(links=7, items=100), 7),
-        (PageLimits(chars=1_500, items=100, links=1_000), 1_500 // size),
+        (PageLimits(item_bytes=1_500, items=100, links=1_000), 1_500 // size),
         (PageLimits(examined=16, items=100, links=1_000), 16),
         (PageLimits(visited=7, items=100, links=1_000), 7),
     ):
@@ -129,13 +129,26 @@ def test_each_page_limit_ends_a_page_and_the_pages_together_hold_the_whole_walk(
         assert max(len(page.items) for page in pages[1:]) == per_page
 
 
-def test_the_character_budget_includes_the_items_array_delimiters():
+def test_the_byte_budget_includes_the_items_array_delimiters():
     graph = Graph({'a': ['b']}, text=20)
     exact = len(json.dumps([{'id': 'a', 'text': 'x' * 20}, {'id': 'b', 'text': 'x' * 20}]))
-    items, pages = _walk(graph, WalkRequest('a'), limits=PageLimits(chars=exact - 1))
+    items, pages = _walk(graph, WalkRequest('a'), limits=PageLimits(item_bytes=exact - 1))
     assert [item.item for item in items] == ['a', 'b']
     assert len(pages) == 2
     assert all(len(json.dumps([item.presentation for item in page.items])) < exact for page in pages)
+
+
+def test_a_page_of_multibyte_text_is_bounded_in_bytes():
+    """Chinese text takes three UTF-8 bytes a character, so a page holds a third as many."""
+    class Chinese(Graph):
+        def present(self, reached):
+            return {'id': reached.item, 'text': '字' * self.text}
+
+    graph = Chinese(_star(40), text=100)
+    items, pages = _walk(graph, WalkRequest('root'), limits=PageLimits(item_bytes=4_000, items=100, links=1_000))
+    assert len(items) == 41 and len(pages) > 1
+    for page in pages:
+        assert len(json.dumps([item.presentation for item in page.items], ensure_ascii=False).encode('utf-8')) <= 4_000
 
 
 def test_a_walk_ceiling_ends_it_as_limit_reached_never_complete():

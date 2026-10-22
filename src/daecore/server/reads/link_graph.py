@@ -69,12 +69,13 @@ _PASSAGE_SQL = (
 
 def excerpt(text: str) -> tuple[str, bool]:
     """A bounded opening, ending on a word whenever one fits."""
-    from daecore.documents.excerpts import bounded_prefix
+    from daecore.documents.excerpts import bounded_prefix, whole_cut
 
     shown = bounded_prefix(text, EXCERPT_MAX)
     if len(text) > EXCERPT_MAX and len(shown) < EXCERPT_MIN:
-        # No whole word ends inside the required coverage window.
-        shown = text[:EXCERPT_MAX]
+        # No whole word ends inside the required coverage window: cut at the bound, never
+        # between a character and a mark belonging to it.
+        shown = text[:whole_cut(text, EXCERPT_MAX)]
     return shown, shown != text
 
 

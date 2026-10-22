@@ -29,9 +29,10 @@ Its outcomes are `healthy`, `degraded` and `unavailable`; a healthy report does
 not establish that particular evidence exists. On a readable, compatible index,
 `content.corpus_chunks` counts current passages from serving workspaces that
 recall can return; archived passages are counted separately. Unknown counts are
-null. Ask for `telemetry: true` only when latency, faults, disk, capacity or index
-figures help diagnose the problem. Health does not run models or replace Doctor's
-integrity checks.
+null. With no workspace registered, memory alone is a normal setup: a missing
+index is expected there, and the count is 0. Ask for `telemetry: true` only when
+latency, faults, disk, capacity or index figures help diagnose the problem.
+Health does not run models or replace Doctor's integrity checks.
 
 ## Install / setup
 

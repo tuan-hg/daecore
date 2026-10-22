@@ -288,7 +288,7 @@ def emit_busy(tool_name: str, client: str, active_timed_workers: int) -> None:
         tool=tool_name,
         client_id=client,
         active_timed_workers=active_timed_workers,
-        action_hint='restart the daemon; timed-out workers are still running',
+        action_hint='every timed worker is in use; restart the daemon if this persists',
     )
 
 

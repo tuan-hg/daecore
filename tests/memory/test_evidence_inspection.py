@@ -456,9 +456,10 @@ def test_cut_context_says_so_with_its_original_length(_index_conn):
 
     context = inspect_evidence(first_id, index_conn=conn)['context']
 
-    assert context['parent'] == {'content': parent_text[:1200], 'shortened': True, 'original_chars': len(parent_text)}
+    assert context['parent'] == {'content': ('parent words ' * 92).rstrip(),
+                                 'shortened': True, 'original_chars': len(parent_text)}
     (sibling,) = context['siblings']
-    assert sibling['content'] == sibling_text[:400]
+    assert sibling['content'] == 'sibling words ' * 28 + 'sibling'
     assert (sibling['shortened'], sibling['original_chars']) == (True, len(sibling_text))
 
 

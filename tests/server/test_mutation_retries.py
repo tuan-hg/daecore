@@ -276,7 +276,9 @@ def test_uncertain_commit_error_guides_an_identical_retry_without_claiming_failu
         uncertainty.setattr(MutationInvocation, 'complete', committed_then_lost)
         uncertain = call(manager, 'remember', content=BODY, model=None)
     assert not uncertain['ok'] and uncertain['code'] == 'mutation_outcome_unconfirmed'
-    assert uncertain['retryable'] and 'Retry the identical call' in uncertain['error']
+    assert uncertain['retryable'] and 'may or may not have committed' in uncertain['error']
+    # A fault that persists, such as a full disk, ends with the operator rather than repeated retries.
+    assert uncertain['action'].startswith('Retry the identical call once') and 'daecore doctor' in uncertain['action']
     before = counts(store)
     replay = call(manager, 'remember', content=BODY, model=None)
     assert replay['ok'] and replay['retry']['replayed'] and replay['outcome'] == 'created'

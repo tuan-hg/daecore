@@ -48,7 +48,8 @@ class PageLimits:
 
     items: int = 20
     links: int = 64
-    chars: int = 24_000
+    # Rendered UTF-8 bytes of the page's items, the array's brackets and commas included.
+    item_bytes: int = 24_000
     visited: int = 128
     examined: int = 512
     seconds: float = 2.0
@@ -453,7 +454,7 @@ class _Page:
         self.items: list[Reached] = []
         self.skipped: Counter[str] = Counter()
         self.links = self.visited = self.examined = 0
-        self.chars = 2  # The serialized items array's brackets.
+        self.item_bytes = 2  # The serialized items array's brackets.
         self.checked: set[str] = set()
 
     def read(self, started: float) -> WalkPage:
@@ -466,10 +467,10 @@ class _Page:
         if walk.page == 1:
             (expansion,) = walk.frontier
             root, size = self._presented(Reached(expansion.item, expansion.kind, 0, (), expansion.path))
-            self.chars += size
+            self.item_bytes += size
             self.items.append(root)
             self._visit(expansion.item)
-            if self.chars > self.limits.chars:
+            if self.item_bytes > self.limits.item_bytes:
                 raise WalkRootError(
                     'root_too_large', 'the starting item and its outline do not fit one page',
                 )
@@ -568,7 +569,7 @@ class _Page:
 
     def _presented(self, reached: Reached) -> tuple[Reached, int]:
         presentation = self.graph.present(reached)
-        return replace(reached, presentation=presentation), len(json.dumps(presentation, ensure_ascii=False))
+        return replace(reached, presentation=presentation), len(json.dumps(presentation, ensure_ascii=False).encode('utf-8'))
 
     def _reach(self, expansion: _Expansion, target: str, links: tuple[Link, ...]) -> bool:
         if target not in self.walk.visited and (
@@ -578,7 +579,7 @@ class _Page:
         kind = self.graph.kind(target)
         reached, size = self._presented(Reached(target, kind, expansion.depth + 1, links, (*expansion.path, target)))
         limits = self.limits
-        if size + 2 > limits.chars or len(links) > limits.links:
+        if size + 2 > limits.item_bytes or len(links) > limits.links:
             # This item cannot fit even on a fresh page. Consume this step
             # whole so it cannot stall every continuation or breach the cap.
             self.skipped['oversized'] += 1
@@ -587,12 +588,12 @@ class _Page:
         size += 2 if self.items else 0
         if self.items and (
             len(self.items) + 1 > limits.items or self.links + len(links) > limits.links
-            or self.chars + size > limits.chars
+            or self.item_bytes + size > limits.item_bytes
         ):
             return False
         self.items.append(reached)
         self.links += len(links)
-        self.chars += size
+        self.item_bytes += size
         self.walk.reached.add(target)
         self._visit(target)
         if reached.depth < self.request.depth:

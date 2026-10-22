@@ -70,6 +70,7 @@ def _read_context(workspaces, ctx):
             AmbiguousWorkspaceError,
             WorkspaceSuffixCollision,
             display_label,
+            named_workspaces,
         )
 
         def retained_origin(workspace_id):
@@ -92,7 +93,7 @@ def _read_context(workspaces, ctx):
             names = ', '.join(sorted(display_label(entry, registry) for entry in exc.matches))
             raise PageError('invalid_filter', f'origin_workspace names more than one workspace: {names}') from exc
         except ValueError as exc:
-            names = ', '.join(sorted(display_label(entry, registry) for entry in registry.workspaces)) or 'none'
+            names = named_workspaces(tuple(sorted(display_label(entry, registry) for entry in registry.workspaces)))
             raise PageError('invalid_filter',
                             f'origin_workspace names no workspace; registered workspaces: {names}') from exc
         return workspace_id
@@ -153,7 +154,8 @@ def browse(
         'hold fewer items. `totals` counts every page exactly, or says why it could not.'
     ))] = None,
     cursor: Annotated[str | None, Field(description=(
-        'The `cursor` the previous page returned, with every other argument unchanged. Omit to start.'
+        'The `cursor` the previous page returned, with the same filters, order and workspaces; `include` may '
+        'change. Omit to start.'
     ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
@@ -181,8 +183,8 @@ def browse(
     a passage's own or document date, else when the index first saw it
     (`first_indexed`: sorted last, outside date filters); `time_precision: day`
     marks a date known only to the day. Passages carry `source_path` and
-    `section_path`; owned memory names its known creator in `created_by`
-    (absent parts are unknown), imports their `source_provider`. `roles`: the
+    `section_path`; owned memory names its known creator in `created_by`,
+    imports their `source_provider`. `roles`: the
     classifier's labels, strongest first; `observation` when none clears the
     cut, null when unscored. `more` names the optional `record_facts` and
     `full_text`; a body too large for one page is shortened with
@@ -190,8 +192,9 @@ def browse(
 
     A page holds at most 20 items. A `cursor` means more may remain, even after
     a short or empty page. No cursor ends the scan; its notices name what it
-    could not read, and nothing outside the selection was searched. Errors say
-    whether to retry or what to fix. Read-only: no lifecycle credit.
+    could not read, and nothing outside the selection was searched. An empty
+    listing's `next` names filter changes to try. Errors say whether to retry
+    or what to fix.
     """
     from daecore.memory.filtering import FilterError, compile_filters
     from daecore.server.reads.browse import browse_projection, browse_request
@@ -234,7 +237,8 @@ def browse(
 @mcp_tool_guard('fetch_stats', breach_check=True)
 def fetch_stats(
     filters: Annotated[Filters | None, Field(description=(
-        "The closed filter object `browse` takes. Its `strict` decides which records a `facet` filter "
+        "The closed filter object `browse` takes; as there, `state` defaults to `current`, so retired "
+        'revisions count only under `retired` or `all`. Its `strict` decides which records a `facet` filter '
         'selects; the report counts both cuts either way.'
     ))] = None,
     workspaces: Workspaces = 'current',

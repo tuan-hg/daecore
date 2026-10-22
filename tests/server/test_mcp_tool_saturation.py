@@ -78,6 +78,9 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
         err = exc_info.value
         assert err.code == tool_codes.MCP_TOOL_BUSY_ERROR_CODE
         assert err.message.startswith('browse did not start, so nothing was changed')
+        # Four calls still inside their deadlines fill the pool: the refusal names
+        # the full pool, never a timeout that did not happen.
+        assert 'all 4 tool workers are in use' in err.message and 'timed out' not in err.message
         assert err.data['by'] == 'agent' and 'daecore restart' in err.data['action']
         assert err.data['tool'] == 'browse'
         assert err.data['retryable'] is True
@@ -86,6 +89,7 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
         busy_events = [ev for ev in _events(tmp_path) if ev['kind'] == 'mcp_tool_busy']
         assert len(busy_events) == 1
         assert busy_events[0]['tool'] == 'browse'
+        assert 'timed-out' not in busy_events[0]['action_hint']
     finally:
         release.set()
         for worker in workers:

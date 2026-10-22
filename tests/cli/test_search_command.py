@@ -43,6 +43,32 @@ def test_inspection_renderer_tolerates_optional_continuity_details() -> None:
     assert '## Continuity' not in rendered
 
 
+def test_inspection_renderer_keeps_a_context_preview_cut_to_nothing_and_says_so() -> None:
+    """A parent or sibling preview cut to nothing still appears with its disclosure; text the
+    command line shortens further is disclosed too."""
+    from daecore.cli.commands.retrieval.inspection import render_inspection_markdown
+
+    rendered = render_inspection_markdown({
+        'id': 'corp_' + 'c' * 64,
+        'lane': 'source_projection',
+        'occurrence': {
+            'source': 'docs', 'source_path': 'docs/guide.md', 'section_path': 'Guide', 'corpus_state': 'live',
+            'workspace_id': 'ws', 'identities': {'passage_content_hash': 'd' * 64}, 'content_types': [],
+            'classifier_version': None, 'content': 'The cited passage.',
+        },
+        'lineage_note': 'Source passages have no lineage.',
+        'context': {
+            'parent': {'content': '', 'shortened': True, 'original_chars': 2000},
+            'siblings': [{'id': 'corp_' + 'e' * 64, 'section_path': 'Guide > Next', 'content': 'word ' * 60}],
+        },
+    })
+
+    assert '## Current source context (1 sibling)' in rendered
+    assert '_(shortened from 2000 characters)_' in rendered
+    sibling = next(line for line in rendered.splitlines() if 'Guide > Next' in line)
+    assert sibling.endswith('_(shortened from 300 characters)_') and 'word word' in sibling
+
+
 def _args(**updates):
     values = {
         'query': 'why did the daemon restart?',
@@ -118,7 +144,7 @@ def _search_response(request):
         },
         channels={
             'corpus': {
-                'attempted': True, 'delivered': 0, 'degraded': False, 'reason': None,
+                'attempted': request.searches_corpus, 'delivered': 0, 'degraded': False, 'reason': None,
             },
             'memory': {
                 'attempted': True, 'delivered': 1, 'degraded': False, 'reason': None,
@@ -176,10 +202,6 @@ def test_json_search_emits_exactly_one_versioned_object(monkeypatch, capsys) -> 
             '--inspect does not accept --focus',
         ),
         ({'include_bodies': True}, 'require --inspect'),
-        (
-            {'result_type': 'memory', 'workspace': ['repo']},
-            'workspace selection applies only',
-        ),
     ],
 )
 def test_invalid_mode_combinations_fail_before_daemon_demand(
@@ -195,6 +217,20 @@ def test_invalid_mode_combinations_fail_before_daemon_demand(
 
     assert cmd_search(_args(**updates)) == 2
     assert expected in capsys.readouterr().err
+
+
+def test_a_memory_search_passes_a_workspace_choice_to_the_daemon(monkeypatch) -> None:
+    """A workspace choice scopes documents only, so a memory search keeps it and the daemon checks the name."""
+    seen = []
+
+    def execute(request):
+        seen.append(request)
+        return _search_response(request)
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+
+    assert cmd_search(_args(result_type='memory', workspace=['repo'])) == 0
+    assert seen[0].workspaces == ('repo',) and not seen[0].searches_corpus
 
 
 def test_identity_shaped_query_is_not_reinterpreted_as_inspection(monkeypatch) -> None:
@@ -224,7 +260,7 @@ def test_json_flag_conflict_emits_one_machine_usage_envelope(
         lambda _request: pytest.fail('invalid usage must not demand-start the daemon'),
     )
 
-    assert cmd_search(_args(json=True, result_type='memory', workspace=['repo'])) == 2
+    assert cmd_search(_args(json=True, include_bodies=True)) == 2
 
     streams = capsys.readouterr()
     payload = json.loads(streams.out)

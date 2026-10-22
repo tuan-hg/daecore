@@ -124,3 +124,12 @@ def test_imported_openings_drop_blank_lines_in_browse_and_pending_recall(mirror)
     recall = rendered(tools['recall']('source fact', id_prefix=['imp_']))
     assert recall['pending'][0]['content'] == '   Indented source fact.'
     assert store.get(record.id).to_dict() == before
+
+
+def test_an_owned_body_without_a_frame_keeps_its_blank_lines_whole(mirror):
+    tools, _base, store, _record = mirror
+    body = '\n\nPreserve this body exactly.'
+    store.remember(body)
+    page = rendered(tools['browse'](filters={'id_prefix': ['mem_']}, include=['full_text']))
+    (row,) = page['full_text']
+    assert row['content'] == body and not row.get('shortened')

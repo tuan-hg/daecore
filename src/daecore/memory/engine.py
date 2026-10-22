@@ -17,7 +17,6 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from daecore.memory.canonical.errors import MemoryStoreWriteError
 from daecore.memory.policy import may_earn_lifecycle_events
 from daecore.memory.records.contracts import (
     MAX_MEMORY_CONTENT_BYTES,
@@ -514,7 +513,9 @@ class Engine:
                 # it can still own this correction, under the same writer lock.
                 target = self._b.get_record(_pending_winner_for)
                 if target is None or not target.is_current:
-                    raise MemoryStoreWriteError(
+                    from daecore.memory.correction import CorrectionTargetChangedError
+
+                    raise CorrectionTargetChangedError(
                         f'pending correction target {_pending_winner_for!r} is no longer current; '
                         'read the target again before retrying'
                     )

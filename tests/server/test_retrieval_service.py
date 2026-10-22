@@ -530,3 +530,22 @@ def test_a_query_a_ranking_model_cannot_read_whole_is_refused_not_cut(monkeypatc
     assert f'(160 {model} tokens, limit 128)' in response.error and 'one shorter question' in response.error
     # The embedder's refusal comes before any search; an index fault never stands in for it.
     assert searched == ([] if model == 'embedder' else [True])
+
+
+def test_a_long_question_written_without_spaces_is_measured_in_characters(monkeypatch):
+    from daecore.inference.sequence_budget import QueryWindowExceeded
+    from daecore.server.reads import service
+
+    def embed(_query):
+        raise QueryWindowExceeded(model='embedder', tokens=300, limit=128)
+
+    monkeypatch.setattr(get_context(), 'config', _config)
+    monkeypatch.setattr(service, 'resolve_workspace_selection',
+                        lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
+    monkeypatch.setattr(get_context(), 'embed', embed)
+    question = 'Daecore の' + '設計について説明してください' * 15
+    response = service.execute_search(RetrievalRequest.search(question)).response
+    assert response.code == 'query_too_long'
+    assert response.error.startswith(
+        f'Recall reads about {len(question) * 128 // 300} characters of one question; '
+        f'this one has about {len(question)} ')

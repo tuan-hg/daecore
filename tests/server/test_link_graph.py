@@ -855,7 +855,8 @@ def test_outline_preview_reads_its_32_entries_and_an_exact_count(tmp_path, store
 @pytest.mark.parametrize(('body', 'expected'), [
     ('🙂' * 600, '🙂' * 512),
     ('é' * 599 + '🙂' * 400, 'é' * 512),
-    ('é' * 300 + ' ' + '🙂' * 300, 'é' * 300),
+    # No word ends near the bound, so the long run shows in part rather than being dropped.
+    ('é' * 300 + ' ' + '🙂' * 300, 'é' * 300 + ' ' + '🙂' * 211),
     ('é🙂 exact words', 'é🙂 exact words'),
 ])
 def test_document_previews_keep_unicode_and_truncation_after_leading_blank_lines(world, store, body, expected):

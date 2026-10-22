@@ -131,14 +131,16 @@ def _time(value) -> str | None:
 
 
 def _shown_text(text: str | None, limit: int) -> dict[str, Any]:
-    """``text`` whole as ``content``, or its first ``limit`` characters marked
-    ``shortened`` with the original length."""
+    """``text`` whole as ``content``, or a prefix within ``limit`` characters,
+    preferring whole words and marked ``shortened`` with the original length."""
     if text is None:
         return {}
     text = str(text)
     if len(text) <= limit:
         return {'content': text}
-    return {'content': text[:limit], 'shortened': True, 'original_chars': len(text)}
+    from daecore.documents.excerpts import bounded_prefix
+
+    return {'content': bounded_prefix(text, limit), 'shortened': True, 'original_chars': len(text)}
 
 
 def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | None:

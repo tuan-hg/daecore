@@ -25,6 +25,7 @@ import asyncio
 import json
 
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES, STRICT_MCP_TOOL_NAMES
+from daecore.server.tools._arguments import Workspaces
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 CLAUDE_CODE_DESCRIPTION_CHARS = 2_048
@@ -61,6 +62,51 @@ def test_every_argument_is_described_within_the_complete_schema_budget():
             assert spec.get('description'), (tool.name, argument)
         size = len(json.dumps(schema, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
         assert size <= CODEX_SCHEMA_BYTES, (tool.name, size)
+
+
+def test_remember_distinguishes_applicability_dates_from_its_write_time():
+    tool = next(tool for tool in _served_tools() if tool.name == 'remember')
+    description = tool.input_schema['properties']['content']['description'].lower()
+    assert 'future' in description and 'write time' in description
+    assert 'only when the decision predates' not in description
+
+
+def test_fetch_stats_states_the_filter_defaults_an_agent_needs_without_browse():
+    """An agent can load fetch_stats alone, so its filters must say what an omitted state counts."""
+    tool = next(tool for tool in _served_tools() if tool.name == 'fetch_stats')
+    description = tool.input_schema['properties']['filters']['description']
+    assert '`state` defaults to `current`' in description and '`all`' in description
+
+
+def test_every_workspaces_argument_offers_the_same_choices_null_included():
+    """One shared definition serves each tool's `workspaces`, so a choice means the same everywhere."""
+    holders = {tool.name: tool.input_schema['properties']['workspaces']
+               for tool in _served_tools() if 'workspaces' in tool.input_schema['properties']}
+    assert set(holders) == {'browse', 'explore_link', 'fetch_stats', 'inspect', 'recall'}
+    choices = {json.dumps(spec['anyOf'], sort_keys=True) for spec in holders.values()}
+    assert len(choices) == 1 and {'type': 'null'} in holders['recall']['anyOf']
+    assert all('null' in spec['description'] for spec in holders.values())
+
+
+def test_a_null_workspace_choice_arrives_as_the_requests_own_workspace():
+    from mcp.client import Client
+    from mcp.server.mcpserver import MCPServer
+
+    app = MCPServer('workspaces-probe')
+    received = []
+
+    @app.tool()
+    def probe(workspaces: Workspaces = 'current') -> dict:
+        received.append(workspaces)
+        return {}
+
+    async def call_each():
+        async with Client(app, read_timeout_seconds=5) as client:
+            for choice in (None, 'current', 'all', ['docs']):
+                assert not (await client.call_tool('probe', {'workspaces': choice})).is_error, choice
+
+    asyncio.run(call_each())
+    assert received == ['current', 'current', 'all', ['docs']]
 
 
 def _properties(schema: dict):

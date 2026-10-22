@@ -206,18 +206,31 @@ def render_inspection_markdown(payload: dict) -> str:
         ]
         context = payload.get('context') or {}
         siblings = context.get('siblings') or []
-        parent = (context.get('parent') or {}).get('content')
-        if parent or siblings:
+        # A preview cut to nothing still exists, so test for the block, not its text.
+        parent = context.get('parent') if 'content' in (context.get('parent') or {}) else None
+        if parent is not None or siblings:
             lines += ['', f"## Current source context ({term.count(len(siblings), 'sibling')})"]
-            if parent:
-                lines += ['', parent[:600]]
+            if parent is not None:
+                lines += ['', _context_preview(parent, 600)]
             for sibling in siblings:
                 label = sibling.get('section_path') or sibling.get('passage_ordinal')
                 lines.append(
                     f"- `{shown(sibling.get('id'))}` ({label}): "
-                    f"{(sibling.get('content') or '')[:160]}"
+                    f"{_context_preview(sibling, 160)}"
                 )
     return '\n'.join(lines) + '\n'
+
+
+def _context_preview(block: dict, limit: int) -> str:
+    """A context preview within the command line's own allowance, saying when text is left out."""
+    from daecore.documents.excerpts import bounded_prefix
+
+    content = block.get('content') or ''
+    text = bounded_prefix(content, limit)
+    if block.get('shortened') or text != content:
+        note = f"_(shortened from {block.get('original_chars', len(content))} characters)_"
+        text = f'{text} {note}' if text else note
+    return text
 
 
 __all__ = ['render_inspection_markdown']

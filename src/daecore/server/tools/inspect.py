@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Sequence
-from typing import Annotated, Literal
+from typing import Annotated
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
@@ -18,13 +18,13 @@ from daecore.server.notices import tool_notices
 from daecore.server.packets import InspectionPacket, inspection_result
 from daecore.server.rendering import ReplyView, reply_view
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import InspectSection
+from daecore.server.tools._arguments import InspectSection, Workspaces
 
 logger = logging.getLogger(__name__)
 # A prefix several visible records share: the error names each exactly.
 _AMBIGUOUS_ACTION = 'call inspect again with one of the ids the error names'
 # Codes of a read Daecore failed, not one the agent must change.
-_DAECORE_FAILURES = frozenset({'inspection_unavailable', 'inspection_invalid'})
+_DAECORE_FAILURES = frozenset({'inspection_unavailable', 'inspection_invalid', 'memory_store_integrity'})
 
 
 @mcp_tool_guard('inspect', breach_check=True)
@@ -54,10 +54,10 @@ def inspect(
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
     ))] = False,
-    workspaces: Annotated[Literal['current', 'all'] | list[str], Field(description=(
-        'With links only: whose documents count, `current` (default: the request\'s own workspace, which the '
-        'reply names in `workspace`), `all`, or a list of exact workspace names. Broaden only for a reason in '
-        'the task; an empty result alone is not one.'
+    workspaces: Annotated[Workspaces, Field(description=(
+        'With links only: whose documents count, `current` or null (default: the request\'s own workspace, '
+        'which the reply names in `workspace`), `all`, or a list of exact workspace names. Broaden only for a '
+        'reason in the task; an empty result alone is not one.'
     ))] = 'current',
     ctx: Context | None = None,
 ) -> InspectionPacket:
@@ -95,6 +95,7 @@ def inspect(
     """
 
     from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.evidence_inspection import (
         DocumentTextUnavailable,
         InvalidContinuation,
@@ -164,6 +165,11 @@ def inspect(
         hits = 0
     except RetrievalContractError as exc:
         failure = ('inspection_invalid', str(exc), 'run daecore doctor')
+        hits = 0
+    except MemoryStoreIntegrityError:
+        if not read_posture.active():
+            logger.exception('inspect memory history is unreadable')
+        failure = ('memory_store_integrity', 'Stored memory history could not be read.', 'run daecore doctor')
         hits = 0
     elapsed_ms = (time.perf_counter() - t0) * 1000
     if failure is None:

@@ -5,7 +5,8 @@ one ``next`` line naming the ``browse`` call that searches each record's own
 text for the query's terms: its identifiers and distinctive spellings, else
 its longest topic words. The line reports a limit of this one result. It keeps
 the request's workspaces and date bounds, reads no session state and never
-follows a confident result.
+follows a confident result, nor results from a profile without a reranker,
+whose unconfirmed ranking is its normal state.
 """
 from __future__ import annotations
 

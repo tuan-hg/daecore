@@ -43,3 +43,21 @@ def test_every_phase_runs_and_any_failure_fails_the_run(monkeypatch, tmp_path, c
     assert [command[command.index('--basetemp') + 1] for command in commands] == [
         str(base / name) for name in ('main', 'eval', 'perf')]
     assert 'main: failed (exit 1)' in capsys.readouterr().out
+
+
+def test_relative_basetemp_is_resolved_before_changing_the_child_directory(monkeypatch, tmp_path) -> None:
+    runner = _load_runner()
+    monkeypatch.chdir(tmp_path)
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner.subprocess, 'run', run)
+    assert runner.main(['--basetemp', 'audit-run']) == 0
+    assert (tmp_path / 'audit-run').is_dir()
+    for (command, options), phase in zip(calls, ('main', 'eval', 'perf'), strict=True):
+        supplied = Path(command[command.index('--basetemp') + 1])
+        actual = supplied if supplied.is_absolute() else options['cwd'] / supplied
+        assert actual == tmp_path / 'audit-run' / phase

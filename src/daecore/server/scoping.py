@@ -125,7 +125,7 @@ def enabled_workspace_names(registry) -> tuple[str, ...]:
 def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWorkspaceSelection:
     """Resolve exact public names; current/all never borrow another request's scope."""
 
-    from daecore.workspace.scope import display_label
+    from daecore.workspace.scope import display_label, named_workspaces
 
     if workspaces == 'current':
         return current_selection(resolve_request_workspace(cwd))
@@ -141,13 +141,14 @@ def resolve_workspace_selection(workspaces='current', *, cwd=None) -> CorpusWork
         raise ValueError('workspace names must not repeat')
     ids = []
     # A refusal names the list position, never the text sent, and the names that would work.
-    enabled = ', '.join(enabled_workspace_names(registry)) or 'none'
+    enabled = named_workspaces(enabled_workspace_names(registry))
     for index, name in enumerate(workspaces):
         field = f'workspaces[{index}]'
         matches = [entry for entry in registry.workspaces
                    if entry.display_name == name or display_label(entry, registry) == name]
         if len(matches) > 1:
-            raise ValueError(f'{field} names more than one workspace; use an exact public name: {enabled}')
+            exact = named_workspaces(tuple(sorted(display_label(entry, registry) for entry in matches)))
+            raise ValueError(f'{field} names more than one workspace; use an exact public name: {exact}')
         if not matches:
             raise ValueError(f'{field} names no workspace; enabled workspaces: {enabled}')
         if matches[0].disabled:
