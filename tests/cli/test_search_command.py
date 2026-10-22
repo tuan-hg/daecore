@@ -100,9 +100,13 @@ def test_inspection_renders_retained_predecessors(tmp_path, canonical_store_auth
         prior = store.remember('Original wording.', now=at).record
         winner = store.remember('Corrected wording.', now=at + timedelta(seconds=1)).record
         supersede_record(store, prior.id, winner=winner, reason='Corrected.', now=at + timedelta(seconds=2))
-        rendered = render_inspection_markdown(inspect_evidence(winner.id, store=store))
+        payload = inspect_evidence(winner.id, store=store)
+    rendered = render_inspection_markdown(payload)
     assert 'predecessor' in rendered and 'invalid_at' in rendered
     assert '2026-01-01T00:00:02' in rendered
+    # The lifecycle section says why the memory is in its state.
+    for key in ('attention_reason', 'tier_reason', 'basis_reason'):
+        assert f"- {payload['lifecycle'][key]}\n" in rendered
 
 
 def _search_response(request):

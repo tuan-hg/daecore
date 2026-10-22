@@ -129,7 +129,8 @@ def render_inspection_markdown(payload: dict) -> str:
                 f"(`{shown(lifecycle.get('basis_event_id'))}`)",
                 f"- policy: `{lifecycle.get('policy_id')}`",
                 '',
-                lifecycle.get('reason') or '',
+                *(f'- {lifecycle[key]}' for key in ('attention_reason', 'tier_reason', 'basis_reason')
+                  if lifecycle.get(key)),
                 '',
             ]
         delivered = payload.get('delivered_queries') or {}

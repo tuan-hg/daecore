@@ -143,7 +143,7 @@ def _shown_text(text: str | None, limit: int) -> dict[str, Any]:
     return {'content': bounded_prefix(text, limit), 'shortened': True, 'original_chars': len(text)}
 
 
-def _lifecycle_payload(record: MemoryRecord, *, now, state, show=None) -> dict[str, Any] | None:
+def _lifecycle_payload(record: MemoryRecord, *, now, state) -> dict[str, Any] | None:
     """The derived lifecycle state with the exact evidence behind it.
 
     The record is stamped from ``state``, the one event-derived lifecycle,
@@ -151,36 +151,26 @@ def _lifecycle_payload(record: MemoryRecord, *, now, state, show=None) -> dict[s
     it plus the clock — never a separate authority. ``basis_event_*`` names
     the exact qualifying event the current deadline runs from, so the
     derivation is inspectable rather than asserted. Its fields keep their
-    stored form; ``show`` renders the times its sentences name, canonically
-    by default.
+    stored form, and its sentences name the fields that hold their times
+    rather than repeating them, so every reader shows each time once.
     """
     if record.tier_mode is None:
         return None
-    render = show or format_time
-
-    def shown(value):
-        return None if value is None else render(value)
-
     tier = record.effective_tier(now)
     attention = record.attention_state(now)
-    boundary = shown(record.dormant_at)
-    inspected_at = shown(now)
     if attention is None:
         attention_reason = 'no owned-memory attention lifecycle applies'
     elif attention.value == 'active':
         attention_reason = (
-            f'active at {inspected_at}: inspection time is before the stored '
-            f'dormancy boundary {boundary}'
+            'active: inspection time is before the stored dormancy boundary (dormant_at)'
         )
     else:
         attention_reason = (
-            f'dormant at {inspected_at}: inspection time is on or after the '
-            f'stored dormancy boundary {boundary}'
+            'dormant: inspection time is on or after the stored dormancy boundary (dormant_at)'
         )
     if record.auto_long_until is not None and now < record.auto_long_until:
         tier_reason = (
-            'long-term automatically through '
-            f'{shown(record.auto_long_until)} from recurring delivery evidence'
+            'long-term automatically through auto_long_until, from recurring delivery evidence'
         )
     elif attention is not None and attention.value == 'dormant':
         tier_reason = (
@@ -208,8 +198,7 @@ def _lifecycle_payload(record: MemoryRecord, *, now, state, show=None) -> dict[s
         'tier_reason': tier_reason,
         'basis_reason': (
             'latest qualifying lifecycle anchor is '
-            f'{record.dormancy_basis_event_type} at '
-            f'{shown(record.dormancy_basis_event_at)}'
+            f'{record.dormancy_basis_event_type} (basis_event_at)'
         ),
     }
 
@@ -430,7 +419,7 @@ def _inspect_store_record(
     }
     payload['annotations'] = _annotations_payload(record)
     if owned:
-        payload['lifecycle'] = _lifecycle_payload(record, now=now, state=state, show=show)
+        payload['lifecycle'] = _lifecycle_payload(record, now=now, state=state)
         payload['delivered_queries'] = _delivered_queries_payload(store, record.id)
         priors = sorted(store.predecessors_of(record.id), key=lambda r: r.id)
         payload['lineage'] = _lineage_payload(store, record, priors)

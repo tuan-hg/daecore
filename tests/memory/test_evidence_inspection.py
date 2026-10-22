@@ -1,6 +1,7 @@
 """Evidence-inspection core: owned lineage, corpus occurrence, stale refusal."""
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -118,7 +119,11 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
     assert 'short-term automatically' in lifecycle['tier_reason']
     # Promotion counts UTC days, whatever calendar shows the times.
     assert 'distinct UTC day(s)' in lifecycle['tier_reason']
-    assert 'created' in lifecycle['basis_reason']
+    # The sentences name the fields holding their times, so every reader shows each time once, in its field.
+    assert lifecycle['attention_reason'].endswith('(dormant_at)')
+    assert lifecycle['basis_reason'] == 'latest qualifying lifecycle anchor is created (basis_event_at)'
+    assert not any(re.search(r'\d{4}-\d{2}-\d{2}', lifecycle[key])
+                   for key in ('attention_reason', 'tier_reason', 'basis_reason'))
     assert payload['delivered_queries'] == {
         'total': 0,
         'returned': 0,
