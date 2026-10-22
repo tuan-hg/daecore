@@ -255,11 +255,32 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
     metadata = shown['record']['metadata']
     assert (metadata['_sac_correction']['at'], metadata['_sac_first_recorded']['corr_prior'],
             metadata['authors'][0]['at'], metadata['_daecore_imported_at'], metadata['_daecore_source_written_at'],
-            *metadata['continuity_provenance'].values()) == (evening,) * 7
-    assert metadata['_daecore_parser_date'] == '2026-10-22T02:52:00Z'
+            *metadata['continuity_provenance'].values(), metadata['_daecore_parser_date']) == (evening,) * 8
     assert cmd_search(_args(query=None, inspect=record.id)) == 0
     rendered = capsys.readouterr().out
     assert f'- `{evening}` `created`' in rendered and 'first seen 2026-10-01T07:00:00-05:00' in rendered
+
+
+def test_a_passage_inspection_shows_a_source_timestamp_in_local_time(monkeypatch, capsys):
+    from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
+
+    _evening(monkeypatch)
+    passage = 'corp_' + 'c' * 64
+    inspection = {
+        'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection', 'id': passage,
+        'lane': 'source_projection', 'lineage_note': 'Source passages have no lineage.', 'context': {'siblings': []},
+        'occurrence': {
+            'source': 'docs', 'source_path': 'docs/guide.md', 'section_path': 'Guide', 'corpus_state': 'live',
+            'workspace_id': 'ws', 'identities': {}, 'content_types': [], 'classifier_version': None,
+            'content': 'The passage.', 'date': '2026-10-22T02:52:00Z', 'corpus_date': '2026-10-21',
+        },
+    }
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
+                        lambda request: RetrievalResponse.success_inspection(request, inspection))
+    assert cmd_search(_args(query=None, inspect=passage, json=True)) == 0
+    occurrence = json.loads(capsys.readouterr().out)['inspection']['occurrence']
+    # The timestamp is stored only as its UTC instant; the date known only to the day stays as written.
+    assert (occurrence['date'], occurrence['corpus_date']) == ('2026-10-21T21:52:00-05:00', '2026-10-21')
 
 
 @pytest.mark.parametrize(

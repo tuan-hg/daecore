@@ -10,7 +10,8 @@ from daecore.cli import data
 # ``search --json`` is the daemon's retrieval response with its times in local time, so it carries its
 # own version, not the protocol's.
 SEARCH_JSON_SCHEMA_VERSION = 8
-# The instants an inspection carries; a passage's own dates and a record's stored metadata stay as written.
+# The times an inspection shows locally, a passage's dates included; a date known only to the day names no
+# offset and stays as written.
 INSPECTION_TIMES = (
     ('record', 'created_at'), ('record', 'first_recorded_at'), ('record', 'updated_at'),
     ('record', 'invalid_at'), ('record', 'citations', '[]', 'at'),
@@ -25,10 +26,11 @@ INSPECTION_TIMES = (
     ('lifecycle', 'last_credited_at'),
     ('lineage', 'predecessors', '[]', 'invalid_at'), ('lineage', 'correction', 'at'),
     ('lineage', 'authors', '[]', 'at'), ('occurrence', 'created_at'), ('occurrence', 'updated_at'),
-    # Stored metadata keeps a source's own stamps as written; these are the times Daecore wrote into it.
+    ('occurrence', 'date'), ('occurrence', 'corpus_date'),
+    # Stored metadata: the times Daecore wrote into it, and the date its parser read from the source.
     ('record', 'metadata', '_sac_correction', 'at'), ('record', 'metadata', '_sac_first_recorded', '*'),
     ('record', 'metadata', 'authors', '[]', 'at'), ('record', 'metadata', '_daecore_imported_at'),
-    ('record', 'metadata', '_daecore_source_written_at'),
+    ('record', 'metadata', '_daecore_source_written_at'), ('record', 'metadata', '_daecore_parser_date'),
     ('record', 'metadata', 'continuity_provenance', 'first_seen_at'),
     ('record', 'metadata', 'continuity_provenance', 'last_seen_at'),
 )

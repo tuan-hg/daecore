@@ -32,10 +32,12 @@ _STATS_SECTIONS = ('attribution', 'classification', 'citations', 'facets', 'link
 _SCORE_FIELDS = ('facet_posteriors', 'facet_confidence', 'classifier_version', 'tau_version',
                  'content_types', 'content_type', 'declared_types', 'declared_by', 'classification')
 _CITATION_FIELDS = ('edge_id', 'target_id', 'source_quote', 'source_span', 'target_quote', 'target_span', 'at')
-# The times Daecore wrote in an inspection view, as key paths; '[]' steps into every list item. A
-# source's own stamps (a passage's dates, a record's stored metadata) are absent, so they stay as written.
-_WRITTEN_TIMES = (
+# The times an inspection view shows locally, as key paths; '[]' steps into every list item and '*' into
+# every mapping value. A source's timestamps are stored only as UTC instants, so a passage's dates show
+# locally too; a date known only to the day names no offset and stays as written.
+_SHOWN_TIMES = (
     ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),
+    ('date',), ('corpus_date',),
     ('citations', '[]', 'at'), ('notes', '[]', 'at'), ('notes', '[]', 'citations', '[]', 'at'),
     ('events', 'rows', '[]', 'created_at'), ('delivered_queries', 'rows', '[]', 'created_at'),
     # The citations an event keeps whole: one since removed, a past note version's, a correction reason's.
@@ -47,10 +49,10 @@ _WRITTEN_TIMES = (
     ('lineage', 'predecessors', '[]', 'invalid_at'), ('lineage', 'archived_notes', '[]', 'at'),
     ('lineage', 'archived_notes', '[]', 'citations', '[]', 'at'),
     ('provenance', 'continuity', 'first_seen_at'), ('provenance', 'continuity', 'last_seen_at'),
-    # Stored metadata keeps a source's own stamps as written; these are the times Daecore wrote into it.
+    # Stored metadata: the times Daecore wrote into it, and the date its parser read from the source.
     ('provenance', 'metadata', '_sac_correction', 'at'), ('provenance', 'metadata', '_sac_first_recorded', '*'),
     ('provenance', 'metadata', 'authors', '[]', 'at'), ('provenance', 'metadata', '_daecore_imported_at'),
-    ('provenance', 'metadata', '_daecore_source_written_at'),
+    ('provenance', 'metadata', '_daecore_source_written_at'), ('provenance', 'metadata', '_daecore_parser_date'),
     ('provenance', 'metadata', 'continuity_provenance', 'first_seen_at'),
     ('provenance', 'metadata', 'continuity_provenance', 'last_seen_at'),
 )
@@ -474,9 +476,9 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
             view['continuation'] = payload['continuation']
         return _result(packet, view, DocumentPageView)
     if 'record' in payload:
-        return _result(packet, shown_times(_memory_view(payload, include, extras, calendar), _WRITTEN_TIMES, calendar),
+        return _result(packet, shown_times(_memory_view(payload, include, extras, calendar), _SHOWN_TIMES, calendar),
                        MemoryInspectionView)
-    return _result(packet, shown_times(_passage_view(payload, include, extras), _WRITTEN_TIMES, calendar),
+    return _result(packet, shown_times(_passage_view(payload, include, extras), _SHOWN_TIMES, calendar),
                    PassageInspectionView)
 
 

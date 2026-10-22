@@ -60,9 +60,9 @@ Use `id_prefix` to select `mem_` owned memory, `imp_` imported memory or `corp_`
 source passages. Browse and statistics take it inside `filters`; recall takes
 it at the top level. The same placement applies to `recorded_from` and
 `recorded_to`, which are inclusive calendar days in the machine's local time,
-from 1601-01-03 through 9999-12-28. Times Daecore wrote show in local time to
-the second, with the offset in force at that moment; a date a source wrote
-shows as written.
+from 1601-01-03 through 9999-12-28. Times show in local time to the second,
+with the offset in force at that moment, a source's timestamps included; a
+date written without a time shows as written.
 
 Read `recorded_at` together with `time_basis`: owned memory uses when it was
 saved, imported memory its section's source write time (`source_written`), and

@@ -199,9 +199,9 @@ def resource_capabilities() -> str:
         "posture_semantics": catalog.pop("posture_semantics"),
         "health_scope": catalog.pop("health_scope"),
         "times": (
-            "Times Daecore wrote show this machine's local time with the offset then in force, to the "
-            "second; YYYY-MM-DD filters select local calendar days, 1601-01-03 through 9999-12-28; times "
-            "and dates a source wrote show as written; everything is stored in UTC."
+            "Times show this machine's local time with the offset then in force, to the second, a "
+            "source's timestamps included; a date written without a time shows as written; YYYY-MM-DD "
+            "filters select local calendar days, 1601-01-03 through 9999-12-28; everything is stored in UTC."
         ),
         "constitution_identity": constitution_identity(),
         # The instruction block carries only the constitution's procedure; a host
