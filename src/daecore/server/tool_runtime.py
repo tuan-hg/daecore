@@ -46,6 +46,8 @@ _ACTIVE_TIMED_WORKERS = 0
 # The longest post-timeout grace: within the 1e6-second wait Daecore supports
 # on every platform.
 _LONGEST_GRACE_SEC = 999_985.0
+# How long a due hard exit waits for its own diagnostic record.
+_EXIT_RECORD_WAIT_SEC = 1.0
 
 _TOOL_REQUEST: ContextVar[tuple[float, float] | None] = ContextVar(
     'daecore_tool_request', default=None,
@@ -91,13 +93,15 @@ def mcp_tool_guard(
                 audit.frozen = read_posture.active()
             ctx = _extract_ctx(args, kwargs)
             frozen = read_posture.current()
-            frozen_reply = None
+            reply = None
 
-            def finalize_frozen(result):
-                nonlocal frozen_reply
+            def finalize(result):
+                # Checking the packet and producing its one JSON body are the call's work too, so
+                # the timed worker does them under the call's deadline, before its slot is released.
+                nonlocal reply
                 if isinstance(result, PendingToolResult):
                     result.validate(fn)
-                    frozen_reply = result.serialize(started)
+                    reply = result.serialize(started)
                 return result
 
             mutating = tool_name in write_audit_tools()
@@ -116,10 +120,12 @@ def mcp_tool_guard(
                     execute,
                     breach_check=breach_check,
                     content_readiness=content_readiness,
-                    finalize=finalize_frozen if frozen is not None else None,
+                    finalize=finalize,
                 )
-                if frozen is None and isinstance(result, PendingToolResult):
-                    result.validate(fn)
+                if frozen is not None and isinstance(result, PendingToolResult):
+                    # The final live proof already ran in the timed worker. Never queue a second,
+                    # unbounded wait.
+                    frozen.admit(tool_name)
                 try:
                     outcome = tool_audit.result_outcome(result)
                 except Exception:  # noqa: BLE001 - observability cannot alter a completed tool result
@@ -138,18 +144,6 @@ def mcp_tool_guard(
                 tool_audit.record_call(tool_name, outcome, (time.perf_counter() - started) * 1000)
             if not isinstance(result, PendingToolResult):
                 return result
-            try:
-                if frozen is None:
-                    reply = result.serialize(started)
-                else:
-                    # Serialization and the final live proof already ran in
-                    # the timed worker. Never queue a second, unbounded wait.
-                    frozen.admit(tool_name)
-                    reply = frozen_reply
-            except BaseException as exc:
-                if audit is not None:
-                    audit.failed(exc)
-                raise
             if audit is not None:
                 # Only a reply that exists reports its packet's outcome.
                 audit.outcome = result.packet['outcome']
@@ -185,7 +179,8 @@ def run_mcp_tool[T](
 
     Every registered public tool passes through this guard, so the rate
     limiter below applies to the whole public surface by construction —
-    no tool body carries its own enforcement call.
+    no tool body carries its own enforcement call. ``finalize`` prepares the
+    reply of a body that finished in time, in the same worker and deadline.
     """
     _enforce_public_tool_rate_limit(tool_name, ctx)
     # Resolved before any worker runs: a timed-out body may hold the import lock.
@@ -221,7 +216,11 @@ def run_mcp_tool[T](
         if now >= deadline_started + timeout_sec:
             raise call.deadline_error()
         execution_started_at.append(time.perf_counter())
-        return fn()
+        result = fn()
+        if finalize is None:
+            return result
+        call.check_complete()
+        return finalize(result)
 
     def _run_guarded() -> T:
         from daecore.inference.execution import inference_request
@@ -259,7 +258,7 @@ def run_mcp_tool[T](
             raise _operation_refusal_error(exc) from exc
 
     try:
-        call.start(_run_body if frozen is not None else _run_guarded, frozen=frozen, finalize=finalize)
+        call.start(_run_body if frozen is not None else _run_guarded, frozen=frozen)
         try:
             return call.result()
         except Exception as exc:
@@ -311,20 +310,20 @@ class _TimedExecution:
     def deadline_error(self) -> ToolDeadlineExceeded:
         return ToolDeadlineExceeded(self.timeout_sec, (time.perf_counter() - self.started) * 1000)
 
-    def observe_timeout(self, error: ToolDeadlineExceeded, grace: float | None) -> None:
+    def observe_timeout(self, error: ToolDeadlineExceeded, grace: float | None, *, active: int | None = None) -> None:
         _runtime_observation(self.name, self.client_id, 'timed_out', timeout_sec=self.timeout_sec,
                              elapsed_ms=error.elapsed_ms, hard_exit_after_sec=grace,
-                             active_timed_workers=_active_worker_count())
+                             active_timed_workers=_active_worker_count() if active is None else active)
 
     def check_complete(self) -> None:
-        # Called after the worker's final steps (including proof and serialization
-        # for frozen reads).
+        # Called before a finished body's reply is prepared, so a late read is
+        # never serialized, and again after the worker's final steps.
         # A delayed waiter alone cannot invalidate timely work. Completed writes
         # retain their durable outcome and retry identity.
         if self.name not in write_audit_tools() and self.remaining() <= 0:
             raise self.deadline_error()
 
-    def start(self, fn: Callable[[], _T], *, frozen=None, finalize=None) -> None:
+    def start(self, fn: Callable[[], _T], *, frozen=None) -> None:
         if self.remaining() <= 0:
             error = self.deadline_error()
             self.observe_timeout(error, None)
@@ -335,7 +334,7 @@ class _TimedExecution:
         try:
             if frozen is not None:
                 # Keep the snapshot's actual future: no second worker may hide queued cancellation.
-                self.future = frozen.submit(self.name, fn, finalize=finalize, deadline=self.deadline,
+                self.future = frozen.submit(self.name, fn, deadline=self.deadline,
                                              check_complete=self.check_complete)
             else:
                 transport = 'http' if self.name.startswith('/') else 'mcp'
@@ -366,12 +365,14 @@ class _TimedExecution:
         error = self.deadline_error()
         cancelled = self.future.cancel()
         grace = None if cancelled else _resolve_timeout_hard_exit_seconds()
-        self.observe_timeout(error, grace)
+        active = _active_worker_count()
         self.shutdown()
+        # Contain before recording: a record that stalls must never leave a running body unbounded.
         if cancelled:
             _release_worker_slot()
         else:
             _contain_running_body(self.future, self.name, self.client_id, self.execution_started_at, grace)
+        self.observe_timeout(error, grace, active=active)
         return error
 
     def result(self):
@@ -628,7 +629,7 @@ def _contain_running_body(
             return
         try:
             if not frozen:
-                _runtime_observation(tool_name, client_id, 'hard_exit', hard_exit_after_sec=hard_exit_after_sec)
+                _record_before_exit(tool_name, client_id, hard_exit_after_sec)
         finally:
             if future.done():
                 _settle(future)
@@ -657,6 +658,17 @@ def _contain_running_body(
         # Allocation, callback registration and thread startup are one setup
         # boundary. A body already ended can settle; a live body must exit.
         _exit_if_running()
+
+
+def _record_before_exit(tool_name: str, client_id: str, hard_exit_after_sec: float) -> None:
+    """Record the coming exit, waiting at most ``_EXIT_RECORD_WAIT_SEC``: a stalled write never postpones it."""
+    recorder = threading.Thread(
+        target=_runtime_observation, args=(tool_name, client_id, 'hard_exit'),
+        kwargs={'hard_exit_after_sec': hard_exit_after_sec},
+        name='daecore-hard-exit-record', daemon=True,
+    )
+    recorder.start()
+    recorder.join(_EXIT_RECORD_WAIT_SEC)
 
 
 def _hard_exit(code: int) -> None:

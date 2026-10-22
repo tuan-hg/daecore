@@ -182,8 +182,10 @@ def emit_call_audit(audit: CallAudit, ctx: Any | None, *, result: Any, failure: 
             from daecore.observability.rolling import record_write_attribution
 
             record_write_attribution(row['requester'], row['attribution_source'])
-    except Exception:  # noqa: BLE001 — audit failure cannot surface to the caller
-        pass
+    except Exception:  # noqa: BLE001 — audit failure cannot surface to the caller; health counts it
+        from daecore.observability.rolling import FAULTS
+
+        FAULTS.record('call_audit:failed')
 
 
 def result_outcome(result: Any) -> str:

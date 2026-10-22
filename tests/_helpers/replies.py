@@ -52,4 +52,11 @@ def rendered(result) -> dict:
     return json.loads(result.content[0].text)
 
 
-__all__ = ['internal_packet', 'record_serializations', 'rendered', 'serialized', 'shown_packet']
+def run_tool_inline(_name, _ctx, fn, *, finalize=None, **_gates):
+    """Stands in for ``tool_runtime.run_mcp_tool`` without its worker, deadline or gates:
+    the body, then the reply the guard prepares from it, as the timed worker would."""
+    result = fn()
+    return result if finalize is None else finalize(result)
+
+
+__all__ = ['internal_packet', 'record_serializations', 'rendered', 'run_tool_inline', 'serialized', 'shown_packet']

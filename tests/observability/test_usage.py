@@ -157,6 +157,19 @@ def test_busy_writer_and_frozen_audit_do_not_count_or_change_reply(tmp_path, mon
     assert not (tmp_path / 'mcp_events.jsonl').exists()
 
 
+def test_a_call_the_counts_could_not_record_counts_as_a_fault(tmp_path, monkeypatch):
+    from daecore.observability import rolling
+
+    monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+    _call(tmp_path, duration_ms=float('nan'))
+    _call(tmp_path)
+    with sqlite3.connect(tmp_path / usage.FILENAME) as lock:
+        lock.execute('BEGIN IMMEDIATE')
+        _call(tmp_path)
+    assert usage.read_usage(tmp_path)['all_time']['calls'] == 1
+    assert rolling.FAULTS.snapshot()['by_kind'] == {'usage:not_recorded': 2}
+
+
 def test_usage_records_no_contents_sessions_or_arguments(tmp_path):
     _call(tmp_path, arguments=['SECRET'], content='SECRET', client_id='PRIVATE SESSION')
     assert b'SECRET' not in (tmp_path / usage.FILENAME).read_bytes()

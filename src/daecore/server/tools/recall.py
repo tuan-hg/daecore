@@ -245,6 +245,8 @@ def recall(
     memory_context = execution.memory_context or {}
     response_channels = execution.response.channels or {}
 
+    import logging
+
     from daecore.retrieval.context_composer import CompositionBudgetExceeded
     from daecore.server.recall_handoff import recall_next
 
@@ -253,12 +255,17 @@ def recall(
     status = (execution.response.selection or {}).get('status')
     # A profile without a reranker always ranks unconfirmed; only its empty result offers the exact search.
     settled = status in ('confident', 'reranker_not_configured')
-    next_step = (None if settled and bundle['items'] else recall_next(
-        query, workspaces=workspaces, id_prefix=request.id_prefix,
-        recorded_from=recorded_from, recorded_to=recorded_to,
-        state=('empty' if not bundle['items'] else
-               'low_confidence' if status == 'low_confidence_best_available' else 'unconfirmed'),
-    ))
+    try:
+        next_step = (None if settled and bundle['items'] else recall_next(
+            query, workspaces=workspaces, id_prefix=request.id_prefix,
+            recorded_from=recorded_from, recorded_to=recorded_to,
+            state=('empty' if not bundle['items'] else
+                   'low_confidence' if status == 'low_confidence_best_available' else 'unconfirmed'),
+        ))
+    except Exception:  # noqa: BLE001 - the composed evidence stands without its optional suggestion
+        if not read_posture.active():
+            logging.getLogger(__name__).exception('recall next step could not be built')
+        next_step = None
     try:
         packet = recall_packet(
             response=execution.response, bundle=bundle,

@@ -10,6 +10,7 @@ import pytest
 from mcp.shared.exceptions import MCPError
 
 from daecore.server.tool_codes import MCP_TOOL_OPERATION_REFUSED_ERROR_CODE
+from tests._helpers.replies import run_tool_inline
 
 
 @pytest.fixture(autouse=True)
@@ -72,7 +73,7 @@ def test_guarded_write_tool_leaves_one_completed_row(tmp_path, monkeypatch, unsc
     from daecore.server import tool_runtime
 
     monkeypatch.setattr(
-        tool_runtime, 'run_mcp_tool', lambda name, ctx, fn, **kw: fn(),
+        tool_runtime, 'run_mcp_tool', run_tool_inline,
     )
 
     @tool_runtime.mcp_tool_guard('remember')
@@ -100,7 +101,7 @@ def test_guarded_write_tool_records_the_error_outcome_and_reraises(
     from daecore.server import tool_runtime
 
     monkeypatch.setattr(
-        tool_runtime, 'run_mcp_tool', lambda name, ctx, fn, **kw: fn(),
+        tool_runtime, 'run_mcp_tool', run_tool_inline,
     )
 
     @tool_runtime.mcp_tool_guard('supersede_memory')
@@ -130,7 +131,7 @@ def test_an_exception_answered_as_an_error_reply_keeps_its_class(tmp_path, monke
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.server import tool_runtime
 
-    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda name, ctx, fn, **kw: fn())
+    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', run_tool_inline)
 
     @tool_runtime.mcp_tool_guard('recall')
     def recall(query: str, ctx=None) -> str:
@@ -147,7 +148,7 @@ def test_a_reply_that_fails_to_serialize_is_not_recorded_as_served(tmp_path, mon
     from daecore.server import tool_runtime
     from daecore.server.packets import PendingToolResult
 
-    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda name, ctx, fn, **kw: fn())
+    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', run_tool_inline)
 
     @tool_runtime.mcp_tool_guard('recall')
     def recall(query: str, ctx=None) -> dict:
@@ -190,7 +191,7 @@ def test_read_tools_write_a_read_audit_row(tmp_path, monkeypatch, unscreened) ->
     from daecore.server import tool_runtime
 
     monkeypatch.setattr(
-        tool_runtime, 'run_mcp_tool', lambda name, ctx, fn, **kw: fn(),
+        tool_runtime, 'run_mcp_tool', run_tool_inline,
     )
 
     @tool_runtime.mcp_tool_guard('recall')

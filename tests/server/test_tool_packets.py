@@ -16,7 +16,7 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.packets import InspectionPacket, RememberPacket
 from daecore.server.rendering import SOURCE_EVIDENCE_LINE, ReplyView
 from tests._helpers.evidence_ids import corp_ref, imp_ref, mem_ref, shown, stored
-from tests._helpers.replies import serialized
+from tests._helpers.replies import run_tool_inline, serialized
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 ENVELOPE = {'tool', 'duration_ms', 'outcome', 'ok'}
@@ -1206,7 +1206,7 @@ def test_tool_guard_rejects_a_malformed_package_before_delivery(harness, monkeyp
     from daecore.server import tool_runtime
     from daecore.server.packets import PendingToolResult, envelope
 
-    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda _name, _ctx, fn, **_kwargs: fn())
+    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', run_tool_inline)
 
     @tool_runtime.mcp_tool_guard('inspect')
     def broken() -> InspectionPacket:

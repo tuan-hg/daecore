@@ -321,6 +321,35 @@ def test_event_log_write_failure_is_best_effort(
     ) is False
     assert 'event_log: append failed' in capsys.readouterr().err
 
+
+@pytest.mark.parametrize('case', ['write_failed', 'rejected', 'withheld', 'observing'])
+def test_only_a_genuinely_lost_event_counts_as_a_fault(tmp_path, monkeypatch, case) -> None:
+    from contextlib import contextmanager
+
+    from daecore import read_posture
+    from daecore.observability import event_log, rolling
+
+    monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+    if case == 'write_failed':
+        def _fail(*_args, **_kwargs):
+            raise OSError('disk unavailable')
+
+        monkeypatch.setattr(event_log, 'append_with_rotation', _fail)
+    elif case == 'withheld':
+        @contextmanager
+        def _withheld():
+            yield False
+
+        monkeypatch.setattr('daecore.operations.context.diagnostic_log_write', _withheld)
+    kind = 'read_audit_typo' if case == 'rejected' else 'read_audit'
+    with read_posture.observation_read(case == 'observing'):
+        assert event_log.append_event(tmp_path / 'mcp_events.jsonl', kind, 'info',
+                                      tool='recall', records_read=0, duration_ms=1.0) is False
+    assert not (tmp_path / 'mcp_events.jsonl').exists()
+    lost = {'write_failed': {'event_log:write_failed': 1}, 'rejected': {'event_log:rejected': 1}}
+    assert rolling.FAULTS.snapshot()['by_kind'] == lost.get(case, {})
+
+
 def test_query_log_validates_entries_before_append(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
     _pin_telemetry_key()

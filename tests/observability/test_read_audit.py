@@ -60,6 +60,24 @@ def test_read_audit_event_has_a_sane_size_bound(tmp_path, monkeypatch):
     assert 50 <= size <= 500
 
 
+def test_a_call_audit_row_that_cannot_be_built_counts_as_a_fault(tmp_path, monkeypatch):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    from daecore.observability import rolling
+    from daecore.server import tool_audit
+
+    monkeypatch.setattr(rolling, "FAULTS", rolling.FaultWindow())
+
+    def unreadable(_ctx):
+        raise RuntimeError("attribution unavailable")
+
+    monkeypatch.setattr(tool_audit, "extract_agent_attribution", unreadable)
+    tool_audit.emit_call_audit(tool_audit.CallAudit("recall", {}), None, result=None, failure=None,
+                               duration_ms=1.0, registered=True)
+
+    assert _read_mcp_events(tmp_path) == []
+    assert rolling.FAULTS.snapshot()["by_kind"] == {"call_audit:failed": 1}
+
+
 def test_read_audit_rotation_preserves_recent_events(tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     from daecore.observability.event_log import _MCP_EVENTS

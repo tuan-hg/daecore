@@ -221,6 +221,64 @@ def test_completed_read_uses_worker_completion_time_and_never_serializes_late(mo
     assert tool_runtime.run_mcp_tool('health', None, lambda: 'healthy') == 'healthy'
 
 
+@pytest.mark.parametrize('stage', ['validate', 'serialize'])
+def test_preparing_a_reply_counts_against_the_deadline_and_holds_the_worker_slot(monkeypatch, tmp_path, stage):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 1.0)
+    monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '5')
+    exits = []
+    monkeypatch.setattr(os, '_exit', exits.append)
+    entered, release = threading.Event(), threading.Event()
+
+    def stall(*_args):
+        entered.set()
+        assert release.wait(3)
+
+    if stage == 'validate':
+        validate = PendingToolResult.validate
+
+        def slow_validate(self, function):
+            stall()
+            validate(self, function)
+
+        monkeypatch.setattr(PendingToolResult, 'validate', slow_validate)
+
+    @tool_runtime.mcp_tool_guard('recall')
+    def read() -> RememberPacket:
+        return PendingToolResult(envelope('recall', outcome='served', duration_ms=0),
+                                 on_serialized=stall if stage == 'serialize' else None)
+
+    try:
+        with pytest.raises(MCPError) as caught:
+            read()
+        assert caught.value.code == MCP_TOOL_TIMEOUT_ERROR_CODE
+        assert entered.is_set()
+        assert tool_runtime._active_worker_count() == 1
+    finally:
+        release.set()
+    _await_released_slots()
+    assert exits == []
+
+
+def test_a_reply_that_cannot_be_prepared_counts_as_the_calls_error(monkeypatch, tmp_path):
+    from daecore.observability import rolling
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(rolling, 'MCP_CALLS', rolling.RollingWindow())
+
+    def broken(_body):
+        raise RuntimeError('the reply could not be prepared')
+
+    @tool_runtime.mcp_tool_guard('recall')
+    def read() -> RememberPacket:
+        return PendingToolResult(envelope('recall', outcome='served', duration_ms=0), on_serialized=broken)
+
+    with pytest.raises(RuntimeError, match='could not be prepared'):
+        read()
+    assert rolling.MCP_CALLS.snapshot()['by_outcome'] == {'error:RuntimeError': 1}
+    _await_released_slots()
+
+
 def test_completed_mutation_keeps_its_committed_outcome_after_deadline(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -391,6 +449,70 @@ def test_timed_out_worker_schedules_hard_exit_when_still_running(monkeypatch, tm
     assert exits == [MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
     events = _events(tmp_path)
     assert any(ev['kind'] == 'mcp_tool_timeout_hard_exit' for ev in events)
+
+
+def test_a_stalled_timeout_record_never_delays_containment(monkeypatch, tmp_path):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 1.0)
+    monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '0.03')
+    exits, errors, release = [], [], threading.Event()
+    monkeypatch.setattr(os, '_exit', exits.append)
+    monkeypatch.setattr(tool_audit, 'emit_timeout', lambda *_args, **_kwargs: release.wait(10))
+
+    @tool_runtime.mcp_tool_guard('recall')
+    def stuck(ctx=None):
+        release.wait(10)
+        return 'too late'
+
+    def call():
+        try:
+            stuck()
+        except MCPError as exc:
+            errors.append(exc.code)
+
+    caller = threading.Thread(target=call, daemon=True)
+    caller.start()
+    try:
+        deadline = time.monotonic() + 3
+        while not exits and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert exits == [MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
+    finally:
+        release.set()
+        caller.join(5)
+    assert errors == [MCP_TOOL_TIMEOUT_ERROR_CODE]
+    _await_released_slots()
+
+
+def test_a_stalled_hard_exit_record_never_postpones_the_exit(monkeypatch, tmp_path):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 1.0)
+    monkeypatch.setenv('DAECORE_MCP_TIMEOUT_HARD_EXIT_SEC', '0.03')
+    exits, release, recording = [], threading.Event(), threading.Event()
+    monkeypatch.setattr(os, '_exit', exits.append)
+
+    def stalled_record(*_args):
+        recording.set()
+        release.wait(10)
+
+    monkeypatch.setattr(tool_audit, 'emit_timeout_hard_exit', stalled_record)
+
+    @tool_runtime.mcp_tool_guard('recall')
+    def stuck(ctx=None):
+        release.wait(10)
+        return 'too late'
+
+    try:
+        with pytest.raises(MCPError):
+            stuck()
+        deadline = time.monotonic() + 3
+        while not exits and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert recording.is_set()
+        assert exits == [MCP_TOOL_TIMEOUT_HARD_EXIT_CODE]
+    finally:
+        release.set()
+    _await_released_slots()
 
 
 @pytest.mark.parametrize('body_ended', [False, True])

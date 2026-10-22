@@ -244,16 +244,17 @@ class FrozenReads:
             self._revoke()
             raise
 
-    def submit(self, tool, operation, *, finalize=None, deadline=None, check_complete=None):
-        """Return the actual snapshot-worker future to the request's deadline owner."""
+    def submit(self, tool, operation, *, deadline=None, check_complete=None):
+        """Return the actual snapshot-worker future to the request's deadline owner.
+
+        ``operation`` includes preparing the reply, so the second check covers the prepared reply.
+        """
         self.admit(tool)
 
         def execute():
             with read_posture.bind(self), inference_request(deadline=deadline):
                 self.check(tool)
                 result = operation()
-                if finalize is not None:
-                    result = finalize(result)
                 self.check(tool)
                 if check_complete is not None:
                     check_complete()

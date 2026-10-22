@@ -8,21 +8,22 @@ import pytest
 from daecore.relay_support import protocol
 from daecore.server import content_access, tool_requests, tool_runtime
 from daecore.server.packets import PendingToolResult, RememberPacket, envelope
+from tests._helpers.replies import run_tool_inline
 
 
 @pytest.mark.parametrize('name,readiness', [('recall', True), ('remember', False)])
-def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, name, readiness):
+def test_request_clock_includes_prewait_scheduling_and_tool_work(monkeypatch, name, readiness):
     clock = [100.0]
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
     monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', {'recall'})
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
-    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda _name, _ctx, fn, **kw: fn())
+    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', run_tool_inline)
     # This measures the request clock around a controlled handler; registered
     # mutation tests exercise the durable coordinator itself.
     monkeypatch.setattr('daecore.server.mutations.run_memory_mutation',
                         lambda function, args, kwargs, **_context: function(*args, **kwargs))
-    # Bookkeeping before serialization counts; the audit row, written once the
-    # reply exists, cannot.
+    # The rolling count and the audit row both follow the reply they
+    # describe, so neither can count in it.
     monkeypatch.setattr('daecore.observability.rolling.record_mcp_call',
                         lambda *args: clock.__setitem__(0, clock[0] + 2))
 
@@ -45,7 +46,7 @@ def test_request_clock_includes_prewait_scheduling_and_bookkeeping(monkeypatch, 
     result = asyncio.run(tool_requests.ToolRequestMiddleware()(
         SimpleNamespace(method='tools/call', params={'name': name, 'arguments': arguments}), invoke,
     ))
-    expected = (7 if readiness else 0) + 5 + 3 + 2
+    expected = (7 if readiness else 0) + 5 + 3
     assert json.loads(result.content[0].text)['duration_ms'] == expected * 1000
 
 
@@ -55,7 +56,7 @@ def test_return_credit_binds_only_the_final_timed_body(monkeypatch):
 
     clock = [100.0]
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
-    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', lambda _name, _ctx, fn, **kw: fn())
+    monkeypatch.setattr(tool_runtime, 'run_mcp_tool', run_tool_inline)
     monkeypatch.setattr('daecore.observability.rolling.record_mcp_call', lambda *args: None)
     write = ResponseWrite()
     bindings = []

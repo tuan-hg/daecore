@@ -66,7 +66,7 @@ def record_usage(home: Path, row: dict) -> None:
         if not math.isfinite(duration) or duration < 0:
             raise ValueError('invalid processing time')
     except (KeyError, TypeError, ValueError) as exc:
-        stderr_note(f'daecore tool usage: recording unavailable ({exception_text.reason(exc)})', bounded=True)
+        _not_recorded(exc)
         return
     with _WRITER_LOCK:
         try:
@@ -76,7 +76,15 @@ def record_usage(home: Path, row: dict) -> None:
                 # Reopen next time rather than reuse a connection in an unknown state.
                 with closing(_writer[1]):
                     _writer = None
-            stderr_note(f'daecore tool usage: recording unavailable ({exception_text.reason(exc)})', bounded=True)
+            _not_recorded(exc)
+
+
+def _not_recorded(exc: BaseException) -> None:
+    """The audit row stands; only its counts are lost, which health's fault window shows."""
+    from daecore.observability.rolling import FAULTS
+
+    stderr_note(f'daecore tool usage: recording unavailable ({exception_text.reason(exc)})', bounded=True)
+    FAULTS.record('usage:not_recorded')
 
 
 def _connection(path: Path) -> sqlite3.Connection:

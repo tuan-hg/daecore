@@ -522,6 +522,32 @@ def test_mcp_reports_rejected_calibration_without_losing_ranked_evidence(fused_r
     assert len(reranker.calls) == 1
 
 
+def test_a_failing_browse_suggestion_leaves_the_composed_evidence_whole(fused_recall, monkeypatch, caplog):
+    from daecore.retrieval.prefix_selection import CalibrationRejectedError
+    from daecore.server import recall_handoff
+
+    srv, reranker = fused_recall()
+    _qualify_test_reranker(srv, reranker, monkeypatch)
+
+    def rejected(_binding):
+        raise CalibrationRejectedError('test policy mismatch')
+
+    monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', rejected)
+    served = json.loads(_text(server_tools_recall.recall('passage memory')))
+    assert served['next'], 'an unconfirmed result offers the exact search'
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError('tokenizer unavailable')
+
+    monkeypatch.setattr(recall_handoff, 'recall_next', broken)
+    without = json.loads(_text(server_tools_recall.recall('passage memory')))
+    assert 'next' not in without
+    assert ({key: value for key, value in without.items() if key != 'duration_ms'}
+            == {key: value for key, value in served.items() if key not in {'duration_ms', 'next'}})
+    assert [record.getMessage() for record in caplog.records
+            if record.name == server_tools_recall.__name__] == ['recall next step could not be built']
+
+
 def test_mcp_marks_below_threshold_fill_separately(fused_recall, monkeypatch):
     srv, reranker = fused_recall()
     _qualify_test_reranker(srv, reranker, monkeypatch)

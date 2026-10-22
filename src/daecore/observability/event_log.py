@@ -54,6 +54,13 @@ def _utc_now() -> str:
     return datetime.now(tz=UTC).isoformat(timespec="seconds")
 
 
+def _count_lost(kind: str) -> None:
+    """Count one event that was meant to be written and was not, in health's fault window."""
+    from daecore.observability.rolling import FAULTS
+
+    FAULTS.record(kind)
+
+
 def append_event(
     path: Path,
     kind: str,
@@ -83,7 +90,8 @@ def append_event(
     Returns ``True`` when the event was appended. Events targeting a known
     Daecore log file are validated against the semantic-convention registry;
     unknown event names or invalid payloads are dropped with one stderr note
-    per log file and event name per process.
+    per log file and event name per process. Each dropped or unwritten event
+    counts as a fault; an event withheld on purpose does not.
     """
     if read_posture.active():
         return False
@@ -104,6 +112,7 @@ def append_event(
         if first:
             stderr_note(f'daecore event_log: dropped a {kind} event for {path.name}: {issues[0].message}',
                         bounded=True)
+        _count_lost('event_log:rejected')
         return False
     line = json.dumps(record, default=str) + "\n"
     try:
@@ -131,6 +140,7 @@ def append_event(
             f'({exception_text.reason(exc)})',
             bounded=True,
         )
+        _count_lost('event_log:write_failed')
         return False
     return True
 

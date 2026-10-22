@@ -113,7 +113,8 @@ def _attribution_window() -> dict:
 
 
 def record_recall(*, state: str, selection: str, depth: int, duration_ms: float, stages: dict | None = None) -> None:
-    """One recall: its served state, selection status, depth, and stage timings (``*_ms`` only)."""
+    """One composed recall: the state its search produced, selection status, depth, and stage timings
+    (``*_ms`` only). It describes the search, not delivery: the call window says how its reply ended."""
     RECALLS.record(state=state, selection=selection, depth=int(depth), duration_ms=round(duration_ms, 1),
                    **{f'stage_{name}': round(value, 1) for name, value in (stages or {}).items()
                       if name.endswith('_ms') and isinstance(value, int | float) and not isinstance(value, bool)})
