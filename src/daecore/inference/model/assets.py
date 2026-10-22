@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib
 import json
 import logging
 import os
@@ -823,6 +824,15 @@ def _quiet_hub_noise() -> None:
     logging.getLogger("huggingface_hub").setLevel(logging.ERROR)
 
 
+def _hub_switch(name: str):
+    """The hub's progress switch ``name``, or None for a hub version without it:
+    the one absence quieting steps around. A hub that cannot be imported fails
+    here with its own error. Swallowing it only postpones the failure to the
+    download, where a half-imported module can raise something unrelated, such
+    as a missing name inside asyncio, instead of the cause."""
+    return getattr(importlib.import_module("huggingface_hub.utils"), name, None)
+
+
 def quiet_hub_download() -> None:
     """Suppress huggingface_hub's stderr chatter (telemetry, symlink and
     unauthenticated-request warnings, and — outside an attached terminal —
@@ -837,22 +847,18 @@ def quiet_hub_download() -> None:
     _quiet_hub_noise()
     if not staging_progress_allowed():
         os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-        try:
-            from huggingface_hub.utils import disable_progress_bars
-            disable_progress_bars()
-        except Exception:  # noqa: BLE001 — best-effort quieting, never fail staging
-            pass
+        disable = _hub_switch("disable_progress_bars")
+        if disable is not None:
+            disable()
         return
     if "HF_HUB_DISABLE_PROGRESS_BARS" in os.environ:
         return  # explicit operator opt-out outranks the terminal
-    try:
-        # The hub's progress switch is process-global and sticky: an earlier
-        # non-interactive stage in this process would otherwise keep bars off
-        # for the terminal-attached one that follows.
-        from huggingface_hub.utils import enable_progress_bars
-        enable_progress_bars()
-    except Exception:  # noqa: BLE001 — progress is cosmetic, never fail staging
-        pass
+    # The hub's progress switch is process-global and sticky: an earlier
+    # non-interactive stage in this process would otherwise keep bars off
+    # for the terminal-attached one that follows.
+    enable = _hub_switch("enable_progress_bars")
+    if enable is not None:
+        enable()
 
 
 @contextlib.contextmanager
@@ -875,17 +881,11 @@ def quiet_hub_progress():
     suppression already in force, which is left exactly as found."""
     revert = None
     if "HF_HUB_DISABLE_PROGRESS_BARS" not in os.environ:
-        try:
-            from huggingface_hub.utils import (
-                are_progress_bars_disabled,
-                disable_progress_bars,
-                enable_progress_bars,
-            )
-            if not are_progress_bars_disabled():
-                disable_progress_bars()
-                revert = enable_progress_bars
-        except Exception:  # noqa: BLE001 — quieting is cosmetic, never fail staging
-            revert = None
+        disabled, disable, enable = (_hub_switch(name) for name in (
+            "are_progress_bars_disabled", "disable_progress_bars", "enable_progress_bars"))
+        if None not in (disabled, disable, enable) and not disabled():
+            disable()
+            revert = enable
     try:
         yield
     finally:

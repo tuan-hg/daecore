@@ -371,6 +371,30 @@ class StagingProgressTests:
         assert disabled
         assert not enabled
 
+    def test_a_hub_that_cannot_import_fails_with_its_own_error(self, monkeypatch):
+        """Quieting never hides a broken hub install: the same import would only fail
+        again during the download, as an error that no longer names the cause."""
+        monkeypatch.setitem(sys.modules, "huggingface_hub.utils", None)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("HF_HUB_DISABLE_")}
+        with mock.patch.dict("os.environ", clean, clear=True), mock.patch.object(sys, "stderr", _FakePipe()):
+            with pytest.raises(ImportError, match="huggingface_hub.utils"):
+                with ma.quiet_hub_progress():
+                    pass
+            with pytest.raises(ImportError, match="huggingface_hub.utils"):
+                ma.quiet_hub_download()
+
+    def test_a_hub_without_the_progress_switches_is_left_as_it_is(self, monkeypatch):
+        import huggingface_hub.utils as hub_utils
+
+        for name in ("enable_progress_bars", "disable_progress_bars"):
+            monkeypatch.delattr(hub_utils, name)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("HF_HUB_DISABLE_")}
+        with mock.patch.dict("os.environ", clean, clear=True), mock.patch.object(sys, "stderr", _FakePipe()):
+            with ma.quiet_hub_progress():
+                pass
+            ma.quiet_hub_download()
+            assert os.environ.get("HF_HUB_DISABLE_PROGRESS_BARS") == "1"
+
     @pytest.mark.parametrize("suppressed", [False, True])
     def test_download_suspends_the_rail_only_while_progress_is_visible(
         self, model_home, monkeypatch, suppressed,
