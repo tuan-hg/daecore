@@ -89,6 +89,48 @@ def test_operation_lifecycle_events_reach_the_registered_daemon_log(
     assert all("operation_correlation_id" in row for row in rows[:-1])
 
 
+@pytest.mark.parametrize("initiator", [Initiator.MCP, Initiator.HTTP, Initiator.CLI])
+def test_only_a_serving_call_gives_up_its_trace_to_a_held_daemon_log(
+    isolated_control: Path,
+    tmp_path: Path,
+    initiator: Initiator,
+) -> None:
+    import time
+
+    from daecore import path_lock
+    from daecore.operations.errors import OperationRefusal
+    from daecore.operations.trace import emit_operation_refusal
+
+    event_path = tmp_path / "system-home" / "daemon_events.jsonl"
+    hold = path_lock.SERVING_LOCK_TIMEOUT_SECONDS + 0.6
+    held = threading.Event()
+
+    def reader() -> None:
+        with path_lock.serialized_path(event_path):
+            held.set()
+            time.sleep(hold)
+
+    holder = threading.Thread(target=reader)
+    holder.start()
+    assert held.wait(5)
+    refusal = OperationRefusal(
+        code="maintenance_active", requested_operation="daecore.mcp.recall", blocked_by=None, posture="read",
+        retryable=True, retry_after_class=None, recovery_action=None, correlation_id=None, reason="test refusal",
+    )
+    started = time.monotonic()
+    emit_operation_refusal(refusal, initiator=initiator)
+    waited = time.monotonic() - started
+    holder.join(5)
+    serving = initiator is not Initiator.CLI
+    recorded = event_path.exists() and "operation.refused" in event_path.read_text(encoding="utf-8")
+    assert recorded is not serving
+    if serving:
+        # Lock waits on Windows can wake a few milliseconds early.
+        assert path_lock.SERVING_LOCK_TIMEOUT_SECONDS - 0.1 <= waited < hold
+    else:
+        assert waited >= hold - 0.1
+
+
 def test_successful_system_exit_is_traced_as_help_not_failure(
     isolated_control: Path,
     tmp_path: Path,

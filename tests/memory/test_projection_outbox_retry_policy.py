@@ -69,6 +69,38 @@ def test_schema_error_is_saved_without_spending_a_record_retry(
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
+def test_a_store_lock_fault_keeps_the_record_budget_and_waits(tmp_path, monkeypatch) -> None:
+    import errno
+
+    from daecore.memory import projection_outbox as outbox
+    from daecore.memory.canonical.errors import MemoryStoreLockError
+
+    backend = _backend(tmp_path)
+    record = _record()
+    backend.commit_remember(record, _event(record))
+    now = [100.0]
+    monkeypatch.setattr(outbox.time, 'monotonic', lambda: now[0])
+    projections = []
+
+    def project(record):
+        projections.append(record.id)
+        raise MemoryStoreLockError(errno.EIO, 'the memory store lock failed')
+
+    drainer = outbox.OutboxDrainer(backend, project=project, remove=lambda _record_id: None)
+
+    assert drainer.drain_once() == 0
+    (pending,) = backend.pending_projection()
+    assert pending.attempts == 0 and 'the memory store lock failed' in pending.last_error
+    assert drainer.drain_once() == 0
+    assert projections == [pending.record_id]
+
+    now[0] += outbox._DATABASE_RETRY_SECONDS
+    assert drainer.drain_once() == 0
+    assert projections == [pending.record_id, pending.record_id]
+    assert backend.pending_projection()[0].attempts == 0
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
 def test_schema_retry_succeeds_after_the_index_is_rebuilt(
     tmp_path, monkeypatch,
 ) -> None:

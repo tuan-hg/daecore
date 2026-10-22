@@ -191,8 +191,10 @@ def test_guard_outcome_reads_the_packet(harness):
 
 
 def test_remember_packets_on_every_branch(harness, monkeypatch):
+    import errno
+
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
-    from daecore.memory.canonical.errors import MemoryStoreLockTimeout
+    from daecore.memory.canonical.errors import MemoryStoreLockError, MemoryStoreLockTimeout
     from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
     from daecore.memory.store import MemoryStoreWriteError
 
@@ -219,6 +221,7 @@ def test_remember_packets_on_every_branch(harness, monkeypatch):
         (MemoryStoreWriteError('disk full'), 'error', 'write_not_persisted', False, 'operator'),
         (StoreAccessBusyError('another process owns the store'), 'error', 'memory_store_busy', True, 'agent'),
         (MemoryStoreLockTimeout('writer lock timed out'), 'error', 'memory_store_busy', True, 'agent'),
+        (MemoryStoreLockError(errno.EIO, 'lock failed'), 'error', 'memory_store_lock_failed', False, 'operator'),
         (ValueError('not text'), 'refused', 'invalid_request', False, 'agent'),
     ):
         def failing(*_args, _exc=exc, **_kwargs):

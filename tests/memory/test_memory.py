@@ -208,6 +208,45 @@ def test_remember_times_out_when_store_lock_is_unavailable(tmp_path) -> None:
         store.close()
 
 
+def test_a_store_lock_fault_is_reported_at_once_and_saves_nothing(tmp_path, monkeypatch) -> None:
+    import errno
+    import importlib
+    import os
+    import time
+
+    from daecore.memory.store import MemoryStoreLockError
+
+    config = store_config(tmp_path)
+    config.lock_timeout_seconds = 5
+    store = MemoryStore(config)
+    module, _, name = ('msvcrt.locking' if os.name == 'nt' else 'fcntl.flock').partition('.')
+    primitive = importlib.import_module(module)
+    real = getattr(primitive, name)
+
+    def failing(fd, *args):
+        # Only the store's own lock faults; the store-access lease taken first still works.
+        try:
+            own = os.path.samestat(os.fstat(fd), os.stat(store.lock_path))
+        except FileNotFoundError:
+            own = False
+        if own:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real(fd, *args)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(primitive, name, failing)
+            started = time.monotonic()
+            with pytest.raises(MemoryStoreLockError) as raised:
+                store.remember("a write the faulted lock refuses")
+            assert time.monotonic() - started < 1
+        assert raised.value.errno == errno.EIO
+        assert f'the memory store lock {store.lock_path} failed' in str(raised.value)
+        assert store.list_records(include_inactive=True) == []
+    finally:
+        store.close()
+
+
 def test_an_untouched_record_goes_dormant_while_a_reaffirmed_one_stays_active(
     tmp_path,
 ) -> None:

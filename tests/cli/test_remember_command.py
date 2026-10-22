@@ -263,16 +263,22 @@ def test_store_open_failure_is_one_contracted_json_error(monkeypatch, capsys) ->
 
 
 @pytest.mark.parametrize('json_mode', [False, True])
-def test_store_access_contention_is_a_typed_busy_failure(
-    json_mode, monkeypatch, capsys,
+@pytest.mark.parametrize('failure', ['busy', 'fault'])
+def test_an_unacquired_store_is_a_typed_failure(
+    json_mode, failure, monkeypatch, capsys,
 ) -> None:
+    import errno
+
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
+    from daecore.memory.canonical.errors import MemoryStoreLockError
 
     class Store:
         def __init__(self, _config):
             pass
 
         def remember(self, _content, **_kwargs):
+            if failure == 'fault':
+                raise MemoryStoreLockError(errno.EIO, 'the store lease failed')
             raise StoreAccessBusyError('replacement owns the store lease')
 
         def close(self):
@@ -293,9 +299,11 @@ def test_store_access_contention_is_a_typed_busy_failure(
     assert code == exit_codes.FAILED
     assert 'Traceback' not in captured.out + captured.err
     if json_mode:
-        assert json.loads(captured.out)['code'] == 'remember.store_busy'
+        assert json.loads(captured.out)['code'] == f'remember.store_{"lock_failed" if failure == "fault" else "busy"}'
     else:
-        assert 'Memory store busy' in captured.out
+        assert ('Memory store lock failed' if failure == 'fault' else 'Memory store busy') in captured.out
+    # A lock fault never reads as an unknown write outcome.
+    assert ('nothing was saved' in captured.out) is (failure == 'fault')
 
 
 def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys) -> None:

@@ -587,6 +587,7 @@ def _publish_fenced(
     report: Progress,
 ) -> PublicationReceipt:
     from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
+    from daecore.memory.canonical.errors import MemoryStoreLockError
     from daecore.operations.contract import Authority, Effect
     from daecore.testing.crashpoints import crashpoint
 
@@ -714,6 +715,14 @@ def _publish_fenced(
             'destination_busy',
             f'another process holds the destination store: {exc}',
             repair=REPAIR_STATUS,
+        ) from exc
+    except MemoryStoreLockError as exc:
+        # A lock fault before cutover lands here with nothing published; one
+        # after cutover is rolled back above and refused as publication_failed.
+        raise TransferRefusal(
+            'destination_not_ready',
+            f'the destination store lease could not be taken: {exc}',
+            repair=REPAIR_DOCTOR,
         ) from exc
     return receipt
 

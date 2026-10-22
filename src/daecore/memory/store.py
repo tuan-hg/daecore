@@ -12,11 +12,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text
+from daecore._exclusive_lock import lock_contended
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.canonical.errors import (
     DEFAULT_LOCK_RETRY_INTERVAL_SECONDS,
     DEFAULT_LOCK_TIMEOUT_SECONDS,
     MemoryStoreIntegrityError,
+    MemoryStoreLockError,
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
@@ -64,6 +66,7 @@ __all__ = [
     'MemoryStore',
     'empty_inventory_counts',
     'MemoryStoreIntegrityError',
+    'MemoryStoreLockError',
     'MemoryStoreLockTimeout',
     'MemoryStoreWriteError',
     'EcsRequiredButUnavailableError',
@@ -324,13 +327,16 @@ class MemoryStore:
     # ------------------------------------------------------------------
 
     def _acquire_file_lock_nonblocking(self, handle) -> bool:
+        """Whether the store lock was taken; False only when another holder has it."""
         try:
             if os.name == 'nt':
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             else:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return False
+        except OSError as exc:
+            if lock_contended(exc):
+                return False
+            raise MemoryStoreLockError.from_fault(f'the memory store lock {self.lock_path} failed', exc) from exc
         return True
 
     def _release_file_lock(self, handle) -> None:
@@ -377,13 +383,20 @@ class MemoryStore:
             if deadline is None:
                 deadline = time.monotonic() + self.lock_timeout_seconds
             if self._lock_depth == 0:
-                handle = self.lock_path.open('a+b')
                 try:
-                    if handle.tell() == 0:
-                        handle.write(b'\0')
-                        handle.flush()
-                        os.fsync(handle.fileno())
-                    handle.seek(0)
+                    handle = self.lock_path.open('a+b')
+                    try:
+                        if handle.tell() == 0:
+                            handle.write(b'\0')
+                            handle.flush()
+                            os.fsync(handle.fileno())
+                        handle.seek(0)
+                    except BaseException:
+                        handle.close()
+                        raise
+                except OSError as exc:
+                    raise MemoryStoreLockError.from_fault(f'the memory store lock {self.lock_path} failed', exc) from exc
+                try:
                     while not self._acquire_file_lock_nonblocking(handle):
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:

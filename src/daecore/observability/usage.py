@@ -16,7 +16,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import exception_text, path_lock
 from daecore.relay_support.diagnostics import stderr_note
 
 FILENAME = 'tool-usage.sqlite3'
@@ -68,15 +68,21 @@ def record_usage(home: Path, row: dict) -> None:
     except (KeyError, TypeError, ValueError) as exc:
         _not_recorded(exc)
         return
-    with _WRITER_LOCK:
-        try:
-            _record(_connection(home / FILENAME), row, duration)
-        except (OSError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
-            if _writer is not None:
-                # Reopen next time rather than reuse a connection in an unknown state.
-                with closing(_writer[1]):
-                    _writer = None
-            _not_recorded(exc)
+    # The caller is a tool reply: a stalled earlier write costs it this
+    # call's counts, never more than the serving wait.
+    if not _WRITER_LOCK.acquire(timeout=path_lock.SERVING_LOCK_TIMEOUT_SECONDS):
+        _not_recorded(TimeoutError('an earlier call is still writing the counts'))
+        return
+    try:
+        _record(_connection(home / FILENAME), row, duration)
+    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
+        if _writer is not None:
+            # Reopen next time rather than reuse a connection in an unknown state.
+            with closing(_writer[1]):
+                _writer = None
+        _not_recorded(exc)
+    finally:
+        _WRITER_LOCK.release()
 
 
 def _not_recorded(exc: BaseException) -> None:

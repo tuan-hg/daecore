@@ -290,14 +290,25 @@ def test_cli_commands_dispatch_to_expected_handler(
         assert getattr(args, attr) == value
 
 
-@pytest.mark.parametrize(('failure', 'title'), [('busy', 'Memory store busy'), ('io', 'Memory store I/O failed')])
+@pytest.mark.parametrize(('failure', 'title'), [
+    ('busy', 'Memory store busy'), ('lease', 'Memory store busy'), ('lock', 'Memory store lock failed'),
+    ('io', 'Memory store I/O failed'),
+])
 def test_revert_store_failures_name_the_exact_retry(monkeypatch, capsys, failure, title) -> None:
-    """A busy or failing store is a plain failure that names the command to retry."""
+    """A busy or failing store is a plain failure that names the command to retry, or the repair."""
+    import errno
+
     from daecore import exit_codes
     from daecore.cli.commands.memory.verbs import cmd_correction_revert
-    from daecore.memory.store import MemoryStoreLockTimeout
+    from daecore.memory.canonical.access_lock import StoreAccessBusyError
+    from daecore.memory.store import MemoryStoreLockError, MemoryStoreLockTimeout
 
-    error = MemoryStoreLockTimeout('another writer holds the store') if failure == 'busy' else OSError('disk failed')
+    error = {
+        'busy': MemoryStoreLockTimeout('another writer holds the store'),
+        'lease': StoreAccessBusyError('a restore holds the store lease'),
+        'lock': MemoryStoreLockError(errno.EIO, 'the memory store lock failed'),
+        'io': OSError('disk failed'),
+    }[failure]
 
     def _fail(*_args, **_kwargs):
         raise error
@@ -309,7 +320,8 @@ def test_revert_store_failures_name_the_exact_retry(monkeypatch, capsys, failure
     code = cmd_correction_revert(types.SimpleNamespace(correction_id=corr_ref('123'), reason=None))
     out = capsys.readouterr().out
     assert code == exit_codes.FAILED
-    assert title in out and f'daecore memory revert {corr_ref("123")}' in out
+    assert title in out
+    assert ('daecore doctor' if failure == 'lock' else f'daecore memory revert {corr_ref("123")}') in out
     assert ('Revert may be incomplete' if failure == 'io' else 'Nothing reverted') in out
     assert 'Traceback' not in out
 

@@ -350,6 +350,39 @@ def test_a_failure_counts_as_a_fault_but_a_withheld_event_does_not(tmp_path, mon
     assert rolling.FAULTS.snapshot()['by_kind'] == lost.get(case, {})
 
 
+def test_a_held_log_lock_costs_a_serving_row_at_most_the_serving_bound(tmp_path, monkeypatch) -> None:
+    import threading
+    import time
+
+    from daecore import path_lock
+    from daecore.observability import event_log, rolling
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+    held, release = threading.Event(), threading.Event()
+
+    def reader():
+        with path_lock.serialized_path(tmp_path / 'mcp_events.jsonl'):
+            held.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=reader)
+    holder.start()
+    try:
+        assert held.wait(5)
+        started = time.monotonic()
+        appended = event_log.append_mcp_event('read_audit', 'info', tool='recall', outcome='completed',
+                                              requester='unknown', duration_ms=1.0)
+        waited = time.monotonic() - started
+    finally:
+        release.set()
+        holder.join(5)
+    assert appended is False
+    # Lock waits on Windows can wake a few milliseconds early.
+    assert path_lock.SERVING_LOCK_TIMEOUT_SECONDS - 0.1 <= waited < path_lock.SERVING_LOCK_TIMEOUT_SECONDS + 0.5
+    assert rolling.FAULTS.snapshot()['by_kind'] == {'event_log:write_failed': 1}
+
+
 @pytest.mark.parametrize('stage', ['admission', 'lease_release', 'lock_release'])
 def test_a_failed_write_counts_once_whether_or_not_its_row_landed(tmp_path, monkeypatch, stage) -> None:
     from contextlib import contextmanager

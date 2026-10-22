@@ -21,7 +21,7 @@ from daecore.server.attribution import (
     memory_producer_id,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.mutations import MEMORY_STORE_BUSY_ERRORS
+from daecore.server.mutations import MEMORY_STORE_ACQUISITION_ERRORS
 from daecore.server.packets import (
     AnnotationPacket,
     CorrectionPacket,
@@ -349,7 +349,7 @@ def supersede_memory(
             )
         except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
             return _failed_from(packet, exc)
-        except MEMORY_STORE_BUSY_ERRORS:
+        except MEMORY_STORE_ACQUISITION_ERRORS:
             raise
         except (MemoryStoreWriteError, OSError, ValueError) as exc:
             return _failed(packet, 'correction_failed', str(exc), refused=False)
@@ -380,7 +380,7 @@ def supersede_memory(
         )
     except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
         return _failed_from(packet, exc)
-    except MEMORY_STORE_BUSY_ERRORS:
+    except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (CorrectionError, MemoryStoreWriteError, OSError) as e:
         # The invocation transaction rolls the minted replacement back with the rest, so a
@@ -621,7 +621,7 @@ def merge_memories(
         )
     except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
         return _failed_from(packet, exc)
-    except MEMORY_STORE_BUSY_ERRORS:
+    except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (MemoryStoreWriteError, OSError, ValueError) as exc:
         return _failed(packet, 'correction_failed', str(exc), refused=False)
@@ -650,7 +650,7 @@ def merge_memories(
         )
     except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
         return _failed_from(packet, exc)
-    except MEMORY_STORE_BUSY_ERRORS:
+    except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (CorrectionError, MemoryStoreWriteError, OSError) as e:
         # The invocation transaction rolls the minted winner back with the rest, so a
@@ -741,7 +741,7 @@ def revert_correction(
         return _failed(packet, exc.code, str(exc), refused=True)
     except (CitationError, MemoryWriteTimeError) as exc:
         return _failed_from(packet, exc)
-    except MEMORY_STORE_BUSY_ERRORS:
+    except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (CorrectionError, MemoryStoreWriteError, OSError) as e:
         return _failed(packet, 'correction_failed', str(e), refused=False)
@@ -902,7 +902,7 @@ def annotate_memory(
             )
     except (AnnotationError, CitationError, MemoryWriteTimeError) as exc:
         return _failed_from(packet, exc, notes=getattr(exc, 'notes', ()))
-    except MEMORY_STORE_BUSY_ERRORS:
+    except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (CorrectionError, MemoryStoreWriteError, OSError) as e:
         return _failed(packet, 'correction_failed', str(e), refused=False)

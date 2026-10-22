@@ -1,13 +1,21 @@
 """The six registered mutation tools share one durable retry boundary."""
+import errno
 import json
+import os
 from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from typing import get_type_hints
 
 import pytest
 from pydantic import TypeAdapter
 
+from daecore._exclusive_lock import LockHolder
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
-from daecore.memory.canonical.errors import MemoryStoreLockTimeout, MemoryStoreWriteError
+from daecore.memory.canonical.errors import (
+    MemoryStoreLockError,
+    MemoryStoreLockTimeout,
+    MemoryStoreWriteError,
+)
 from daecore.memory.canonical.retry_outcomes import MUTATION_TOOLS, RETRY_WINDOW_MS
 from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
@@ -99,9 +107,9 @@ def domain_rows(store):
 
 
 @pytest.mark.parametrize('operation', sorted(MUTATION_TOOLS))
-@pytest.mark.parametrize('failure_type', [StoreAccessBusyError, MemoryStoreLockTimeout])
+@pytest.mark.parametrize('failure_type', [StoreAccessBusyError, MemoryStoreLockTimeout, MemoryStoreLockError])
 @pytest.mark.parametrize('acquisition', [1, 2], ids=['reservation', 'body'])
-def test_busy_acquisition_changes_nothing_and_identical_retry_runs_once(
+def test_an_unacquired_store_changes_nothing_and_identical_retry_runs_once(
         harness, monkeypatch, operation, failure_type, acquisition):
     manager, store = harness
     # Keep the outbox pending: this test observes the mutation, not its independent publisher.
@@ -111,12 +119,19 @@ def test_busy_acquisition_changes_nothing_and_identical_retry_runs_once(
     locked = store._locked
     attempts = 0
 
+    # Only the store-access lease records who holds it; a lock fault is no holder at all.
+    holder = LockHolder(4242, datetime(2026, 10, 22, 12, 0, 3, 500, tzinfo=UTC), 'memory receive')
+    named = failure_type is StoreAccessBusyError
+    faulted = failure_type is MemoryStoreLockError
+
     @contextmanager
     def busy(*args, **kwargs):
         nonlocal attempts
         attempts += 1
         if attempts == acquisition:
-            raise failure_type('the store lock could not be acquired')
+            if faulted:
+                raise MemoryStoreLockError(errno.EIO, 'the memory store lock failed')
+            raise failure_type('the store lock could not be acquired', **({'holder': holder} if named else {}))
         with locked(*args, **kwargs):
             yield
 
@@ -127,10 +142,13 @@ def test_busy_acquisition_changes_nothing_and_identical_retry_runs_once(
     assert domain_rows(store) == before
     wire = json.loads(reply.content[0].text)
     assert wire['outcome'] == 'error'
-    assert wire['error']['code'] == 'memory_store_busy'
-    assert wire['error']['retryable'] is True and wire['error']['by'] == 'agent'
+    assert wire['error']['code'] == ('memory_store_lock_failed' if faulted else 'memory_store_busy')
+    assert (wire['error']['retryable'], wire['error']['by']) == ((False, 'operator') if faulted else (True, 'agent'))
     assert 'This attempt did not apply the requested change' in wire['error']['message']
-    assert 'Retry the identical call' in wire['error']['action']
+    recorded = 'last recorded holder: memory receive in process 4242 since 2026-10-22T12:00:03Z'
+    assert (recorded in wire['error']['message']) is named
+    assert ('(EIO)' in wire['error']['message']) is faulted
+    assert 'identical call' in wire['error']['action']
 
     applied = call(manager, operation, **arguments)
     assert applied['ok'] and applied['retry']['replayed'] is False, applied
@@ -140,6 +158,39 @@ def test_busy_acquisition_changes_nothing_and_identical_retry_runs_once(
     assert replay['ok'] and replay['retry']['replayed'] is True, replay
     assert replay['outcome'] == applied['outcome']
     assert domain_rows(store) == committed
+
+
+@pytest.mark.parametrize('obstruction', ['requests', 'slots'])
+def test_a_retry_slot_that_cannot_be_taken_applies_nothing(harness, monkeypatch, obstruction):
+    from daecore.memory.canonical.location import resolve_memory_store_location
+    from daecore.memory.canonical.retry_outcomes import _LEASE_STRIPES
+
+    manager, store = harness
+    monkeypatch.setattr(get_context(), 'notify_projection', lambda: True)
+    arguments = mutation_arguments(manager, store, 'remember')
+    before = domain_rows(store)
+    requests = resolve_memory_store_location(get_context().config()).home / '.mutation-requests'
+    # A file where the slots' directory belongs, or a directory at every slot's lease file.
+    slots = [requests / f'{stripe:02x}.lock' for stripe in range(_LEASE_STRIPES)]
+    if obstruction == 'requests':
+        requests.write_bytes(b'')
+        kind = 'EEXIST'
+    else:
+        for slot in slots:
+            slot.mkdir(parents=True)
+        kind = 'EACCES' if os.name == 'nt' else 'EISDIR'
+
+    reply = manager.get_tool('remember').fn(**arguments)
+    wire = json.loads(reply.content[0].text)
+    assert (wire['error']['code'], wire['error']['retryable']) == ('memory_store_lock_failed', False)
+    assert f'The memory store lock failed ({kind}).' in wire['error']['message']
+    assert domain_rows(store) == before
+    if obstruction == 'requests':
+        requests.unlink()
+    else:
+        for slot in slots:
+            slot.rmdir()
+    assert call(manager, 'remember', **arguments)['retry']['replayed'] is False
 
 
 def test_no_tool_asks_for_a_retry_key(harness):

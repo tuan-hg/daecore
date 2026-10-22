@@ -128,6 +128,7 @@ def cmd_remember(args) -> int:
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
     from daecore.memory.store import (
         MemoryStore,
+        MemoryStoreLockError,
         MemoryStoreLockTimeout,
         MemoryStoreWriteError,
     )
@@ -216,6 +217,14 @@ def cmd_remember(args) -> int:
                 json_mode=json_mode,
                 code="remember.store_busy",
                 title="memory store busy",
+                flow=flow,
+            )
+        except MemoryStoreLockError as exc:
+            return _emit_error(
+                f"{exc}; nothing was saved; run daecore doctor",
+                json_mode=json_mode,
+                code="remember.store_lock_failed",
+                title="memory store lock failed",
                 flow=flow,
             )
         except (TypeError, ValueError) as exc:

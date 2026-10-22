@@ -18,6 +18,10 @@ from pathlib import Path
 from daecore.private_files import control_descriptor, control_directory
 
 DEFAULT_LOCK_TIMEOUT_SECONDS = 5.0
+# A diagnostic write on a reply's path gives up sooner and counts the lost
+# row instead. Readers hold a log's lock about 0.1 s for its largest rotated
+# set (four 10 MiB files, measured 2026-10-22), so only a stall reaches this.
+SERVING_LOCK_TIMEOUT_SECONDS = 1.0
 
 _THREAD_LOCKS: dict[str, threading.RLock] = {}
 _THREAD_LOCKS_GUARD = threading.Lock()

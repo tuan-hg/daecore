@@ -1,10 +1,15 @@
 """The MCP boundary that recognizes repeated memory mutations."""
 from __future__ import annotations
 
+import errno
 import inspect
 
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
-from daecore.memory.canonical.errors import MemoryStoreLockTimeout, MemoryStoreWriteError
+from daecore.memory.canonical.errors import (
+    MemoryStoreLockError,
+    MemoryStoreLockTimeout,
+    MemoryStoreWriteError,
+)
 from daecore.memory.canonical.retry_outcomes import (
     MutationInvocation,
     MutationRetryError,
@@ -22,10 +27,11 @@ from daecore.server.lifecycle import get_context
 from daecore.server.packets import PendingToolResult, envelope, exception_outcome, memory_neighbors
 from daecore.server.scoping import resolve_request_workspace
 
-# Both are raised only when acquiring the store fails, before this attempt writes.
-# Tool bodies defer them to this boundary, which rolls back the invocation before
-# describing the attempt as unapplied.
-MEMORY_STORE_BUSY_ERRORS = (StoreAccessBusyError, MemoryStoreLockTimeout)
+# Each is raised only when acquiring the store fails, before this attempt writes:
+# the first two because another holder has it, the last because the lock itself
+# failed. Tool bodies defer them to this boundary, which rolls back the
+# invocation before describing the attempt as unapplied.
+MEMORY_STORE_ACQUISITION_ERRORS = (StoreAccessBusyError, MemoryStoreLockTimeout, MemoryStoreLockError)
 
 # Only compact committed facts enter the durable replay ledger. Body text and
 # general diagnostics do not. Bounded authoring notice codes are retained
@@ -159,10 +165,23 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
         # A busy retry slot or a window that closed mid-call asks for the identical call again.
         return audited(PendingToolResult(envelope(tool_name, outcome=exception_outcome(exc), ok=False, code=exc.code,
                                                   error=str(exc), retryable=exc.retryable, duration_ms=0.0)))
-    except MEMORY_STORE_BUSY_ERRORS:
+    except MemoryStoreLockError as exc:
+        # The reply names the fault's kind only; its message holds a local path.
+        cause = errno.errorcode.get(exc.errno) if exc.errno is not None else None
+        return audited(PendingToolResult(envelope(
+            tool_name, outcome='error', ok=False, code='memory_store_lock_failed', retryable=False,
+            error=('The memory store lock failed' + ('' if cause is None else f' ({cause})')
+                   + '. This attempt did not apply the requested change.'),
+            action='The operator runs `daecore doctor` and repairs the storage or lock fault; then retry '
+                   'the identical call.',
+            duration_ms=0.0,
+        )))
+    except MEMORY_STORE_ACQUISITION_ERRORS as exc:
+        holder = getattr(exc, 'holder', None)
+        busy = 'The memory store is busy' + ('' if holder is None else f' (last recorded holder: {holder})')
         return audited(PendingToolResult(envelope(
             tool_name, outcome='error', ok=False, code='memory_store_busy', retryable=True,
-            error='The memory store is busy. This attempt did not apply the requested change. Retry the identical call.',
+            error=f'{busy}. This attempt did not apply the requested change. Retry the identical call.',
             action='Retry the identical call once. If it fails again, the operator runs `daecore doctor`.',
             duration_ms=0.0,
         )))

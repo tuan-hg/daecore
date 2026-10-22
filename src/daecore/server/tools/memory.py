@@ -18,7 +18,7 @@ from daecore.server.attribution import (
     memory_producer_id,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.mutations import MEMORY_STORE_BUSY_ERRORS, mutation_workspace
+from daecore.server.mutations import MEMORY_STORE_ACQUISITION_ERRORS, mutation_workspace
 from daecore.server.packets import (
     CitationsPacket,
     PendingToolResult,
@@ -144,7 +144,7 @@ def remember(
         if exception_outcome(exc) == 'error':
             return _remember_failed(exc.code, f'ERROR: {exc}', retryable=exc.retryable)
         return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')
-    except MEMORY_STORE_BUSY_ERRORS:
+    except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (MemoryStoreWriteError, OSError) as e:
         return _remember_failed('write_not_persisted', f"ERROR: memory write was not persisted: {e}")
@@ -324,7 +324,7 @@ def update_citations(
     except (CitationError, MemoryWriteTimeError) as exc:
         return _citations_failed(exc.code, str(exc), refused=exception_outcome(exc) == 'refused',
                                  retryable=exc.retryable)
-    except MEMORY_STORE_BUSY_ERRORS:
+    except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (MemoryStoreWriteError, OSError) as exc:
         return PendingToolResult(citations_packet(

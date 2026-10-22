@@ -28,6 +28,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 
 from daecore._exclusive_lock import LockHeldError, acquire_lease
+from daecore.memory.canonical.errors import MemoryStoreLockError
 from daecore.memory.canonical.reference_cleanup import (
     durable_event_references,
     durable_record_references,
@@ -85,6 +86,7 @@ def _enter_slot(resources: ExitStack, path) -> None:
     deadline = time.monotonic() + _slot_wait_seconds()
     while True:
         try:
+            path.parent.mkdir(parents=True, exist_ok=True)
             resources.enter_context(acquire_lease(path, exclusive=True))
             return
         except LockHeldError as exc:
@@ -95,6 +97,10 @@ def _enter_slot(resources: ExitStack, path) -> None:
                     'A mutation holds this bounded retry slot. Retry the identical call later.',
                     retryable=True,
                 ) from exc
+        except OSError as exc:
+            # The slot is taken before the mutation starts, so a slot that cannot
+            # be prepared or leased admits nothing; it is a fault, never a held slot.
+            raise MemoryStoreLockError.from_fault('the mutation retry slot could not be leased', exc) from exc
         time.sleep(min(_WAIT_POLL_SECONDS, remaining))
 
 
@@ -163,10 +169,8 @@ class MutationInvocation:
             if current_invocation() is not None:
                 raise RuntimeError('memory mutation invocations cannot be nested')
             self.backend._connection()  # provision/validate before opening a private handle
-            directory = self.store._access_home / '.mutation-requests'
-            directory.mkdir(parents=True, exist_ok=True)
             stripe = int(self.request_digest[:2], 16) % _LEASE_STRIPES
-            _enter_slot(self._resources, directory / f'{stripe:02x}.lock')
+            _enter_slot(self._resources, self.store._access_home / '.mutation-requests' / f'{stripe:02x}.lock')
             self.connection = open_encrypted_db(self.backend.store_path, self.backend._key, durability='full')
             self._resources.callback(self.connection.close)
             token = _ACTIVE.set(self)

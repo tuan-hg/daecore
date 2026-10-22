@@ -1,4 +1,5 @@
 """Stable errors, lock defaults and the projection retry budget for the canonical memory store."""
+from __future__ import annotations
 
 DEFAULT_LOCK_TIMEOUT_SECONDS = 5.0
 DEFAULT_LOCK_RETRY_INTERVAL_SECONDS = 0.05
@@ -47,6 +48,26 @@ class MemoryStoreLockTimeout(MemoryStoreWriteError, TimeoutError):
     """The canonical memory-store lock was not acquired before its deadline."""
 
 
+class MemoryStoreLockError(OSError):
+    """Taking a canonical store lock failed for a reason other than another holder.
+
+    The acquisition admitted none of the work it guards; what ran before it is
+    the caller's to account for. Waiting cannot cure it, so it never reads as busy.
+    """
+
+    @classmethod
+    def from_fault(cls, what: str, exc: OSError) -> MemoryStoreLockError:
+        """``what`` failed because of ``exc``, keeping its numeric cause."""
+        winerror = getattr(exc, 'winerror', None)
+        if exc.errno is None and winerror is None:
+            # A Windows control-file open raises with pywin32's error, which is
+            # no OSError, as the cause; given its code, OSError derives the errno.
+            winerror = getattr(exc.__cause__, 'winerror', None)
+            if winerror is None:
+                return cls(f'{what}: {exc}')
+        return cls(exc.errno, f'{what}: {exc.strerror or exc}', None, winerror)
+
+
 __all__ = [
     "DEFAULT_LOCK_RETRY_INTERVAL_SECONDS",
     "DEFAULT_LOCK_TIMEOUT_SECONDS",
@@ -55,6 +76,7 @@ __all__ = [
     "MemoryStoreReadError",
     "MemoryQueryChanged",
     "MemoryRetiredError",
+    "MemoryStoreLockError",
     "MemoryStoreLockTimeout",
     "MemoryStoreWriteError",
     "MemoryWriteTimeError",

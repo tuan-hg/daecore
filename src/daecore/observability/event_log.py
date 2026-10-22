@@ -27,7 +27,7 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 
-from daecore import exception_text, read_posture
+from daecore import exception_text, path_lock, read_posture
 from daecore.observability.rotate import append_with_rotation, read_rotated_lines
 from daecore.observability.semconv import runtime_issues_for_path
 from daecore.relay_support.diagnostics import stderr_note
@@ -68,6 +68,7 @@ def append_event(
     *,
     action_hint: str | None = None,
     max_bytes: int = _DEFAULT_MAX_BYTES,
+    lock_timeout_seconds: float = path_lock.DEFAULT_LOCK_TIMEOUT_SECONDS,
     **fields,
 ) -> bool:
     """Append one structured event record to *path*.
@@ -84,6 +85,9 @@ def append_event(
     action_hint:
         Optional human-readable guidance surfaced by ``daecore doctor``
         next to the error line — e.g. ``"run daecore refresh to rebuild"``.
+    lock_timeout_seconds:
+        How long to wait for the log's lock before the row is lost; a
+        reply's path passes ``path_lock.SERVING_LOCK_TIMEOUT_SECONDS``.
     **fields:
         Any additional key-value pairs to merge into the record.
 
@@ -122,7 +126,7 @@ def append_event(
         with diagnostic_log_write() as allowed:
             if not allowed:
                 return False
-            append_with_rotation(path, line, max_bytes=max_bytes)
+            append_with_rotation(path, line, max_bytes=max_bytes, lock_timeout_seconds=lock_timeout_seconds)
             if path.name == _MCP_EVENTS and kind in {'read_audit', 'write_audit'}:
                 from daecore.observability.usage import record_usage
 
@@ -149,13 +153,26 @@ def append_event(
 
 
 def append_mcp_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> bool:
-    """Convenience wrapper that targets ``mcp_events.jsonl``."""
-    return append_event(_daecore_home() / _MCP_EVENTS, kind, level, action_hint=action_hint, **fields)
+    """Convenience wrapper that targets ``mcp_events.jsonl``.
+
+    Every row here is written on a tool reply's or the relay's path, so it
+    waits for the log's lock only as long as a reply can afford.
+    """
+    return append_event(_daecore_home() / _MCP_EVENTS, kind, level, action_hint=action_hint,
+                        lock_timeout_seconds=path_lock.SERVING_LOCK_TIMEOUT_SECONDS, **fields)
 
 
-def append_daemon_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> bool:
+def append_daemon_event(
+    kind: str,
+    level: str,
+    *,
+    action_hint: str | None = None,
+    lock_timeout_seconds: float = path_lock.DEFAULT_LOCK_TIMEOUT_SECONDS,
+    **fields,
+) -> bool:
     """Convenience wrapper that targets ``daemon_events.jsonl``."""
-    return append_event(_daecore_home() / DAEMON_EVENTS_FILENAME, kind, level, action_hint=action_hint, **fields)
+    return append_event(_daecore_home() / DAEMON_EVENTS_FILENAME, kind, level, action_hint=action_hint,
+                        lock_timeout_seconds=lock_timeout_seconds, **fields)
 
 
 def append_reindex_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> bool:

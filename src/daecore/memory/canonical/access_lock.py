@@ -37,23 +37,36 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import IO
 
-from daecore._exclusive_lock import LockHeldError
+from daecore._exclusive_lock import (
+    LockHeldError,
+    LockHolder,
+    lock_contended,
+    read_holder,
+    record_holder,
+)
+from daecore.memory.canonical.errors import MemoryStoreLockError
 
 ACCESS_LOCK_FILENAME = '.store-access.lock'
 DEFAULT_ACCESS_TIMEOUT_SECONDS = 5.0
 _RETRY_INTERVAL_SECONDS = 0.05
 
 # Windows byte-range locks block other handles' reads of the locked bytes, so
-# the lock byte sits past EOF where no reader looks. Mirrors _exclusive_lock.py.
+# the lock byte sits past EOF, leaving the holder record readable to waiters.
+# Mirrors _exclusive_lock.py.
 _WIN32_LOCK_BYTE = 0xFFFFFFFE
 
 _registry_guard = threading.Lock()
 _path_locks: dict[str, threading.RLock] = {}
+# Each held path's open handle, nesting depth and the holder it recorded.
 _held: dict[str, list] = {}
 
 
 class StoreAccessBusyError(LockHeldError):
     """Another process owns the canonical store for a replacing operation."""
+
+    def __init__(self, message: str, *, holder: LockHolder | None = None) -> None:
+        super().__init__(message)
+        self.holder = holder
 
 
 def store_access_lock_path(home: str | Path) -> Path:
@@ -61,6 +74,7 @@ def store_access_lock_path(home: str | Path) -> Path:
 
 
 def _try_lock(handle: IO) -> bool:
+    """Whether the lease was taken; False only when another holder has it."""
     try:
         if os.name == 'nt':
             import msvcrt
@@ -69,9 +83,35 @@ def _try_lock(handle: IO) -> bool:
         else:
             import fcntl
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        return False
+    except OSError as exc:
+        if lock_contended(exc):
+            return False
+        raise
     return True
+
+
+def _busy(path: Path, waited: str) -> StoreAccessBusyError:
+    """The refusal naming the lease file's last recorded holder, when it has a well-formed one."""
+    holder = read_holder(path)
+    if holder is None:
+        return StoreAccessBusyError(f'{waited}; another process is replacing or writing the store')
+    return StoreAccessBusyError(f'{waited}; its last recorded holder is {holder}', holder=holder)
+
+
+def _take(path: Path, operation: str, deadline: float, waited: str) -> tuple[IO, LockHolder]:
+    """Open, lock and record the lease, closing the handle on any failure."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Read-write without append, so the holder record replaces the last one.
+    handle = open(path, 'r+b', opener=lambda name, flags: os.open(name, flags | os.O_CREAT, 0o666))
+    try:
+        while not _try_lock(handle):
+            if time.monotonic() >= deadline:
+                raise _busy(path, waited)
+            time.sleep(_RETRY_INTERVAL_SECONDS)
+        return handle, record_holder(handle, operation)
+    except BaseException:
+        handle.close()
+        raise
 
 
 def _unlock(handle: IO) -> None:
@@ -100,7 +140,8 @@ def store_access(
     one handle and release when the outermost context exits.
 
     Raises :class:`StoreAccessBusyError` when another process holds the lease
-    past ``timeout_seconds``. A mutation that cannot acquire must fail rather
+    past ``timeout_seconds``, and :class:`MemoryStoreLockError` at once when the
+    lease itself fails. A mutation that cannot acquire must fail rather
     than proceed — the whole point is that its write would otherwise land in a
     window where nothing preserves it.
     """
@@ -119,37 +160,34 @@ def store_access(
     # a process-wide depth count would let a second thread mistake another
     # thread's hold for its own and proceed unserialized.
     deadline = time.monotonic() + max(0.0, float(timeout_seconds))
+    waited = f'{operation} timed out after {timeout_seconds:.3f}s waiting for the canonical store lease {path}'
     if not guard.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        with _registry_guard:
+            entry = _held.get(key)
+        if entry is None:
+            # The thread holding the guard is itself still waiting for the
+            # lease, so the file's record names what actually holds it.
+            raise _busy(path, waited)
+        holder = entry[2]
         raise StoreAccessBusyError(
-            f'{operation} timed out after {timeout_seconds:.3f}s '
-            f'waiting for the canonical store lease {path}; '
-            'another thread is replacing or writing the store'
+            f'{waited}; another thread holds it for {holder.operation} since {holder.since_utc}', holder=holder,
         )
     opened: IO | None = None
     try:
         with _registry_guard:
             entry = _held.get(key)
         if entry is None:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            handle = path.open('a+b')
             try:
-                if handle.tell() == 0:
-                    handle.write(b'\0')
-                    handle.flush()
-                while not _try_lock(handle):
-                    if time.monotonic() >= deadline:
-                        raise StoreAccessBusyError(
-                            f'{operation} timed out after {timeout_seconds:.3f}s '
-                            f'waiting for the canonical store lease {path}; '
-                            'another process is replacing or writing the store'
-                        )
-                    time.sleep(_RETRY_INTERVAL_SECONDS)
-            except BaseException:
-                handle.close()
-                raise
+                handle, holder = _take(path, operation, deadline, waited)
+            except OSError as exc:
+                # Contention arrives as StoreAccessBusyError; any OS failure
+                # here is a fault of the lease that waiting cannot cure.
+                raise MemoryStoreLockError.from_fault(
+                    f'{operation} could not take the canonical store lease {path}', exc,
+                ) from exc
             opened = handle
             with _registry_guard:
-                _held[key] = [handle, 1]
+                _held[key] = [handle, 1, holder]
         else:
             with _registry_guard:
                 entry[1] += 1

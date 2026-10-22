@@ -170,6 +170,37 @@ def test_a_call_the_counts_could_not_record_counts_as_a_fault(tmp_path, monkeypa
     assert rolling.FAULTS.snapshot()['by_kind'] == {'usage:not_recorded': 2}
 
 
+def test_a_stalled_usage_writer_costs_a_call_at_most_the_serving_bound(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    from daecore import path_lock
+    from daecore.observability import rolling
+
+    monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+    held, release = threading.Event(), threading.Event()
+
+    def stalled_writer():
+        with usage._WRITER_LOCK:
+            held.set()
+            release.wait(10)
+
+    writer = threading.Thread(target=stalled_writer)
+    writer.start()
+    try:
+        assert held.wait(5)
+        started = time.monotonic()
+        _call(tmp_path)
+        waited = time.monotonic() - started
+    finally:
+        release.set()
+        writer.join(5)
+    # Lock waits on Windows can wake a few milliseconds early.
+    assert path_lock.SERVING_LOCK_TIMEOUT_SECONDS - 0.1 <= waited < path_lock.SERVING_LOCK_TIMEOUT_SECONDS + 0.5
+    assert rolling.FAULTS.snapshot()['by_kind'] == {'usage:not_recorded': 1}
+    assert usage.read_usage(tmp_path)['state'] == 'not_started'
+
+
 def test_usage_records_no_contents_sessions_or_arguments(tmp_path):
     _call(tmp_path, arguments=['SECRET'], content='SECRET', client_id='PRIVATE SESSION')
     assert b'SECRET' not in (tmp_path / usage.FILENAME).read_bytes()

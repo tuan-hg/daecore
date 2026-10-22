@@ -5,15 +5,84 @@ import contextlib
 import ctypes
 import datetime
 import errno
+import io
 import os
+import re
 import sys
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
 
 class LockHeldError(RuntimeError):
     """Raised when another process holds an exclusive lock."""
+
+
+# A holder record is a pid, a UTC time and an optional operation, one per line.
+# Only that shape is reported, so a replaced or damaged file can never put
+# arbitrary text into a refusal.
+_HOLDER_RECORD_LIMIT = 256
+_HOLDER_PID = re.compile(r'[0-9]{1,10}')
+_HOLDER_OPERATION = re.compile(r'[a-z][a-z0-9 _.-]{0,63}')
+
+
+@dataclass(frozen=True)
+class LockHolder:
+    """The process, and the operation it named, that a lock file last recorded."""
+
+    pid: int
+    since: datetime.datetime
+    operation: str | None = None
+
+    @property
+    def since_utc(self) -> str:
+        return self.since.astimezone(datetime.UTC).replace(microsecond=0).isoformat().replace('+00:00', 'Z')
+
+    def __str__(self) -> str:
+        return f'{self.operation or "an operation"} in process {self.pid} since {self.since_utc}'
+
+
+def record_holder(handle: IO, operation: str | None = None, *, durable: bool = False) -> LockHolder:
+    """Record this process in the held lock file: pid, UTC time and any operation.
+
+    The record outlives its holder until the next holder overwrites it, so a
+    waiter can only call it the last recorded holder. ``durable`` also syncs
+    it to disk, for records that outlast a crash.
+    """
+    holder = LockHolder(os.getpid(), datetime.datetime.now(datetime.UTC), operation)
+    lines = [str(holder.pid), holder.since.isoformat(), *([operation] if operation is not None else [])]
+    text = ''.join(f'{line}\n' for line in lines)
+    handle.seek(0)
+    handle.truncate()
+    handle.write(text if isinstance(handle, io.TextIOBase) else text.encode('utf-8'))
+    handle.flush()
+    if durable:
+        with contextlib.suppress(OSError):
+            os.fsync(handle.fileno())
+    return holder
+
+
+def read_holder(lock_path: Path) -> LockHolder | None:
+    """The holder ``lock_path`` last recorded, or None without a well-formed record.
+
+    Windows lock bytes sit past EOF, so the record stays readable while held.
+    """
+    from daecore.private_files import control_descriptor
+
+    try:
+        with control_descriptor(lock_path) as descriptor, os.fdopen(descriptor, 'rb', closefd=False) as handle:
+            lines = handle.read(_HOLDER_RECORD_LIMIT).decode('utf-8').split('\n')
+        since = datetime.datetime.fromisoformat(lines[1])
+        # Converted here, so an offset time with no UTC equivalent is malformed too.
+        since = None if since.tzinfo is None else since.astimezone(datetime.UTC)
+    except (OSError, UnicodeDecodeError, IndexError, ValueError, OverflowError):
+        return None
+    # Only finished lines count, so a record read while it is rewritten cannot shorten one.
+    if len(lines) < 3 or not _HOLDER_PID.fullmatch(lines[0]) or since is None:
+        return None
+    operation = lines[2] if len(lines) > 3 and _HOLDER_OPERATION.fullmatch(lines[2]) else None
+    return LockHolder(int(lines[0]), since, operation)
 
 
 # A past-EOF byte lets Windows diagnostic readers inspect file content while
@@ -28,6 +97,24 @@ _WIN32_LOCK_BYTE = 0xFFFFFFFE
 _CONTENTION_ERRNOS = frozenset(
     {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}
 )
+# LockFileEx reports a held range as ERROR_LOCK_VIOLATION (33), and an open
+# conflict as ERROR_SHARING_VIOLATION (32).
+_CONTENTION_WINERRORS = frozenset({32, 33})
+
+
+def lock_contended(exc: OSError) -> bool:
+    """Whether a failed non-blocking lock signals another holder.
+
+    Anything else is a fault of the lock itself, which waiting cannot cure:
+    reporting it as held would make a caller poll a permanent fault to its
+    deadline and then call it busy. A Windows code decides when present,
+    because ERROR_ACCESS_DENIED shares contention's EACCES; msvcrt and POSIX
+    report contention by errno alone.
+    """
+    winerror = getattr(exc, 'winerror', None)
+    if winerror is not None:
+        return winerror in _CONTENTION_WINERRORS
+    return exc.errno in _CONTENTION_ERRNOS
 
 
 def lock_operations(*, exclusive: bool, offset: int = 0, blocking: bool = False) -> tuple[Callable[[int], None], Callable[[int], None]]:
@@ -126,7 +213,7 @@ def acquire_lease(lock_path: Path, *, exclusive: bool, create: bool = True,
         try:
             lock(handle.fileno())
         except OSError as exc:
-            if exc.errno in _CONTENTION_ERRNOS or getattr(exc, 'winerror', None) in {32, 33}:
+            if lock_contended(exc):
                 raise LockHeldError('an owner or reader holds the lease') from exc
             raise
         yield handle
@@ -174,12 +261,8 @@ def acquire_exclusive(
                 fh.seek(_WIN32_LOCK_BYTE)
                 msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:
-                # Same contention discipline as the POSIX branch: a syscall
-                # fault that does not signal contention is a real error, and
-                # reporting it as "held" would make waiters poll a permanent
-                # fault for the full stage-wait bound.
                 fh.close()
-                if exc.errno in _CONTENTION_ERRNOS:
+                if lock_contended(exc):
                     raise LockHeldError(contention_message) from exc
                 raise
         else:
@@ -189,21 +272,13 @@ def acquire_exclusive(
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError as exc:
                 # Contention can surface as EACCES (PermissionError), which
-                # is not a BlockingIOError; anything else is a real fault.
+                # is not a BlockingIOError.
                 fh.close()
-                if exc.errno in _CONTENTION_ERRNOS:
+                if lock_contended(exc):
                     raise LockHeldError(contention_message) from exc
                 raise
 
-        timestamp = datetime.datetime.now(datetime.UTC).isoformat()
-        fh.seek(0)
-        fh.truncate()
-        fh.write(f"{os.getpid()}\n{timestamp}\n")
-        fh.flush()
-        try:
-            os.fsync(fh.fileno())
-        except OSError:
-            pass
+        record_holder(fh, durable=True)
         yield fh
     finally:
         with contextlib.suppress(Exception):
@@ -304,8 +379,12 @@ def exclusive_lock_held(lock_path: Path) -> bool:
 
 __all__ = [
     "LockHeldError",
+    "LockHolder",
     "acquire_exclusive",
     "acquire_lease",
     "exclusive_lock_held",
+    "lock_contended",
     "probe_lock_held",
+    "read_holder",
+    "record_holder",
 ]

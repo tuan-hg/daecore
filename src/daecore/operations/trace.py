@@ -32,6 +32,15 @@ def _held_notes(initiator: Initiator):
     return suppress_notes() if initiator is Initiator.CLI or _COMMAND_REPORTS.get() else nullcontext()
 
 
+def _log_lock_timeout(initiator: Initiator) -> float:
+    """A call being served gives up a row its log cannot take promptly; other work can wait."""
+    from daecore import path_lock
+
+    if initiator in (Initiator.MCP, Initiator.HTTP):
+        return path_lock.SERVING_LOCK_TIMEOUT_SECONDS
+    return path_lock.DEFAULT_LOCK_TIMEOUT_SECONDS
+
+
 def emit_operation_event(
     kind: str,
     context: OperationContext,
@@ -63,6 +72,7 @@ def emit_operation_event(
             append_daemon_event(
                 kind,
                 level,
+                lock_timeout_seconds=_log_lock_timeout(context.initiator),
                 operation_type=context.descriptor.operation_type,
                 operation_correlation_id=context.correlation_id,
                 operation_initiator=context.initiator.value,
@@ -92,7 +102,7 @@ def emit_operation_refusal(
         from daecore.observability.event_log import append_daemon_event
 
         with _held_notes(initiator):
-            append_daemon_event("operation.refused", "warn", **fields)
+            append_daemon_event("operation.refused", "warn", lock_timeout_seconds=_log_lock_timeout(initiator), **fields)
     except Exception:  # noqa: BLE001 - observability must not change admission
         pass
 

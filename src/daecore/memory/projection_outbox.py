@@ -265,13 +265,16 @@ def _environmental_retry_delay(error: BaseException, *, poll_seconds: float) -> 
     import sqlite3
 
     from daecore.inference.execution import AcceleratorError
+    from daecore.memory.canonical.errors import MemoryStoreLockError
     from daecore.storage.database import DB_ERRORS, DB_OPERATIONAL_ERRORS
     from daecore.storage.index.errors import SchemaMismatchError
 
     if isinstance(error, AcceleratorError) and error.temporary:
         # Queued or cooling GPU work says nothing about the record.
         return _DEVICE_RETRY_SECONDS
-    if isinstance(error, SchemaMismatchError):
+    if isinstance(error, SchemaMismatchError | MemoryStoreLockError):
+        # A layout the index cannot serve, or a store lock that cannot be
+        # taken, says nothing about the record either.
         return _DATABASE_RETRY_SECONDS
     if isinstance(error, DB_ERRORS):
         code = getattr(error, 'sqlite_errorcode', None)
