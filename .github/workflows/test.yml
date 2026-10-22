@@ -149,10 +149,12 @@ jobs:
         # test module it collects. The research extras are deliberately absent:
         # the evaluation conftest leaves the modules that need them
         # uncollected, which keeps roughly 750 MB of Torch, SciPy and their
-        # companions out of a job that runs none of their tests.
+        # companions out of a job that runs none of their tests. The core keeps
+        # its version when only its Rust dependencies change, and uv reuses a
+        # cached wheel of the same name, so --no-cache installs this run's build.
         run: |
           python -m pip install --upgrade pip uv
-          uv pip install --system --no-index --find-links core-wheels daecore-core
+          uv pip install --system --no-cache --no-index --find-links core-wheels daecore-core
           uv pip install --system -e '.[dev]'
       - name: Architecture, packaging, contract and database regressions
         # Selected by the `ci` marker rather than by path, so a test keeps its
