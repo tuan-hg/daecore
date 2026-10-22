@@ -350,6 +350,29 @@ def test_only_a_genuinely_lost_event_counts_as_a_fault(tmp_path, monkeypatch, ca
     assert rolling.FAULTS.snapshot()['by_kind'] == lost.get(case, {})
 
 
+@pytest.mark.parametrize('stage', ['admission', 'cleanup'])
+def test_a_write_failure_counts_only_when_the_row_was_not_appended(tmp_path, monkeypatch, stage) -> None:
+    from contextlib import contextmanager
+
+    from daecore.observability import event_log, rolling
+
+    monkeypatch.setattr(rolling, 'FAULTS', rolling.FaultWindow())
+
+    @contextmanager
+    def failing_lease():
+        if stage == 'admission':
+            raise OSError('admission lease unavailable')
+        yield True
+        raise OSError('unlock failed')
+
+    monkeypatch.setattr('daecore.operations.context.diagnostic_log_write', failing_lease)
+    assert event_log.append_event(tmp_path / 'mcp_events.jsonl', 'read_audit', 'info', tool='recall',
+                                  outcome='completed', requester='unknown', duration_ms=1.0) is False
+    appended = (tmp_path / 'mcp_events.jsonl').exists()
+    assert appended is (stage == 'cleanup')
+    assert rolling.FAULTS.snapshot()['by_kind'] == ({} if appended else {'event_log:write_failed': 1})
+
+
 def test_query_log_validates_entries_before_append(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_QUERY_LOG_PATH', str(tmp_path / 'queries.jsonl'))
     _pin_telemetry_key()

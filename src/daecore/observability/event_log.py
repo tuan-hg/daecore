@@ -115,6 +115,7 @@ def append_event(
         _count_lost('event_log:rejected')
         return False
     line = json.dumps(record, default=str) + "\n"
+    appended = False
     try:
         from daecore.operations.context import diagnostic_log_write
 
@@ -122,6 +123,7 @@ def append_event(
             if not allowed:
                 return False
             append_with_rotation(path, line, max_bytes=max_bytes)
+            appended = True
             if path.name == _MCP_EVENTS and kind in {'read_audit', 'write_audit'}:
                 from daecore.observability.usage import record_usage
 
@@ -140,7 +142,9 @@ def append_event(
             f'({exception_text.reason(exc)})',
             bounded=True,
         )
-        _count_lost('event_log:write_failed')
+        if not appended:
+            # A step after the append, such as releasing admission, leaves the event written.
+            _count_lost('event_log:write_failed')
         return False
     return True
 

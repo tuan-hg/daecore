@@ -121,7 +121,8 @@ import os, sys, threading
 from daecore.server import tool_runtime
 from mcp.shared.exceptions import MCPError
 from daecore.relay_support import protocol
-protocol.TOOL_TIMEOUT_SEC = 0.2
+# Admission keeps the whole deadline; the waiter's own wait expires once the body runs.
+protocol.TOOL_TIMEOUT_SEC = 30.0
 entered, release = threading.Event(), threading.Event()
 original_event, original_wait = threading.Event, tool_runtime.wait
 stage, body_ended = sys.argv[1], sys.argv[2] == 'True'
@@ -129,7 +130,7 @@ def fail(*args, **kwargs):
     raise MemoryError('containment setup unavailable')
 def observe_wait(futures, **kwargs):
     assert entered.wait(5)
-    outcome = original_wait(futures, **kwargs)
+    outcome = original_wait(futures, timeout=0.001)
     future, = futures
     if body_ended:
         release.set()
