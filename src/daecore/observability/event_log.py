@@ -30,7 +30,6 @@ from pathlib import Path
 from daecore import exception_text, read_posture
 from daecore.observability.rotate import append_with_rotation, read_rotated_lines
 from daecore.observability.semconv import runtime_issues_for_path
-from daecore.path_lock import serialized_path
 from daecore.relay_support.diagnostics import stderr_note
 
 # Log file names rooted under DAECORE_HOME.
@@ -55,8 +54,8 @@ def _utc_now() -> str:
     return datetime.now(tz=UTC).isoformat(timespec="seconds")
 
 
-def _count_lost(kind: str) -> None:
-    """Count one event that was meant to be written and was not, in health's fault window."""
+def _count_fault(kind: str) -> None:
+    """Count one rejected event or failed write in health's fault window."""
     from daecore.observability.rolling import FAULTS
 
     FAULTS.record(kind)
@@ -91,8 +90,9 @@ def append_event(
     Returns ``True`` when the event was appended. Events targeting a known
     Daecore log file are validated against the semantic-convention registry;
     unknown event names or invalid payloads are dropped with one stderr note
-    per log file and event name per process. Each dropped or unwritten event
-    counts as a fault; an event withheld on purpose does not.
+    per log file and event name per process. Each rejected event, and each
+    write that fails at any step, counts as one fault; an event withheld on
+    purpose does not.
     """
     if read_posture.active():
         return False
@@ -113,21 +113,16 @@ def append_event(
         if first:
             stderr_note(f'daecore event_log: dropped a {kind} event for {path.name}: {issues[0].message}',
                         bounded=True)
-        _count_lost('event_log:rejected')
+        _count_fault('event_log:rejected')
         return False
     line = json.dumps(record, default=str) + "\n"
-    appended = False
     try:
         from daecore.operations.context import diagnostic_log_write
 
         with diagnostic_log_write() as allowed:
             if not allowed:
                 return False
-            # The log's lock is reentrant: holding it here marks the row written before the
-            # lock's own release, which can fail on its own.
-            with serialized_path(path):
-                append_with_rotation(path, line, max_bytes=max_bytes)
-                appended = True
+            append_with_rotation(path, line, max_bytes=max_bytes)
             if path.name == _MCP_EVENTS and kind in {'read_audit', 'write_audit'}:
                 from daecore.observability.usage import record_usage
 
@@ -146,9 +141,9 @@ def append_event(
             f'({exception_text.reason(exc)})',
             bounded=True,
         )
-        if not appended:
-            # A step after the append, such as releasing admission, leaves the event written.
-            _count_lost('event_log:write_failed')
+        # Whether the row landed is not knowable here: a lock, handle or admission release after
+        # the write can fail too, and then the call's usage counts are missing as well.
+        _count_fault('event_log:write_failed')
         return False
     return True
 

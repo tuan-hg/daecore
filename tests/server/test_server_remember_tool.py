@@ -295,7 +295,7 @@ def test_dependency_undo_is_a_refusal_naming_the_safe_order():
 
 
 @pytest.mark.parametrize('failure', [
-    OSError('timed out waiting for memory store lock'),
+    OSError('memory store file unavailable'),
     OSError('disk write failed'),
     StoreAccessBusyError('store replacement owns the lease'),
     MemoryStoreLockTimeout('the writer lock is occupied'),

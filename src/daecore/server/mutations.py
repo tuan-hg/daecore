@@ -22,8 +22,9 @@ from daecore.server.lifecycle import get_context
 from daecore.server.packets import PendingToolResult, envelope, exception_outcome, memory_neighbors
 from daecore.server.scoping import resolve_request_workspace
 
-# Both failures precede acquisition. Tool bodies defer them to this boundary,
-# which rolls back the invocation before describing the attempt as unapplied.
+# Both are raised only when acquiring the store fails, before this attempt writes.
+# Tool bodies defer them to this boundary, which rolls back the invocation before
+# describing the attempt as unapplied.
 MEMORY_STORE_BUSY_ERRORS = (StoreAccessBusyError, MemoryStoreLockTimeout)
 
 # Only compact committed facts enter the durable replay ledger. Body text and

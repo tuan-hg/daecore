@@ -323,7 +323,7 @@ def test_event_log_write_failure_is_best_effort(
 
 
 @pytest.mark.parametrize('case', ['write_failed', 'rejected', 'withheld', 'observing'])
-def test_only_a_genuinely_lost_event_counts_as_a_fault(tmp_path, monkeypatch, case) -> None:
+def test_a_failure_counts_as_a_fault_but_a_withheld_event_does_not(tmp_path, monkeypatch, case) -> None:
     from contextlib import contextmanager
 
     from daecore import read_posture
@@ -351,7 +351,7 @@ def test_only_a_genuinely_lost_event_counts_as_a_fault(tmp_path, monkeypatch, ca
 
 
 @pytest.mark.parametrize('stage', ['admission', 'lease_release', 'lock_release'])
-def test_a_write_failure_counts_only_when_the_row_was_not_appended(tmp_path, monkeypatch, stage) -> None:
+def test_a_failed_write_counts_once_whether_or_not_its_row_landed(tmp_path, monkeypatch, stage) -> None:
     from contextlib import contextmanager
 
     from daecore import path_lock
@@ -366,21 +366,22 @@ def test_a_write_failure_counts_only_when_the_row_was_not_appended(tmp_path, mon
         yield True
         raise OSError('lease release failed')
 
+    held = path_lock.serialized_path
+
     @contextmanager
     def failing_unlock(path, **kwargs):
-        with path_lock.serialized_path(path, **kwargs):
+        with held(path, **kwargs):
             yield
         raise OSError('unlock failed')
 
     if stage == 'lock_release':
-        monkeypatch.setattr(event_log, 'serialized_path', failing_unlock)
+        monkeypatch.setattr(path_lock, 'serialized_path', failing_unlock)
     else:
         monkeypatch.setattr('daecore.operations.context.diagnostic_log_write', failing_lease)
     assert event_log.append_event(tmp_path / 'mcp_events.jsonl', 'read_audit', 'info', tool='recall',
                                   outcome='completed', requester='unknown', duration_ms=1.0) is False
-    appended = (tmp_path / 'mcp_events.jsonl').exists()
-    assert appended is (stage != 'admission')
-    assert rolling.FAULTS.snapshot()['by_kind'] == ({} if appended else {'event_log:write_failed': 1})
+    assert (tmp_path / 'mcp_events.jsonl').exists() is (stage != 'admission')
+    assert rolling.FAULTS.snapshot()['by_kind'] == {'event_log:write_failed': 1}
 
 
 def test_query_log_validates_entries_before_append(tmp_path, monkeypatch) -> None:

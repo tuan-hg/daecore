@@ -854,6 +854,25 @@ def test_frozen_recall_uses_the_captured_lifecycle_and_history(frozen_world, mon
     assert _without_durations(first) == _without_durations(after)
 
 
+def test_a_frozen_recall_drops_a_failing_hint_without_logging(frozen_world, monkeypatch, caplog):
+    from daecore.server import recall_handoff
+    from daecore.server.tools import recall as recall_tool
+
+    calls = []
+
+    def broken(*_args, **_kwargs):
+        calls.append(True)
+        raise RuntimeError('tokenizer unavailable')
+
+    monkeypatch.setattr(recall_handoff, 'recall_next', broken)
+    # Nothing is dated after this day, so the empty result offers the hint.
+    packet = internal_packet(frozen_world.view.call('recall', query='cache', workspaces='all',
+                                                    recorded_from='2999-01-01'))
+    assert calls == [True], 'the hint was built and failed'
+    assert packet['ok'] and 'next' not in packet
+    assert [record for record in caplog.records if record.name == recall_tool.__name__] == []
+
+
 def test_frozen_recall_does_not_emit_stderr_profiles(frozen_world, monkeypatch, capsys):
     monkeypatch.setenv('DAECORE_PROFILE_RECALL', '1')
     capsys.readouterr()

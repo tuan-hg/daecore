@@ -356,10 +356,14 @@ class _TimedExecution:
         if self.executor is not None:
             self.executor.shutdown(wait=False, cancel_futures=True)
 
-    def failed_wait(self) -> None:
+    def failed(self, exc: BaseException) -> None:
+        """End a wait that raised: release or contain first, then record a worker's own deadline failure."""
+        active = _active_worker_count()
         self.shutdown()
         _release_slot_once_stopped(self.future, self.name, self.client_id,
                                    self.execution_started_at, self.remaining())
+        if isinstance(exc, ToolDeadlineExceeded):
+            self.observe_timeout(exc, None, active=active)
 
     def expired(self) -> ToolDeadlineExceeded:
         error = self.deadline_error()
@@ -381,9 +385,7 @@ class _TimedExecution:
             finished = self.future in wait((self.future,), timeout=max(0.001, self.remaining())).done
             result = self.future.result() if finished else None
         except BaseException as exc:
-            if isinstance(exc, ToolDeadlineExceeded):
-                self.observe_timeout(exc, None)
-            self.failed_wait()
+            self.failed(exc)
             raise
         if not finished:
             raise self.expired()
@@ -399,9 +401,7 @@ class _TimedExecution:
             finished, _ = await asyncio.wait((future,), timeout=max(0.001, self.remaining()))
             result = self.future.result() if finished else None
         except BaseException as exc:
-            if isinstance(exc, ToolDeadlineExceeded):
-                self.observe_timeout(exc, None)
-            self.failed_wait()
+            self.failed(exc)
             raise
         if not finished:
             raise self.expired()

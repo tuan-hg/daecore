@@ -383,12 +383,9 @@ def supersede_memory(
     except MEMORY_STORE_BUSY_ERRORS:
         raise
     except (CorrectionError, MemoryStoreWriteError, OSError) as e:
-        # The replacement was minted behind a pending-winner fence, so a refused or
-        # failed supersession leaves it out of recall — benign, never "both
-        # visible". A content-addressed retry re-finds it (exact-dup), and the
-        # supersession commit activates it; nothing surfaces both records, so there
-        # is no orphan to compensate. The pre-mint guard above already rejects the
-        # common already-retired-target case before any mint happens.
+        # The invocation transaction rolls the minted replacement back with the rest, so a
+        # failed supersession leaves nothing behind. The pre-mint guard above already
+        # rejects the common already-retired-target case before any mint happens.
         return _failed(packet, 'correction_failed', str(e), refused=False)
 
     return _finish(packet,
@@ -656,10 +653,9 @@ def merge_memories(
     except MEMORY_STORE_BUSY_ERRORS:
         raise
     except (CorrectionError, MemoryStoreWriteError, OSError) as e:
-        # The winner was minted HIDDEN, so a refused/failed merge leaves it out of
-        # recall — benign, never "all visible". A content-addressed retry re-finds it
-        # and the merge commit activates it; nothing surfaces both, so no orphan to
-        # compensate. The pre-mint guards above already reject the common refusals.
+        # The invocation transaction rolls the minted winner back with the rest, so a
+        # failed merge leaves nothing behind. The pre-mint guards above already reject
+        # the common refusals.
         return _failed(packet, 'correction_failed', str(e), refused=False)
 
     return _finish(packet, outcome='merged', correction_id=result['correction_id'],

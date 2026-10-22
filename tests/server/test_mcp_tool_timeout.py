@@ -280,6 +280,53 @@ def test_a_reply_that_cannot_be_prepared_counts_as_the_calls_error(monkeypatch, 
     _await_released_slots()
 
 
+def test_a_stalled_timeout_record_never_holds_a_finished_workers_slot(monkeypatch, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    clock = [100.0]
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: clock[0]))
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
+    recording, release, errors = threading.Event(), threading.Event(), []
+
+    def stalled_record(*_args, **_kwargs):
+        recording.set()
+        release.wait(10)
+
+    monkeypatch.setattr(tool_audit, 'emit_timeout', stalled_record)
+
+    class CompletedExecutor(ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            future = super().submit(fn, *args, **kwargs)
+            # The waiter sees a finished future whose own deadline check failed.
+            with pytest.raises(tool_runtime.ToolDeadlineExceeded):
+                future.result(timeout=5)
+            return future
+
+    monkeypatch.setattr(tool_runtime, 'ThreadPoolExecutor', CompletedExecutor)
+
+    @tool_runtime.mcp_tool_guard('recall')
+    def late() -> RememberPacket:
+        clock[0] += 60
+        return PendingToolResult(envelope('recall', outcome='served', duration_ms=0))
+
+    def call():
+        try:
+            late()
+        except MCPError as exc:
+            errors.append(exc.code)
+
+    caller = threading.Thread(target=call, daemon=True)
+    caller.start()
+    try:
+        assert recording.wait(5)
+        assert tool_runtime._active_worker_count() == 0
+    finally:
+        release.set()
+        caller.join(5)
+    assert errors == [MCP_TOOL_TIMEOUT_ERROR_CODE]
+
+
 def test_completed_mutation_keeps_its_committed_outcome_after_deadline(monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
 
