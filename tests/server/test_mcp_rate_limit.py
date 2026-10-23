@@ -4,8 +4,8 @@ The limiter is a sliding window keyed by (client, tool): cap enforced,
 below-cap pass-through, minute-boundary reset and stale-bucket eviction.
 `ServerWrapperTests` covers the other
 half — the common tool guard is the one place that consults the limiter, so
-every registered public tool is capped by construction and no tool body
-carries an enforcement call of its own.
+every registered public tool consults one policy and no tool body carries an
+enforcement call of its own. Recall and writes are capped; exact reads are not.
 """
 from __future__ import annotations
 
@@ -130,6 +130,39 @@ class RateLimiterPropertyTests:
 class ServerWrapperTests:
     """The common tool guard owns the cap; no tool body carries enforcement."""
 
+    @pytest.mark.parametrize(('tool', 'limited'), [
+        ('recall', True), ('remember', True), ('supersede_memory', True),
+        ('merge_memories', True), ('annotate_memory', True), ('revert_correction', True),
+        ('update_citations', True), ('inspect', False), ('browse', False),
+        ('fetch_stats', False), ('explore_link', False), ('recent_context', False), ('health', False),
+    ])
+    def test_only_recall_and_memory_changes_have_a_per_minute_cap(self, monkeypatch, tool, limited):
+        monkeypatch.setattr(server_rate_limit, 'CALLS_PER_MINUTE', 1)
+        limiter = server_rate_limit.MCPRateLimiter()
+        limiter.check(tool, None)
+        if limited:
+            with pytest.raises(server_rate_limit.MCPError) as refused:
+                limiter.check(tool, None)
+            assert refused.value.data['tool'] == tool
+        else:
+            for _ in range(200):
+                limiter.check(tool, None)
+
+    def test_an_inspection_burst_passes_through_the_real_guard(self, monkeypatch, tmp_path):
+        from daecore.server.lifecycle import close_serving
+        from daecore.server.tool_runtime import run_mcp_tool
+
+        monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+        monkeypatch.setattr(server_rate_limit, 'CALLS_PER_MINUTE', 1)
+        close_serving()
+        try:
+            for _ in range(3):
+                assert run_mcp_tool('inspect', None, lambda: 'inspected') == 'inspected'
+            path = tmp_path / 'mcp_events.jsonl'
+            assert not path.exists() or 'rate_limited' not in path.read_text(encoding='utf-8')
+        finally:
+            close_serving()
+
     def test_mcp_v2_client_info_gets_its_own_bucket(self, monkeypatch):
         monkeypatch.setattr(server_rate_limit, 'CALLS_PER_MINUTE', 1)
         info = SimpleNamespace(client_info=SimpleNamespace(name='Codex CLI'))
@@ -150,20 +183,20 @@ class ServerWrapperTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         monkeypatch.setattr(server_rate_limit, 'CALLS_PER_MINUTE', 1)
         close_serving()
-        assert run_mcp_tool('health', None, lambda: 'ok') == 'ok'
+        assert run_mcp_tool('recall', None, lambda: 'ok') == 'ok'
 
         with pytest.raises(server_rate_limit.MCPError) as exc_info:
-            run_mcp_tool('health', None, lambda: 'ok')
+            run_mcp_tool('recall', None, lambda: 'ok')
 
         err = exc_info.value
         assert err.code == server_rate_limit.RATE_LIMIT_ERROR_CODE
-        assert err.data['tool'] == 'health'
+        assert err.data['tool'] == 'recall'
         assert err.data['retry_after_ms'] > 0
         events = (tmp_path / 'mcp_events.jsonl').read_text(encoding='utf-8')
         assert 'rate_limited' in events
 
         close_serving()
-        assert run_mcp_tool('health', None, lambda: 'new serving lifetime') == 'new serving lifetime'
+        assert run_mcp_tool('recall', None, lambda: 'new serving lifetime') == 'new serving lifetime'
 
     def test_the_guard_enforces_the_fixed_cap(self):
         limits = server_rate_limit.MCPRateLimiter()

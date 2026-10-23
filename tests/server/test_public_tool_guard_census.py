@@ -2,8 +2,8 @@
 
 Rate limiting used to be a line inside each tool body: fourteen call sites, and
 a new tool was unprotected until someone remembered the fifteenth. The common
-guard (`run_mcp_tool`) now checks the cap before any other gate, so protection
-follows from registration. This census proves that: the registered function for
+guard (`run_mcp_tool`) now checks the shared rate policy before any other gate,
+which caps recall and writes. This census proves that the registered function for
 every name in the authoritative inventory carries the guard's marker, the
 retired per-tool helper is gone from the import surface, and the guard really
 does consult the limiter before it runs a tool body.

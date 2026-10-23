@@ -23,7 +23,7 @@ def test_rate_limit_is_a_native_sdk_error_with_retry_details(monkeypatch):
 
     @app.tool()
     def probe() -> dict:
-        limits.check('probe', None)
+        limits.check('recall', None)
         return {'ok': True}
 
     async def run():
@@ -31,7 +31,7 @@ def test_rate_limit_is_a_native_sdk_error_with_retry_details(monkeypatch):
         with pytest.raises(MCPError) as raised:
             await app.call_tool('probe', {})
         assert raised.value.code == RATE_LIMIT_ERROR_CODE
-        assert raised.value.data['tool'] == 'probe'
+        assert raised.value.data['tool'] == 'recall'
         assert raised.value.data['limit_per_min'] == 1
         assert raised.value.data['retry_after_ms'] > 0
 
@@ -84,7 +84,7 @@ def test_rate_limit_code_and_retry_details_reach_the_written_jsonrpc_frame(monke
 
     @app.tool()
     def probe() -> dict:
-        limits.check('probe', None)
+        limits.check('recall', None)
         return {'ok': True}
 
     async def run():

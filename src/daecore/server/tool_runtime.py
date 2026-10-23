@@ -152,7 +152,7 @@ def mcp_tool_guard(
             return reply
 
         # Census marker: the public-tool guard test proves every registered
-        # tool passes through this one guard (and so through its rate limiter)
+        # tool passes through this one guard (and so through its rate policy)
         # by construction rather than by per-tool call sites.
         _wrapped._daecore_tool_guard = tool_name
         _wrapped._daecore_content_readiness = content_readiness
@@ -162,7 +162,7 @@ def mcp_tool_guard(
 
 
 def _enforce_public_tool_rate_limit(tool_name: str, ctx: Any | None) -> None:
-    """Protective back-pressure for every public tool, before any other gate."""
+    """Apply the shared rate policy before any other gate."""
     get_context().tool_limits.check(tool_name, ctx)
 
 
@@ -178,8 +178,8 @@ def run_mcp_tool[T](
     """Run ``fn`` under the configured native MCP tool deadline.
 
     Every registered public tool passes through this guard, so the rate
-    limiter below applies to the whole public surface by construction —
-    no tool body carries its own enforcement call. ``finalize`` prepares the
+    policy below selects recall and writes for a per-minute cap — no tool
+    body carries its own enforcement call. ``finalize`` prepares the
     reply of a body that finished in time, in the same worker and deadline.
     """
     _enforce_public_tool_rate_limit(tool_name, ctx)

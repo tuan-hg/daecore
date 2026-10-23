@@ -9,9 +9,10 @@ from typing import Any
 from mcp.shared.exceptions import MCPError
 
 from daecore.server.attribution import extract_agent_attribution, telemetry_client_id
+from daecore.server.tool_inventory import write_audit_tools
 
 CALLS_PER_MINUTE: int = 180
-"""The fixed per-(client, tool) cap: protective back-pressure, never metering."""
+"""The per-(client, tool) cap for recall and memory changes, never metering."""
 
 WINDOW_SEC: float = 60.0
 
@@ -109,7 +110,13 @@ class MCPRateLimiter:
         self._limiter = RateLimiter(calls_per_minute=CALLS_PER_MINUTE)
 
     def check(self, tool_name: str, ctx: Any | None) -> None:
-        """Raise ``MCPError`` when the caller exceeds the fixed cap."""
+        """Cap model-backed recall and durable writes, leaving exact reads uncapped.
+
+        All tools still pass through the common guard's worker, admission and
+        deadline controls. The operation registry owns which tools mutate.
+        """
+        if tool_name != 'recall' and tool_name not in write_audit_tools():
+            return
         limit = self._limiter.calls_per_minute
         # The telemetry identity (``runtime:session``) keeps buckets stable
         # across requests; unattributed callers of one runtime share a bucket.
