@@ -173,7 +173,6 @@ def test_semantic_contract_binds_explicit_embedding_contract_version(
     first = build_identity.semantic_contract_for_build(
         config,
         resolved_config_sha256="0" * 64,
-        classifier=None,
         encrypted_index=True,
         passage_counter_sha256="9" * 64,
         passage_total_tokens=1024,
@@ -183,7 +182,6 @@ def test_semantic_contract_binds_explicit_embedding_contract_version(
     second = build_identity.semantic_contract_for_build(
         config,
         resolved_config_sha256="0" * 64,
-        classifier=None,
         encrypted_index=True,
         passage_counter_sha256="9" * 64,
         passage_total_tokens=1024,

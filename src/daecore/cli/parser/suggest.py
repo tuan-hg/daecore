@@ -58,10 +58,7 @@ class _SuggestiveParser(DesignedVerbParser):
             visibility = getattr(self, '_dc_subcommand_visibility', None)
         if visibility is None:
             return choices
-        show_dev = getattr(action, '_dc_show_dev', None)
-        if show_dev is None:
-            show_dev = getattr(self, '_dc_show_dev', False)
-        return [c for c in choices if _is_visible(c, show_dev, visibility)]
+        return [c for c in choices if _is_visible(c, visibility)]
 
     def print_help(self, file=None):
         from daecore.cli import help_screens

@@ -70,9 +70,8 @@ records. If persistence fails, the tool reports that failure rather than
 claiming a save. A busy store can instead return a retryable result.
 
 A successful save does not promise that the record is already in the ranked
-search results. New owned memory first queues classification, bound to the
-specific record and content revision. Search publication follows that stage.
-The obligation is stored with the record, so it is not merely an in-memory
+search results. The save queues its search publication, bound to the specific
+record and content revision. The obligation is stored with the record, so it is not merely an in-memory
 callback that disappears when the process stops. The background worker can
 resume outstanding work from the durable queue.
 
@@ -84,28 +83,30 @@ second ranking. Use the returned identity to inspect the saved record when you
 need to check the write itself, and distinguish that check from proving normal
 search publication has finished.
 
-## Classify without blocking the save
+## Label content roles in the background
 
-Classification describes the role a passage appears to play, such as a decision,
+Labels describe the role a passage appears to play, such as a decision,
 constraint, mechanism or procedure. You do not need to add those tags to a
-`remember` request. A `type:` line is ordinary text; source names, filenames and
-caller declarations supply no label provenance. Newly written text can be saved
-before the classifier runs.
-The worker performs inference outside the writer lock, then checks that the
-result still belongs to the same record and content revision before applying
-it. Work for superseded content must not relabel its replacement.
+`remember` request, and a `type:` line in the text is ordinary text. Saving,
+importing, indexing and recall never call or wait for the classifier.
 
-The write classifier is shared by the serving process and is constructed when
-needed or during warm-up. The ordinary save path does not load it. Temporary
-model-staging or accelerator problems can leave work pending for a later
-attempt. When classification is unavailable and the worker completes that
-stage without scores, publication can still proceed with the record unscored.
-Missing classification must remain visible as unknown; it is not a confident
-decision that no content role applies.
+Labels are derived data kept beside canonical memory. Each is keyed by the exact
+text the classifier read and by the classifier contract: the model, its input
+preparation, calibration and thresholds. Text without a label under the current
+contract is owed. One background labeler works that debt down in small batches,
+memories first and then document sections. It classifies outside every store
+transaction and commits each batch in one short transaction, so saves do not
+wait for inference. A save can briefly wait for a label commit. A failed input
+waits longer after each failure, up to a day,
+and stays owed; a busy accelerator or a model being staged costs no attempt.
+`daecore memory reclassify` runs the same batches in the foreground.
 
-The `roles` field uses scores qualified under the current classifier contract.
-Inspection can also show the stored scores, labels and classifier identity.
-An unscored record differs from a scored passage
+The `roles` field uses labels under the current classifier contract.
+Inspection also shows the stored scores, the classifier identity and a
+`classification` state: `complete` when the exact text is labeled, `pending`
+while labeling has not reached it, and `unavailable` when no classifier is
+staged. Pending or unavailable is unknown, not a confident decision that no
+role applies. An unlabeled record differs from a labeled passage
 whose labels fall back to `observation`. Neither is a verdict about truth,
 importance or completeness. In the example, a decision label can help you read
 for the choice and reason, but it cannot establish that the deployment system
@@ -241,12 +242,9 @@ connections.
 Import reads are bounded and validate the source files. Unsafe or unreadable
 inputs, oversized bodies and invalid text are reported; a file changed during
 parsing is not accepted as a stable read. Parsing maps source content into
-memory records, and classification may accompany that work. The records then
-use the durable publication queue to reach search. When the classifier cannot
-score a passage, for example while the GPU is busy, the import hands it to the
-same background classification a saved memory uses, which retries it. With no
-classifier at all, an import stays unscored, never acquiring invented labels,
-until a later pass finds one.
+memory records, which then use the durable publication queue to reach search.
+Import never runs the classifier; the background labeler labels imported text
+as it does saved memory.
 
 Imported dates describe the section's text, not the first time Daecore imported
 its file. At the sync that first sees that text, the section takes the source

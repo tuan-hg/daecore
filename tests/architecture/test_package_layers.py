@@ -25,9 +25,8 @@ Daemon: the pidfile, daemon identity, drain, the sealed relocation state, the
 update state record and the version helpers; the maintenance records, runtime
 custody and the uninstall transaction, whose loops stay inside them; the runtime
 switch steps, the update's staging, status and the spawn guard; process control;
-the maintenance drivers above it (the fence, recovery, quiescence, the
-classifier transition, and the continuation, home-relocation and
-offline-refresh recovery adapters); the update transaction; the flows that start it, activation and automatic recovery;
+the maintenance drivers above it (the fence, recovery, quiescence, and the
+home-relocation and offline-refresh recovery adapters); the update transaction; the flows that start it, activation and automatic recovery;
 and the retrieval client, which demand-starts the daemon. The daemon's services
 take the top layer together, since no layered module imports them.
 """
@@ -63,8 +62,6 @@ LAYERS = {
         ),
         'process_control': ('daecore.daemon.process_control', 'daecore.daemon.disable'),
         'maintenance': (
-            'daecore.daemon.classifier_transition',
-            'daecore.daemon.continuation',
             'daecore.daemon.fence',
             'daecore.daemon.quiescence',
             'daecore.daemon.recovery',
@@ -84,6 +81,7 @@ LAYERS = {
             'daecore.daemon.attachments',
             'daecore.daemon.convergence',
             'daecore.daemon.drift_state',
+            'daecore.daemon.labeler',
             'daecore.daemon.scheduler',
             'daecore.daemon.serve',
             'daecore.daemon.services',

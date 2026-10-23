@@ -1,8 +1,7 @@
-"""The classifier's asserted facets, the only content types with routing authority.
+"""The classifier's descriptive facets, in model score order.
 
-``observation`` is the residual stamp when no facet clears its threshold; it
-is general-pool and never routed. Memory derives its routing column from these
-names, and the classifier scores them in this order.
+Observation is the residual when no facet clears its threshold. These labels
+describe evidence; they never determine ranking, trust, lifecycle or selection.
 """
 from __future__ import annotations
 

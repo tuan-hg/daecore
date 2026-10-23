@@ -1098,7 +1098,7 @@ def _revert_merge(
     """
     winner_id = (events[0].metadata or {}).get('winner_id')
     # Each merged target restores from ITS OWN event's snapshot (targets were
-    # authored at different times / had different facet stamps). Keyed by target id.
+    # authored at different times). Keyed by target id.
     snap_by_target = {
         (e.metadata or {})['target_id']: (e.metadata or {})['snapshot']
         for e in events

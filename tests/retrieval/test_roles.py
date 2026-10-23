@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import copy
-import json
 
 import pytest
 
@@ -53,25 +52,29 @@ def test_inspection_reads_only_payload_scores_without_mutation(field):
 
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('lane', ['mem_', 'corp_'])
-def test_browse_public_read_carries_stored_roles_in_both_lanes(native_text_searcher, tmp_path, lane):
+def test_browse_public_read_carries_stored_roles_in_both_lanes(native_text_searcher, tmp_path, lane, monkeypatch):
+    from daecore.classifier_inputs import input_digest
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.memory.filtering import compile_filters
     from daecore.server.scoping import CorpusWorkspaceSelection
+    from tests._helpers.labels import CONTRACT, label, put_label
     from tests._helpers.records import commit_test_records, make_record
     from tests.retrieval.test_unique_text_ranking import _put
     from tests.server.test_exact_search import read_browse
 
     scores = stamp(trap=1, decision=.99)
+    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
     backend = SqlcipherBackend(tmp_path / 'memory', b's' * 32)
     try:
         if lane == 'mem_':
-            commit_test_records(backend, [make_record('Stored score evidence', **scores)])
+            record = make_record('Stored score evidence')
+            commit_test_records(backend, [record])
+            digest = input_digest(record.content)
         else:
             rowid = _put(native_text_searcher, 'scored.md', 'Stored score evidence')
             conn = native_text_searcher.conn
-            conn.execute('UPDATE chunks SET facet_posteriors=?, classifier_version=?, tau_version=? WHERE rowid=?',
-                         (json.dumps(scores['facet_posteriors']), scores['classifier_version'], scores['tau_version'], rowid))
-            conn.commit()
+            digest = bytes(conn.execute('SELECT classifier_input_digest FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0])
+        put_label(backend, digest, label('trap', 'decision', posteriors=scores['facet_posteriors']))
         page = read_browse(compile_filters({'id_prefix': [lane]}, resolve_workspace=lambda value: value),
                            searcher=native_text_searcher, memory_backend=backend,
                            selection=CorpusWorkspaceSelection.pinned('a'),

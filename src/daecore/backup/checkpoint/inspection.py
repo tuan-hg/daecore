@@ -20,11 +20,8 @@ from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
 from .verify import (
     _GOVERNED_EXCLUDED_EVENT_TYPES,
     _META_GOVERNANCE_TABLES,
+    _NON_RESTORABLE_PROJECT_TABLES,
     _canonical_project_row_count,
-)
-
-_PROJECT_CHANGE_EXCLUSIONS = frozenset(
-    {"daecore_meta", "projection_outbox", "runtime_state"}
 )
 
 
@@ -171,7 +168,7 @@ def _project_change_identity(conn: Any) -> str:
             "SELECT name FROM sqlite_master WHERE type='table' "
             "AND name NOT LIKE 'sqlite_%' ORDER BY name"
         ).fetchall()
-        if str(row[0]) not in _PROJECT_CHANGE_EXCLUSIONS | QUERY_TABLES
+        if str(row[0]) not in _NON_RESTORABLE_PROJECT_TABLES | QUERY_TABLES
     )
     queries = tuple(
         (table, f'SELECT * FROM "{table.replace(chr(34), chr(34) * 2)}"', ())

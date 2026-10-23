@@ -57,7 +57,6 @@ def _record(content: str, attention: Attention, *, current: bool = True) -> Memo
             if attention is Attention.DORMANT
             else TEST_NOW + timedelta(days=1)
         ),
-        content_types=["observation"],
         **extra,
     )
 

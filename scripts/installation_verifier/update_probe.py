@@ -69,12 +69,11 @@ def _snapshot(*, probe_models, verify_vectors):
     from daecore.daemon.update_state import read_pending_update_state, read_update_state
     from daecore.inference import profile
     from daecore.inference.roles import classifier
-    from daecore.memory.facet_restamp import needs_facet_restamp
     from daecore.memory.index_projection import _projection_matches
     from daecore.memory.projection_outbox import IndexQueryWithdrawalJournal
-    from daecore.memory.reclassification import existing_transition_store
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.paths import home
-    from daecore.reconcile import RECONCILE_RULES, plan_current, stored_fingerprints_for
+    from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.storage.index import connections, metadata, model_policy
     from daecore.storage.index.citation_reading import read_citation_status_keys
     from daecore.storage.index.document_state import read_memory_link_revisions
@@ -91,7 +90,10 @@ def _snapshot(*, probe_models, verify_vectors):
 
     config = load_config()
     dimensions = model_policy.infer_embed_dim(config.embedder_model)
-    store = existing_transition_store(config, recovery_ro=True)
+    try:
+        store = MemoryStore(config, create=False, recovery_ro=True)
+    except StoreNotProvisionedError:
+        store = None
     try:
         records = [] if store is None else store.list_records(include_inactive=True)
         events = [] if store is None else store.list_events()
@@ -115,6 +117,7 @@ def _snapshot(*, probe_models, verify_vectors):
         corpus = []
         corpus_rows = []
         corpus_parent_rows = []
+        parent_rows = []
         corpus_atoms = []
         valid_corpus_vectors = 0 if verify_vectors else None
         memory_rows = {}
@@ -184,15 +187,8 @@ def _snapshot(*, probe_models, verify_vectors):
                                     row["id"],
                                     _digest(row["content"]),
                                     hashlib.sha256(row["_embedding"] or b"").hexdigest(),
-                                    row["classifier_version"],
                                 ]
                             )
-                parent_versions = [
-                    r[0]
-                    for r in conn.execute(
-                        "SELECT classifier_version FROM chunk_parents WHERE memory_id IS NULL"
-                    )
-                ]
                 parent_rows = list(hydrate(conn.execute(
                     "SELECT * FROM chunk_parents WHERE memory_id IS NULL"
                 )))
@@ -204,8 +200,6 @@ def _snapshot(*, probe_models, verify_vectors):
                 memory_statuses = read_citation_status_keys(conn)
             finally:
                 conn.close()
-        else:
-            parent_versions = []
         current = {r.id: r for r in records if r.is_current}
         citation_roots = {
             entry.workspace_id: entry.root_path
@@ -223,18 +217,10 @@ def _snapshot(*, probe_models, verify_vectors):
                 for record in current.values()
             )
         )
-        versions = (
-            [r.classifier_version for r in records] + [r[3] for r in corpus] + parent_versions
-        )
-        # This script also runs in the predecessor: its published rule owns
-        # the version regardless of where that runtime declares its bundle.
-        classifier_version = next(
-            rule.package_fp(config) for rule in RECONCILE_RULES if rule.name == 'classifier'
-        )
         pointer = read_pointer(config.index_path)
         selection = profile.load_state_strict()
         result = {
-            "schema": 3,
+            "schema": 4,
             "maintenance_active": read_maintenance_status().active,
             "memory_records": len(records),
             "memory_events": len(events),
@@ -263,7 +249,7 @@ def _snapshot(*, probe_models, verify_vectors):
             "memory_chunks": len(memory_rows),
             "corpus_chunks": len(corpus),
             "valid_corpus_vectors": valid_corpus_vectors,
-            "corpus_parents": len(parent_versions),
+            "corpus_parents": len(parent_rows),
             "corpus_atoms": len(corpus_atoms),
             # Compare canonical source atoms independently of passage geometry,
             # vector bytes and row IDs. Re-embedding cannot excuse lost content.
@@ -282,20 +268,14 @@ def _snapshot(*, probe_models, verify_vectors):
             "pending_withdrawals": len(
                 IndexQueryWithdrawalJournal(config.index_path).pending(limit=1000000)
             ),
-            "classifier_current": bool(versions)
-            and not any(needs_facet_restamp(record) for record in records)
-            and all(v == classifier_version for v in versions),
             "fingerprints": stored_fingerprints_for(config),
-            "drift": [rule.name for rule in plan_current(config, verify_stamps=True)],
+            "drift": [rule.name for rule in plan_current(config)],
             "active_profile": profile.active_profile().profile.profile_id,
             "profile_mode": profile.active_profile().profile.mode,
         }
         if probe_models:
             placements = []
-            for role in (
-                profile.ModelRole.WRITE_CLASSIFICATION,
-                profile.ModelRole.BULK_CLASSIFICATION,
-            ):
+            for role in (profile.ModelRole.BULK_CLASSIFICATION,):
                 instance = classifier.load_default(role=role)
                 if instance is None:
                     raise RuntimeError("required classifier is unavailable")

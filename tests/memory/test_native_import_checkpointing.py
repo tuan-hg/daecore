@@ -4,7 +4,6 @@ from __future__ import annotations
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
@@ -35,8 +34,8 @@ def _config(tmp_path: Path) -> SimpleNamespace:
     )
 
 
-def test_unchanged_import_never_invokes_the_classifier(tmp_path, monkeypatch):
-    """A byte-identical mirror scan must stay on the model-free fast path."""
+def test_an_unchanged_import_takes_the_fast_path(tmp_path, monkeypatch):
+    """A byte-identical mirror scan rewrites nothing."""
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
     codex_memory.mkdir(parents=True)
@@ -47,16 +46,10 @@ def test_unchanged_import_never_invokes_the_classifier(tmp_path, monkeypatch):
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
 
-    import_native_memory_sources(cfg, [source], classifier=None)
-    classifier = SimpleNamespace(classify=Mock())
-    again = import_native_memory_sources(
-        cfg,
-        [discover_native_memory_sources(fake_home)[0]],
-        classifier=classifier,
-    )
+    import_native_memory_sources(cfg, [source])
+    again = import_native_memory_sources(cfg, [discover_native_memory_sources(fake_home)[0]])
 
-    assert again.skipped_unchanged == 1
-    classifier.classify.assert_not_called()
+    assert again.skipped_unchanged == 1 and again.records_updated == 0
 
 
 def test_import_exposes_file_sized_mutation_checkpoints(tmp_path, monkeypatch):
@@ -79,7 +72,6 @@ def test_import_exposes_file_sized_mutation_checkpoints(tmp_path, monkeypatch):
     report = import_native_memory_sources(
         _config(tmp_path),
         [source],
-        classifier=None,
         mutation_scope=mutation_scope,
     )
 

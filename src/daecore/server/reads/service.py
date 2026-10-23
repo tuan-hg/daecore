@@ -185,6 +185,25 @@ def _memory_context(
     return context
 
 
+def _selected_labels(items) -> dict:
+    """Stored classifier labels for the selected items under the current contract.
+
+    Labels describe evidence already chosen; an unavailable label store leaves
+    every item's labels unknown rather than failing or changing the recall.
+    """
+    digests = [item['classifier_input_digest'] for item in items if item.get('classifier_input_digest')]
+    if not digests:
+        return {}
+    from daecore.inference.roles.classifier import current_contract
+
+    try:
+        contract = current_contract()
+        store = get_context().memory_store(prepare=False) if contract is not None else None
+        return {} if store is None else store.facet_labels(digests, contract=contract)
+    except Exception:  # noqa: BLE001 - unknown labels stay unknown; recall still answers
+        return {}
+
+
 def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     """Project composed passages into the CLI result shape."""
     output: list[dict[str, Any]] = []
@@ -524,6 +543,7 @@ def _execute_search(
         bundle = compose_context_bundle(
             query, prefix.items, selection=prefix.metadata(), memory_context=memory_context,
             focus=focus or request.focus, bounded=bounded, calendar=display_calendar,
+            labels=_selected_labels(prefix.items),
         )
     except CompositionBudgetExceeded:
         return RetrievalExecution(
@@ -732,6 +752,16 @@ def execute_inspection(request: RetrievalRequest, *, show=None) -> RetrievalExec
             index_connection = readers.enter_context(get_context().inspection_index())
             if index_connection is None and parsed.kind is EvidenceKind.DOCUMENT:
                 raise InspectionUnavailable('no serving document index is available; retry when indexing is ready')
+            if parsed.kind is EvidenceKind.CORPUS:
+                # Corpus labels share the canonical store. An unavailable label
+                # store leaves these display fields unknown; the passage still reads.
+                from daecore.inference.roles.classifier import current_contract
+
+                if current_contract() is not None:
+                    try:
+                        store = readers.enter_context(get_context().inspection_store())
+                    except Exception:  # noqa: BLE001 -- optional display enrichment
+                        store = None
         payload = inspect_evidence(
             reference,
             store=store,

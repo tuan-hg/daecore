@@ -280,7 +280,7 @@ def health(
         suspect = effective_suspect(active) or {}
         groups = {'embedder': (ModelRole.CORPUS_EMBEDDING, ModelRole.QUERY_EMBEDDING),
                   'reranker': (ModelRole.RERANKING,),
-                  'classifier': (ModelRole.BULK_CLASSIFICATION, ModelRole.WRITE_CLASSIFICATION)}
+                  'classifier': (ModelRole.BULK_CLASSIFICATION,)}
         for name, roles in groups.items():
             placements = [active.profile.placement(role) for role in roles]
             packet['models'][name] = {

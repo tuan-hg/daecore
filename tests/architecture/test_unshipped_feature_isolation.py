@@ -10,9 +10,6 @@ in a FRESH interpreter and assert on
 ``sys.modules`` — an in-process check would be contaminated by whichever earlier
 test imported the package, so it would pass while production imported it too.
 
-``--help --all`` gets its own case because it is the switch that widens
-what the CLI advertises; it must widen help for finished advanced commands and
-nothing else.
 """
 from __future__ import annotations
 
@@ -167,11 +164,6 @@ def test_retired_sink_modules_are_absent_from_the_package():
         (
             'cli-parser',
             'from daecore.cli.parser import build_parser; build_parser()',
-            None,
-        ),
-        (
-            'cli-parser-all-help',
-            'from daecore.cli.parser import build_parser; build_parser(show_all=True)',
             None,
         ),
         (

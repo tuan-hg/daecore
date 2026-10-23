@@ -144,7 +144,7 @@ def test_inventory_does_not_buffer_unrelated_payloads(mirror, tmp_path):
     (other_root / 'feedback_rules.md').write_text('Another source.', encoding='utf-8')
     other_source = next(source for source in discover_native_memory_sources() if source.kind == 'claude-code')
     _grant_consent(other_source)
-    import_native_memory_sources(config, [other_source], classifier=None)
+    import_native_memory_sources(config, [other_source])
     other_id, = native_mirror_record_ids(config, other_source.consent_key)
     connection = store.backend._connection()
     connection.execute("UPDATE records SET payload=json_set(payload, '$.metadata.padding', ?) WHERE id=?",

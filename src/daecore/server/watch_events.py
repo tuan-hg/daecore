@@ -211,7 +211,6 @@ def _native_sync_event(report, source_path: str, duration_ms: int) -> dict:
             stage: round(elapsed, 3) for stage, elapsed in sorted(report.stage_ms.items())
         },
         'unchanged_replays': report.unchanged_replays,
-        'classification_deferred': report.classification_deferred,
     }
 
 

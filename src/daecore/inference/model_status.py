@@ -273,7 +273,7 @@ class ServingSummary:
 
     ``unavailable`` means the required embedder has nothing servable
     published; ``degraded`` means serving continues in a reduced shape
-    (fusion-only reranking, deterministic classifier stamping) or a role's
+    (fusion-only reranking, labeling paused) or a role's
     state cannot be read at all; ``ready`` means every applicable role has
     published verified bytes — stamp-trusted, or sentinel-published without
     a fresh cheap re-proof (``unverified``, still named in ``detail``).

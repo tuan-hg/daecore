@@ -517,10 +517,10 @@ class PathRoundTripTests:
             assert normalized == stored
 
 
-class FrontmatterOnlyEditRestampsUnchangedChunksTests:
-    """A frontmatter-only edit (date:/authority:, identical body) changes no
+class FrontmatterOnlyEditRefreshesUnchangedChunksTests:
+    """A frontmatter-only edit (date:/status:, identical body) changes no
     chunk content, so the H2 section chunks survive as `unchanged` (no inserts).
-    The delta path must still re-stamp their facet + corpus_date columns from
+    The delta path must still refresh their corpus_state and corpus_date columns from
     the NEW frontmatter — otherwise the index is marked fresh while carrying
     stale metadata and never auto-repairs until a full rebuild. This is the seam
     the chunk-level delta tests above missed (they only asserted on inserts).
@@ -583,14 +583,10 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
             restored = self._h2_row(cfg.index_path)
             assert restored['id'] == h2_id
             assert restored['corpus_state'] == 'live'
-            assert result['facets_restamped']
+            assert result['unchanged'] >= 1
 
-    def test_corpus_state_flip_signals_facets_restamped(self) -> None:
-        # A facet-FILTER column flip (corpus_state live->sealed) on an
-        # otherwise-unchanged chunk must set `facets_restamped` so the watcher
-        # invalidates the searcher's facet-rowid cache. The seal arrives via
-        # config (`sealed_globs`) with byte-identical file content, so the
-        # delta sees zero inserts/deletes — only the facet column moved.
+    def test_corpus_state_flip_refreshes_unchanged_rows(self) -> None:
+        # A config-only sealing change refreshes unchanged rows in place.
         import dataclasses
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -612,7 +608,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
             assert result["inserted"] == 0
             assert result["deleted"] == 0
             assert result["unchanged"] >= 1
-            assert result["facets_restamped"]
+            assert self._h2_row(cfg.index_path)['corpus_state'] == 'sealed'
 
             # Workspace exceptions also apply to declared sources, even when
             # their explicit sealing rule remains in place and bytes do not change.
@@ -622,13 +618,11 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
             restored = delta.delta_update_for_file(restored_cfg, f)
             assert restored['inserted'] == 0
             assert restored['deleted'] == 0
-            assert restored['facets_restamped']
+            assert restored['unchanged'] >= 1
             assert self._h2_row(cfg.index_path)['corpus_state'] == 'live'
 
-    def test_byte_identical_rewrite_does_not_signal_restamp(self) -> None:
-        # A no-op editor save (identical bytes) re-stamps the same values, so
-        # no facet-filter column moved -> facets_restamped stays False, sparing
-        # an unnecessary vocab-cache invalidation on every file touch.
+    def test_byte_identical_rewrite_preserves_dates_and_state(self) -> None:
+        # An editor save with identical bytes preserves the projection.
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp).resolve()
             (repo / "docs").mkdir()
@@ -642,9 +636,10 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
             result = delta.delta_update_for_file(cfg, f)
             assert result["inserted"] == 0
             assert result["deleted"] == 0
-            assert not result["facets_restamped"]
+            assert self._h2_row(cfg.index_path)['corpus_date'] == '2024-01-01'
+            assert self._h2_row(cfg.index_path)['corpus_state'] == 'live'
 
-    def test_index_not_marked_fresh_while_facets_stale(self) -> None:
+    def test_index_not_marked_fresh_while_dates_stale(self) -> None:
         # After the frontmatter edit + delta, an index_is_stale check must not
         # find the just-updated chunk carrying stale metadata. We assert the
         # stamped value directly (the re-stamp ran inside the same transaction
@@ -662,7 +657,7 @@ class FrontmatterOnlyEditRestampsUnchangedChunksTests:
             delta.delta_update_for_file(cfg, f)
 
             # Publication remains valid, its invalidation marker advances, and
-            # the surviving passage carries the current facets.
+            # the surviving passage carries the current date and state.
             assert _meta(cfg.index_path, "indexed_at") is not None
             nonce_after = _meta(cfg.index_path, 'rebuild_nonce')
             assert nonce_after is not None
@@ -781,95 +776,34 @@ class UnchangedProjectionShortCircuitTests:
             assert delta.unchanged_source_projection(self.cfg, self.f) is None
 
 
-class _CountingClassifier:
-    """A classifier that records every section it is asked to stamp."""
+class DeltaWithoutClassifierTests:
+    """New, changed and touched files never need classifier availability."""
 
-    version = "stub@1"
-    tau_version = "stub-tau"
-
-    def __init__(self) -> None:
-        self.seen: list[str] = []
-
-    def classify_batch(self, texts, *, on_progress=None):
-        from daecore.inference.roles.classifier import FacetStamps
-
-        self.seen.extend(texts)
-        return [
-            FacetStamps(
-                content_types=("mechanism",),
-                posteriors={"mechanism": 0.7},
-                classifier_version=self.version,
-                tau_version=self.tau_version,
-            )
-            for _ in texts
-        ]
-
-
-class DeltaStampReuseTests:
-    """An edit re-classifies only the sections whose content changed; the
-    sections that survived keep the stamps the index already holds."""
-
-    def setup_method(self) -> None:
-        self._tmp = tempfile.TemporaryDirectory()
-        self.repo = Path(self._tmp.name).resolve()
-        (self.repo / "docs").mkdir()
-        self.f = self.repo / "docs" / "lessons.md"
-        self.f.write_text(
-            f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 B\n\n{LONG_BODY_B}\n"
-        )
-        self.cfg = _make_config(self.repo)
-        self.classifier = _CountingClassifier()
-        with mock.patch.object(classifier_role, "load_default", return_value=self.classifier):
-            _seed(self.cfg)
-
-    def teardown_method(self) -> None:
-        self._tmp.cleanup()
-
-    def _stamped_versions(self) -> set[str | None]:
-        conn = connections.open_db(self.cfg.index_path)
-        try:
-            rows = conn.execute(
-                "SELECT classifier_version FROM chunks WHERE source_path = ?",
-                ("docs/lessons.md",),
-            ).fetchall()
-        finally:
-            conn.close()
-        return {row[0] for row in rows}
-
-    def test_reconciliation_delta_does_not_keep_a_resident_classifier(self):
-        self.f.write_text(f'## Updated section\n\n{LONG_BODY_A}\n\n{LONG_BODY_B}\n')
-        with mock.patch.object(
-            classifier_role, "load_default", return_value=self.classifier,
-        ) as load:
-            delta.delta_update_for_file(self.cfg, self.f)
-        load.assert_called_once_with(providers=None, resident=False)
-
-    def test_only_the_new_section_reaches_the_classifier(self) -> None:
-        assert len(self.classifier.seen) == 2, "seed stamps both sections"
-        assert self._stamped_versions() == {"stub@1"}
-        self.classifier.seen.clear()
-
-        self.f.write_text(
-            f"## H2 A\n\n{LONG_BODY_A}\n\n## H2 B\n\n{LONG_BODY_B}\n\n"
-            f"## H2 C\n\n{LONG_BODY_C}\n"
-        )
-        with mock.patch.object(classifier_role, "load_default", return_value=self.classifier):
-            result = delta.delta_update_for_file(self.cfg, self.f)
-
-        assert result["inserted"] == 1
-        assert result["unchanged"] == 2
-        assert len(self.classifier.seen) == 1
-        assert LONG_BODY_C in self.classifier.seen[0]
-        assert self._stamped_versions() == {"stub@1"}
-        assert _chunk_count(self.cfg.index_path) == 3
-
-    def test_a_touched_file_never_reaches_the_classifier(self) -> None:
-        self.classifier.seen.clear()
-        os.utime(self.f, None)
-        with mock.patch.object(classifier_role, "load_default", return_value=self.classifier):
-            result = delta.delta_update_for_file(self.cfg, self.f)
-        assert result["action"] == "no_chunks"
-        assert self.classifier.seen == []
+    @pytest.mark.parametrize('action', ['append', 'edit', 'touch'])
+    def test_file_update_never_loads_the_classifier(self, tmp_path, action):
+        repo = tmp_path / 'repo'
+        (repo / 'docs').mkdir(parents=True)
+        document = repo / 'docs' / 'lessons.md'
+        initial = f'## H2 A\n\n{LONG_BODY_A}\n\n## H2 B\n\n{LONG_BODY_B}\n'
+        document.write_text(initial, encoding='utf-8')
+        config = _make_config(repo)
+        with mock.patch.object(classifier_role, 'load_default', side_effect=AssertionError('classifier loaded')) as load:
+            _seed(config)
+            if action == 'append':
+                document.write_text(initial + f'\n## H2 C\n\n{LONG_BODY_C}\n', encoding='utf-8')
+            elif action == 'edit':
+                document.write_text(initial.replace(LONG_BODY_A, LONG_BODY_C), encoding='utf-8')
+            else:
+                os.utime(document, None)
+            result = delta.delta_update_for_file(config, document)
+            load.assert_not_called()
+        if action == 'append':
+            assert result['inserted'] == 1 and result['unchanged'] == 2
+        elif action == 'edit':
+            assert result['inserted'] == 1 and result['deleted'] == 1 and result['unchanged'] == 1
+        else:
+            assert result['action'] == 'no_chunks'
+            assert result['inserted'] == 0 and result['deleted'] == 0
 
 
 @pytest.fixture(autouse=True)

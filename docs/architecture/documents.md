@@ -293,10 +293,23 @@ merely because the watcher saw its previous version.
 
 The [mutation owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/server/corpus_mutation.py)
 serializes the update against index publication. An unchanged content identity
-can avoid repeated admission, classification and writes. Changed bytes pass
+can avoid repeated admission and writes. Changed bytes pass
 through parsing and document construction; newly required passages are embedded
 before the database write transaction begins. Deletion and unchanged-content
 paths do not need to load an embedder simply to remove or retain existing rows.
+
+Indexing never loads the facet classifier. Before projection, row preparation
+assembles each logical section in fragment order and hashes its exact UTF-8
+input. Every fragment, overflow parent and child passage carries that section's
+digest. An edit to an earlier fragment refreshes the digest on surviving rows of
+the same group, while preserving their unchanged text vectors. The separate
+labeler uses those input identities to find work.
+
+Document dates and their basis are also resolved during row preparation, once
+per document with a shared Git state for the build. A file update refreshes the
+date and basis on unchanged rows in the same transaction. Frontmatter `type:`
+has no structured interpretation; text retained in a passage remains ordinary
+source text.
 
 ## The file update commits together
 

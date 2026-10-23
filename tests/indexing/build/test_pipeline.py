@@ -71,7 +71,6 @@ def _memory_record(content: str) -> MemoryRecord:
         id=memory_id(content),
         content=content,
         tier_mode=TierMode.AUTO,
-        content_types=["observation"],
     )
 
 
@@ -93,7 +92,7 @@ def test_rebuild_can_read_metadata_from_an_unsupported_vector_store(tmp_path):
         # module so the regression needs no retired extension or decoder.
         writer.execute('CREATE VIRTUAL TABLE vec_chunks USING fts5(embedding)')
         metadata.set_meta(writer, 'schema_version', '20')
-        metadata.set_meta(writer, 'classifier_version', 'stored-classifier')
+        metadata.set_meta(writer, 'embedder_model', 'stored-embedder')
         writer.commit()
     finally:
         writer.close()
@@ -102,13 +101,13 @@ def test_rebuild_can_read_metadata_from_an_unsupported_vector_store(tmp_path):
         connections.open_db(path)
     reader = pipeline._open_serving_cache(path)
     try:
-        assert metadata.get_meta(reader, 'classifier_version') == 'stored-classifier'
+        assert metadata.get_meta(reader, 'embedder_model') == 'stored-embedder'
         assert not pipeline._serving_vectors_compatible(reader, _contract())
         assert reader.execute('PRAGMA query_only').fetchone()[0] == 1
         from daecore_core import sqlcipher
 
         with pytest.raises(sqlcipher.OperationalError, match='readonly'):
-            metadata.set_meta(reader, 'classifier_version', 'changed')
+            metadata.set_meta(reader, 'embedder_model', 'changed')
     finally:
         reader.close()
 

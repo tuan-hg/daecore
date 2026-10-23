@@ -40,7 +40,6 @@ LAYERS = {
 # Layer -> what its modules import from outside it at module level.
 MODULE_LEVEL = {
     'records': frozenset({
-        'daecore.classifier_facets',
         # Citation locators use the document locator grammar.
         'daecore.documents.locators',
         'daecore.documents.outline',

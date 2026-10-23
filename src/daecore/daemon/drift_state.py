@@ -7,12 +7,8 @@ fingerprints through :mod:`daecore.reconcile` and persists the snapshot.
 Converging the drift it records belongs to the explicit owner commands the
 plan names, driven by `daecore update`.
 
-The snapshot names which axes it actually probed. The CLI preamble records
-only the index axes (schema, embedder) — pure reads that never open the
-encrypted store — while the daemon records the full set including the
-classifier axis, which requires unsealing the store the preamble must not
-touch on every invocation. ``axes_probed`` keeps an index-only snapshot from
-being read as a daemon snapshot that also cleared the classifier axis.
+Every axis is an index anchor, read with pure reads that never open the
+encrypted store.
 
 Persistence never creates the home: the snapshot is only meaningful when an
 index or store already exists to have drifted, and those live under the home,
@@ -47,12 +43,11 @@ def drift_state_path(home_dir: Path | None = None) -> Path:
 class DriftSnapshot:
     """What one detection pass observed.
 
-    ``axes`` maps each probed fingerprint (``schema_version``,
-    ``embedder_model``, and ``classifier_version`` when the store axis was
-    probed) to the stored value, or ``None`` when the anchor is absent or
-    known-mismatched — matching the drift planner's convention that a
-    ``None`` anchor always re-fires its rule. ``axes_probed`` names which axes
-    this pass actually read; ``drifted_rules`` names the migration rules whose
+    ``axes`` maps each index anchor (``schema_version``,
+    ``embedder_fingerprint`` and the embedding execution identity) to the
+    stored value, or ``None`` when the anchor is absent or known-mismatched —
+    matching the drift planner's convention that a ``None`` anchor always
+    re-fires its rule. ``drifted_rules`` names the migration rules whose
     stored anchor no longer matches the installed package (the detection
     result). ``seed_drift`` carries an externally-newer pipx seed when
     detected.
@@ -65,7 +60,6 @@ class DriftSnapshot:
     captured_at: str
     source: str  # 'daemon' | 'cli'
     axes: dict[str, str | None] = field(default_factory=dict)
-    axes_probed: tuple[str, ...] = ()
     drifted_rules: tuple[str, ...] = ()
     seed_drift: dict[str, str] | None = None
     schema_version: int = SNAPSHOT_SCHEMA_VERSION
@@ -76,7 +70,6 @@ class DriftSnapshot:
             "captured_at": self.captured_at,
             "source": self.source,
             "axes": dict(self.axes),
-            "axes_probed": list(self.axes_probed),
             "drifted_rules": list(self.drifted_rules),
             "seed_drift": self.seed_drift,
         }
@@ -87,7 +80,6 @@ class DriftSnapshot:
             captured_at=data["captured_at"],
             source=data.get("source", "unknown"),
             axes=dict(data.get("axes") or {}),
-            axes_probed=tuple(data.get("axes_probed") or ()),
             drifted_rules=tuple(data.get("drifted_rules") or ()),
             seed_drift=data.get("seed_drift"),
             schema_version=int(data.get("schema_version", SNAPSHOT_SCHEMA_VERSION)),
@@ -177,17 +169,10 @@ def capture(
     config,
     *,
     source: str,
-    include_store_axis: bool,
     environ: dict | None = None,
     path: Path | None = None,
 ) -> DriftSnapshot | None:
     """Run one detection pass and persist its snapshot.
-
-    ``include_store_axis`` gates the classifier axis: the daemon boot pass
-    passes ``True`` (full three-axis), the CLI dispatch preamble ``False``
-    (index axes only — reading the classifier would unseal the encrypted store
-    on every command). With the store axis off, only index-subject rules are
-    assessed; the classifier rule is left to the daemon.
 
     Returns the produced snapshot even if persistence failed, or ``None`` when nothing is
     installed to have drifted (no eligible rule and no seed drift) — in which
@@ -200,23 +185,13 @@ def capture(
     """
     from daecore.daemon.runtime import detect_seed_drift
     from daecore.reconcile import (
-        RECONCILE_RULES,
         eligible_rules,
         index_fingerprints,
         package_fingerprints,
         plan_reconciliations,
-        resolve_classifier_fingerprint,
-        store_classifier_state,
     )
 
-    if include_store_axis:
-        eligible = eligible_rules(config)
-    else:
-        # Classifier population eligibility can open the store, so only the
-        # index-subject rules are offered for assessment here.
-        eligible = eligible_rules(
-            config, tuple(rule for rule in RECONCILE_RULES if rule.subject == 'index'),
-        )
+    eligible = eligible_rules(config)
 
     seed = detect_seed_drift(environ)
     if not eligible and seed is None:
@@ -224,15 +199,8 @@ def capture(
         # snapshot would provision the very entries the zero-state gate forbids.
         return None
 
-    index_axes, index_classifier, has_index = index_fingerprints(config)
+    index_axes, _has_index = index_fingerprints(config)
     axes: dict[str, str | None] = dict(index_axes)
-    probed = ['schema_version', 'embedder_model']
-    if include_store_axis:
-        store_classifier, has_store = store_classifier_state(config)
-        axes['classifier_version'] = resolve_classifier_fingerprint(
-            index_classifier, store_classifier, has_index, has_store=has_store,
-        )
-        probed.append('classifier_version')
 
     package = package_fingerprints(eligible, config)
     drifted = plan_reconciliations(axes, package, rules=eligible)
@@ -241,7 +209,6 @@ def capture(
         captured_at=_utcnow_iso(),
         source=source,
         axes=axes,
-        axes_probed=tuple(probed),
         drifted_rules=tuple(rule.name for rule in drifted),
         seed_drift=(
             {'seed_version': seed.seed_version, 'active_version': seed.active_version}
@@ -295,5 +262,5 @@ def capture_cli_preamble(
     if existing is not None and _is_fresh(existing.captured_at, _CLI_DRIFT_MIN_INTERVAL_SEC):
         return existing
     return capture(
-        config, source='cli', include_store_axis=False, environ=environ, path=path,
+        config, source='cli', environ=environ, path=path,
     )

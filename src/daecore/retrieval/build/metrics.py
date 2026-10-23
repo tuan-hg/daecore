@@ -12,7 +12,6 @@ from daecore.observability import profile_io
 STAGES = (
     "admit",
     "parse",
-    "classify",
     "write",
     "embed",
     "graph",
@@ -22,7 +21,7 @@ STAGES = (
     "prune",
 )
 LAST_CANDIDATE_BUILD_METRICS_META = "last_candidate_build_metrics"
-BUILD_METRICS_SCHEMA_VERSION = "daecore.candidate-build-metrics.v2"
+BUILD_METRICS_SCHEMA_VERSION = "daecore.candidate-build-metrics.v3"
 
 
 def _process_peak_rss_bytes() -> int | None:
@@ -45,8 +44,6 @@ class BuildMetrics:
     vectors_reused_candidate: int = 0
     vectors_reused_serving: int = 0
     vectors_embedded: int = 0
-    facets_reused: int = 0
-    classifications: int = 0
     memory_vectors_reused: int = 0
     memory_vectors_embedded: int = 0
     bytes_reused: int = 0
@@ -107,8 +104,6 @@ class BuildMetrics:
                 self.vectors_reused_candidate + self.vectors_reused_serving
             ),
             "vectors_embedded": self.vectors_embedded,
-            "facets_reused": self.facets_reused,
-            "classifications": self.classifications,
             "memory_vectors_reused": self.memory_vectors_reused,
             "memory_vectors_embedded": self.memory_vectors_embedded,
             "bytes_reused": self.bytes_reused,

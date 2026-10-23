@@ -18,16 +18,13 @@ class ModelRole(str, Enum):
     The three release-fixed model roles fan out into five placements because
     the embedder and classifier each serve two distinct paths whose providers
     intentionally differ: bulk corpus embedding may accelerate while the
-    single query vector stays on CPU, and bulk ingest classification and the
-    asynchronous write classifier are placed separately — the write path
-    crosses threads, which only a thread-safe provider may serve.
+    single query vector stays on CPU.
     """
 
     CORPUS_EMBEDDING = "corpus_embedding"
     QUERY_EMBEDDING = "query_embedding"
     RERANKING = "reranking"
     BULK_CLASSIFICATION = "bulk_classification"
-    WRITE_CLASSIFICATION = "write_classification"
 
 
 @dataclass(frozen=True)

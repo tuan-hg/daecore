@@ -175,7 +175,7 @@ def test_command_aliases_fail_with_their_real_contract_error():
     children.add_parser('store', aliases=['st'])
 
     with pytest.raises(CommandSurfaceError, match='aliases are unsupported'):
-        finalize_surface(parser, False)
+        finalize_surface(parser)
 
 
 def test_an_empty_command_group_fails_construction():
@@ -185,7 +185,7 @@ def test_an_empty_command_group_fails_construction():
     parser.add_subparsers(dest='cmd', required=True)
 
     with pytest.raises(CommandSurfaceError, match='has no subcommands'):
-        finalize_surface(parser, False)
+        finalize_surface(parser)
 
 
 def test_hidden_commands_keep_descriptions_after_help_filtering(monkeypatch):

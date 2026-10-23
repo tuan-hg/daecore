@@ -24,7 +24,6 @@ import json, sys
 from pathlib import Path
 from daecore.daemon import identity, runtime, update, update_transaction as tx
 from daecore.inference import accelerator
-from daecore.inference.roles import classifier
 from daecore.security import key_material
 identity.installed_payload_sha256 = lambda _: 'a' * 64
 identity.runtime_fingerprint_for_install = lambda _: 'b' * 32
@@ -39,9 +38,8 @@ request, directory = tx._read_request()
 if sys.argv[1] == 'fail':
     tx._converge_data = lambda *a: (_ for _ in ()).throw(RuntimeError('candidate migration failed'))
 if sys.argv[1] == 'accepted-write':
-    from tests.memory.test_reclassification import _seed_unstamped
-    from types import SimpleNamespace
-    record_id = _seed_unstamped(SimpleNamespace(dry_run=False,json=False), label='after reopening')
+    from tests._helpers.memory_state import seed_installed_memory
+    record_id = seed_installed_memory('Record after reopening chose Postgres for the ledger.')
     print(json.dumps({'record_id':record_id}))
 else:
     tx._execute(request, directory)
@@ -81,12 +79,10 @@ def run(item, action, *, boundary=None):
 def test_interruption_recovers_one_selected_candidate_without_replaying_committed_data(
     installation, boundary
 ):
-    from types import SimpleNamespace
-
     from daecore.daemon import runtime
     from daecore.daemon import update_transaction as tx
     from daecore.daemon.maintenance.status import read_maintenance_status
-    from tests.memory.test_reclassification import _read_record
+    from tests._helpers.memory_state import read_installed_memory
 
     item = installation
     crashed = run(item, "run", boundary=boundary)
@@ -107,7 +103,7 @@ def test_interruption_recovers_one_selected_candidate_without_replaying_committe
     assert not read_maintenance_status().active
     assert not tx.active_path().exists()
     if accepted:
-        assert _read_record(SimpleNamespace(dry_run=False, json=False), accepted).id == accepted
+        assert read_installed_memory(accepted).id == accepted
 
 
 def test_interrupted_rollback_adopts_the_frozen_predecessor(installation):

@@ -580,7 +580,6 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
 def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     target = _remember(store, "Keep this fact.")
     before = store.get(target.id)
-    pending_before = list(store.backend.pending_projection())
 
     from daecore.memory.records.citations import CitationInput
 
@@ -600,7 +599,10 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     assert after.updated_at == before.updated_at
     assert after.dormant_at == before.dormant_at
     assert after.dormancy_basis_event_id == before.dormancy_basis_event_id
-    assert store.backend.pending_projection() == pending_before
+    # The note republishes the memory: still exactly one pending publication.
+    assert [(item.record_id, item.op, item.attempts) for item in store.backend.pending_projection()] == [
+        (target.id, 'upsert', 0),
+    ]
     summary = active_annotations(after)[-1]
     assert summary["content"] == "Checked against the implementation."
     assert "class" not in summary

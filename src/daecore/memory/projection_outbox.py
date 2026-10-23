@@ -315,7 +315,6 @@ class OutboxDrainer:
         remove: Callable[[str], None],
         withdrawal_journal: IndexQueryWithdrawalJournal | None = None,
         withdraw_results: Callable[[tuple[str, ...]], None] | None = None,
-        classify: Callable | None = None,
         project_links: Callable | None = None,
         poll_seconds: float = 0.3,
     ) -> None:
@@ -330,9 +329,6 @@ class OutboxDrainer:
         # without this callback the whole record is projected again, which
         # writes them too.
         self.project_links = project_links or project
-        # The callback owns the fenced canonical commit on the worker's
-        # independent connection, serialized with foreground writes.
-        self.classify = classify
         self.withdrawal_journal = withdrawal_journal
         self.withdraw_results = withdraw_results
         self.poll_seconds = max(0.01, float(poll_seconds))
@@ -378,20 +374,10 @@ class OutboxDrainer:
         if time.monotonic() < self._retry_at:
             return 0
         completed = 0
-        from daecore.memory.canonical.errors import MemoryWriteTimeError
-        from daecore.memory.deferred_classification import ClassificationDeferred
-
-        for item in self.backend.pending_projection(
-            limit=limit, max_attempts=max_attempts, include_held_classification=False,
-        ):
+        for item in self.backend.pending_projection(limit=limit, max_attempts=max_attempts):
             projected = False
             try:
-                if item.op == 'classify':
-                    if self.classify is None:
-                        raise ClassificationDeferred('no classification worker is configured')
-                    # Completion owns its atomic stage-to-publication handoff.
-                    self.classify(item)
-                elif item.op == 'delete':
+                if item.op == 'delete':
                     self.remove(item.record_id)
                 else:
                     record = self.backend.get_record(item.record_id)
@@ -402,24 +388,10 @@ class OutboxDrainer:
                     else:
                         self.project(record)
                 projected = True
-                if item.op != 'classify':
-                    self.backend.complete_projection(item.seq)
+                self.backend.complete_projection(item.seq)
                 completed += 1
             except ProjectionDeferred:
                 break
-            except (ClassificationDeferred, MemoryWriteTimeError) as exc:
-                # A hold or regressed clock says nothing about whether the
-                # body classifies; retain the stage without spending retries.
-                try:
-                    self.backend.record_projection_failure(
-                        item.seq, _failure_detail(exc), spend_attempt=False,
-                    )
-                except Exception as record_exc:  # noqa: BLE001 - reported; losing the record never stops the drain
-                    stderr_note(
-                        'daecore: could not record deferred classification for '
-                        f'outbox seq {item.seq}: {_failure_detail(record_exc)}',
-                    )
-                continue
             except Exception as exc:  # noqa: BLE001 — retry is the contract
                 from daecore.inference.model.registry import ModelStagingInProgress
                 from daecore.memory.canonical.access_lock import StoreAccessBusyError
@@ -517,11 +489,7 @@ class OutboxDrainer:
         if time.monotonic() < self._retry_at:
             return False
         try:
-            if self.backend.pending_projection(
-                limit=1,
-                max_attempts=MAX_PROJECTION_ATTEMPTS,
-                include_held_classification=False,
-            ):
+            if self.backend.pending_projection(limit=1, max_attempts=MAX_PROJECTION_ATTEMPTS):
                 return True
             if (
                 self.withdrawal_journal is not None

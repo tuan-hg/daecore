@@ -6,10 +6,9 @@ import threading
 import time
 from collections.abc import Iterable
 from contextlib import contextmanager, nullcontext
-from datetime import datetime
 from functools import wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from daecore import exception_text, file_probe
 from daecore._exclusive_lock import lock_contended
@@ -33,13 +32,9 @@ from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
 )
-from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
-
-if TYPE_CHECKING:
-    from daecore.memory.facet_restamp import FacetRestamp
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
 
@@ -482,16 +477,11 @@ class MemoryStore:
         content: str,
         *,
         producer_id: str = 'agent',
-        content_types: list[str] | None = None,
         evidence: dict[str, Any] | None = None,
         now=None,
         linked_memory_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         content_byte_limit: int | None = None,
-        content_type: str | None = None,
-        facet_posteriors: dict[str, float] | None = None,
-        classifier_version: str | None = None,
-        tau_version: str | None = None,
         workspace_id: str | None = None,
         client: str | None = None,
         model: str | None = None,
@@ -511,15 +501,11 @@ class MemoryStore:
                 invocation.on_rollback(discard_hint)
             return self._engine.remember(
                 content,
-                producer_id=producer_id, content_types=content_types,
+                producer_id=producer_id,
                 evidence=evidence,
                 now=now,
                 linked_memory_ids=linked_memory_ids,
                 metadata=metadata, content_byte_limit=content_byte_limit,
-                content_type=content_type,
-                facet_posteriors=facet_posteriors,
-                classifier_version=classifier_version,
-                tau_version=tau_version,
                 workspace_id=workspace_id,
                 client=client,
                 model=model,
@@ -569,26 +555,31 @@ class MemoryStore:
             now=now,
         )
 
-    @_canonical_store_mutation
-    def apply_facet_restamps(
-        self,
-        changes: list[FacetRestamp],
-        *,
-        now: datetime,
-    ) -> int:
-        """Commit one bulk classifier re-stamp atomically; return the count.
+    # Classifier labels: derived results keyed by the exact text they describe.
 
-        ``changes`` is a sequence of
-        :class:`~daecore.memory.facet_restamp.FacetRestamp` values: memory-owned
-        facet evidence (record id, thresholded content types, posterior map,
-        classifier version, threshold version) already produced outside this
-        lock. Every changed record, its ``RESTAMPED`` event, and its projection
-        obligation commit together or not at all. The offline replacement
-        authority is required because its fence keeps the classified content
-        stable until the in-lock commit.
+    def facet_labels(self, digests: Iterable[bytes], *, contract: str):
+        """Stored labels for these inputs under ``contract``; an unlabeled input is absent.
+
+        Reads on a pooled query connection, never the writer's.
         """
-        require_operation_authority(Authority.CANONICAL_STORE, Effect.REPLACE)
-        return self._engine.apply_facet_restamps(changes, now=now)
+        with self._backend.query_snapshot(frozen=True) as reader:
+            return reader.facet_labels(digests, contract=contract)
+
+    @_canonical_store_mutation
+    def commit_facet_labels(
+        self, labels, failures, *, contract: str, erasure_generation: int, now,
+    ) -> int | None:
+        """Store a batch's labels and failures; None when an erasure completed since it was planned."""
+        with self._locked():
+            return self._backend.commit_facet_labels(
+                labels, failures, contract=contract, erasure_generation=erasure_generation, now=now,
+            )
+
+    @_canonical_store_mutation
+    def purge_facet_labels(self) -> int:
+        """Remove every label and retry row; returns how many labels went."""
+        with self._locked():
+            return self._backend.purge_facet_labels()
 
     @_canonical_store_mutation
     def update_citations(
@@ -609,8 +600,3 @@ class MemoryStore:
             record_id, citations_revision=citations_revision, add=add, remove=remove,
             corpus_resolver=corpus_resolver, client=client, model=model, session=session, now=now,
         )
-
-    @_canonical_store_mutation
-    def complete_classification(self, item, stamps, *, now=None, worker_backend=None) -> str:
-        """Finish one queued classification stage; see the engine owner."""
-        return self._engine.complete_classification(item, stamps, now=now, worker_backend=worker_backend)

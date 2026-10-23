@@ -3,7 +3,6 @@ from unittest import mock
 
 import pytest
 
-from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import embedders, workspace_resolution
 from daecore.retrieval.build import global_build
 from daecore.retrieval.build import residency as build_residency
@@ -41,9 +40,6 @@ def _run_with_forced_admission_embed(cfg, monkeypatch, *, snapshot):
     monkeypatch.setattr(embedders, "make_embedder", _fake_make)
     monkeypatch.setattr(embedders, "embedder_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *_args, **_key: snapshot)
-    monkeypatch.setattr(
-        classifier_role, "load_default", lambda *, providers=None, resident=False: None,
-    )
 
     original_resolve = workspace_resolution.resolve_workspace_config
 

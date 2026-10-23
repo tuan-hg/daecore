@@ -20,7 +20,10 @@ from daecore.memory.filtering import (
     EVENT_TYPE_ACTION,
     FACETS,
     Filters,
+    label_expressions,
+    label_filter_sql,
     plain_filter,
+    requires_labels,
     scored_sql,
     strong_facet_sql,
 )
@@ -143,7 +146,7 @@ class RecordFacts:
     time_precision: str
     current: bool
     roles: tuple[str, ...] | None
-    content_types: tuple[str, ...]
+    content_types: tuple[str, ...] | None
     workspace_id: str | None = None
     source_path: str | None = None
     section_path: str | None = None
@@ -240,12 +243,11 @@ def _fts_query(query: CompiledQuery) -> str:
     return ' OR '.join('(' + records_word_query(group, every=True) + ')' for group in query.candidate_groups)
 
 
-def _memory_match(row, *, creators, pending, now_text, matcher, query):
+def _memory_match(row, *, creators, contract, labels_readable, now_text, matcher, query):
     from daecore.memory.canonical.record_holds import decode_record
-    from daecore.memory.deferred_classification import classification_state
+    from daecore.memory.evidence_inspection import classification_state
     from daecore.memory.records.origin_rights import mirrored_header_length
     from daecore.memory.records.schema import revision_is_current
-    from daecore.storage.index.chunk_projection import decode_posteriors
     from daecore.time_utils import format_time
 
     position = Position(str(row['recorded_key']), str(row['id']))
@@ -257,7 +259,7 @@ def _memory_match(row, *, creators, pending, now_text, matcher, query):
     if query is not None and span is None:
         return None
     owned = str(row['origin']) == 'authored'
-    roles = evidence_roles({'facet_posteriors': decode_posteriors(row['facet_posteriors']),
+    roles = evidence_roles({'facet_posteriors': json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None,
                             'classifier_version': row['classifier_version'], 'tau_version': row['tau_version']})
     creator = creators.get(position.id)
     lifecycle, tier = _lifecycle_and_tier(row, owned=owned, now_text=now_text)
@@ -268,10 +270,11 @@ def _memory_match(row, *, creators, pending, now_text, matcher, query):
         current=revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
                                     pending_winner_for=row['pending_winner_for']),
         roles=tuple(roles) if roles is not None else None,
-        content_types=tuple(json.loads(row['content_types']) if row['content_types'] else ()),
+        content_types=tuple(json.loads(row['content_types'])) if row['content_types'] else None,
         workspace_id=row['workspace_id'], source_provider=row['source_provider'] if not owned else None,
         created_by=Creator(creator.get('client'), creator.get('model')) if creator else None,
-        classification=classification_state(record, pending=pending.__contains__).value if owned else None,
+        classification=(classification_state(contract=contract, labeled=row['label_input_digest'] is not None).value
+                        if labels_readable else None),
         citations=int(row['citation_count'] or 0) if owned else None,
         lifecycle=lifecycle if owned else None, tier=tier if owned else None,
         invalid_at=format_time(record.invalid_at) if record.invalid_at else None,
@@ -287,22 +290,24 @@ def _passage_body(row) -> str:
     return passage_body({'text': row['content'], 'header_length': row['header_length']})
 
 
-def _corpus_match(row, *, matcher, query):
-    from daecore.storage.index.chunk_projection import decode_posteriors
+def _corpus_match(row, *, contract, labels_readable, matcher, query):
+    from daecore.memory.evidence_inspection import classification_state
 
     body = _passage_body(row)
     span = matcher.first_span(query, body) if query else None
     if query is not None and span is None:
         return None
     position = Position(str(row['recorded_key']), str(row['id']))
-    roles = evidence_roles({**row, 'facet_posteriors': decode_posteriors(row.get('facet_posteriors'))})
+    roles = evidence_roles({**row, 'facet_posteriors': json.loads(row['facet_posteriors']) if row['facet_posteriors'] else None})
     types = row.get('content_types')
     facts = RecordFacts(
         kind='source_projection', recorded_at=row['timeline_at'],
         time_basis=passage_basis(row['timeline_basis'], row['stored_basis']),
         time_precision=row['timeline_precision'], current=True,
         roles=tuple(roles) if roles is not None else None,
-        content_types=tuple(json.loads(types) if isinstance(types, str) else types or ()),
+        content_types=tuple(json.loads(types)) if types else None,
+        classification=(classification_state(contract=contract, labeled=row['label_input_digest'] is not None).value
+                        if labels_readable else None),
         workspace_id=row['workspace_id'], source_path=row['source_path'], section_path=row['section_path'],
         source_provider=row['source'], archived=row['corpus_state'] == 'sealed',
     )
@@ -385,7 +390,8 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
         with ExitStack() as stack:
             snapshot = _Snapshot(searcher=searcher, memory_backend=memory_backend, selection=selection,
                                  policy_snapshot=policy_snapshot, stack=stack, wants_memory=filters.wants_memory,
-                                 wants_corpus=filters.wants_corpus, wants_links=filters.links is not None)
+                                 wants_corpus=filters.wants_corpus, wants_links=filters.links is not None,
+                                 needs_labels=requires_labels(filters))
             if decoded and decoded['state'] != snapshot.state:
                 raise PageError('cursor_stale', 'data or access changed; restart without a cursor')
             now_text = decoded['now'] if decoded else _now_text()
@@ -398,14 +404,14 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
                     return _memory_rows(snapshot.reader, filters, consent=snapshot.policy['consent'],
                                         now_text=now_text, order=request.order,
                                         after=(position.sort_at, position.id) if position else None, limit=size,
-                                        include_payload=True, link_read=link_read).fetchall()
+                                        include_payload=True, link_read=link_read, contract=snapshot.label_contract).fetchall()
 
                 def memory_project(rows):
                     ids = [str(row['id']) for row in rows]
                     creators = read_creators(snapshot.reader, ids)
-                    pending = _pending_classifications(snapshot.reader, ids)
                     for row in rows:
-                        yield row, _memory_match(row, creators=creators, pending=pending, now_text=now_text,
+                        yield row, _memory_match(row, creators=creators, contract=snapshot.contract,
+                                                  labels_readable=snapshot.labels_readable, now_text=now_text,
                                                   matcher=matcher, query=query)
 
                 lanes.append(_Lane('memory', memory_fetch, memory_project, after,
@@ -416,14 +422,16 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
                 def corpus_fetch(position, size):
                     return _corpus_rows(snapshot.searcher, selection, filters, order=request.order,
                                         after=(position.sort_at, position.id) if position else None,
-                                        limit=size, membership=membership, calendar=calendar)
+                                        limit=size, membership=membership, calendar=calendar,
+                                        contract=snapshot.label_contract)
 
                 def corpus_project(rows):
                     # Text is read as rows are consumed, so a scan that stops
                     # early reads little past its last position.
                     for start in range(0, len(rows), positions):
                         for row in hydrate_text_rows(snapshot.searcher.conn, rows[start:start + positions]):
-                            yield row, _corpus_match(row, matcher=matcher, query=query)
+                            yield row, _corpus_match(row, contract=snapshot.contract,
+                                                     labels_readable=snapshot.labels_readable, matcher=matcher, query=query)
 
                 lanes.append(_Lane('corpus', corpus_fetch, corpus_project, after,
                                    positions=positions, confirming=query is not None))
@@ -469,28 +477,40 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
 # --------------------------------------------------------------------------
 
 
-def _corpus_chunk_sql(render) -> tuple[str, list[Any]]:
-    """Apply one strict-cut renderer to the chunk stamp behind a corpus occurrence."""
-    inner, params = render(
-        version_expr='ch.classifier_version',
-        tau_expr='ch.tau_version',
-        posterior_expr=lambda role: f"json_extract(ch.facet_posteriors, '$.{role}')",
-        posterior_type_expr=lambda role: f"json_type(ch.facet_posteriors, '$.{role}')",
-    )
-    return f'EXISTS (SELECT 1 FROM chunks ch WHERE ch.id = c.id AND {inner})', params
+def _label_columns(contract: str | None, *, alias: str = 'label') -> str:
+    fields = {'input_digest': 'label_input_digest', 'content_types': 'content_types',
+              'posteriors': 'facet_posteriors', 'classifier_version': 'classifier_version',
+              'tau_version': 'tau_version'}
+    return ', '.join(f"{alias + '.' + column if contract is not None else 'NULL'} AS {name}"
+                     for column, name in fields.items())
 
 
-def _corpus_facet_sql(facet: str) -> tuple[str, list[Any]]:
-    return _corpus_chunk_sql(lambda **kwargs: strong_facet_sql(facet, **kwargs))
+def _label_join(input_expr: str, contract: str | None, *, database: str) -> tuple[str, list[Any]]:
+    if contract is None:
+        return '', []
+    return (f' LEFT JOIN {database}.facet_labels label '
+            f'ON label.input_digest = {input_expr} AND label.contract = ?', [contract])
+
+
+def _corpus_relation(contract: str | None, *, membership: bytes | None = None) -> tuple[str, list[Any]]:
+    relation = ('search_occurrences c' if membership is None else
+                'daecore_matches(?) m CROSS JOIN search_occurrences c ON c.atom_id=m.atom_id')
+    params = [] if membership is None else [membership]
+    if contract is not None:
+        relation += ' JOIN chunks ch ON ch.id = c.id'
+        join, values = _label_join('ch.classifier_input_digest', contract, database='canonical_memory')
+        relation += join
+        params.extend(values)
+    return relation, params
 
 
 def _memory_predicate(filters: Filters, *, consent: dict, now_text: str,
-                      database: str = 'main', link_scopes=(), link_roots=None) -> tuple[str, list[Any]]:
+                      database: str = 'main', link_scopes=(), link_roots=None, contract: str | None = None) -> tuple[str, list[Any]]:
     from daecore.memory.filtering import memory_filter_sql
     from daecore.memory.policy import canonical_selection_sql
 
     eligibility, eligible_params = canonical_selection_sql(consent, database=database)
-    selected, params = memory_filter_sql(filters, now_text=now_text, database=database)
+    selected, params = memory_filter_sql(filters, now_text=now_text, database=database, contract=contract)
     clauses = [f'({eligibility})', selected]
     params = [*eligible_params, *params]
     if filters.links is not None:
@@ -519,26 +539,23 @@ _JSON_CONSTANTS = {'true': True, 'false': False, 'null': None}
 _MEMORY_COLUMNS = (
     f"rec.id, rec.origin, rec.origin_subtype, rec.created_at, {_RECORDED_KEY} AS recorded_key, "
     "rec.invalid_at, rec.superseded_by, rec.pending_winner_for, "
-    f"rec.content_types, {padded_time_sql('rec.dormant_at')} AS dormant_at, rec.tier_mode, "
+    f"{padded_time_sql('rec.dormant_at')} AS dormant_at, rec.tier_mode, "
     f"{padded_time_sql('rec.auto_long_until')} AS auto_long_until, "
     "json_extract(rec.payload, '$.workspace_id') AS workspace_id, "
     "json_extract(rec.payload, '$.metadata.corroboration_origins') AS corroboration_origins, "
-    "json_extract(rec.payload, '$.metadata._daecore_source_kind') AS source_provider, "
-    "json_extract(rec.payload, '$.classifier_version') AS classifier_version, "
-    "json_extract(rec.payload, '$.tau_version') AS tau_version, "
-    "json_extract(rec.payload, '$.facet_posteriors') AS facet_posteriors"
+    "json_extract(rec.payload, '$.metadata._daecore_source_kind') AS source_provider"
 )
 
 
 def _memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, order: str,
                  after: tuple[str, str] | None, limit: int | None, include_payload: bool = False,
-                 include_body: bool = False, include_citations: bool = True, link_read=None):
+                 include_body: bool = False, include_citations: bool = True, link_read=None, contract: str | None = None):
     if filters.links is not None and link_read is None:
         raise ValueError('a links filter requires the paired index and canonical snapshot')
     conn, scopes, roots = link_read if link_read is not None else (reader._connection(), (), {})
     database = 'canonical_memory' if link_read is not None else 'main'
     predicate, params = _memory_predicate(filters, consent=consent, now_text=now_text,
-                                          database=database, link_scopes=scopes, link_roots=roots)
+                                          database=database, link_scopes=scopes, link_roots=roots, contract=contract)
     direction = 'DESC' if order == 'newest_first' else 'ASC'
     if after is not None:
         comparison = '<' if direction == 'DESC' else '>'
@@ -561,18 +578,22 @@ def _memory_rows(reader, filters: Filters, *, consent: dict, now_text: str, orde
     bound = ''
     if limit is not None:
         bound = ' LIMIT ?'
-        params.extend((limit, limit))
+        params.append(limit)
     # Text hits arrive unordered, so the page is chosen by its keys alone and
     # only its rows read their JSON columns. Bounding both orderings keeps each
     # sort to the page's rows.
     citations = ", (SELECT COUNT(*) FROM json_each(rec.payload, '$.citations')) AS citation_count" if include_citations else ''
+    label_join, label_params = _label_join('rec.classifier_input_digest', contract, database=database)
+    params.extend(label_params)
+    if limit is not None:
+        params.append(limit)
     sql = (
         f'WITH page AS MATERIALIZED (SELECT r.id, {_RECORDED_KEY} AS recorded_key FROM {relation} '
         f'WHERE {predicate} ORDER BY recorded_key {direction}, r.id {direction}{bound}) '
         f'SELECT {"rec.payload, " if include_payload else ""}{_STORED_BODY if include_body else ""}'
-        f'{_MEMORY_COLUMNS}{citations} '
+        f'{_MEMORY_COLUMNS}, {_label_columns(contract)}{citations} '
         f'FROM page CROSS JOIN {database}.record_queries r ON r.id = page.id '
-        f'CROSS JOIN {database}.records rec ON rec.id = page.id '
+        f'CROSS JOIN {database}.records rec ON rec.id = page.id {label_join} '
         f'ORDER BY page.recorded_key {direction}, page.id {direction}{bound}'
     )
     return conn.execute(sql, tuple(params))
@@ -609,25 +630,6 @@ def _stored_body(row) -> str | None:
         return None
 
 
-def _pending_classifications(reader, record_ids: list[str]) -> set[str]:
-    """The page's records that still have a classification stage queued.
-
-    One query for the page, like its creators: readiness is a per-record
-    answer but never a per-record round trip.
-    """
-    if not record_ids:
-        return set()
-    conn = reader._connection()
-    placeholders = ','.join('?' for _ in record_ids)
-    return {
-        str(row['record_id']) for row in conn.execute(
-            f"SELECT record_id FROM projection_outbox WHERE op = 'classify' "
-            f'AND record_id IN ({placeholders})',
-            tuple(record_ids),
-        )
-    }
-
-
 def _lifecycle_and_tier(row, *, owned: bool, now_text: str) -> tuple[str, str]:
     """The derived attention and tier labels of one row at the read instant.
 
@@ -643,7 +645,7 @@ def _lifecycle_and_tier(row, *, owned: bool, now_text: str) -> tuple[str, str]:
     return lifecycle, tier_for_mode(str(row['tier_mode']), auto_long=auto_long).value
 
 
-def _corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]]:
+def _corpus_predicate(filters: Filters, selection, *, contract: str | None = None) -> tuple[list[str], list[Any]]:
     """The WHERE clauses a corpus page and its statistics share, over alias ``c``."""
     from daecore.retrieval.selection import ChunkSelection
 
@@ -676,17 +678,12 @@ def _corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]
         instants, instant_params = recorded.sql('c.timeline_at')
         params.extend(instant_params)
         clauses.append(f"(({day_arm}) OR (c.timeline_precision <> 'day' AND {instants}))")
-    if filters.facet is not None and filters.strict:
-        strong, strong_params = _corpus_facet_sql(filters.facet)
-        clauses.append(strong)
-        params.extend(strong_params)
-    elif filters.facet is not None:
-        clauses.append('EXISTS (SELECT 1 FROM json_each(c.content_types) ct WHERE ct.value = ?)')
-        params.append(filters.facet)
-    if filters.scored is not None:
-        scored, scored_params = _corpus_chunk_sql(scored_sql)
-        clauses.append(scored if filters.scored else f'NOT {scored}')
-        params.extend(scored_params)
+    label_clauses, label_params = label_filter_sql(
+        filters, input_expr='(SELECT classifier_input_digest FROM chunks WHERE id = c.id)',
+        contract=contract, database='canonical_memory',
+    )
+    clauses.extend(label_clauses)
+    params.extend(label_params)
     if filters.source_provider is not None:
         clauses.append('c.source = ?')
         params.append(filters.source_provider)
@@ -697,25 +694,24 @@ def _corpus_predicate(filters: Filters, selection) -> tuple[list[str], list[Any]
 
 
 def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tuple[str, str] | None, limit: int | None, membership: bytes | None = None,
-                 calendar: Calendar = UTC_CALENDAR):
+                 calendar: Calendar = UTC_CALENDAR, contract: str | None = None):
     """Ordered passage rows whose text the caller reads with ``hydrate_text_rows``."""
     conn = searcher.conn
     direction = 'DESC' if order == 'newest_first' else 'ASC'
     # A passage orders by its own date, else its document's date; one known
     # only by when its revision was first indexed comes after every date.
     key = sort_key_sql('c', descending=direction == 'DESC', calendar=calendar)
-    clauses, predicate_params = _corpus_predicate(filters, selection)
+    clauses, predicate_params = _corpus_predicate(filters, selection, contract=contract)
     params: list[Any] = [*predicate_params]
     if after is not None:
         comparison = '<' if direction == 'DESC' else '>'
         clauses.append(f'({key}, c.id) {comparison} (?, ?)')
         params.extend(after)
-    relation = ('search_occurrences c' if membership is None else
-                'daecore_matches(?) m CROSS JOIN search_occurrences c ON c.atom_id=m.atom_id')
-    if membership is not None:
-        params.insert(0, membership)
+    relation, relation_params = _corpus_relation(contract, membership=membership)
+    params = [*relation_params, *params]
     page_sql = (
-        f'SELECT c.id, {key} AS recorded_key, c.timeline_at, c.timeline_basis, c.timeline_precision FROM {relation} '
+        f'SELECT c.id, {key} AS recorded_key, c.timeline_at, c.timeline_basis, c.timeline_precision, '
+        f'{_label_columns(contract)} FROM {relation} '
         f'WHERE {" AND ".join(clauses)} ORDER BY recorded_key {direction}, c.id {direction}'
     )
     if limit is not None:
@@ -725,7 +721,8 @@ def _corpus_rows(searcher, selection, filters: Filters, *, order: str, after: tu
         return conn.execute(
             f'WITH page AS MATERIALIZED ({page_sql}) '
             'SELECT c.id, c.content_ref, c.header_length, c.source, c.source_path, c.section_path, c.workspace_id, '
-            'c.content_types, c.facet_posteriors, c.classifier_version, c.tau_version, c.corpus_state, '
+            'page.label_input_digest, page.content_types, page.facet_posteriors, '
+            'page.classifier_version, page.tau_version, c.corpus_state, '
             'page.timeline_at, page.timeline_basis, page.timeline_precision, page.recorded_key, '
             f"{STORED_BASIS_SQL.format(alias='c')} AS stored_basis FROM page JOIN chunks c ON c.id = page.id "
             f'ORDER BY page.recorded_key {direction}, page.id {direction}',
@@ -737,8 +734,18 @@ class _Snapshot:
     """Both lanes' read transactions plus the state digest a cursor binds to."""
 
     def __init__(self, *, searcher, memory_backend, selection, policy_snapshot, stack: ExitStack,
-                 wants_corpus: bool = True, wants_memory: bool = True, wants_links: bool = False) -> None:
+                 wants_corpus: bool = True, wants_memory: bool = True, wants_links: bool = False,
+                 needs_labels: bool = False) -> None:
+        from daecore.inference.roles.classifier import current_contract
+        from daecore.memory.canonical.errors import MemoryQueryChanged
         from daecore.storage.index import metadata
+
+        self.contract = current_contract()
+        self.label_contract = None
+        self.label_revision = None
+        self.labels_readable = self.contract is None
+        if needs_labels and self.contract is None:
+            raise PageError('labels_unavailable', 'classifier labels are unavailable; no classifier is staged')
 
         self.policy = policy_snapshot()
         self._access = access_binding(self.policy)
@@ -762,18 +769,34 @@ class _Snapshot:
             ))
             index_state = [self.searcher.resolved_db_path, metadata.get_meta(self.searcher.conn, 'rebuild_nonce'),
                            index_revision]
-        present = wants_memory and memory_backend is not None and file_probe.path_exists(memory_backend.store_path)
-        self.reader = stack.enter_context(memory_backend.query_snapshot()) if present else None
-        if not present and wants_memory:
+        reads_store = wants_memory or self.contract is not None
+        present = reads_store and memory_backend is not None and memory_backend.store_path.exists()
+        self.reader = None
+        try:
+            if present:
+                self.reader = stack.enter_context(memory_backend.query_snapshot())
+            if self.contract is not None:
+                if self.reader is None:
+                    raise ValueError('the canonical label store is unavailable')
+                self.label_revision = self.reader.label_revision()
+                if self.searcher is not None:
+                    self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True, include_labels=True)
+                self.label_contract = self.contract
+                self.labels_readable = True
+        except MemoryQueryChanged:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- failed enrichment is unknown, never a negative match
+            if needs_labels:
+                raise PageError('labels_unavailable', 'classifier labels could not be read; retry when the store is ready') from exc
+            self.degradations.append('labels_unavailable')
+        if self.reader is None and wants_memory:
             self.degradations.append('memory_store_unavailable')
-        # Facets, citation counts and attribution can change without changing
-        # relevance eligibility. Pages bind the full record revision.
-        self.memory_revision = self.reader.record_revision() if self.reader else None
-        self.state = digest([index_state, self.memory_revision, self._access])
-        # The served search revision names the generation read; the index's
-        # location is host state and stays out of every packet.
+        # Annotation and attribution changes bind the record revision; labels
+        # have their own revision and contract, including for corpus-only pages.
+        self.memory_revision = self.reader.record_revision() if self.reader and wants_memory else None
+        self.state = digest([index_state, self.memory_revision, self.contract, self.label_revision, self._access])
         self.index_revision = index_state[2] if index_state else None
-        self._memory_backend = memory_backend if wants_memory else None
+        self._memory_backend = memory_backend if reads_store else None
         self._policy_snapshot = policy_snapshot
         self._present = present
 
@@ -793,7 +816,8 @@ class _Snapshot:
                 'links_unavailable', 'the source index could not be opened, and the links filter reads it; '
                 'retry when it is ready',
             )
-        self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True)
+        self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True,
+                                          include_labels=self.label_contract is not None)
         return self.searcher.conn, self.link_scopes(selection), self.link_roots()
 
     def link_roots(self) -> dict[str, str]:
@@ -801,8 +825,10 @@ class _Snapshot:
                 if entry.get('root_path')}
 
     def recheck(self) -> None:
-        if access_binding(self._policy_snapshot()) != self._access or (
-            (self._memory_backend is not None and file_probe.path_exists(self._memory_backend.store_path)) != self._present
+        from daecore.inference.roles.classifier import current_contract
+
+        if current_contract() != self.contract or access_binding(self._policy_snapshot()) != self._access or (
+            (self._memory_backend is not None and self._memory_backend.store_path.exists()) != self._present
         ):
             raise PageError('cursor_stale', 'metadata or access changed; restart without a cursor')
 
@@ -820,14 +846,14 @@ def _now_text() -> str:
 
 
 def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, budget_deadline: float,
-                  include: frozenset[str], dimensions: tuple[str, ...], link_read=None, limits=None, clock=time.monotonic):
+                  include: frozenset[str], dimensions: tuple[str, ...], link_read=None, limits=None, clock=time.monotonic,
+                  contract: str | None = None):
     """Compact per-record facts for the memory population, or an incomplete marker.
 
     ``facets`` holds the stored labels; ``strict_facets`` the contract cut
     over the stored posteriors, None for a record the current classifier
     did not score.
     """
-    from daecore.memory.records.coordinates import has_complete_facet_stamp
     from daecore.memory.records.schema import revision_is_current
     from daecore.retrieval.presentation import strong_facets
 
@@ -841,7 +867,7 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
     with closing(_memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
                               after=None, limit=None if filters.query else limits.memory_records + 1,
                               include_body=filters.query is not None, include_citations='citations' in include,
-                              link_read=link_read)) as cursor, (
+                              link_read=link_read, contract=contract)) as cursor, (
             TextMatcher() if filters.query else nullcontext()
     ) as matcher:
         # Metadata eligibility is shared with paging. A text predicate also
@@ -882,9 +908,7 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
                     'workspace_ids': workspace_origins(row['workspace_id'],
                                                       json.loads(row['corroboration_origins'] or '[]')),
                     # The same predicate browse items and inspect derive from.
-                    'stamped': has_complete_facet_stamp(
-                        facets, posteriors, row['classifier_version'], row['tau_version'],
-                    ) if 'classification' in include else None,
+                    'labeled': row['label_input_digest'] is not None if 'classification' in include else None,
                     'cited': int(row['citation_count'] or 0) > 0 if 'citations' in include else None,
                 })
                 if len(facts) > limits.memory_records:
@@ -932,21 +956,22 @@ def _contributions(reader, record_ids: set[str], *, budget_deadline: float, incl
 
 
 def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, ...], *,
-                  include: frozenset[str], confirmed_ids=None, max_groups=100) -> dict[str, Any]:
+                  include: frozenset[str], confirmed_ids=None, max_groups=100, contract: str | None = None) -> dict[str, Any]:
     conn = searcher.conn
-    clauses, params = _corpus_predicate(filters, selection)
+    clauses, params = _corpus_predicate(filters, selection, contract=contract)
     if confirmed_ids is not None:
         clauses.append('c.id IN (SELECT value FROM json_each(?))')
         params.append(json.dumps(confirmed_ids))
     where = ' AND '.join(clauses)
-    total = int(conn.execute(f'SELECT COUNT(*) FROM search_occurrences c WHERE {where}', tuple(params)).fetchone()[0])
-    groups = _corpus_group_counts(conn, where, params, dimensions, max_groups=max_groups) if dimensions else []
+    relation, relation_params = _corpus_relation(contract)
+    total = int(conn.execute(f'SELECT COUNT(*) FROM {relation} WHERE {where}', (*relation_params, *params)).fetchone()[0])
+    groups = _corpus_group_counts(conn, where, params, dimensions, max_groups=max_groups, contract=contract) if dimensions else []
     if 'facets' not in include:
         return {'total': total, 'groups': groups}
     by_facet = {
         str(row[0]): int(row[1]) for row in conn.execute(
-            f'SELECT ct.value, COUNT(DISTINCT c.id) FROM search_occurrences c, json_each(c.content_types) ct '
-            f'WHERE {where} GROUP BY ct.value', tuple(params),
+            f'SELECT ct.value, COUNT(DISTINCT c.id) FROM {relation}, json_each(label.content_types) ct '
+            f'WHERE {where} GROUP BY ct.value', (*relation_params, *params),
         )
     }
     # The strict cut of the same occurrences in one pass: one count per
@@ -958,14 +983,14 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
     counters: list[str] = []
     counter_params: list[Any] = []
     for facet in labels:
-        strong, strong_params = _corpus_facet_sql(facet)
+        strong, strong_params = strong_facet_sql(facet, **label_expressions())
         counters.append(f'SUM(CASE WHEN {strong} THEN 1 ELSE 0 END)')
         counter_params.extend(strong_params)
-    scored, scored_params = _corpus_chunk_sql(scored_sql)
+    scored, scored_params = scored_sql(**label_expressions())
     counters.append(f'SUM(CASE WHEN {scored} THEN 1 ELSE 0 END)')
     counter_params.extend(scored_params)
     counts = conn.execute(
-        f'SELECT {", ".join(counters)} FROM search_occurrences c WHERE {where}', (*counter_params, *params),
+        f'SELECT {", ".join(counters)} FROM {relation} WHERE {where}', (*counter_params, *relation_params, *params),
     ).fetchone()
     by_strict_facet: dict[str | None, int] = {
         facet: int(counts[index] or 0) for index, facet in enumerate(labels) if int(counts[index] or 0)
@@ -989,7 +1014,7 @@ def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[s
     consent = snapshot.policy['consent']
     files: list[tuple[str, str]] = []
     if snapshot.searcher is not None and filters.wants_corpus and selection.workspace_ids:
-        clauses, params = _corpus_predicate(filters, selection)
+        clauses, params = _corpus_predicate(filters, selection, contract=snapshot.label_contract)
         if confirmed_ids is not None:
             clauses.append('c.id IN (SELECT value FROM json_each(?))')
             params.append(json.dumps(confirmed_ids))
@@ -1093,7 +1118,8 @@ def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[
     if dimension == 'source_provider':
         return [fact['source_provider'] if fact['type'] != 'owned' else _INAPPLICABLE]
     if dimension == 'facet':
-        return list(dict.fromkeys(fact['facets'])) or [_INAPPLICABLE]
+        # A record not labeled yet is an explicit null bucket, as a passage is.
+        return list(dict.fromkeys(fact['facets'])) or [None]
     if dimension == 'strict_facet':
         # A record the current classifier never scored is an explicit null
         # bucket, like unknown attribution.
@@ -1188,7 +1214,7 @@ def _combine(buckets, plain_values, contributor_value, plain_dims, contributor_d
     expand(0, {})
 
 
-def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, ...], *, max_groups) -> list[dict[str, Any]]:
+def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, ...], *, max_groups, contract: str | None = None) -> list[dict[str, Any]]:
     """Count requested joint values on occurrences, under the existing SQL budget.
 
     Multi-label dimensions expand per occurrence before aggregation. Distinct
@@ -1197,19 +1223,15 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
     """
     expressions = {'id_prefix': "'corp_'", 'source_provider': 'c.source',
                    'origin_workspace': 'c.workspace_id'}
+    relation, relation_params = _corpus_relation(contract)
     joins, join_params = [], []
     if 'facet' in dimensions:
-        joins.append('LEFT JOIN json_each(c.content_types) loose ON 1')
+        joins.append('LEFT JOIN json_each(label.content_types) loose ON 1')
         expressions['facet'] = 'loose.value'
     if 'strict_facet' in dimensions:
-        joins.append('JOIN chunks ch ON ch.id=c.id')
         labels = []
         for facet in FACETS:
-            strong, strong_params = strong_facet_sql(
-                facet, version_expr='ch.classifier_version', tau_expr='ch.tau_version',
-                posterior_expr=lambda role: f"json_extract(ch.facet_posteriors, '$.{role}')",
-                posterior_type_expr=lambda role: f"json_type(ch.facet_posteriors, '$.{role}')",
-            )
+            strong, strong_params = strong_facet_sql(facet, **label_expressions())
             labels.append(f"CASE WHEN {strong} THEN '{facet}' END")
             join_params.extend(strong_params)
         joins.append(f"LEFT JOIN json_each(json_array({', '.join(labels)})) strong ON strong.value IS NOT NULL")
@@ -1217,9 +1239,9 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
     selected = [expressions.get(dimension, "'inapplicable'") for dimension in dimensions]
     columns = ', '.join(str(index + 1) for index in range(len(dimensions)))
     rows = conn.execute(
-        f"SELECT {', '.join(selected)}, COUNT(DISTINCT c.id) FROM search_occurrences c "
+        f"SELECT {', '.join(selected)}, COUNT(DISTINCT c.id) FROM {relation} "
         f"{' '.join(joins)} WHERE {where} GROUP BY {columns} LIMIT ?",
-        (*join_params, *params, max_groups + 1),
+        (*relation_params, *join_params, *params, max_groups + 1),
     ).fetchall()
     _check_group_count(rows, max_groups)
     return [{'key': dict(zip(dimensions, tuple(row)[:-1], strict=True)), 'records': int(row[-1])}
@@ -1289,6 +1311,7 @@ def _count(snapshot, filters: Filters, selection, *, now_text: str, deadline: fl
                     snapshot.reader, filters, consent=snapshot.policy['consent'], now_text=now_text,
                     budget_deadline=deadline, include=include, dimensions=group_by,
                     link_read=snapshot.link_read(filters, selection), limits=limits, clock=clock,
+                    contract=snapshot.label_contract,
                 )
             needs_contributions = 'attribution' in include or any(
                 dimension.startswith(('creator_', 'contributor_')) for dimension in group_by
@@ -1301,9 +1324,10 @@ def _count(snapshot, filters: Filters, selection, *, now_text: str, deadline: fl
             if count.complete and snapshot.searcher is not None and filters.wants_corpus:
                 if filters.query:
                     count.confirmed_ids = _confirmed_corpus(snapshot.searcher, selection, filters,
-                                                            deadline=deadline, clock=clock)
+                                                            deadline=deadline, clock=clock, contract=snapshot.label_contract)
                 count.corpus = _corpus_facts(snapshot.searcher, selection, filters, group_by, include=include,
-                                             confirmed_ids=count.confirmed_ids, max_groups=limits.groups)
+                                             confirmed_ids=count.confirmed_ids, max_groups=limits.groups,
+                                             contract=snapshot.label_contract)
     except _StatsBudgetExceeded:
         count.complete, count.reason = False, 'the aggregate exceeded its time budget'
     else:
@@ -1336,7 +1360,7 @@ class IncompleteStatsRead(_StatsRead):
     reason: str
 
 
-def _confirmed_corpus(searcher, selection, filters, *, deadline, clock):
+def _confirmed_corpus(searcher, selection, filters, *, deadline, clock, contract: str | None = None):
     """Confirm once; every aggregate and the link-file population use these ids."""
     from daecore.storage.index.payloads import hydrate_text_rows
 
@@ -1348,7 +1372,7 @@ def _confirmed_corpus(searcher, selection, filters, *, deadline, clock):
             if clock() >= deadline:
                 raise _StatsBudgetExceeded
             rows = _corpus_rows(searcher, selection, filters, order='oldest_first', after=after,
-                                limit=100, membership=membership)
+                                limit=100, membership=membership, contract=contract)
             for row in hydrate_text_rows(searcher.conn, rows):
                 if clock() >= deadline:
                     raise _StatsBudgetExceeded
@@ -1403,7 +1427,9 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
         with ExitStack() as stack:
             snapshot = _Snapshot(searcher=searcher, memory_backend=memory_backend, selection=selection,
                                  policy_snapshot=policy_snapshot, stack=stack, wants_corpus=filters.wants_corpus,
-                                 wants_memory=filters.wants_memory, wants_links=filters.links is not None)
+                                 wants_memory=filters.wants_memory, wants_links=filters.links is not None,
+                                 needs_labels=(requires_labels(filters) or bool(set(include) & {'classification', 'facets'})
+                                               or bool(set(group_by) & {'facet', 'strict_facet'})))
             deadline = started + limits.seconds
             count = _count(snapshot, filters, selection, now_text=_now_text(), deadline=deadline,
                            group_by=group_by, include=include, limits=limits, clock=clock)
@@ -1449,12 +1475,12 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
                          'event names the actual client'),
             }
         if 'classification' in include:
-            # Classification covers every owned revision; citations cover only current bodies.
+            current = [fact for fact in facts if fact['current']]
             measures['classification'] = {
-                'complete': sum(1 for fact in owned if fact['stamped']),
-                'incomplete': sum(1 for fact in owned if not fact['stamped']),
-                'population': len(owned),
-                'unit': 'owned records of any state carrying a complete stamp from any classifier',
+                'complete': sum(1 for fact in current if fact['labeled']),
+                'incomplete': sum(1 for fact in current if not fact['labeled']),
+                'population': len(current),
+                'unit': 'current records whose text is labeled under the current classifier',
             }
         if 'citations' in include:
             owned_current = [fact for fact in owned if fact['current']]

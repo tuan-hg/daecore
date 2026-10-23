@@ -17,14 +17,12 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 NOW = datetime(2026, 6, 24, tzinfo=UTC)
 
 
-def test_annotation_changes_neither_lifecycle_nor_classifier_evidence(tmp_path) -> None:
+def test_annotation_changes_neither_lifecycle_nor_the_labeled_text(tmp_path) -> None:
+    from daecore.classifier_inputs import input_digest, memory_input
+
     store = MemoryStore(store_config(tmp_path))
     record = store.remember(
-        'Annotations add context without changing lifecycle or classifier output.',
-        content_types=['constraint'],
-        facet_posteriors={'constraint': 0.73},
-        classifier_version='classifier-v1',
-        tau_version='tau-v1',
+        'Annotations add context without changing lifecycle or the labeled text.',
         now=NOW - timedelta(days=1),
     ).record
     before = record.dormant_at
@@ -41,9 +39,8 @@ def test_annotation_changes_neither_lifecycle_nor_classifier_evidence(tmp_path) 
     assert annotated.attention_state(NOW) is Attention.ACTIVE
     assert annotated.dormancy_basis_event_type == 'created'
     assert annotated.dormant_at == before
-    assert annotated.facet_confidence == 0.73
-    assert annotated.facet_posteriors == {'constraint': 0.73}
-    assert annotated.classifier_version == 'classifier-v1'
+    # A label belongs to the exact text it read, which a note leaves alone.
+    assert input_digest(memory_input(annotated.content)) == input_digest(memory_input(record.content))
 
 
 def test_owned_record_requires_current_lifecycle_policy_identity() -> None:

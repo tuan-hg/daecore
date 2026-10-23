@@ -59,7 +59,6 @@ def deltas(monkeypatch):
     calls = []
 
     def delta(config, path, **_kwargs):
-        assert _kwargs['resident_classifier'] is True
         calls.append((config.workspace_id, Path(path), threading.get_ident()))
         return {'action': 'modified', 'source_path': path.relative_to(config.repo_root).as_posix(),
                 'inserted': 0, 'deleted': 0, 'unchanged': 3, 'chunk_count': 3}

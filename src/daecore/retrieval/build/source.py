@@ -2,11 +2,17 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
+from contextlib import closing, nullcontext
 from pathlib import Path
 
+from daecore.classifier_inputs import input_digest, section_input
 from daecore.config import Config
+from daecore.file_read import open_checked_regular
 from daecore.retrieval.build.discovery import paths_for_source
+from daecore.retrieval.corpus_date import GitState, parse_frontmatter, resolve_corpus_date
+from daecore.storage.index.schema import CORPUS_DATE_BASIS_KEY
 
 
 def logical_windows(chunks: list[dict], *, max_groups: int):
@@ -50,6 +56,7 @@ def iter_workspace_chunk_windows(
     max_groups: int,
     projector=None,
     geometry=None,
+    git_state=None,
     source_plan=None,
     on_started=None,
     on_parsed=None,
@@ -70,7 +77,10 @@ def iter_workspace_chunk_windows(
         else None
     )
     plan = source_plan or plan_workspace_source_files(config)
-    with source_text_overrides(
+    date_cache: dict = {}
+    with (
+        closing(GitState()) if git_state is None else nullcontext(git_state)
+    ) as dates, source_text_overrides(
         source_overrides, extraction_session=snapshot_store.extraction_session if snapshot_store is not None else None,
     ):
         for source, planned_paths in plan:
@@ -84,6 +94,7 @@ def iter_workspace_chunk_windows(
                     on_parsed(source, path, outcome, chunks)
                 if geometry is not None:
                     chunks = geometry.canonicalize(chunks)
+                prepare_corpus_chunks(config, chunks, git_state=dates, date_cache=date_cache)
                 if projector is not None:
                     workspace_id = str(getattr(config, "workspace_id", "") or "")
                     if not workspace_id:
@@ -113,14 +124,8 @@ def _split_group(section_path, group_id) -> str | None:
     return None
 
 
-def facet_cache_key(chunk_id, section_path, group_id) -> str:
-    """A split record's cache entry binds all its fragments, not just the first."""
-    group = _split_group(section_path, group_id)
-    return f'{chunk_id}:{group}' if group is not None else chunk_id
-
-
 def logical_section_key(source_path, section_path, unique_id, group_id=None) -> tuple:
-    """Identity shared by in-memory grouping and the durable facet work order."""
+    """Identity shared by parsed and stored logical-section reconstruction."""
     group = _split_group(section_path, group_id)
     if group is not None:
         return (source_path, group)
@@ -131,10 +136,8 @@ def group_logical_sections(chunks: list[dict]) -> list[list[dict]]:
     """Regroup `(part N/M)` chunk fragments of one section into a logical unit.
 
     `_build_section_chunks` splits a section body longer than MAX_SECTION_CHARS
-    into `(part N/M)` fragment chunks that share one heading. The facet
-    classifier should see the whole section, not each fragment, so this
-    regroups the fragments; the caller classifies the concatenated group once
-    and propagates the facet to every fragment.
+    into `(part N/M)` fragment chunks that share one heading. This regroups
+    those fragments so every route assembles the same logical section input.
 
     Each group's fragments are ordered by their `(part N/M)` number, NOT by
     input order. A full rebuild feeds chunks in parser order (already part
@@ -237,15 +240,75 @@ def normalize_source_path(abs_path: Path | str, repo_root: Path) -> str:
     return _parser_relpath(Path(abs_path), Path(repo_root))
 
 
+def prepare_corpus_chunks(config: Config, chunks: list[dict], *, git_state=None, date_cache=None) -> None:
+    """Bind logical inputs and document dates before projection copies the units.
+
+    All fragments of a logical section share the digest of its complete input.
+    Dates are resolved once per document; callers streaming a build share the
+    GitState and cache across its row windows.
+    """
+    dates = {} if date_cache is None else date_cache
+    with closing(GitState()) if git_state is None else nullcontext(git_state) as state:
+        for group in group_logical_sections(chunks):
+            digest = input_digest(section_input(group))
+            source_path = group[0].get('source_path')
+            key = (str(config.repo_root), source_path)
+            if key not in dates:
+                frontmatter, head = doc_frontmatter(config, source_path, {})
+                dates[key] = resolve_corpus_date(
+                    source_path, head, frontmatter, repo_root=config.repo_root, git_state=state,
+                )
+            date, basis = dates[key]
+            for chunk in group:
+                chunk['classifier_input_digest'] = digest
+                chunk['corpus_date'] = date
+                chunk[CORPUS_DATE_BASIS_KEY] = basis
+
+
+def doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tuple[dict, str]:
+    """Temporal frontmatter + the raw file head for a source doc, cached per
+    path. Returns `(frontmatter_dict, head_text)`. Reads only the file head
+    (frontmatter and any supersession/update marker sit near the top) and never
+    raises — a missing/unreadable file yields `({}, '')` so corpus-date
+    resolution falls through. The head is returned (not just the
+    parsed dict) so the corpus_date body-marker tier can scan it without a
+    second disk read.
+    """
+    if not source_path:
+        return {}, ''
+    if source_path in cache:
+        return cache[source_path]
+    fm: dict = {}
+    head = ''
+    try:
+        source = source_path_to_abs(config, source_path)
+        snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
+        if snapshot_store is not None:
+            source = snapshot_store.snapshot_for(config.repo_root, source)
+            if source is None:
+                raise OSError('source is absent from the frozen input plan')
+        with open_checked_regular(source, root=None if snapshot_store is not None else config.repo_root) as fd:
+            # Four bytes per UTF-8 character cover the former text prefix,
+            # without rejecting large regular documents or following an alias.
+            head = os.read(fd, min(os.fstat(fd).st_size, 4 * 4096)).decode('utf-8', errors='replace')
+            head = head.replace('\r\n', '\n').replace('\r', '\n')[:4096]
+        fm = parse_frontmatter(head)
+    except OSError:
+        fm, head = {}, ''
+    cache[source_path] = (fm, head)
+    return fm, head
+
+
 __all__ = [
     "count_planned_source_files",
     "iter_workspace_chunk_windows",
     "logical_windows",
     "plan_workspace_source_files",
     "group_logical_sections",
-    "facet_cache_key",
     "logical_section_key",
     "normalize_source_path",
     "parse_source_path",
     "source_path_to_abs",
+    "prepare_corpus_chunks",
+    "doc_frontmatter",
 ]

@@ -1,10 +1,4 @@
-"""A focused recall reads each source passage's classifier labels from the index.
-
-An item may carry a role or a focus strength only from scores the classifier
-this installation runs produced, so the corpus search result has to carry that
-classifier's identity beside the scores; without it every passage read as
-unclassified, however it was classified.
-"""
+"""A focused recall enriches selected passages from the canonical label table."""
 from __future__ import annotations
 
 import json
@@ -15,19 +9,10 @@ import pytest
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.storage.index import chunk_projection, connections, model_policy
 from tests._helpers.evidence_ids import shown
+from tests._helpers.labels import CONTRACT, label, put_label
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
-
-
-def _stamp(posteriors: dict[str, float] | None, labels: list[str]) -> dict:
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
-
-    stamp = {'content_type': labels[0], 'content_types': labels}
-    if posteriors is not None:
-        stamp.update(facet_posteriors=posteriors, classifier_version=CLASSIFIER_BUNDLE.classifier_version,
-                     tau_version=CLASSIFIER_BUNDLE.contract_tau_version)
-    return stamp
 
 
 def test_focused_recall_labels_classified_passages_and_marks_the_rest(monkeypatch):
@@ -44,24 +29,30 @@ def test_focused_recall_labels_classified_passages_and_marks_the_rest(monkeypatc
     strict = {**low, 'constraint': min(1.0, tau['constraint'] + 0.001)}
     broader = {**low, 'constraint': tau['constraint'] / 2}
     passages = {
-        'strict': ('Restores must finish within one hour of the outage.', _stamp(strict, ['constraint'])),
-        'broader': ('Restores should rarely exceed one hour in practice.', _stamp(broader, ['constraint'])),
-        'unscored': ('Restore duration is tracked on the dashboard.', _stamp(None, ['observation'])),
+        'strict': ('Restores must finish within one hour of the outage.', label('constraint', posteriors=strict)),
+        'broader': ('Restores should rarely exceed one hour in practice.', label('constraint', posteriors=broader)),
+        'unscored': ('Restore duration is tracked on the dashboard.', None),
     }
     server, _ = configured_server(_BASIC_TOML)
+    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
     with closing(MemoryStore(serving_context().config())) as provisioned:
         provisioned.list_events()
     base = serving_context().config().index_path
     ids = {}
+    labels = {}
     with closing(connections.open_db(base)) as conn:
         chunk_projection.init_schema(conn, embed_dim=3)
         stamp_build_contract_meta(conn, character_geometry())
         stamp_embedding_execution(conn)
         for name, (text, stamp) in passages.items():
-            (chunk,) = project_chunks([make_chunk(text, source_path=f'docs/{name}.md', **stamp)])
+            (chunk,) = project_chunks([make_chunk(text, source_path=f'docs/{name}.md')])
+            if stamp is not None:
+                labels[chunk['classifier_input_digest']] = stamp
             rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
             ids[name] = shown(conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0])
         conn.commit()
+    for digest, stored in labels.items():
+        put_label(serving_context().memory_store(), digest, stored)
     monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [1., 0., 0.])])

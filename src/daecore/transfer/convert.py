@@ -538,7 +538,6 @@ def build_converted_record(
         content=body,
         origin=Origin.AUTHORED,
         origin_subtype=CONTINUITY_TRANSFER_SUBTYPE,
-        content_types=list(winner['content_types']),
         created_at=target.first_seen,
         updated_at=max(target.last_seen, target.first_seen),
         invalid_at=None if target.any_current else target.invalid_at,
@@ -546,10 +545,6 @@ def build_converted_record(
         evidence={},
         superseded_by=None,
         metadata=metadata,
-        facet_posteriors=winner.get('facet_posteriors'),
-        classifier_version=winner.get('classifier_version'),
-        tau_version=winner.get('tau_version'),
-        declared_types=None,
         workspace_id=None,
         correction_revision_identity=None,
     )

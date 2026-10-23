@@ -70,3 +70,26 @@ def test_ledger_count_and_rows_share_the_inspection_snapshot(tmp_path, monkeypat
         assert after.change_sha256 != during.change_sha256
     finally:
         store.close()
+
+
+def test_labeling_never_makes_a_project_look_changed(tmp_path):
+    from daecore.classifier_inputs import input_digest, memory_input
+    from daecore.time_utils import utc_now
+    from tests._helpers.labels import CONTRACT, label, put_label
+    from tests.backup.checkpoint.test_engine import _seed_project
+
+    writer = _seed_project(tmp_path)
+    try:
+        before = inspection.inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
+        labeled, failed = (input_digest(memory_input(text)) for text in ('labeled text', 'failed text'))
+        put_label(writer, labeled, label('decision'))
+        writer.commit_facet_labels({}, {failed: 'the classifier failed'}, contract=CONTRACT,
+                                   erasure_generation=writer.erasure_generation_floor(), now=utc_now())
+        assert writer.facet_labels([labeled], contract=CONTRACT)
+        assert failed in writer.facet_label_retries(contract=CONTRACT)
+        after = inspection.inspect_project(writer.store_path, 'ws-checkpoint', MASTER_KEY)
+        # Labels are derived data: they never call for a new checkpoint.
+        assert after.change_sha256 == before.change_sha256
+        assert after.canonical_row_count == before.canonical_row_count
+    finally:
+        writer.close()

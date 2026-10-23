@@ -189,7 +189,6 @@
   "_source_coverage_faults"
  ],
  "daecore.retrieval.build.pipeline": [
-  "_carry_classifier_anchor",
   "_compose_preemption",
   "_erasure_admitted_batches",
   "_open_serving_cache",

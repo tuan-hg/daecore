@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Sequence
 
+from daecore.classifier_inputs import input_digest, memory_input
 from daecore.memory.canonical.store_schema import RECORD_COLUMNS
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 from tests._helpers.operation_authority import offline_store_operation
@@ -95,6 +96,33 @@ def set_exact_record_state(store, updated: Iterable[MemoryRecord]) -> None:
                 raise
 
 
+def seed_installed_memory(content: str) -> str:
+    """Write one memory into the configured home's store, as an accepted write would."""
+    from daecore.config import load_config
+    from daecore.memory.records.contracts import memory_id
+    from daecore.memory.store import MemoryStore
+
+    record_id = memory_id(content)
+    store = MemoryStore(load_config())
+    try:
+        set_exact_record_state(store, [MemoryRecord(id=record_id, content=content)])
+    finally:
+        store.close()
+    return record_id
+
+
+def read_installed_memory(record_id: str) -> MemoryRecord | None:
+    """Read one memory back from the configured home's store."""
+    from daecore.config import load_config
+    from daecore.memory.store import MemoryStore
+
+    store = MemoryStore(load_config(), create=False)
+    try:
+        return store.get(record_id)
+    finally:
+        store.close()
+
+
 def append_historical_events(store, events: Sequence[MemoryEvent]) -> None:
     """Add historical evidence while constructing an exact fixture."""
     seed_exact_state(store, store.list_records(include_inactive=True), events=[*store.list_events(), *events])
@@ -104,7 +132,7 @@ def raw_record_values(record: MemoryRecord) -> tuple:
     """Current-format columns for tests that intentionally bypass normal admission."""
     payload = record.to_dict()
     values = {**payload, 'payload': json.dumps(payload, sort_keys=True),
-              'content_types': json.dumps(payload['content_types'], sort_keys=True)}
+              'classifier_input_digest': input_digest(memory_input(payload['content']))}
     return tuple(values.get(column) for column in RECORD_COLUMNS)
 
 

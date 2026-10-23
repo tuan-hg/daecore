@@ -122,7 +122,7 @@ class CorpusMutation:
                 # A file whose bytes the index already projected changes nothing:
                 # a policy change rebuilds the whole workspace and never arrives
                 # as a file event. Ending here keeps a read-triggered or touched
-                # file from re-running admission, the classifier, and an index
+                # file from re-running admission and an index
                 # transaction; the event still records the replay.
                 result = unchanged_source_projection(config, abs_path)
                 if result is None:
@@ -136,7 +136,6 @@ class CorpusMutation:
                     if route == "discovered":
                         result, config = delta_update_discovered_file(
                             config, abs_path, document_embedder=document_embedder,
-                            resident_classifier=True,
                         )
                         workspace_id = str(config.workspace_id or "")
                         if workspace_id:
@@ -145,7 +144,6 @@ class CorpusMutation:
                     else:
                         result = delta_update_for_file(
                             config, abs_path, document_embedder=document_embedder,
-                            resident_classifier=True,
                         )
         except GenerationLeaseHeldError:
             # Another process is publishing. The queue retries this event;

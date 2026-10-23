@@ -101,7 +101,6 @@ def _owner_action(operation: str | None) -> str:
             "Run the same `daecore memory receive RECEIVE_FILE --listen HOST[:PORT]` "
             "command again; it resumes the pending transfer."
         ),
-        "daecore.cli.memory.reclassify.apply": "Run `daecore memory reclassify`.",
         "daecore.cli.refresh.offline": "Run `daecore refresh --all`.",
     }
     return actions.get(

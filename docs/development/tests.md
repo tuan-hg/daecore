@@ -263,9 +263,8 @@ cannot change the tested payload.
 **Compare preserved state.**
 
 Before/after probes compare saved memory field by field, event history
-in order, and corpus source atoms, require complete classifier stamps and
-exact memory index entries, reject pending work, and execute both classifier
-roles on their recorded providers.
+in order, and corpus source atoms, require exact memory index entries, reject
+pending work, and execute the classifier on its recorded provider.
 
 After a rollback, stored rows must also
 match byte for byte, and the index pointer, update provenance, and
@@ -275,8 +274,7 @@ Unchanged
 embedding identity requires unchanged vectors. Changed embedding identity may
 replace vectors but cannot excuse lost saved content. Every corpus chunk
 and passage must have a present, correctly sized, finite vector; overflow
-parents intentionally have none. Saved memory requires complete facet
-evidence as well as current version labels.
+parents intentionally have none.
 
 **Record hardware and interruption coverage.**
 

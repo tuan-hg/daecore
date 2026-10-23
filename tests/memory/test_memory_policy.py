@@ -12,21 +12,6 @@ from daecore.memory.store import MemoryStore
 from tests._helpers.memory_store import store_config
 
 
-def _stamped(store: MemoryStore, content: str, content_types: list[str], **kwargs):
-    posteriors = {
-        facet: (0.95 if facet in content_types else 0.01)
-        for facet in ("trap", "decision", "constraint", "mechanism", "procedure")
-    }
-    return store.remember(
-        content,
-        content_types=content_types,
-        facet_posteriors=posteriors,
-        classifier_version="test-classifier",
-        tau_version="test-thresholds",
-        **kwargs,
-    ).record
-
-
 def test_remember_stamps_the_authored_producer(tmp_path) -> None:
     store = MemoryStore(store_config(tmp_path))
     record = store.remember(
@@ -74,23 +59,8 @@ def test_delivered_query_history_is_receipt_backed_not_recall_counted(
     assert store.delivered_queries_for(record.id) == []
 
 
-@pytest.mark.parametrize(
-    ("content_types",),
-    [
-        (["observation"],),
-        (["constraint"],),
-        (["observation", "procedure"],),
-    ],
-)
-def test_unpinned_writes_take_auto_mode_regardless_of_facets(
-    tmp_path,
-    content_types: list[str],
-) -> None:
-    record = _stamped(
-        MemoryStore(store_config(tmp_path)),
-        f"conservative derivation for {'-'.join(content_types)}",
-        content_types,
-    )
+def test_unpinned_writes_take_auto_mode(tmp_path) -> None:
+    record = MemoryStore(store_config(tmp_path)).remember("conservative derivation").record
     assert record.tier_mode is TierMode.AUTO
     assert record.effective_tier() is MemoryTier.SHORT
     # The deadline derives from the tier alone; posteriors never scale it.

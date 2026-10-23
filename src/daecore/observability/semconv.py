@@ -470,13 +470,10 @@ _REINDEX_EVENTS = {
         'errors': LIST,
     }, {
         'startup': BOOL,
-        # Per-stage milliseconds (read, parse, compare, classify, write) and
-        # the count of replayed files whose every chunk was byte-unchanged.
+        # Per-stage milliseconds (read, parse, compare, write) and the count
+        # of replayed files whose every chunk was byte-unchanged.
         'substages': DICT,
         'unchanged_replays': INT,
-        # Passages handed to background classification because the classifier
-        # could not stamp them during the pass.
-        'classification_deferred': INT,
     }),
     # Watcher lifecycle events carry `pid`: the last event in the log is only
     # evidence about the CURRENT watcher if it came from the process now

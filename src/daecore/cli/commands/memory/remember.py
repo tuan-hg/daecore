@@ -11,13 +11,12 @@ from daecore import exit_codes, term
 from daecore.cli import machine
 from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.remember import (
-    ClassificationState,
     RememberDisposition,
     RememberWriteResult,
 )
 from daecore.memory.records.schema import validate_memory_content
 
-REMEMBER_RESULT_SCHEMA_VERSION = 2
+REMEMBER_RESULT_SCHEMA_VERSION = 3
 
 
 def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> str:
@@ -102,21 +101,6 @@ def _render_success(result: RememberWriteResult, *, json_mode: bool, flow=None) 
         persistent=True,
         stream=sys.stdout,
     )
-    if result.classification is ClassificationState.PENDING:
-        term.step(
-            "info",
-            "Classification",
-            detail="completes in the background; inspect shows the result",
-            persistent=True,
-            stream=sys.stdout,
-        )
-    elif result.classification is ClassificationState.UNAVAILABLE:
-        term.step(
-            "warn",
-            "Classification",
-            detail="unavailable; run daecore memory reclassify to repair it",
-            stream=sys.stdout,
-        )
     for warning in result.warnings:
         term.step("warn", "Remembered with degraded policy", detail=warning, stream=sys.stdout)
     flow.finish('complete', title=labels[result.disposition], detail=payload['memory_id'])

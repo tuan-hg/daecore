@@ -137,7 +137,7 @@ BACKGROUND_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
         "mcp-tool-execution", "live-reindex-watcher", "native-memory-sync",
         "projection-outbox", "cli-activation-drift-capture",
         "release-notice", "artifact-prune", "memory-store-initialize",
-        "workspace-availability", "workspace-lifecycle",
+        "workspace-availability", "workspace-lifecycle", "facet-labeler",
         # Completed response writes record canonical history under their own
         # admitted operation, after the read-only tool scope has ended.
         "recall-return",
@@ -603,9 +603,10 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
             ),
         ),
     },
+    # Labeling runs beside the daemon: each batch is one ordinary store write.
     "memory reclassify": {
         "preview": _READ,
-        "apply": _offline_spec("memory reclassify", resource="model-heavy"),
+        "apply": {**_STORE_WRITE, "resource": "model-heavy"},
     },
 })
 
@@ -744,6 +745,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
     background_index = {"automatic-index-build", "live-reindex-watcher", "projection-outbox"}
     background_store = {
         "due-forget-sweep",
+        "facet-labeler",
         "native-memory-sync",
         "package-convergence",
         "memory-store-initialize",
@@ -1143,10 +1145,6 @@ WHILE_DISABLED_POLICY: Mapping[str, WhileDisabledRule] = (
                 (Authority.INDEX_GENERATION, Effect.REPLACE),
                 (Authority.RECOVERY_ARTIFACT, Effect.DESTROY),
             ),
-            condition="active_update_only",
-        ),
-        "daecore.cli.memory.reclassify.apply": WhileDisabledRule(
-            frozenset(_OFFLINE_REPLACE_CLAIMS),
             condition="active_update_only",
         ),
         # A kill switch must not trap the operator inside the installation.

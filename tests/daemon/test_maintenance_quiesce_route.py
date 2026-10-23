@@ -21,7 +21,7 @@ from daecore.server.maintenance import (
     reopen_after_failed_maintenance,
 )
 
-_OPERATION_TYPE = "daecore.cli.memory.reclassify.apply"
+_OPERATION_TYPE = "daecore.cli.store.restore"
 
 
 def _intent():

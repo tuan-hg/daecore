@@ -27,17 +27,6 @@ from tests._helpers.evidence_ids import mem_ref
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
-_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
-
-def _remember_typed(store, content, types, **kw):
-    """Write a record with EXACTLY `types` as its facet set, deterministically."""
-    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
-    return store.remember(
-        content, content_types=list(types), facet_posteriors=posteriors,
-        classifier_version='test-clf', tau_version='test-tau', **kw,
-    ).record
-
-
 class _IsolatedHome:
     """Each test owns a home under ``tmp_path``. Location resolution anchors to
     the home derived from ``config.memory_root.parent``, so the config is shaped
@@ -87,7 +76,7 @@ class StoreConstructionTests(_IsolatedHome):
 
         store = MemoryStore(self._config)
         try:
-            _remember_typed(store, 'fresh encrypted default probe', ['observation'])
+            store.remember('fresh encrypted default probe')
             assert isinstance(store.backend, SqlcipherBackend)
             assert (self._home / 'projects' / 'default' / 'store.enc').is_file()
             assert not (self._memory_dir / 'records.jsonl').exists(), 'fresh encrypted homes must not create plaintext residue'
@@ -109,7 +98,7 @@ class StoreConstructionTests(_IsolatedHome):
             assert not (store_dir / 'store.enc').exists()
             store = MemoryStore(self._config)
             try:
-                _remember_typed(store, 'a memory under the provisioned master', ['observation'])
+                store.remember('a memory under the provisioned master')
             finally:
                 store.backend.close()
         # The store it then opens is keyed by that master's fixed-domain project key:
@@ -326,27 +315,22 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
         try:
             assert isinstance(store.backend, SqlcipherBackend)
             assert store.backend._mode == 'active'
-            _remember_typed(
-                store, 'safe-home unchanged behavior probe', ['observation'],
-            )
+            store.remember('safe-home unchanged behavior probe')
         finally:
             store.backend.close()
 
 
-class CallerTypesTests(_IsolatedHome):
-    """Caller labels cannot create either learned labels or declaration provenance."""
+class DeclaredTypesHaveNoWayInTests(_IsolatedHome):
+    """A caller cannot declare a type or facet: nothing may route, rank or label by one."""
 
-    def test_bare_types_create_neither_routing_nor_provenance(self) -> None:
+    def test_remember_takes_no_declared_type(self) -> None:
         from daecore.memory.store import MemoryStore
 
         store = MemoryStore(self._config)
-        rec = store.remember('a free-form body', content_types=['trap']).record
-        assert rec.content_types == ['observation']
-        assert rec.declared_types is None
-
-    def test_explicit_declaration_argument_is_not_supported(self) -> None:
-        from daecore.memory.store import MemoryStore
-
-        store = MemoryStore(self._config)
-        with pytest.raises(TypeError):
-            store.remember('a free-form body', declared_types=['legacy-label'])
+        try:
+            for argument in ('content_types', 'declared_types'):
+                with pytest.raises(TypeError, match=argument):
+                    store.remember('a free-form body', **{argument: ['trap']})
+            assert store.list_records(include_inactive=True) == []
+        finally:
+            store.backend.close()

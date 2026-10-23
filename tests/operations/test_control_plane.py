@@ -1071,7 +1071,6 @@ def test_drift_control_state_write_requires_control_plane_authority(
         captured_at="2026-07-17T00:00:00+00:00",
         source="test",
         axes={},
-        axes_probed=(),
         drifted_rules=(),
         seed_drift=None,
     )
@@ -1130,21 +1129,6 @@ def test_checkpoint_publication_requires_store_replacement_authority(
         with pytest.raises(CheckpointError, match='cannot borrow authority from another operation'):
             CanonicalCheckpointEngine(home, None).restore_explicit(config, plan)
     assert target.read_bytes() == b'keep the existing store'
-
-
-def test_migration_backup_requires_recovery_artifact_authority(
-    isolated_control: Path,
-    tmp_path: Path,
-) -> None:
-    from daecore.memory.facet_restamp import backup_store
-    from daecore.memory.store import MemoryStore
-
-    store = MemoryStore(store_config(tmp_path / "source"), encryption_key=b"k" * 32)
-    try:
-        with pytest.raises(OperationAuthorityError, match="admitted operation context"):
-            backup_store(store, tmp_path / "backup")
-    finally:
-        store.close()
 
 
 def test_background_unit_uses_its_registered_operation_context(

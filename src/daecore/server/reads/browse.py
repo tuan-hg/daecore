@@ -73,7 +73,8 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
         item = {'id': match.id, 'recorded_at': _shown_time(facts.recorded_at, facts.time_precision, calendar),
                 'time_basis': facts.time_basis, 'time_precision': facts.time_precision, 'current': facts.current,
                 'roles': list(facts.roles) if facts.roles is not None else None,
-                'content_types': list(facts.content_types), 'content': text, 'shortened': shortened,
+                'content_types': list(facts.content_types) if facts.content_types is not None else None,
+                'content': text, 'shortened': shortened,
                 'workspace_id': facts.workspace_id}
         if match.id.startswith('corp_'):
             item.update(source_path=facts.source_path, section_path=facts.section_path,

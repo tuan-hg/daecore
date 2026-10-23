@@ -1,12 +1,10 @@
 """Chunk identity, canonical field codecs, and every chunk-table writer.
 
-Stable content-addressed ids, the byte-stable JSON codecs for classifier
-columns, schema initialization, and the insert/upsert/delete paths that keep
+Stable content-addressed ids, schema initialization, and the insert/upsert/delete paths that keep
 canonical chunks, keyword publication, vectors, and sign-code partitions in step.
 """
 
 import json
-import math
 import sqlite3
 
 from daecore import chunk_identity
@@ -18,8 +16,6 @@ from daecore.storage.index.schema import (
     CHUNK_COLUMNS,
     CHUNK_DIGEST_COLUMNS,
     CORPUS_DATE_BASIS_KEY,
-    FACET_PROVENANCE_KEYS,
-    FACET_STAMP_COLUMNS,
     INGESTION_REPORT_ENTRIES_DDL,
     INGESTION_REPORT_PATH_INDEX_DDL,
     INGESTION_REPORTS_DDL,
@@ -102,70 +98,6 @@ def resolve_chunk_id(chunk: dict, *, workspace_id: str | None = None) -> str:
         chunk.get("section_path"),
         workspace_id=workspace_id or chunk.get("workspace_id"),
     )
-
-
-def encode_content_types(content_types: object) -> str | None:
-    """Canonical JSON serialization for the content_types set column.
-
-    Sorted, deduplicated array — byte-stable for identical sets so the column
-    is comparable across rebuilds. None/empty stays NULL (unstamped).
-    """
-    if not content_types:
-        return None
-    if isinstance(content_types, str):
-        content_types = [content_types]
-    cleaned = sorted({str(value) for value in content_types if value})
-    if not cleaned:
-        return None
-    return json.dumps(cleaned, separators=(',', ':'))
-
-
-def decode_content_types(raw: str | None) -> list[str]:
-    """Inverse of encode_content_types. NULL/garbage decodes to []."""
-    if not raw:
-        return []
-    try:
-        parsed = json.loads(raw)
-    except (ValueError, TypeError):
-        return []
-    if not isinstance(parsed, list):
-        return []
-    return [str(t) for t in parsed if t]
-
-
-def encode_posteriors(posteriors: object) -> str | None:
-    """Canonical JSON serialization for the facet_posteriors column.
-
-    Sorted keys, 6-decimal floats — re-thresholding reads this back, so the
-    encoding must round-trip deterministically. None/empty stays NULL
-    (deterministic stamp, no classifier ran).
-    """
-    if not posteriors or not isinstance(posteriors, dict):
-        return None
-    cleaned = {str(k): round(float(v), 6) for k, v in posteriors.items() if k}
-    if not cleaned:
-        return None
-    return json.dumps(cleaned, sort_keys=True, separators=(',', ':'))
-
-
-def decode_posteriors(raw: str | None) -> dict[str, float]:
-    """Read stored probabilities; an absent or damaged map has no usable scores.
-
-    Do not coerce strings or booleans into probabilities: that would turn a
-    malformed stamp into apparently measured classifier evidence.
-    """
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except (ValueError, TypeError):
-        return {}
-    if not isinstance(parsed, dict):
-        return {}
-    if any(isinstance(value, bool) or not isinstance(value, int | float)
-           or not 0 <= value <= 1 or not math.isfinite(value) for value in parsed.values()):
-        return {}
-    return {key: float(value) for key, value in parsed.items()}
 
 
 def _vec_chunks_ddl() -> str:
@@ -322,15 +254,8 @@ def _chunk_row_values(
     *,
     chunk_id_value: str,
     now_epoch: int,
-    deferred_facets: bool = False,
 ) -> tuple:
-    """Serialize one fully projected chunk in the canonical column order.
-
-    `deferred_facets` admits a NULL `content_type`: the candidate build stages
-    rows before its facet pass stamps them, and `finalize_build_state` is the
-    replacement gate proving no row reaches publication unstamped. Every other
-    caller stamps before staging and keeps the strict check.
-    """
+    """Serialize one fully projected chunk in the canonical column order."""
     from daecore.chunking.contract import GEOMETRY_VERSION
     from daecore.chunking.structural import validate_header_length
     from daecore.time_utils import sortable_time
@@ -350,9 +275,6 @@ def _chunk_row_values(
     row.setdefault("parent_content_hash", row.get("passage_content_hash"))
     row.setdefault("passage_ordinal", 0)
     row.setdefault("passage_count", 1)
-    if isinstance(row.get("metadata") or {}, dict):
-        row["metadata"] = {key: value for key, value in (row.get("metadata") or {}).items()
-                           if key not in FACET_PROVENANCE_KEYS}
     if CORPUS_DATE_BASIS_KEY in row and isinstance(row.get("metadata") or {}, dict):
         # A stamped chunk stores where its date came from beside the date.
         dated = {key: value for key, value in (row.get("metadata") or {}).items()
@@ -365,8 +287,6 @@ def _chunk_row_values(
         if row.get("metadata")
         else None
     )
-    row["content_types"] = encode_content_types(row.get("content_types"))
-    row["facet_posteriors"] = encode_posteriors(row.get("facet_posteriors"))
     row["created_at"] = int(row.get("created_at") or now_epoch)
     row["written_at"] = now_epoch
     row['updated_at'] = sortable_time(row.get('updated_at'))
@@ -387,17 +307,16 @@ def _chunk_row_values(
         "passage_count",
         "source",
         "content",
+        "classifier_input_digest",
         "origin",
         "updated_at",
     }
-    if not deferred_facets:
-        # content_types travels with content_type: the current DDL has no
-        # NOT NULL (the deferred-staging NULL window), so the strict staging
-        # paths must pin the pair here instead.
-        required = required | {"content_type", "content_types"}
     missing = sorted(name for name in required if row.get(name) is None)
     if missing:
         raise ValueError(f"chunk is not fully projected; missing {missing}")
+    digest = row["classifier_input_digest"]
+    if not isinstance(digest, bytes) or len(digest) != 32:
+        raise ValueError("classifier_input_digest must be a 32-byte blob")
     for name in CHUNK_DIGEST_COLUMNS:
         if row.get(name) is not None:
             row[digest_column(name)] = digest_bytes(name, row[name])
@@ -411,7 +330,6 @@ def _upsert_chunk_row(
     chunk_id_value: str,
     now_epoch: int,
     table: str = "chunks",
-    deferred_facets: bool = False,
 ) -> int:
     """Upsert the primary row only; callers own FTS/vector sidecars."""
 
@@ -421,7 +339,7 @@ def _upsert_chunk_row(
     from daecore.storage.index.payloads import payloads
 
     values = _chunk_row_values(chunk, chunk_id_value=chunk_id_value,
-                               now_epoch=now_epoch, deferred_facets=deferred_facets)
+                               now_epoch=now_epoch)
     reference = payloads(conn).stage(chunk['content'].encode('utf-8'))
     if reference != values[CHUNK_COLUMNS.index('content_ref_bytes')]:
         raise ValueError('search text digest matches different passage bytes')
@@ -431,47 +349,9 @@ def _upsert_chunk_row(
     updated_columns = tuple(
         column for column in CHUNK_COLUMNS if column not in {"id", "created_at"}
     )
-    if deferred_facets:
-        # An unstamped incoming row (content_type NULL) preserves the target
-        # row's ENTIRE facet stamp only when its classification group still
-        # matches. A fragment id binds its own text, but a changed later part
-        # changes the complete classifier input during a resumed re-walk.
-        # For an unchanged group, overwriting its completed stamp with
-        # the incoming NULLs would erase durable inference work and re-run the
-        # model for every previously classified section. A stamped incoming
-        # row replaces the whole stamp; the CASE keys every facet column on
-        # excluded.content_type so old and new stamps never interleave.
-        # (Residual: a frontmatter-only edit that leaves section content — and
-        # so the chunk id — unchanged keeps its prior deterministic stamp
-        # until the next fresh build or single-file delta re-stamps it.)
-        facet_columns = set(FACET_STAMP_COLUMNS)
-        retain_stamp = (
-            "excluded.content_type IS NULL AND "
-            f"json_extract({table}.metadata, '$.classification_group') IS "
-            "json_extract(excluded.metadata, '$.classification_group')"
-        )
-        # Keep the date's basis with the retained learned stamp.
-        kept_metadata = (
-            f"CASE WHEN {retain_stamp} "
-            f"AND json_type({table}.metadata, '$.{CORPUS_DATE_BASIS_KEY}') IS NOT NULL "
-            f"THEN json_set(COALESCE(excluded.metadata, '{{}}'), '$.{CORPUS_DATE_BASIS_KEY}', "
-            f"json_extract({table}.metadata, '$.{CORPUS_DATE_BASIS_KEY}')) "
-            f"ELSE excluded.metadata END"
-        )
-        assignments = ", ".join(
-            (
-                f"{column}=CASE WHEN {retain_stamp} "
-                f"THEN {column} ELSE excluded.{column} END"
-            )
-            if column in facet_columns
-            else f"metadata={kept_metadata}" if column == "metadata"
-            else f"{column}=excluded.{column}"
-            for column in updated_columns
-        )
-    else:
-        assignments = ", ".join(
-            f"{column}=excluded.{column}" for column in updated_columns
-        )
+    assignments = ", ".join(
+        f"{column}=excluded.{column}" for column in updated_columns
+    )
     conn.execute(
         f"INSERT INTO {table} ({columns}) VALUES ({placeholders}) "
         f"ON CONFLICT(id) DO UPDATE SET {assignments}",
@@ -493,7 +373,6 @@ def stage_chunk_parent(
     *,
     chunk: dict,
     now_epoch: int,
-    deferred_facets: bool = False,
 ) -> int:
     """Upsert one non-searchable canonical parent retained for overflow."""
     parent_id = str(chunk.get("id") or chunk.get("parent_id") or "")
@@ -512,7 +391,6 @@ def stage_chunk_parent(
         chunk_id_value=parent_id,
         now_epoch=now_epoch,
         table="chunk_parents",
-        deferred_facets=deferred_facets,
     )
 
 
@@ -521,7 +399,6 @@ def stage_chunk(
     *,
     chunk: dict,
     now_epoch: int,
-    deferred_facets: bool = False,
 ) -> int:
     """Upsert a canonical chunk and bind its exact search text.
 
@@ -534,7 +411,6 @@ def stage_chunk(
         chunk=chunk,
         chunk_id_value=cid,
         now_epoch=now_epoch,
-        deferred_facets=deferred_facets,
     )
 
     return rowid
@@ -568,7 +444,7 @@ def refresh_chunk_projection(
 
     Chunk identity excludes derived metadata, so a source-revision or
     frontmatter-only change can keep the same row/vector while changing stable
-    revision identities, provenance, temporal fields, or classifier stamps.
+    revision identities, provenance, temporal fields, or classifier input digests.
     The ordinary row serializer remains the single writer for both rebuild and
     delta paths.
     """
@@ -586,72 +462,6 @@ def refresh_chunk_projection(
     )
     if rowid != int(existing[0]):
         raise RuntimeError("chunk projection refresh changed the SQLite rowid")
-
-
-def update_chunk_classifier_stamp(
-    conn: sqlite3.Connection,
-    chunk_id_val: str,
-    *,
-    content_type: str,
-    content_types: list[str],
-    facet_confidence: float | None,
-    corpus_date: str | None,
-    corpus_date_basis: str | None,
-    facet_posteriors: dict[str, float] | None,
-    classifier_version: str | None,
-    tau_version: str | None,
-    now_epoch: int,
-    table: str = "chunks",
-) -> None:
-    """Update only classifier-owned metadata without touching identities.
-
-    ``chunk_parents`` shares the chunks DDL and carries its own classifier
-    stamps (canonical overflow parents), so a corpus-wide restamp must be able
-    to address both tables. Old declaration metadata is discarded.
-    ``corpus_date_basis`` is always written with ``corpus_date``, so a restamp
-    never pairs a new date with an old basis.
-    """
-
-    if table not in {"chunks", "chunk_parents"}:
-        raise ValueError(f"unsupported chunk row table: {table!r}")
-    metadata, metadata_values = "COALESCE(metadata, '{}')", []
-    metadata = f"json_remove({metadata}, '$.declared_types', '$.declared_by')"
-    if corpus_date_basis is not None:
-        metadata = f"json_set({metadata}, '$.{CORPUS_DATE_BASIS_KEY}', ?)"
-        metadata_values.append(corpus_date_basis)
-    else:
-        metadata = f"json_remove({metadata}, '$.{CORPUS_DATE_BASIS_KEY}')"
-    provenance = f", metadata = NULLIF({metadata}, '{{}}')"
-    changed = conn.execute(
-        f"""
-        UPDATE {table} SET
-            content_type = ?,
-            content_types = ?,
-            facet_confidence = ?,
-            corpus_date = ?,
-            facet_posteriors = ?,
-            classifier_version = ?,
-            tau_version = ?,
-            written_at = ?{provenance}
-        WHERE id = ? AND memory_id IS NULL
-        """,
-        (
-            content_type,
-            encode_content_types(content_types),
-            facet_confidence,
-            corpus_date,
-            encode_posteriors(facet_posteriors),
-            classifier_version,
-            tau_version,
-            now_epoch,
-            *metadata_values,
-            chunk_id_val,
-        ),
-    )
-    if changed.rowcount != 1:
-        raise KeyError(
-            f"cannot restamp missing corpus chunk {chunk_id_val!r} in {table}"
-        )
 
 
 def upsert_memory_chunk(

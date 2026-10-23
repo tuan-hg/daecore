@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -24,7 +23,6 @@ from daecore.workspace.registry import (
     register_workspace,
 )
 from tests._helpers.memory_capacity import build_memory
-from tests.indexing.build.equivalence import assert_semantic_equivalent
 
 # Every build here runs under the projection-outbox capability (LIVE posture), the production
 # surface that both mutates the store and replaces index generations — the same posture that makes
@@ -89,33 +87,6 @@ class _StubEmbedder:
 
     def close(self):
         self.closed = True
-
-
-class _StubClassifier:
-    version = "stub-clf@1"
-    tau_version = "stub-tau"
-
-    def __init__(self, events=None):
-        self._events = events
-
-    def classify_batch(self, texts, *, on_progress=None):
-        from daecore.inference.roles.classifier import FacetStamps
-
-        if self._events is not None:
-            self._events.append("classify")
-        return [
-            FacetStamps(
-                content_types=("mechanism",),
-                posteriors={"mechanism": 0.8},
-                classifier_version=self.version,
-                tau_version=self.tau_version,
-            )
-            for _ in texts
-        ]
-
-    def release(self):
-        if self._events is not None:
-            self._events.append("clf_release")
 
 
 def _make_workspace(root, *, doc="a.md", body=None):
@@ -261,7 +232,6 @@ def test_gate_live_offline_raises_and_carries_the_decision(tmp_path, monkeypatch
 
 def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
     events: list = []
-    clf = _StubClassifier(events=events)
 
     def _fake_make(providers=None, model_id=None, cpu_batch_cap=None):
         events.append("embed_construct")
@@ -280,7 +250,9 @@ def _build_recording_events(cfg, monkeypatch, *, snapshot, release_error=False):
         return _E()
 
     monkeypatch.setattr(embedders, "make_embedder", _fake_make)
-    monkeypatch.setattr(classifier_role, "load_default", lambda *, providers=None, resident=False: clf)
+    def forbidden(*args, **kwargs):
+        raise AssertionError("classifier loaded")
+    monkeypatch.setattr(classifier_role, "load_default", forbidden)
     captures = []
     def capture(*_args, **_kwargs):
         if captures:
@@ -312,72 +284,13 @@ def test_build_releases_source_snapshots_when_model_release_fails(tmp_path, monk
     assert len(cleaned) == 1
 
 
-def test_sequential_releases_classifier_then_reprobes_then_builds_embedder(
-    tmp_path, monkeypatch,
-):
-    cfg = _register_one(tmp_path)
-    events = _build_recording_events(cfg, monkeypatch, snapshot=_MID)
-    assert "clf_release" in events
-    assert "reprobe" in events
-    assert "embed_construct" in events
-    # Ordered: release the classifier, re-probe, THEN construct the embedder.
-    # Killing mutation: dropping the release -> 'clf_release' absent -> fails;
-    # constructing the embedder first -> order assert fails.
-    assert events.index("clf_release") < events.index("reprobe")
-    assert events.index("reprobe") < events.index("embed_construct")
 
 
-def test_coresident_neither_releases_the_classifier_nor_reprobes(tmp_path, monkeypatch):
-    cfg = _register_one(tmp_path)
-    events = _build_recording_events(cfg, monkeypatch, snapshot=_ROOMY)
-    assert "embed_construct" in events
-    assert "clf_release" not in events
-    assert "reprobe" not in events
 
 
 # --------------------------------------------------------------------------
-# SEQUENTIAL_CPU_CLASSIFIER: the classifier is pinned to CPU providers
+# Unknown CPU capacity
 # --------------------------------------------------------------------------
-def test_cpu_classifier_mode_pins_cpu_providers(tmp_path, monkeypatch):
-    cfg = _register_one(tmp_path)
-    captured: list = []
-    from daecore.inference.profile import ModelRole, profile_for_mode
-
-    CUDA_PROFILE = profile_for_mode('cuda')
-
-    # A write placement is CUDA in this real profile; it cannot stand in for
-    # the build's explicitly selected CPU-classifier residency.
-    monkeypatch.setattr('daecore.inference.providers.placement', CUDA_PROFILE.placement)
-    assert CUDA_PROFILE.placement(ModelRole.WRITE_CLASSIFICATION).provider_chain[0] == 'CUDAExecutionProvider'
-
-    def _fake_load_default(providers=None, resident=False):
-        assert resident is False, 'a build must keep its own model release boundary'
-        captured.append(providers)
-        return _StubClassifier()
-
-    monkeypatch.setattr(
-        classifier_role, "load_default", _fake_load_default,
-    )
-    monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
-    monkeypatch.setattr(build_residency, "capture_build_memory", lambda *_a, **_k: _MID)
-    with mock.patch.dict(os.environ):
-        os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-        os.environ["DAECORE_RESIDENCY"] = "cpu"  # forces SEQUENTIAL_CPU_CLASSIFIER
-        global_build.build_global_index(cfg, load_registry())
-    # The classifier is loaded with the CPU provider pin; the GPU-first default
-    # (None) would leave the classifier contending for the accelerator.
-    assert captured, "the classifier was never loaded"
-    assert all(p == ["CPUExecutionProvider"] for p in captured)
-
-
-def test_cpu_classifier_mode_uses_sequential_session_lifetimes(tmp_path, monkeypatch):
-    """CPU execution relieves VRAM; it must not keep both sessions resident."""
-    cfg = _register_one(tmp_path)
-    monkeypatch.setenv("DAECORE_RESIDENCY", "cpu")
-    events = _build_recording_events(cfg, monkeypatch, snapshot=_MID)
-
-    assert events.index("clf_release") < events.index("reprobe")
-    assert events.index("reprobe") < events.index("embed_construct")
 
 
 def test_unknown_cpu_capacity_forces_batch_one_on_the_dense_session(
@@ -403,9 +316,6 @@ def test_unknown_cpu_capacity_forces_batch_one_on_the_dense_session(
     monkeypatch.setattr(
         build_residency, "capture_build_memory", lambda *_a, **_kwargs: _CPU_CONSTRAINED,
     )
-    monkeypatch.setattr(
-        classifier_role, "load_default", lambda *, providers=None, resident=False: None,
-    )
 
     global_build.build_global_index(cfg, load_registry())
 
@@ -420,7 +330,6 @@ def test_residency_decision_meta_round_trips(tmp_path, monkeypatch):
 
     cfg = _register_one(tmp_path)
     monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
-    monkeypatch.setattr(classifier_role, "load_default", lambda *, providers=None, resident=False: None)
     monkeypatch.setattr(build_residency, "capture_build_memory", lambda *_a, **_k: _ROOMY)
     with mock.patch.dict(os.environ):
         os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
@@ -428,37 +337,9 @@ def test_residency_decision_meta_round_trips(tmp_path, monkeypatch):
     raw = _meta(str(cfg.index_path), "residency_decision")
     assert raw is not None
     payload = json.loads(raw)
-    assert payload["mode"] == residency.ResidencyMode.CORESIDENT.value
-    assert payload["rule"] == "coresident-fit"
+    assert payload["mode"] == residency.ResidencyMode.SEQUENTIAL.value
+    assert payload["rule"] == "sequential-fit"
     assert payload["build_class"] in ("full", "cold")
-
-
-# --------------------------------------------------------------------------
-# Sequential and coresident builds are semantically equivalent
-# --------------------------------------------------------------------------
-def test_sequential_and_coresident_are_semantically_equivalent(tmp_path, monkeypatch):
-    cfg = _register_one(tmp_path)
-    monkeypatch.setattr(embedders, "make_embedder", lambda **_k: _StubEmbedder())
-    monkeypatch.setattr(
-        classifier_role, "load_default",
-        lambda *, providers=None, resident=False: _StubClassifier(),
-    )
-
-    def _build(index_path, snapshot):
-        monkeypatch.setattr(build_residency, "capture_build_memory", lambda *_a, **_k: snapshot)
-        target_cfg = replace(cfg, index_path=index_path)
-        with mock.patch.dict(os.environ):
-            os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
-            global_build.build_global_index(target_cfg, load_registry())
-        from daecore.storage.index.pointer import read_pointer
-
-        return read_pointer(index_path).path
-
-    coresident = _build(tmp_path / "home" / "coresident.db", _ROOMY)
-    sequential = _build(tmp_path / "home" / "sequential.db", _MID)
-    # Same stub models, so the two residency paths must produce byte-identical
-    # retrieval semantics — residency only changes session lifetimes.
-    assert_semantic_equivalent(sequential, coresident)
 
 
 # --------------------------------------------------------------------------
@@ -469,25 +350,10 @@ def test_build_does_not_publish_a_throughput_residency_profile(tmp_path, monkeyp
     assert not (Path(cfg.index_path).parent / 'residency-profile.json').exists()
 
 
-@pytest.mark.parametrize('target,domain', [('accelerator', 'device'), ('accelerator', 'host'), ('cpu', 'host')])
-def test_boundary_pressure_records_live_evidence_without_changing_results(tmp_path, monkeypatch, target, domain):
-    import json
+@pytest.mark.parametrize('snapshot', [_MID, _ROOMY])
+def test_build_uses_only_the_embedding_lifetime(tmp_path, monkeypatch, snapshot):
     cfg = _register_one(tmp_path)
-    monkeypatch.setattr(embedders, 'make_embedder', lambda **_kwargs: _StubEmbedder())
-    monkeypatch.setattr(classifier_role, "load_default", lambda *args, **kwargs: _StubClassifier())
-    initial = replace(_MID, embedder_target=target)
-    if target == 'cpu':
-        initial = replace(initial, device_embedder=residency.ModelNeed(0))
-    constrained = replace(initial, **{domain: replace(getattr(initial, domain), available_bytes=0)})
-    observations = iter((initial, constrained))
-    monkeypatch.setattr(build_residency, 'capture_build_memory', lambda *args, **kwargs: next(observations))
-    result = global_build.build_global_index(cfg, load_registry())
-    assert result['chunk_count'] >= 1
-    receipt = json.loads(_meta(str(cfg.index_path), 'residency_decision'))
-    assert receipt['mode'] == residency.ResidencyMode.SEQUENTIAL.value
-    assert receipt['mid_build']['embedder_fits'] is False
-    assert receipt['mid_build']['pressure'] is True
-    assert receipt['mid_build']['available_bytes'] == (4 << 30 if target == 'accelerator' and domain == 'host' else 0)
-    if domain == 'host':
-        assert receipt['mid_build']['host_available_bytes'] == 0
-        assert receipt['mid_build']['host_embedder_fits'] is False
+    events = _build_recording_events(cfg, monkeypatch, snapshot=snapshot)
+    assert events.count('embed_construct') == 1
+    assert events.index('embed_construct') < events.index('embed') < events.index('embed_release')
+    assert 'reprobe' not in events

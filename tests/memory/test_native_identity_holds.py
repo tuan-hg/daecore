@@ -45,10 +45,10 @@ class _Mirror:
         self.config = _config(tmp_path)
         self.home = home
 
-    def sync(self, body: str, *, classifier=None) -> list:
+    def sync(self, body: str) -> list:
         (self.memories / self.FILE).write_text(body, encoding='utf-8')
         source = discover_native_memory_sources(self.home)[0]
-        import_native_memory_sources(self.config, [source], classifier=classifier)
+        import_native_memory_sources(self.config, [source])
         store = MemoryStore(self.config)
         try:
             return [
@@ -391,18 +391,25 @@ def test_a_retained_note_keeps_its_citation_as_written(mirror) -> None:
     assert active_annotations(again) == [original]
 
 
-def test_a_note_added_during_refresh_is_preserved(mirror) -> None:
-    from tests._helpers.classification import FakeClassifier
-
+def test_a_note_added_during_refresh_is_preserved(mirror, monkeypatch) -> None:
     (record,) = mirror.sync('Use Decimal for money.\n')
-    class AnnotatingClassifier(FakeClassifier):
-        def classify(self, content):
-            mirror.annotate(record.id, 'Added while classification was running.')
-            return super().classify(content)
+    read = MemoryStore.get
+    added = []
 
-    (same,) = mirror.sync('Use Decimal for money, never a binary float.\n', classifier=AnnotatingClassifier())
+    def annotate_after_the_refresh_reads(store, record_id):
+        found = read(store, record_id)
+        # The refresh reads the stored passage first and saves it later under
+        # the store lock; the note lands between the two.
+        if record_id == record.id and not added:
+            added.append(True)
+            mirror.annotate(record.id, 'Added while the refresh was running.')
+        return found
+
+    monkeypatch.setattr(MemoryStore, 'get', annotate_after_the_refresh_reads)
+    (same,) = mirror.sync('Use Decimal for money, never a binary float.\n')
+    assert added
     assert [note['content'] for note in same.metadata['annotations_stale']] == [
-        'Added while classification was running.'
+        'Added while the refresh was running.'
     ]
 
 
@@ -500,25 +507,19 @@ def test_failed_quote_preparation_preserves_the_record_and_retry_can_finish(mirr
         assert [note['content'] for note in changed.metadata['annotations']] == ['Keep this note.']
 
 
-def test_changing_one_passage_does_not_reclassify_its_unchanged_sibling(mirror):
-    from tests._helpers.classification import FakeClassifier
-
+def test_changing_one_passage_keeps_its_unchanged_sibling(mirror):
     first = 'Use exact decimal arithmetic for every monetary value in the ledger.'
     second = 'Keep a separate durable record of each completed database backup.'
-    classifier = FakeClassifier()
-    records = mirror.sync(f'# Guidance\n\n## Money\n\n{first}\n\n## Backups\n\n{second}\n', classifier=classifier)
+    records = mirror.sync(f'# Guidance\n\n## Money\n\n{first}\n\n## Backups\n\n{second}\n')
     assert len(records) == 2
     sibling = next(record for record in records if second in record.content)
     mirror.annotate(sibling.id, 'The backup rule is confirmed.')
-    classifier.calls.clear()
     refreshed = mirror.sync(
         f'# Guidance\n\n## Money\n\n{first} Reject binary floats.\n\n## Backups\n\n{second}\n',
-        classifier=classifier,
     )
-    assert len(classifier.calls) == 1 and first in classifier.calls[0]
     same = next(record for record in refreshed if record.id == sibling.id)
     assert same.incarnation_id == sibling.incarnation_id
-    assert same.classifier_version == sibling.classifier_version
+    assert same.content == sibling.content
     assert same.metadata['_daecore_content_hash'] != sibling.metadata['_daecore_content_hash']
     assert [note['content'] for note in same.metadata['annotations']] == ['The backup rule is confirmed.']
 
@@ -546,13 +547,13 @@ def test_a_refresh_earlier_than_the_retained_state_keeps_the_prior_body_notes_an
 
     (mirror.memories / mirror.FILE).write_text(f'# Currency\n\n{quote}\n', encoding='utf-8')
     source = discover_native_memory_sources(mirror.home)[0]
-    report = import_native_memory_sources(mirror.config, [source], classifier=None)
+    report = import_native_memory_sources(mirror.config, [source])
     assert len(report.errors) == 1 and 'precedes retained state' in report.errors[0]
     with closing(MemoryStore(mirror.config)) as store:
         assert store.get(original.id).to_dict() == before
         assert [event.to_dict() for event in store.subject_events_for_record(original.id)] == events
         set_exact_record_state(store, [retained])
-    recovered = import_native_memory_sources(mirror.config, [source], classifier=None)
+    recovered = import_native_memory_sources(mirror.config, [source])
     assert not recovered.errors
 
 

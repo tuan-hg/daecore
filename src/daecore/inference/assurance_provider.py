@@ -102,7 +102,6 @@ def _model_graphs(
         embedder_providers,
         query_path_providers,
         rerank_providers,
-        write_classifier_providers,
     )
     from daecore.inference.roles.classifier_artifacts import (
         filter_classifier_providers,
@@ -141,11 +140,6 @@ def _model_graphs(
             "bulk-classifier",
             classifier_graph,
             filter_classifier_providers(bulk_classifier_providers()),
-        )
-        add(
-            "write-classifier",
-            classifier_graph,
-            filter_classifier_providers(write_classifier_providers()),
         )
     return tuple(graphs)
 

@@ -314,8 +314,6 @@ def _apply_native_memory_plan(
             f'{report.records_withdrawn} withdrawn, '
             f'{report.records_pending_removal} awaiting confirmation, '
             f'{report.skipped_unchanged} unchanged'
-            + (f', {report.classification_deferred} awaiting classification'
-               if report.classification_deferred else '')
         ),
         stream=sys.stdout,
     )

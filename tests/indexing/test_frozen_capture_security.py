@@ -39,7 +39,7 @@ def test_missing_frozen_membership_cannot_fall_back_to_live_bytes(tmp_path):
 def test_frontmatter_refuses_outside_alias_and_keeps_frozen_authority(tmp_path):
     from types import SimpleNamespace
 
-    from daecore.retrieval.build.ingest import doc_frontmatter
+    from daecore.retrieval.build.source import doc_frontmatter
     from tests.core.test_rooted_file_read import _alias
 
     root = tmp_path / 'workspace'
@@ -61,7 +61,7 @@ def test_frontmatter_refuses_outside_alias_and_keeps_frozen_authority(tmp_path):
 def test_frontmatter_keeps_a_character_bounded_prefix_of_a_large_unicode_file(tmp_path):
     from types import SimpleNamespace
 
-    from daecore.retrieval.build.ingest import doc_frontmatter
+    from daecore.retrieval.build.source import doc_frontmatter
 
     text = '---\ndate: 2020-01-02\n---\n' + '\U0001f30e' * 20000
     (tmp_path / 'note.md').write_text(text, encoding='utf-8')

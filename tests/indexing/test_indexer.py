@@ -21,6 +21,7 @@ from daecore.retrieval.build import (
     global_build,
 )
 from daecore.retrieval.build import ingest as build_ingest
+from daecore.retrieval.build import source as build_source
 from daecore.storage.index import generations as gens
 from daecore.storage.index import model_policy, pointer
 
@@ -352,11 +353,11 @@ class DiscoveryInventoryPublicationTests:
             docs.mkdir()
             guide = docs / 'guide.md'
             original = (
-                '---\ntype: decision\n---\n# Original\n\n'
+                '---\ndate: 2026-01-01\n---\n# Original\n\n'
                 'Operator-authored procedure from snapshot A.\n'
             )
             transient = (
-                '---\ntype: trap\n---\n# Transient\n\n'
+                '---\ndate: 2026-02-02\n---\n# Transient\n\n'
                 'Content B must never enter the candidate index.\n'
             )
             guide.write_text(original, encoding='utf-8')
@@ -384,7 +385,7 @@ class DiscoveryInventoryPublicationTests:
                 side_effect=mutate_during_collection,
             ):
                 chunks = build_ingest.collect_chunks(config)
-            frontmatter, head = build_ingest.doc_frontmatter(
+            frontmatter, head = build_source.doc_frontmatter(
                 config,
                 'docs/guide.md',
                 {},
@@ -396,7 +397,7 @@ class DiscoveryInventoryPublicationTests:
             rendered = '\n'.join(chunk['content'] for chunk in chunks)
             assert 'Operator-authored procedure from snapshot A' in rendered
             assert 'Content B must never enter' not in rendered
-            assert frontmatter.get('type') == 'decision'
+            assert frontmatter.get('date') == '2026-01-01'
             assert 'Operator-authored procedure from snapshot A' in head
             with pytest.raises(discovery.DiscoveryInputsChangedError):
                 build_ingest.collect_chunks(config)

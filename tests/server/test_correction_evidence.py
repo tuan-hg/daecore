@@ -21,7 +21,7 @@ def correction_store(tmp_path):
     configured_server(_BASIC_TOML)
     serving = get_context()
     store = serving.memory_store()
-    target = store.remember('A valid target for an evidence note.', content_types=['observation']).record
+    target = store.remember('A valid target for an evidence note.').record
     return serving, store, target
 
 

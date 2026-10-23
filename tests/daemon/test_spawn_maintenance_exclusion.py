@@ -55,7 +55,7 @@ def _popen_must_not_run(*_args, **_kwargs):
     raise AssertionError('maintenance refusal must precede process spawn')
 
 
-def _publish_dormant_intent(operation: str = 'daecore.cli.memory.reclassify.apply'):
+def _publish_dormant_intent(operation: str = 'daecore.cli.refresh.offline'):
     attempt = acquire_lifecycle_lease(
         LifecycleMode.MAINTENANCE,
         operation=operation,
@@ -427,14 +427,14 @@ def test_package_spawn_refusal_keeps_the_owner_recovery_action(
     )
 
     active_maintenance.release()
-    _publish_dormant_intent('daecore.cli.memory.reclassify.apply')
+    _publish_dormant_intent('daecore.cli.refresh.offline')
     decision = maintenance_artifact_spawn_refusal()
     assert decision is not None
 
     render_daemon_spawn_refusal(decision)
 
     payload = json.loads(capsys.readouterr().err)
-    assert payload['action'] == 'Run `daecore memory reclassify`.'
+    assert payload['action'] == 'Run `daecore refresh --all`.'
 
 
 def test_native_free_relay_delegates_orphan_manifest_to_package_recovery(
@@ -507,7 +507,7 @@ def test_direct_stdio_refuses_dormant_maintenance_before_boot(
 
     _assert_refusal(
         capsys.readouterr().err,
-        operation='daecore.cli.memory.reclassify.apply',
+        operation='daecore.cli.refresh.offline',
     )
 
 

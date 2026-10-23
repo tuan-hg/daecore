@@ -552,7 +552,7 @@ def test_due_forget_closes_the_negotiated_window(window, monkeypatch):
     assert open_window(window) is None
 
 
-@pytest.mark.parametrize('window', ['daecore.cli.memory.reclassify.apply'], indirect=True)
+@pytest.mark.parametrize('window', ['daecore.cli.store.restore'], indirect=True)
 def test_other_offline_operations_never_gain_a_read_window(window):
     response = asyncio.run(window.post(window.payload))
     assert response.status_code == 409

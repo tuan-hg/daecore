@@ -58,15 +58,11 @@ def _pending_record(store, config, kind, projected):
                 assert conn.execute('SELECT COUNT(*) FROM memory_link_owners WHERE memory_id=?',
                                     (record.id,)).fetchone()[0] == 1
     if kind == 'retired':
-        # Retiring before classification/publication produces a real retired upsert.
+        # Retiring before publication produces a real retired upsert.
         supersede_record(store, record.id, reason='The rule no longer applies.',
                          now=record.created_at + timedelta(seconds=1))
         record = store.get(record.id)
         assert not record.is_current
-    if kind == 'eligible':
-        stage, = store.backend.pending_projection()
-        assert stage.op == 'classify'
-        assert store.backend.commit_classification(stage.seq, record, [])
     pending, = store.backend.pending_projection()
     assert pending.record_id == record.id and pending.op == 'upsert'
     return record

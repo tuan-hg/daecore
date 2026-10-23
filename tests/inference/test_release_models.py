@@ -67,14 +67,13 @@ def test_profile_roles_bind_the_registered_graphs_and_qualified_providers(profil
     assert execution_profile.profile_for_mode(profile.mode) is execution_profile.get_profile(profile.profile_id)
 
 
-def test_cuda_accelerates_all_five_roles_without_a_second_runtime():
+def test_cuda_accelerates_all_four_roles_without_a_second_runtime():
     for placement in CUDA_PROFILE.placements:
         assert placement.provider == CUDA_PROVIDER
         assert placement.provider_chain == (CUDA_PROVIDER, CPU_PROVIDER)
     bundle = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]
     assert CUDA_PROFILE.placement(ModelRole.RERANKING).realization == bundle.realizations[0].realization
-    for role in (ModelRole.BULK_CLASSIFICATION, ModelRole.WRITE_CLASSIFICATION):
-        assert CUDA_PROFILE.placement(role).fallback_realizations == (CLASSIFY_CPU,)
+    assert CUDA_PROFILE.placement(ModelRole.BULK_CLASSIFICATION).fallback_realizations == (CLASSIFY_CPU,)
 
 
 @pytest.mark.parametrize('profile', [CPU_PROFILE, VULKAN_PROFILE], ids=lambda p: p.mode)
@@ -93,7 +92,6 @@ def test_vulkan_accelerates_bulk_embedding_classification_and_reranking():
     assert (embed.provider, embed.realization, embed.provider_chain) == (VULKAN_PROVIDER, 'fp32-vulkan', (VULKAN_PROVIDER, CPU_PROVIDER))
     bulk = VULKAN_PROFILE.placement(ModelRole.BULK_CLASSIFICATION)
     assert bulk.provider == VULKAN_PROVIDER and bulk.fallback_realizations == (CLASSIFY_CPU,)
-    assert VULKAN_PROFILE.placement(ModelRole.WRITE_CLASSIFICATION).provider == CPU_PROVIDER
     rerank = VULKAN_PROFILE.placement(ModelRole.RERANKING)
     assert (rerank.provider, rerank.realization, rerank.provider_chain) == (VULKAN_PROVIDER, 'vulkan-fp32', (VULKAN_PROVIDER, CPU_PROVIDER))
     bundle = RERANK_BUNDLE_SPECS[RERANKER_MODEL_ID]

@@ -22,7 +22,7 @@ from daecore.memory.store import MemoryStore
 from daecore.storage.index import connections, model_policy
 from daecore.storage.index.document_state import IndexLinkView, links_revision
 from daecore.storage.index.document_writers import IndexedDocument, write_document
-from tests._helpers.classification import complete_pending_classification
+from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
 from tests._helpers.document_targets import document_target
 from tests._helpers.memory_links import current_memory_links
 from tests._helpers.memory_store import store_config
@@ -73,9 +73,8 @@ def world(tmp_path):
 
 
 def _remember(store, content):
-    """A new memory whose classification stage has ended, so its publication is queued."""
+    """A new memory, its publication queued."""
     record = store.remember(content).record
-    complete_pending_classification(store, classifier=None)
     return store.get(record.id)
 
 
@@ -203,12 +202,14 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
     assert calls['links'] == [record.id] * 3
 
 
-def test_canonical_link_revision_follows_committed_links_not_projection_or_classification(world):
+def test_canonical_link_revision_follows_committed_links_not_projection_or_labeling(world, monkeypatch):
     store, _index, _drainer, _calls = world
     record = store.remember('The canonical link counter starts with this memory.').record
     before = store.backend.links_revision(())
     assert before > 0
-    complete_pending_classification(store, classifier=None)
+    classifier = FakeClassifier()
+    use_classifier(monkeypatch, classifier)
+    assert label_owed(store, classifier=classifier) == 1
     assert store.backend.links_revision(()) == before
     annotate_record(store, record.id, content='See [the guide](docs/guide.md).')
     annotated = store.backend.links_revision(())

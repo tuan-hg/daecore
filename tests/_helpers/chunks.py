@@ -30,8 +30,6 @@ def make_chunk(content: str = "fixture content", **overrides: Any) -> dict[str, 
         "type": "TRAP",
         "title": None,
         "workspace_id": "ws-test",
-        "content_type": "observation",
-        "content_types": ["observation"],
     }
     base.update(overrides)
     return base
@@ -45,9 +43,16 @@ def project_chunks(
 ) -> list[dict[str, Any]]:
     """Stamp the full projection identity the way the indexer does."""
 
+    from daecore.classifier_inputs import input_digest, section_input
     from daecore.config import SourceConfig
+    from daecore.retrieval.build.source import group_logical_sections
     from daecore.retrieval.projection import CorpusProjector
     from daecore.storage.index.schema import PROJECTION_VERSION
+
+    for group in group_logical_sections(chunks):
+        digest = input_digest(section_input(group))
+        for chunk in group:
+            chunk["classifier_input_digest"] = digest
 
     stamp = datetime.now(UTC).isoformat().replace("+00:00", "Z")
     CorpusProjector(

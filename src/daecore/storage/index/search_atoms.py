@@ -28,7 +28,7 @@ DENSE_BLOCK_ROWS = 2048
 # from the much wider provenance row, with one transactional projection.
 _ELIGIBILITY_FIELDS = (
     'memory_id', 'invalid_at', 'corpus_state',
-    'content_types', 'workspace_id', 'source',
+    'workspace_id', 'source',
 )
 _OCCURRENCE_FIELDS = (
     *_ELIGIBILITY_FIELDS, 'date', 'corpus_date', 'updated_at', 'source_uid_bytes', 'passage_ordinal',

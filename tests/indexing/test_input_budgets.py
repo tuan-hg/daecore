@@ -227,13 +227,13 @@ def test_a_shared_budget_refusal_preserves_the_served_generation_and_its_rows(
 ):
     from daecore.storage.index.pointer import pointer_path
     from tests.indexing.test_indexer_delta import (
-        _facet_snapshot,
+        _projection_snapshot,
         _seed_via_global_core,
         _stub_embedder,
     )
 
     config, path = _seeded_note(tmp_path)
-    prior_rows = _facet_snapshot(config.index_path)
+    prior_rows = _projection_snapshot(config.index_path)
     pointer = pointer_path(config.index_path)
     prior_pointer = pointer.read_bytes()
     path.write_text('## Changed\n\n' + 'new material ' * 200, encoding='utf-8')
@@ -241,4 +241,4 @@ def test_a_shared_budget_refusal_preserves_the_served_generation_and_its_rows(
     with _stub_embedder(), pytest.raises(InputBudgetExceeded, match='note.md.*snapshot read budget'):
         _seed_via_global_core(config)
     assert pointer.read_bytes() == prior_pointer
-    assert _facet_snapshot(config.index_path) == prior_rows
+    assert _projection_snapshot(config.index_path) == prior_rows

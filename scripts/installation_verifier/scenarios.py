@@ -31,7 +31,7 @@ _DOCTOR_SCHEMA_VERSION = 8
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _LOWER_HEX_32 = re.compile(r"[0-9a-f]{32}")
 _UPDATE_PROBE = Path(__file__).with_name('update_probe.py')
-_PROBE_SCHEMA = 3
+_PROBE_SCHEMA = 4
 UPDATE_CRASH_BOUNDARIES = (
     'update-checkpoint-sealed', 'update-projection-converged',
     'update-runtime-selected', 'update-data-verified',
@@ -1263,7 +1263,7 @@ def _pipeline_problems(before, after, *, candidate):
         problems += [
             f'{key} differs from the predecessor before the update'
             for key in (
-                'embedding_identity', 'fingerprints', 'drift', 'classifier_current',
+                'embedding_identity', 'fingerprints', 'drift',
                 'active_profile', 'profile_mode', *_RESTORED_IDENTITIES,
             )
             if before.get(key) != after.get(key)
@@ -1273,12 +1273,10 @@ def _pipeline_problems(before, after, *, candidate):
         problems.append(f"drift remains: {after.get('drift')}")
     if after.get('valid_corpus_vectors') != after['corpus_chunks']:
         problems.append('some corpus vectors are missing or invalid')
-    if not after.get('classifier_current'):
-        problems.append('stored classifier output is not current')
     placements = after.get('classifier_placements')
     if not (
-        isinstance(placements, list) and len(placements) == 2
-        and {row.get('role') for row in placements} == {'write_classification', 'bulk_classification'}
+        isinstance(placements, list) and len(placements) == 1
+        and {row.get('role') for row in placements} == {'bulk_classification'}
         and all(
             row.get('expected_provider') == row.get('actual_provider') and row.get('actual_provider')
             for row in placements
@@ -2039,7 +2037,7 @@ def exercise_update(
     pipelines_match = not convergence_problems
     drive.record(
         'candidate_pipeline_convergence', status=STATUS_PASSED if pipelines_match else STATUS_FAILED,
-        detail=('the candidate preserved every canonical record and event and verified classifier, projection, and vector identity'
+        detail=('the candidate preserved every canonical record and event and verified classifier placement, projection, and vector identity'
                 if pipelines_match else 'candidate content, provider, or projection readback did not match'),
         data={
             **after_probe.receipt_evidence(), **_pipeline_evidence(after_state),

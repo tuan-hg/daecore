@@ -337,10 +337,11 @@ def plain_filter(value):
 
 
 def scored_sql(*, version_expr: str, tau_expr: str, posterior_expr, posterior_type_expr) -> tuple[str, list[Any]]:
-    """SQL for a row the current classifier scored: it stamped the row with
-    both artifact identities and every facet's posterior, so the rule
-    ``strong_facets`` applies. Never null, so its negation selects exactly
-    the rows it excludes.
+    """SQL for complete numeric scores on a current-contract label.
+
+    The caller first selects the full inference contract. These checks keep
+    the SQL cut consistent with ``strong_facets`` on the displayed scores.
+    Never null, so its negation selects exactly the rows it excludes.
     """
     from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 
@@ -475,7 +476,54 @@ def _attribution_sql(alias: str, predicate: dict[str, Any]) -> tuple[list[str], 
     return clauses, params
 
 
-def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main') -> tuple[str, list[Any]]:
+def requires_labels(filters: Filters) -> bool:
+    """Whether answering this explicit filter requires readable classifier labels."""
+    return filters.facet is not None or filters.scored is not None or 'strict' in filters.public
+
+
+def label_expressions(alias: str = 'label') -> dict:
+    """The score columns of a label already selected under the current contract."""
+    return {
+        'version_expr': f'{alias}.classifier_version',
+        'tau_expr': f'{alias}.tau_version',
+        'posterior_expr': lambda role: f"json_extract({alias}.posteriors, '$.{role}')",
+        'posterior_type_expr': lambda role: f"json_type({alias}.posteriors, '$.{role}')",
+    }
+
+
+def label_filter_sql(filters: Filters, *, input_expr: str, contract: str | None,
+                     database: str = 'main') -> tuple[list[str], list[Any]]:
+    """Current-contract predicates over an exact input, including an absent label.
+
+    The caller proves the label store is readable before executing this SQL.
+    A missing label is unscored; an unavailable classifier is not a negative match.
+    """
+    if database not in ('main', 'canonical_memory'):
+        raise ValueError('unknown canonical memory database')
+    if requires_labels(filters) and contract is None:
+        raise FilterError('labels_unavailable', 'classifier labels are unavailable; no classifier is staged')
+    clauses, params = [], []
+
+    def exists(predicate, values):
+        params.extend((contract, *values))
+        return (f'EXISTS (SELECT 1 FROM {database}.facet_labels label '
+                f'WHERE label.input_digest = {input_expr} AND label.contract = ? AND {predicate})')
+
+    if filters.facet is not None:
+        if filters.strict:
+            predicate, values = strong_facet_sql(filters.facet, **label_expressions())
+        else:
+            predicate, values = ('EXISTS (SELECT 1 FROM json_each(label.content_types) ct WHERE ct.value = ?)',
+                                 [filters.facet])
+        clauses.append(exists(predicate, values))
+    if filters.scored is not None:
+        scored = exists(*scored_sql(**label_expressions()))
+        clauses.append(scored if filters.scored else f'NOT {scored}')
+    return clauses, params
+
+
+def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main',
+                      contract: str | None = None) -> tuple[str, list[Any]]:
     """Match a captured view's metadata; the caller supplies visibility or erasure eligibility.
 
     ``r`` carries indexed identity, revision and recorded time, and ``rec`` carries
@@ -502,23 +550,11 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
         clause, clause_params = filters.recorded.sql('r.timeline_at')
         clauses.append(clause)
         params.extend(clause_params)
-    stamp = {
-        'version_expr': "json_extract(rec.payload, '$.classifier_version')",
-        'tau_expr': "json_extract(rec.payload, '$.tau_version')",
-        'posterior_expr': lambda role: f"json_extract(rec.payload, '$.facet_posteriors.{role}')",
-        'posterior_type_expr': lambda role: f"json_type(rec.payload, '$.facet_posteriors.{role}')",
-    }
-    if filters.facet is not None and filters.strict:
-        strong, strong_params = strong_facet_sql(filters.facet, **stamp)
-        clauses.append(strong)
-        params.extend(strong_params)
-    elif filters.facet is not None:
-        clauses.append('EXISTS (SELECT 1 FROM json_each(rec.content_types) ct WHERE ct.value = ?)')
-        params.append(filters.facet)
-    if filters.scored is not None:
-        scored, scored_params = scored_sql(**stamp)
-        clauses.append(scored if filters.scored else f'NOT {scored}')
-        params.extend(scored_params)
+    label_clauses, label_params = label_filter_sql(
+        filters, input_expr='rec.classifier_input_digest', contract=contract, database=database,
+    )
+    clauses.extend(label_clauses)
+    params.extend(label_params)
     if filters.source_provider is not None:
         clauses.append("json_extract(rec.payload, '$.metadata._daecore_source_kind') = ?")
         params.append(filters.source_provider)

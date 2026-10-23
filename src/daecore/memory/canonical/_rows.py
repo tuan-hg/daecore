@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from daecore.classifier_inputs import input_digest, memory_input
 from daecore.memory.canonical.citation_index import write_event_citations, write_record_citations
 from daecore.memory.canonical.errors import (
     MemoryStoreIntegrityError,
@@ -129,27 +130,15 @@ def upsert_record(
         references=record_reference_rows(payload),
     )
     advance_record_revision(conn, query_changed=query_changed)
-    # Callers may request a restamp, but cannot suppress an obligation for
-    # changed text or eligibility. A revision counter alone cannot repair
-    # an already stale projection when the next query begins.
+    # Callers may request a fresh publication, but cannot suppress an
+    # obligation for changed text or eligibility. A revision counter alone
+    # cannot repair an already stale projection when the next query begins.
     if query_changed or force_projection:
-        from daecore.memory.records.coordinates import has_complete_facet_stamp
-        from daecore.memory.records.schema import classification_eligible
-
-        enqueue_projection(
-            conn, record.id, 'upsert',
-            replace_classify=not classification_eligible(record) or has_complete_facet_stamp(
-                record.content_types, record.facet_posteriors,
-                record.classifier_version, record.tau_version,
-            ),
-        )
+        enqueue_projection(conn, record.id, 'upsert')
     elif links_moved:
         # Citations and notes leave the text, its vector and every ranking
         # cache alone; only the record's links in the index follow them.
         enqueue_projection(conn, record.id, 'links')
-    # Decide after replacing any canceled classification stage. A retired
-    # unstamped record no longer has a worker that can repair its stamp.
-    invalidate_classifier_anchor_for_incomplete_records(conn, (record,))
 
 
 def query_state(payload):
@@ -180,37 +169,6 @@ def links_state(payload):
     from daecore.memory.records.contracts import ANNOTATIONS_KEY
 
     return payload.get('citations'), (payload.get('metadata') or {}).get(ANNOTATIONS_KEY)
-
-
-def invalidate_classifier_anchor_for_incomplete_records(
-    conn: Any,
-    records,
-) -> None:
-    """Make a readable incomplete write an explicit recovery obligation.
-
-    A record whose classification stage is still queued is pending, not
-    unrepaired: the stage's completion decides the anchor once it knows
-    whether a stamp was available.
-    """
-    from daecore.memory.records.coordinates import has_complete_facet_stamp
-
-    for record in records:
-        if has_complete_facet_stamp(
-            record.content_types,
-            record.facet_posteriors,
-            record.classifier_version,
-            record.tau_version,
-        ):
-            continue
-        queued = conn.execute(
-            "SELECT 1 FROM projection_outbox WHERE record_id = ? AND op = 'classify'",
-            (record.id,),
-        ).fetchone()
-        if queued is None:
-            conn.execute(
-                "DELETE FROM daecore_meta WHERE key = 'classifier_version'"
-            )
-            return
 
 
 def advance_record_revision(conn: Any, *, query_changed: bool = True) -> None:
@@ -262,64 +220,34 @@ def links_revision(conn: Any, scopes, *, database: str = 'main') -> int:
     return sum(map(int, values))
 
 
-def enqueue_projection(
-    conn: Any,
-    record_id: str,
-    op: str,
-    *,
-    incarnation_id: str | None = None,
-    content_revision: str | None = None,
-    replace_classify: bool = False,
-) -> None:
-    if op not in {'upsert', 'delete', 'classify', 'links'}:
+def enqueue_projection(conn: Any, record_id: str, op: str) -> None:
+    if op not in {'upsert', 'delete', 'links'}:
         raise ValueError(f'unsupported projection operation: {op!r}')
-    queued = None
-    if op == 'links' or (op == 'upsert' and not replace_classify):
+    if op == 'links':
         row = conn.execute(
             'SELECT op FROM projection_outbox WHERE record_id = ?', (record_id,),
         ).fetchone()
         queued = str(row['op']) if row is not None else None
-    if op == 'links':
-        if queued in ('classify', 'delete'):
-            # A stage ends in a publication that writes the links; a
-            # removal takes them away.
+        if queued == 'delete':
+            # A removal takes the links away.
             return
         if queued == 'upsert':
             # A worker may be publishing the record as it was; a fresh
             # publication, which writes the links too, follows it.
             op = 'upsert'
-    # One obligation per record, by precedence. A pending classification
-    # already ends in publication, so a plain upsert arriving behind it
-    # changes nothing while the record still awaits its stamp; a write
-    # that stamped or retired the record makes the stage moot and publishes
-    # directly. A stage that spent its budget has already become an
-    # upsert. Anything else replaces what is queued. Replace instead of
-    # updating in place so every newer obligation gets a distinct
-    # acknowledgement token: a worker that already read the old
-    # sequence may finish later, but deleting that old sequence can
-    # never consume the replacement written concurrently.
-    if op == 'upsert' and not replace_classify and queued == 'classify':
-        return
+    # One obligation per record: a newer one replaces what is queued.
+    # Replace instead of updating in place so every newer obligation gets a
+    # distinct acknowledgement token: a worker that already read the old
+    # sequence may finish later, but deleting that old sequence can never
+    # consume the replacement written concurrently.
     conn.execute(
         'DELETE FROM projection_outbox WHERE record_id = ?',
         (record_id,),
     )
     conn.execute(
-        'INSERT INTO projection_outbox('
-        'record_id, op, incarnation_id, content_revision, enqueued_at, attempts, last_error'
-        ') VALUES (?, ?, ?, ?, ?, 0, NULL)',
-        (record_id, op, incarnation_id, content_revision, format_time(utc_now())),
-    )
-
-
-def append_stamp(conn: Any, entry: dict[str, Any]) -> None:
-    conn.execute(
-        'INSERT INTO stamp_ledger(ts, record_id, payload) VALUES (?, ?, ?)',
-        (
-            str(entry.get('ts') or format_time(utc_now())),
-            str(entry.get('record_id') or ''),
-            json.dumps(entry, sort_keys=True),
-        ),
+        'INSERT INTO projection_outbox(record_id, op, enqueued_at, attempts, last_error) '
+        'VALUES (?, ?, ?, 0, NULL)',
+        (record_id, op, format_time(utc_now())),
     )
 
 
@@ -381,12 +309,7 @@ def record_row(
         d['updated_at'],
         d.get('superseded_by'),
         d['correction_revision_identity'],
-        d.get('content_type'),
-        json.dumps(d['content_types'], sort_keys=True),
-        (
-            float(d['facet_confidence'])
-            if d.get('facet_confidence') is not None else None
-        ),
+        input_digest(memory_input(d['content'])),
         d.get('invalid_at'),
         d.get('pending_winner_for'),
         d.get('tier_mode'),

@@ -121,18 +121,11 @@ class ChunkSelection:
         return result
 
     @classmethod
-    def corpus(cls, *, state: str | None = 'live', content_types=()) -> ChunkSelection:
+    def corpus(cls, *, state: str | None = 'live') -> ChunkSelection:
         result = cls('c.memory_id IS NULL AND c.invalid_at IS NULL',
                      (), frozenset({CORPUS_SCOPES}))
         if state is not None:
             result &= cls('c.corpus_state=?', (state,))
-        if content_types:
-            values = tuple(sorted(set(content_types)))
-            placeholders = ','.join('?' for _ in values)
-            result &= cls(
-                'EXISTS (SELECT 1 FROM json_each(c.content_types) ct '
-                f'WHERE ct.value IN ({placeholders}))', values,
-            )
         return result
 
     @classmethod

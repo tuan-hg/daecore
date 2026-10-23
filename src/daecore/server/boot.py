@@ -96,7 +96,7 @@ def _run_boot_housekeeping(profile) -> None:
             if not admitted:
                 stderr_note('daecore: startup drift snapshot deferred by maintenance')
                 return
-            _capture_drift(get_context().config(), source='daemon', include_store_axis=True)
+            _capture_drift(get_context().config(), source='daemon')
         profile('drift_snapshot', (time.perf_counter() - t) * 1000)
     except Exception as exc:  # noqa: BLE001 — boot must survive a detection hiccup
         stderr_note(f"daecore: startup drift snapshot skipped ({exc})")

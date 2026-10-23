@@ -46,7 +46,7 @@ boolean to use its default. Empty values of other types are treated as unset.
 | `DAECORE_REFRESH_PRIORITY_WAIT_SEC` | int | `180` | How long a manual refresh waits for an automatic build to release the index build lease. The manual run holds a priority fence: the in-flight automatic build cancels at its next durable batch boundary (its candidate work is preserved) and the daemon defers new automatic index mutation until the manual run finishes. 0 = fail fast on a held lease (the pre-fence behavior). |
 | `DAECORE_REINDEX_LOG_PATH` | Path | _(unset)_ | Override reindex_events.jsonl path |
 | `DAECORE_RERANK_MODE` | str | `replace` | Rerank mode: replace (default; cross-encoder reorder) \| off (disable) |
-| `DAECORE_RESIDENCY` | str | `auto` | Force the build residency mode: auto (default; decide from probed memory) \| coresident \| sequential \| cpu \| offline. This overrides planning; every native batch still passes live admission. |
+| `DAECORE_RESIDENCY` | str | `auto` | Force the build residency mode: auto (default; decide from probed memory) \| sequential \| offline. This overrides planning; every native batch still passes live admission. |
 | `DAECORE_RESIDENCY_PROBE` | str | `auto` | Memory probes for model admission and build planning: auto (default; probe VRAM/RAM) \| off (no memory probes; attempt one row on the selected device). |
 | `DAECORE_SEARCH_CACHE_MB` | int | `0` | Search cache envelope in MiB; 0 = derive from host memory with a 1,536 MiB floor |
 | `DAECORE_SEARCH_PRELOAD` | bool | `true` | Warm sign codes, the keyword reader and resident vector rows in the background after the daemon starts, so the first recall does not pay their load |

@@ -33,7 +33,6 @@ def _observe_memory_queries(monkeypatch, backend, callback):
 
 @pytest.mark.parametrize('group_by', [None, ()])
 def test_default_counts_skip_optional_reports_and_facet_parsing(exact_population, monkeypatch, group_by):
-    from daecore.memory.records import coordinates
     from daecore.retrieval import presentation
 
     searcher, backend, deps = exact_population
@@ -56,7 +55,6 @@ def test_default_counts_skip_optional_reports_and_facet_parsing(exact_population
 
     monkeypatch.setattr(searcher, 'read_snapshot', observed)
     _observe_memory_queries(monkeypatch, backend, statements.append)
-    monkeypatch.setattr(coordinates, 'has_complete_facet_stamp', unused)
     monkeypatch.setattr(presentation, 'strong_facets', unused)
     result = fetch_stats(compile_filters(None, resolve_workspace=lambda value: value), **deps, group_by=group_by)
     assert result['complete'] and result['totals']['records'] == 2

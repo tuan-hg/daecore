@@ -35,7 +35,7 @@ def _decide(*, embedder_target, ram_available_mb, vram_free_mb=None):
     memory = build_memory(cpu=embedder_target == 'cpu',
                           host=None if ram_available_mb is None else int(ram_available_mb * (1 << 20)),
                           device=None if vram_free_mb is None else int(vram_free_mb * (1 << 20)),
-                          embed=4096 << 20, classifier=1024 << 20)
+                          embed=4096 << 20)
     return residency.decide(residency.BuildClass.FULL, memory)
 
 

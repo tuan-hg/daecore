@@ -37,12 +37,11 @@ def test_reference_detects_a_new_delegated_option_without_another_inventory(monk
     assert '--example-new-option' in changed and 'A new documented behavior.' in changed
 
 
-@pytest.mark.parametrize('parent', [VisibilityClass.DEV_ONLY, VisibilityClass.INTERNAL])
-def test_visible_child_of_hidden_parent_stays_out_of_reference(monkeypatch, parent):
+def test_visible_child_of_hidden_parent_stays_out_of_reference(monkeypatch):
     parser = argparse.ArgumentParser(description='A child description that must stay hidden.')
     child = CommandRoute(
         path=('hidden', 'visible'), kind=RouteKind.LEAF,
-        visibility=VisibilityClass.OPERATOR, ancestry=(parent,), handler=None, parser=parser,
+        visibility=VisibilityClass.OPERATOR, ancestry=(VisibilityClass.INTERNAL,), handler=None, parser=parser,
     )
     monkeypatch.setattr(gen_cli_doc, 'command_routes', lambda root: (child,))
     content = gen_cli_doc.render()

@@ -223,8 +223,6 @@ CREATE TABLE IF NOT EXISTS build_desired_documents (
 """
 
 
-
-
 def _insert_sources(conn: sqlite3.Connection, revision: SourceRevision) -> None:
     conn.executemany(
         "INSERT INTO build_sources("
@@ -863,15 +861,6 @@ def restore_finalized_build_state(
         completed_at=receipt.started_at,
         ordered_unique=True,
     )
-    # The facets stage sealed the full corpus membership after the classify
-    # pass; facet VALUES are separately bound by the payload receipt hash.
-    complete_stage(
-        conn,
-        stage="facets",
-        item_ids=corpus_membership(conn),
-        completed_at=receipt.started_at,
-        ordered_unique=True,
-    )
     complete_stage(
         conn,
         stage="embed",
@@ -886,7 +875,7 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
     """Replace private checkpoint tables with one compact completion receipt."""
     missing = [
         stage
-        for stage in ("rows", "facets", "embed")
+        for stage in ("rows", "embed")
         if read_stage(conn, stage) is None
     ]
     if missing:
@@ -897,51 +886,9 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
     rows = read_stage(conn, "rows")
     vectors = read_stage(conn, "embed")
     assert rows is not None and vectors is not None
-    # Staging admits rows with NULL facet columns (deferred_facets); this is
-    # the replacement gate proving the facet pass stamped every corpus row
-    # before anything can be published.
-    unstamped = int(
-        conn.execute(
-            "SELECT COUNT(*) FROM chunks "
-            "WHERE memory_id IS NULL AND content_type IS NULL"
-        ).fetchone()[0]
-    ) + int(
-        conn.execute(
-            "SELECT COUNT(*) FROM chunk_parents WHERE content_type IS NULL"
-        ).fetchone()[0]
-    )
-    if unstamped:
-        raise BuildStateIntegrityError(
-            f"candidate holds {unstamped} corpus row(s) the facet pass never "
-            "stamped"
-        )
-    # content_types lost its NOT NULL with the deferred-staging window; a
-    # stamped row must still carry its routing-facet pair.
-    unpaired = int(
-        conn.execute(
-            "SELECT COUNT(*) FROM chunks WHERE content_type IS NOT NULL "
-            "AND content_types IS NULL"
-        ).fetchone()[0]
-    ) + int(
-        conn.execute(
-            "SELECT COUNT(*) FROM chunk_parents WHERE content_type IS NOT NULL "
-            "AND content_types IS NULL"
-        ).fetchone()[0]
-    )
-    if unpaired:
-        raise BuildStateIntegrityError(
-            f"candidate holds {unpaired} stamped row(s) with no content_types "
-            "routing pair"
-        )
     verify_stage_membership(
         conn,
         stage="rows",
-        actual_item_ids=corpus_membership(conn),
-        ordered_unique=True,
-    )
-    verify_stage_membership(
-        conn,
-        stage="facets",
         actual_item_ids=corpus_membership(conn),
         ordered_unique=True,
     )
@@ -989,9 +936,6 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
         "build_manifest",
     ):
         conn.execute(f"DROP TABLE {table}")
-    # Version-5 candidates remain resumable across this removal. Retire this
-    # cleanup when the next build-state version refuses those candidates.
-    conn.execute('DROP TABLE IF EXISTS build_event_hints')
 
 
 def reseal_stages_from_corpus(
@@ -1010,15 +954,6 @@ def reseal_stages_from_corpus(
     complete_stage(
         conn,
         stage="rows",
-        item_ids=corpus_membership(conn),
-        completed_at=completed_at,
-        ordered_unique=True,
-    )
-    # Reconciliation deltas stamp facets inline (the single-file path), so the
-    # post-delta corpus is fully stamped; the seal records that membership.
-    complete_stage(
-        conn,
-        stage="facets",
         item_ids=corpus_membership(conn),
         completed_at=completed_at,
         ordered_unique=True,

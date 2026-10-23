@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 
 from daecore.chunk_identity import canonical_json, sha256_text
 
-BUILD_STATE_VERSION = 5
+BUILD_STATE_VERSION = 6
 
 
 def _is_sha256(value: str) -> bool:
@@ -86,7 +86,6 @@ class BuildSemanticContract:
     parser_contract_version: int
     chunking_contract_version: int
     resolver_contract_version: int
-    facet_contract_version: int
     embedding_contract_version: int
     projection_contract_version: int
     passage_counter_sha256: str
@@ -96,9 +95,6 @@ class BuildSemanticContract:
     embedder_max_seq: int
     embedder_artifacts: tuple[ArtifactDigest, ...]
     tokenizer_artifacts: tuple[ArtifactDigest, ...]
-    classifier_version: str | None
-    classifier_artifacts: tuple[ArtifactDigest, ...]
-    tau_version: str | None
     # Byte encoding of the STORED vectors (little-endian float32), not model
     # execution precision — that lives in the realization identity below.
     precision: str
@@ -124,7 +120,6 @@ class BuildSemanticContract:
                 self.parser_contract_version,
                 self.chunking_contract_version,
                 self.resolver_contract_version,
-                self.facet_contract_version,
                 self.embedding_contract_version,
                 self.projection_contract_version,
             )
@@ -176,22 +171,6 @@ class BuildSemanticContract:
             precision=self.precision,
             corpus_provider=self.corpus_embed_provider,
             corpus_realization=self.corpus_embed_realization,
-        )
-
-    @property
-    def facet_sha256(self) -> str:
-        """Exact classifier and deterministic-stamping semantics."""
-        return sha256_text(
-            canonical_json(
-                {
-                    "contract_version": self.facet_contract_version,
-                    "classifier_version": self.classifier_version,
-                    "classifier_artifacts": [
-                        asdict(item) for item in self.classifier_artifacts
-                    ],
-                    "tau_version": self.tau_version,
-                }
-            )
         )
 
 

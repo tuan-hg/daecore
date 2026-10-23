@@ -36,7 +36,6 @@ from daecore.operations.runtime import operation_scope
 from daecore.relay_support import identity as relay_identity
 from daecore.storage.index.schema import SCHEMA_VERSION
 
-_CLASSIFIER_OPERATION = "daecore.cli.memory.reclassify.apply"
 _RESTORE_OPERATION = "daecore.cli.store.restore"
 
 
@@ -349,12 +348,12 @@ def test_entry_stops_daemon_holds_lock_then_captures_frozen_identity(
         lambda _config: events.append("identity") or _identity(),
     )
 
-    with operation_scope(_CLASSIFIER_OPERATION, initiator=Initiator.CLI) as operation:
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
         handle = enter_offline_maintenance(
             _config(tmp_path),
             operation_context=operation,
-            operation_journal_kind="classifier-promotion",
-            operation_journal_id="promotion-1",
+            operation_journal_kind="store-restore-v1",
+            operation_journal_id="restore-1",
             timeout_sec=4.0,
         )
         try:

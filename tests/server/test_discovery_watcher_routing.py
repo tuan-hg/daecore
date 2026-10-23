@@ -197,8 +197,7 @@ class _DeltaConfig:
     embedder_model: str = "embedder"
 
 
-@pytest.mark.parametrize('resident', [False, True])
-def test_discovery_delta_preserves_declared_sources(tmp_path, monkeypatch, resident):
+def test_discovery_delta_preserves_declared_sources(tmp_path, monkeypatch):
     document = tmp_path / "wiki" / "new-guide.md"
     document.parent.mkdir()
     document.write_text("# Guide\n", encoding="utf-8")
@@ -228,14 +227,11 @@ def test_discovery_delta_preserves_declared_sources(tmp_path, monkeypatch, resid
 
     def _delta(updated, _path, **_kwargs):
         seen["sources"] = updated.sources
-        assert _kwargs['resident_classifier'] is resident
         return {"action": "created"}
 
     monkeypatch.setattr(delta_module, "delta_update_for_file", _delta)
 
-    result, updated = delta_module.delta_update_discovered_file(
-        config, document, resident_classifier=resident,
-    )
+    result, updated = delta_module.delta_update_discovered_file(config, document)
 
     assert result == {"action": "created"}
     assert updated.sources == (declared, new_discovered)

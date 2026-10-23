@@ -516,9 +516,8 @@ def _parse_inspected(
         )
 
     # Structural provenance is owned directly by the sole parser. It is not an
-    # enrichment plugin: shape identity feeds deterministic facet stamping,
-    # while score/evidence make uncertain dispatch inspectable. The trace is
-    # never embedded, FTS-indexed, or BM25-scored.
+    # enrichment plugin: score and evidence make uncertain dispatch
+    # inspectable. The trace is never embedded, FTS-indexed, or BM25-scored.
     suffix = filepath.suffix.lower()
     document_sealed = (
         document_is_sealed(inspection.head, markdown=suffix in MARKDOWN_DOCUMENT_SUFFIXES,

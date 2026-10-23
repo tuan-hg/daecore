@@ -79,11 +79,11 @@ def test_scoped_refresh_planner_never_stages_a_missing_bundle(
     )
 
 
-@pytest.mark.parametrize("old_facet_contract", [None, "2"])
+@pytest.mark.parametrize("old_resolver_contract", [None, "2"])
 def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
     tmp_path: Path,
     monkeypatch,
-    old_facet_contract,
+    old_resolver_contract,
 ) -> None:
     db = tmp_path / "index.db"
     _seed_populated_index(db)
@@ -129,10 +129,10 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
     assert not workspace_build.workspace_refresh_requires_global(config, registry, "ws-a")
     conn = connections.open_db(db)
     try:
-        if old_facet_contract is None:
-            metadata.delete_meta(conn, "facet_contract_version")
+        if old_resolver_contract is None:
+            metadata.delete_meta(conn, "resolver_contract_version")
         else:
-            metadata.set_meta(conn, "facet_contract_version", old_facet_contract)
+            metadata.set_meta(conn, "resolver_contract_version", old_resolver_contract)
         conn.commit()
     finally:
         conn.close()

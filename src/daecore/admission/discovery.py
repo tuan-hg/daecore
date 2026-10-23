@@ -242,8 +242,8 @@ class DiscoveryContentSnapshotStore:
     hash of their repository-relative path.  Keeping the bytes off-heap avoids
     making peak Python memory proportional to the admitted corpus while still
     letting every later source consumer observe the exact stream admission
-    hashed.  The owning build closes the store after source-derived facet
-    planning. The shared collector retries removal after an interrupted build.
+    hashed.  The owning build closes the store when it finishes. The shared
+    collector retries removal after an interrupted build.
     """
 
     def __init__(self) -> None:

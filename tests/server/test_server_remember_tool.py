@@ -77,13 +77,11 @@ def test_content_above_the_real_ceiling_is_refused_without_a_write():
     assert get_context().memory_store().list_records(include_inactive=True) == []
 
 
-def test_success_is_compact_and_leaves_pending_classification_unmentioned():
+def test_success_is_compact_and_says_nothing_about_classification():
     packet = write('A coherent decision ' * 80, 'Codex CLI')
     assert packet['outcome'] == 'created'
     body = json.dumps(packet)
-    assert 'classification_pending' not in body and 'reclassify' not in body
-    store = get_context().memory_store()
-    assert store.backend.has_pending_classification(stored(store, packet['id']))
+    assert 'classification' not in body and 'reclassify' not in body
     for absent in ('lifecycle', 'classification', 'async', 'WAL', 'recall shows the first', 'length:'):
         assert absent not in packet
     assert 'recall shows the first' not in body and 'length:' not in body
@@ -103,7 +101,7 @@ def test_similarity_notice_names_the_match_while_saving_the_new_text():
     from daecore.time_utils import calendar
 
     store = get_context().memory_store()
-    kept = store.remember('the existing memory text', content_types=['observation']).record
+    kept = store.remember('the existing memory text').record
     store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(kept.id, 0.99)])
     packet = write('An alternate phrasing of the existing memory.')
     assert packet['outcome'] == 'created'
@@ -132,8 +130,8 @@ def test_a_retried_save_returns_its_neighbors_as_they_stand_now():
     from daecore.server.tools import correction
 
     store = get_context().memory_store()
-    kept = store.remember('the neighbor that stays current', content_types=['observation']).record
-    gone = store.remember('the neighbor that is withdrawn later', content_types=['observation']).record
+    kept = store.remember('the neighbor that stays current').record
+    gone = store.remember('the neighbor that is withdrawn later').record
     store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(kept.id, 0.6), (gone.id, 0.5)])
     packet = write('A new memory beside two older ones.')
     assert [item['id'] for item in packet['neighbors']] == [shown(kept.id), shown(gone.id)]
@@ -324,7 +322,7 @@ def test_explicit_recall_finds_current_memory_without_granting_credit(monkeypatc
 
     serving = get_context()
     store = serving.memory_store()
-    record = store.remember('circuit breaker timeout retry policy zebra', content_types=['observation']).record
+    record = store.remember('circuit breaker timeout retry policy zebra').record
     if dormant:
         record.dormant_at = utc_now() - timedelta(days=1)
         set_exact_record_state(store, [record])
@@ -348,36 +346,27 @@ def test_explicit_recall_finds_current_memory_without_granting_credit(monkeypatc
     )
 
 
-def test_recall_serves_a_memory_whose_classification_is_pending_without_running_it(monkeypatch):
-    """A fresh write is recalled at once, labelled as unknown rather than as
-    lacking the role; recall neither loads a classifier nor waits for one."""
+def test_recall_serves_a_fresh_memory_without_running_the_classifier(monkeypatch):
+    """A fresh write is recalled at once with its roles unknown, not absent;
+    recall neither loads a classifier nor waits for a label."""
     from daecore.inference.roles import classifier as classifier_module
-    from daecore.memory import write_classifier
     from daecore.memory.index_projection import record_to_chunk
 
     classifier_calls = []
-    get_classifier = write_classifier.get_write_classifier
-
-    def observed_get_classifier():
-        classifier_calls.append('classifier getter')
-        return get_classifier()
 
     def no_model(*_args, **_kwargs):
-        # The write-classifier loader catches ordinary exceptions. Record the
-        # attempt and assert afterward so fail-soft behavior cannot hide it.
+        # Record the attempt and assert afterward, so a caller that catches
+        # the failure cannot hide it.
         classifier_calls.append('classifier loader')
         raise AssertionError('recall must not load or run the classifier')
 
     monkeypatch.setattr(classifier_module, 'load_default', no_model)
-    monkeypatch.setattr(write_classifier, 'get_write_classifier', observed_get_classifier)
-    # Suppressing notify leaves the periodic poll active. This test owns the
-    # pending stage, so prevent the worker from starting before opening memory.
+    # The test publishes the record itself; keep the worker from publishing it too.
     monkeypatch.setattr(OutboxDrainer, 'start', lambda _drainer: None)
     serving = get_context()
     store = serving.memory_store()
     packet = write('We chose nightly cache rebuilds to bound restore time.', 'codex-cli')
     record = store.get(stored(store, packet['id']))
-    assert store.backend.has_pending_classification(record.id) and record.classifier_version is None
     base = serving.config().index_path
     create_index(base)
     with closing(connections.open_db(base)) as conn:
@@ -389,7 +378,6 @@ def test_recall_serves_a_memory_whose_classification_is_pending_without_running_
     (item,) = [entry for entry in body['items'] if entry['id'] == packet['id']]
     assert item['roles'] is None and 'focus_strength' not in item
     assert classifier_calls == []
-    assert store.backend.has_pending_classification(record.id)
 
 
 @pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations', 'supersede', 'merge', 'revert'])
@@ -430,9 +418,8 @@ def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(
 
 @pytest.mark.parametrize('operation', ['supersede', 'merge'])
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_replacement_classification_cannot_start_before_the_final_commit(monkeypatch, operation):
+def test_a_replacement_reaches_the_worker_only_after_the_final_commit(monkeypatch, operation):
     from daecore.server.tools import correction
-    from tests._helpers.classification import FakeClassifier
 
     store = get_context().memory_store()
     target = store.remember('The original observation.').record
@@ -443,7 +430,7 @@ def test_replacement_classification_cannot_start_before_the_final_commit(monkeyp
         result = remember(*args, **kwargs)
         # The former gap between mint and correction is now one uncommitted
         # transaction. The actual worker has its own connection and cannot
-        # observe or classify that replacement until the outcome commits.
+        # observe or publish that replacement until the outcome commits.
         with closing(store.backend.projection_worker_backend()) as worker:
             assert worker.get_record(result.record.id) is None
             assert result.record.id not in {item.record_id for item in worker.pending_projection()}
@@ -461,18 +448,15 @@ def test_replacement_classification_cannot_start_before_the_final_commit(monkeyp
     winner = stored(store, packet['id'])
     assert store.get(winner).is_current
     assert not store.get(target.id).is_current
-    stage = next(item for item in store.backend.pending_projection()
-                 if item.record_id == winner and item.op == 'classify')
-    record = store.get(winner)
-    assert store.complete_classification(stage, FakeClassifier().classify(record.content)) == 'stamped'
+    assert winner in {item.record_id for item in store.backend.pending_projection() if item.op == 'upsert'}
 
 
 def test_neighbors_are_compact_with_closeness_and_openings_cut_at_a_word():
     store = get_context().memory_store()
     long_text = ('The retry budget for the payment gateway was set to three attempts after the '
                  'October incident review showed duplicate charges at five.')
-    near = store.remember(long_text, content_types=['observation']).record
-    far = store.remember('Payments retry with jitter.', content_types=['observation']).record
+    near = store.remember(long_text).record
+    far = store.remember('Payments retry with jitter.').record
     store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(near.id, 0.8312), (far.id, 0.4)])
     packet = write('The payment gateway retries three times.')
     near_item, far_item = packet['neighbors']
@@ -494,7 +478,7 @@ def test_neighbors_are_compact_with_closeness_and_openings_cut_at_a_word():
 ])
 def test_a_neighbor_opening_is_bounded_in_rendered_bytes_in_any_script(long_text):
     store = get_context().memory_store()
-    near = store.remember(long_text, content_types=['observation']).record
+    near = store.remember(long_text).record
     store.configure_similar_memory_probe(threshold=0.94, probe=lambda _content: [(near.id, 0.8)])
     (item,) = write('The payment gateway retries three times.')['neighbors']
     rendered = json.dumps(item['content'], ensure_ascii=False).encode('utf-8')

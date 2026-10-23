@@ -16,13 +16,11 @@ class BuildClass(str, Enum):
     DELTA = 'delta'
     FULL = 'full'
     COLD = 'cold'
-    CLASSIFIER_HEAVY = 'classifier-heavy'
 
 
 class ResidencyMode(str, Enum):
-    CORESIDENT = 'coresident'
+    # A build loads one model, the embedder.
     SEQUENTIAL = 'sequential'
-    SEQUENTIAL_CPU_CLASSIFIER = 'sequential-cpu-classifier'
     OFFLINE_REQUIRED = 'offline-required'
 
 
@@ -43,19 +41,11 @@ class BuildMemory:
     host: Capacity
     device: Capacity | None
     host_embedder: ModelNeed
-    host_classifier: ModelNeed
     device_embedder: ModelNeed
-    device_classifier: ModelNeed
     embedder_target: str = 'accelerator'
 
-    def needs(self, *, host: bool, together: bool):
-        first, second = ((self.host_embedder, self.host_classifier) if host else
-                         (self.device_embedder, self.device_classifier))
-        if first.working is None or second.working is None:
-            return None
-        if together:
-            return first.resident + second.resident + max(first.workspace, second.workspace)
-        return max(first.working, second.working)
+    def needs(self, *, host: bool):
+        return (self.host_embedder if host else self.device_embedder).working
 
 
 @dataclass(frozen=True)
@@ -96,14 +86,12 @@ def decide(build_class: BuildClass, memory: BuildMemory, *, override=None) -> Re
     """Pure residency choice; never infer a CPU placement from memory pressure."""
     target = memory.embedder_target
     legs = [(memory.host, True)] + ([(memory.device, False)] if memory.device else [])
-    unknown = any(not capacity.known or memory.needs(host=host, together=False) is None
-                  for capacity, host in legs)
-    short = any(capacity.known and memory.needs(host=host, together=False) is not None
-                and memory.needs(host=host, together=False) > capacity.available_bytes
+    unknown = any(not capacity.known or memory.needs(host=host) is None for capacity, host in legs)
+    short = any(capacity.known and memory.needs(host=host) is not None
+                and memory.needs(host=host) > capacity.available_bytes
                 for capacity, host in legs)
-    together = not unknown and all(memory.needs(host=host, together=True) <= capacity.available_bytes
-                                  for capacity, host in legs)
-    mode, rule, reason = ResidencyMode.SEQUENTIAL, 'sequential-fit', 'The live budget fits one model at a time.'
+    mode, rule, reason = (ResidencyMode.SEQUENTIAL, 'sequential-fit',
+                          'The live budget fits the embedder and one executing batch.')
     if short:
         if build_class is BuildClass.DELTA:
             rule, reason = 'delta-memory-pressure', 'The incremental build keeps its placement under memory pressure.'
@@ -112,15 +100,12 @@ def decide(build_class: BuildClass, memory: BuildMemory, *, override=None) -> Re
                                   'The live memory budget is below the requirement for one model and its batch.')
     elif unknown:
         rule, reason = 'capacity-unknown', 'Capacity is unknown; the build keeps its placement and attempts one row at a time.'
-    elif together and target != 'cpu':
-        mode, rule, reason = ResidencyMode.CORESIDENT, 'coresident-fit', 'The live budget fits both resident models and one executing batch.'
-    overrides = {'coresident': ResidencyMode.CORESIDENT, 'sequential': ResidencyMode.SEQUENTIAL,
-                 'cpu': ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER, 'offline': ResidencyMode.OFFLINE_REQUIRED}
+    overrides = {'sequential': ResidencyMode.SEQUENTIAL, 'offline': ResidencyMode.OFFLINE_REQUIRED}
     override = override if override in overrides else None
     if override is not None:
         mode, rule = overrides[override], 'override-' + override
         reason = 'Operator override selects ' + mode.value + ' residency; native admission still checks the live budget.'
-    host_need = memory.needs(host=True, together=False)
+    host_need = memory.needs(host=True)
     shortfall = (max(0, host_need - memory.host.available_bytes) / (1 << 20)
                  if host_need is not None and memory.host.known else None)
     if mode is not ResidencyMode.OFFLINE_REQUIRED or not shortfall:

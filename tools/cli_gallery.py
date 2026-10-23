@@ -155,7 +155,7 @@ def sync():
     """A catch-up that finds a source not yet connected, then a saved memory."""
     from daecore.cli.commands.memory.remember import _render_success
     from daecore.cli.commands.sync import _emit_result
-    from daecore.memory.records.remember import ClassificationState, RememberDisposition
+    from daecore.memory.records.remember import RememberDisposition
     from daecore.sync.result import LaneResult, SyncResult
 
     lanes = [LaneResult(lane_id='ws-0a1b2c3d', family='corpus', source_ref='atlas@0a1b2c3d', ok=True,
@@ -169,7 +169,6 @@ def sync():
                      json_mode=False, flow=flow)
     saved = SimpleNamespace(
         disposition=RememberDisposition.CREATED, similar_memory_id=None, warnings=(),
-        classification=ClassificationState.PENDING,
         as_payload=lambda: {'memory_id': f'mem_{"0a1b2c3d" * 8}', 'workspace_id': 'ws-0a1b2c3d',
                             'origin_subtype': 'cli'})
     with term.lifecycle('Saving a memory', stream=sys.stdout) as flow:

@@ -22,6 +22,8 @@ from daecore.memory.records.schema import (
     MemoryRecord,
 )
 
+# Labels are derived from text and travel with neither side's records, so the
+# label tables are not part of a transfer's population.
 EMPTY_TABLES = (
     'records', 'events', 'record_holds',
     'projection_outbox', 'durable_reference_index', 'canonical_citations',
@@ -126,9 +128,6 @@ def publish(conn, members, *, erasure_generation):
             )
             _rows.enqueue_projection(
                 conn, item.id, 'upsert' if item.is_current else 'delete',
-            )
-            _rows.invalidate_classifier_anchor_for_incomplete_records(
-                conn, (item,),
             )
             counts['records'] += 1
         elif kind == 'event':

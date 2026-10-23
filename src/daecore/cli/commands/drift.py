@@ -35,7 +35,7 @@ def cmd_drift_plan(args) -> int:
         active = profile.active_profile()
         if active.provenance == 'corrupt':
             raise profile.ProfileError(active.detail)
-        plan = plan_current(load_config(), verify_stamps=True)
+        plan = plan_current(load_config())
     except Exception as exc:  # noqa: BLE001 - internal machine boundary
         from daecore.cli import machine
 

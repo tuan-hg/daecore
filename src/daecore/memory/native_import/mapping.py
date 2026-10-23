@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text, file_read
 from daecore.chunking.structural import validate_header_length
-from daecore.classifier_inputs import memory_input
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.input_budget import InputBudgetExceeded
 from daecore.memory.consent import utc_timestamp
@@ -33,10 +32,7 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
 )
 from daecore.memory.records.coordinates import (
-    ContentType,
     Origin,
-    has_complete_facet_stamp,
-    primary_content_type,
 )
 from daecore.memory.records.origin_rights import (
     HEADER_LENGTH_KEY,
@@ -55,7 +51,6 @@ from daecore.memory.store import MemoryStore
 
 if TYPE_CHECKING:
     from daecore.documents.outline import DocumentOutline
-    from daecore.inference.roles.classifier import FacetClassifier
 
 
 # Mirrored memory chunks are read back as recall excerpts, so each one opens
@@ -99,7 +94,6 @@ def _import_file(
     source: NativeMemorySource,
     item: NativeMemoryFile,
     report: NativeImportReport,
-    classifier: FacetClassifier | None,
     *,
     source_id: str,
     reproject_unchanged: bool,
@@ -171,7 +165,6 @@ def _import_file(
             source_path,
             written_at,
             report,
-            classifier,
             record_id=record_id,
             source_uid=source_uid,
             source_id=source_id,
@@ -270,30 +263,6 @@ def _native_chunk_from_content(content: str, *, index: int, count: int) -> Nativ
     )
 
 
-def _classify_import(
-    content: str,
-    classifier: FacetClassifier | None,
-) -> tuple[list[str], dict[str, float] | None, str | None, str | None]:
-    """Classify imported content into routing facets (classify-only).
-
-    Returns ``(types, facet_posteriors, classifier_version, tau_version)``. With
-    no staged classifier — or on a classify error — degrades to the observation
-    residual with no posteriors, identical to a no-model write.
-    Never raises; an import must not be blocked by classifier availability."""
-    if classifier is None:
-        return (['observation'], None, None, None)
-    try:
-        stamps = classifier.classify(content)
-    except Exception:  # noqa: BLE001 — classify must never block an import
-        return (['observation'], None, None, None)
-    return (
-        list(stamps.content_types),
-        dict(stamps.posteriors),
-        stamps.classifier_version,
-        stamps.tau_version,
-    )
-
-
 def _import_chunk(
     store: MemoryStore,
     source: NativeMemorySource,
@@ -303,7 +272,6 @@ def _import_chunk(
     source_path: str,
     written_at: str,
     report: NativeImportReport,
-    classifier: FacetClassifier | None,
     *,
     record_id: str,
     source_uid: str,
@@ -311,16 +279,11 @@ def _import_chunk(
     reproject_unchanged: bool,
     source_words: Callable[[], tuple[str, ...]],
 ) -> bool:
-    # Classify-only: the classifier is the sole source of an
-    # imported record's routing facets — and therefore of its lifecycle tier,
-    # not its canonical bytes. Parser output is already bounded and must remain
-    # exact. Failed inference leaves the observation residual without labels.
-    #
-    # Intake admits a source by FILE size, but a section parser may prepend the
-    # document title to every chunk it emits, so an admitted file can still
-    # produce a chunk above the per-record ceiling. Refuse those chunks here,
-    # before classification and before any store mutation: the ceiling is a hard
-    # bound and content is never truncated to fit.
+    # Parser output is already bounded and must remain exact. Intake admits a
+    # source by FILE size, but a section parser may prepend the document title
+    # to every chunk it emits, so an admitted file can still produce a chunk
+    # above the per-record ceiling. Refuse those chunks here, before any store
+    # mutation: the ceiling is a hard bound and content is never truncated to fit.
     try:
         stored_content = validate_memory_content(chunk.content)
     except (TypeError, ValueError) as exc:
@@ -338,10 +301,8 @@ def _import_chunk(
     relative_path = _source_relative_key(source, item)
     existing = store.get(record_id)
     prior = existing
-    # Identity and passage bytes prove whether classification can be reused.
-    # Check them before model inference: a periodic sync
-    # of stable native memories must be cheap and must not exercise an
-    # accelerator merely to discard the result below.
+    # Identity and passage bytes prove whether the stored mirror still holds:
+    # a periodic sync of stable native memories must stay cheap.
     bytes_unchanged = bool(
         existing
         and existing.is_current
@@ -359,40 +320,15 @@ def _import_chunk(
     ):
         if reproject_unchanged:
             # Pending consent carries unfinished publication as well as import.
-            # Requeue the same bytes without rewriting history or classification.
+            # Requeue the same bytes without rewriting history.
             with store._locked():
                 store.backend.enqueue_projection(record_id)
-        elif classifier is not None and not _stamped(existing):
-            # An earlier inference failed: give the unchanged passage the
-            # durable background stage instead of rewriting it. A replay
-            # restores publication first; a later ordinary pass queues this.
-            with store._locked():
-                if store.backend.queue_classification(record_id):
-                    report.classification_deferred += 1
         report.skipped_unchanged += 1
         report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
         return True
     report.add_stage_ms('compare', (time.perf_counter() - t_compare) * 1000.0)
-    if bytes_unchanged:
-        # An unchanged passage may need a new file hash, anchor or workspace
-        # attribution. Preserve its incarnation and classification while
-        # updating that provenance; only changed passages need inference.
-        routing_types = list(existing.content_types)
-        facet_posteriors = dict(existing.facet_posteriors or {})
-        classifier_version = existing.classifier_version
-        tau_version = existing.tau_version
-    else:
-        t_classify = time.perf_counter()
-        routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
-            memory_input(stored_content), classifier,
-        )
-        report.add_stage_ms('classify', (time.perf_counter() - t_classify) * 1000.0)
-    # A classifier that could not stamp the passage, such as one waiting on a
-    # busy accelerator, hands it to the durable background stage, which
-    # retries; with no classifier at all it stays for reclassification.
-    defer_classification = classifier is not None and not has_complete_facet_stamp(
-        routing_types, facet_posteriors or None, classifier_version, tau_version,
-    )
+    # An unchanged passage may still need a new file hash, anchor or workspace
+    # attribution; it keeps its incarnation while that provenance updates.
     metadata = {
         '_daecore_provenance': source.provenance,
         '_daecore_source_path': source_path,
@@ -421,7 +357,6 @@ def _import_chunk(
         metadata['_daecore_parser_type'] = chunk.parser_type
     if chunk.header_length:
         metadata[HEADER_LENGTH_KEY] = chunk.header_length
-    primary = primary_content_type(routing_types) or ContentType.OBSERVATION.value
     now = datetime.now(tz=UTC)
     # Imported records are mirrored projections: the external source owns
     # their content and liveness, so they carry no Daecore tier, attention,
@@ -433,7 +368,6 @@ def _import_chunk(
         content=stored_content,
         origin=Origin.IMPORTED,
         origin_subtype=source.kind,
-        content_types=routing_types,
         workspace_id=source.workspace_id,
         **identity,
         evidence={
@@ -445,10 +379,6 @@ def _import_chunk(
         metadata=metadata,
         created_at=prior.created_at if prior else now,
         updated_at=now,
-        content_type=primary,
-        facet_posteriors=facet_posteriors,
-        classifier_version=classifier_version,
-        tau_version=tau_version,
     )
     t_write = time.perf_counter()
     try:
@@ -462,7 +392,6 @@ def _import_chunk(
                 if prior is None
                 else 'native external memory refreshed'
             ),
-            classify=defer_classification,
         )
     finally:
         report.add_stage_ms('write', (time.perf_counter() - t_write) * 1000.0)
@@ -470,15 +399,7 @@ def _import_chunk(
         report.records_imported += 1
     else:
         report.records_updated += 1
-    if defer_classification:
-        report.classification_deferred += 1
     return True
-
-
-def _stamped(record: MemoryRecord) -> bool:
-    return has_complete_facet_stamp(
-        record.content_types, record.facet_posteriors, record.classifier_version, record.tau_version,
-    )
 
 
 def _native_source_uid(
@@ -680,7 +601,6 @@ def _save_native_record(
     event_type: MemoryEventType,
     reason: str,
     source_words: Callable[[], tuple[str, ...]],
-    classify: bool = False,
 ) -> None:
     # Cross-field schema validation belongs on every persistence path, not just
     # the canonical Engine.remember() write. Native imports construct
@@ -692,7 +612,7 @@ def _save_native_record(
     checked_quotes: dict[str, bool] = {}
     while True:
         with store._locked():
-            # Classification and source preparation run outside this lock.
+            # Source preparation runs outside this lock.
             # Read the latest notes on every attempt; a concurrent annotation
             # can introduce a quote that still needs checking against capture.
             prior = store.get(record.id)
@@ -727,7 +647,7 @@ def _save_native_record(
                     event_type=event_type,
                     created_at=record.updated_at,
                     reason=reason,
-                )], classify=classify)
+                )])
                 return
         # The outline, passage location and quote scans use immutable captured
         # source bytes. Retain only the current notes' checks, so concurrent

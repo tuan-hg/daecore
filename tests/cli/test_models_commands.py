@@ -178,7 +178,7 @@ def test_classifier_staging_failure_is_warn_and_degraded_exit(capsys):
     captured = capsys.readouterr()
     assert rc == exit_codes.PARTIAL
     assert '\u25b2' in captured.out
-    assert 'facet stamping degraded' in captured.out
+    assert 'labeling is degraded' in captured.out
     assert 'fix: daecore setup' in captured.out
     assert captured.err == ''
 

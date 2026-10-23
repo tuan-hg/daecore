@@ -45,7 +45,6 @@ _UPDATE_CHILD_OPERATIONS = frozenset({
     'daecore.cli.setup',
     'daecore.cli._drift_plan',
     'daecore.cli.refresh',
-    'daecore.cli.memory.reclassify.apply',
 })
 
 # One argv per exempt operation, so the declared set is checked against argv a

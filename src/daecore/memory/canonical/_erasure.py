@@ -5,6 +5,7 @@ import json
 from dataclasses import dataclass
 
 from daecore.memory.canonical import (
+    _facet_labels,
     _returns,
     _rows,
 )
@@ -198,6 +199,11 @@ def remove(conn, target_map, *, erasure_generation):
         if current_incarnations.get(record_id) == target_map[record_id]
     }
 
+    if erased - present:
+        # A missing target can still have derived rows, but no remaining text
+        # proves their keys. Rebuild derived labels after the erasure instead.
+        _facet_labels.purge(conn)
+
     scrub_references(conn, erased)
     ordered_erased = sorted(erased)
     _rows.advance_links_revision(conn, ordered_erased)
@@ -230,6 +236,27 @@ def remove(conn, target_map, *, erasure_generation):
         present_batch = [value for value in batch if value in present]
         if present_batch:
             present_placeholders = ','.join('?' for _ in present_batch)
+            # Labels describe the erased text itself. Identical text kept
+            # elsewhere only becomes owed again and is labeled anew.
+            from daecore.classifier_inputs import input_digest, memory_input
+
+            erased_inputs = []
+            unknown_input = False
+            for row in conn.execute(
+                f'SELECT content, payload, classifier_input_digest FROM records WHERE id IN ({present_placeholders})',
+                present_batch,
+            ):
+                try:
+                    payload = json.loads(row['payload'])
+                    content = row['content']
+                    if not isinstance(payload, dict) or not isinstance(content, str) or payload.get('content') != content:
+                        raise ValueError('erased input cannot be established')
+                    digest = input_digest(memory_input(content))
+                    if bytes(row['classifier_input_digest']) != digest:
+                        raise ValueError('erased input fingerprint disagrees with its text')
+                    erased_inputs.append(digest)
+                except (TypeError, ValueError):
+                    unknown_input = True
             conn.execute(
                 'DELETE FROM records '
                 f'WHERE id IN ({present_placeholders}) AND ('
@@ -250,6 +277,12 @@ def remove(conn, target_map, *, erasure_generation):
                 f'AND owner_id IN ({present_placeholders})',
                 present_batch,
             )
+            if unknown_input:
+                # Held/corrupt rows must not leave derived evidence behind.
+                # Unrelated valid text simply becomes owed again.
+                _facet_labels.purge(conn)
+            else:
+                _facet_labels.delete_inputs(conn, erased_inputs)
         counts.records_deleted += len(present_batch)
         for record_id in present_batch:
             _rows.enqueue_projection(conn, record_id, 'delete')

@@ -88,14 +88,10 @@ def stage_chunk_batch(
                 (parent_id,),
             )
             if desired_insert.rowcount:
-                # The candidate pipeline's facet pass stamps rows after this
-                # staging window; finalize_build_state proves nothing reaches
-                # publication unstamped.
                 chunk_projection.stage_chunk_parent(
                     conn,
                     chunk=parent,
                     now_epoch=now_epoch,
-                    deferred_facets=True,
                 )
         for chunk_id, chunk in unique.items():
             desired_insert = conn.execute(
@@ -113,7 +109,7 @@ def stage_chunk_batch(
             if exists is not None:
                 reused += 1
             chunk_projection.stage_chunk(
-                conn, chunk=chunk, now_epoch=now_epoch, deferred_facets=True,
+                conn, chunk=chunk, now_epoch=now_epoch,
             )
             if exists is None:
                 staged += 1

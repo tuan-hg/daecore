@@ -23,7 +23,7 @@ def test_bare_group_lists_visible_members_and_keeps_usage_exit():
     result = _run_cli('memory')
     assert result.returncode == 2 and not result.stdout
     assert 'needs a subcommand' in result.stderr
-    assert _screen_commands(result.stderr) == {'backup', 'send', 'receive', 'revert'}
+    assert _screen_commands(result.stderr) == {'backup', 'send', 'receive', 'revert', 'reclassify'}
     assert 'restore' not in _screen_commands(result.stderr)
 
 

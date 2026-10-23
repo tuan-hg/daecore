@@ -86,6 +86,7 @@ class ArtifactContract:
     max_length: int = MAX_LEN
     prompt_prefix: str | None = None
     probability_calibration: dict[str, object] | None = None
+    file_bindings: tuple[tuple[str, str, int], ...] = ()
 
 # Default thresholds of the metadata-free NLI-pair architecture, frozen with
 # the retained interim artifact `mb5-v0-interim` (its recall-leaning table
@@ -451,6 +452,8 @@ def resolve_artifact_contract(
                 max_length=GLICLASS_MAX_LEN,
                 prompt_prefix=prompt_prefix,
                 probability_calibration=probability_calibration,
+                file_bindings=tuple((name, payload['files'][name]['sha256'], payload['files'][name]['size'])
+                                    for name in sorted(payload['files'])),
             )
         required = {'schema_version', 'architecture', 'facet_order'}
         if architecture == ARCHITECTURE_DIRECT_MULTILABEL:

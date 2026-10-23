@@ -177,7 +177,7 @@ def test_providers_and_roles_have_independent_circuits(circuits):
     circuits.note_incident(ROLE, CUDA, 'a')
     circuits.note_incident(ROLE, CUDA, 'b')
     assert circuits.decide(ROLE, 'WebGpuExecutionProvider').use == USE_PRIMARY
-    assert circuits.decide(ModelRole.WRITE_CLASSIFICATION, CUDA).use == USE_PRIMARY
+    assert circuits.decide(ModelRole.RERANKING, CUDA).use == USE_PRIMARY
 
 
 class TestFaultClassification:

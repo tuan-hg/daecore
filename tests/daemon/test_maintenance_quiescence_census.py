@@ -20,6 +20,7 @@ _MUTATION_UNITS = {
         "daemon-scheduler",
         "package-convergence",
         "assurance-monitor",
+        "facet-labeler",
     },
     "src/daecore/server/index_rebuilds.py": {
         "automatic-index-build",

@@ -1,9 +1,8 @@
 """Automatic offline escalation for resource-heavy index refreshes.
 
-A full or cold index rebuild loads the embedder and the comprehension
-classifier. On a memory-constrained host the pure residency decision
-(:mod:`daecore.inference.residency`) can rule that neither a coresident nor a
-sequential live build fits — the build then *must* run under the exclusive
+A full or cold index rebuild loads the embedder. On a memory-constrained
+host the residency decision (:mod:`daecore.inference.residency`) can rule that
+the live build cannot fit — the build then *must* run under the exclusive
 offline maintenance fence instead of the live daemon lane.
 
 This module is the seam that turns that decision into an operation-type
@@ -102,7 +101,6 @@ def _decide_for_build_class(build_class: BuildClass, config: Any) -> ResidencyDe
 
     memory = capture_build_memory(
         getattr(config, 'embedder_model', None) or model_policy.EMBED_MODEL,
-        classifier_cpu=envconf.get('DAECORE_RESIDENCY') == 'cpu',
     )
     return decide(build_class, memory, override=envconf.get('DAECORE_RESIDENCY'))
 
@@ -116,7 +114,7 @@ def resolve_cli_residency(
 ) -> tuple[str, ResidencyDecision | None]:
     """Resolve the operation type a CLI refresh should be admitted under.
 
-    For a build-shaped refresh (FULL/COLD/CLASSIFIER_HEAVY) whose
+    For a build-shaped refresh (FULL/COLD) whose
     residency decision is ``offline-required``, return the minted offline
     operation type plus the decision so the dispatch seam admits it under the
     maintenance fence and ``cmd_refresh`` can bind the SAME decision it was

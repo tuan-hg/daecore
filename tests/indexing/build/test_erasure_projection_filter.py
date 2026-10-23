@@ -26,7 +26,7 @@ def _config(root):
 
 
 def _remember(store, content, *, now=_NOW):
-    return store.remember(content, content_types=['observation'], now=now).record
+    return store.remember(content, now=now).record
 
 
 def test_rebuild_batches_drop_marked_records_and_keep_recreated_ones(tmp_path):

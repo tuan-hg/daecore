@@ -205,8 +205,8 @@ def test_metadata_changes_do_not_reorder_text_or_modify_its_score(native_text_se
     _put(searcher, 'b.md', 'anchor second')
     before = [(row['search_text_id'], row['score']) for row in _search(searcher)]
     searcher.conn.execute(
-        'UPDATE chunks SET corpus_date=?, facet_posteriors=?, title=? WHERE rowid=?',
-        ('2026-09-07', '{"decision":0.99}', 'most recent and urgent', first),
+        'UPDATE chunks SET corpus_date=?, title=? WHERE rowid=?',
+        ('2026-09-07', 'most recent and urgent', first),
     )
     searcher.conn.commit()
     after = _search(searcher)
@@ -214,7 +214,7 @@ def test_metadata_changes_do_not_reorder_text_or_modify_its_score(native_text_se
     assert searcher.hybrid_search('anchor', [1.0, 0.0, 0.0], top_k=1) == after[:1]
 
 
-@pytest.mark.parametrize('field,value', [('source', 'different-source'), ('content_types', '["decision"]')])
+@pytest.mark.parametrize('field,value', [('source', 'different-source'), ('workspace_id', 'b')])
 def test_restrictive_eligibility_changes_invalidate_old_snapshots(native_text_searcher, field, value):
     from daecore.retrieval.searcher import RetrievalStateChanged
 

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import replace
 from pathlib import Path
 
 from daecore import envconf
@@ -23,10 +22,9 @@ INGEST_PERF_META = 'ingest_perf'
 _INGEST_PERF_MIN_CHUNKS = 64
 
 
-def _ingest_perf_sig(embedder_model: str, classifier=None) -> str:
+def _ingest_perf_sig(embedder_model: str) -> str:
     """Identity of the perf-relevant stack for `ingest_perf` telemetry:
-    embedder, its sequence window, execution-provider kind, classifier
-    artifact. The regression baseline resets whenever any of these change —
+    embedder, its sequence window, and execution-provider kind. The regression baseline resets whenever any of these change —
     slower ms/chunk under a NEW stack is a new baseline, not a regression."""
     # Filtered through the registry exclusions so the recorded stack matches
     # what embedding actually runs on — a sig that says 'cuda' while the int8
@@ -34,14 +32,12 @@ def _ingest_perf_sig(embedder_model: str, classifier=None) -> str:
     provs = embedders.embed_providers_for_model(embedder_model) or []
     kind = 'vulkan' if 'WebGpuExecutionProvider' in provs else (
         'cuda' if 'CUDAExecutionProvider' in provs else 'cpu')
-    clf_ver = str(getattr(classifier, 'version', None) or '-')
-    return f'{embedder_model}|seq{embedders._embedder_seq_len(embedder_model)}|{kind}|{clf_ver}'
+    return f'{embedder_model}|seq{embedders._embedder_seq_len(embedder_model)}|{kind}'
 
 
 def record_ingest_perf(
     conn, sig: str, *,
     embed_ms: float | None = None, embed_n: int = 0,
-    classify_ms: float | None = None, classify_n: int = 0,
 ) -> None:
     """Record per-chunk ingest throughput into `daecore_meta.ingest_perf` and
     fold the best-known values forward under the current stack signature. The
@@ -51,8 +47,7 @@ def record_ingest_perf(
     are dropped as warmup noise. Telemetry only: never raises into ingest."""
     try:
         rec_embed = embed_ms is not None and embed_n >= _INGEST_PERF_MIN_CHUNKS
-        rec_cls = classify_ms is not None and classify_n >= _INGEST_PERF_MIN_CHUNKS
-        if not (rec_embed or rec_cls):
+        if not rec_embed:
             return
         try:
             prev = json.loads(metadata.get_meta(conn, INGEST_PERF_META) or '{}')
@@ -65,11 +60,6 @@ def record_ingest_perf(
         if rec_embed:
             last.update(embed_ms=round(embed_ms, 2), embed_n=embed_n)
             best['embed_ms'] = round(min(best.get('embed_ms', embed_ms), embed_ms), 2)
-        if rec_cls:
-            last.update(classify_ms=round(classify_ms, 2), classify_n=classify_n)
-            best['classify_ms'] = round(
-                min(best.get('classify_ms', classify_ms), classify_ms), 2,
-            )
         prev.update(last=last, best=best, ts=int(time.time()))
         metadata.set_meta(conn, INGEST_PERF_META, json.dumps(prev))
     except Exception:  # noqa: BLE001 — telemetry must never break an ingest
@@ -119,22 +109,13 @@ def _estimate_embed_progress_units_from_len(
     return max(1, int(round(ms * _INGEST_PROGRESS_UNIT_SCALE)))
 
 
-def capture_build_memory(model_id: str, *, embedder_providers=None, classifier_cpu=False):
+def capture_build_memory(model_id: str, *, embedder_providers=None):
     """Resolve model bytes and capacities without staging or loading a model."""
     from daecore.inference.execution import MODEL_SCHEDULER
     from daecore.inference.model.registry import embed_bundle, get_embed_spec
-    from daecore.inference.providers import bulk_classifier_providers
-    from daecore.inference.roles.classifier_artifacts import (
-        CLASSIFIER_BUNDLE,
-        filter_classifier_providers,
-    )
-
     providers = embedder_providers or embedders.embed_providers_for_model(model_id)
     lead = providers[0] if providers else CPU_PROVIDER
-    clf_lead = CPU_PROVIDER if classifier_cpu else filter_classifier_providers(bulk_classifier_providers())[0]
     spec, bundle = get_embed_spec(model_id), embed_bundle(model_id)
-    clf = CLASSIFIER_BUNDLE
-    device_provider = lead if lead != CPU_PROVIDER else clf_lead
 
     def need(provider, capacity, bundle, graph, geometry):
         if bundle is None:
@@ -151,26 +132,12 @@ def capture_build_memory(model_id: str, *, embedder_providers=None, classifier_c
 
     with MODEL_SCHEDULER.hold(operation='build capacity'):
         host = MEMORY_BUDGET.observe(CPU_PROVIDER)
-        device = MEMORY_BUDGET.observe(device_provider) if device_provider != CPU_PROVIDER else None
-        classifier_capacity = device
-        if device is not None and clf_lead not in (CPU_PROVIDER, device_provider):
-            classifier_capacity = MEMORY_BUDGET.observe(clf_lead)
-            if (not classifier_capacity.known or not device.known
-                    or classifier_capacity.adapter != device.adapter):
-                device = replace(device, available_bytes=None, attribution='unconfirmed-build-adapter')
-            else:
-                device = replace(device, available_bytes=min(device.available_bytes, classifier_capacity.available_bytes))
+        device = MEMORY_BUDGET.observe(lead) if lead != CPU_PROVIDER else None
         geometry = dict(spec.batch_geometry).get(lead) if spec else None
-        clf_geometry = clf.realization_for(clf_lead).geometry
         host_embedder = need(CPU_PROVIDER, host, bundle, spec.onnx_file if spec else '',
                              geometry if lead == CPU_PROVIDER else None)
-        host_classifier = need(CPU_PROVIDER, host, clf.managed_bundle(), 'model.onnx',
-                               clf_geometry if clf_lead == CPU_PROVIDER else None)
         device_embedder = need(lead, device, bundle, spec.onnx_file if spec else '', geometry) if device and lead != CPU_PROVIDER else residency.ModelNeed(0)
-        device_classifier = (need(clf_lead, classifier_capacity, clf.managed_bundle(), 'model.onnx', clf_geometry)
-                             if device and clf_lead != CPU_PROVIDER else residency.ModelNeed(0))
-        return residency.BuildMemory(host, device, host_embedder, host_classifier,
-                                     device_embedder, device_classifier,
+        return residency.BuildMemory(host, device, host_embedder, device_embedder,
                                      embedder_target='cpu' if lead == CPU_PROVIDER else 'accelerator')
 
 
@@ -190,7 +157,6 @@ def residency_gate(config: Config, build_class, *, embedder_providers=None):
     memory = capture_build_memory(
         getattr(config, 'embedder_model', None) or model_policy.EMBED_MODEL,
         embedder_providers=embedder_providers,
-        classifier_cpu=envconf.get('DAECORE_RESIDENCY') == 'cpu',
     )
     decision = residency.decide(build_class, memory, override=envconf.get('DAECORE_RESIDENCY'))
     if decision.mode is not residency.ResidencyMode.OFFLINE_REQUIRED:

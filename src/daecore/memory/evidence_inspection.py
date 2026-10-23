@@ -20,8 +20,10 @@ import base64
 import binascii
 import json
 from datetime import UTC, datetime
+from enum import Enum
 from typing import Any
 
+from daecore.classifier_inputs import input_digest, memory_input
 from daecore.memory.correction import (
     SAC_MERGE_MARKER,
     SAC_REPLACEMENT_MARKER,
@@ -47,10 +49,9 @@ from daecore.memory.records.lifecycle import (
 )
 from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.database import DB_ERRORS
-from daecore.storage.index.chunk_projection import decode_content_types, decode_posteriors
 from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 8
+INSPECTION_SCHEMA_VERSION = 9
 
 _EVENTS_PAGE_MAX = 200
 _EVENTS_PAGE_DEFAULT = 50
@@ -61,6 +62,46 @@ _CHAIN_DEPTH_MAX = 256
 _PREDECESSOR_LIMIT = 32
 _QUERY_OCCURRENCE_LIMIT = 50
 _CURSOR_VERSION = 1
+
+
+class ClassificationState(str, Enum):
+    """Whether a record's text is labeled by the current classifier.
+
+    ``COMPLETE`` means a label exists for its exact text under the current
+    classifier contract; ``PENDING`` means labeling has not reached it yet;
+    ``UNAVAILABLE`` means no classifier is staged.
+    """
+
+    COMPLETE = "complete"
+    PENDING = "pending"
+    UNAVAILABLE = "unavailable"
+
+
+def classification_state(*, contract: str | None, labeled: bool) -> ClassificationState:
+    """Classify the read's exact input under its captured inference contract."""
+    if contract is None:
+        return ClassificationState.UNAVAILABLE
+    return ClassificationState.COMPLETE if labeled else ClassificationState.PENDING
+
+
+def _label_payload(store, digest: bytes, *, contract: str | None) -> dict[str, Any]:
+    """Optional labels for display; a failed read cannot invent a negative label."""
+    labels = {}
+    readable = contract is None
+    if contract is not None and store is not None:
+        try:
+            labels = store.facet_labels([digest], contract=contract)
+            readable = True
+        except Exception:  # noqa: BLE001 -- display still returns the exact evidence with unknown labels
+            pass
+    label = labels.get(digest)
+    return {
+        'content_types': list(label.content_types) if label is not None else None,
+        'facet_posteriors': dict(label.posteriors) if label is not None else None,
+        'classifier_version': label.classifier_version if label is not None else None,
+        'tau_version': label.tau_version if label is not None else None,
+        'classification': classification_state(contract=contract, labeled=label is not None).value if readable else None,
+    }
 
 
 class StaleEvidenceReference(LookupError):
@@ -215,13 +256,6 @@ def _record_payload(record: MemoryRecord, *, show=None) -> dict[str, Any]:
         'origin_subtype': record.origin_subtype,
         'governance': _governance(record.origin).value,
         'workspace_id': record.workspace_id,
-        'content_types': list(record.content_types),
-        'content_type': record.content_type,
-        'facet_posteriors': dict(record.facet_posteriors) if record.facet_posteriors else None,
-        'facet_confidence': record.facet_confidence,
-        'classifier_version': record.classifier_version,
-        'tau_version': record.tau_version,
-        'declared_types': list(record.declared_types) if record.declared_types else None,
         'created_at': _time(record.created_at),
         # The earliest date corrections carried from the memories it replaced.
         'first_recorded_at': _time(first_recorded_at(record)) if record.created_at else None,
@@ -252,12 +286,6 @@ def _annotations_payload(record: MemoryRecord) -> dict[str, Any]:
         'active_total': len(active),
         'stale': stale_annotations(record),
     }
-
-
-def _classification_state(store, record: MemoryRecord) -> str:
-    from daecore.memory.deferred_classification import classification_state
-
-    return classification_state(record, pending=store.backend.has_pending_classification).value
 
 
 def _continuity_payload(record: MemoryRecord, *, show=None) -> dict[str, Any] | None:
@@ -391,6 +419,7 @@ def _inspect_store_record(
     include_bodies: bool,
     events_limit: int,
     events_offset: int,
+    contract: str | None,
     now,
     show=None,
 ) -> dict[str, Any]:
@@ -409,9 +438,7 @@ def _inspect_store_record(
         'lane': 'owned_memory' if owned else 'mirrored_memory',
         'record': {
             **_record_payload(record, show=show),
-            # Readiness is derived from the stamp and the durable stage: a
-            # pending record is explicitly unknown, never a default label.
-            'classification': _classification_state(store, record),
+            **_label_payload(store, input_digest(memory_input(record.content)), contract=contract),
         },
         'events': _events_payload(
             events, record.id, limit=events_limit, offset=events_offset,
@@ -461,19 +488,6 @@ def _chunk_row(index_conn, chunk_id: str):
     from daecore.storage.index.payloads import hydrate_text_rows
 
     return hydrate_text_rows(index_conn, [row])[0]
-
-
-def _declaration(row) -> dict[str, Any]:
-    """The declared type a passage's source gave it, from its metadata."""
-    try:
-        metadata = json.loads(_row_get(row, 'metadata') or '{}')
-    except (TypeError, ValueError):
-        metadata = {}
-    declared = metadata.get('declared_types') if isinstance(metadata, dict) else None
-    if not isinstance(declared, list) or not all(isinstance(item, str) for item in declared):
-        return {'declared_types': None, 'declared_by': None}
-    by = metadata.get('declared_by')
-    return {'declared_types': list(declared), 'declared_by': by if isinstance(by, str) else None}
 
 
 def _row_get(row, key):
@@ -595,7 +609,7 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
     return context
 
 
-def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
+def _inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None) -> dict[str, Any]:
     origin = _row_get(row, 'origin')
     origin_subtype = _row_get(row, 'origin_subtype')
     try:
@@ -631,15 +645,7 @@ def _inspect_corpus_occurrence(index_conn, row) -> dict[str, Any]:
             'corpus_date': _row_get(row, 'corpus_date'),
             'created_at': _row_epoch_time(row, 'created_at'),
             'updated_at': _row_instant(row, 'updated_at'),
-            'content_type': _row_get(row, 'content_type'),
-            'content_types': decode_content_types(_row_get(row, 'content_types')),
-            'facet_posteriors': decode_posteriors(_row_get(row, 'facet_posteriors')),
-            'facet_confidence': _row_get(row, 'facet_confidence'),
-            'classifier_version': _row_get(row, 'classifier_version'),
-            'tau_version': _row_get(row, 'tau_version'),
-            # What the source declared its type to be, and how: provenance kept
-            # beside the classifier's labels, never in their place.
-            **_declaration(row),
+            **_label_payload(store, bytes(row['classifier_input_digest']), contract=contract),
             **({'source_document': source_document} if isinstance(source_document, dict) else {}),
             'identities': {
                 'qrel_target_id': _row_get(row, 'qrel_target_id'),
@@ -749,10 +755,13 @@ def inspect_evidence(
         selections=selections,
     )
     page = _decode_cursor(cursor)
+    from daecore.inference.roles.classifier import current_contract
+
+    contract = current_contract()
     at = now or utc_now()
     events_offset = int(page.get('events_offset', 0) or 0)
     events_limit = _EVENTS_PAGE_DEFAULT
-    if store is not None:
+    if store is not None and reference.startswith(('mem_', 'imp_')):
         record = store.get(reference)
         if record is not None:
             _require_source_consent(record)
@@ -763,6 +772,7 @@ def inspect_evidence(
                 include_bodies=include_bodies,
                 events_limit=events_limit,
                 events_offset=events_offset,
+                contract=contract,
                 now=at,
                 show=show,
             )
@@ -785,6 +795,7 @@ def inspect_evidence(
                         include_bodies=include_bodies,
                         events_limit=events_limit,
                         events_offset=events_offset,
+                        contract=contract,
                         now=at,
                         show=show,
                     )
@@ -796,7 +807,7 @@ def inspect_evidence(
                     'which is not paginated; call inspect again without '
                     'a cursor'
                 )
-            return _inspect_corpus_occurrence(index_conn, row)
+            return _inspect_corpus_occurrence(index_conn, row, store=store, contract=contract)
     raise StaleEvidenceReference(
         f'reference {reference!r} is not present in the current memory store '
         'or serving index. If it came from an earlier recall, the source was '
@@ -817,6 +828,8 @@ def _require_source_consent(record) -> None:
 
 __all__ = [
     'INSPECTION_SCHEMA_VERSION',
+    'ClassificationState',
+    'classification_state',
     'DocumentTextUnavailable',
     'InvalidContinuation',
     'StaleEvidenceReference',

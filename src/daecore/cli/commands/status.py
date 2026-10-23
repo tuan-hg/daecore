@@ -16,9 +16,9 @@ _LAST_UPDATE = 'daecore.cli.update'
 _LAST_BACKUP = 'daecore.cli.store.backup'
 # Each model's jobs in the execution profile, and their short names on screen.
 _MODEL_JOBS = {'embedder': ('corpus_embedding', 'query_embedding'), 'reranker': ('reranking',),
-               'classifier': ('bulk_classification', 'write_classification')}
+               'classifier': ('bulk_classification',)}
 _JOBS = {'corpus_embedding': 'corpus', 'query_embedding': 'queries', 'reranking': 'reranking',
-         'bulk_classification': 'bulk', 'write_classification': 'writes'}
+         'bulk_classification': 'labeling'}
 # MCP client names, as the agent apps people know.
 _AGENT_APPS = (('claude-code', 'Claude Code'), ('codex', 'Codex'), ('cursor', 'Cursor'),
                ('github-copilot', 'GitHub Copilot'), ('copilot', 'GitHub Copilot'))

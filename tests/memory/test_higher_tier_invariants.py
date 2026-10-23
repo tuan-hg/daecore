@@ -48,7 +48,6 @@ def _minimal_record_dict(
         'tier_mode': tier_mode,
         'origin': 'authored',
         'origin_subtype': 'agent',
-        'content_types': ['observation'],
         'linked_memory_ids': [],
         'evidence': {},
         'superseded_by': None,
@@ -347,40 +346,3 @@ class SchemaVersionStampingTests:
                 with subtests.test(constructor=constructor, token=token):
                     with pytest.raises(ValueError):
                         constructor(token)
-
-    def test_record_reader_requires_current_content_types_key(self, subtests) -> None:
-        from daecore.memory.records.schema import MemoryRecord
-
-        current = _minimal_record_dict()
-        current['content_types'] = ['procedure', 'trap']
-        current['content_type'] = 'observation'
-        loaded = MemoryRecord.from_dict(current)
-        assert loaded.content_types == ['procedure', 'trap']
-        assert loaded.content_type == 'trap'
-
-        invalid_values = (None, [], 'observation', [True], ['rule'], ['trap', 'trap'])
-        for value in invalid_values:
-            payload = _minimal_record_dict()
-            payload['content_types'] = value
-            with subtests.test(value=value):
-                with pytest.raises(ValueError):
-                    MemoryRecord.from_dict(payload)
-
-        old_key_only = _minimal_record_dict()
-        old_key_only['types'] = old_key_only.pop('content_types')
-        with pytest.raises(ValueError):
-            MemoryRecord.from_dict(old_key_only)
-
-    def test_record_writer_requires_current_content_types_list(self, subtests) -> None:
-        from daecore.memory.records.schema import MemoryRecord, TierMode
-
-        invalid_values = (None, [], 'observation', [True], ['design'], ['trap', 'trap'])
-        for value in invalid_values:
-            with subtests.test(value=value):
-                with pytest.raises(ValueError):
-                    MemoryRecord(
-                        id=mem_ref('aabbccddeeff00112233'),
-                        content='test',
-                        tier_mode=TierMode.AUTO,
-                        content_types=value,
-                    )

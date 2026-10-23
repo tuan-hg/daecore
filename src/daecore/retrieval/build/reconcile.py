@@ -33,7 +33,7 @@ changes are still arriving after the last round, publication settles on the
 last inventory that verifiably landed and reports the drift for the next sync.
 A fail-closed capture error, such as a missing workspace root, aborts BEFORE
 the pointer flip without destroying the candidate -- the completed
-parse/classify/embed work stays adoptable.
+parse/embed work stays adoptable.
 
 After the flip the asymmetry inverts. The served generation is strictly fresher
 than the predecessor it replaced, and rollback heals corruption, never

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.classifier_inputs import input_digest
 from daecore.memory.evidence_inspection import (
     StaleEvidenceReference,
     inspect_evidence,
@@ -13,16 +14,22 @@ from daecore.memory.evidence_inspection import (
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.labels import CONTRACT, label, remember_labeled
 from tests._helpers.memory_state import append_historical_events, set_exact_record_state
 from tests._helpers.records import make_record
 
 _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 
+@pytest.fixture(autouse=True)
+def staged_classifier(monkeypatch):
+    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
+
+
 def _remember_typed(store, content, types, **kw):
     """Write a record with EXACTLY `types` as its facet set, deterministically."""
     posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
-    return store.remember(
+    return remember_labeled(store,
         content, content_types=list(types), facet_posteriors=posteriors,
         classifier_version='test-clf', tau_version='test-tau', **kw,
     ).record
@@ -63,6 +70,7 @@ def _index_conn(tmp_path):
         for original in rows:
             row = dict(original)
             content = row.pop('content')
+            row['classifier_input_digest'] = input_digest(content)
             row['content_ref'] = conn.payloads.stage(content.encode('utf-8')).hex()
             row['content_length'] = len(content)
             for name in schema.CHUNK_DIGEST_COLUMNS:
@@ -167,7 +175,7 @@ def test_delivered_query_history_discloses_its_bounded_tail():
     record = make_record('retained query history')
     store = SimpleNamespace(
         get=lambda _id: record,
-        backend=SimpleNamespace(has_pending_classification=lambda _id: False),
+        facet_labels=lambda digests, *, contract: {},
         subject_events_for_record=lambda _id: [],
         predecessors_of=lambda _id: [],
         delivered_queries_for=lambda _id, *, limit: rows[:limit],
@@ -352,9 +360,6 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
             'id': target_id, 'content': 'exact occurrence text',
             'source': 'docs', 'source_path': 'docs/a.md',
             'section_path': '## A', 'origin': 'declared',
-            'content_types': '["decision"]',
-            'facet_posteriors': '{"decision": 0.9}',
-            'classifier_version': 'clf-x', 'tau_version': 'tau-x',
             'passage_content_hash': 'a1' * 32, 'parent_id': None,
         },
         {
@@ -364,7 +369,11 @@ def test_corpus_inspection_returns_exact_occurrence_and_context(_index_conn):
         },
     ])
 
-    payload = inspect_evidence(target_id, index_conn=conn)
+    stored = label('decision', posteriors={'decision': .9}, classifier_version='clf-x', tau_version='tau-x')
+    digest = input_digest('exact occurrence text')
+    store = SimpleNamespace(get=lambda _: None, facet_labels=lambda digests, *, contract:
+                            {digest: stored} if digest in digests and contract == CONTRACT else {})
+    payload = inspect_evidence(target_id, index_conn=conn, store=store)
 
     assert payload['lane'] == 'source_projection'
     assert payload['id'] == target_id

@@ -1,4 +1,4 @@
-"""Help-surface tests for public vs dev-only CLI verbs."""
+"""Help-surface tests for operator and internal CLI verbs."""
 from __future__ import annotations
 
 import os
@@ -48,16 +48,15 @@ def _screen_commands(stdout: str) -> set[str]:
     return commands
 
 
-def test_refresh_is_hidden_from_normal_and_developer_help() -> None:
+def test_refresh_is_hidden_from_help() -> None:
     """Refresh stays callable; findings print its spelling. Help never lists it."""
     from daecore.cli.parser import build_parser
 
-    for extra in ((), ('--all',)):
-        result = _run_cli('--help', *extra)
-        assert result.returncode == 0
-        commands = _screen_commands(result.stdout)
-        assert 'refresh' not in commands
-        assert '    refresh' not in result.stdout
+    result = _run_cli('--help')
+    assert result.returncode == 0
+    commands = _screen_commands(result.stdout)
+    assert 'refresh' not in commands
+    assert '    refresh' not in result.stdout
     assert build_parser().parse_args(['refresh']).cmd == 'refresh'
     assert build_parser().parse_args(['refresh', '--all', '--cold']).rebuild_global is True
 
@@ -73,37 +72,23 @@ def test_default_help_lists_lifecycle_commands_and_hides_the_rest() -> None:
         assert f'    {hidden}' not in result.stdout
 
 
-@pytest.mark.parametrize('flags', [('--help', '--all'), ('--all', '--help'), ('-h', '--all')])
-def test_root_all_help_lists_the_normal_inventory(flags) -> None:
-    # No top-level command is developer-only; `--all` reveals group members.
-    result = _run_cli(*flags)
-
-    assert result.returncode == 0
-    commands = _screen_commands(result.stdout)
-    assert commands == _screen_commands(_run_cli('--help').stdout)
-    assert 'verify' not in commands
-    assert 'maintenance' not in commands
-    assert 'archon' not in commands
-
-
 def test_internal_machine_bridges_never_appear_in_help() -> None:
-    for extra in ((), ('--all',)):
-        root = _run_cli('--help', *extra)
-        assert root.returncode == 0
-        commands = _screen_commands(root.stdout)
-        assert 'maintenance' not in commands
-        assert '_context-bind' not in commands
-        # A hand-started `serve` bypasses the spawn guard and lifecycle lease.
-        assert 'serve' not in commands
-        assert 'relocate' not in commands
+    root = _run_cli('--help')
+    assert root.returncode == 0
+    commands = _screen_commands(root.stdout)
+    assert 'maintenance' not in commands
+    assert '_context-bind' not in commands
+    # A hand-started `serve` bypasses the spawn guard and lifecycle lease.
+    assert 'serve' not in commands
+    assert 'relocate' not in commands
 
-        recovery = _run_cli('memory', 'restore', '--help', *extra)
-        assert recovery.returncode == 0 and '--dry-run' in recovery.stdout
+    recovery = _run_cli('memory', 'restore', '--help')
+    assert recovery.returncode == 0 and '--dry-run' in recovery.stdout
 
-        for retired in ('maintenance', 'verify'):
-            command = _run_cli(retired, '--help', *extra)
-            assert command.returncode == 2
-            assert f"'{retired}' is not a" in command.stderr
+    for retired in ('maintenance', 'verify'):
+        command = _run_cli(retired, '--help')
+        assert command.returncode == 2
+        assert f"'{retired}' is not a" in command.stderr
 
 
 def test_internal_commands_never_appear_in_typo_suggestions() -> None:
@@ -117,29 +102,12 @@ def test_internal_commands_never_appear_in_typo_suggestions() -> None:
         assert hidden not in result.stderr
 
 
-def test_default_memory_help_hides_dev_only_subcommands() -> None:
+def test_default_memory_help_lists_every_operator_subcommand() -> None:
     result = _run_cli('memory', '--help')
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert commands == {'revert', 'send', 'receive', 'backup'}
-
-
-def test_all_help_reveals_advanced_memory_subcommands() -> None:
-    result = _run_cli('memory', '--help', '--all')
-
-    assert result.returncode == 0
-    commands = _screen_commands(result.stdout)
-    assert commands == {
-        'revert', 'send', 'receive', 'backup',
-        'reclassify',
-    }
-
-    command_result = _run_cli(
-        'memory', 'attribute', '--help', '--all',
-    )
-    assert command_result.returncode != 0
-    assert "'attribute' is not a" in command_result.stderr
+    assert commands == {'revert', 'send', 'receive', 'backup', 'reclassify'}
 
 
 def test_add_has_no_config_selector() -> None:
@@ -151,8 +119,6 @@ def test_add_has_no_config_selector() -> None:
         assert retired[0] not in absorb.stdout
         result = _run_cli('add', *retired)
         assert result.returncode != 0, retired
-
-
 
 
 def test_root_help_offers_no_lifecycle_fence_override() -> None:
@@ -168,17 +134,17 @@ def test_update_help_describes_automatic_normal_data_convergence(columns) -> Non
 
     assert result.returncode == 0
     help_text = ' '.join(result.stdout.split())
-    assert 'finishes any index rebuild or memory reclassification it needs' in help_text
+    assert 'finishes any index rebuild it needs' in help_text
+    assert 'reclassif' not in help_text
     assert 'never starts a from-scratch rebuild on its own' in help_text
     assert 'exits 3' not in result.stdout
     assert '--verbose' not in result.stdout
 
 
-
 def test_retired_help_environment_variable_cannot_reveal_commands():
     result = _run_cli('memory', '--help', env={'DAECORE_SHOW_DEV': '1'})
     assert result.returncode == 0
-    assert 'reclassify' not in _screen_commands(result.stdout)
+    assert 'restore' not in _screen_commands(result.stdout)
 
 
 @pytest.mark.parametrize('argv', [('--all',), ('--all', 'status')])
@@ -191,18 +157,14 @@ def test_root_all_without_help_is_a_usage_error(argv):
 def test_all_help_does_not_reinterpret_literal_arguments():
     ordinary = _run_cli('memory', '--help', '--', '--all')
     assert ordinary.returncode == 0
-    assert 'reclassify' not in _screen_commands(ordinary.stdout)
+    assert 'restore' not in _screen_commands(ordinary.stdout)
     result = _run_cli('memory', '--', '--help', '--all')
     assert result.returncode == 2
     assert not result.stdout
 
 
-@pytest.mark.parametrize('argv', [
-    ('--all', 'setup', '--help'), ('setup', '--all', '--help'),
-    ('setup', '--help', '--all'),
-])
-def test_all_help_reaches_the_delegated_setup_parser(argv):
-    result = _run_cli(*argv)
+def test_help_reaches_the_delegated_setup_parser():
+    result = _run_cli('setup', '--help')
     assert result.returncode == 0
     assert result.stdout.startswith('daecore setup\n')
     assert '--host' in result.stdout and '--confirm-detected' in result.stdout

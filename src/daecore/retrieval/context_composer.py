@@ -8,9 +8,10 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
+from daecore.classifier_inputs import input_digest, memory_input
 from daecore.memory.correction import correction_summary, first_recorded_at
 from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.records.annotations import annotation_previews
@@ -28,6 +29,7 @@ from daecore.retrieval.presentation import (
     DEFAULT_FOCUS,
     FOCUS_PROFILES,
     FOCUS_VALUES,
+    attach_label,
     focus_map,
     present_evidence,
 )
@@ -135,12 +137,7 @@ def _memory_item(
         'score': hit.score,
         'score_kind': score_kind,
         'linked_memory_ids': list(record.linked_memory_ids),
-        'content_types': list(record.content_types or []),
-        'facet_posteriors': (
-            dict(record.facet_posteriors) if record.facet_posteriors else None
-        ),
-        'classifier_version': record.classifier_version,
-        'tau_version': record.tau_version,
+        'classifier_input_digest': input_digest(memory_input(record.content)),
         'lifecycle': lifecycle,
         'annotations_summary': annotation_previews(record),
         # Winner-side correction provenance ("corrected mem_X: <reason>"), O(1)
@@ -254,11 +251,7 @@ def _corpus_item(result: dict[str, Any]) -> dict[str, Any]:
         'channel': 'corpus',
         'kind': 'source_projection',
         'chunk_id': result.get('chunk_id'),
-        'content_type': result.get('content_type'),
-        'content_types': list(result.get('content_types') or []),
-        'facet_posteriors': result.get('facet_posteriors'),
-        'classifier_version': result.get('classifier_version'),
-        'tau_version': result.get('tau_version'),
+        'classifier_input_digest': result.get('classifier_input_digest'),
         'origin': result.get('origin'),
         'origin_subtype': result.get('origin_subtype'),
         'governance': result.get('governance'),
@@ -416,12 +409,15 @@ def compose_context_bundle(
     query: str, selected: list[dict] | tuple[dict, ...], *,
     selection: dict, memory_context: dict | None = None,
     focus: str = DEFAULT_FOCUS, bounded: bool = True, calendar: Calendar | None = None,
+    labels: Mapping[bytes, Any] | None = None,
 ) -> dict[str, Any]:
     """Render all selected identities in input order, without choosing evidence.
 
     MCP bounds excerpts to its response allowance. The CLI requests complete
     passages, with the same identities, order and presentation metadata.
-    ``calendar`` shows the items' times.
+    ``calendar`` shows the items' times. ``labels`` maps input fingerprints to
+    the classifier's stored labels; they describe the selected items and
+    never change which are selected or their order.
     """
     from daecore.retrieval.prefix_selection import MAX_SELECTED
 
@@ -441,6 +437,7 @@ def compose_context_bundle(
         atom['rank'] = rank
         for key in ('text', 'content', 'header_length'):
             atom.pop(key, None)
+        attach_label(atom, labels)
         atom['presentation'] = present_evidence(atom, rank, focus, calendar=calendar)
     reading_map = focus_map(delivered, focus)
     context = memory_context or {}

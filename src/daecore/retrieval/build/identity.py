@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
@@ -23,49 +22,6 @@ from daecore.storage.index import model_policy, schema
 
 class BuildIdentityError(ValueError):
     """Raised when one candidate would mix incompatible build identities."""
-
-
-def _classifier_identity(classifier: object) -> tuple[str, str, str, str | None]:
-    model_dir = getattr(classifier, "model_dir", None)
-    normalized_model_dir = None
-    if model_dir is not None:
-        normalized_model_dir = os.path.normcase(
-            str(Path(model_dir).expanduser().resolve())
-        )
-    cls = type(classifier)
-    return (
-        f"{cls.__module__}.{cls.__qualname__}",
-        str(getattr(classifier, "version", None) or ""),
-        str(getattr(classifier, "tau_version", None) or ""),
-        normalized_model_dir,
-    )
-
-
-def select_build_classifier(classifiers: Iterable[object | None]) -> object | None:
-    """Return the shared classifier after rejecting mixed build identities.
-
-    A global candidate may contain workspace-specific enablement, but every
-    classifier that contributes stamps must resolve to the same implementation,
-    version, thresholds, and artifact directory. The workspace registry hash
-    binds which workspaces enable classification; this check prevents one
-    resumable candidate from combining incompatible inference outputs.
-    """
-    selected = None
-    selected_identity = None
-    for classifier in classifiers:
-        if classifier is None:
-            continue
-        identity = _classifier_identity(classifier)
-        if selected is None:
-            selected = classifier
-            selected_identity = identity
-            continue
-        if identity != selected_identity:
-            raise BuildIdentityError(
-                "registered workspaces resolved different classifier identities; "
-                "one index generation cannot mix their inference outputs"
-            )
-    return selected
 
 
 def source_revision_from_configs(configs: Iterable[object]) -> SourceRevision:
@@ -352,7 +308,6 @@ def semantic_contract_for_build(
     config,
     *,
     resolved_config_sha256: str,
-    classifier,
     encrypted_index: bool,
     embedder_bundle_path: str | Path | None = None,
     passage_counter_sha256: str,
@@ -366,7 +321,6 @@ def semantic_contract_for_build(
     from daecore.inference.profile import ModelRole, active_profile
     from daecore.memory.index_projection import PROJECTION_CONTRACT_VERSION
     from daecore.parsers import PARSER_CONTRACT_VERSION
-    from daecore.retrieval.recall_policy import FACET_CONTRACT_VERSION
 
     model_id = str(config.embedder_model)
     bundle = (
@@ -383,16 +337,6 @@ def semantic_contract_for_build(
     _corpus = _active.profile.placement(ModelRole.CORPUS_EMBEDDING)
     _query = _active.profile.placement(ModelRole.QUERY_EMBEDDING)
 
-    classifier_artifacts: tuple[ArtifactDigest, ...] = ()
-    classifier_version = None
-    tau_version = None
-    if classifier is not None:
-        classifier_version = str(getattr(classifier, "version", None) or "") or None
-        tau_version = str(getattr(classifier, "tau_version", None) or "") or None
-        model_dir = getattr(classifier, "model_dir", None)
-        if model_dir is not None:
-            classifier_artifacts = _bundle_artifacts(Path(model_dir))
-
     return BuildSemanticContract(
         build_state_version=BUILD_STATE_VERSION,
         index_schema_version=str(schema.SCHEMA_VERSION),
@@ -400,7 +344,6 @@ def semantic_contract_for_build(
         parser_contract_version=PARSER_CONTRACT_VERSION,
         chunking_contract_version=CHUNKING_CONTRACT_VERSION,
         resolver_contract_version=RESOLVER_CONTRACT_VERSION,
-        facet_contract_version=FACET_CONTRACT_VERSION,
         embedding_contract_version=EMBEDDING_CONTRACT_VERSION,
         projection_contract_version=PROJECTION_CONTRACT_VERSION,
         passage_counter_sha256=passage_counter_sha256,
@@ -410,9 +353,6 @@ def semantic_contract_for_build(
         embedder_max_seq=effective_embedder_max_seq(model_id),
         embedder_artifacts=embedder_artifacts,
         tokenizer_artifacts=tokenizer_artifacts,
-        classifier_version=classifier_version,
-        classifier_artifacts=classifier_artifacts,
-        tau_version=tau_version,
         precision="float32-le",
         encrypted_index=bool(encrypted_index),
         # The profile authority names the realization pair this build's
@@ -435,7 +375,6 @@ __all__ = [
     "passage_geometry_for_config",
     "resolve_staged_embedder_bundle",
     "resolved_config_sha256_from_configs",
-    "select_build_classifier",
     "semantic_contract_for_build",
     "source_revision_from_configs",
     "stage_embedder_bundle",

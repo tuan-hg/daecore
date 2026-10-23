@@ -259,13 +259,6 @@ def _stage_one_row(conn: sqlite3.Connection) -> str:
     )
     complete_stage(
         conn,
-        stage="facets",
-        item_ids=corpus_membership(conn),
-        completed_at="2026-07-18T12:01:30Z",
-        ordered_unique=True,
-    )
-    complete_stage(
-        conn,
         stage="embed",
         item_ids=[],
         completed_at="2026-07-18T12:02:00Z",
@@ -283,11 +276,6 @@ def test_finalize_preserves_publication_and_assessment(
         chunk_projection.init_schema(conn, embed_dim=3)
         _init(conn)
         _stage_one_row(conn)
-        # An admitted candidate from build-state version 5 may still hold
-        # this retired journal. Resuming it must not publish those paths.
-        conn.execute('CREATE TABLE build_event_hints (seq INTEGER PRIMARY KEY AUTOINCREMENT, '
-                     'observed_at REAL NOT NULL, kind TEXT NOT NULL, workspace_id TEXT, normalized_path TEXT)')
-        conn.execute("INSERT INTO build_event_hints(observed_at,kind,normalized_path) VALUES (1,'modified','private.md')")
         record_publication_phase(
             conn, phase="pre-flip-complete", inventory_sha256="a" * 64, captured_at=9.0
         )
@@ -296,8 +284,6 @@ def test_finalize_preserves_publication_and_assessment(
         finalize_build_state(conn)
         conn.commit()
 
-        # No per-file watcher journal is created.
-        assert not _table_exists(conn, "build_event_hints")
         # Publication state survives finalization intact.
         assert _table_exists(conn, "build_publication")
         pub = read_publication_state(conn)

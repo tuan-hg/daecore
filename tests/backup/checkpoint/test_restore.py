@@ -70,6 +70,55 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
     assert result.index_chunk_count == 7
 
 
+def test_restore_drops_the_checkpoints_labels_and_leaves_the_checkpoint_unchanged(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+    from daecore.classifier_inputs import input_digest, memory_input
+    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.security.key_material import derive_project_key
+    from tests._helpers.labels import CONTRACT, label, put_label
+
+    def project(home, **kwargs):
+        return SqlcipherBackend(home / "projects" / "default", derive_project_key(MASTER_KEY, "default"), **kwargs)
+
+    source_home = tmp_path / "source"
+    destination_home = tmp_path / "destination"
+    checkpoint = tmp_path / "checkpoint"
+    digest = input_digest(memory_input("from checkpoint"))
+    with _canonical_mutation():
+        _seed_project(source_home, "source-record", "from checkpoint")
+        _seed_governed_state(source_home)
+        source = project(source_home)
+        try:
+            put_label(source, digest, label("decision"))
+            assert source.facet_labels([digest], contract=CONTRACT)
+        finally:
+            source.close()
+        CanonicalCheckpointEngine(source_home, MASTER_KEY).create_explicit(checkpoint)
+        _share_home_identity(source_home, destination_home)
+        _seed_project(destination_home, "destination-record", "replace me")
+        _seed_governed_state(destination_home)
+    _project_with(monkeypatch, tmp_path, lambda config: 1)
+    checkpoint_bytes = {p.relative_to(checkpoint): hashlib.sha256(p.read_bytes()).hexdigest()
+                        for p in checkpoint.rglob('*') if p.is_file()}
+
+    result = _restore(CanonicalCheckpointEngine(destination_home, MASTER_KEY), _config(destination_home), checkpoint)
+
+    assert result.record_count == 1
+    assert {p.relative_to(checkpoint): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in checkpoint.rglob('*') if p.is_file()} == checkpoint_bytes
+    restored = project(destination_home, mode="recovery-ro")
+    try:
+        assert set(restored.read_records()) == {seeded_reference("from checkpoint")}
+        # The labeler derives the labels again from the restored text.
+        assert restored.facet_labels([digest], contract=CONTRACT) == {}
+        assert restored.owed_memory_digests(contract=CONTRACT) == {digest: 1}
+    finally:
+        restored.close()
+
+
 @pytest.mark.parametrize(("workspaces", "refusal"), [
     (True, "rebuild failed"),
     # Restored records require a projection: with nothing registered the

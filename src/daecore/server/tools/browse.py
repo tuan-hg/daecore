@@ -104,11 +104,20 @@ def _read_context(workspaces, ctx):
 def _lanes(filters, *, links: bool):
     """Open only the authorities needed by the requested population, and the
     index when ``links`` are read: citation statuses and written links live
-    there whatever lanes the population reads."""
+    there whatever lanes the population reads. Passage labels live in the
+    canonical store, so a staged classifier needs it for passages too."""
+    from daecore.inference.roles.classifier import current_contract
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
     from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
-    store = get_context().memory_store(prepare=False) if filters.wants_memory else None
+    store = None
+    if filters.wants_memory:
+        store = get_context().memory_store(prepare=False)
+    elif current_contract() is not None:
+        try:
+            store = get_context().memory_store(prepare=False)
+        except Exception:  # noqa: BLE001 -- passages still read; their labels report unavailable
+            store = None
     if not filters.wants_corpus and not links:
         return store, None
     try:

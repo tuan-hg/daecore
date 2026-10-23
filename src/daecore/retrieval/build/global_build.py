@@ -11,7 +11,7 @@ from daecore import envconf, file_probe, term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.retrieval import embedders, freshness, workspace_resolution
-from daecore.retrieval.build import discovery, facets
+from daecore.retrieval.build import discovery
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import residency as build_residency
 from daecore.storage.index import connections, ingestion_reports, metadata, model_policy
@@ -171,7 +171,7 @@ def build_global_index_leased(
     2026-07-07. A FULL rebuild reconstructs every registered workspace, so a
     previously-absorbed workspace can never be silently dropped.
     Explicit cold mode retires any resumable candidate and recomputes every
-    classifier facet, corpus vector, and memory vector. It still reads the
+    corpus vector and memory vector. It still reads the
     serving generation for source-loss guards and stable projection identity.
     `DAECORE_ALLOW_EMPTY_REBUILD=1` forces an empty install.
 
@@ -196,7 +196,7 @@ def build_global_index_leased(
     src_path = Path(config.index_path)
     serving, _pointer_repair_required = resolve_rebuild_source(src_path)
     allow_empty = bool(envconf.get('DAECORE_ALLOW_EMPTY_REBUILD'))
-    residency_decision, classifier_providers, embed_lease = _plan_build_residency(
+    residency_decision, embed_lease = _plan_build_residency(
         config, serving, cold=cold,
     )
     # The prior best throughput under this build's stack, read BEFORE the build
@@ -219,7 +219,6 @@ def build_global_index_leased(
             persist_workspace_availability=persist_workspace_availability,
             workspace_config_overrides=workspace_config_overrides,
             embed_lease=embed_lease,
-            classifier_providers=classifier_providers,
             resolved_workspace_configs=resolved_workspace_configs,
         )
         build_metrics.add_stage("admit", time.perf_counter() - admit_started)
@@ -274,7 +273,6 @@ def build_global_index_leased(
                 finalize=False,
                 target_encryption_key=target_encryption_key,
                 embedder=embed_lease,
-                classifier=sealed.classifier,
                 metrics=build_metrics,
                 decision=residency_decision,
                 geometry=sealed.geometry,
@@ -392,7 +390,7 @@ def build_global_index_leased(
 
 
 def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
-    """The residency decision, the classifier's providers under it, and the build's embedder lease.
+    """The residency decision and the build's embedder lease.
 
     The residency gate runs BEFORE any workspace resolution so the admission Stage-3
     embedder can never load ahead of a decision that would forbid it. COLD when
@@ -412,18 +410,12 @@ def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
         build_class,
         embedder_providers=embedder_providers,
     )
-    classifier_providers = (
-        ["CPUExecutionProvider"]
-        if residency_decision.mode
-        is residency.ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER
-        else None
-    )
     embed_lease = embedders.BuildEmbedderLease(
         model_id=config.embedder_model,
         providers=embedder_providers,
         cpu_batch_cap=residency_decision.batch_cap,
     )
-    return residency_decision, classifier_providers, embed_lease
+    return residency_decision, embed_lease
 
 
 def _prepare_workspaces(
@@ -435,7 +427,6 @@ def _prepare_workspaces(
     persist_workspace_availability: bool,
     workspace_config_overrides: dict[str, Config | None] | None,
     embed_lease,
-    classifier_providers,
     resolved_workspace_configs: dict[str, Config],
 ):
     """Resolve, admit and freeze every enabled workspace for the build.
@@ -540,9 +531,6 @@ def _prepare_workspaces(
         prepared.append(PreparedWorkspace(
             entry=entry,
             config=pcfg,
-            classifier=facets._load_ingest_classifier(
-                pcfg, providers=classifier_providers,
-            ),
         ))
     # Admission uses a deterministic CPU-only session shared across the
     # workspace loop. Drop it before any dense-provider session can be
@@ -576,7 +564,6 @@ class _SealedContract:
     """What the candidate is built against, and how to recompute the contract before the flip."""
 
     geometry: object
-    classifier: object
     source_revision: object
     contract: object
     current: Callable[[], object]
@@ -587,7 +574,6 @@ def _seal_build_contract(config: Config, prepared, embed_lease) -> _SealedContra
     from daecore.retrieval.build.identity import (
         passage_geometry_for_config,
         resolved_config_sha256_from_configs,
-        select_build_classifier,
         semantic_contract_for_build,
         source_revision_from_configs,
         stage_embedder_bundle,
@@ -605,7 +591,6 @@ def _seal_build_contract(config: Config, prepared, embed_lease) -> _SealedContra
         if prepared
         else None
     )
-    classifier = select_build_classifier(item.classifier for item in prepared)
     source_revision = source_revision_from_configs(
         item.config for item in prepared
     )
@@ -615,7 +600,6 @@ def _seal_build_contract(config: Config, prepared, embed_lease) -> _SealedContra
             resolved_config_sha256=resolved_config_sha256_from_configs(
                 item.config for item in prepared
             ),
-            classifier=classifier,
             encrypted_index=True,
             embedder_bundle_path=embedder_bundle,
             passage_counter_sha256=(
@@ -631,7 +615,6 @@ def _seal_build_contract(config: Config, prepared, embed_lease) -> _SealedContra
     assert contract.embedder_model == embed_lease.model_id
     return _SealedContract(
         geometry=geometry,
-        classifier=classifier,
         source_revision=source_revision,
         contract=contract,
         current=_current_semantic_contract,

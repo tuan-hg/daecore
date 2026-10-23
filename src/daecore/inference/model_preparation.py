@@ -466,7 +466,7 @@ def prepare_models(config, *, observe=None, collect) -> PrepareResult:
         lambda exc: RolePrepareOutcome(
             'classifier',
             PREPARE_DEGRADED,
-            f'check failed ({exc}); facet stamping degraded',
+            f'check failed ({exc}); labeling is degraded',
         ),
     )
     prepared = PrepareResult(tuple(outcomes))

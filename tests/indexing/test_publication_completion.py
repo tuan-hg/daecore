@@ -671,10 +671,9 @@ def test_a_corpus_only_build_does_not_create_an_empty_memory_store(tmp_path):
     _build(cfg)
 
     assert store_on_disk() is False
-    # Corpus facets also participate in classifier convergence. This build
-    # has no completed classifier transition; planning that work must not
-    # provision an empty memory authority to hold a second anchor.
-    assert [rule.name for rule in plan_current(cfg)] == ['classifier']
+    # A fresh build owes no migration, and planning one never provisions an
+    # empty memory authority.
+    assert plan_current(cfg) == ()
     assert store_on_disk() is False
     evidence = _completion_evidence(cfg)
     assert evidence is not None
@@ -692,7 +691,6 @@ def test_completion_leaves_real_outbox_obligations_untouched(tmp_path):
     store.remember(
         "Durable note: the projection outbox is the worker's ledger, never the "
         "corpus reconcile's to drain.",
-        content_types=["observation"],
     )
     observed: dict[str, object] = {}
 

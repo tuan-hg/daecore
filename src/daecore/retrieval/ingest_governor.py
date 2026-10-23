@@ -1,7 +1,7 @@
 """RAM-aware ingest throttling.
 
-Reactive governor that sizes and paces the embed / classify segments of an
-index build against a system-RAM soft cap, so a large ingest degrades to a
+Reactive governor that sizes and paces the embed segment of an index build
+against a system-RAM soft cap, so a large ingest degrades to a
 slow build instead of a frozen machine. Degrades to a no-op when psutil is
 unavailable or the cap is out of range.
 """
@@ -31,8 +31,7 @@ def _ingest_ram_cap_pct() -> float:
 class IngestRamGovernor:
     """Last-resort guard against an ingest-driven 100%-RAM freeze.
 
-    Reactive governor for the embed (and, via ``pace``, classify) segments of the
-    build. The cap (default 95%) is the slowdown threshold ITSELF, not a comfort
+    Reactive governor for the embed segment of the build. The cap (default 95%) is the slowdown threshold ITSELF, not a comfort
     margin: BELOW it the build runs at full batch so the GPU stays fully utilized
     at normal speed; only at/above it does the batch shrink to claw back headroom
     before the machine hits the 100% wall. The batch grows back once usage falls 5
@@ -73,7 +72,6 @@ class IngestRamGovernor:
         self._max_waits = max(1, int(max_waits))
         self._sleep_s = max(0.0, float(sleep_s))
         self._note_fn = note_fn
-        self._classify_pressure = False
 
     def _safe_pct(self):
         try:
@@ -127,34 +125,3 @@ class IngestRamGovernor:
             self._emit_note('')  # healthy RAM: clear any throttle notice
             return self.batch_size
         return self.batch_size
-
-    def pace(self) -> None:
-        """Pace-only throttle (no resize) for the classify pass: when RAM is in
-        the danger band, briefly yield so a long classify run does not sustain
-        pressure. No batch resize -> identical batch composition -> bit-identical
-        facet stamps (reproducible index). Bounded by `max_waits`."""
-        if not self.enabled:
-            return
-        import gc
-        import time as _t
-        for _ in range(self._max_waits):
-            pct = self._safe_pct()
-            if pct is None:
-                self.enabled = False
-                self._emit_note('')
-                return
-            if pct >= self.shrink_at:
-                self._emit_note(f'throttling · RAM {pct:.0f}% · pacing classify')
-                # With no resize, repeatedly collecting the same live heap
-                # cannot release it. Try once per pressure episode; retain
-                # the bounded yields and re-arm only after real headroom.
-                if not self._classify_pressure:
-                    gc.collect()
-                    self._classify_pressure = True
-                if self._sleep_s:
-                    _t.sleep(self._sleep_s)
-                continue
-            if pct < self.grow_at:
-                self._classify_pressure = False
-            self._emit_note('')  # healthy RAM: clear any throttle notice
-            return

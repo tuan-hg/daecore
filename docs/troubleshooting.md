@@ -122,10 +122,6 @@ new profile can discard the state needed for recovery.
 Update reports package building, installation, model work and verification as
 separate steps. Each time estimate applies to its current phase.
 
-- **Classifying sections** counts logical source sections, estimated from completed
-  model passes until the results are stored. A long section can produce several
-  passages, which inherit its classification. Saved and imported memories keep
-  their existing classifications unless reclassification is required.
 - **Embedding texts** counts distinct texts that need new vectors. Reused vectors
   are reported separately, so this total can be smaller than the passage count.
 
@@ -196,12 +192,16 @@ Read publication and pending-work notices. Fix an invalid settings file before
 requesting document work; ordinary reads can retain the accepted settings while
 strict setup and rebuild operations refuse the invalid file.
 
-### Doctor reports a classifier transition
+### Content roles are missing or pending
 
-Use `daecore memory reclassify` only when Doctor reports an owed classifier
-transition. It is not a general command to rewrite version stamps. It updates
-facet evidence under the active classifier contract without rebuilding source
-chunks or re-embedding their vectors.
+Role labels, such as decision or procedure, are added in the background after
+text is saved, imported or indexed. A restore or a classifier upgrade makes
+existing text owed again. Until labeling reaches a text, inspection reports its
+classification as `pending` and role filters do not match it. Run
+`daecore memory reclassify --dry-run` to count what is owed, or
+`daecore memory reclassify` to label it now. While background labeling is
+running, the command shows that progress instead of labeling twice.
+Interrupting it keeps every label already stored.
 
 ## Search / retrieval
 

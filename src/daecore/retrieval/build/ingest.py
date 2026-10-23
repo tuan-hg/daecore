@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import os
 from pathlib import Path
 
 from daecore import input_budget
 from daecore.chunk_identity import canonical_json
 from daecore.config import Config
-from daecore.file_read import open_checked_regular
 from daecore.filesystem_walk import logical_relative_path, resolved_logical_path
 from daecore.retrieval import embedders
 from daecore.retrieval.build import discovery
@@ -429,38 +427,3 @@ def _parse_source_files(config: Config, source, *, on_parsed=None):
         if on_parsed is not None:
             on_parsed(source, path, outcome, parsed)
         yield parsed
-
-
-def doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tuple[dict, str]:
-    """Frontmatter facet keys + the raw file head for a source doc, cached per
-    path. Returns `(frontmatter_dict, head_text)`. Reads only the file head
-    (frontmatter and any supersession/update marker sit near the top) and never
-    raises — a missing/unreadable file yields `({}, '')` so both facet and
-    corpus_date resolution fall through. The head is returned (not just the
-    parsed dict) so the corpus_date body-marker tier can scan it without a
-    second disk read.
-    """
-    if not source_path:
-        return {}, ''
-    if source_path in cache:
-        return cache[source_path]
-    from daecore.retrieval.corpus_date import parse_frontmatter
-    fm: dict = {}
-    head = ''
-    try:
-        source = build_source.source_path_to_abs(config, source_path)
-        snapshot_store = getattr(config, 'discovery_content_snapshot_store', None)
-        if snapshot_store is not None:
-            source = snapshot_store.snapshot_for(config.repo_root, source)
-            if source is None:
-                raise OSError('source is absent from the frozen input plan')
-        with open_checked_regular(source, root=None if snapshot_store is not None else config.repo_root) as fd:
-            # Four bytes per UTF-8 character cover the former text prefix,
-            # without rejecting large regular documents or following an alias.
-            head = os.read(fd, min(os.fstat(fd).st_size, 4 * 4096)).decode('utf-8', errors='replace')
-            head = head.replace('\r\n', '\n').replace('\r', '\n')[:4096]
-        fm = parse_frontmatter(head)
-    except OSError:
-        fm, head = {}, ''
-    cache[source_path] = (fm, head)
-    return fm, head

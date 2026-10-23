@@ -9,7 +9,7 @@ from installation_verifier import scenarios
 
 def complete_pipeline():
     return {
-        "schema": 3,
+        "schema": 4,
         "memory_records": 2,
         "memory_events": 2,
         "memory_chunks": 2,
@@ -45,18 +45,12 @@ def complete_pipeline():
         "corpus_content_sha256": "b" * 64,
         "corpus_vectors_sha256": "c" * 64,
         "memory_vectors_sha256": "d" * 64,
-        "classifier_current": True,
         "projection_matches": True,
         "maintenance_active": False,
         "drift": [],
         "pending_projection": 0,
         "pending_withdrawals": 0,
         "classifier_placements": [
-            {
-                "role": "write_classification",
-                "expected_provider": "CPUExecutionProvider",
-                "actual_provider": "CPUExecutionProvider",
-            },
             {
                 "role": "bulk_classification",
                 "expected_provider": "CUDAExecutionProvider",
@@ -80,10 +74,9 @@ def complete_pipeline():
         ("corpus_content_sha256", "e" * 64),
         ("corpus_vectors_sha256", "e" * 64),
         ("memory_vectors_sha256", "e" * 64),
-        ("classifier_current", False),
         ("projection_matches", False),
         ("maintenance_active", True),
-        ("drift", ["classifier"]),
+        ("drift", ["schema"]),
         ("pending_projection", 1),
         ("pending_withdrawals", 1),
         ("classifier_placements", []),
@@ -127,7 +120,7 @@ def test_embedding_change_still_requires_a_valid_vector_for_every_corpus_chunk()
 def test_silent_classifier_provider_fallback_cannot_qualify_acceleration():
     before = complete_pipeline()
     after = copy.deepcopy(before)
-    after["classifier_placements"][1]["actual_provider"] = "CPUExecutionProvider"
+    after["classifier_placements"][0]["actual_provider"] = "CPUExecutionProvider"
     assert scenarios._pipeline_problems(before, after, candidate=True) == [
         'classifier placements do not match the selected profile',
     ]
@@ -162,8 +155,7 @@ def test_embedding_change_cannot_hide_lost_corpus_content(defect):
 
 @pytest.mark.parametrize("field,value", [
     ("fingerprints", {"chunking": "e" * 64}),
-    ("drift", ["classifier"]),
-    ("classifier_current", False),
+    ("drift", ["schema"]),
     ("active_profile", "cuda.r1"),
     ("profile_mode", "cuda"),
     ("embedding_identity", {"model": "new"}),
@@ -422,56 +414,6 @@ def test_pipeline_probe_checks_real_memory_and_derived_projection(tmp_path, monk
             conn.execute('DELETE FROM citation_statuses WHERE memory_id=?', (record.id,))
         conn.commit()
     assert update_probe.snapshot(verify_vectors=verify_vectors)['projection_matches'] is False
-
-
-def test_pipeline_probe_reads_classifier_identity_through_the_installed_rule(tmp_path, monkeypatch):
-    import builtins
-    from dataclasses import replace
-
-    from installation_verifier import update_probe
-
-    from daecore import reconcile
-    from daecore.config import load_config
-    from daecore.storage.index import chunk_projection, connections, model_policy
-    from tests._authority_fixtures import write_authority
-    from tests._helpers.chunks import projected_chunk
-
-    home = tmp_path / 'home'
-    home.mkdir()
-    monkeypatch.setenv('DAECORE_HOME', str(home))
-    write_authority(home)
-    config = load_config()
-    chunk = projected_chunk('synthetic predecessor content', classifier_version='predecessor-v1')
-    conn = connections.open_db(config.index_path)
-    try:
-        dimension = model_policy.infer_embed_dim(config.embedder_model)
-        chunk_projection.init_schema(conn, embed_dim=dimension)
-        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.125] * dimension, now_epoch=1)
-        conn.commit()
-    finally:
-        conn.close()
-
-    expected_version = ['predecessor-v1']
-    monkeypatch.setattr(reconcile, 'RECONCILE_RULES', tuple(
-        replace(rule, package_fp=lambda _config: expected_version[0])
-        if rule.name == 'classifier' else rule for rule in reconcile.RECONCILE_RULES
-    ))
-    original_import = builtins.__import__
-
-    def predecessor_import(name, globals=None, locals=None, fromlist=(), level=0):
-        # The injected probe cannot import a module absent from the predecessor.
-        # Its installed dependencies have their own implementation of the rule.
-        if globals and globals.get('__name__') == update_probe.__name__ and (
-            name == 'daecore.inference.roles.classifier_artifacts'
-            or name == 'daecore.inference.roles' and 'classifier_artifacts' in fromlist
-        ):
-            raise ImportError('the predecessor has no classifier_artifacts module')
-        return original_import(name, globals, locals, fromlist, level)
-
-    monkeypatch.setattr(builtins, '__import__', predecessor_import)
-    assert update_probe.snapshot(verify_vectors=False)['classifier_current'] is True
-    expected_version[0] = 'predecessor-v2'
-    assert update_probe.snapshot(verify_vectors=False)['classifier_current'] is False
 
 
 def test_checkout_payload_leaves_out_what_the_build_excludes(tmp_path):

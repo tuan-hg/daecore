@@ -61,6 +61,7 @@ class ServingSnapshot:
     embedder_resident: bool
     searcher_resident: bool
     reranker_resident: bool
+    classifier_resident: bool
     stopping: bool
 
 
@@ -87,6 +88,7 @@ class ServingContext:
         self._singleton_lock: threading.RLock = threading.RLock()
         self._memory_store = None
         self._outbox_drainer = None
+        self._labeler = None
         self._rebuild_lock: threading.Lock = threading.Lock()
         self._model_build_lock: threading.Lock = threading.Lock()
         self._work = ServingWork()
@@ -147,12 +149,13 @@ class ServingContext:
     def snapshot(self) -> ServingSnapshot:
         # These are independent advisory facts. Do not take the construction
         # lock: health must remain responsive while a store or index opens.
-        config, searcher, reranker = self._config, self._searcher, self._reranker
+        config, searcher, reranker, labeler = self._config, self._searcher, self._reranker, self._labeler
         return ServingSnapshot(
             self._started_mono, self._started_wall,
             Path(config.index_path) if config is not None else None,
             self._model_residency.model is not None, searcher is not None,
             reranker is not None and reranker.status == 'warm',
+            labeler is not None and labeler.resident,
             self._work.stopping.is_set(),
         )
 
@@ -323,7 +326,18 @@ class ServingContext:
         # was canceled, so only idle worker exit remains to join now.
         self._work.join_attachments()
         # Accepted requests and callbacks may still need projection while they
-        # finish. Stop its worker only after those producers have drained.
+        # finish. Stop its worker, and the labeler, only after those producers
+        # have drained.
+        labeler = self._labeler
+        if labeler is not None:
+            try:
+                labeler.stop(timeout=max(0.0, deadline - time.monotonic()))
+            except Exception as exc:  # noqa: BLE001 - the labeler's failure is raised as an incomplete shutdown
+                raise ExceptionGroup(
+                    'serving shutdown is incomplete; resources remain owned', [exc],
+                ) from None
+            else:
+                self._labeler = None
         drainer = self._outbox_drainer
         if drainer is not None:
             try:
@@ -445,34 +459,30 @@ class ServingContext:
                         remove=self._memory_projection.remove,
                         withdrawal_journal=IndexQueryWithdrawalJournal(cfg.index_path),
                         withdraw_results=worker_backend.commit_query_result_link_removal,
-                        classify=lambda item: self._classify_pending_record(item, worker_backend),
                         project_links=self._memory_projection.links,
                     )
                 except BaseException:
                     worker_backend.close()
                     raise
+            if prepare and self._labeler is None:
+                # The labeler plans on its own connection and commits through the store.
+                from daecore.daemon.labeler import Labeler, LabelerService
+
+                label_reader = self._memory_store.backend.projection_worker_backend()
+                try:
+                    self._labeler = LabelerService(Labeler(
+                        self.config(), self._memory_store, label_reader, build_lock=self._model_build_lock,
+                    ))
+                except BaseException:
+                    label_reader.close()
+                    raise
             if prepare:
                 # Construction is passive. Publish ownership before starting a
                 # thread, and retry a failed start on the next admitted use.
                 self._outbox_drainer.start()
+                self._labeler.start()
             return self._memory_store
 
-
-    def _classify_pending_record(self, item, reader) -> str:
-        """Outbox consumer: run one record's first classification stage.
-
-        Inference uses the warm write classifier on the drainer thread. The
-        drainer owns the connection for reads and completion. The canonical
-        store lock still serializes it with agent writes, and request reads
-        cannot observe an intermediate worker transaction.
-        """
-        from daecore.memory.deferred_classification import classify_obligation
-
-        with self._singleton_lock:
-            store = self._memory_store
-        if store is None:
-            raise RuntimeError('the canonical store is not open')
-        return classify_obligation(store, item, worker_backend=reader)
 
     def notify_projection(self) -> bool:
         """Wake the derived-index worker without changing canonical write truth."""

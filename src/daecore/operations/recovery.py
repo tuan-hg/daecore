@@ -16,16 +16,11 @@ from daecore.operations.recovery_contracts import (
 
 # The mapping selects domain-owned adapters without importing their heavy modules
 # until an interrupted operation actually needs recovery. Snapshot-owning
-# operations bind a bespoke rollback adapter; transactional or idempotent
-# operations share the attested-continuation adapter.
+# operations bind a bespoke rollback adapter.
 # `home-relocation-v1` freezes identity under a synthetic relocation config, so
 # Automatic recovery reconstructs that config from the still-unmoved
 # DAECORE_HOME before adjudicating; the adapter restores the journal-bound
 # pre-move backup (`<home>.backup-<ts>` with its retired marker).
-_CONTINUATION_ADAPTER = (
-    "daecore.daemon.continuation",
-    "ATTESTED_CONTINUATION_RECOVERY_ADAPTER",
-)
 _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
     (
         'daecore.internal.runtime.update',
@@ -43,10 +38,6 @@ _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
         "daecore.internal.continuity.transfer.publication",
         "continuity-transfer-publication-v1",
     ): ("daecore.transfer.recovery", "TRANSFER_PUBLICATION_RECOVERY_ADAPTER"),
-    (
-        "daecore.cli.memory.reclassify.apply",
-        "classifier-restamp-v1",
-    ): _CONTINUATION_ADAPTER,
     # An interrupted resource-escalated refresh attests the current durable
     # index as its one proven continuation (the build kernel retains a
     # resumable candidate and never tears the serving pointer). Refresh writes

@@ -588,7 +588,7 @@ class BrowseItem(TypedDict, total=False):
     current: bool
     invalid_at: str | None
     replaced_by: str | None
-    content_types: list[str]
+    content_types: list[str] | None
     content: str
     shortened: bool
     workspace_id: str | None
@@ -597,7 +597,7 @@ class BrowseItem(TypedDict, total=False):
     source_provider: str | None
     archived: bool
     created_by: dict[str, Any]
-    classification: str
+    classification: str | None
     citations: int
     lifecycle: str
     tier: str

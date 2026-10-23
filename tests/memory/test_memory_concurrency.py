@@ -51,7 +51,6 @@ class MemoryStoreConcurrencyTests(unittest.TestCase):
                     try:
                         record = store.remember(
                             content,
-                            content_types=["observation"],
                         ).record
                         with id_lock:
                             written_ids.append(record.id)

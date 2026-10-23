@@ -11,7 +11,7 @@ def roomy_build_memory(*_args, **_kwargs):
     reading = Capacity('CPUExecutionProvider', 'test', 64 << 30, 0, 0, 0, 0,
                        64 << 30, 48 << 30, None, 'test', 1)
     need = ModelNeed(1 << 30)
-    return BuildMemory(reading, reading, need, need, need, need)
+    return BuildMemory(reading, reading, need, need)
 
 
 def capacity(available=7 << 30, *, provider='CUDAExecutionProvider', resident=0, total=8 << 30,
@@ -21,9 +21,8 @@ def capacity(available=7 << 30, *, provider='CUDAExecutionProvider', resident=0,
                     time.perf_counter_ns() if at is None else at, resident, sources)
 
 
-def build_memory(*, device=16 << 30, host=32 << 30, cpu=False,
-                 embed=3 << 30, classifier=2 << 30):
+def build_memory(*, device=16 << 30, host=32 << 30, cpu=False, embed=3 << 30):
     from daecore.inference.residency import BuildMemory, ModelNeed
     return BuildMemory(capacity(host, provider='CPUExecutionProvider'),
-                       None if cpu else capacity(device), ModelNeed(embed), ModelNeed(classifier),
-                       ModelNeed(embed), ModelNeed(classifier), 'cpu' if cpu else 'accelerator')
+                       None if cpu else capacity(device), ModelNeed(embed), ModelNeed(embed),
+                       'cpu' if cpu else 'accelerator')

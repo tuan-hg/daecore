@@ -32,11 +32,13 @@ from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import sql_contract_tokens
 
-# Store 17 requires payload 14, whose records carry no corroboration count, and
-# keeps store 16's exact-text owned identity/revision rules. Unused predecessor
-# tables are absent. Intermediate development layouts are not supported store
-# formats; one-time preparation is external to the runtime.
-ENCRYPTED_SCHEMA_VERSION = 17
+# Store 18 requires payload 15, whose records carry no classifier labels: each
+# record keeps only the fingerprint of the text the classifier reads, and labels
+# live in their own tables. It keeps store 16's exact-text owned identity and
+# revision rules. Unused predecessor tables are absent. Intermediate development
+# layouts are not supported store formats; one-time preparation is external to
+# the runtime.
+ENCRYPTED_SCHEMA_VERSION = 18
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -54,9 +56,7 @@ RECORD_COLUMNS = (
     "updated_at",
     "superseded_by",
     "correction_revision_identity",
-    "content_type",
-    "content_types",
-    "facet_confidence",
+    "classifier_input_digest",
     "invalid_at",
     "pending_winner_for",
     "tier_mode",
@@ -106,14 +106,8 @@ CREATE TABLE {existence}{table} (
         length(correction_revision_identity) = 64
         AND correction_revision_identity NOT GLOB '*[^0-9a-f]*'
     ),
-    content_type                 TEXT NOT NULL CHECK (
-        content_type IN (
-            'trap', 'decision', 'constraint', 'mechanism', 'procedure', 'observation'
-        )
-    ),
-    content_types                TEXT NOT NULL,
-    facet_confidence             REAL CHECK (
-        facet_confidence IS NULL OR facet_confidence BETWEEN 0.0 AND 1.0
+    classifier_input_digest      BLOB NOT NULL CHECK (
+        typeof(classifier_input_digest) = 'blob' AND length(classifier_input_digest) = 32
     ),
     invalid_at                   TEXT,
     pending_winner_for           TEXT CHECK (
@@ -216,20 +210,10 @@ CREATE TABLE {existence}{table} (
     record_id    TEXT NOT NULL UNIQUE CHECK (
         {sql_reference_check("record_id", _MEMORY_KINDS)}
     ),
-    op           TEXT NOT NULL CHECK(op IN ('upsert', 'delete', 'classify', 'links')),
-    incarnation_id    TEXT,
-    content_revision  TEXT,
+    op           TEXT NOT NULL CHECK(op IN ('upsert', 'delete', 'links')),
     enqueued_at  TEXT NOT NULL,
     attempts     INTEGER NOT NULL DEFAULT 0,
-    last_error   TEXT,
-    CHECK (
-        (op = 'classify'
-         AND incarnation_id IS NOT NULL AND length(incarnation_id) = 64
-         AND incarnation_id NOT GLOB '*[^0-9a-f]*'
-         AND content_revision IS NOT NULL AND length(content_revision) = 64
-         AND content_revision NOT GLOB '*[^0-9a-f]*')
-        OR (op != 'classify' AND incarnation_id IS NULL AND content_revision IS NULL)
-    )
+    last_error   TEXT
 )
 """
 
@@ -420,6 +404,37 @@ CREATE TABLE IF NOT EXISTS runtime_state (
 )
 """
 
+_INPUT_DIGEST_CHECK = "typeof(input_digest) = 'blob' AND length(input_digest) = 32"
+_CONTRACT_CHECK = "length(contract) = 64 AND contract NOT GLOB '*[^0-9a-f]*'"
+
+# Classifier labels are derived data keyed by the text they describe, never a
+# property of a record or passage: one row per (input fingerprint, classifier
+# contract), written once and never replaced. Retry rows only delay work; a
+# missing label row is what makes an input owed.
+FACET_LABELS_DDL = f"""
+CREATE TABLE IF NOT EXISTS facet_labels (
+    input_digest        BLOB NOT NULL CHECK ({_INPUT_DIGEST_CHECK}),
+    contract            TEXT NOT NULL CHECK ({_CONTRACT_CHECK}),
+    content_types       TEXT NOT NULL,
+    posteriors          TEXT NOT NULL,
+    classifier_version  TEXT NOT NULL,
+    tau_version         TEXT NOT NULL,
+    labeled_at          TEXT NOT NULL,
+    PRIMARY KEY (input_digest, contract)
+) WITHOUT ROWID
+"""
+
+FACET_LABEL_ATTEMPTS_DDL = f"""
+CREATE TABLE IF NOT EXISTS facet_label_attempts (
+    input_digest     BLOB NOT NULL CHECK ({_INPUT_DIGEST_CHECK}),
+    contract         TEXT NOT NULL CHECK ({_CONTRACT_CHECK}),
+    attempts         INTEGER NOT NULL CHECK (attempts >= 1),
+    next_attempt_at  TEXT NOT NULL,
+    last_error       TEXT NOT NULL,
+    PRIMARY KEY (input_digest, contract)
+) WITHOUT ROWID
+"""
+
 CURRENT_DDL = (
     EVENTS_DDL,
     META_DDL,
@@ -432,6 +447,8 @@ CURRENT_DDL = (
     MIRROR_RECONCILE_STATE_DDL,
     DURABLE_REFERENCE_INDEX_DDL,
     RUNTIME_STATE_DDL,
+    FACET_LABELS_DDL,
+    FACET_LABEL_ATTEMPTS_DDL,
     *INVOCATION_TABLES.values(),
     *QUERY_DDL,
 )
@@ -441,6 +458,7 @@ INDEX_DDL = (
     *INVOCATION_INDEX_DDL,
     "CREATE INDEX IF NOT EXISTS idx_records_origin ON records(origin, origin_subtype)",
     "CREATE INDEX IF NOT EXISTS idx_records_superseded_by ON records(superseded_by, id)",
+    "CREATE INDEX IF NOT EXISTS idx_records_classifier_input ON records(classifier_input_digest)",
     "CREATE INDEX IF NOT EXISTS idx_events_record_id ON events("
     "record_id, event_type, json_extract(payload, '$.metadata.correction_id'))",
     "CREATE INDEX IF NOT EXISTS idx_events_winner ON events("
@@ -473,6 +491,8 @@ EXPECTED_ENCRYPTED_TABLES = frozenset(
         "mirror_reconcile_state",
         "durable_reference_index",
         "runtime_state",
+        "facet_labels",
+        "facet_label_attempts",
         *INVOCATION_TABLES,
         *QUERY_TABLES,
     }
@@ -639,6 +659,8 @@ def validate_encrypted_schema(conn: Any) -> None:
         ("canonical_citations", CITATION_INDEX_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("projection_outbox", projection_outbox_ddl(if_not_exists=False)),
         ("stamp_ledger", stamp_ledger_ddl(if_not_exists=False)),
+        ("facet_labels", FACET_LABELS_DDL.replace('IF NOT EXISTS ', '', 1)),
+        ("facet_label_attempts", FACET_LABEL_ATTEMPTS_DDL.replace('IF NOT EXISTS ', '', 1)),
         ("record_holds", record_holds_ddl(if_not_exists=False)),
         ("query_result_links", query_result_links_ddl(if_not_exists=False)),
         (

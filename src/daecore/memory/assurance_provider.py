@@ -148,10 +148,10 @@ def inspect_memory_connection(
         if row["op"] == "delete" and eligible:
             projection_faults += 1
         # Publication and link refresh read the latest canonical state; a
-        # retired or held record removes its index rows. Classification also
-        # handles retirement. None requires the record to remain searchable,
-        # but a missing identity leaves the obligation without its owner.
-        elif row["op"] in {"upsert", "links", "classify"} and record_id not in record_ids:
+        # retired or held record removes its index rows. Neither requires the
+        # record to remain searchable, but a missing identity leaves the
+        # obligation without its owner.
+        elif row["op"] in {"upsert", "links"} and record_id not in record_ids:
             projection_faults += 1
 
     correction_faults = 0

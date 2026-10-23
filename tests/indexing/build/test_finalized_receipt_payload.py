@@ -88,13 +88,6 @@ def _finalized_candidate(path: Path) -> tuple[str, int]:
         )
         complete_stage(
             conn,
-            stage="facets",
-            item_ids=corpus_membership(conn),
-            completed_at="2026-08-05T00:01:30Z",
-            ordered_unique=True,
-        )
-        complete_stage(
-            conn,
             stage="embed",
             item_ids=vector_membership(conn),
             completed_at="2026-08-05T00:02:00Z",
@@ -122,16 +115,22 @@ def _assessment(path: Path):
     )
 
 
-@pytest.mark.parametrize('target', ['parent', 'document', 'outline', 'anchor', 'link'])
+@pytest.mark.parametrize('target', ['parent', 'document', 'outline', 'anchor', 'link', 'parent_input', 'passage_input'])
 def test_finalized_receipt_rejects_changed_source_payload(tmp_path: Path, target) -> None:
     path = tmp_path / "candidate.db"
-    parent_id, _rowid = _finalized_candidate(path)
+    parent_id, rowid = _finalized_candidate(path)
     conn = connections.open_db(path)
     try:
         if target == 'parent':
             changed = conn.execute(
                 "UPDATE chunk_parents SET content_ref_bytes = ?,content_length=15 WHERE id = ?",
                 (conn.payloads.stage(b'tampered parent'), parent_id),
+            )
+        elif target in {'parent_input', 'passage_input'}:
+            table = 'chunk_parents' if target == 'parent_input' else 'chunks'
+            column, key = ('id', parent_id) if target == 'parent_input' else ('rowid', rowid)
+            changed = conn.execute(
+                f'UPDATE {table} SET classifier_input_digest=? WHERE {column}=?', (b'x' * 32, key),
             )
         else:
             statement = {

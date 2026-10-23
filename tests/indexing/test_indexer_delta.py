@@ -116,11 +116,11 @@ def _meta(db_path: Path, key: str) -> str | None:
         conn.close()
 
 
-def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
-    """{chunk_id: (content, deterministic facet/coordinate columns)} for
+def _projection_snapshot(db_path: Path) -> dict[str, tuple]:
+    """{chunk_id: (content, input-digest/coordinate columns)} for
     delta-vs-full parity.
 
-    Compares the full chunk identity AND every deterministic facet/coordinate
+    Compares the full chunk identity AND every input-digest/coordinate
     column the searcher consults — not just chunk counts — so a delta that
     lands the right rows with the wrong stamps still fails the parity
     assertion. Occurrence identities and build-clock stamps (updated_at,
@@ -130,8 +130,8 @@ def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
     conn = connections.open_db(str(db_path))
     try:
         rows = conn.execute(
-            "SELECT id, content_ref, content_type, origin, origin_subtype, "
-            "corpus_state, facet_confidence, corpus_date FROM chunks"
+            "SELECT id, content_ref, classifier_input_digest, origin, origin_subtype, "
+            "corpus_state, corpus_date FROM chunks"
         ).fetchall()
         from daecore.storage.index.payloads import hydrate_text_rows
 
@@ -140,8 +140,8 @@ def _facet_snapshot(db_path: Path) -> dict[str, tuple]:
         conn.close()
     return {
         r["id"]: (
-            r["content"], r["content_type"], r["origin"],
-            r["origin_subtype"], r["corpus_state"], r["facet_confidence"],
+            r["content"], r["classifier_input_digest"], r["origin"],
+            r["origin_subtype"], r["corpus_state"],
             r["corpus_date"],
         )
         for r in rows
@@ -337,13 +337,13 @@ class DeltaUpdateTests:
             sources=(discovered_source,),
             admission_report=None,
         )
-        before = _facet_snapshot(self.cfg.index_path)
+        before = _projection_snapshot(self.cfg.index_path)
         self.f.write_text(f"## Changed\n\n{BODY_C}\n", encoding="utf-8")
 
         with _stub_embedder(), pytest.raises(_ingestion_reports.IngestionReportIntegrityError):
             delta.delta_update_for_file(discovered_cfg, self.f)
 
-        assert _facet_snapshot(self.cfg.index_path) == before
+        assert _projection_snapshot(self.cfg.index_path) == before
         conn = connections.open_db(str(self.cfg.index_path))
         try:
             assert _ingestion_reports.verify_ingestion_report(conn, _WSID).complete
@@ -626,13 +626,13 @@ class DeltaDurabilityTests:
 
     def _full_build_snapshot(self) -> dict[str, tuple]:
         """Build the current on-disk corpus from scratch in a sibling index
-        and return its facet snapshot — the parity oracle.
+        and return its projection snapshot — the parity oracle.
         """
         sibling = self.repo / "full.db"
         full_cfg = replace(self.cfg, index_path=sibling)
         with _stub_embedder():
             _seed_via_global_core(full_cfg)
-        snap = _facet_snapshot(sibling)
+        snap = _projection_snapshot(sibling)
         # The build installs a generation + pointer; the bare sibling path may
         # never exist. Sweep every artifact of the sibling index.
         for leftover in self.repo.glob("full.db*"):
@@ -686,7 +686,7 @@ class DeltaDurabilityTests:
         assert r["action"] == "modified"
         assert _source_path_count(self.cfg.index_path, "docs/a.md") == 2
 
-        delta_snap = _facet_snapshot(self.cfg.index_path)
+        delta_snap = _projection_snapshot(self.cfg.index_path)
         full_snap = self._full_build_snapshot()
         assert delta_snap == full_snap, "delta and full builds must assign the same identities to repeated atoms"
 

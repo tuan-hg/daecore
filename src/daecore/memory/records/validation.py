@@ -27,12 +27,9 @@ from daecore.memory.records.contracts import (
     memory_id,
 )
 from daecore.memory.records.coordinates import (
-    ContentType,
     Origin,
     TierMode,
-    derive_facet_confidence,
     normalize_origin_subtype,
-    validate_content_types,
 )
 from daecore.memory.records.lifecycle import LIFECYCLE_POLICY_ID
 from daecore.memory.records.metadata import (
@@ -68,24 +65,8 @@ def validate_record(record: MemoryRecord) -> None:
             record.origin_subtype,
             allow_reserved=(origin is Origin.AUTHORED),
         )
-        ContentType(str(record.content_type))
-        validate_content_types(record.content_types)
     except ValueError as exc:
         raise RecordValidationError(str(exc)) from exc
-    try:
-        expected = derive_facet_confidence(
-            record.content_types,
-            record.facet_posteriors,
-            record.classifier_version,
-            record.tau_version,
-        )
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise RecordValidationError(str(exc)) from exc
-    if record.facet_confidence != expected:
-        raise RecordValidationError(
-            'facet_confidence must equal the primary facet posterior from '
-            'the complete classifier stamp'
-        )
     # Creation may carry a different installation's clock. Local chronology
     # is fenced against retained events and receipt by require_write_time;
     # the two payload dates alone cannot validate a transferred retirement.

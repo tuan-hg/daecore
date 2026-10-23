@@ -31,21 +31,9 @@ pytestmark = pytest.mark.usefixtures(
 )
 
 
-@pytest.mark.parametrize('case', ['earlier-schema', 'changed-layout', 'older-facets'])
+@pytest.mark.parametrize('case', ['earlier-schema', 'changed-layout'])
 def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
-    """An earlier schema number lends its vectors and facet stamps when their
-    layout verifies; a changed chunk layout recomputes both. Neither old
-    descriptor is seeded, and unchanged sources retain their revision
-    occurrence and first-observed time.
-
-    The stamps are rewound in place, so the earlier generation keeps the
-    current layout unless the case changes it. A previous facet contract
-    requires reclassification but keeps compatible vectors. Reading revisions
-    out of the previous layout itself is covered by
-    tests/indexing/build/test_previous_revisions.py.
-    """
-    from daecore.inference.roles.classifier import FacetStamps
-
+    """Reuse verified vectors across a schema number change, retaining source history."""
     root = tmp_path / "repo-a"
     _make_workspace(
         root, doc_name="freeform.md",
@@ -54,20 +42,7 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
     register_workspace(_entry("ws-a", root, "repo-a"))
     _sync_stanzas()
     cfg = load_config(repo_root=root)
-    calls = {"n": 0}
     seen: list[str] = []
-
-    class _CountingClassifier:
-        version = "stub@1"
-        tau_version = "stub-tau"
-
-        def classify_batch(self, texts, *, on_progress=None):
-            calls["n"] += len(texts)
-            return [
-                FacetStamps(content_types=("mechanism",), posteriors={"mechanism": 0.7},
-                            classifier_version="stub@1", tau_version="stub-tau")
-                for _ in texts
-            ]
 
     class _RecordingEmbedder(_FakeEmbedder):
         def embed(self, texts, batch_size=None, parallel=None):
@@ -77,7 +52,7 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
     def _build():
         with mock.patch.dict(os.environ), \
              mock.patch.object(embedders, "make_embedder", return_value=_RecordingEmbedder()), \
-             mock.patch.object(classifier_role, "load_default", return_value=_CountingClassifier()):
+             mock.patch.object(classifier_role, "load_default", side_effect=AssertionError("classifier loaded")):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             return global_build.build_global_index(cfg, load_registry())
 
@@ -90,13 +65,7 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
         previous = {tuple(row) for row in conn.execute(
             f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
         counts = _chunks_by_workspace(cfg.index_path)
-        current_facets = metadata.get_meta(conn, "facet_contract_version")
-        if case == "older-facets":
-            # An index stamped under the previous grouping rules.
-            metadata.set_meta(conn, "facet_contract_version", str(int(current_facets) - 1))
-            metadata.set_meta(conn, "facet_semantic_sha256", "0" * 64)
-        else:
-            metadata.set_meta(conn, "schema_version", str(schema.SCHEMA_VERSION - 1))
+        metadata.set_meta(conn, "schema_version", str(schema.SCHEMA_VERSION - 1))
         if case == "changed-layout":
             conn.execute("ALTER TABLE chunks ADD COLUMN unknown_layout TEXT")
         conn.commit()
@@ -104,14 +73,8 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
         conn.close()
     assert previous and counts.get("ws-a", 0) >= 1
 
-    calls["n"] = 0
     seen.clear()
     result = _build()
-    if case == "earlier-schema":
-        assert calls["n"] == 0, "unchanged verified facet stamps must be reused"
-        assert result['metrics']['facets_reused'] > 0
-    else:
-        assert calls["n"] > 0
     if case != "changed-layout":
         assert not seen, "unchanged verified vectors must be reused"
         metrics = result['metrics']
@@ -124,7 +87,8 @@ def test_a_rebuild_reuses_only_verified_inference(tmp_path, case):
     conn = connections.open_db(cfg.index_path)
     try:
         assert metadata.get_meta(conn, "schema_version") == str(schema.SCHEMA_VERSION)
-        assert metadata.get_meta(conn, "facet_contract_version") == current_facets
+        assert metadata.get_meta(conn, "facet_contract_version") is None
+        assert metadata.get_meta(conn, "facet_semantic_sha256") is None
         current = {tuple(row) for row in conn.execute(
             f"SELECT {revision_columns} FROM chunks WHERE memory_id IS NULL")}
     finally:

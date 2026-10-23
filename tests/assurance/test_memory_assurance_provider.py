@@ -157,7 +157,6 @@ def _connection_with_record(
         content=_ASSURANCE_CONTENT,
         origin=Origin.AUTHORED,
         origin_subtype="test",
-        content_types=["mechanism"],
         created_at=now,
         updated_at=now,
         metadata=metadata or {},
@@ -528,7 +527,7 @@ def test_memory_lifecycle_validator_faults_citation_history_drift(drift) -> None
     now = datetime(2026, 8, 14, 12, tzinfo=UTC)
     record = MemoryRecord(
         id=_ASSURANCE_ID, content=_ASSURANCE_CONTENT,
-        origin=Origin.AUTHORED, origin_subtype='test', content_types=['mechanism'],
+        origin=Origin.AUTHORED, origin_subtype='test',
         created_at=now, updated_at=now, metadata={},
     )
     cited = make_record('The cited claim.')
@@ -558,19 +557,15 @@ def test_memory_lifecycle_validator_faults_citation_history_drift(drift) -> None
     connection.close()
 
 
-@pytest.mark.parametrize('operation', ['classify', 'upsert', 'links'])
+@pytest.mark.parametrize('operation', ['upsert', 'links'])
 def test_an_obligation_naming_no_record_is_a_projection_fault(operation) -> None:
     """Refreshing a present identity is valid; an orphan still reports drift."""
     from daecore.memory.assurance_provider import inspect_memory_connection
 
     connection = _connection_with_record()
     connection.execute(
-        "INSERT INTO projection_outbox(record_id, op, enqueued_at, incarnation_id, content_revision) "
-        "SELECT id, ?, '2026-08-14T12:00:00Z', "
-        "CASE WHEN ?='classify' THEN incarnation_id END, "
-        "CASE WHEN ?='classify' THEN correction_revision_identity END "
-        "FROM records WHERE id=?",
-        (operation, operation, operation, _ASSURANCE_ID),
+        "INSERT INTO projection_outbox(record_id, op, enqueued_at) VALUES (?, ?, '2026-08-14T12:00:00Z')",
+        (_ASSURANCE_ID, operation),
     )
     healthy = inspect_memory_connection(
         connection, record_count=1, projection_outbox_count=1,

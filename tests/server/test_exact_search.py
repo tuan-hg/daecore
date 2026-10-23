@@ -1,7 +1,7 @@
 """Complete walks exercise shared frontiers and delivered-prefix continuations."""
 import re
 from contextlib import contextmanager
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,6 +12,7 @@ from daecore.server.reads.browse import browse_projection, browse_request
 from daecore.server.reads.exact import PageLimits, continuation_for, fetch_stats, read_exact_page
 from daecore.server.reads.pagination import PageError
 from daecore.server.scoping import CorpusWorkspaceSelection
+from tests._helpers.labels import CONTRACT, label, put_label
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.retrieval.test_unique_text_ranking import _put
 
@@ -27,8 +28,10 @@ def words(raw):
 
 
 @pytest.fixture
-def exact_population(native_text_searcher, tmp_path):
+def exact_population(native_text_searcher, tmp_path, monkeypatch):
     backend = SqlcipherBackend(tmp_path / 'memory', b'e' * 32)
+    backend._connection()
+    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
     policy = {'consent': {}, 'registry': {'workspaces': []}}
     dependencies = dict(searcher=native_text_searcher, memory_backend=backend,
                         selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: policy)
@@ -264,7 +267,7 @@ def test_unrestricted_literal_candidates_still_have_bounded_progress(exact_popul
     assert empty and seen == ['ﬃ_', 'ﬃ_']
 
 
-def test_a_reclassified_record_restarts_the_cursor_but_a_longer_page_does_not(exact_population):
+def test_a_new_label_restarts_the_cursor_but_a_longer_page_does_not(exact_population):
     _, backend, deps = exact_population
     records = [make_record(f'anchor item {index}') for index in range(3)]
     commit_test_records(backend, records)
@@ -274,9 +277,10 @@ def test_a_reclassified_record_restarts_the_cursor_but_a_longer_page_does_not(ex
     rest = read_exact_page(browse, **deps, cursor=continuation_for(first.prefix()), limits=PageLimits(2))
     assert len(rest.matches) == 2
     query_revision, record_revision = backend.query_revision(), backend.record_revision()
-    commit_test_records(backend, [replace(records[0], content_types=['decision'])])
-    assert backend.query_revision() == query_revision and backend.record_revision() > record_revision
-    # Items show stored classification, so a reclassified population restarts.
+    put_label(backend, records[0], label('decision'))
+    assert backend.query_revision() == query_revision and backend.record_revision() == record_revision
+    assert backend.label_revision() > 0
+    # A new label changes displayed facts without changing records or recall eligibility.
     with pytest.raises(PageError) as error:
         read_exact_page(browse, **deps, cursor=continuation_for(first.prefix()))
     assert error.value.code == 'cursor_stale'

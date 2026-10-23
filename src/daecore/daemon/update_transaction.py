@@ -491,11 +491,10 @@ def _capture_preimage(config, request, directory, state, fence, *, next_phase) -
     crashpoint("update-checkpoint-sealed")
 
 
-def _converge_data(config, fence, checkpoint: str) -> dict:
+def _converge_data(config, fence) -> dict:
     from daecore import term
-    from daecore.daemon import classifier_transition
-    from daecore.memory import reclassification
     from daecore.memory.index_projection import converge_projection
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.reconcile import plan_current, stored_fingerprints_for
     from daecore.retrieval.embedders import make_embedder
     from daecore.retrieval.rebuild import rebuild_in_maintenance
@@ -511,7 +510,7 @@ def _converge_data(config, fence, checkpoint: str) -> dict:
         with measure_update_step('index_rebuild', update_id=update_id):
             rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
     seen = set()
-    while rules := plan_current(config, verify_stamps=True):
+    while rules := plan_current(config):
         signature = _sha(stored_fingerprints_for(config))
         if signature in seen:
             raise RuntimeError("normal update data migration made no progress")
@@ -521,31 +520,13 @@ def _converge_data(config, fence, checkpoint: str) -> dict:
             _progress_stage("Rebuilding the search index")
             with measure_update_step('index_rebuild', update_id=update_id):
                 rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
-        elif command == ("memory", "reclassify"):
-            _progress_stage("Updating memory and document classifications")
-            transition = reclassification.owed_classifier_transition(config)
-            if transition is None:
-                raise RuntimeError("classifier drift has no applicable transition")
-            flow_context = (
-                term.ChildFlow(stream=sys.stdout)
-                if sys.stdout.isatty() and term.use_color(sys.stdout) and term.use_unicode(sys.stdout)
-                else contextlib.nullcontext(classifier_transition.RecoveryFlow())
-            )
-            with flow_context as flow, measure_update_step('reclassify', update_id=update_id):
-                result = classifier_transition.execute_classifier_transition(
-                    config,
-                    transition=transition,
-                    operation_type=OPERATION,
-                    flow=flow,
-                    stream=sys.stdout,
-                    fence=fence,
-                    checkpoint=checkpoint,
-                )
-            if result != classifier_transition.ClassifierTransitionStatus.COMPLETED:
-                raise RuntimeError("classifier transition did not complete")
         else:
             raise RuntimeError(f"update has no owned implementation for migration {command}")
-    store = reclassification.existing_transition_store(config)
+    try:
+        # A corpus-only installation never gains a phantom memory authority.
+        store = MemoryStore(config, create=False)
+    except StoreNotProvisionedError:
+        store = None
     try:
         if (
             not index_exists(config.index_path)
@@ -571,7 +552,7 @@ def _converge_data(config, fence, checkpoint: str) -> dict:
                 on_progress=lambda done: progress.set_note(f"{term.count(done, 'change')} applied"),
             )
         _progress_stage("Verifying the rebuilt data")
-        if plan_current(config, verify_stamps=True):
+        if plan_current(config):
             raise RuntimeError("data drift remains after projection convergence")
         return result
     finally:
@@ -676,7 +657,7 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
         state["models_reused"] = reused
         _write(directory / "state.json", state)
     with measure_update_step('data', update_id=request['id']):
-        state["projection"] = _converge_data(config, fence, state["checkpoint"]["checkpoint_id"])
+        state["projection"] = _converge_data(config, fence)
     crashpoint("update-projection-converged")
     _progress_stage("Activating the new version")
     with measure_update_step('activation', update_id=request['id']):
@@ -850,7 +831,7 @@ def _verify_candidate(
         # Data convergence ends by reading the plan back. In that same process
         # and fence, activation changes no stored data and the candidate's
         # pending profile is the one activated, so the plan cannot differ.
-        if not plan_read_back and plan_current(config, verify_stamps=True):
+        if not plan_read_back and plan_current(config):
             raise RuntimeError("selected candidate still owes a data migration")
 
 

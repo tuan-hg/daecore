@@ -105,9 +105,6 @@ class NativeImportReport:
     pending_removal_sources: set[Path] = field(default_factory=set)
     transient_unavailable_sources: int = 0
     errors: list[str] = field(default_factory=list)
-    # Passages the classifier could not stamp during the pass, handed to the
-    # durable background classification stage that retries them.
-    classification_deferred: int = 0
     # Telemetry only: files replayed with every chunk byte-unchanged, and the
     # milliseconds spent per stage (read, parse, compare, classify, write).
     # Neither value changes any import decision.

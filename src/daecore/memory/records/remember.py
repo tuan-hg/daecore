@@ -15,27 +15,12 @@ class RememberDisposition(str, Enum):
     REAFFIRMED = "reaffirmed"
 
 
-class ClassificationState(str, Enum):
-    """Classifier readiness of the retained record, derived at commit time.
-
-    ``COMPLETE`` means the record carries a complete attributable stamp;
-    ``PENDING`` means a durable classification stage is queued for it;
-    ``UNAVAILABLE`` means it has neither, so only ``daecore memory
-    reclassify`` can stamp it.
-    """
-
-    COMPLETE = "complete"
-    PENDING = "pending"
-    UNAVAILABLE = "unavailable"
-
-
 @dataclass(frozen=True)
 class RememberWriteResult:
     """One successful durable remember outcome for every caller and renderer."""
 
     record: MemoryRecord
     disposition: RememberDisposition
-    classification: ClassificationState
     warnings: tuple[str, ...] = ()
     similar_memory_id: str | None = None
     # The closest current memories, nearest first, as read under the writer
@@ -61,7 +46,6 @@ class RememberWriteResult:
             "disposition": self.disposition.value,
             "workspace_id": self.record.workspace_id,
             "origin_subtype": self.record.origin_subtype,
-            "classification": self.classification.value,
             "warnings": list(self.warnings),
         }
         if self.similar_memory_id is not None:
@@ -69,4 +53,4 @@ class RememberWriteResult:
         return payload
 
 
-__all__ = ["ClassificationState", "RememberDisposition", "RememberWriteResult"]
+__all__ = ["RememberDisposition", "RememberWriteResult"]

@@ -1,10 +1,19 @@
-"""Terminal adapter for classifier-transition recovery."""
+"""Label owed memories and documents in the foreground.
+
+The daemon's labeler does this work in the background. This command runs the
+same batches here until nothing owed is due; while the daemon holds the
+labeling lease, it shows the daemon's progress instead of labeling twice.
+Interrupting it keeps every label already stored.
+"""
 
 from __future__ import annotations
 
 import sys
+import time
 
-RECLASSIFY_RESULT_SCHEMA_VERSION = 1
+RECLASSIFY_RESULT_SCHEMA_VERSION = 2
+# How often owed work is counted again while labeling or waiting.
+_COUNT_SECONDS = 2.0
 
 
 def _emit_error(message: str, *, code: str, json_mode: bool, **details) -> None:
@@ -19,183 +28,150 @@ def _emit_error(message: str, *, code: str, json_mode: bool, **details) -> None:
         )
 
 
+def _owed_payload(owed) -> dict:
+    return {
+        'memories': owed.memories,
+        'passages': owed.passages,
+        'inputs': owed.inputs,
+        'retrying': owed.retrying,
+        'due': owed.due,
+    }
+
+
+def _owed_text(owed, term) -> str:
+    memories = term.count(owed.memories, 'memory', 'memories')
+    if owed.passages is None:
+        return f'{memories}; documents could not be counted'
+    text = (f"{memories}, {term.count(owed.passages, 'document passage')} "
+            f"({term.count(owed.inputs, 'distinct text')})")
+    if owed.retrying:
+        text += f"; {owed.retrying} waiting to retry after a failure"
+    return text
+
+
 def cmd_reclassify(args) -> int:
-    """Preview or resume one classifier obligation owned by memory."""
+    """Label everything owed now, or report what is owed with ``--dry-run``."""
     from daecore import exit_codes, term
-    from daecore._exclusive_lock import lock_fault
     from daecore.cli import machine
     from daecore.config import load_config
-    from daecore.daemon.classifier_transition import (
-        execute_classifier_transition,
-        preview_classifier_transition,
+    from daecore.daemon.labeler import (
+        Labeler,
+        LabelingDeferred,
+        LabelingUnavailable,
+        labeling_lease,
     )
-    from daecore.memory.reclassification import (
-        classifier_transition_payload,
-        owed_classifier_transition,
-    )
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
     json_mode = bool(getattr(args, 'json', False))
     dry_run = bool(getattr(args, 'dry_run', False))
     stream = sys.stderr if json_mode else sys.stdout
+
+    def refuse(label: str, exc: BaseException, code: str) -> int:
+        term.step('fail', label, detail=str(exc), stream=sys.stderr)
+        _emit_error(str(exc), code=code, json_mode=json_mode)
+        return exit_codes.FAILED
+
     try:
         config = load_config()
         from daecore.inference.memory_budget import pin_gpu_reserve_mb
 
         pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
-        transition = owed_classifier_transition(config)
-    except KeyboardInterrupt:
-        message = 'classifier transition preflight was interrupted; nothing was changed'
-        term.aborted(message, stream=sys.stderr)
-        _emit_error(
-            message,
-            code='reclassify.interrupted',
-            json_mode=json_mode,
-        )
-        return exit_codes.INTERRUPTED
-    except Exception as exc:  # noqa: BLE001 -- contracted recovery boundary
-        term.step(
-            'fail',
-            'Classifier transition journal unavailable',
-            detail=str(exc),
-            stream=sys.stderr,
-        )
-        _emit_error(
-            str(exc),
-            code='reclassify.preflight_failed',
-            json_mode=json_mode,
-        )
-        return exit_codes.FAILED
-
-    if transition is None:
-        message = 'no classifier transition is owed by current store and index state'
-        term.step('fail', 'Reclassification refused', detail=message, stream=sys.stderr)
-        _emit_error(
-            message,
-            code='reclassify.not_owed',
-            json_mode=json_mode,
-        )
-        return exit_codes.FAILED
-
-    if dry_run:
-        try:
-            preview = preview_classifier_transition(config, transition)
-        except KeyboardInterrupt:
-            message = 'classifier transition preview was interrupted; nothing was changed'
-            term.aborted(message, stream=sys.stderr)
-            _emit_error(
-                message,
-                code='reclassify.interrupted',
-                json_mode=json_mode,
-            )
-            return exit_codes.INTERRUPTED
-        except Exception as exc:  # noqa: BLE001 -- contracted preview boundary
-            term.step(
-                'fail',
-                'Classifier transition preview failed',
-                detail=str(exc),
-                stream=sys.stderr,
-            )
-            _emit_error(
-                str(exc),
-                code='reclassify.preview_failed',
-                json_mode=json_mode,
-            )
-            return exit_codes.FAILED
-        if json_mode:
-            machine.emit_success(
-                preview,
-                schema_version=RECLASSIFY_RESULT_SCHEMA_VERSION,
-            )
-        else:
-            term.summary(
-                f"Owed classifier work "
-                f"{preview['current_version'] or '(unanchored)'} → "
-                f"{preview['target_version']}: "
-                f"{term.count(preview['memory_records'], 'memory', 'memories')}, "
-                f"{term.count(preview['corpus_rows'], 'chunk')}, "
-                f"{preview['held_records']} held, "
-                f"{preview['records_requiring_hold']} would be held; "
-                'dry-run resumable',
-                stream=sys.stdout,
-            )
-        return exit_codes.OK
-
-    try:
-        with term.lifecycle(f'Reclassifying stored memory with classifier {transition.target_version}',
-                            stream=stream) as flow:
-            flow.stage(
-                'resolved',
-                'Resolving reclassification request',
-                detail='journaled installation-wide transition',
-            )
-            code = execute_classifier_transition(
-                config,
-                transition,
-                flow=flow,
-                stream=stream,
-            )
-            if not flow.finished:
-                flow.finish(
-                    'complete'
-                    if code == exit_codes.OK
-                    else 'interrupted'
-                    if code == exit_codes.INTERRUPTED
-                    else 'failed',
-                    detail='reclassification did not reach a verified receipt',
+        if dry_run:
+            try:
+                existing = MemoryStore(config, create=False, recovery_ro=True)
+            except StoreNotProvisionedError:
+                existing = None
+            try:
+                owed = Labeler(config, None, existing.backend if existing else None).owed()
+            finally:
+                if existing is not None:
+                    existing.close()
+            if json_mode:
+                machine.emit_success(
+                    {'disposition': 'preview', 'labeled': 0, 'owed': _owed_payload(owed), 'dry_run': True},
+                    schema_version=RECLASSIFY_RESULT_SCHEMA_VERSION,
                 )
+            else:
+                term.summary(f'Owed labels: {_owed_text(owed, term)}', ok=None if owed.due else True,
+                             stream=sys.stdout)
+            return exit_codes.OK
+        # Labels live in the canonical store, so a first run provisions it.
+        store = MemoryStore(config)
+    except LabelingUnavailable as exc:
+        return refuse('Labeling unavailable', exc, 'reclassify.unavailable')
     except KeyboardInterrupt:
-        message = (
-            'classifier transition was interrupted; inspect status before '
-            'retrying the still-owed transition'
-        )
+        message = 'labeling was interrupted before it started; nothing was changed'
         term.aborted(message, stream=sys.stderr)
-        _emit_error(
-            message,
-            code='reclassify.interrupted',
-            json_mode=json_mode,
-            journal_id=transition.journal_id,
-        )
+        _emit_error(message, code='reclassify.interrupted', json_mode=json_mode)
         return exit_codes.INTERRUPTED
     except Exception as exc:  # noqa: BLE001 -- contracted command boundary
-        if lock_fault(exc) is not None:
-            raise  # A lock fault is the operator's to repair; the command boundary reports it.
-        term.step(
-            'fail',
-            'Memory reclassification refused',
-            detail=str(exc),
-            stream=sys.stderr,
-        )
-        term.fix_hint('daecore status', stream=sys.stderr)
-        _emit_error(
-            str(exc),
-            code='reclassify.failed',
-            json_mode=json_mode,
-            journal_id=transition.journal_id,
-        )
-        return exit_codes.FAILED
+        return refuse('Labeling could not start', exc, 'reclassify.preflight_failed')
 
+    labeler = Labeler(config, store, store.backend.projection_worker_backend())
+    labeled = 0
+    try:
+        start = labeler.owed()
+        owed = start
+        total = start.due or 0
+        with term.Progress('Labeling memories and documents', total, stream=stream) as bar:
+            counted_at = time.monotonic()
+            while True:
+                with labeling_lease() as held:
+                    if held:
+                        bar.set_note('')
+                        while (batch := labeler.label_batch()).planned:
+                            labeled += batch.labeled
+                            if time.monotonic() - counted_at >= _COUNT_SECONDS:
+                                owed, counted_at = labeler.owed(), time.monotonic()
+                                bar.update(max(0, total - (owed.due or 0)))
+                        owed = labeler.owed()
+                        break
+                if not owed.due:
+                    break
+                # The daemon holds the lease: show its progress until nothing is due.
+                bar.set_note('labeling continues in the background')
+                time.sleep(_COUNT_SECONDS)
+                owed, counted_at = labeler.owed(), time.monotonic()
+                bar.update(max(0, total - (owed.due or 0)))
+            bar.update(total)
+    except LabelingUnavailable as exc:
+        return refuse('Labeling unavailable', exc, 'reclassify.unavailable')
+    except LabelingDeferred as exc:
+        term.step('warn', 'Labeling paused', detail=f'{exc}; the rest stays owed', stream=sys.stderr)
+        term.fix_hint('daecore memory reclassify', stream=sys.stderr)
+        _emit_error(str(exc), code='reclassify.deferred', json_mode=json_mode, labeled=labeled)
+        return exit_codes.PARTIAL
+    except KeyboardInterrupt:
+        message = 'labeling was interrupted; labels already stored are kept and the rest stays owed'
+        term.aborted(message, stream=sys.stderr)
+        _emit_error(message, code='reclassify.interrupted', json_mode=json_mode, labeled=labeled)
+        return exit_codes.INTERRUPTED
+    except Exception as exc:  # noqa: BLE001 -- contracted command boundary
+        term.fix_hint('daecore status', stream=sys.stderr)
+        return refuse('Labeling failed', exc, 'reclassify.failed')
+    finally:
+        try:
+            labeler.close()
+        finally:
+            store.close()
+
+    complete = owed.inputs == 0
     if json_mode:
-        completed = code == exit_codes.OK
-        payload = classifier_transition_payload(
-            transition,
-            disposition='completed' if completed else 'incomplete',
-            transition_state='complete' if completed else 'owed',
-            dry_run=False,
-            resumable=not completed,
+        machine.emit_success(
+            {
+                'disposition': 'labeled' if complete else 'incomplete',
+                'labeled': labeled,
+                'owed': _owed_payload(owed),
+                'dry_run': False,
+            },
+            schema_version=RECLASSIFY_RESULT_SCHEMA_VERSION,
         )
-        if code == exit_codes.OK:
-            machine.emit_success(
-                payload,
-                schema_version=RECLASSIFY_RESULT_SCHEMA_VERSION,
-            )
-        else:
-            machine.emit_error(
-                'classifier transition did not complete',
-                schema_version=RECLASSIFY_RESULT_SCHEMA_VERSION,
-                code='reclassify.incomplete',
-                **payload,
-            )
-    return code
+    elif complete:
+        term.summary(f"Labeled {term.count(labeled, 'text')}; nothing is owed", stream=sys.stdout)
+    else:
+        term.summary(f"Labeled {term.count(labeled, 'text')}; still owed: {_owed_text(owed, term)}",
+                     ok=None, stream=sys.stdout)
+    return exit_codes.OK if complete else exit_codes.PARTIAL
 
 
 __all__ = ["RECLASSIFY_RESULT_SCHEMA_VERSION", "cmd_reclassify"]

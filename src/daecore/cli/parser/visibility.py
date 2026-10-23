@@ -29,13 +29,12 @@ class CommandSurfaceError(RuntimeError):
 
 class VisibilityClass(str, Enum):
     OPERATOR = 'operator'
-    DEV_ONLY = 'dev_only'
     INTERNAL = 'internal'
 
 
 # Surface taxonomy: a small operator core stays top-level; the long tail nests
-# under noun groups. DEV_ONLY gates dev machinery out of default help (it still
-# runs; shown with --help --all). Every registered name needs a row —
+# under noun groups. Internal commands stay callable but hidden from help.
+# Every registered name needs a row —
 # there is no default class.
 _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
     # Indexing & workspace intake
@@ -83,7 +82,7 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'restore': VisibilityClass.INTERNAL,
     'send': VisibilityClass.OPERATOR,
     'receive': VisibilityClass.OPERATOR,
-    'reclassify': VisibilityClass.DEV_ONLY,
+    'reclassify': VisibilityClass.OPERATOR,
     'revert': VisibilityClass.OPERATOR,
 }
 
@@ -145,12 +144,6 @@ _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
         owner='cli/commands/update.py',
         evidence="'_drift-plan'",
     ),
-    'memory reclassify': RecoveryDisclosure(
-        DiscoveryKind.FINDING,
-        'Classifier drift findings print the exact journal recovery command.',
-        owner='reconcile.py',
-        evidence="command=['memory', 'reclassify']",
-    ),
     'relocate': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'Every filesystem-safety refusal that establishes the need prints the '
@@ -185,10 +178,7 @@ def classification_for(
 
 def _is_visible(
     name: str,
-    show_dev: bool,
     visibility: Mapping[str, VisibilityClass],
 ) -> bool:
     classification = classification_for(name, visibility)
-    return classification is VisibilityClass.OPERATOR or (
-        show_dev and classification is VisibilityClass.DEV_ONLY
-    )
+    return classification is VisibilityClass.OPERATOR

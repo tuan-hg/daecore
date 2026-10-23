@@ -1,7 +1,7 @@
-"""RAM-aware ingest governor: shrink/pace under pressure, no-op with headroom.
+"""RAM-aware ingest governor: shrink under pressure, no-op with headroom.
 
-`IngestRamGovernor` throttles the embed (batch resize) and classify (pace-only)
-forward-pass spike to keep system RAM under a soft cap on small machines. These
+`IngestRamGovernor` throttles the embed forward-pass spike by resizing the
+batch to keep system RAM under a soft cap on small machines. These
 tests inject a scripted RAM% probe so the pressure behavior is deterministic and
 the embedding model is never loaded; `sleep_s=0` keeps them fast.
 """
@@ -17,19 +17,6 @@ def _const(pct):
     return lambda: float(pct)
 
 
-def _scripted(seq):
-    """Probe returning each value in `seq` in turn, holding the last forever."""
-    values = [float(v) for v in seq]
-    box = {'i': 0}
-
-    def _fn():
-        i = min(box['i'], len(values) - 1)
-        box['i'] += 1
-        return values[i]
-
-    return _fn
-
-
 class GovernorDisabledTests:
     def test_disabled_when_cap_out_of_range(self):
         for cap in (0, 100, -5, 150):
@@ -38,7 +25,6 @@ class GovernorDisabledTests:
             # Disabled -> always the full batch, never throttles, never raises.
             assert g.before_batch() == 64
             assert g.batch_size == 64
-            g.pace()
 
     def test_disabled_when_no_psutil(self):
         # No optional psutil library disables the default probe.
@@ -46,7 +32,6 @@ class GovernorDisabledTests:
             g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=None, sleep_s=0)
         assert not g.enabled
         assert g.before_batch() == 64
-        g.pace()
 
 
 class GovernorThrottleTests:
@@ -92,23 +77,6 @@ class GovernorThrottleTests:
         assert g.before_batch() == 64  # falls through, no crash
         assert not g.enabled, 'a failing probe disables the governor'
 
-    def test_pace_yields_then_returns(self):
-        # Two pressured reads then relief: pace must loop-then-return, not hang.
-        notes = []
-        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_scripted([95, 95, 50]),
-                               max_waits=5, sleep_s=0, note_fn=notes.append)
-        g.pace()
-        assert any('throttling' in n for n in notes)
-        assert notes[-1] == '', 'relief must clear the throttle note'
-        assert g.enabled
-
-    def test_pace_does_not_resize(self):
-        g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(95),
-                               max_waits=3, sleep_s=0)
-        before = g.batch_size
-        g.pace()
-        assert g.batch_size == before, 'pace must never resize the batch'
-
 
 class GovernorNoteTests:
     """The throttle status is pushed to a note sink (the live bar line), never
@@ -137,7 +105,6 @@ class GovernorNoteTests:
         g = IngestRamGovernor(64, cap_pct=90, ram_pct_fn=_const(99),
                                max_waits=2, sleep_s=0)
         assert g.before_batch() < 64  # throttles, no crash
-        g.pace()
 
 
 class GovernorFreezeGuardTests:
@@ -181,34 +148,3 @@ class GovernorFreezeGuardTests:
             for _ in range(5):                    # spin at the floor
                 g.before_batch()
             assert gc_collect.call_count == calls_at_floor, 'gc.collect must not re-run once pinned at the floor'
-
-    def test_classification_collects_once_until_pressure_recedes(self):
-        import gc
-
-        pressure = [96.0]
-        collections = []
-        governor = IngestRamGovernor(64, cap_pct=95, ram_pct_fn=lambda: pressure[0],
-                                     max_waits=3, sleep_s=0)
-
-        def observed(phase, info):
-            if phase == 'stop' and info['generation'] == 2:
-                collections.append(info['collected'])
-
-        gc.callbacks.append(observed)
-        try:
-            for _ in range(5):
-                governor.pace()
-            assert len(collections) == 1
-            pressure[0] = 94.0  # Minor fluctuation is not recovery.
-            governor.pace()
-            pressure[0] = 96.0
-            governor.pace()
-            assert len(collections) == 1
-            pressure[0] = 80.0
-            governor.pace()
-            pressure[0] = 96.0
-            governor.pace()
-            assert len(collections) == 2
-            assert governor.batch_size == 64
-        finally:
-            gc.callbacks.remove(observed)

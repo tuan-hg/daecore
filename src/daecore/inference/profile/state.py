@@ -218,7 +218,7 @@ def _validate(payload: object) -> ProfileRecord:
     roles = payload["roles"]
     expected_roles = {role.value for role in ModelRole}
     if not isinstance(roles, dict) or set(roles) != expected_roles:
-        raise ValueError("roles must cover exactly the five model placements")
+        raise ValueError("roles must cover exactly the registered model placements")
     for role, entry in roles.items():
         if not isinstance(entry, dict) or set(entry) != {"provider", "realization"}:
             raise ValueError(f"roles[{role}] must carry provider and realization")

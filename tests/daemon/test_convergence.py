@@ -3,9 +3,8 @@
 Drives the real snapshot file under a tmp ``DAECORE_HOME``; only the
 external collaborators (``plan_drift``, ``update_in_flight``) are faked.
 Covers: the cheap snapshot gate, the missing-snapshot live re-plan,
-defer-to-update, operator-only surfacing of a pending plan, the axis rule
-that keeps an index-only snapshot from masking classifier drift, and the
-removal of every in-daemon execution and retry seam.
+defer-to-update, operator-only surfacing of a pending plan, and the removal
+of every in-daemon execution and retry seam.
 """
 from __future__ import annotations
 
@@ -34,11 +33,11 @@ def home(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _write_drift(rules, *, axes_probed=("schema_version", "embedder_model", "classifier_version")):
+def _write_drift(rules):
     """Seed the boot detection snapshot — the pass's cheap gate."""
     write_snapshot(DriftSnapshot(
         captured_at="2026-07-12T00:00:00+00:00", source="daemon",
-        drifted_rules=tuple(rules), axes_probed=tuple(axes_probed),
+        drifted_rules=tuple(rules),
     ), drift_state_path())
 
 
@@ -87,22 +86,21 @@ def test_missing_snapshot_with_eligible_artifacts_replans_not_clean(home, monkey
     # drift but failed to PERSIST it (an os.replace over a reader-held file can
     # fail on Windows), and every consumer reads the snapshot from disk. Trusting
     # absence as "clean" would announce drift yet silently stop reporting it.
-    # With artifacts present (eligible rules), the pass falls through to the
+    # With an index present (eligible rules), the pass falls through to the
     # authoritative live re-plan and keeps the owed migration visible.
     import daecore.reconcile as reconcile_mod
 
-    monkeypatch.setattr(reconcile_mod, 'subjects_on_disk', lambda _config: frozenset({'store'}))
     monkeypatch.setattr(
         reconcile_mod, 'eligible_rules',
-        lambda _config, _rules=None: (_RULES_BY_NAME['classifier'],),  # artifacts present
+        lambda _config, _rules=None: (_RULES_BY_NAME['schema'],),  # index present
     )
     res = cv.run_convergence_pass(
         config=argparse.Namespace(),
-        plan_drift=_plan('classifier'),
+        plan_drift=_plan('schema'),
         update_in_flight=lambda: False,
     )
     assert res.status == "pending"
-    assert res.pending == ("classifier",)
+    assert res.pending == ("schema",)
 
 
 def test_missing_snapshot_no_artifacts_stays_clean(home, monkeypatch):
@@ -111,10 +109,10 @@ def test_missing_snapshot_no_artifacts_stays_clean(home, monkeypatch):
     # re-plan / store unseal on a genuinely uninstalled home.
     import daecore.reconcile as reconcile_mod
 
-    monkeypatch.setattr(reconcile_mod, 'subjects_on_disk', lambda _config: frozenset())
+    monkeypatch.setattr(reconcile_mod, 'eligible_rules', lambda _config, _rules=None: ())
     res = cv.run_convergence_pass(
         config=argparse.Namespace(),
-        plan_drift=_plan('classifier'),
+        plan_drift=_plan('schema'),
         update_in_flight=lambda: False,
     )
     assert res.status == "clean"
@@ -134,12 +132,11 @@ def test_capture_emits_write_failed_event_when_drift_persist_fails(home, monkeyp
     fake = ReconcileRule(
         name='schema', meta_key='schema_version',
         package_fp=lambda config=None: 'pkg', command=['refresh', '--all'],
-        order=0, subject='index',
     )
     monkeypatch.setattr(reconcile_mod, 'eligible_rules', lambda _c, _rules=None: (fake,))
     monkeypatch.setattr(
         reconcile_mod, 'index_fingerprints',
-        lambda _c: ({'schema_version': None, 'embedder_model': None}, None, False),
+        lambda _c: ({'schema_version': None, 'embedder_fingerprint': None}, False),
     )
     monkeypatch.setattr(reconcile_mod, 'package_fingerprints', lambda _r, _c=None: {})
     monkeypatch.setattr(
@@ -149,9 +146,7 @@ def test_capture_emits_write_failed_event_when_drift_persist_fails(home, monkeyp
     # The persist fails — the exact fault the finding is about.
     monkeypatch.setattr(ds, 'write_snapshot', lambda snapshot, path=None: False)
 
-    snap = ds.capture(
-        argparse.Namespace(), source='daemon', include_store_axis=False, environ={},
-    )
+    snap = ds.capture(argparse.Namespace(), source='daemon', environ={})
 
     assert snap is not None and snap.drifted_rules == ('schema',)
     kinds = [e['kind'] for e in _events()]
@@ -176,14 +171,14 @@ def test_pending_plan_surfaces_operator_only_event(home):
     _write_drift(["schema"])
     res = cv.run_convergence_pass(
         config=argparse.Namespace(),
-        plan_drift=_plan("schema", "classifier"),
+        plan_drift=_plan("schema", "embedder"),
         update_in_flight=lambda: False,
     )
     assert res.status == "pending"
-    assert res.pending == ("schema", "classifier")
+    assert res.pending == ("schema", "embedder")
     deferred = [e for e in _events() if e["kind"] == "reconcile.deferred"]
     assert deferred and deferred[-1]["reason"] == "operator-only"
-    assert deferred[-1]["rules"] == ["schema", "classifier"]
+    assert deferred[-1]["rules"] == ["schema", "embedder"]
 
 
 def test_unchanged_pending_plan_is_returned_but_not_re_recorded(home):
@@ -208,14 +203,14 @@ def test_unchanged_pending_plan_is_returned_but_not_re_recorded(home):
     assert len(deferred) == 1  # the repeat added nothing
     changed = cv.run_convergence_pass(
         config=argparse.Namespace(),
-        plan_drift=_plan("schema", "classifier"),
+        plan_drift=_plan("schema", "embedder"),
         update_in_flight=lambda: False,
         previous_pending=repeat.pending,
     )
-    assert changed.pending == ("schema", "classifier")
+    assert changed.pending == ("schema", "embedder")
     deferred = [e for e in _events() if e["kind"] == "reconcile.deferred"]
     assert len(deferred) == 2
-    assert deferred[-1]["rules"] == ["schema", "classifier"]
+    assert deferred[-1]["rules"] == ["schema", "embedder"]
 
 
 def test_converged_rule_drops_out_of_the_live_plan(home):
@@ -232,21 +227,7 @@ def test_converged_rule_drops_out_of_the_live_plan(home):
     assert res.pending == ()
 
 
-def test_index_only_snapshot_does_not_mask_classifier_drift(home):
-    # A CLI-preamble snapshot never probes the classifier axis, so its empty
-    # drift list cannot vouch for the store side; the pass must fall through
-    # to the live re-plan.
-    _write_drift((), axes_probed=("schema_version", "embedder_model"))
-    res = cv.run_convergence_pass(
-        config=argparse.Namespace(),
-        plan_drift=_plan("classifier"),
-        update_in_flight=lambda: False,
-    )
-    assert res.status == "pending"
-    assert res.pending == ("classifier",)
-
-
-def test_full_snapshot_with_no_drift_stays_the_cheap_gate(home):
+def test_a_snapshot_with_no_drift_stays_the_cheap_gate(home):
     _write_drift(())
     plans = []
     res = cv.run_convergence_pass(

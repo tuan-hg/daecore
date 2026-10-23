@@ -1,4 +1,4 @@
-"""Corpus chunk facet columns and schema-contract coverage.
+"""Corpus input digests and schema-contract coverage.
 
 The chunks table is a rebuild-only corpus index (no in-place ALTER migration).
 ``init_schema`` accepts only the current layout and refuses mismatches without
@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from daecore.classifier_inputs import input_digest
 from daecore.config import SourceConfig
 from daecore.retrieval.projection import CorpusProjector
 from daecore.storage.index import chunk_projection, connections, errors, metadata, profiles, schema
@@ -49,18 +50,6 @@ _DIM = 4
 _TEST_KEY = b'k' * 32
 
 
-@pytest.mark.parametrize('raw', [None, '', 'not-json', '[]', '{"trap":true}', '{"trap":"0.9"}',
-                                  '{"trap":null}', '{"trap":NaN}', '{"trap":Infinity}',
-                                  '{"trap":-0.1}', '{"trap":1.1}', '{"trap":0.9,"decision":{}}'])
-def test_damaged_stored_probabilities_never_become_classifier_scores(raw):
-    assert chunk_projection.decode_posteriors(raw) == {}
-
-
-def test_stored_probability_boundaries_and_complete_maps_stay_usable():
-    assert chunk_projection.decode_posteriors('{"trap":0,"decision":1,"mechanism":0.5}') == {
-        'trap': 0.0, 'decision': 1.0, 'mechanism': 0.5}
-
-
 def _embedding():
     return [0.1, 0.2, 0.3, 0.4]
 
@@ -75,8 +64,7 @@ def _chunk(content='facet content', **facets):
         'type': 'TRAP',
         'title': None,
         'workspace_id': 'ws-test',
-        'content_type': 'observation',
-        'content_types': ['observation'],
+        'classifier_input_digest': input_digest(content),
     }
     base.update(facets)
     return base
@@ -92,7 +80,7 @@ def _project(chunks):
     return chunks
 
 
-class ChunksFacetSchemaTests:
+class ChunksInputSchemaTests:
     def setup_method(self):
         self.conn = connections.open_db(self.db_path, encryption_key=_TEST_KEY)
         chunk_projection.init_schema(self.conn, embed_dim=_DIM)
@@ -111,8 +99,11 @@ class ChunksFacetSchemaTests:
         )
         return chunk
 
-    def test_init_schema_creates_facet_columns(self):
-        assert FACET_COLUMNS.issubset(self._columns())
+    def test_inputs_replace_labels_on_chunks_and_parents(self):
+        for table in ('chunks', 'chunk_parents'):
+            columns = {row[1] for row in self.conn.execute(f'PRAGMA table_info({table})')}
+            assert 'classifier_input_digest' in columns
+            assert not FACET_COLUMNS & columns
 
     def test_init_schema_creates_corpus_date_column(self):
         # corpus_date is temporal metadata, not a facet — tracked separately
@@ -132,22 +123,6 @@ class ChunksFacetSchemaTests:
         assert 'workspace_id' in cols
         assert not DISSOLVED_COLUMNS & cols
 
-    def test_insert_chunk_round_trips_facets(self):
-        self._insert(
-            content='classified content',
-            content_type='trap',
-            content_types=['trap'],
-            facet_confidence=0.87,
-        )
-        row = self.conn.execute(
-            'SELECT content_type, content_types, facet_confidence, origin, '
-            'corpus_state FROM chunks'
-        ).fetchone()
-        assert row['content_type'] == 'trap'
-        assert chunk_projection.decode_content_types(row['content_types']) == ['trap']
-        assert row['facet_confidence'] == pytest.approx(0.87, abs=5e-8)
-        assert row['origin'] == 'declared'
-        assert row['corpus_state'] == 'live'
 
     def test_insert_chunk_round_trips_corpus_date(self):
         self._insert(content='dated', corpus_date='2026-05-31')
@@ -159,54 +134,8 @@ class ChunksFacetSchemaTests:
         row = self.conn.execute('SELECT corpus_date FROM chunks').fetchone()
         assert row['corpus_date'] is None
 
-    def test_insert_chunk_without_stamps_reads_null(self):
-        self._insert(content='unstamped')
-        row = self.conn.execute(
-            'SELECT facet_confidence, facet_posteriors, classifier_version, '
-            'tau_version, memory_id FROM chunks'
-        ).fetchone()
-        assert ((row['facet_confidence'], row['facet_posteriors'],
-             row['classifier_version'], row['tau_version'],
-             row['memory_id'])) == (None, None, None, None, None)
 
-    def test_insert_chunk_round_trips_content_types_and_posteriors(self):
-        self._insert(
-            content='classified multi-label',
-            content_type='constraint',
-            content_types=['constraint', 'mechanism'],
-            facet_posteriors={
-                'trap': 0.1, 'decision': 0.2, 'constraint': 0.98, 'mechanism': 0.99,
-            },
-            classifier_version='clf@abc12345',
-            tau_version='tau-test',
-        )
-        row = self.conn.execute(
-            'SELECT content_types, facet_posteriors, classifier_version, '
-            'tau_version FROM chunks'
-        ).fetchone()
-        assert chunk_projection.decode_content_types(row['content_types']) == ['constraint', 'mechanism']
-        assert chunk_projection.decode_posteriors(row['facet_posteriors']) == {'trap': 0.1, 'decision': 0.2, 'constraint': 0.98, 'mechanism': 0.99}
-        assert row['classifier_version'] == 'clf@abc12345'
-        assert row['tau_version'] == 'tau-test'
 
-    def test_searcher_chunks_surfaces_facets(self):
-        self._insert(content='c', content_type='decision',
-                     content_types=['decision'], facet_confidence=0.5)
-        from daecore.retrieval.searcher import SemanticSearcher
-        s = SemanticSearcher.__new__(SemanticSearcher)
-        s.conn = self.conn
-        from daecore.storage.database import ReadPool
-
-        self.conn.commit()
-        s._query_readers = ReadPool(lambda: connections.open_db_readonly(
-            self.db_path, encryption_key=_TEST_KEY, allow_wal=True,
-        ))
-        try:
-            chunks = s.chunks
-        finally:
-            s._query_readers.close()
-        assert chunks[0]['content_type'] == 'decision'
-        assert chunks[0]['facet_confidence'] == pytest.approx(0.5, abs=5e-8)
 
     def test_to_result_surfaces_corpus_date_from_fetch_row(self):
         # Full _fetch_rows path: an inserted corpus_date surfaces in _to_result.
@@ -223,7 +152,8 @@ class ChunksFacetSchemaTests:
         # Re-running at the current version is a no-op (no drift, no rebuild).
         self._insert(content='kept')
         chunk_projection.init_schema(self.conn, embed_dim=_DIM)
-        assert FACET_COLUMNS.issubset(self._columns())
+        assert 'classifier_input_digest' in self._columns()
+        assert not FACET_COLUMNS & self._columns()
         n = self.conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
         assert n == 1  # idempotent: existing rows survive a same-version re-init
 
@@ -237,3 +167,23 @@ class ChunksFacetSchemaTests:
         # Nothing was dropped by the refusal.
         n = self.conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
         assert n == 1
+
+
+    def test_exact_input_digest_round_trips(self):
+        body = '\ufeffexact\r\nbody'
+        self._insert(content=body)
+        row = self.conn.execute('SELECT classifier_input_digest, origin, corpus_state FROM chunks').fetchone()
+        assert tuple(row) == (input_digest(body), 'declared', 'live')
+
+    @pytest.mark.parametrize('value', [None, 'a' * 32, b'', b'a' * 31, b'a' * 33])
+    def test_schema_refuses_missing_or_malformed_input_digests(self, value):
+        from daecore_core import sqlcipher
+
+        self._insert()
+        with pytest.raises(sqlcipher.IntegrityError):
+            self.conn.execute('UPDATE chunks SET classifier_input_digest=?', (value,))
+
+    @pytest.mark.parametrize('value', [None, 'a' * 32, b'', b'a' * 31, b'a' * 33])
+    def test_writer_refuses_missing_or_malformed_input_digests(self, value):
+        with pytest.raises(ValueError, match='classifier_input_digest'):
+            self._insert(classifier_input_digest=value)

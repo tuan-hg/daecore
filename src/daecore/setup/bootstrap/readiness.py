@@ -449,8 +449,8 @@ def _check_install_convergence(config) -> tuple[bool, str]:
     """One read-only fingerprint check before claiming install readiness.
 
     The install process never runs reconciliation here, and nothing runs it
-    unattended: every registered rule is an operator-owned rebuild or restamp,
-    so a pending plan fails readiness immediately with the exact owning
+    unattended: every registered rule is an operator-owned rebuild, so a
+    pending plan fails readiness immediately with the exact owning
     commands instead of turning install readiness into an implicit rebuild
     approval.
     """

@@ -255,8 +255,7 @@ def test_background_drift_capture_has_real_publication_authority(tmp_path, monke
     ))
     monkeypatch.setattr('daecore.daemon.runtime.detect_seed_drift', lambda _env: None)
     monkeypatch.setattr(reconcile, 'eligible_rules', lambda _config: reconcile.RECONCILE_RULES)
-    monkeypatch.setattr(reconcile, 'index_fingerprints', lambda _config: ({'schema_version': '23', 'embedder_model': 'gemma'}, 'classifier', True))
-    monkeypatch.setattr(reconcile, 'store_classifier_state', lambda _config: ('classifier', True))
+    monkeypatch.setattr(reconcile, 'index_fingerprints', lambda _config: ({'schema_version': '23', 'embedder_fingerprint': 'gemma'}, True))
     monkeypatch.setattr(reconcile, 'package_fingerprints', lambda *_args: {})
     monkeypatch.setattr(reconcile, 'plan_reconciliations', lambda *_args, **_kwargs: [])
     if disabled:
@@ -282,5 +281,4 @@ def test_background_drift_capture_has_real_publication_authority(tmp_path, monke
     else:
         assert snapshot is not None, capsys.readouterr().err
         assert snapshot.source == 'daemon'
-        assert snapshot.axes_probed == ('schema_version', 'embedder_model', 'classifier_version')
-        assert snapshot.axes['classifier_version'] == 'classifier'
+        assert snapshot.axes == {'schema_version': '23', 'embedder_fingerprint': 'gemma'}

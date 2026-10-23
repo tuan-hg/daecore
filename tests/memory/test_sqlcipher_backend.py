@@ -6,7 +6,6 @@ import os
 import threading
 import types
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import pytest
 
@@ -33,10 +32,6 @@ def _make_record(idx: int):
         content=_record_content(idx),
         origin=Origin.AUTHORED,
         origin_subtype='test',
-        content_types=['procedure', 'trap'],
-        facet_posteriors={'procedure': 0.75, 'trap': 0.85},
-        classifier_version='test-classifier-v1',
-        tau_version='test-tau-v1',
         workspace_id='ws-unit-test',
         created_at=created,
         updated_at=created,
@@ -82,12 +77,9 @@ class SqlcipherBackendTests:
                 assert got.tier_mode == orig.tier_mode
                 assert got.dormant_at == orig.dormant_at
                 assert got.auto_long_until == orig.auto_long_until
-                assert got.content_types == orig.content_types
-                assert got.facet_confidence == pytest.approx(orig.facet_confidence, abs=5e-5)
                 # Creation time survives the JSON serialization boundary.
                 assert got.created_at == orig.created_at
                 # multi-axis fields preserved
-                assert got.content_type == orig.content_type
                 assert got.origin == orig.origin
                 assert got.attention_state() == orig.attention_state()
                 # origin-workspace attribution survives the round trip
@@ -360,10 +352,7 @@ class SqlcipherBackendTests:
         from daecore.memory.store import MemoryStore
         config = types.SimpleNamespace(memory_root=self._tmp / 'memory')
         store = MemoryStore(config)
-        rec = store.remember(
-            'sqlcipher dispatch round-trip',
-            content_types=['trap'],
-        ).record
+        rec = store.remember('sqlcipher dispatch round-trip').record
         loaded = store.list_records(include_inactive=True)
         ids = {r.id for r in loaded}
         assert rec.id in ids
@@ -375,70 +364,6 @@ class SqlcipherBackendTests:
         survived = store2.list_records(include_inactive=True)
         assert rec.id in {r.id for r in survived}
         store2.backend.close()
-
-    # ------------------------------------------------------------------
-    # Store-wide meta k/v — the reclassify/update reconcile anchor
-    # ------------------------------------------------------------------
-
-    def test_meta_absent_key_reads_none(self) -> None:
-        backend = self._backend()
-        try:
-            assert backend.get_meta('classifier_version') is None
-        finally:
-            backend.close()
-
-    def test_meta_set_get_upsert_is_last_writer_wins(self) -> None:
-        # The anchor is a classifier-bundle STRING tag, so the upsert must be
-        # plain last-writer-wins -- NOT the monotonic-integer guard
-        # init_encrypted_schema uses for encrypted_schema_version, which would
-        # CAST a non-numeric tag to 0 and drop every write. A downgrade-shaped
-        # rewrite must still land.
-        backend = self._backend()
-        try:
-            backend.set_meta('classifier_version', 'clf-v1')
-            assert backend.get_meta('classifier_version') == 'clf-v1'
-            backend.set_meta('classifier_version', 'clf-v2')
-            assert backend.get_meta('classifier_version') == 'clf-v2'
-            backend.set_meta('classifier_version', 'clf-v0')
-            assert backend.get_meta('classifier_version') == 'clf-v0'
-            # The anchor write shares the table with the schema-version stamp
-            # init writes; it must not disturb that pre-existing key.
-            assert backend.get_meta('encrypted_schema_version') is not None
-        finally:
-            backend.close()
-
-    def test_meta_persists_across_reopen(self) -> None:
-        # The reconcile registry's idempotency hinges on this: a LATER `daecore update` constructs a fresh store
-        # and reads the anchor a prior `memory reclassify` wrote into store.enc.
-        backend = self._backend()
-        try:
-            backend.set_meta('classifier_version', 'clf-v1')
-        finally:
-            backend.close()
-        reopened = self._backend()
-        try:
-            assert reopened.get_meta('classifier_version') == 'clf-v1'
-        finally:
-            reopened.close()
-
-    def test_store_meta_helpers_route_through_encrypted_backend(self, pinned_store_key) -> None:
-        # facet_restamp.{read,write}_store_meta must persist the anchor
-        # INSIDE store.enc for a sqlcipher-backed MemoryStore (no plaintext
-        # meta.json sidecar) -- the wiring the reconcile registry's
-        # idempotency depends on on the DEFAULT (encrypted) install.
-        from daecore.memory.facet_restamp import read_store_meta, write_store_meta
-        from daecore.memory.store import MemoryStore
-        config = types.SimpleNamespace(memory_root=self._tmp / 'memory')
-        store = MemoryStore(config)
-        try:
-            assert read_store_meta(store) == {}
-            write_store_meta(store, 'classifier_version', 'clf-v9')
-            assert read_store_meta(store) == {'classifier_version': 'clf-v9'}
-            # Landed in the encrypted table, not a plaintext sidecar.
-            assert store.backend.get_meta('classifier_version') == 'clf-v9'
-            assert not (Path(store.memory_dir) / 'meta.json').exists(), 'an encrypted store must not drop a plaintext meta.json'
-        finally:
-            store.backend.close()
 
     def test_corrupt_store_raises_clear_error(self) -> None:
         from daecore.memory.canonical.backend import SqlcipherBackend

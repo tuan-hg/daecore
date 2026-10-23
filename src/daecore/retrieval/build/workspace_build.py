@@ -9,10 +9,11 @@ from pathlib import Path
 from daecore import envconf, file_probe
 from daecore.config import Config
 from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
-from daecore.retrieval.build import discovery, facets, global_build
+from daecore.retrieval.build import discovery, global_build
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import residency as build_residency
+from daecore.retrieval.build import source as build_source
 from daecore.storage.index import (
     chunk_projection,
     connections,
@@ -311,6 +312,7 @@ def _build_workspace_rows_into(
     conn = connections.open_db(str(target))
     try:
         chunk_projection.init_schema(conn, embed_dim=effective_dim)
+        build_source.prepare_corpus_chunks(pcfg, raw)
         documents = _project_workspace_corpus(
             conn,
             pcfg,
@@ -322,19 +324,10 @@ def _build_workspace_rows_into(
         cache = freshness._read_existing_embeddings(
             conn, embedder_model=effective_embedder, embed_dim=effective_dim,
         )
-        facet_cache = freshness.read_existing_facets(conn)
-        ws_classifier = facets._load_ingest_classifier(pcfg)
-        plan = facets._plan_facets(
-            pcfg, raw, classifier=ws_classifier,
-            facet_cache=facet_cache, workspace_id=workspace_id,
-        )
-        plans = [plan] if plan is not None else []
-
         initial_projection = geometry.project(raw)
         ded_chunks, ded_ids = _dedupe_passages(initial_projection, workspace_id)
 
         needs = [i for i, cid in enumerate(ded_ids) if cid not in cache]
-        clf_total = sum(len(p['clf_idx']) for p in plans)
         embed_progress_units = {
             i: build_residency.estimate_embed_progress_units(
                 ded_chunks[i].get('content') or '', effective_embedder,
@@ -344,40 +337,14 @@ def _build_workspace_rows_into(
         embed_progress_total = sum(embed_progress_units.values())
         new_emb: dict[str, bytes] = {}
         embedder = None
-        # One governor keeps its learned batch size across both phases; its
-        # notes follow whichever progress row is live.
+        # One governor owns embedding batch size and progress notes.
         note_sink = {}
         gov = ingest_governor.IngestRamGovernor(
             embedders.EMBED_BATCH_SIZE, note_fn=lambda text: note_sink['write'](text),
         )
-        with Progress(
-            'Classifying sections', clf_total, stream=sys.stderr,
-        ) as ingest:
-            note_sink['write'] = ingest.set_note
-            if needs or clf_total:
-                embedder = _load_ingest_models(
-                    embed=bool(needs),
-                    classify=bool(clf_total),
-                    ws_classifier=ws_classifier,
-                    effective_embedder=effective_embedder,
-                )
-
-            ingest.rebaseline_eta()
-            t_classify = time.perf_counter()
-            facets._run_classify(
-                ws_classifier, plans, progress=ingest,
-                progress_base=0,
-                governor=gov,
-            )
-            perf_classify_s = time.perf_counter() - t_classify
-            for p in plans:
-                facets._stamp_chunks_from_plan(p)
-            final_projection = geometry.project(raw)
-            final_chunks, final_ids = _dedupe_passages(final_projection, workspace_id)
-            if final_ids != ded_ids:
-                raise AssertionError("facet stamping changed passage identity")
-            ded_chunks = final_chunks
-            overflow_parents = final_projection.overflow_parents
+        overflow_parents = initial_projection.overflow_parents
+        if needs:
+            embedder = _load_ingest_embedder(effective_embedder)
         with Progress(
             'Embedding texts', len(needs), work_total=embed_progress_total, stream=sys.stderr,
         ) as ingest:
@@ -433,13 +400,9 @@ def _build_workspace_rows_into(
                     geometry=geometry,
                 )
                 build_residency.record_ingest_perf(
-                    conn, build_residency._ingest_perf_sig(effective_embedder, ws_classifier),
+                    conn, build_residency._ingest_perf_sig(effective_embedder),
                     embed_ms=(perf_embed_s * 1000 / len(needs)) if needs else None,
                     embed_n=len(needs),
-                    classify_ms=(
-                        (perf_classify_s * 1000 / clf_total) if clf_total else None
-                    ),
-                    classify_n=clf_total,
                 )
                 workspace_resolution.persist_workspace_source_metadata(
                     conn,
@@ -557,23 +520,13 @@ def _dedupe_passages(projection, workspace_id: str) -> tuple[list[dict], list[st
     return chunks, ids
 
 
-def _load_ingest_models(*, embed: bool, classify: bool, ws_classifier, effective_embedder: str):
-    """Load the models the ingest needs under one progress line; return the embedder, or None."""
-    embedder = None
-    with _term_task('Loading models', stream=sys.stderr) as _t:
-        detail = []
-        if embed:
-            embedder = embedders.make_embedder(
-                providers=embedders.embedder_providers(), model_id=effective_embedder,
-            )
-            detail.append(effective_embedder)
-        if classify and ws_classifier is not None:
-            _force = getattr(ws_classifier, '_load', None)
-            if callable(_force):
-                _force()
-            _cv = getattr(ws_classifier, 'version', None)
-            detail.append(str(_cv) if _cv else 'comprehension')
-        _t.stop(detail=' + '.join(detail) if detail else None)
+def _load_ingest_embedder(effective_embedder: str):
+    """Load the embedder under one progress line."""
+    with _term_task('Loading embedder', stream=sys.stderr) as progress:
+        embedder = embedders.make_embedder(
+            providers=embedders.embedder_providers(), model_id=effective_embedder,
+        )
+        progress.stop(detail=effective_embedder)
     return embedder
 
 

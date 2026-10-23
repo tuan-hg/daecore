@@ -1,6 +1,10 @@
 """Persistent payload-schema versions shared across package boundaries."""
 
-# Index schema 27 adds native-document extraction provenance to indexed files.
+# Index schema 28 drops every classifier label column from passages and their
+# parents. Each row carries the fingerprint of the text the classifier reads for
+# it instead: its logical section's for corpus rows, the record body's for memory
+# projections. Labels live in the canonical store's label table.
+# Index schema 27 added native-document extraction provenance to indexed files.
 # Source format, provider, omissions and source locations remain separate from
 # the normalized text projection. It is an index rebuild, not a memory conversion.
 # Index schema 26 added indexed documents: one row per projected file, the
@@ -15,7 +19,10 @@
 # SHA-256 identities are stored as 32 bytes and read as hex through virtual
 # columns. Noncurrent layouts are refused; preparation happens outside the runtime.
 #
-# Memory schema 14 drops the record's corroboration count; the workspaces that
+# Memory schema 15 drops every classifier label and declared type from records:
+# a record keeps only the fingerprint of the text the classifier reads, and labels
+# live in the store's own label table.
+# Memory schema 14 dropped the record's corroboration count; the workspaces that
 # saved identical text stay in its metadata as its origin list.
 # Memory schema 13 bound owned identity and correction revisions to text that
 # preserves case, spacing and indentation. Only newline encoding and a leading
@@ -28,6 +35,6 @@
 # is decoded.
 
 INDEX_SCHEMA_VERSION = 28
-MEMORY_SCHEMA_VERSION = 14
+MEMORY_SCHEMA_VERSION = 15
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

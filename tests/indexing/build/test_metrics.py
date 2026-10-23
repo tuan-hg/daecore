@@ -30,7 +30,7 @@ def test_metrics_accumulate_stages_and_reuse_sources(monkeypatch) -> None:
     assert result["vectors_reused_serving"] == 4
     assert result["repeated_work_upper_bound_items"] == 2
     assert metrics.persistent_dict()["schema_version"] == (
-        "daecore.candidate-build-metrics.v2"
+        "daecore.candidate-build-metrics.v3"
     )
     assert metrics.peak_rss_bytes == 150
 

@@ -14,13 +14,13 @@ def _subparser_choices(parser: argparse.ArgumentParser) -> set[str]:
 
 
 class CliDispatchContractTests(unittest.TestCase):
-    def test_registered_choices_are_independent_of_dev_visibility(self) -> None:
+    def test_hidden_commands_still_register_for_dispatch(self) -> None:
         # Help visibility never changes registration or dispatch.
         from daecore.cli.parser import build_parser
 
-        operator_view = _subparser_choices(build_parser())
-        dev_view = _subparser_choices(build_parser(show_all=True))
-        self.assertEqual(operator_view, dev_view)
+        parser = build_parser()
+        self.assertTrue({'serve', 'relocate', 'refresh'} <= _subparser_choices(parser))
+        self.assertNotIn('--all', parser._option_string_actions)
 
     def test_nested_groups_fail_closed_on_unknown_subcommand(self) -> None:
         # A noun group invoked with an unknown sub-subcommand must fail closed,

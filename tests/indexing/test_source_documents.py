@@ -182,7 +182,7 @@ def test_a_filename_with_leading_spaces_keeps_its_identity_on_every_build_path(w
 
 
 @pytest.mark.parametrize('contract_key,old_value', [('resolver_contract_version', '1'),
-                                                  ('facet_contract_version', '2')])
+                                                  ('chunking_contract_version', '0')])
 def test_changed_document_rules_require_a_whole_rebuild(workspace, contract_key, old_value) -> None:
     from daecore.retrieval.freshness import index_contracts_current
 

@@ -144,11 +144,9 @@ ALLOWED: dict[str, set[str]] = {
     # Native decoders run in bounded child processes with managed projection files.
     "document_extraction": {"subprocesses", "work"},
     "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "work"},
-    # inference: native_import's classifier warmup. The facet names both
-    # packages share live in the classifier_facets root leaf.
     # operations: guarded store writers require admitted operation authority.
     # chunking: native parsing shares the pure structural header-boundary validator.
-    "memory": {"assurance", "chunking", "inference", "operations", "storage", "workspace"},
+    "memory": {"assurance", "chunking", "operations", "storage", "workspace"},
     # Event continuity publishes its own bounded assurance provider.
     "observability": {"assurance"},
     # Read models compose persisted source state; observers never own syncing.

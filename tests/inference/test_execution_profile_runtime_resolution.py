@@ -54,8 +54,7 @@ def test_cuda_profile_placements_route_through_the_preload(monkeypatch):
     monkeypatch.setattr(providers, "placement", cuda.placement)
 
     for resolver in (providers.rerank_providers, providers.bulk_classifier_providers,
-                     providers.write_classifier_providers, providers.embedder_providers,
-                     providers.query_path_providers):
+                     providers.embedder_providers, providers.query_path_providers):
         assert resolver() == ["CUDAExecutionProvider", "CPUExecutionProvider"]
     assert len(calls) == 1
 

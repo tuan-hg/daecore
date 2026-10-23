@@ -37,7 +37,6 @@ from daecore.retrieval.resource_budget import INDEX_PAGE_CACHE_KIB
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.database import DB_ERRORS, DB_OPERATIONAL_ERRORS
 from daecore.storage.index import connections, errors, metadata, model_policy, profiles
-from daecore.storage.index.chunk_projection import decode_content_types, decode_posteriors
 from daecore.storage.index.schema import drop_digest_storage
 
 
@@ -493,9 +492,6 @@ class SemanticSearcher:
                 'date': r['date'],
                 'type': r['type'],
                 'title': r['title'],
-                # Facet columns (NULL until the classifier populates them).
-                'content_type': r['content_type'],
-                'facet_confidence': r['facet_confidence'],
                 'origin': r['origin'],
                 'origin_subtype': r['origin_subtype'],
                 'corpus_state': r['corpus_state'],
@@ -717,14 +713,8 @@ class SemanticSearcher:
             "date": row["date"],
             "type": row["type"],
             "title": row["title"],
-            "content_type": row["content_type"],
-            "content_types": decode_content_types(row["content_types"]),
-            "facet_confidence": row["facet_confidence"],
-            "facet_posteriors": decode_posteriors(row["facet_posteriors"]),
-            # The scores' producing identity: presentation reads a label only
-            # from the classifier this installation runs.
-            "classifier_version": row["classifier_version"],
-            "tau_version": row["tau_version"],
+            # Finds this passage's labels once selection is final.
+            "classifier_input_digest": row["classifier_input_digest"],
             "memory_id": row["memory_id"],
             "qrel_target_id": row["qrel_target_id"],
             "source_uid": row["source_uid"],

@@ -479,18 +479,15 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
         provider = profile.placement(role).provider
         return _ACCEL_PROVIDER_LABELS.get(provider, "CPU") if provider else "off"
 
-    bulk, write = label(ModelRole.BULK_CLASSIFICATION), label(ModelRole.WRITE_CLASSIFICATION)
-    classification = bulk if bulk == write else f"{bulk} for bulk, {write} for writes"
     detail = (
         f"Embedding: {label(ModelRole.CORPUS_EMBEDDING)}. "
-        f"Classification: {classification}. Reranking: {label(ModelRole.RERANKING)}."
+        f"Classification: {label(ModelRole.BULK_CLASSIFICATION)}. Reranking: {label(ModelRole.RERANKING)}."
     )
     cuda = profile_for_mode("cuda")
     if (mode != "cuda" and classify_gpu_vendor(gpu_detail) == "nvidia"
             and all(p.provider == "CUDAExecutionProvider" for p in cuda.placements)):
         detail += (
-            " CUDA is recommended on this NVIDIA GPU: it also accelerates query embedding "
-            "and memory-write classification. "
+            " CUDA is recommended on this NVIDIA GPU: it also accelerates query embedding. "
             "Use `daecore setup --accelerator cuda`."
         )
     return detail

@@ -95,7 +95,7 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None)
+    import_native_memory_sources(cfg, [source])
     store = MemoryStore(cfg)
     try:
         prior = store.list_records(include_inactive=True)[0]
@@ -106,7 +106,6 @@ def test_a_refused_chunk_preserves_the_last_verified_file_mirror(
     report = import_native_memory_sources(
         cfg,
         [discover_native_memory_sources(fake_home)[0]],
-        classifier=None,
         reconciliation=_reconciliation(1),
     )
 
@@ -166,7 +165,7 @@ def test_a_note_grown_past_the_file_limit_is_named_and_its_source_completes(tmp_
 
     monkeypatch.setattr(os, 'fdopen', counted)
 
-    report = import_native_memory_sources(_config(tmp_path), [source], classifier=None)
+    report = import_native_memory_sources(_config(tmp_path), [source])
 
     assert report.skipped == [SkippedItem(grown, f'over the {limit}-byte limit for one file')]
     assert report.errors == [] and report.records_imported == 1
@@ -187,7 +186,6 @@ def test_readable_reconciles_require_two_distinct_epochs(tmp_path, monkeypatch):
     first = import_native_memory_sources(
         cfg,
         [source],
-        classifier=None,
         reconciliation=_reconciliation(0),
     )
     source_file.unlink()
@@ -195,19 +193,16 @@ def test_readable_reconciles_require_two_distinct_epochs(tmp_path, monkeypatch):
     first_miss = import_native_memory_sources(
         cfg,
         [missing],
-        classifier=None,
         reconciliation=_reconciliation(1),
     )
     retry = import_native_memory_sources(
         cfg,
         [missing],
-        classifier=None,
         reconciliation=_reconciliation(1),
     )
     second_miss = import_native_memory_sources(
         cfg,
         [missing],
-        classifier=None,
         reconciliation=_reconciliation(2),
     )
 
@@ -237,19 +232,19 @@ def test_an_unreadable_epoch_neither_confirms_nor_resets_a_pending_removal(tmp_p
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None, reconciliation=_reconciliation(0))
+    import_native_memory_sources(cfg, [source], reconciliation=_reconciliation(0))
 
     source_file.unlink()
     first_miss = import_native_memory_sources(
-        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(1),
+        cfg, [refresh_native_memory_source(source)], reconciliation=_reconciliation(1),
     )
     codex_memory.rmdir()
     unavailable = import_native_memory_sources(
-        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(2),
+        cfg, [refresh_native_memory_source(source)], reconciliation=_reconciliation(2),
     )
     codex_memory.mkdir()
     second_miss = import_native_memory_sources(
-        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(3),
+        cfg, [refresh_native_memory_source(source)], reconciliation=_reconciliation(3),
     )
 
     store = MemoryStore(cfg)
@@ -275,19 +270,19 @@ def test_a_returning_file_resets_its_pending_removal(tmp_path, monkeypatch):
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None, reconciliation=_reconciliation(0))
+    import_native_memory_sources(cfg, [source], reconciliation=_reconciliation(0))
 
     source_file.unlink()
     first_miss = import_native_memory_sources(
-        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(1),
+        cfg, [refresh_native_memory_source(source)], reconciliation=_reconciliation(1),
     )
     source_file.write_text('Native memory that briefly disappears.', encoding='utf-8')
     returned = import_native_memory_sources(
-        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(2),
+        cfg, [refresh_native_memory_source(source)], reconciliation=_reconciliation(2),
     )
     source_file.unlink()
     missing_again = import_native_memory_sources(
-        cfg, [refresh_native_memory_source(source)], classifier=None, reconciliation=_reconciliation(3),
+        cfg, [refresh_native_memory_source(source)], reconciliation=_reconciliation(3),
     )
 
     store = MemoryStore(cfg)
@@ -321,7 +316,7 @@ def test_positive_file_removal_keeps_old_annotations_historical_after_restoratio
     _grant_consent(source)
     cfg = _config(tmp_path)
 
-    import_native_memory_sources(cfg, [source], classifier=None)
+    import_native_memory_sources(cfg, [source])
     store = MemoryStore(cfg)
     record = store.list_records(include_inactive=True)[0]
     annotate_record(
@@ -334,7 +329,6 @@ def test_positive_file_removal_keeps_old_annotations_historical_after_restoratio
     withdrawn = import_native_memory_sources(
         cfg,
         [missing],
-        classifier=None,
         reconciliation=_reconciliation(
             1,
             positive_removed_paths=(source_file,),
@@ -344,7 +338,6 @@ def test_positive_file_removal_keeps_old_annotations_historical_after_restoratio
     restored = import_native_memory_sources(
         cfg,
         [discover_native_memory_sources(fake_home)[0]],
-        classifier=None,
         reconciliation=_reconciliation(2),
     )
 
@@ -378,7 +371,7 @@ def test_missing_source_directory_is_transient_and_preserves_annotations(
     _grant_consent(source)
     cfg = _config(tmp_path)
 
-    import_native_memory_sources(cfg, [source], classifier=None)
+    import_native_memory_sources(cfg, [source])
     store = MemoryStore(cfg)
     record = store.list_records(include_inactive=True)[0]
     annotate_record(
@@ -418,7 +411,7 @@ def test_one_unreadable_file_does_not_block_another_files_withdrawal(
     _grant_consent(source)
     cfg = _config(tmp_path)
     import_native_memory_sources(
-        cfg, [source], classifier=None, reconciliation=_reconciliation(1),
+        cfg, [source], reconciliation=_reconciliation(1),
     )
     removed.unlink()
     original_stat = Path.stat
@@ -433,7 +426,6 @@ def test_one_unreadable_file_does_not_block_another_files_withdrawal(
     report = import_native_memory_sources(
         cfg,
         [refreshed],
-        classifier=None,
         reconciliation=_reconciliation(
             2,
             positive_removed_paths=(removed,),
@@ -472,7 +464,7 @@ def test_unreadable_directory_preserves_only_its_mirrored_subtree(
     _grant_consent(source)
     cfg = _config(tmp_path)
     import_native_memory_sources(
-        cfg, [source], classifier=None, reconciliation=_reconciliation(1),
+        cfg, [source], reconciliation=_reconciliation(1),
     )
 
     refreshed = replace(
@@ -485,7 +477,6 @@ def test_unreadable_directory_preserves_only_its_mirrored_subtree(
     report = import_native_memory_sources(
         cfg,
         [refreshed],
-        classifier=None,
         reconciliation=_reconciliation(
             2,
             positive_removed_paths=(removed,),
@@ -569,7 +560,7 @@ def test_corrupt_consent_never_deletes_an_imported_projection(
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None)
+    import_native_memory_sources(cfg, [source])
     store = MemoryStore(cfg)
     try:
         record = store.list_records()[0]
@@ -604,7 +595,7 @@ def test_memory_search_reads_consent_once_for_the_whole_imported_population(
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None)
+    import_native_memory_sources(cfg, [source])
     real_consent_state = memory_consent.consent_state
     reads = 0
 
@@ -640,7 +631,7 @@ def test_memory_evaluation_reuses_one_consent_snapshot_for_its_hits(
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None)
+    import_native_memory_sources(cfg, [source])
     real_consent_state = memory_consent.consent_state
     reads = 0
 
@@ -696,7 +687,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None)
+    import_native_memory_sources(cfg, [source])
     store = MemoryStore(cfg)
     try:
         record = store.list_records()[0]
@@ -821,7 +812,7 @@ def test_native_mirror_removal_deletes_only_the_reviewed_source(
     sources = discover_native_memory_sources(fake_home)
     _grant_consent(*sources)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, sources, classifier=None)
+    import_native_memory_sources(cfg, sources)
     before = MemoryStore(cfg)
     codex_ids = {
         record.id
@@ -879,7 +870,7 @@ def test_revoked_source_cannot_repopulate_a_reviewed_native_mirror(
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None)
+    import_native_memory_sources(cfg, [source])
     record_ids = native_mirror_record_ids(cfg, 'imported:codex')
     _revoke_consent(source)
 
@@ -888,7 +879,7 @@ def test_revoked_source_cannot_repopulate_a_reviewed_native_mirror(
         encoding='utf-8',
     )
     changed_source = discover_native_memory_sources(fake_home)[0]
-    late = import_native_memory_sources(cfg, [changed_source], classifier=None)
+    late = import_native_memory_sources(cfg, [changed_source])
 
     assert late.records_imported == 0
     assert late.errors == ['imported:codex: native source is not connected']
@@ -915,7 +906,7 @@ def test_mirror_removal_refuses_when_consent_state_disappears(
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None)
+    import_native_memory_sources(cfg, [source])
     record_ids = native_mirror_record_ids(cfg, 'imported:codex')
     (fake_home / '.daecore' / 'external_imports.json').unlink()
 
@@ -939,7 +930,7 @@ def test_native_mirror_removal_includes_a_held_imported_record(
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None)
+    import_native_memory_sources(cfg, [source])
     store = MemoryStore(cfg)
     record = store.list_records(include_inactive=True)[0]
     conn = store.backend._connection()
@@ -1063,7 +1054,7 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     sources = discover_native_memory_sources(fake_home)
     _grant_consent(*sources)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, sources, classifier=None)
+    import_native_memory_sources(cfg, sources)
 
     store = MemoryStore(cfg)
     (imported,) = [

@@ -25,7 +25,6 @@ def _record(content: str) -> MemoryRecord:
         id=memory_id(content),
         content=content,
         tier_mode=TierMode.AUTO,
-        content_types=["observation"],
     )
 
 

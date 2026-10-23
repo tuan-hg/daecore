@@ -24,7 +24,7 @@ from daecore.operations.registry import policy_binding_for
 from daecore.server import maintenance as server_maintenance
 from daecore.server.maintenance import quiesce_for_maintenance
 
-_OPERATION_TYPE = "daecore.cli.memory.reclassify.apply"
+_OPERATION_TYPE = "daecore.cli.store.restore"
 
 
 def _intent():

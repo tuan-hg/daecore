@@ -33,7 +33,6 @@ from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
 def warming(monkeypatch):
     from daecore.inference import profile
     from daecore.inference.model import registry
-    from daecore.memory import write_classifier
     from daecore.memory.projection_outbox import OutboxDrainer
     from daecore.memory.store import MemoryStore
 
@@ -76,7 +75,6 @@ def warming(monkeypatch):
     monkeypatch.setattr(registry, 'embed_bundle', lambda _model: None)
     monkeypatch.setattr(profile, 'active_profile', lambda *_a, **_kw:
                         profile.ActiveProfile(profile.FLOOR_PROFILE, 'record', None, None))
-    monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
     monkeypatch.setattr(OutboxDrainer, 'start', lambda _self: None)
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)

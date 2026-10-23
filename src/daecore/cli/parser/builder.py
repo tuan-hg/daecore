@@ -28,7 +28,7 @@ from daecore.cli.parser.visibility import (
 )
 
 
-def build_parser(*, show_all: bool = False) -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     """Construct the top-level CLI parser with every subcommand wired."""
     parser = _SuggestiveParser(prog='daecore')
     # `--version` prints `daecore.__version__`, the `_version.py` value the
@@ -47,10 +47,6 @@ def build_parser(*, show_all: bool = False) -> argparse.ArgumentParser:
     parser.add_argument(
         '--debug', action='store_true',
         help='Show full tracebacks on unexpected errors',
-    )
-    parser.add_argument(
-        '--all', action='store_true', dest='help_all',
-        help='Include advanced commands with --help',
     )
     # parser_class propagates the suggestion-aware error() to first-level
     # subparsers, so a nested typo (`daecore memory <typo>`) is handled too.
@@ -80,14 +76,13 @@ def build_parser(*, show_all: bool = False) -> argparse.ArgumentParser:
 
     # One traversal finalizes help for every group, checks that each name is
     # classified, and refuses a leaf or bare-group route with no owned handler.
-    finalize_surface(parser, show_all)
+    finalize_surface(parser)
 
     # Screen routing: print_help() and the bare-invocation intercept pick a
     # designed screen by parser role — root reference, per-group screen, or
     # restyled verb help for everything untagged.
     parser._dc_role = 'root'  # noqa: SLF001
     parser._dc_subcommand_visibility = _TOP_LEVEL_VISIBILITY  # noqa: SLF001
-    parser._dc_show_dev = show_all  # noqa: SLF001
     for group_name, group_parser in sub.choices.items():
         if any(isinstance(action, argparse._SubParsersAction) for action in group_parser._actions):  # noqa: SLF001
             group_parser._dc_role = ('group', group_name)  # noqa: SLF001

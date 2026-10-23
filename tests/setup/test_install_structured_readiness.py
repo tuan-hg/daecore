@@ -150,8 +150,6 @@ def test_pending_fingerprints_refuse_immediately_without_running_migration(
             meta_key="test-fingerprint",
             package_fp=lambda: "new",
             command=["refresh"],
-            order=1,
-            subject="index",
         ),
     )
     _, result = apply_install_plan()

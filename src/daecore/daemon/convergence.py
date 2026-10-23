@@ -2,13 +2,13 @@
 
 ``drift_state.py`` DETECTS (writes ``drift-state.json``); this pass keeps the
 detected drift visible while the daemon runs. It never executes a migration:
-every registered reconcile rule is an operator-owned rebuild or restamp whose
+every registered reconcile rule is an operator-owned rebuild whose
 execution belongs to `daecore update` and the exact owner commands findings
 name. One pass:
 
 - reads the boot detection snapshot as a CHEAP GATE: no drifted rules ⇒
   return immediately (the common steady state pays only a tiny JSON read, not
-  a store unseal);
+  a live re-plan);
 - defers to an in-flight manual ``update`` (the update run owns the runtime
   mutation window; it surfaces any owed migration as a hint on exit);
 - RE-PLANS LIVE through the shared planner (:mod:`daecore.reconcile`) — the
@@ -81,15 +81,8 @@ def run_convergence_pass(
     _plan = plan_drift or plan_current
     _update_fresh = update_in_flight or _default_update_in_flight
 
-    # Cheap gate: the boot pass detected nothing ⇒ nothing owed, avoiding
-    # the store unseal a live re-plan costs. But an index-only snapshot
-    # (every CLI dispatch preamble writes one) never probes the classifier axis,
-    # so an empty drift list from one cannot vouch that the classifier is
-    # current — only that the index axes are. Trust an empty list as "clean"
-    # only when this snapshot actually probed the classifier axis; otherwise
-    # fall through to the authoritative live re-plan below, which probes every
-    # eligible axis and no-ops when the store carries no drift. (A non-empty
-    # drift list always falls through, exactly as before.)
+    # Cheap gate: the last detection pass found nothing ⇒ nothing owed. A
+    # non-empty drift list falls through to the authoritative live re-plan.
     snapshot = read_snapshot()
     if snapshot is None:
         # A MISSING snapshot is UNKNOWN, not clean: the boot pass may have
@@ -97,21 +90,20 @@ def run_convergence_pass(
         # over a reader-held snapshot can fail on Windows), and every downstream
         # consumer reads this file from disk. Trusting absence as "clean" would
         # announce drift (the event fired) yet silently stop reporting it.
-        # Short-circuit to clean ONLY when nothing is installed to have
+        # Short-circuit to clean ONLY when no index is installed to have
         # drifted; otherwise fall through to the authoritative live re-plan
-        # below (it no-ops when the artifacts carry no real drift).
-        # Eligibility is a pure path check — no store unseal — so the
-        # genuinely-uninstalled case stays as cheap as an immediate return.
+        # below (it no-ops when the index carries no real drift).
+        # Eligibility is a pure path check, so the genuinely-uninstalled case
+        # stays as cheap as an immediate return.
         if config is None:
             from daecore.config import load_config
             config = load_config()
-        from daecore.reconcile import subjects_on_disk
-        if not subjects_on_disk(config):
+        from daecore.reconcile import eligible_rules
+        if not eligible_rules(config):
             return ConvergenceResult(status="clean")
         drifted_for_events: tuple[str, ...] = ()
     else:
-        classifier_axis_probed = 'classifier_version' in snapshot.axes_probed
-        if not snapshot.drifted_rules and classifier_axis_probed:
+        if not snapshot.drifted_rules:
             return ConvergenceResult(status="clean")
         drifted_for_events = snapshot.drifted_rules
 

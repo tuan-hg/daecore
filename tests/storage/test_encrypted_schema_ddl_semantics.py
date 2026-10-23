@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 
 from daecore.memory.canonical.store_schema import (
+    FACET_LABEL_ATTEMPTS_DDL,
+    FACET_LABELS_DDL,
     EncryptedSchemaMismatchError,
     init_encrypted_schema,
     records_ddl,
@@ -42,6 +44,7 @@ def test_create_copy_rename_keeps_the_checked_records_contract(
         init_encrypted_schema(connection)
         connection.execute('DROP INDEX idx_records_origin')
         connection.execute('DROP INDEX idx_records_superseded_by')
+        connection.execute('DROP INDEX idx_records_classifier_input')
         connection.execute('ALTER TABLE records RENAME TO records_previous')
         connection.execute(records_ddl('records_candidate', if_not_exists=False))
         connection.execute('ALTER TABLE records_candidate RENAME TO records')
@@ -53,6 +56,10 @@ def test_create_copy_rename_keeps_the_checked_records_contract(
         connection.execute(
             'CREATE INDEX idx_records_superseded_by '
             'ON records(superseded_by, id)'
+        )
+        connection.execute(
+            'CREATE INDEX idx_records_classifier_input '
+            'ON records(classifier_input_digest)'
         )
         from daecore.memory.canonical.query_projection import QUERY_TRIGGERS
 
@@ -76,6 +83,7 @@ def test_constraint_changes_remain_a_schema_mismatch() -> None:
         init_encrypted_schema(connection)
         connection.execute('DROP INDEX idx_records_origin')
         connection.execute('DROP INDEX idx_records_superseded_by')
+        connection.execute('DROP INDEX idx_records_classifier_input')
         connection.execute('ALTER TABLE records RENAME TO records_previous')
         weakened = records_ddl(
             'records_candidate',
@@ -95,6 +103,10 @@ def test_constraint_changes_remain_a_schema_mismatch() -> None:
             'CREATE INDEX idx_records_superseded_by '
             'ON records(superseded_by, id)'
         )
+        connection.execute(
+            'CREATE INDEX idx_records_classifier_input '
+            'ON records(classifier_input_digest)'
+        )
         from daecore.memory.canonical.query_projection import QUERY_TRIGGERS
 
         for statement in QUERY_TRIGGERS:
@@ -102,6 +114,27 @@ def test_constraint_changes_remain_a_schema_mismatch() -> None:
         connection.commit()
 
         with pytest.raises(EncryptedSchemaMismatchError, match='checked contract'):
+            validate_encrypted_schema(connection)
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(('table', 'weakened'), [
+    # A label that names no role.
+    ('facet_labels', FACET_LABELS_DDL.replace('content_types       TEXT NOT NULL', 'content_types       TEXT')),
+    # A retry that was never attempted.
+    ('facet_label_attempts', FACET_LABEL_ATTEMPTS_DDL.replace(' CHECK (attempts >= 1)', '')),
+])
+def test_a_weakened_label_table_is_a_schema_mismatch(table: str, weakened: str) -> None:
+    connection = _stdlib_connection(Path('.'))
+    try:
+        init_encrypted_schema(connection)
+        validate_encrypted_schema(connection)
+        connection.execute(f'DROP TABLE {table}')
+        connection.execute(weakened)
+        connection.commit()
+
+        with pytest.raises(EncryptedSchemaMismatchError, match=f'encrypted {table} table'):
             validate_encrypted_schema(connection)
     finally:
         connection.close()

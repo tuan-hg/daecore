@@ -17,7 +17,7 @@ def test_closed_coordinate_vocabularies_are_globally_unique() -> None:
     validate_coordinate_vocabulary_uniqueness()
 
 
-def test_routing_facets_derive_from_the_classifier_facet_leaf() -> None:
+def test_classifier_labels_are_not_memory_coordinates() -> None:
     assert classifier_facets.CLASSIFIER_FACETS == (
         "trap",
         "decision",
@@ -25,8 +25,9 @@ def test_routing_facets_derive_from_the_classifier_facet_leaf() -> None:
         "mechanism",
         "procedure",
     )
-    assert coordinates.ROUTING_FACETS == {*classifier_facets.CLASSIFIER_FACETS, "observation"}
-    # The leaf is the only import route for the facet names.
+    assert not hasattr(coordinates, 'ContentType')
+    assert not hasattr(coordinates, 'ROUTING_FACETS')
+    assert normalize_origin_subtype(Origin.AUTHORED, 'decision') == 'decision'
     assert not hasattr(coordinates, "CLASSIFIER_FACETS")
 
 

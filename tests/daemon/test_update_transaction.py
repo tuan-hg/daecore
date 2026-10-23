@@ -16,7 +16,6 @@ from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.inference import profile
 from daecore.inference.accelerator import runtime_install_plan
 from daecore.operations.contract import Initiator
-from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
 
 
@@ -696,12 +695,12 @@ def test_a_normal_update_plans_its_data_once_and_reads_the_plan_back_once(instal
     item = installation
     plans = []
     real = reconcile.plan_current
-    monkeypatch.setattr(reconcile, 'plan_current', lambda config, **kwargs: plans.append(kwargs) or real(config, **kwargs))
+    monkeypatch.setattr(reconcile, 'plan_current', lambda config: plans.append(config) or real(config))
     transaction._execute(item.payload, item.directory)
     assert json.loads((item.directory / 'result.json').read_text())['status'] == 'committed'
     # One plan before convergence and one read-back after it. Activation
     # changes no stored data, so candidate verification reuses the read-back.
-    assert plans == [{'verify_stamps': True}] * 2
+    assert len(plans) == 2
 
 
 def test_candidate_verification_rejects_a_later_configuration_save(installation, monkeypatch):
@@ -755,7 +754,7 @@ def test_current_package_data_convergence_preserves_options_and_probes_before_ha
     monkeypatch.setattr(transaction, 'dispatch', dispatch)
     result = update_commands._converge_data_migrations(
         candidate_exe(item.old),
-        [update_commands._ReconcileAction('classifier', ('memory', 'reclassify'))],
+        [update_commands._ReconcileAction('schema', ('refresh', '--all'))],
         expected_version='0.2.0', update_lock=object(),
         skip_models=skip_models, restart_daemon=restart_daemon,
     )
@@ -1017,11 +1016,10 @@ def test_completed_update_never_replays_a_checkpoint_after_new_writes(installati
     transaction._execute(item.payload, item.directory)
     # Repeated completion is permitted after a failed daemon startup. It must
     # preserve all newly accepted content and never execute data migration.
-    from tests.memory.test_reclassification import _read_record, _seed_unstamped
+    from tests._helpers.memory_state import read_installed_memory, seed_installed_memory
 
-    args = SimpleNamespace(dry_run=False, json=False)
-    accepted_id = _seed_unstamped(args, label="accepted after reopening")
-    before = _read_record(args, accepted_id).to_dict()
+    accepted_id = seed_installed_memory("Record accepted after reopening chose Postgres for the ledger.")
+    before = read_installed_memory(accepted_id).to_dict()
     monkeypatch.setattr(
         transaction, "_converge", lambda *args, **kwargs: pytest.fail("replayed committed update")
     )
@@ -1034,7 +1032,7 @@ def test_completed_update_never_replays_a_checkpoint_after_new_writes(installati
         {"schema": 1, "id": item.payload["id"], "request_sha256": transaction._sha(item.payload)},
     )
     transaction._execute(item.payload, item.directory)
-    assert _read_record(args, accepted_id).to_dict() == before
+    assert read_installed_memory(accepted_id).to_dict() == before
     assert runtime.current_target() == item.candidate
 
 
@@ -1291,15 +1289,16 @@ def test_failed_first_adoption_restores_an_absent_profile(installation, monkeypa
     assert json.loads((item.directory / "result.json").read_text())["status"] == "failed-restored"
 
 
+@pytest.mark.parametrize("fail_after_convergence", [False, True])
 @pytest.mark.parametrize("missing_stamp", [False, True])
 def test_readable_base_index_is_rebuilt_under_update_without_losing_source_content(
     installation,
     monkeypatch,
     missing_stamp,
+    fail_after_convergence,
 ):
 
     from daecore.config import load_config
-    from daecore.inference.roles import classifier, classifier_artifacts
     from daecore.reconcile import RECONCILE_RULES, package_fingerprints, plan_current
     from daecore.retrieval import embedders
     from daecore.retrieval.build import global_build
@@ -1311,7 +1310,6 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
         _make_workspace,
         _sync_stanzas,
     )
-    from tests.memory.test_reclassification import _Classifier
 
     item = installation
     workspace = item.home / "fixture-workspace"
@@ -1323,14 +1321,6 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     register_workspace(_entry("ws-update", workspace, "update"))
     _sync_stanzas()
     config = load_config()
-
-    class Model(_Classifier):
-        version = classifier_artifacts.CLASSIFIER_BUNDLE.classifier_version
-
-        def release(self):
-            pass
-
-    monkeypatch.setattr(classifier, "load_default", lambda *args, **kwargs: Model())
     monkeypatch.setattr(embedders, "make_embedder", lambda **kwargs: _FakeEmbedder())
     from daecore.retrieval.build import identity as build_identity
     from tests._helpers.chunk_geometry import character_geometry
@@ -1368,10 +1358,25 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     pointer.generation_activation_marker(config.index_path).unlink()
     assert pointer.read_pointer(config.index_path) is None
     assert bool(plan_current(config)) is missing_stamp
+    if fail_after_convergence:
+        original = transaction._converge_data
+
+        def fail(*args):
+            original(*args)
+            raise RuntimeError("failure after the index rebuild")
+
+        monkeypatch.setattr(transaction, "_converge_data", fail)
     transaction._execute(item.payload, item.directory)
-    assert runtime.current_target() == item.candidate, transaction._state(item.directory)
-    assert pointer.read_pointer(config.index_path) is not None
-    assert plan_current(config) == ()
+    if fail_after_convergence:
+        # The update's checkpoint restores the predecessor with its runtime:
+        # the rebuild is undone and its drift is owed again.
+        assert runtime.current_target() == item.old
+        assert pointer.read_pointer(config.index_path) is None
+        assert bool(plan_current(config)) is missing_stamp
+    else:
+        assert runtime.current_target() == item.candidate, transaction._state(item.directory)
+        assert pointer.read_pointer(config.index_path) is not None
+        assert plan_current(config) == ()
     conn = connections.open_db_readonly(config.index_path, allow_wal=True)
     try:
         assert corpus_texts(conn) == before
@@ -1409,143 +1414,6 @@ def test_lost_profile_publication_cannot_pass_readback(installation, monkeypatch
             json.loads((item.directory / "result.json").read_text())["status"] == "failed-restored"
         )
         assert runtime.current_target() == item.old
-
-
-@pytest.mark.parametrize("fail_after_restamp", [False, True])
-@pytest.mark.parametrize("current_anchors", [False, True])
-def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_together(
-    installation,
-    monkeypatch,
-    fail_after_restamp,
-    current_anchors,
-):
-    from daecore.inference.model.registry import embed_model_fingerprint
-    from daecore.inference.roles import classifier, classifier_artifacts
-    from daecore.memory.index_projection import project_record
-    from daecore.memory.store import MemoryStore
-    from daecore.paths import home
-    from daecore.storage.index import connections, metadata, model_policy
-    from tests.memory.test_reclassification import (
-        _allow_current_test_workspace_configs,
-        _Classifier,
-        _config,
-        _read_chunk,
-        _read_record,
-        _seed_corpus_chunk,
-        _seed_unstamped,
-    )
-
-    item = installation
-    args = SimpleNamespace(dry_run=False, json=False)
-    config = _config(args)
-    record_id = _seed_unstamped(args, label="update memory")
-    chunk_id = _seed_corpus_chunk(
-        args, source_path="docs/update.md", content="Corpus update invariant."
-    )
-    _allow_current_test_workspace_configs(args, monkeypatch)
-
-    class Model(_Classifier):
-        version = classifier_artifacts.CLASSIFIER_BUNDLE.classifier_version
-
-    monkeypatch.setattr(classifier, "load_default", lambda: Model())
-    store = MemoryStore(config, create=False)
-    try:
-        conn = connections.open_db(config.index_path)
-        try:
-            active = profile.active_profile().profile
-            corpus = active.placement(profile.ModelRole.CORPUS_EMBEDDING)
-            query = active.placement(profile.ModelRole.QUERY_EMBEDDING)
-            for name, value in {
-                "embedder_fingerprint": embed_model_fingerprint(config.embedder_model),
-                "embed_compat_contract": active.embedding_compatibility.contract_id,
-                "corpus_embed_provider": corpus.provider,
-                "corpus_embed_realization": corpus.realization,
-                "query_embed_realization": query.realization,
-            }.items():
-                metadata.set_meta(conn, name, value)
-            project_record(
-                conn,
-                store.get(record_id),
-                [0.125] * model_policy.infer_embed_dim(config.embedder_model),
-                consent={},
-            )
-            if current_anchors:
-                from daecore.memory.facet_restamp import write_store_meta
-
-                with operation_scope(
-                    INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL,
-                ):
-                    write_store_meta(store, 'classifier_version', Model.version)
-                metadata.set_meta(conn, 'classifier_version', Model.version)
-            conn.commit()
-            from daecore.storage.index.payloads import payloads
-
-            reference = conn.execute(
-                "SELECT embedding_ref FROM chunk_vectors JOIN chunks ON chunks.rowid = chunk_vectors.rowid WHERE memory_id=?",
-                (record_id,),
-            ).fetchone()[0]
-            vector_before = payloads(conn).read([reference])[0]
-        finally:
-            conn.close()
-    finally:
-        store.close()
-    # This restamp/vector-reuse scenario starts on an already governed index.
-    # The distinct base-index test below exercises its required full rebuild.
-
-    from daecore.storage.index import generations as gens
-
-    with operation_scope("daecore.cli.refresh", initiator=Initiator.INTERNAL):
-        generation = gens.begin_generation(config.index_path)
-        connections.snapshot_index_copy(config.index_path, generation)
-        gens.commit_generation(config.index_path, generation)
-    memory_before = _read_record(args, record_id).to_dict()
-    corpus_before = _read_chunk(args, chunk_id)
-    if current_anchors:
-        from daecore.reconcile import plan_current
-
-        assert plan_current(config) == ()
-        assert [r.name for r in plan_current(config, verify_stamps=True)] == ['classifier']
-    monkeypatch.setattr(
-        "daecore.retrieval.embedders.make_embedder",
-        lambda **kw: pytest.fail("unchanged vectors must be reused"),
-    )
-    if fail_after_restamp:
-        original = transaction._converge_data
-
-        def fail(*a):
-            original(*a)
-            raise RuntimeError("failure after both population commits")
-
-        monkeypatch.setattr(transaction, "_converge_data", fail)
-    transaction._execute(item.payload, item.directory)
-    assert not read_maintenance_status().active
-    memory_after = _read_record(args, record_id)
-    corpus_after = _read_chunk(args, chunk_id)
-    if fail_after_restamp:
-        assert runtime.current_target() == item.old
-        assert memory_after.to_dict() == memory_before
-        assert corpus_after == corpus_before
-    else:
-        assert runtime.current_target() == item.candidate, transaction._state(item.directory)
-        assert memory_after.classifier_version == Model.version
-        # An unstamped document is classified whether or not the index
-        # anchors this classifier.
-        assert corpus_after["classifier_version"] == Model.version
-        assert memory_after.declared_types is None
-        # The update's own checkpoint holds the store, so reclassification
-        # makes no second copy.
-        assert not list((home() / "backups").glob("reclassify-*"))
-    assert corpus_after["vec_embedding"] == corpus_before["vec_embedding"]
-    conn = connections.open_db_readonly(config.index_path, allow_wal=True)
-    try:
-        row = conn.execute(
-            "SELECT chunks.*, chunk_vectors.embedding_ref AS vector FROM chunks JOIN chunk_vectors ON chunks.rowid=chunk_vectors.rowid WHERE memory_id=?",
-            (record_id,),
-        ).fetchone()
-        assert payloads(conn).read([row["vector"]])[0] == vector_before
-        assert row["classifier_version"] == memory_after.classifier_version
-    finally:
-        conn.close()
 
 
 @pytest.mark.parametrize('debug', [False, True])

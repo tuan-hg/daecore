@@ -13,10 +13,16 @@ from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.reads.exact import DEFAULT_PAGE_LIMITS
 from tests._helpers.evidence_ids import shown, stored
+from tests._helpers.labels import CONTRACT, OLD_CONTRACT, label, put_label, remember_labeled
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server, text_of
+
+
+@pytest.fixture(autouse=True)
+def staged_classifier(monkeypatch):
+    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
 
 
 def _ctx(name: str):
@@ -233,7 +239,7 @@ def test_memory_only_stats_stay_exact_without_the_index_their_link_counts_need(p
     ({'contributed_by': {'action': 'cited'}}, {'d'}),
     ({'recorded_from': '2999-01-01'}, set()),
     ({'recorded_to': '2999-01-01'}, {'a', 'b', 'd', 'e'}),
-    ({'facet': 'observation', 'strict': False}, {'a', 'b', 'd', 'e'}),
+    ({'facet': 'observation', 'strict': False}, set()),
     ({'facet': 'trap', 'strict': False}, set()),
     ({'facet': 'observation'}, set()),
     ({'lifecycle': 'active'}, {'a', 'b', 'd'}),
@@ -358,7 +364,11 @@ def test_browse_reads_bodies_in_the_indexed_page_without_per_record_queries(popu
 @pytest.mark.parametrize('tool_name', ['browse', 'fetch_stats'])
 def test_corrupt_stored_metadata_is_not_reported_as_an_invalid_request(population, tool_name, caplog):
     conn = population.store.backend._connection()
-    conn.execute('UPDATE records SET content_types=? WHERE id=?', ('not-json', stored(population.store, population.a)))
+    record = population.store.get(stored(population.store, population.a))
+    put_label(population.store, record, label('decision'))
+    conn.execute('PRAGMA ignore_check_constraints=ON')
+    conn.execute('UPDATE facet_labels SET content_types=? WHERE contract=?', ('not-json', CONTRACT))
+    conn.execute('PRAGMA ignore_check_constraints=OFF')
     conn.commit()
     packet = _call(population.tools[tool_name], filters=MEMORY_ONLY, workspaces='all',
                    include=['facets'] if tool_name == 'fetch_stats' else None)
@@ -372,46 +382,35 @@ def test_recent_context_does_not_offer_retry_for_a_malformed_cursor(population):
     assert packet['retryable'] is False
 
 
-def test_browse_cursor_refuses_after_deferred_classification_changes_its_population(population):
-    from daecore.operations.contract import Initiator
-    from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-    from daecore.operations.runtime import operation_scope
-    from tests._helpers.classification import FakeClassifier, complete_pending_classification
-
-    for index in range(PAGE_SIZE):
-        population.store.remember(f'Unclassified population member {index}.')
-    filters = {'id_prefix': ['mem_'], 'facet': 'observation', 'strict': False}
+def test_browse_cursor_refuses_after_label_arrival_changes_its_population(population):
+    records = [population.store.remember(f'Unclassified population member {index}.').record
+               for index in range(PAGE_SIZE)]
+    filters = {'id_prefix': ['mem_'], 'scored': False}
     browse = population.tools['browse']
     first = _call(browse, filters=filters, workspaces='all')
     assert len(first['items']) == PAGE_SIZE and first['cursor']
-    query_revision = population.store.backend.query_revision()
-    record_revision = population.store.backend.record_revision()
-    with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
-        complete_pending_classification(population.store, classifier=FakeClassifier(facet='decision'))
-    assert population.store.backend.query_revision() == query_revision
-    assert population.store.backend.record_revision() > record_revision
+    backend = population.store.backend
+    query_revision, record_revision, label_revision = (backend.query_revision(), backend.record_revision(),
+                                                      backend.label_revision())
+    put_label(population.store, records[0], label('decision'))
+    assert backend.query_revision() == query_revision and backend.record_revision() == record_revision
+    assert backend.label_revision() > label_revision
     stale = _call(browse, filters=filters, workspaces='all', cursor=first['cursor'])
     assert stale['code'] == 'cursor_stale' and stale['items'] == []
 
 
-def test_stats_and_browse_agree_on_classification_completeness(population):
-    """An incoherent precomputed stamp is incomplete for both exact reads."""
-    odd = population.store.remember(
-        'the cache ttl is ninety seconds', content_types=['decision'], facet_posteriors={'trap': 0.9},
-        classifier_version='clf-test', tau_version='tau-test',
-    ).record
-    sound = population.store.remember(
-        'the queue depth is forty', content_types=['decision'], facet_posteriors={'decision': 0.9},
-        classifier_version='clf-test', tau_version='tau-test',
-    ).record
+def test_stats_and_browse_agree_on_current_contract_membership(population):
+    older = remember_labeled(population.store, 'the cache ttl is ninety seconds',
+                             content_types=['decision'], contract=OLD_CONTRACT).record
+    sound = remember_labeled(population.store, 'the queue depth is forty', content_types=['decision']).record
     stats = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all', include=['classification'])
     assert stats['classification'] == {
-        'complete': 1, 'incomplete': 4, 'population': 5,
-        'unit': 'owned records of any state carrying a complete stamp from any classifier'}, (
-        'the two coverage blocks count over different populations and each names its own')
+        'complete': 1, 'incomplete': 5, 'population': 6,
+        'unit': 'current records whose text is labeled under the current classifier'}
     by_id = {item['id']: item for item in _call(population.tools['browse'], workspaces='all')['items']}
-    assert (by_id[shown(odd.id)]['classification'], by_id[shown(sound.id)]['classification']) == (
-        'unavailable', 'complete')
+    assert (by_id[shown(older.id)]['classification'], by_id[shown(sound.id)]['classification']) == (
+        'pending', 'complete')
+    assert by_id[shown(older.id)]['roles'] is None and by_id[shown(older.id)]['content_types'] is None
 
 
 @pytest.mark.parametrize('extra_filters', [{}, {'recorded_from': '2999-01-01'}])
@@ -551,9 +550,9 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert packet['attribution']['creator_client'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
     assert packet['citations'] == {'cited': 1, 'population': 3, 'unit': 'owned current records with at least one citation'}
     assert packet['classification'] == {
-        'complete': 0, 'incomplete': 3, 'population': 3,
-        'unit': 'owned records of any state carrying a complete stamp from any classifier'}
-    assert packet['facets'] == {'loose': {'observation': 4}, 'strict': {}, 'unscored': 4,
+        'complete': 0, 'incomplete': 4, 'population': 4,
+        'unit': 'current records whose text is labeled under the current classifier'}
+    assert packet['facets'] == {'loose': {}, 'strict': {}, 'unscored': 4,
                                 'unit': 'records carrying the label under each cut; a record can carry several'}
     assert isinstance(packet['snapshot']['memory_revision'], int) and 'groups' not in packet
 
@@ -646,34 +645,35 @@ def test_strict_facets_apply_the_contract_cut_and_stats_report_both_cuts(populat
     browse, stats = population.tools['browse'], population.tools['fetch_stats']
     thresholds = CLASSIFIER_BUNDLE.contract_tau
     low = {role: 0.05 for role in thresholds}
-    strong = population.store.remember(
+    strong = remember_labeled(population.store,
         'the release gate is the smoke suite', content_types=['decision'],
         facet_posteriors={**low, 'decision': thresholds['decision'] + 0.01},
         classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version='tau-test',
     ).record
-    broad = population.store.remember(
+    broad = remember_labeled(population.store,
         'the deploy window opens at nine', content_types=['decision'],
         facet_posteriors={**low, 'decision': thresholds['decision'] - 0.01},
         classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version='tau-test',
     ).record
-    foreign = population.store.remember(
+    foreign = remember_labeled(population.store,
         'the rollback path was measured under another model', content_types=['decision'],
-        facet_posteriors={**low, 'decision': 0.99}, classifier_version='clf-other', tau_version='tau-other',
+        facet_posteriors={**low, 'decision': 0.99}, classifier_version='clf-other', tau_version='tau-other', contract=OLD_CONTRACT,
     ).record
 
     assert _ids(_call(browse, filters={'facet': 'decision'}, workspaces='all')) == {shown(strong.id)}
     assert _ids(_call(browse, filters={'facet': 'observation'}, workspaces='all')) == {shown(broad.id)}
     loose = _call(browse, filters={'facet': 'decision', 'strict': False}, workspaces='all')
-    assert _ids(loose) == {shown(strong.id), shown(broad.id), shown(foreign.id)}
+    assert _ids(loose) == {shown(strong.id), shown(broad.id)}
+    assert shown(foreign.id) not in _ids(loose)
     assert loose['population']['filters'] == {'facet': 'decision', 'strict': False}
 
     report = _call(stats, filters=MEMORY_ONLY, workspaces='all', include=['facets'])
-    assert report['facets']['loose'] == {'decision': 3, 'observation': 4}
+    assert report['facets']['loose'] == {'decision': 2}
     assert report['facets']['strict'] == {'decision': 1, 'observation': 1} and report['facets']['unscored'] == 5
     by_strict = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['strict_facet'], include=['facets'])['groups']['buckets']
     assert {b['key']['strict_facet']: b['records'] for b in by_strict} == {'decision': 1, 'observation': 1, None: 5}
     by_loose = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['facet'], include=['facets'])['groups']['buckets']
-    assert {b['key']['facet']: b['records'] for b in by_loose} == {'decision': 3, 'observation': 4}
+    assert {b['key']['facet']: b['records'] for b in by_loose} == {'decision': 2, None: 5}
     narrowed = _call(stats, filters={**MEMORY_ONLY, 'facet': 'decision'}, workspaces='all', include=['facets'])
     assert narrowed['totals']['records'] == 1 and narrowed['facets']['strict'] == {'decision': 1}
 
@@ -685,36 +685,29 @@ def test_scored_filter_lists_exactly_what_stats_count_as_unscored(population):
 
     browse, stats = population.tools['browse'], population.tools['fetch_stats']
     low = {role: 0.05 for role in CLASSIFIER_BUNDLE.contract_tau}
-    scored = population.store.remember(
+    scored = remember_labeled(population.store,
         'the release gate is the smoke suite', content_types=['observation'], facet_posteriors=low,
         classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version='tau-test',
     ).record
-    foreign = population.store.remember(
+    foreign = remember_labeled(population.store,
         'the rollback path was measured under another model', content_types=['decision'],
-        facet_posteriors={**low, 'decision': 0.99}, classifier_version='clf-other', tau_version='tau-other',
+        facet_posteriors={**low, 'decision': 0.99}, classifier_version='clf-other', tau_version='tau-other', contract=OLD_CONTRACT,
     ).record
-    # The current classifier's identity without its threshold table: the SQL
-    # cut must refuse it exactly as the Python authority does.
-    partial = population.store.remember(
-        'the cache warms in under a minute', content_types=['decision'],
-        facet_posteriors={**low, 'decision': 0.99},
-        classifier_version=CLASSIFIER_BUNDLE.classifier_version, tau_version=None,
-    ).record
+    partial = population.store.remember('the cache warms in under a minute').record
 
     assert _ids(_call(browse, filters={'scored': True}, workspaces='all')) == {shown(scored.id)}
     listed = _call(browse, filters={'scored': False}, workspaces='all')
     assert listed['population']['filters'] == {'scored': False}
     assert _ids(listed) == {shown(foreign.id), shown(partial.id), population.a, population.b, population.d, population.e}
-    # A complete stamp from another classifier is what fills the bucket in
-    # practice, and the shape-only classification value cannot tell it apart.
+    # A label under an older contract is pending under the current one.
     by_id = {item['id']: item for item in listed['items']}
-    assert by_id[shown(foreign.id)]['classification'] == 'complete'
+    assert by_id[shown(foreign.id)]['classification'] == 'pending'
     report = _call(stats, filters={**MEMORY_ONLY, 'scored': False}, workspaces='all', include=['classification', 'facets'])
     assert report['totals']['records'] == len(_ids(listed)) == report['facets']['unscored']
     assert report['facets']['strict'] == {}
     assert _call(stats, filters={**MEMORY_ONLY, 'scored': True}, workspaces='all', include=['classification', 'facets'])['facets']['unscored'] == 0
     loose = _call(browse, filters={'scored': False, 'facet': 'decision', 'strict': False}, workspaces='all')
-    assert _ids(loose) == {shown(foreign.id), shown(partial.id)}
+    assert _ids(loose) == set()
     contradiction = _call(browse, filters={'scored': False, 'facet': 'decision'}, workspaces='all')
     assert contradiction['code'] == 'invalid_filter' and 'strict: false' in contradiction['error']
 

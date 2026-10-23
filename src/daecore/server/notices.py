@@ -33,6 +33,7 @@ _MESSAGES = {
         'every other count is exact.'
     ),
     'delivered_queries_unavailable': 'Delivery history could not be read; it is unknown here, not empty.',
+    'labels_unavailable': 'Classifier labels could not be read; each role is unknown here, not absent.',
     'link_support_unavailable': (
         'Cited support could not be read, so no returned memory carries a support flag; this says nothing '
         'about whether its support changed.'

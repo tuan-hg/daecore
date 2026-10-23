@@ -71,7 +71,7 @@ def test_projection_convergence_clears_obsolete_memory_metadata_without_reembedd
 
 @pytest.mark.usefixtures('canonical_store_authority')
 @pytest.mark.parametrize('already_indexed', [False, True])
-def test_offline_convergence_names_the_quarantine_that_keeps_classification_pending(tmp_path, already_indexed):
+def test_offline_convergence_withdraws_a_quarantined_memory_and_keeps_its_hold(tmp_path, already_indexed):
     config = config_for_index(tmp_path / 'index.db')
     _index(config)
     with closing(MemoryStore(config, encryption_key=b'q' * 32)) as store:
@@ -91,11 +91,13 @@ def test_offline_convergence_names_the_quarantine_that_keeps_classification_pend
                         current_runtime_identity='convergence-test')
             conn.commit()
         with offline_store_operation(INTERNAL_OPERATION_TYPES['runtime-update']) as context:
-            with pytest.raises(RuntimeError, match='quarantined memory.*doctor'):
-                converge_projection(config, store, fence=SimpleNamespace(operation_context=context),
-                                    embed_fn=lambda _texts: pytest.fail('held content must not be embedded'))
-        (stage,) = store.backend.pending_projection()
-        assert (stage.record_id, stage.op, stage.attempts) == (record.id, 'classify', 0)
+            converge_projection(config, store, fence=SimpleNamespace(operation_context=context),
+                                embed_fn=lambda _texts: pytest.fail('held content must not be embedded'))
+        # The hold is doctor's to repair; releasing it republishes the memory.
+        assert store.backend.pending_projection() == []
+        assert store.backend.is_record_held(record.id)
+    with closing(connections.open_db_readonly(config.index_path)) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == 0
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

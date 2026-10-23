@@ -62,11 +62,12 @@ policy identities must be derived from their actual artifacts or text and tested
 at their consumers. Evaluation-file versions belong to the tools that produce
 and read them; product startup must not depend on private evaluation results.
 
-Corpus classification has its own `FACET_CONTRACT_VERSION` in
-[recall_policy.py](../../src/daecore/retrieval/recall_policy.py). Changes to which
-records classify together require new facet stamps, while compatible text vectors
-remain reusable. A full rebuild records the new contract; scoped and per-file
-updates must not mix classification rules within one index.
+Corpus rows carry the SHA-256 digest of their exact logical-section input,
+assembled by [classifier_inputs.py](../../src/daecore/classifier_inputs.py).
+Overflow parents and their passages copy that digest from the canonical unit.
+Labels and their inference contract belong to the canonical store's derived
+label table, outside the index and its build identity. A change to input assembly
+changes the digest; a classifier upgrade does not require an index generation.
 
 ## Changing a contract
 
@@ -90,9 +91,8 @@ numbers on different contracts have no relationship.
 A rebuild under a new index schema reuses earlier inference by what it reads,
 not by the schema number. Vectors are kept when the earlier index's chunk, search
 and vector definitions match the current ones exactly and the text and
-embedding contract are unchanged; facet stamps also need the current facet
-contract. A change to how stored vectors, text digests or facet stamps are
-encoded must therefore change the embedding or facet contract. The rebuild
+embedding contract are unchanged. A change to how stored vectors or text digests
+are encoded must therefore change the owning storage or embedding contract. The rebuild
 still writes and verifies a new index, ordinary serving readers reject the
 earlier schema, and anything that fails a check is recomputed.
 

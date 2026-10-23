@@ -7,6 +7,17 @@ from daecore import term
 from daecore.evidence_identity import EvidenceIdentityError, abbreviate
 
 
+def _label_lines(item: dict) -> list[str]:
+    state = item.get('classification')
+    if state == 'unavailable':
+        return ['- classification: unavailable (no classifier is staged)']
+    if item.get('content_types') is None:
+        reason = 'pending' if state == 'pending' else 'unknown (labels could not be read)'
+        return [f'- classification: {reason}']
+    return [f"- content_types: `{', '.join(item['content_types'])}` "
+            f"(classifier=`{item.get('classifier_version')}`, tau=`{item.get('tau_version')}`)"]
+
+
 def render_inspection_markdown(payload: dict) -> str:
     lane = payload.get('lane')
     peers: list[str] = [str(payload.get('id') or '')]
@@ -75,8 +86,7 @@ def render_inspection_markdown(payload: dict) -> str:
             f"- origin: `{record['origin']}"
             + (f".{record['origin_subtype']}" if record.get('origin_subtype') else '')
             + f"` governance=`{record['governance']}`",
-            f"- content_types: `{', '.join(record['content_types'])}` "
-            f"(classifier=`{record['classifier_version']}`, tau=`{record['tau_version']}`)",
+            *_label_lines(record),
             '',
             '## Content',
             '',
@@ -196,8 +206,7 @@ def render_inspection_markdown(payload: dict) -> str:
             f"workspace=`{occurrence.get('workspace_id')}`",
             f"- passage_content_hash: "
             f"`{occurrence['identities'].get('passage_content_hash')}`",
-            f"- content_types: `{', '.join(occurrence.get('content_types') or [])}` "
-            f"(classifier=`{occurrence.get('classifier_version')}`)",
+            *_label_lines(occurrence),
             '',
             '## Current occurrence',
             '',

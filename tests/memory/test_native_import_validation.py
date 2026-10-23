@@ -29,7 +29,7 @@ def test_invalid_native_chunk_is_not_reported_as_oversize(tmp_path, monkeypatch)
 
     monkeypatch.setattr('daecore.documents.outline.outline_document', outline_document)
 
-    report = import_native_memory_sources(config, [source], classifier=None)
+    report = import_native_memory_sources(config, [source])
 
     assert report.skipped == []
     assert len(report.errors) == 1

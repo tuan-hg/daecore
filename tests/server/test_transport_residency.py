@@ -1,74 +1,8 @@
-"""HTTP health reports actual model readiness, including failed preparation."""
+"""HTTP health reports which models are actually resident."""
 from types import SimpleNamespace
-
-import pytest
 
 from daecore.server import lifecycle, model_residency
 from tests._helpers.serving_index import create_index
-
-
-@pytest.mark.parametrize('outcome', ['unavailable', 'failed', 'ready'])
-def test_classifier_residency_requires_a_successful_warmup(health, outcome):
-    import json
-    import subprocess
-    import sys
-
-    # The classifier is intentionally process-wide, also serving direct store
-    # callers. Exercise a fresh process instead of resetting private model flags.
-    result = subprocess.run(
-        [sys.executable, '-c',
-         'from tests.server.test_transport_residency import classifier_probe; '
-         f'classifier_probe({outcome!r})'],
-        capture_output=True, text=True, timeout=20,
-    )
-    assert result.returncode == 0, result.stderr
-    evidence = json.loads(result.stdout)
-    assert evidence['before']['model_residency']['write_classifier'] is False
-    assert evidence['after']['model_residency'] == {
-        'embedder': False, 'reranker': False, 'searcher': False,
-        'write_classifier': outcome == 'ready',
-    }
-    assert evidence['after']['models_warm'] is False
-    assert evidence['attempts'] == ([] if outcome == 'unavailable' else ['warmup'])
-
-
-def classifier_probe(outcome):
-    import asyncio
-    import json
-
-    import httpx
-
-    from daecore.daemon.attachments import AttachmentRegistry, install_registry
-    from daecore.inference import providers
-    from daecore.inference.roles import classifier
-    from daecore.memory import write_classifier
-    from daecore.server import application
-    from tests.server._auth_support import ticket_header
-
-    registry = install_registry(AttachmentRegistry())
-    registry.install_attach_token('classifier-test')
-    app = application.mcp.streamable_http_app()
-    attempts = []
-
-    class Classifier:
-        def classify(self, text):
-            attempts.append(text)
-            if outcome == 'failed':
-                raise RuntimeError('classifier execution failed')
-
-    async def read():
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost') as client:
-            response = await client.get('/health', headers=ticket_header(registry, 'classifier-test'))
-            assert response.status_code == 200
-            return response.json()
-
-    classifier.load_default = lambda **_kwargs: None if outcome == 'unavailable' else Classifier()
-    providers.write_classifier_providers = lambda: ['CPUExecutionProvider']
-    before = asyncio.run(read())
-    write_classifier.warm_write_classifier()
-    after = asyncio.run(read())
-    lifecycle.close_serving()
-    print(json.dumps({'before': before, 'after': after, 'attempts': attempts}))
 
 
 def test_health_distinguishes_open_resources_from_completed_recall_warmup(health, monkeypatch):
@@ -120,3 +54,5 @@ def test_health_distinguishes_open_resources_from_completed_recall_warmup(health
     assert query_residency(warmed) == {
         'embedder': True, 'reranker': True, 'searcher': True,
     }
+    # Recall warm-up never loads the classifier; only the labeler holds it.
+    assert warmed['model_residency']['classifier'] is False

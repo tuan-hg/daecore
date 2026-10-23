@@ -47,11 +47,6 @@ def _placements(
     bulk_classify_chain: tuple[str, ...],
     bulk_classify_realization: str,
     bulk_classify_fallbacks: tuple[str, ...] = (),
-    write_classify_provider: str = CPU_PROVIDER,
-    write_classify_chain: tuple[str, ...] = (CPU_PROVIDER,),
-    write_classify_realization: str = CLASSIFY_GLICLASS_CPU,
-    write_classify_fallbacks: tuple[str, ...] = (),
-    write_classify_detail: str = "asynchronous write classification; CPU by thread-safety contract",
     corpus_detail: str = "bulk corpus and watched-file chunk embedding",
     query_provider: str = CPU_PROVIDER,
     query_chain: tuple[str, ...] = (CPU_PROVIDER,),
@@ -82,17 +77,8 @@ def _placements(
             provider_chain=bulk_classify_chain,
             realization=bulk_classify_realization,
             model_id=CLASSIFIER_BUNDLE_ID,
-            detail="bulk ingest facet classification",
+            detail="background facet labeling",
             fallback_realizations=bulk_classify_fallbacks,
-        ),
-        RolePlacement(
-            role=ModelRole.WRITE_CLASSIFICATION,
-            provider=write_classify_provider,
-            provider_chain=write_classify_chain,
-            realization=write_classify_realization,
-            model_id=CLASSIFIER_BUNDLE_ID,
-            detail=write_classify_detail,
-            fallback_realizations=write_classify_fallbacks,
         ),
     )
 
@@ -140,7 +126,6 @@ CPU_PROFILE = ExecutionProfile(
         bulk_classify_provider=CPU_PROVIDER,
         bulk_classify_chain=(CPU_PROVIDER,),
         bulk_classify_realization=CLASSIFY_GLICLASS_CPU,
-        write_classify_realization=CLASSIFY_GLICLASS_CPU,
     ),
     embedding_compatibility=GEMMA_FP32_QUERY_FP32_V2,
     supported_platforms=(),
@@ -163,11 +148,6 @@ VULKAN_PROFILE = ExecutionProfile(
         bulk_classify_chain=(VULKAN_PROVIDER, CPU_PROVIDER),
         bulk_classify_realization=CLASSIFY_GLICLASS_VULKAN,
         bulk_classify_fallbacks=(CLASSIFY_GLICLASS_CPU,),
-        write_classify_realization=CLASSIFY_GLICLASS_CPU,
-        write_classify_detail=(
-            "asynchronous write classification; CPU keeps individual writes "
-            "independent of bulk GPU work"
-        ),
     ),
     embedding_compatibility=GEMMA_FP32_QUERY_FP32_V2,
     supported_platforms=("win32", "linux"),
@@ -193,14 +173,6 @@ CUDA_PROFILE = ExecutionProfile(
         bulk_classify_chain=(CUDA_PROVIDER, CPU_PROVIDER),
         bulk_classify_realization=CLASSIFY_GLICLASS_CUDA,
         bulk_classify_fallbacks=(CLASSIFY_GLICLASS_CPU,),
-        write_classify_provider=CUDA_PROVIDER,
-        write_classify_chain=(CUDA_PROVIDER, CPU_PROVIDER),
-        write_classify_realization=CLASSIFY_GLICLASS_CUDA,
-        write_classify_fallbacks=(CLASSIFY_GLICLASS_CPU,),
-        write_classify_detail=(
-            "asynchronous write classification; CUDA sessions are thread-safe "
-            "and the resident session fits the device budget"
-        ),
     ),
     embedding_compatibility=GEMMA_FP32_QUERY_FP32_V2,
     supported_platforms=("win32", "linux"),

@@ -2,10 +2,9 @@
 from __future__ import annotations
 
 import hashlib
-import math
 from typing import Any
 
-EVIDENCE_SCHEMA_VERSION = 4
+EVIDENCE_SCHEMA_VERSION = 5
 
 
 def content_hash(text: str | None) -> str:
@@ -13,32 +12,9 @@ def content_hash(text: str | None) -> str:
     return hashlib.sha256((text or '').encode('utf-8')).hexdigest()
 
 
-def _top_posteriors(posteriors: Any, limit: int = 3) -> dict[str, float] | None:
-    """Return the strongest finite facet posteriors for compact evidence."""
-    if not isinstance(posteriors, dict) or not posteriors:
-        return None
-    ranked = sorted(
-        (
-            (key, value)
-            for key, value in posteriors.items()
-            if isinstance(value, int | float) and math.isfinite(value)
-        ),
-        key=lambda item: item[1],
-        reverse=True,
-    )
-    top = {key: round(float(value), 4) for key, value in ranked[:limit]}
-    return top or None
-
-
 def _coordinate_vector(result: dict[str, Any]) -> dict[str, Any]:
     """Build the visible evidence coordinates without inventing absent axes."""
     vector: dict[str, Any] = {}
-    content_types = result.get('content_types')
-    if content_types:
-        vector['content_types'] = list(content_types)
-    posteriors = _top_posteriors(result.get('facet_posteriors'))
-    if posteriors:
-        vector['facet_posteriors'] = posteriors
     for name in (
         'origin',
         'origin_subtype',

@@ -7,7 +7,9 @@ from types import SimpleNamespace
 import pytest
 from pydantic import TypeAdapter
 
+from daecore.classifier_inputs import input_digest
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
+from daecore.memory.canonical.backend import StoredLabel
 from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES, compose_context_bundle
 from daecore.retrieval.presentation import (
     FOCUS_VALUES,
@@ -23,7 +25,7 @@ from tests._helpers.recall_packet import packaged, rendered_size
 
 def atom(i, *roles):
     return {
-        'chunk_id': corp_ref(str(i)), 'channel': 'corpus', 'kind': 'source_projection',
+        'chunk_id': corp_ref(str(i)), 'classifier_input_digest': input_digest(str(i)), 'channel': 'corpus', 'kind': 'source_projection',
         'text': f'Exact evidence {i}.\n\nUnchanged wording.', 'source_path': 'docs/source.md',
         'section_path': 'Operations / Recovery',
         'facet_posteriors': {role: .99999 if role in roles else .00001 for role in FOCUS_VALUES[1:]},
@@ -34,7 +36,11 @@ def atom(i, *roles):
 
 
 def compose(items, focus='general'):
-    return compose_context_bundle('the question', items, focus=focus,
+    labels = {item['classifier_input_digest']: StoredLabel(
+        tuple(item.get('content_types', ())), item['facet_posteriors'],
+        item.get('classifier_version'), item.get('tau_version'))
+        for item in items if isinstance(item.get('facet_posteriors'), dict)}
+    return compose_context_bundle('the question', items, focus=focus, labels=labels,
                                   selection={'status': 'confident', 'depth': len(items)})
 
 

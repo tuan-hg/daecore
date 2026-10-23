@@ -1301,10 +1301,10 @@ def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys)
     assert "daemon running on" not in out
 
 
-def test_refresh_advisory_never_provisions_an_empty_memory_store(
+def test_refresh_never_provisions_an_empty_memory_store(
     monkeypatch, tmp_path,
 ):
-    """Post-build memory diagnostics are read-only on a fresh installation."""
+    """A corpus refresh on a fresh installation never opens or creates memory."""
     monkeypatch.setattr(
         retrieval, '_require_registered_workspace', lambda _a: _gate_entry(),
     )
@@ -1332,7 +1332,7 @@ def test_refresh_advisory_never_provisions_an_empty_memory_store(
     assert retrieval.cmd_refresh(
         SimpleNamespace(incremental=False)
     ) == 0
-    assert observed == [False]
+    assert observed == []
 
 
 def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_path):

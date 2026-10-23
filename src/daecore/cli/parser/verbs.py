@@ -209,8 +209,8 @@ def _wire_versioning_verbs(sub):
             'Install the newest stable release, or a local source tree with '
             '--source. The new runtime is installed beside the current one; '
             'update then refreshes agent connections, finishes any index '
-            'rebuild or memory reclassification it needs, verifies the result '
-            'and restarts Daecore. It reuses earlier work and never starts a '
+            'rebuild it needs, verifies the result and restarts Daecore. It '
+            'reuses earlier work and never starts a '
             'from-scratch rebuild on its own. With --models it only repairs the '
             "installed version's models."
         ),

@@ -33,7 +33,7 @@ class _CommitFault:
         self.connection.close()
 
 
-@pytest.mark.parametrize('operation', ['failure', 'acknowledge', 'classification'])
+@pytest.mark.parametrize('operation', ['failure', 'acknowledge'])
 @pytest.mark.parametrize('rollback_fails', [False, True])
 def test_worker_commit_failure_releases_transaction_and_keeps_work(
     tmp_path, operation, rollback_fails,
@@ -42,11 +42,6 @@ def test_worker_commit_failure_releases_transaction_and_keeps_work(
         record = _record()
         backend.commit_remember(record, _event(record))
         connection = backend._connection()
-        if operation == 'classification':
-            connection.execute(
-                "UPDATE projection_outbox SET op='classify', incarnation_id=?, content_revision=?",
-                (record.incarnation_id, record.correction_revision_identity),
-            )
         connection.execute('UPDATE projection_outbox SET attempts=4')
         connection.commit()
         (original,) = backend.pending_projection()
@@ -55,10 +50,8 @@ def test_worker_commit_failure_releases_transaction_and_keeps_work(
         with pytest.raises(OSError, match='commit interrupted') as raised:
             if operation == 'failure':
                 backend.record_projection_failure(original.seq, 'failed projection')
-            elif operation == 'acknowledge':
-                backend.complete_projection(original.seq)
             else:
-                backend.commit_classification(original.seq, record, [])
+                backend.complete_projection(original.seq)
         assert raised.value is faulty.error
         assert faulty.closed if rollback_fails else not connection.in_transaction
         if rollback_fails:

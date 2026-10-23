@@ -21,10 +21,12 @@ def index(tmp_path):
 
 
 def _projected_chunk(path, text, *, heading='Heading'):
+    from daecore.classifier_inputs import input_digest
+
     chunks = [{
         'source': 'documents', 'source_path': path, 'section_path': heading,
         'workspace_id': 'workspace', 'content': text,
-        'content_type': 'observation', 'content_types': ['observation'],
+        'classifier_input_digest': input_digest(text),
     }]
     CorpusProjector(
         projection_version=PROJECTION_VERSION,
@@ -257,8 +259,6 @@ def test_binder_refuses_missing_chunk_without_leaving_search_text(index):
     ('date=?', ('2026-09-08',)),
     ('corpus_date=?', ('2026-09-08T10:00:00Z',)),
     ('updated_at=?', ('2026-09-08T00:00:00.000000Z',)),
-    ('content_types=?', (None,)),
-    ('content_types=?', ('["decision"]',)),
     ('corpus_state=?, corpus_state_reason=?', ('sealed', 'superseded')),
 ])
 def test_eligibility_projection_tracks_updates_and_rollback(index, assignment, parameters):
@@ -274,48 +274,30 @@ def test_eligibility_projection_tracks_updates_and_rollback(index, assignment, p
     assert tuple(index.execute('SELECT * FROM search_occurrences').fetchone()) == before
 
 
-def test_deferred_upsert_projects_the_preserved_facet_stamp(index):
-    from daecore.storage.index.schema import FACET_STAMP_COLUMNS
+def test_input_digest_changes_do_not_change_search_eligibility_or_vectors(index):
+    from daecore.classifier_inputs import input_digest
     from daecore.storage.index.search_atoms import search_integrity_faults
 
-    chunk = _projected_chunk('a.md', 'anchor classified')
-    chunk_projection.insert_chunk(index, chunk=chunk, embedding=(1., 0., 0.), now_epoch=1)
-    before = index.execute('SELECT content_types FROM chunks').fetchone()[0]
-    for field in FACET_STAMP_COLUMNS:
-        chunk[field] = None
-    chunk_projection.stage_chunk(index, chunk=chunk, now_epoch=2, deferred_facets=True)
-    assert index.execute('SELECT content_types FROM search_occurrences').fetchone()[0] == before
+    _put(index, 'a.md', 'anchor content')
+    before = tuple(index.execute('SELECT * FROM search_occurrences').fetchone())
+    vector = tuple(index.execute('SELECT * FROM vec_chunks').fetchone())
+    index.execute('UPDATE chunks SET classifier_input_digest=?', (input_digest('new logical input'),))
+    assert tuple(index.execute('SELECT * FROM search_occurrences').fetchone()) == before
+    assert tuple(index.execute('SELECT * FROM vec_chunks').fetchone()) == vector
     assert search_integrity_faults(index) == []
 
 
-_DATED = "SELECT corpus_date, json_extract(metadata, '$.corpus_date_basis') FROM chunks"
-
-
-def test_a_deferred_upsert_keeps_the_preserved_dates_basis(index):
-    from daecore.storage.index.schema import CORPUS_DATE_BASIS_KEY, FACET_STAMP_COLUMNS
-
+def test_refresh_writes_and_clears_the_date_and_its_basis_together(index):
     chunk = _projected_chunk('a.md', 'anchor dated')
-    chunk.update({'corpus_date': '2026-10-06', CORPUS_DATE_BASIS_KEY: 'dated_in_document'})
     chunk_projection.insert_chunk(index, chunk=chunk, embedding=(1., 0., 0.), now_epoch=1)
-    assert tuple(index.execute(_DATED).fetchone()) == ('2026-10-06', 'dated_in_document')
-    for field in FACET_STAMP_COLUMNS:
-        chunk[field] = None
-    del chunk[CORPUS_DATE_BASIS_KEY]
-    chunk_projection.stage_chunk(index, chunk=chunk, now_epoch=2, deferred_facets=True)
-    assert tuple(index.execute(_DATED).fetchone()) == ('2026-10-06', 'dated_in_document')
-
-
-def test_a_restamp_writes_the_dates_basis_with_the_date(index):
-    _put(index, 'a.md', 'anchor restamped')
     chunk_id = index.execute('SELECT id FROM chunks').fetchone()[0]
-    stamp = dict(content_type='decision', content_types=['decision'], facet_confidence=None,
-                 facet_posteriors=None, classifier_version=None, tau_version=None, now_epoch=2)
-    chunk_projection.update_chunk_classifier_stamp(
-        index, chunk_id, corpus_date='2026-10-06T09:00:00Z', corpus_date_basis='last_committed', **stamp)
-    assert tuple(index.execute(_DATED).fetchone()) == ('2026-10-06T09:00:00Z', 'last_committed')
-    chunk_projection.update_chunk_classifier_stamp(
-        index, chunk_id, corpus_date=None, corpus_date_basis=None, **stamp)
-    assert tuple(index.execute(_DATED).fetchone()) == (None, None)
+    dated = "SELECT corpus_date, json_extract(metadata, '$.corpus_date_basis') FROM chunks"
+    chunk.update(corpus_date='2026-10-06T09:00:00Z', corpus_date_basis='last_committed')
+    chunk_projection.refresh_chunk_projection(index, chunk_id, chunk=chunk, now_epoch=2)
+    assert tuple(index.execute(dated).fetchone()) == ('2026-10-06T09:00:00Z', 'last_committed')
+    chunk.update(corpus_date=None, corpus_date_basis=None)
+    chunk_projection.refresh_chunk_projection(index, chunk_id, chunk=chunk, now_epoch=3)
+    assert tuple(index.execute(dated).fetchone()) == (None, None)
 
 
 def test_binding_repairs_stale_eligibility_without_invalidating_vectors(index):

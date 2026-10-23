@@ -29,10 +29,10 @@ def test_two_split_incident_records_under_one_heading_stay_independent(tmp_path)
             [[c['content'] for c in group] for group in expected])
 
 
-def test_split_record_identity_survives_edits_elsewhere_and_repeats_classify_once(tmp_path):
+def test_split_record_identity_survives_edits_elsewhere_and_repeats_share_one_input(tmp_path):
+    from daecore.classifier_inputs import input_digest, section_input
     from daecore.parsers.builtin import parse_dated_incidents
-    from daecore.retrieval.build.facets import classify_and_stamp_facets
-    from tests._helpers.classification import FakeClassifier
+    from daecore.retrieval.build.source import prepare_corpus_chunks
 
     path = tmp_path / 'incidents.md'
     body = 'This record retains the rollback evidence. ' * 240
@@ -51,21 +51,15 @@ def test_split_record_identity_survives_edits_elsewhere_and_repeats_classify_onc
     repeated = parse_dated_incidents(path, 'docs', {}, tmp_path)
     assert groups() == before
 
-    class Recording(FakeClassifier):
-        version, tau_version = 'clf-test', 'tau-test'
-
-        def classify_batch(self, texts, *, on_progress=None):
-            return [self.classify(text) for text in texts]
-
-    classifier = Recording()
     from daecore.config import Config, SourceConfig
 
     config = Config(repo_root=tmp_path, config_path=None, index_path=tmp_path / 'index.db',
                     embedder_model='test', reranker_model='test',
                     sources=(SourceConfig(name='docs', path='incidents.md'),))
-    classify_and_stamp_facets(config, repeated, classifier=classifier, workspace_id='ws-a')
+    prepare_corpus_chunks(config, repeated)
     single = '\n\n'.join(c['content'] for c in repeated[:len(repeated) // 2])
-    assert classifier.calls == [single]  # identical records share one classifier input
+    assert {chunk["classifier_input_digest"] for chunk in repeated} == {input_digest(single)}
+    assert [section_input(group) for group in group_logical_sections(repeated)] == [single]
 
 
 def test_authored_part_labels_without_parser_identity_do_not_merge():

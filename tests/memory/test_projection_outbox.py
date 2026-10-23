@@ -26,7 +26,6 @@ from daecore.memory.records.schema import (
     MemoryRecord,
 )
 from tests._helpers.evidence_ids import corp_ref
-from tests._helpers.stamp_ledger import read_stamps
 
 
 def _record(content: str = 'durable body') -> MemoryRecord:
@@ -34,10 +33,8 @@ def _record(content: str = 'durable body') -> MemoryRecord:
     return MemoryRecord(
         id=memory_id(content),
         content=content,
-        content_types=['mechanism'],
         created_at=now,
         updated_at=now,
-        content_type='mechanism',
     )
 
 
@@ -60,10 +57,8 @@ def _imported_record(content: str) -> MemoryRecord:
         origin=Origin.IMPORTED,
         origin_subtype='claude',
         metadata={IMPORTED_SOURCE_UID_KEY: source_uid, '_daecore_source_id': 'src_' + '1' * 32},
-        content_types=['mechanism'],
         created_at=now,
         updated_at=now,
-        content_type='mechanism',
     )
 
 
@@ -176,13 +171,11 @@ now = datetime(2026, 7, 15, tzinfo=UTC)
 record = MemoryRecord(
     id=memory_id('acknowledged durable body'),
     content='acknowledged durable body',
-    content_types=['mechanism'],
     created_at=now,
     updated_at=now,
-    content_type='mechanism',
 )
 backend = SqlcipherBackend(memory_dir, b'q' * 32)
-if mode in {'commit', 'classify'}:
+if mode == 'commit':
     event = MemoryEvent(
         record_id=record.id,
         event_type=MemoryEventType.CREATED,
@@ -193,7 +186,7 @@ if mode in {'commit', 'classify'}:
         INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
         initiator=Initiator.INTERNAL,
     ):
-        backend.commit_remember(record, event, classify=mode == 'classify')
+        backend.commit_remember(record, event)
 elif mode == 'uncommitted':
     conn = backend._connection()
     conn.execute('BEGIN IMMEDIATE')
@@ -229,7 +222,9 @@ def test_current_schema_includes_encrypted_outbox_and_stamp_ledger(tmp_path) -> 
         ).fetchall()
     }
     assert {'projection_outbox', 'stamp_ledger'} <= tables
-    assert backend.get_meta('encrypted_schema_version') == str(ENCRYPTED_SCHEMA_VERSION)
+    assert conn.execute(
+        "SELECT value FROM daecore_meta WHERE key = 'encrypted_schema_version'"
+    ).fetchone()[0] == str(ENCRYPTED_SCHEMA_VERSION)
     record_columns = {
         row['name'] for row in conn.execute('PRAGMA table_info(records)').fetchall()
     }
@@ -240,14 +235,8 @@ def test_current_schema_includes_encrypted_outbox_and_stamp_ledger(tmp_path) -> 
 def test_commit_remember_is_one_record_event_outbox_transaction(tmp_path) -> None:
     backend = _backend(tmp_path)
     record = _record()
-    stamp = {
-        'ts': record.created_at.isoformat(),
-        'record_id': record.id,
-        'content': record.content,
-        'posteriors': {'mechanism': 0.9},
-    }
 
-    backend.commit_remember(record, _event(record), stamp_entry=stamp)
+    backend.commit_remember(record, _event(record))
 
     assert backend.get_record(record.id).content == record.content
     assert [event.event_type for event in backend.list_events()] == [
@@ -257,7 +246,6 @@ def test_commit_remember_is_one_record_event_outbox_transaction(tmp_path) -> Non
     assert [(item.record_id, item.op) for item in pending] == [
         (record.id, 'upsert'),
     ]
-    assert read_stamps(backend) == [stamp]
     assert backend._connection().execute('PRAGMA synchronous').fetchone()[0] == 2
 
 
@@ -335,11 +323,10 @@ def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer
     assert backend.pending_projection() == pending
 
 
-@pytest.mark.parametrize('mode', ['commit', 'classify'])
-def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path, mode) -> None:
+def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path) -> None:
     memory_dir = tmp_path / 'memory'
 
-    child = _run_abrupt_writer(memory_dir, mode)
+    child = _run_abrupt_writer(memory_dir, 'commit')
 
     assert child.returncode == 0, child.stderr
     assert child.stdout.strip() == 'ACK'
@@ -353,11 +340,7 @@ def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path, mode) -> N
         record_id,
     ]
     (stage,) = reopened.pending_projection()
-    assert stage.op == ('classify' if mode == 'classify' else 'upsert')
-    if mode == 'classify':
-        record = reopened.get_record(record_id)
-        assert (stage.incarnation_id, stage.content_revision) == (
-            record.incarnation_id, record.correction_revision_identity)
+    assert stage.op == 'upsert'
     reopened.close()
 
 
@@ -591,7 +574,7 @@ def test_idle_outbox_poll_does_not_admit_or_trace_an_operation(monkeypatch) -> N
     from daecore.memory.projection_outbox import OutboxDrainer
 
     class EmptyBackend:
-        def pending_projection(self, *, limit=None, max_attempts=None, include_held_classification=True):
+        def pending_projection(self, *, limit=None, max_attempts=None):
             assert limit == 1
             assert max_attempts is not None
             return []
@@ -685,7 +668,7 @@ def test_query_withdrawal_replays_after_cleanup_commit_before_ack() -> None:
     result_id = corp_ref('withdrawal-replay')
 
     class EmptyBackend:
-        def pending_projection(self, *, limit=None, max_attempts=None, include_held_classification=True):
+        def pending_projection(self, *, limit=None, max_attempts=None):
             return []
 
     class CrashOnceJournal:
@@ -776,7 +759,7 @@ def test_idle_query_withdrawal_probe_is_rate_limited() -> None:
     from daecore.memory.projection_outbox import OutboxDrainer
 
     class EmptyBackend:
-        def pending_projection(self, *, limit=None, max_attempts=None, include_held_classification=True):
+        def pending_projection(self, *, limit=None, max_attempts=None):
             return []
 
     class EmptyJournal:

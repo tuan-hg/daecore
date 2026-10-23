@@ -66,7 +66,7 @@ def test_every_row_uses_one_batch_signature():
     assert attach_evidence([], config, pipeline='hybrid') == []
     config.index_signature.assert_called_once_with()
 
-def test_coordinates_surface_attribution_and_only_finite_top_posteriors() -> None:
+def test_coordinates_surface_attribution_and_never_classifier_labels() -> None:
     evidence = evidence_for_result(
         _result(
             content_types=['decision', 'trap'],
@@ -88,14 +88,10 @@ def test_coordinates_surface_attribution_and_only_finite_top_posteriors() -> Non
         pipeline='hybrid',
     )
     coordinates = evidence['coordinates']
-    assert coordinates['content_types'] == ['decision', 'trap']
+    # Labels describe content beside the evidence; they are no provenance axis.
+    assert not {'content_types', 'facet_posteriors'} & set(coordinates)
     assert coordinates['origin'] == 'imported'
     assert coordinates['governance'] == 'mirrored'
     assert coordinates['attention'] == 'dormant'
     # Retired axes never surface: source zones and a copied validity interval.
     assert not {'zone', 'valid_interval'} & set(coordinates)
-    assert coordinates['facet_posteriors'] == {
-        'decision': 0.82,
-        'trap': 0.4,
-        'mechanism': 0.1,
-    }

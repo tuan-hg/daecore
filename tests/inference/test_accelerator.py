@@ -168,10 +168,10 @@ def test_vulkan_on_nvidia_reports_placements_and_recommends_cuda():
     assert notice is not None
     assert "GPU acceleration ready (Vulkan)" in notice
     assert "Embedding: Vulkan" in notice
-    assert "Classification: Vulkan for bulk, CPU for writes" in notice
+    assert "Classification: Vulkan." in notice
     assert "Reranking: Vulkan" in notice
     assert "CUDA is recommended on this NVIDIA GPU" in notice
-    assert "query embedding and memory-write classification" in notice
+    assert "it also accelerates query embedding." in notice
     assert "daecore setup --accelerator cuda" in notice
 
 

@@ -225,30 +225,7 @@ def test_claude_discovery_with_project_root_selects_exact_project_dir(
     assert sources[0].segment_key == 'docs'
 
 
-class _FakeClassifier:
-    """Deterministic classifier double for the import seam.
-
-    Scores ``facet`` above threshold so a test pins the classify-only contract
-    (labels from the classifier, no declared-type provenance)
-    without depending on the real model's score for the content."""
-
-    def __init__(self, facet: str) -> None:
-        self._facet = facet
-
-    def classify(self, content: str):
-        from daecore.inference.roles.classifier import FacetStamps
-
-        posteriors = {f: 0.02 for f in ('trap', 'decision', 'constraint', 'mechanism', 'procedure')}
-        posteriors[self._facet] = 0.93
-        return FacetStamps(
-            content_types=(self._facet,),
-            posteriors=posteriors,
-            classifier_version='test-clf',
-            tau_version='test-tau',
-        )
-
-
-def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monkeypatch):
+def test_import_persists_provenance_and_attribution_and_no_declared_type(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
     claude_memory.mkdir(parents=True)
@@ -260,10 +237,7 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
     _grant_consent(source)
     cfg = _config(tmp_path)
 
-    # Classification alone supplies labels; filenames supply no declaration.
-    # Inject a deterministic classifier so
-    # the test pins the contract without depending on the real model's score.
-    report = import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('constraint'))
+    report = import_native_memory_sources(cfg, [source])
 
     records = MemoryStore(cfg).list_records(include_inactive=True)
     assert report.records_imported == 1
@@ -274,13 +248,9 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
     # Discovered without project_root -> unattributed (workspace_id=None);
     # attribution is registry-resolved, never invented from the dir name.
     assert record.workspace_id is None
-    # Labels come from the classifier; there is no declaration provenance.
-    assert record.content_types == ['constraint']
-    assert record.content_type == 'constraint'
-    assert record.declared_types is None
-    assert record.facet_posteriors is not None
-    assert record.facet_posteriors['constraint'] == 0.93
-    assert record.classifier_version == 'test-clf'
+    # A file's declared kind is not kept: nothing may route, label or rank by it.
+    assert 'type' not in record.metadata
+    assert 'declared_types' not in record.to_dict()
     assert record.schema_version == MEMORY_SCHEMA_VERSION
     assert record.is_current
     assert record.created_at is not None
@@ -290,149 +260,6 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
     # Source modification time remains exact provenance, separate from import time.
     assert record.metadata[SOURCE_WRITTEN_AT_KEY] == written.isoformat().replace('+00:00', 'Z')
     assert record.created_at > written
-
-
-def test_import_degrades_to_observation_without_classifier(tmp_path, monkeypatch):
-    # No staged classifier -> imports land as the observation residual (no
-    # posteriors, SHORT tier), without declared-type provenance.
-
-    fake_home = _wire_home(monkeypatch, tmp_path)
-    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
-    claude_memory.mkdir(parents=True)
-    (claude_memory / 'feedback_rules.md').write_text('Always use exact decimals.', encoding='utf-8')
-    source = discover_native_memory_sources(fake_home)[0]
-    _grant_consent(source)
-    cfg = _config(tmp_path)
-
-    import_native_memory_sources(cfg, [source], classifier=None)
-
-    record = MemoryStore(cfg).list_records(include_inactive=True)[0]
-    assert record.content_types == ['observation']
-    assert record.content_type == 'observation'
-    assert record.facet_posteriors is None
-    # Imports are mirrored, so they carry no Daecore tier to derive at all.
-    assert record.effective_tier() is None
-    assert record.declared_types is None
-
-
-def test_import_facet_follows_the_classifier_not_the_declared_type(tmp_path, monkeypatch):
-    # A feedback filename supplies no label. When the classifier scores it
-    # 'observation', the record's routing facet MUST follow the classification;
-    # there is no declaration provenance. Tier no
-    # longer enters this at all — mirrored imports have no Daecore tier.
-    fake_home = _wire_home(monkeypatch, tmp_path)
-    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
-    claude_memory.mkdir(parents=True)
-    (claude_memory / 'feedback_rules.md').write_text('A passing remark.', encoding='utf-8')
-    source = discover_native_memory_sources(fake_home)[0]
-    _grant_consent(source)
-    cfg = _config(tmp_path)
-
-    import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('observation'))
-
-    record = MemoryStore(cfg).list_records(include_inactive=True)[0]
-    assert record.content_types == ['observation']
-    assert record.content_type == 'observation'
-    assert record.effective_tier() is None
-    assert record.declared_types is None
-
-
-class _BusyClassifier:
-    """A classifier waiting on a busy accelerator, as during a cold rebuild."""
-
-    def classify(self, content: str):
-        from daecore.inference.execution import AcceleratorError
-
-        raise AcceleratorError('gpu_queue_timeout')
-
-
-def _queued_classification(store) -> list:
-    return [item for item in store.backend.pending_projection() if item.op == 'classify']
-
-
-def test_a_busy_classifier_hands_the_import_to_background_classification(tmp_path, monkeypatch):
-    """A failed inference queues the durable stage the background worker
-    retries, instead of saving the passage unscored for good, and the store
-    keeps its classifier anchor while that stage is pending."""
-    from daecore.memory.deferred_classification import classify_obligation
-
-    fake_home = _wire_home(monkeypatch, tmp_path)
-    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
-    claude_memory.mkdir(parents=True)
-    (claude_memory / 'feedback_rules.md').write_text('Always use exact decimals.', encoding='utf-8')
-    source = discover_native_memory_sources(fake_home)[0]
-    _grant_consent(source)
-    cfg = _config(tmp_path)
-    MemoryStore(cfg).backend.set_meta('classifier_version', 'anchored-classifier')
-
-    report = import_native_memory_sources(cfg, [source], classifier=_BusyClassifier())
-
-    store = MemoryStore(cfg)
-    record = store.list_records(include_inactive=True)[0]
-    assert record.classifier_version is None
-    assert store.backend.get_meta('classifier_version') == 'anchored-classifier'
-    [stage] = _queued_classification(store)
-    assert stage.record_id == record.id
-    assert report.classification_deferred == 1
-    # The background stage stamps the passage once a classifier answers.
-    assert classify_obligation(store, stage, classifier=_FakeClassifier('constraint')) == 'stamped'
-    record = store.get(record.id)
-    assert record.classifier_version == 'test-clf' and record.content_types == ['constraint']
-    assert _queued_classification(store) == []
-
-
-def test_an_unscored_unchanged_import_is_queued_once_a_classifier_is_available(tmp_path, monkeypatch):
-    """A passage saved without a classifier gets the background stage on a
-    later pass, without being rewritten, and is not queued twice."""
-    fake_home = _wire_home(monkeypatch, tmp_path)
-    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
-    claude_memory.mkdir(parents=True)
-    (claude_memory / 'feedback_rules.md').write_text('Always use exact decimals.', encoding='utf-8')
-    source = discover_native_memory_sources(fake_home)[0]
-    _grant_consent(source)
-    cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None)
-    store = MemoryStore(cfg)
-    before = store.list_records(include_inactive=True)[0]
-    assert _queued_classification(store) == []
-
-    first = import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('constraint'))
-    again = import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('constraint'))
-
-    assert [stage.record_id for stage in _queued_classification(store)] == [before.id]
-    assert store.get(before.id).updated_at == before.updated_at
-    assert (first.skipped_unchanged, first.classification_deferred) == (1, 1)
-    assert (again.skipped_unchanged, again.classification_deferred) == (1, 0)
-
-
-def test_a_stage_queued_for_earlier_text_is_replaced_for_the_current_text(tmp_path, monkeypatch):
-    """A stage bound to text the section no longer holds, which the worker
-    would reject, does not stand in for the current text's stage."""
-    from daecore.memory.deferred_classification import classify_obligation
-
-    fake_home = _wire_home(monkeypatch, tmp_path)
-    claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
-    claude_memory.mkdir(parents=True)
-    note = claude_memory / 'feedback_rules.md'
-    note.write_text('Always use exact decimals.', encoding='utf-8')
-    source = discover_native_memory_sources(fake_home)[0]
-    _grant_consent(source)
-    cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=_BusyClassifier())
-    note.write_text('Always use exact decimals and round half to even.', encoding='utf-8')
-    import_native_memory_sources(cfg, [source], classifier=None)
-    store = MemoryStore(cfg)
-    [current] = [record for record in store.list_records() if 'half to even' in record.content]
-    [stale] = _queued_classification(store)
-    assert stale.content_revision != current.correction_revision_identity
-
-    report = import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('constraint'))
-
-    [stage] = _queued_classification(store)
-    assert report.classification_deferred == 1
-    assert (stage.record_id, stage.content_revision) == (current.id, current.correction_revision_identity)
-    assert classify_obligation(store, stage, classifier=_FakeClassifier('constraint')) == 'stamped'
-    assert store.get(current.id).content_types == ['constraint']
 
 
 def test_import_reattributes_prior_claude_records_when_root_registered(
@@ -532,7 +359,7 @@ def test_import_idempotency_updates_changed_content(tmp_path, monkeypatch):
     # pass records where its time went without changing any decision.
     assert second.unchanged_replays == 1 and first.unchanged_replays == 0
     assert {'read', 'parse', 'compare'} <= set(second.stage_ms)
-    assert {'read', 'parse', 'compare', 'classify', 'write'} <= set(first.stage_ms)
+    assert {'read', 'parse', 'compare', 'write'} <= set(first.stage_ms)
     assert 'write' not in second.stage_ms
     assert third.records_updated == 1
     assert len(records) == 1
@@ -717,11 +544,10 @@ def test_workspace_claude_directories_share_consent_and_reconcile_together(
     assert len(rows[0].paths) == 2
 
     cfg = _config(tmp_path)
-    first = import_native_memory_sources(cfg, sources, classifier=None)
+    first = import_native_memory_sources(cfg, sources)
     watcher_sized = import_native_memory_sources(
         cfg,
         [sources[0]],
-        classifier=None,
         complete_source_set=False,
     )
     partial_entry = next(iter(consent_state().values()))
@@ -731,7 +557,6 @@ def test_workspace_claude_directories_share_consent_and_reconcile_together(
     second = import_native_memory_sources(
         cfg,
         discover_native_memory_sources(fake_home),
-        classifier=None,
     )
     records = MemoryStore(cfg).list_records(include_inactive=True)
 
@@ -834,7 +659,7 @@ def test_absorbing_parent_preserves_an_existing_claude_record_identity(
     assert source.segment_key == ''
     _grant_consent(source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [source], classifier=None)
+    import_native_memory_sources(cfg, [source])
     before = MemoryStore(cfg).list_records()[0].id
 
     register_workspace(WorkspaceEntry(
@@ -850,7 +675,7 @@ def test_absorbing_parent_preserves_an_existing_claude_record_identity(
     assert after_source.consent_key == source.consent_key
     assert after_source.segment_key == ''
 
-    import_native_memory_sources(cfg, [after_source], classifier=None)
+    import_native_memory_sources(cfg, [after_source])
     records = MemoryStore(cfg).list_records(include_inactive=True)
     assert [record.id for record in records] == [before]
     assert records[0].workspace_id == 'ws-parent'
@@ -895,7 +720,7 @@ def test_workspace_claude_identity_survives_reattachment(tmp_path, monkeypatch):
     )
     _grant_consent(old_source)
     cfg = _config(tmp_path)
-    import_native_memory_sources(cfg, [old_source], classifier=None)
+    import_native_memory_sources(cfg, [old_source])
     first_store = MemoryStore(cfg)
     try:
         old_record_id = first_store.list_records()[0].id
@@ -929,7 +754,7 @@ def test_workspace_claude_identity_survives_reattachment(tmp_path, monkeypatch):
     )
     assert new_source.consent_key == old_source.consent_key
     assert new_source.segment_key == ''
-    import_native_memory_sources(cfg, [new_source], classifier=None)
+    import_native_memory_sources(cfg, [new_source])
     store = MemoryStore(cfg)
     try:
         records = store.list_records(include_inactive=True)
@@ -966,15 +791,15 @@ def test_partial_group_reconciliation_does_not_touch_an_unscanned_segment(
     _grant_consent(*sources)
     cfg = _config(tmp_path)
     import_native_memory_sources(
-        cfg, sources, classifier=None, reconciliation=_reconciliation(1),
+        cfg, sources, reconciliation=_reconciliation(1),
     )
     root_source = next(item for item in sources if item.segment_key == '')
 
     import_native_memory_sources(
-        cfg, [root_source], classifier=None, reconciliation=_reconciliation(2),
+        cfg, [root_source], reconciliation=_reconciliation(2),
     )
     import_native_memory_sources(
-        cfg, [root_source], classifier=None, reconciliation=_reconciliation(3),
+        cfg, [root_source], reconciliation=_reconciliation(3),
     )
 
     records = MemoryStore(cfg).list_records(include_inactive=True)
@@ -1006,7 +831,7 @@ def test_oversized_file_does_not_block_withdrawal_of_another_file(
     _grant_consent(source)
     cfg = _config(tmp_path)
     import_native_memory_sources(
-        cfg, [source], classifier=None, reconciliation=_reconciliation(1),
+        cfg, [source], reconciliation=_reconciliation(1),
     )
 
     removed.unlink()
@@ -1029,7 +854,6 @@ def test_oversized_file_does_not_block_withdrawal_of_another_file(
     report = import_native_memory_sources(
         cfg,
         [refreshed],
-        classifier=None,
         reconciliation=_reconciliation(
             2, positive_removed_paths=(removed,),
         ),
@@ -1501,7 +1325,6 @@ def test_install_style_import_does_not_rewrite_unchanged_scan_receipt(
     first = import_native_memory_sources(
         cfg,
         [source],
-        classifier=None,
         touch_unchanged=False,
     )
     receipt = fake_home / '.daecore' / 'external_imports.json'
@@ -1509,7 +1332,6 @@ def test_install_style_import_does_not_rewrite_unchanged_scan_receipt(
     second = import_native_memory_sources(
         cfg,
         [source],
-        classifier=None,
         touch_unchanged=False,
     )
 
@@ -1592,7 +1414,7 @@ def _import_two_sections(tmp_path, monkeypatch):
     return fake_home, cfg
 
 
-def test_a_resync_adds_the_file_name_and_frame_without_reclassifying(tmp_path, monkeypatch):
+def test_a_resync_adds_the_file_name_and_frame(tmp_path, monkeypatch):
     fake_home, cfg = _import_two_sections(tmp_path, monkeypatch)
     store = MemoryStore(cfg)
     before = store.list_records(include_inactive=True)
@@ -1605,32 +1427,19 @@ def test_a_resync_adds_the_file_name_and_frame_without_reclassifying(tmp_path, m
         stripped.append(record)
     set_exact_record_state(store, stripped)
 
-    calls = []
-
-    class NoInference:
-        def classify(self, content):
-            calls.append(content)
-            raise AssertionError('unchanged text must keep its classification')
-
-    report = import_native_memory_sources(
-        cfg, [discover_native_memory_sources(fake_home)[0]], classifier=NoInference(),
-    )
+    report = import_native_memory_sources(cfg, [discover_native_memory_sources(fake_home)[0]])
 
     after = {record.id: record for record in MemoryStore(cfg).list_records(include_inactive=True)}
     assert report.records_updated == 2
-    assert calls == []
     for record in before:
         refreshed = after[record.id]
         assert refreshed.incarnation_id == record.incarnation_id
         assert refreshed.content == record.content
-        assert refreshed.content_types == record.content_types
         assert refreshed.correction_revision_identity == record.correction_revision_identity
         assert refreshed.metadata['_daecore_source_relative_path'] == 'raw_memories.md'
         assert refreshed.metadata['_daecore_header_length'] > 0
-    again = import_native_memory_sources(
-        cfg, [discover_native_memory_sources(fake_home)[0]], classifier=NoInference(),
-    )
-    assert again.skipped_unchanged == 2 and again.records_updated == 0 and calls == []
+    again = import_native_memory_sources(cfg, [discover_native_memory_sources(fake_home)[0]])
+    assert again.skipped_unchanged == 2 and again.records_updated == 0
 
 
 def test_marker_like_import_is_admitted_without_mediation(tmp_path, monkeypatch):

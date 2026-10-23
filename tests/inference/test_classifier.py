@@ -5,7 +5,6 @@ import json
 import sys
 import tempfile
 import threading
-import weakref
 from pathlib import Path
 from unittest import mock
 
@@ -97,8 +96,6 @@ class OnnxConstructionBoundaryTests:
             (model_dir / 'tokenizer.json').write_text('{}', encoding='utf-8')
             (model_dir / 'model.onnx').write_bytes(b'graph')
             classifier = object.__new__(FacetClassifier)
-            classifier._session_peers = weakref.WeakSet((classifier,))
-            classifier._session_key = None
             classifier.model_dir = model_dir
             classifier._architecture = classifier_artifacts.ARCHITECTURE_NLI_PAIR
             classifier._max_length = classifier_artifacts.MAX_LEN

@@ -120,7 +120,7 @@ def _import_native_file(root: Path, monkeypatch, text: str):
     source = native_import.discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     config = _config(root)
-    report = native_import.import_native_memory_sources(config, [source], classifier=None)
+    report = native_import.import_native_memory_sources(config, [source])
     store = MemoryStore(config)
     try:
         return report, store.list_records(include_inactive=True)

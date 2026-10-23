@@ -44,11 +44,9 @@ def reclaim_space(home: Path, *, index_path: Path | None = None) -> dict:
     The daemon's daily cleanup and a disk-space refusal share this pass, so
     both delete the same artifacts and append to the same ``prune_audit.jsonl``.
     """
-    from daecore.memory.canonical.access_lock import store_access
     from daecore.storage.janitor import collect_disposable
 
     return collect_disposable(
         home, index_paths=(index_path,) if index_path else (),
-        backup_lease=store_access,
         owner_collections=artifact_cleanup_owners(home, index_path=index_path),
     )

@@ -23,7 +23,6 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
     from daecore.inference.execution import AcceleratorError
     from daecore.inference.model import registry
     from daecore.inference.roles import lora_reranker
-    from daecore.memory import write_classifier
 
     configured_server(_BASIC_TOML)
     base = lifecycle.get_context().config().index_path
@@ -75,7 +74,6 @@ def test_generation_replacement_keeps_the_serving_reranker_warm(monkeypatch, tmp
     monkeypatch.setattr(profile, 'placement', lambda _role: SimpleNamespace(served=True, detail='test profile', realization='fixture'))
     monkeypatch.setattr(providers, 'rerank_providers', lambda: ['CPUExecutionProvider'])
     monkeypatch.setattr(lora_reranker, 'make_reranker', construct)
-    monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
     publish()
     serving.readiness.begin()
     assert serving.readiness.wait(5).ready

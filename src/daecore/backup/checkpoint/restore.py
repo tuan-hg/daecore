@@ -652,6 +652,27 @@ def _enforce_erasure_authority(
         store.close()
 
 
+def _drop_restored_labels(config: Any, master_key: bytes | None) -> None:
+    """Drop the restored classifier labels once the restore is verified.
+
+    Labels are derived from text; the labeler derives them again for the
+    restored records and documents. The checkpoint itself is never modified.
+    """
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+    from daecore.security.key_material import derive_memory_key
+
+    if master_key is None:
+        return
+    try:
+        store = MemoryStore(config, encryption_key=derive_memory_key(master_key), create=False)
+    except StoreNotProvisionedError:
+        return
+    try:
+        store.purge_facet_labels()
+    finally:
+        store.close()
+
+
 def _derived_index_artifacts_exist(config: Any) -> bool:
     value = getattr(config, "index_path", None)
     if value is None:
@@ -852,6 +873,7 @@ def _restore_checkpoint_owned(
                         config, home, master_key, generation_floor=plan.erasure_generation,
                     )
                     record_count -= erasure_refused_count
+                    _drop_restored_labels(config, master_key)
                     index_chunk_count = _rebuild_derived_index(
                         config,
                         required=(

@@ -27,9 +27,8 @@ def test_records_table_accepts_only_current_tier_modes() -> None:
     columns = (
         'id', 'incarnation_id', 'content', 'origin', 'origin_subtype',
         'created_at', 'updated_at',
-        'superseded_by', 'correction_revision_identity', 'content_type',
-        'content_types', 'facet_confidence', 'invalid_at',
-        'pending_winner_for', 'tier_mode', 'dormant_at',
+        'superseded_by', 'correction_revision_identity', 'classifier_input_digest',
+        'invalid_at', 'pending_winner_for', 'tier_mode', 'dormant_at',
         'auto_long_until', 'schema_version', 'payload',
     )
 
@@ -38,7 +37,7 @@ def test_records_table_accepts_only_current_tier_modes() -> None:
             mem_ref(str(suffix)), str(suffix).encode().hex().ljust(64, '0')[:64],
             'content', 'authored', 'test',
             '2026-08-25T00:00:00+00:00', '2026-08-25T00:00:00+00:00',
-            None, 'a' * 64, 'observation', '["observation"]', None,
+            None, 'a' * 64, bytes(32),
             None, None, mode,
             '2026-08-25T00:00:00+00:00', None, MEMORY_SCHEMA_VERSION, '{}',
         )

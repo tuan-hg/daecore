@@ -414,13 +414,9 @@ def _model_residency(serving) -> dict:
         _embedder_resident = serving.embedder_resident
         _searcher_resident = serving.searcher_resident
         _reranker_resident = serving.reranker_resident
+        _classifier_resident = serving.classifier_resident
     except Exception:  # noqa: BLE001 — /health must stay serializable if state is broken
-        _embedder_resident = _reranker_resident = _searcher_resident = False
-    try:
-        from daecore.memory import write_classifier
-        _write_classifier_resident = write_classifier.write_classifier_resident()
-    except Exception:  # noqa: BLE001 — independent path; a broken read degrades to False
-        _write_classifier_resident = False
+        _embedder_resident = _reranker_resident = _searcher_resident = _classifier_resident = False
     return {
         'embedder': _embedder_resident,
         # The reranker is owned by SemanticSearcher but initializes and primes
@@ -430,7 +426,8 @@ def _model_residency(serving) -> dict:
         # Compatibility/readiness component. It is not counted as an inference
         # model by the human formatter.
         'searcher': _searcher_resident,
-        'write_classifier': _write_classifier_resident,
+        # Held only while the labeler has work.
+        'classifier': _classifier_resident,
     }
 
 

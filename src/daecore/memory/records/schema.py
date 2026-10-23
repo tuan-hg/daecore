@@ -20,12 +20,8 @@ from daecore.memory.records.contracts import (
 from daecore.memory.records.coordinates import (
     Governance,
     Origin,
-    _normalize_facet_posteriors,
-    derive_facet_confidence,
     governance,
     normalize_origin_subtype,
-    primary_content_type,
-    validate_content_types,
 )
 from daecore.memory.records.lifecycle import (
     LIFECYCLE_POLICY_ID,
@@ -48,7 +44,7 @@ from daecore.time_utils import (
 # Independent payload-validator revision for record-hold revalidation. Schema
 # and validator semantics move separately: a validator-only fix must still
 # cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 10
+MEMORY_RECORD_VALIDATOR_REVISION = 11
 
 
 def _require_current_payload_schema(
@@ -78,14 +74,6 @@ def _require_current_schema_value(schema_version: Any, *, kind: str) -> int:
             "payload schema"
         )
     return schema_version
-
-
-def _require_content_types(data: dict[str, Any]) -> list[str]:
-    """Read the required, closed current-schema facet set."""
-
-    if 'content_types' not in data:
-        raise ValueError("memory record payload is missing content_types")
-    return validate_content_types(data['content_types'])
 
 
 def workspace_origins(workspace_id, corroboration_origins) -> frozenset:
@@ -159,20 +147,11 @@ class ProjectionObligation:
     enqueued_at: str
     attempts: int
     last_error: str | None
-    # A classification stage binds the exact incarnation and content
-    # revision it was queued for; publication stages carry no binding.
-    incarnation_id: str | None = None
-    content_revision: str | None = None
 
 
 def revision_is_current(*, invalid_at, superseded_by, pending_winner_for) -> bool:
     """Current revision state, shared by records and compact metadata reads."""
     return invalid_at is None and superseded_by is None and pending_winner_for is None
-
-
-def classification_eligible(record: MemoryRecord) -> bool:
-    """A current or pending correction body may be stamped; a retired one may not."""
-    return record.is_current or record.pending_winner_for is not None
 
 
 @dataclass
@@ -187,30 +166,17 @@ class MemoryRecord:
     incarnation_id: str = field(default_factory=lambda: secrets.token_hex(32))
     origin: Origin = Origin.AUTHORED
     origin_subtype: str | None = 'agent'
-    content_types: list[str] = field(default_factory=lambda: ['observation'])
-    facet_confidence: float | None = None
     created_at: datetime = field(default_factory=utc_now)
     updated_at: datetime = field(default_factory=utc_now)
     linked_memory_ids: list[str] = field(default_factory=list)
     evidence: dict[str, Any] = field(default_factory=dict)
     superseded_by: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
-    content_type: str | None = None
     invalid_at: datetime | None = None
     # Set while a correction's winner is minted but not yet committed.
     # A crash leaves the row unreachable rather than indistinguishable
     # from a deliberate retire, which `invalid_at` alone could not say.
     pending_winner_for: str | None = None
-    # Classifier stamp provenance. facet_posteriors is None only when
-    # classification was unavailable and the record degraded to observation;
-    # otherwise it carries the full per-facet probability map so re-thresholding
-    # is a metadata operation. classifier_version/tau_version pin the producing
-    # artifact and threshold table. declared_types preserves source/caller labels
-    # as provenance only; those labels never gain routing authority.
-    facet_posteriors: dict[str, float] | None = None
-    classifier_version: str | None = None
-    tau_version: str | None = None
-    declared_types: list[str] | None = None
     # Origin workspace (ws-<base32>) the memory was written under, stamped at
     # `remember` time from the workspace the writing request resolved to. NULL
     # when that request resolved to none — an unattributed memory is honest, an
@@ -250,17 +216,6 @@ class MemoryRecord:
             self.origin,
             self.origin_subtype,
             allow_reserved=(self.origin is Origin.AUTHORED),
-        )
-        self.content_types = validate_content_types(self.content_types)
-        self.content_type = primary_content_type(self.content_types)
-        self.facet_posteriors = _normalize_facet_posteriors(
-            self.facet_posteriors
-        )
-        self.facet_confidence = derive_facet_confidence(
-            self.content_types,
-            self.facet_posteriors,
-            self.classifier_version,
-            self.tau_version,
         )
         if self.correction_revision_identity is None:
             self.correction_revision_identity = correction_revision_identity(
@@ -337,21 +292,14 @@ class MemoryRecord:
             'content': self.content,
             'origin': self.origin.value,
             'origin_subtype': self.origin_subtype,
-            'content_types': list(self.content_types),
-            'facet_confidence': self.facet_confidence,
             'created_at': format_time(self.created_at),
             'updated_at': format_time(self.updated_at),
             'linked_memory_ids': list(self.linked_memory_ids),
             'evidence': dict(self.evidence),
             'superseded_by': self.superseded_by,
             'metadata': dict(self.metadata),
-            'content_type': self.content_type,
             'invalid_at': format_time(self.invalid_at) if self.invalid_at else None,
             'pending_winner_for': self.pending_winner_for,
-            'facet_posteriors': dict(self.facet_posteriors) if self.facet_posteriors else None,
-            'classifier_version': self.classifier_version,
-            'tau_version': self.tau_version,
-            'declared_types': list(self.declared_types) if self.declared_types else None,
             'workspace_id': self.workspace_id,
             'correction_revision_identity': self.correction_revision_identity,
             'citations': [dict(entry) for entry in self.citations],
@@ -374,38 +322,20 @@ class MemoryRecord:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MemoryRecord:
         schema_version = _require_current_payload_schema(data, kind='record')
-        content_types = _require_content_types(data)
         record = cls(
             id=data['id'],
             incarnation_id=data['incarnation_id'],
             content=data['content'],
             origin=Origin(data['origin']),
             origin_subtype=data.get('origin_subtype'),
-            content_types=content_types,
-            facet_confidence=(
-                float(data['facet_confidence'])
-                if data.get('facet_confidence') is not None else None
-            ),
             created_at=_payload_time(data, 'created_at', kind='record'),
             updated_at=_payload_time(data, 'updated_at', kind='record'),
             linked_memory_ids=list(data.get('linked_memory_ids') or []),
             evidence=dict(data.get('evidence') or {}),
             superseded_by=data.get('superseded_by'),
             metadata=dict(data.get('metadata') or {}),
-            content_type=data.get('content_type'),
             invalid_at=parse_time(data.get('invalid_at')) if data.get('invalid_at') else None,
             pending_winner_for=data.get('pending_winner_for'),
-            facet_posteriors=(
-                dict(data['facet_posteriors'])
-                if isinstance(data.get('facet_posteriors'), dict)
-                else None
-            ),
-            classifier_version=data.get('classifier_version'),
-            tau_version=data.get('tau_version'),
-            declared_types=(
-                list(data['declared_types'])
-                if isinstance(data.get('declared_types'), list) else None
-            ),
             workspace_id=data.get('workspace_id'),
             correction_revision_identity=data.get('correction_revision_identity'),
             citations=[dict(entry) for entry in (data.get('citations') or [])],

@@ -34,10 +34,6 @@ def _record() -> MemoryRecord:
         content=content,
         origin=Origin.AUTHORED,
         origin_subtype="pytest",
-        content_types=["constraint"],
-        facet_posteriors={"constraint": 0.91},
-        classifier_version="test-classifier",
-        tau_version="test-thresholds",
     )
 
 
@@ -48,11 +44,11 @@ def _scope():
     )
 
 
-@pytest.mark.parametrize('fault', ['facet', 'imported_header'])
+@pytest.mark.parametrize('fault', ['tier_mode', 'imported_header'])
 def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path, fault) -> None:
     key = hashlib.sha256(b"record-hold-test-key").digest()
     backend = SqlcipherBackend(tmp_path, key)
-    record = _record() if fault == 'facet' else make_record(origin=Origin.IMPORTED, origin_subtype='codex')
+    record = _record() if fault == 'tier_mode' else make_record(origin=Origin.IMPORTED, origin_subtype='codex')
     scopes = () if record.is_owned else (record.metadata['_daecore_source_id'],)
     with _scope():
         backend.commit_remember(record, make_created_event(record.id, at=record.created_at))
@@ -60,8 +56,8 @@ def test_malformed_current_row_is_hash_held_and_withdrawn(tmp_path, fault) -> No
         raw = json.loads(
             conn.execute("SELECT payload FROM records WHERE id=?", (record.id,)).fetchone()[0]
         )
-        if fault == 'facet':
-            raw["facet_posteriors"]["constraint"] = 2.0
+        if fault == 'tier_mode':
+            raw["tier_mode"] = "unknown-mode"
         else:
             raw['metadata']['_daecore_header_length'] = len(record.content) + 1
         malformed = json.dumps(raw, sort_keys=True)
@@ -146,7 +142,6 @@ def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> N
             (record.id, payload_sha256(raw_payload)),
         )
         conn.commit()
-        backend.set_meta("classifier_version", "classifier-before-release")
         links_before = backend.links_revision(())
         backend.close()
 
@@ -163,7 +158,6 @@ def test_stale_exact_bytes_hold_releases_after_current_validation(tmp_path) -> N
             assert conn.execute(
                 "SELECT op FROM projection_outbox WHERE record_id=?", (record.id,)
             ).fetchone()[0] == "upsert"
-            assert reopened.get_meta("classifier_version") is None
             assert any(
                 event.event_type.value == "hold_released"
                 and event.record_id == record.id

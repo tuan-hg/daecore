@@ -138,6 +138,24 @@ def evidence_kind(reference: str) -> str:
     return 'owned_memory' if reference.startswith('mem_') else 'imported_memory' if reference.startswith('imp_') else 'corpus'
 
 
+def attach_label(item: dict, labels) -> None:
+    """Give one selected item its stored classifier label, when there is one.
+
+    ``labels`` maps input fingerprints to labels under the current contract.
+    An item without one keeps no label fields, so its roles read as unknown.
+    """
+    for key in ('content_types', 'facet_posteriors', 'classifier_version', 'tau_version'):
+        item.pop(key, None)
+    label = (labels or {}).get(item.get('classifier_input_digest'))
+    if label is not None:
+        item.update(
+            content_types=list(label.content_types),
+            facet_posteriors=dict(label.posteriors),
+            classifier_version=label.classifier_version,
+            tau_version=label.tau_version,
+        )
+
+
 def _qualified_posteriors(item: dict) -> dict | None:
     """One authority for complete, finite scores from the current model."""
     from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE

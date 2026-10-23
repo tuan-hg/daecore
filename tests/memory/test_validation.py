@@ -20,7 +20,7 @@ from tests._helpers.records import make_record, source_id_fixture
 
 
 def _base() -> MemoryRecord:
-    return make_record('c', content_types=['trap'])
+    return make_record('c')
 
 
 def test_valid_record_passes() -> None:
@@ -117,13 +117,6 @@ def test_annotated_event_revision_must_derive_from_its_own_event() -> None:
             },
         )
 
-def test_unknown_content_type_raises() -> None:
-    rec = _base()
-    rec.content_type = 'unknown_type'
-    with pytest.raises(RecordValidationError, match='ContentType'):
-        validate_record(rec)
-
-
 def test_unknown_tier_mode_raises() -> None:
     # Attention is no longer a stored field to validate; the stored lifecycle
     # input is the tier MODE, and an unrecognized one must fail loud rather
@@ -182,24 +175,6 @@ def test_corpus_origins_never_enter_the_canonical_memory_store() -> None:
         rec.origin_subtype = subtype
         with pytest.raises(RecordValidationError, match='corpus projection'):
             validate_record(rec)
-
-
-def test_types_outside_routing_facets_raise() -> None:
-    # Construction folds/diverts unknown declared labels, so only a direct
-    # mutation can produce a non-facet routing list — validation rejects it.
-    rec = _base()
-    rec.content_types = ['nonsense']
-    with pytest.raises(RecordValidationError, match='routing facets'):
-        validate_record(rec)
-
-
-def test_facet_confidence_must_match_the_stamp() -> None:
-    # facet_confidence is derived classifier metadata; a free-standing value
-    # with no complete stamp behind it is rejected.
-    rec = _base()
-    rec.facet_confidence = 0.9
-    with pytest.raises(RecordValidationError, match='facet_confidence'):
-        validate_record(rec)
 
 
 def test_payload_dates_alone_do_not_reject_a_transferred_retirement() -> None:
@@ -291,10 +266,6 @@ def test_null_optional_fields_are_valid() -> None:
     # Nullable fields in the current record contract.
     rec = _base()
     rec.invalid_at = None
-    rec.facet_posteriors = None
-    rec.classifier_version = None
-    rec.tau_version = None
-    rec.declared_types = None
     rec.workspace_id = None
     rec.last_activated_at = None
     validate_record(rec)  # no raise — optional fields permitted nullable
@@ -332,7 +303,6 @@ def test_mirrored_memory_never_carries_alternate_phrasings() -> None:
         content='Mirrored.',
         origin=Origin.IMPORTED,
         origin_subtype='codex',
-        content_types=['observation'],
         metadata={IMPORTED_SOURCE_UID_KEY: uid, '_daecore_source_id': source_id_fixture()},
         created_at=at,
         updated_at=at,

@@ -1,4 +1,4 @@
-"""Lifecycle engine: writes, typed lifecycle events, and stamps.
+"""Lifecycle engine: writes and typed lifecycle events.
 
 The Engine operates on a MemoryStore owner for locking and a backend adapter
 for file I/O. All locking is acquired via ``store._locked()`` so that tests
@@ -23,13 +23,6 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
     memory_id,
 )
-from daecore.memory.records.coordinates import (
-    derive_facet_confidence,
-    has_complete_facet_stamp,
-)
-from daecore.memory.records.coordinates import (
-    primary_content_type as _primary_content_type,
-)
 from daecore.memory.records.lifecycle import (
     LIFECYCLE_CREDIT_RANK_MAX,
     OUTCOME_COMMITTED,
@@ -39,14 +32,12 @@ from daecore.memory.records.lifecycle import (
 )
 from daecore.memory.records.origin_rights import authored_origin
 from daecore.memory.records.remember import (
-    ClassificationState,
     RememberDisposition,
     RememberWriteResult,
 )
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
-    ProjectionObligation,
     format_time,
     parse_time,
     utc_now,
@@ -55,7 +46,6 @@ from daecore.memory.records.schema import (
 from daecore.memory.records.validation import validate_record as _validate_record
 
 if TYPE_CHECKING:
-    from daecore.memory.facet_restamp import FacetRestamp
     from daecore.memory.store import MemoryStore
 
 # A new memory's reply lists its closest current memories as candidates to
@@ -77,40 +67,6 @@ _PRODUCER_HISTORY_CAP = 32
 # Capped FIFO so a record reinforced from many workspaces cannot bloat; once
 # full, the oldest origin is evicted, so the list is a bounded sample.
 _CORROBORATION_ORIGINS_CAP = 64
-
-
-def _apply_facet_restamp(record: MemoryRecord, change: FacetRestamp) -> None:
-    """Rewrite exactly the classifier-owned fields of one authoritative record.
-
-    Everything else — content, identity, lifecycle, correction, provenance,
-    workspace, evidence — is left untouched. A record that never carried an
-    attributable stamp receives only the classifier result.
-    """
-    record.declared_types = None
-    record.content_types = list(change.content_types)
-    record.facet_posteriors = dict(change.posteriors)
-    record.classifier_version = change.classifier_version
-    record.tau_version = change.tau_version
-    record.facet_confidence = derive_facet_confidence(
-        record.content_types,
-        record.facet_posteriors,
-        record.classifier_version,
-        record.tau_version,
-    )
-    record.content_type = _primary_content_type(record.content_types)
-
-
-def _facet_restamp_state(record: MemoryRecord) -> tuple[Any, ...]:
-    """Every field the classifier re-stamp is allowed to change."""
-    return (
-        record.content_type,
-        tuple(record.content_types),
-        tuple(record.declared_types or ()),
-        record.facet_confidence,
-        dict(record.facet_posteriors or {}),
-        record.classifier_version,
-        record.tau_version,
-    )
 
 
 class Engine:
@@ -245,7 +201,7 @@ class Engine:
         citations: tuple[Any, ...] = (),
         corpus_resolver: Any | None = None,
     ) -> MemoryRecord:
-        """Reaffirm an exact repeat without changing its body or classification.
+        """Reaffirm an exact repeat without changing its body.
 
         A current record earns lifecycle credit. A retry of an uncommitted
         correction winner only records attribution; it cannot activate it.
@@ -389,20 +345,11 @@ class Engine:
         content: str,
         *,
         producer_id: str = 'agent',
-        content_types: list[str] | None = None,
         evidence: dict[str, Any] | None = None,
         now=None,
         linked_memory_ids: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         content_byte_limit: int | None = None,
-        content_type: str | None = None,
-        # Classifier stamp provenance. Callers that already classified the
-        # content (restoration/import and the index projector round-trip)
-        # pass these through; free-form writes get them from the write-path
-        # classifier below.
-        facet_posteriors: dict[str, float] | None = None,
-        classifier_version: str | None = None,
-        tau_version: str | None = None,
         # Origin workspace, resolved at request-handling time from the working
         # directory the request carried and threaded through the WAL (see the
         # remember MCP tool and the CLI verb). None means the caller had no
@@ -430,36 +377,6 @@ class Engine:
                 else min(MAX_MEMORY_CONTENT_BYTES, content_byte_limit)
             ),
         )
-        # Classify-only write policy: the
-        # classifier is the SOLE source of a written record's
-        # content_types. A precomputed stamp (facet_posteriors passed in — the
-        # internal re-stamp / index-projector round-trip) is honored verbatim
-        # with its paired `content_types`; every other write is classified from
-        # the content after it commits, through its durable classification
-        # stage. A bare `content_types=` WITHOUT precomputed posteriors is ignored:
-        # an agent cannot declare a facet, and the classifier owns the routing.
-        # An empty posterior map is treated as absent (→ classify later), never
-        # a restamp-pending routed record.
-        if facet_posteriors:
-            resolved_content_types = (
-                list(content_types) if content_types else ['observation']
-            )
-        else:
-            # A caller-provided facet set without a classifier stamp never
-            # routes or creates declaration provenance.
-            # Free-form write: the record commits with the observation residual
-            # and no stamp, and its first classification is a durable stage
-            # queued with the record. First classification runs after commit;
-            # the exact record is still resolved before this write commits.
-            resolved_content_types = ['observation']
-        deferred_classification = not facet_posteriors
-        facet_confidence = derive_facet_confidence(
-            resolved_content_types,
-            facet_posteriors,
-            classifier_version,
-            tau_version,
-        )
-
         origin, origin_subtype = authored_origin(producer_id)
         created_at = now or utc_now()
         metadata = dict(metadata or {})
@@ -553,7 +470,6 @@ class Engine:
                 return RememberWriteResult(
                     record=reinforced,
                     disposition=RememberDisposition.REAFFIRMED,
-                    classification=self._classification_state(reinforced),
                     warnings=tuple(warnings),
                 )
             # Re-fetched under the lock, so a retired, held or erased candidate
@@ -565,9 +481,6 @@ class Engine:
             )
             closest = tuple((record, cosine) for record, cosine in eligible
                             if cosine >= NEIGHBOR_MIN_COSINE)[:NEIGHBORS_SHOWN]
-            resolved_content_type = (
-                content_type or _primary_content_type(resolved_content_types)
-            )
             # Stamp the origin workspace at creation from the writing
             # request's own evidence. NULL when that request resolved to no
             # workspace -- an unattributed memory is honest, an invented one is
@@ -595,18 +508,12 @@ class Engine:
                 content=content,
                 origin=origin,
                 origin_subtype=origin_subtype,
-                content_types=list(resolved_content_types),
-                facet_confidence=facet_confidence,
                 evidence=dict(evidence or {}),
                 created_at=created_at,
                 updated_at=created_at,
                 linked_memory_ids=list(linked_memory_ids or []),
                 metadata=metadata,
-                content_type=resolved_content_type,
                 pending_winner_for=_pending_winner_for,
-                facet_posteriors=dict(facet_posteriors) if facet_posteriors else None,
-                classifier_version=classifier_version,
-                tau_version=tau_version,
                 workspace_id=origin_workspace_id,
             )
             # Creation is the first qualifying anchor: materialize through the
@@ -629,115 +536,15 @@ class Engine:
                     client=client, model=model, session=session, now=created_at,
                 ))
             _validate_record(record)
-            stamp_entry = (
-                self._stamp_ledger_entry(record, created_at)
-                if facet_posteriors and classifier_version
-                else None
-            )
-            self._b.commit_remember(
-                record,
-                created_event,
-                stamp_entry=stamp_entry,
-                extra_events=citation_events,
-                classify=deferred_classification,
-            )
+            self._b.commit_remember(record, created_event, extra_events=citation_events)
             return RememberWriteResult(
                 record=record,
                 disposition=RememberDisposition.CREATED,
-                classification=self._classification_state(record),
                 warnings=tuple(warnings),
                 similar_memory_id=similar_memory_id,
                 neighbors=tuple(record for record, _cosine in closest),
                 neighbor_closeness=tuple(cosine for _record, cosine in closest),
             )
-
-    def _classification_state(self, record: MemoryRecord) -> ClassificationState:
-        from daecore.memory.deferred_classification import classification_state
-
-        return classification_state(record, pending=self._b.has_pending_classification)
-
-    def complete_classification(
-        self,
-        item: ProjectionObligation,
-        stamps: Any | None,
-        *,
-        now: datetime | None = None,
-        worker_backend: Any | None = None,
-    ) -> str:
-        """Finish one queued classification stage under the writer lock.
-
-        ``stamps`` is the classifier result produced outside the lock, or
-        None when no classifier could run: the stage still completes and
-        publication still follows, leaving the record for ``reclassify``.
-        Fresh canonical state is loaded here; only the classifier-owned
-        fields change, and only when the record is still the incarnation and
-        content the stage was queued for and carries no complete stamp yet.
-        A newer obligation that replaced this stage makes it stale, and a
-        stale stage writes nothing. Returns the outcome name.
-        """
-        from daecore.memory.deferred_classification import ClassificationDeferred
-        from daecore.memory.facet_restamp import restamp_from_stamps
-
-        backend = self._b if worker_backend is None else worker_backend
-        if backend.store_path != self._b.store_path:
-            raise ValueError('classification worker belongs to a different canonical store')
-        with self._store._locked():
-            at = now or utc_now()
-            # A held record is invisible to the reader below; ask first so
-            # the stage waits for the hold to lift instead of retiring as
-            # missing.
-            if backend.is_record_held(item.record_id):
-                raise ClassificationDeferred(f'memory {item.record_id} is held; classification waits')
-            record = backend.get_record(item.record_id)
-            if record is None:
-                return 'missing' if backend.commit_classification(item.seq, None, []) else 'stale'
-            bound = (
-                str(record.incarnation_id) == str(item.incarnation_id)
-                and str(record.correction_revision_identity) == str(item.content_revision)
-            )
-            already = has_complete_facet_stamp(
-                record.content_types, record.facet_posteriors,
-                record.classifier_version, record.tau_version,
-            )
-            events: list[MemoryEvent] = []
-            stamp_entry = None
-            outcome = 'unstamped'
-            if already:
-                outcome = 'preserved'
-            elif stamps is not None and bound:
-                backend.require_write_time((record.id,), at)
-                change = restamp_from_stamps(record, stamps)
-                _apply_facet_restamp(record, change)
-                _validate_record(record)
-                events.append(MemoryEvent(
-                    record_id=record.id,
-                    event_type=MemoryEventType.CLASSIFIED,
-                    created_at=at,
-                    reason='first classification',
-                    metadata={
-                        'classifier_version': record.classifier_version,
-                        'tau_version': record.tau_version,
-                    },
-                ))
-                stamp_entry = self._stamp_ledger_entry(record, at)
-                outcome = 'stamped'
-            if not backend.commit_classification(
-                item.seq, record, events, stamp_entry=stamp_entry,
-            ):
-                return 'stale'
-            return outcome
-
-    @staticmethod
-    def _stamp_ledger_entry(record: MemoryRecord, created_at) -> dict[str, Any]:
-        return {
-            'ts': created_at.isoformat(),
-            'record_id': record.id,
-            'classifier_version': record.classifier_version,
-            'tau_version': record.tau_version,
-            'posteriors': record.facet_posteriors,
-            'content_types': list(record.content_types),
-            'content': record.content,
-        }
 
     def record_return(
         self,
@@ -886,75 +693,6 @@ class Engine:
             'links': retained_links,
         }
 
-    def apply_facet_restamps(
-        self,
-        changes: list[FacetRestamp],
-        *,
-        now: datetime,
-    ) -> int:
-        """Commit one bulk classifier re-stamp as a single store transaction.
-
-        Classification already happened outside the lock. Here the engine
-        re-reads each authoritative record under the writer lock, rewrites
-        only the classifier-owned fields plus ``updated_at``, validates the
-        result, and commits every changed record with exactly one
-        ``RESTAMPED`` event and one coalesced projection obligation apiece.
-
-        A re-stamp is semantic evidence, not lifecycle evidence: ``RESTAMPED``
-        is not a qualifying event, so the derived lifecycle state is
-        deliberately NOT rematerialized. Deadlines, dormancy basis, and
-        attention carry through untouched.
-
-        The surrounding offline fence keeps record content stable between
-        classification and commit. The classified content digest makes that
-        guarantee structural for every caller: a changed record refuses the
-        whole batch. The in-lock re-read separately preserves every
-        non-classifier field from the authoritative record. A missing or held
-        requested record likewise refuses the batch rather than publishing a
-        classifier anchor over silently skipped state. Records whose complete
-        classifier state already matches are processed but not rewritten,
-        re-evented, or re-projected.
-        """
-        by_id: dict[str, FacetRestamp] = {}
-        for change in changes:
-            if change.record_id in by_id:
-                raise ValueError(
-                    f'duplicate re-stamp for memory {change.record_id!r}'
-                )
-            by_id[change.record_id] = change
-        if not by_id:
-            return 0
-        with self._store._locked():
-            restamped: list[MemoryRecord] = []
-            events: list[MemoryEvent] = []
-            for record_id, change in by_id.items():
-                record = self._b.get_record(record_id)
-                if record is None:
-                    raise ValueError(
-                        f'memory {record_id!r} became unavailable during re-stamp'
-                    )
-                if not change.matches_content(record.content):
-                    raise ValueError(
-                        f'memory {record_id!r} content changed after classification'
-                    )
-                before = _facet_restamp_state(record)
-                _apply_facet_restamp(record, change)
-                if _facet_restamp_state(record) == before:
-                    continue
-                record.updated_at = now
-                _validate_record(record)
-                restamped.append(record)
-                events.append(MemoryEvent(
-                    record_id=record.id,
-                    event_type=MemoryEventType.RESTAMPED,
-                    created_at=now,
-                    reason='classifier re-stamp',
-                ))
-            if not restamped:
-                return 0
-            self._b.commit_record_events(restamped, events)
-        return len(restamped)
-
     def update_citations(
         self,
         record_id: str,
@@ -976,7 +714,7 @@ class Engine:
         events prove this exact delta already applied from that token and
         nothing changed since, in which case the earlier result is returned
         without a new event. The
-        body, creator, classifier stamp, ``updated_at`` and lifecycle stay
+        body, creator, ``updated_at`` and lifecycle stay
         untouched; only the citation set, its token and its event change.
         """
         from daecore.evidence_identity import (

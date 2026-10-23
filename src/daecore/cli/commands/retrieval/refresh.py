@@ -632,7 +632,7 @@ def _cmd_refresh(
         )
         return exit_codes.FAILED
     # Bind the residency decision before any crash-recovery work. Publication
-    # completion can rerun admission/classification/vector stages; allowing it
+    # completion can rerun admission and vector stages; allowing it
     # to execute here would put model-heavy mutation in the live lane even when
     # dispatch admitted this command only under exclusive maintenance.
     from daecore.inference.residency import ResidencyMode
@@ -736,43 +736,6 @@ def _cmd_refresh(
         unavailable_workspaces=result.get('unavailable_workspaces'),
     )
     _render_refresh_build_receipt(result)
-    # Posterior-less memory records are NOT fixed by refresh: it re-projects
-    # memory records but never re-classifies them. Incomplete readable records
-    # are classifier stamp debt, so the journal-bound recovery command can
-    # resume that exact obligation without reopening free-form scope selection.
-    # Advisory — a failure here must never fail the refresh.
-    try:
-        from daecore.memory.facet_restamp import needs_facet_restamp
-        from daecore.memory.store import MemoryStore
-
-        # This is an advisory read after publication, not a writer.  A fresh
-        # installation with no owned memory must remain store-less; creating
-        # an empty store here manufactures a classifier migration that no user
-        # data actually owes.
-        memory_store = MemoryStore(config, create=False)
-        try:
-            stale_memory = sum(
-                1
-                for batch in memory_store.iter_record_batches(
-                    include_inactive=True,
-                    batch_size=256,
-                )
-                for record in batch
-                if needs_facet_restamp(record)
-            )
-        finally:
-            memory_store.close()
-        if stale_memory:
-            term.step(
-                'warn', 'Memory needs reclassification',
-                detail=(
-                    f'{term.count(stale_memory, "memory", "memories")}; refresh does not '
-                    'reclassify memory; run `daecore memory reclassify`'
-                ),
-                stream=sys.stdout,
-            )
-    except Exception:  # noqa: BLE001 — the state warning is advisory
-        pass
     # Indexed zero chunks usually means a stale path or wrong glob.
     # Surfacing the per-source paths the indexer actually expanded helps
     # the user spot a typo without hunting through the authority stanza.
@@ -805,7 +768,6 @@ def _cmd_refresh(
     # is the emergency stop.
     try:
         if _artifact_hygiene_enabled():
-            from daecore.memory.canonical.access_lock import store_access
             from daecore.paths import home as _home
             from daecore.storage.janitor import execute_prune, plan_prune
             if flow is not None:
@@ -814,7 +776,7 @@ def _cmd_refresh(
                     'Pruning superseded artifacts',
                     detail='best-effort hygiene sweep',
                 )
-            _report = execute_prune(plan_prune(_home(), index_paths=(Path(config.index_path),)), backup_lease=store_access)
+            _report = execute_prune(plan_prune(_home(), index_paths=(Path(config.index_path),)))
             for error in _report.get('errors', ()):
                 term.step('warn', 'Cleanup pending', detail=error, stream=sys.stderr)
             if _report['deleted']:

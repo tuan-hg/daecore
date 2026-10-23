@@ -84,19 +84,30 @@ def test_verbose_lists_the_busiest_first_and_the_newest_work_first(capsys):
 
 @pytest.mark.parametrize(('providers', 'expected'), [
     (('CUDAExecutionProvider', 'CUDAExecutionProvider'), 'on CUDAExecutionProvider'),
-    (('CPUExecutionProvider', 'CUDAExecutionProvider'), 'bulk on CPUExecutionProvider; writes on CUDAExecutionProvider'),
+    (('CUDAExecutionProvider', 'CPUExecutionProvider'), 'corpus on CUDAExecutionProvider; queries on CPUExecutionProvider'),
     ((None, None), 'placement unavailable'),
 ])
 def test_verbose_names_one_provider_when_a_models_jobs_agree(providers, expected, capsys):
     snapshot = status_snapshot()
-    jobs = dict(zip(('bulk_classification', 'write_classification'), providers, strict=True))
+    jobs = dict(zip(('corpus_embedding', 'query_embedding'), providers, strict=True))
     snapshot = replace(snapshot, models=replace(snapshot.models, roles=(
-        {'role': 'classifier', 'model_id': 'GLiClass', 'state': 'ready'},)),
+        {'role': 'embedder', 'model_id': 'EmbeddingGemma', 'state': 'ready'},)),
         daemon=replace(snapshot.daemon, execution_profile={
             'mode': 'cuda', 'roles': {job: {'provider': provider} for job, provider in jobs.items() if provider}}))
     render_status(snapshot, verbose=True)
-    row = next(line for line in capsys.readouterr().out.splitlines() if 'GLiClass' in line)
+    row = next(line for line in capsys.readouterr().out.splitlines() if 'EmbeddingGemma' in line)
     assert row.endswith(f'ready · {expected}')
+
+
+def test_verbose_names_where_the_classifier_labels(capsys):
+    snapshot = status_snapshot()
+    snapshot = replace(snapshot, models=replace(snapshot.models, roles=(
+        {'role': 'classifier', 'model_id': 'GLiClass', 'state': 'ready'},)),
+        daemon=replace(snapshot.daemon, execution_profile={
+            'mode': 'cuda', 'roles': {'bulk_classification': {'provider': 'CUDAExecutionProvider'}}}))
+    render_status(snapshot, verbose=True)
+    row = next(line for line in capsys.readouterr().out.splitlines() if 'GLiClass' in line)
+    assert row.endswith('ready · on CUDAExecutionProvider')
 
 
 @pytest.mark.parametrize(('roots', 'expected'), [

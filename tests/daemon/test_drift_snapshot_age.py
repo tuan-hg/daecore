@@ -31,7 +31,7 @@ def test_cli_capture_uses_only_recent_past_snapshots(tmp_path, monkeypatch, age,
     result = drift_state.capture_cli_preamble(config, path=path)
 
     if refresh:
-        capture.assert_called_once_with(config, source='cli', include_store_axis=False, environ=None, path=path)
+        capture.assert_called_once_with(config, source='cli', environ=None, path=path)
         assert result is capture.return_value
     else:
         capture.assert_not_called()

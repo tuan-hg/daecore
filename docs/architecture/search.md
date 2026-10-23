@@ -174,6 +174,10 @@ purpose, such as a decision, constraint or procedure. It changes neither source
 wording nor ranking. Classification labels describe the kind of content a
 passage appears to contain; they do not certify it. Missing current
 classification is unknown, not proof that a passage lacks a particular role.
+The index stores an exact input digest rather than labels or classifier scores.
+Label results live in a shared derived table in the canonical store and are
+looked up after recall membership and order are fixed. Index builds and file
+updates publish content independently of that background labeling work.
 Repeating an otherwise identical query under different focuses therefore does
 not explore a new search space.
 

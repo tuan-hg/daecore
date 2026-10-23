@@ -11,15 +11,10 @@ from uuid import uuid4
 
 from daecore import exception_text, file_probe, term
 from daecore.config import Config
-from daecore.inference import residency
 from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
 from daecore.retrieval.build.cancellation import defer_first_sigint
 from daecore.retrieval.build.candidate import CandidateCompatibility
 from daecore.retrieval.build.contract import BuildSemanticContract, SourceRevision
-from daecore.retrieval.build.facets import (
-    classify_missing_facets,
-    prepare_missing_facets,
-)
 from daecore.retrieval.build.memory import (
     MemoryProjectionCleanupError,
     MemoryProjectionMetrics,
@@ -110,7 +105,7 @@ def _compose_preemption(sigint_requested, *, yield_to_manual_priority: bool):
 
     return _cancel_requested
 
-FACET_WINDOW_GROUPS = 480
+ROW_WINDOW_GROUPS = 480
 _INGESTION_ENTRY_BATCH = 512
 
 
@@ -118,7 +113,6 @@ _INGESTION_ENTRY_BATCH = 512
 class PreparedWorkspace:
     entry: object
     config: Config
-    classifier: object | None
 
 
 def _open_serving_cache(path: Path, *, metadata_only: bool = False):
@@ -131,22 +125,6 @@ def _open_serving_cache(path: Path, *, metadata_only: bool = False):
         # Reusable payloads are optional build inputs. Keep metadata for the
         # source-loss checks even when those payloads need rebuilding.
         return _connections.open_db_readonly(path, allow_wal=True, metadata_only=True)
-
-
-def _boundary_pressure(memory) -> dict:
-    """Advisory boundary receipt; final admission belongs to the executor."""
-    device = memory.device if memory.embedder_target != 'cpu' else None
-    capacity = device or memory.host
-    legs = [(memory.host, memory.host_embedder)]
-    if device is not None:
-        legs.append((device, memory.device_embedder))
-    checks = [leg.available_bytes >= need.working
-              if leg.known and need.working is not None else None for leg, need in legs]
-    fits = False if False in checks else None if None in checks else True
-    return {'available_bytes': capacity.available_bytes, 'external_now_bytes': capacity.external_now_bytes,
-            'external_peak_bytes': capacity.external_peak_bytes, 'attribution': capacity.attribution,
-            'host_available_bytes': memory.host.available_bytes, 'host_embedder_fits': checks[0],
-            'embedder_fits': fits, 'pressure': fits is not True}
 
 
 def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> bool:
@@ -170,41 +148,6 @@ def _serving_vectors_compatible(serving, contract: BuildSemanticContract) -> boo
         and metadata.get_meta(serving, "embedding_semantic_sha256")
         == contract.embedding_sha256
     )
-
-
-def _carry_classifier_anchor(conn, serving) -> None:
-    """Carry the served generation's classifier anchor into the new one.
-
-    ``classifier_version`` records the classifier the STORED DATA was stamped
-    with. Only ``memory reclassify`` moves it, and it writes the index
-    and the store together so the reconcile registry can compare them.
-
-    A build publishes a fresh database, so without this the anchor is simply
-    absent from every new generation: the index side reads ``None``, the store
-    side still holds its value, and `_resolve_classifier_fingerprint`'s
-    split-brain rule collapses the mismatch to ``None`` — which can never equal
-    the package version. Every refresh then demands a full store-wide restamp
-    that nothing actually needs, and running that restamp only re-anchors the
-    CURRENT generation, so the next refresh asks again.
-
-    Carrying it forward is deliberate, and writing the LIVE bundle version here
-    would be wrong: that would assert the data had been restamped by this build,
-    silencing the detector exactly when a genuine classifier change means a
-    restamp is due. A build re-stamps corpus facets but never rewrites stored
-    memory records, so the anchor must keep moving only with `memory reclassify`.
-
-    Absent on the serving side (first build, or a generation published before
-    this carry-forward existed) leaves it absent — that reads as drift, which
-    is the safe direction: it asks for a reconcile rather than claiming one.
-    """
-    if serving is None:
-        return
-    try:
-        anchor = metadata.get_meta(serving, 'classifier_version')
-    except Exception:  # noqa: BLE001 — a probe failure must not fail the build
-        return
-    if anchor:
-        metadata.set_meta(conn, 'classifier_version', anchor)
 
 
 def _erasure_admitted_batches(root_config: Config, store, batches):
@@ -340,7 +283,6 @@ def run_candidate_pipeline(
     finalize: bool = True,
     target_encryption_key: bytes | None,
     embedder=None,
-    classifier=None,
     metrics: BuildMetrics | None = None,
     decision=None,
     geometry,
@@ -359,25 +301,15 @@ def run_candidate_pipeline(
     reconcile the candidate against current sources pass False and finalize
     once that work is done — see the note at the call site below.
 
-    `decision` is the build's `ResidencyDecision`. It never reorders stages; it
-    only shapes model-session lifetimes. Under SEQUENTIAL the classifier session
-    is released after the last classify window and before the dense embedder
-    session is created (with a memory re-probe between). The caller has already
-    released the separate CPU admission session before entering this function.
-    The release below guarantees no prematurely materialized dense session
-    overlaps classification; the lease creates the dense session only at the
-    classify-to-embed boundary.
-    CORESIDENT keeps the classifier/dense behavior. The decision (plus any
-    mid-build pressure noted at the classify->embed boundary) is persisted as the
-    `residency_decision` meta on the finalized candidate.
+    `decision` records the embedder residency admission for this build.
 
     When ``reuse_inference_artifacts`` is false, the caller must supply a fresh
     candidate. Structural reads from the serving generation remain available
-    for source-loss guards and stable projection identity, but classifier
-    stamps and corpus or memory vectors are recomputed."""
+    for source-loss guards and stable projection identity, but corpus and
+    memory vectors are recomputed."""
     from daecore import envconf
     from daecore.retrieval import embedders, ingest_governor, workspace_resolution
-    from daecore.retrieval.build import discovery, facets
+    from daecore.retrieval.build import discovery
     from daecore.retrieval.build import ingest as build_ingest
     from daecore.retrieval.build import residency as build_residency
 
@@ -388,13 +320,11 @@ def run_candidate_pipeline(
             "inference reuse cannot be disabled for an adopted candidate"
         )
     metrics = metrics or BuildMetrics()
-    sequential = decision is not None and decision.mode in {
-        residency.ResidencyMode.SEQUENTIAL,
-        residency.ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER,
-    }
-    residency_pressure: dict = {}
     serving = None
     connections = ExitStack()
+    from daecore.retrieval.corpus_date import GitState
+
+    git_state = connections.enter_context(closing(GitState()))
     candidate_activity = None
     candidate_activity_open = False
     source_progress = None
@@ -455,17 +385,9 @@ def run_candidate_pipeline(
         with metrics.measure("write"):
             if seeded:
                 # Metadata and native segments are reusable independently of
-                # inference. Never retain stamps under a changed model contract.
+                # embedding inference.
                 if not _serving_vectors_compatible(serving, contract):
                     chunk_projection.recreate_vec_chunks(conn, embed_dim=contract.embedder_dim)
-                from daecore.storage.index.schema import FACET_STAMP_COLUMNS
-
-                # A full source walk must reconsider frontmatter and other
-                # deterministic stamps too. The existing facet stage reuses
-                # qualified model outputs after applying that current metadata.
-                clear = ','.join(f'{name}=NULL' for name in FACET_STAMP_COLUMNS)
-                conn.execute(f'UPDATE chunks SET {clear} WHERE memory_id IS NULL')
-                conn.execute(f'UPDATE chunk_parents SET {clear}')
                 # A document is kept only while its input is unchanged under the
                 # same resolver contract, so a changed contract recomputes all.
                 if metadata.get_meta(conn, 'resolver_contract_version') != str(
@@ -506,12 +428,6 @@ def run_candidate_pipeline(
                 conn.commit()
 
         per_workspace: list[tuple[str, int]] = []
-        # SEQUENTIAL defensively drops any live dense session before classify.
-        # The build caller already released the distinct CPU admission session.
-        if sequential:
-            _release_embedder = getattr(embedder, "release", None)
-            if _release_embedder is not None:
-                _release_embedder()
         with metrics.measure("write"):
             rows_need_staging = begin_row_staging(conn)
         source_plans = {}
@@ -683,9 +599,10 @@ def run_candidate_pipeline(
                 windows = iter(
                     iter_workspace_chunk_windows(
                         pcfg,
-                        max_groups=FACET_WINDOW_GROUPS,
+                        max_groups=ROW_WINDOW_GROUPS,
                         projector=projector,
                         geometry=geometry,
+                        git_state=git_state,
                         source_plan=workspace_source_plan,
                         on_started=_record_started,
                         on_parsed=_record_parse,
@@ -701,11 +618,6 @@ def run_candidate_pipeline(
                             break
                     for chunk in window:
                         chunk["workspace_id"] = entry.workspace_id
-                    # Classification deliberately does NOT run here: the walk
-                    # stage stages rows with every facet column NULL, and the
-                    # facet pass after row-staging finalization stamps them
-                    # (warm/deterministic first, then one batched model pass
-                    # under the "ingesting sources" bar).
                     projection = geometry.project(window)
                     workspace_count += len(projection.passages)
                     with metrics.measure("write"):
@@ -806,7 +718,7 @@ def run_candidate_pipeline(
             )
 
         reuse_activity = task(
-            "Matching reusable vectors and facet stamps", stream=sys.stderr,
+            "Matching reusable vectors", stream=sys.stderr,
         )
         reuse_activity.__enter__()
         reuse_activity_open = True
@@ -858,106 +770,19 @@ def run_candidate_pipeline(
             embed_units += build_residency._estimate_embed_progress_units_from_len(
                 int(length or 0), contract.embedder_model,
             )
-        # Facet sweep 1: stamp everything that needs no model forward
-        # (deterministic facets, serving warm-cache hits, ineligible defaults)
-        # so the classify segment's total below counts only real model work.
-        with defer_first_sigint() as cancel_requested:
-            cancel_requested = _compose_preemption(
-                cancel_requested,
-                yield_to_manual_priority=yield_to_manual_priority,
-            )
-            with metrics.measure("classify"):
-                facet_prepare = prepare_missing_facets(
-                    conn,
-                    serving,
-                    root_config=root_config,
-                    workspaces=workspaces,
-                    contract=contract,
-                    classifier=classifier,
-                    reuse_inference_artifacts=reuse_inference_artifacts,
-                    checkpoint_cadence=checkpoint_cadence,
-                    cancel_requested=cancel_requested,
-                )
-        metrics.facets_reused += facet_prepare.reused
         reuse_activity.stop(
             detail=(
                 f"{term.count(sum(workspace_counts.values()), 'corpus chunk')} · "
                 f"{term.count(metrics.vectors_reused_candidate + metrics.vectors_reused_serving, 'vector')} reused · "
-                f"{term.count(facet_prepare.reused, 'facet stamp')} reused · "
-                f"{term.count(facet_prepare.model_sections, 'section')} to classify · "
                 f"{missing:,} to embed"
             )
         )
         reuse_activity_open = False
         embed_seconds = 0.0
-        classify_seconds = 0.0
-        embedded_classifications = 0
-        with Progress(
-            "Classifying sections",
-            facet_prepare.model_sections,
-            stream=sys.stderr,
-        ) as ingest_progress:
-            note_sink["write"] = ingest_progress.set_note
-
-            def _run_batch_classify(plan: dict) -> None:
-                nonlocal classify_seconds, embedded_classifications
-                batch_sections = len(plan["clf_idx"])
-                if not batch_sections:
-                    return
-                classify_started = time.perf_counter()
-                facets._run_classify(
-                    classifier,
-                    [plan],
-                    progress=ingest_progress,
-                    progress_base=embedded_classifications,
-                    governor=governor,
-                )
-                classify_seconds += time.perf_counter() - classify_started
-                embedded_classifications += batch_sections
-                metrics.classifications += batch_sections
-
-            with defer_first_sigint() as cancel_requested:
-                cancel_requested = _compose_preemption(
-                    cancel_requested,
-                    yield_to_manual_priority=yield_to_manual_priority,
-                )
-                with metrics.measure("classify"):
-                    classify_missing_facets(
-                        conn,
-                        root_config=root_config,
-                        workspaces=workspaces,
-                        contract=contract,
-                        classifier=classifier,
-                        checkpoint_cadence=checkpoint_cadence,
-                        run_classify=_run_batch_classify,
-                        cancel_requested=cancel_requested,
-                    )
-            ingest_progress.update(embedded_classifications)
         with Progress(
             "Embedding texts", missing, work_total=embed_units, stream=sys.stderr,
         ) as ingest_progress:
             note_sink["write"] = ingest_progress.set_note
-            # Classify->embed boundary. SEQUENTIAL: the classify pass has run,
-            # so release the classifier session BEFORE the embedder session is
-            # created, and re-probe between so the embedder loads against a
-            # fresh reading. Mid-build never escalates — the admission decision
-            # was the arbiter and there is no safe place to abort here — so a
-            # tight refreshed snapshot is recorded as pressure and the build
-            # proceeds.
-            if sequential:
-                released: set[int] = set()
-                for candidate_clf in (
-                    classifier,
-                    *(prepared.classifier for prepared in workspaces),
-                ):
-                    if candidate_clf is None or id(candidate_clf) in released:
-                        continue
-                    released.add(id(candidate_clf))
-                    _release_clf = getattr(candidate_clf, "release", None)
-                    if _release_clf is not None:
-                        _release_clf()
-                refreshed = build_residency.capture_build_memory(contract.embedder_model)
-                residency_pressure = _boundary_pressure(refreshed)
             if missing and embedder is None:
                 embedder = embedders.make_embedder(
                     providers=embedders.embedder_providers(),
@@ -1123,9 +948,6 @@ def run_candidate_pipeline(
                 "resolver_contract_version",
                 str(contract.resolver_contract_version),
             )
-            metadata.set_meta(conn, "facet_semantic_sha256", contract.facet_sha256)
-            metadata.set_meta(conn, "facet_contract_version", str(contract.facet_contract_version))
-            _carry_classifier_anchor(conn, serving)
             metadata.set_meta(
                 conn,
                 "memory_projection_status",
@@ -1146,18 +968,11 @@ def run_candidate_pipeline(
                 if vector_metrics.embedded
                 else None
             )
-            classify_ms_per_chunk = (
-                (classify_seconds * 1000 / embedded_classifications)
-                if embedded_classifications
-                else None
-            )
             build_residency.record_ingest_perf(
                 conn,
-                build_residency._ingest_perf_sig(contract.embedder_model, classifier),
+                build_residency._ingest_perf_sig(contract.embedder_model),
                 embed_ms=embed_ms_per_chunk,
                 embed_n=vector_metrics.embedded,
-                classify_ms=classify_ms_per_chunk,
-                classify_n=embedded_classifications,
             )
             metadata.set_meta(
                 conn,
@@ -1170,8 +985,6 @@ def run_candidate_pipeline(
             )
             if decision is not None:
                 payload = decision.to_payload()
-                if residency_pressure:
-                    payload = {**payload, "mid_build": residency_pressure}
                 metadata.set_meta(
                     conn,
                     "residency_decision",
@@ -1216,8 +1029,6 @@ def run_candidate_pipeline(
             "ingest_perf_last": {
                 "embed_ms": embed_ms_per_chunk,
                 "embed_n": vector_metrics.embedded,
-                "classify_ms": classify_ms_per_chunk,
-                "classify_n": embedded_classifications,
             },
         }
         return result

@@ -13,7 +13,6 @@ Output shows times in the machine's local time, a source's timestamps included, 
 | `-h, --help` | Show help |
 | `--version` | Print the active version |
 | `--debug` | Show full tracebacks on unexpected errors |
-| `--all` | Include advanced commands with --help |
 
 ## `daecore sync`
 
@@ -123,7 +122,7 @@ Without a workspace, turn Daecore off: the MCP server refuses work and Daecore s
 
 ## `daecore update`
 
-Install the newest stable release, or a local source tree with --source. The new runtime is installed beside the current one; update then refreshes agent connections, finishes any index rebuild or memory reclassification it needs, verifies the result and restarts Daecore. It reuses earlier work and never starts a from-scratch rebuild on its own. With --models it only repairs the installed version's models.
+Install the newest stable release, or a local source tree with --source. The new runtime is installed beside the current one; update then refreshes agent connections, finishes any index rebuild it needs, verifies the result and restarts Daecore. It reuses earlier work and never starts a from-scratch rebuild on its own. With --models it only repairs the installed version's models.
 
 | Argument | Meaning |
 |---|---|
@@ -301,6 +300,16 @@ Receive memory from another installation into this empty one
 | `-h, --help` | Show help |
 | `RECEIVE_FILE` | Create a connection invitation here; contains no memories |
 | `--listen HOST[:PORT]` | Address of this machine that the source can reach; the port is chosen by the system when omitted |
+| `--json` | Emit a versioned JSON result |
+
+## `daecore memory reclassify`
+
+Label memories and documents that are not labeled yet, here and now. Daecore does the same work in the background; while it is labeling, this command shows its progress instead.
+
+| Argument | Meaning |
+|---|---|
+| `-h, --help` | Show help |
+| `--dry-run` | Report what is not labeled yet without labeling anything |
 | `--json` | Emit a versioned JSON result |
 
 ## `daecore memory revert`

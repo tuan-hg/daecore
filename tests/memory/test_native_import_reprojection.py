@@ -55,8 +55,7 @@ def mirror(tmp_path, monkeypatch):
             index.commit()
 
         def sync(selected=None, **kwargs):
-            return importer(cfg, sources if selected is None else selected,
-                                                   store=store, classifier=kwargs.pop('classifier', None), **kwargs)
+            return importer(cfg, sources if selected is None else selected, store=store, **kwargs)
 
         yield SimpleNamespace(store=store, index=index, sources=sources, sync=sync,
                               source_ref=entry['source_ref'], key=entry['consent_key'],
@@ -121,19 +120,17 @@ def test_reconnect_restores_unchanged_imports_through_outbox(mirror, monkeypatch
     _seed_current(mirror)
     before = _canonical(mirror)
     _disconnect_before_cleanup(mirror, monkeypatch)
-    classifier = SimpleNamespace(classify=Mock())
     reports = []
 
-    def import_without_model(_config, sources):
-        report = mirror.sync(sources, classifier=classifier)
+    def import_into_mirror(_config, sources):
+        report = mirror.sync(sources)
         reports.append(report)
         return report
 
-    monkeypatch.setattr(ni, 'import_native_memory_sources', import_without_model)
+    monkeypatch.setattr(ni, 'import_native_memory_sources', import_into_mirror)
     result = sc.apply_connect(sc.plan_connect(mirror.source_ref))
     assert result.reconciled and result.lifecycle == 'current'
     assert reports[0].skipped_unchanged == 2 and reports[0].changed_records == 0
-    classifier.classify.assert_not_called()
     assert _canonical(mirror) == before
     assert mirror.drainer.drain_once() == 2
     assert mirror.index.execute('SELECT COUNT(*) FROM chunks WHERE memory_id IS NOT NULL').fetchone()[0] == 2
@@ -150,12 +147,10 @@ def test_interrupted_first_import_requeues_without_rewriting(mirror, monkeypatch
     assert mirror.drainer.drain_once() == 2
     before = _canonical(mirror)
     reads.clear()
-    classifier = SimpleNamespace(classify=Mock())
-    report = mirror.sync(classifier=classifier, touch_unchanged=False)
+    report = mirror.sync(touch_unchanged=False)
     assert report.skipped_unchanged == 2 and report.changed_records == 0
     assert len(enqueued) == 2 and {op for _, op in enqueued} == {'upsert'}
     assert len(reads) == 3, 'two source eligibility reads and one receipt read, never per chunk'
-    classifier.classify.assert_not_called()
     assert _canonical(mirror) == before
     assert memory_consent.consent_state()[mirror.key]['lifecycle'] == 'current'
 

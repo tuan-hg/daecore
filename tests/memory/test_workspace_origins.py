@@ -48,23 +48,12 @@ def _record(
     return MemoryRecord(
         id=memory_id(content),
         content=content,
-        content_types=['observation'],
-        facet_posteriors={
-            'trap': 0.02,
-            'decision': 0.04,
-            'constraint': 0.03,
-            'mechanism': 0.05,
-            'procedure': 0.01,
-        },
-        classifier_version='test-classifier-v1',
-        tau_version='test-tau-v1',
         workspace_id=workspace_id,
         metadata=metadata,
         created_at=created,
         updated_at=created,
         invalid_at=(invalid_at or created) if retired else None,
         superseded_by=superseded_by,
-        content_type='observation',
     )
 
 

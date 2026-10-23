@@ -9,8 +9,6 @@ import pytest
 from daecore.admission.discovery import DiscoveryContentSnapshotStore
 from daecore.retrieval.build import identity as build_identity
 from daecore.retrieval.build.identity import (
-    BuildIdentityError,
-    select_build_classifier,
     semantic_contract_for_build,
     source_revision_from_configs,
 )
@@ -84,7 +82,6 @@ def test_semantic_contract_hashes_model_and_tokenizer_bytes(tmp_path: Path) -> N
     first = semantic_contract_for_build(
         config,
         resolved_config_sha256="0" * 64,
-        classifier=None,
         encrypted_index=True,
         passage_counter_sha256="9" * 64,
         passage_total_tokens=1024,
@@ -94,7 +91,6 @@ def test_semantic_contract_hashes_model_and_tokenizer_bytes(tmp_path: Path) -> N
     second = semantic_contract_for_build(
         config,
         resolved_config_sha256="0" * 64,
-        classifier=None,
         encrypted_index=True,
         passage_counter_sha256="9" * 64,
         passage_total_tokens=1024,
@@ -132,7 +128,6 @@ def test_semantic_contract_does_not_hash_arbitrary_source_files(
     first = semantic_contract_for_build(
         config,
         resolved_config_sha256="0" * 64,
-        classifier=None,
         encrypted_index=True,
         passage_counter_sha256="9" * 64,
         passage_total_tokens=1024,
@@ -142,7 +137,6 @@ def test_semantic_contract_does_not_hash_arbitrary_source_files(
     second = semantic_contract_for_build(
         config,
         resolved_config_sha256="0" * 64,
-        classifier=None,
         encrypted_index=True,
         passage_counter_sha256="9" * 64,
         passage_total_tokens=1024,
@@ -167,49 +161,3 @@ def test_stage_embedder_bundle_does_not_construct_inference_session(
     )
 
     assert build_identity.stage_embedder_bundle("registered/model") == bundle
-
-
-def test_classifier_selection_accepts_one_exact_identity(tmp_path: Path) -> None:
-    model_dir = tmp_path / "classifier"
-    model_dir.mkdir()
-    first = SimpleNamespace(
-        version="classifier-v1",
-        tau_version="tau-v1",
-        model_dir=model_dir,
-    )
-    second = SimpleNamespace(
-        version="classifier-v1",
-        tau_version="tau-v1",
-        model_dir=model_dir / ".." / "classifier",
-    )
-
-    assert select_build_classifier([None, first, second]) is first
-
-
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("version", "classifier-v2"),
-        ("tau_version", "tau-v2"),
-        ("model_dir", "other-classifier"),
-    ],
-)
-def test_classifier_selection_rejects_mixed_identities(
-    tmp_path: Path,
-    field: str,
-    value: str,
-) -> None:
-    model_dir = tmp_path / "classifier"
-    model_dir.mkdir()
-    baseline = {
-        "version": "classifier-v1",
-        "tau_version": "tau-v1",
-        "model_dir": model_dir,
-    }
-    changed = dict(baseline)
-    changed[field] = tmp_path / value if field == "model_dir" else value
-
-    with pytest.raises(BuildIdentityError, match="different classifier identities"):
-        select_build_classifier(
-            [SimpleNamespace(**baseline), SimpleNamespace(**changed)]
-        )

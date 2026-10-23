@@ -339,14 +339,6 @@ class ReadinessCoordinator:
                         detail=f'warm-up failed: {exception_text.reason(exc)}',
                         repair='daecore doctor',
                     )
-            # Noncritical warm work continues after the boundary settles and
-            # never holds recall readiness open.
-            try:
-                from daecore.memory.write_classifier import warm_write_classifier
-
-                warm_write_classifier()
-            except Exception:  # noqa: BLE001 — classifier warmth is best-effort
-                pass
 
         try:
             started = self._serving.run_background('daecore-readiness-warm', _warm)

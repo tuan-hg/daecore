@@ -253,8 +253,8 @@ _REGISTRY: dict[str, EnvVar] = {
     'DAECORE_RESIDENCY': EnvVar(
         'DAECORE_RESIDENCY', str, 'auto',
         'Force the build residency mode: auto (default; decide from probed '
-        'memory) | coresident | sequential | cpu | offline. This overrides '
-        'planning; every native batch still passes live admission.',
+        'memory) | sequential | offline. This overrides planning; every '
+        'native batch still passes live admission.',
         OwnerCategory.SEARCH,
     ),
     'DAECORE_RESIDENCY_PROBE': EnvVar(

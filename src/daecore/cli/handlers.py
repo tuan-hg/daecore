@@ -54,7 +54,7 @@ def _build_command_handlers() -> dict[str, Callable[[argparse.Namespace], int]]:
         'memory': _dispatch_group,
         # Host-internal, never advertised.
         '_drift-plan': LazyHandler('commands.drift', 'cmd_drift_plan'),
-        # Hidden (DEV_ONLY)
+        # Internal command handlers
         'serve': LazyHandler('commands.serve', 'cmd_serve'),
     }
 

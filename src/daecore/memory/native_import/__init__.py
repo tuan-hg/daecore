@@ -53,11 +53,6 @@ from daecore.memory.native_import.reconcile import (
 )
 from daecore.memory.store import MemoryStore, StoreNotProvisionedError
 
-# Default for `import_native_memory_sources(classifier=...)`: resolve via
-# `load_default()`. An explicit instance (seam tests inject a deterministic one)
-# or `None` (force the observation-residual degraded path) is used verbatim.
-_AUTO_CLASSIFIER: Any = object()
-
 
 def native_mirror_record_ids(
     config: Any,
@@ -122,7 +117,6 @@ def import_native_memory_sources(
     config: Any,
     sources: list[NativeMemorySource] | tuple[NativeMemorySource, ...],
     *,
-    classifier: Any = _AUTO_CLASSIFIER,
     touch_unchanged: bool = True,
     store: Any = None,
     reconciliation: NativeReconciliation | None = None,
@@ -155,12 +149,6 @@ def import_native_memory_sources(
     sibling directories. A pending source stays pending until a full-source
     reconciliation completes. Full discovery and catch-up keep the default.
 
-    Classify-only: `classifier` defaults to the resolved comprehension
-    classifier (``load_default()``), threaded down so every imported record's
-    facets come from the classifier, never from the filename or declared types.
-    Pass an explicit instance (seam tests inject a deterministic one) or ``None``
-    to force the observation-residual degraded path.
-
     ``mutation_scope`` lets a daemon caller admit each source file as one
     externally coordinated mutation unit. It is entered once per file and
     once more with ``item=None`` for that logical source's reconciliation and receipt.
@@ -170,15 +158,6 @@ def import_native_memory_sources(
     store = store or MemoryStore(config)
     try:
         reconciliation = reconciliation or _new_reconciliation(config)
-        if classifier is _AUTO_CLASSIFIER:
-            # Resolve ONCE per run. None (no staged bundle / missing inference deps)
-            # degrades imports to the observation residual — the same posture as a
-            # free-form write with no model. Resolution is offline (never downloads).
-            from daecore.inference.roles import classifier as _cc
-            try:
-                classifier = _cc.load_default()
-            except Exception:  # noqa: BLE001 — classifier load must never block import
-                classifier = None
         grouped_sources: dict[str, list[NativeMemorySource]] = {}
         for source in sources:
             grouped_sources.setdefault(source.consent_key, []).append(source)
@@ -245,7 +224,7 @@ def import_native_memory_sources(
                             try:
                                 skipped_before = len(report.skipped)
                                 imported, file_complete = _import_file(
-                                    store, source, item, report, classifier, source_id=source_id,
+                                    store, source, item, report, source_id=source_id,
                                     reproject_unchanged=reproject_unchanged,
                                 )
                                 seen_record_ids.update(imported)

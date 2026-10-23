@@ -217,10 +217,9 @@ class ToResultContractTests(unittest.TestCase):
             "search_text_id", "provenance", "provenance_count",
             'chunk_id', 'text', 'content', 'header_length', 'source', 'source_path',
             'section_path', 'date', 'type', 'title', 'score',
-            # Facet columns — nullable, surfaced for facet routing, with the
-            # identity of the classifier whose scores they are.
-            'content_type', 'content_types', 'facet_confidence',
-            'facet_posteriors', 'classifier_version', 'tau_version',
+            # The exact input a label belongs to; labels attach once the
+            # selection is final, so ranking never sees them.
+            'classifier_input_digest',
             # Coordinate provenance — origin channel plus its derived
             # governance coordinate; read by the evidence contract.
             'origin', 'origin_subtype', 'governance',
@@ -242,20 +241,18 @@ class ToResultContractTests(unittest.TestCase):
         }
         self.assertEqual(set(result.keys()), expected_keys)
 
-    def test_facet_columns_default_none_and_pass_through(self) -> None:
+    def test_provenance_columns_default_none_and_pass_through(self) -> None:
         s = self._searcher()
-        # NULL facet and provenance columns read as None.
+        # NULL provenance columns read as None.
         bare = s._to_result(self._row(), score=0.5)
-        self.assertIsNone(bare['content_type'])
         self.assertIsNone(bare['origin'])
         self.assertIsNone(bare['governance'])
-        # When the row carries facets, they pass through (and governance
-        # derives from the origin provenance).
+        # When the row carries provenance, it passes through and governance
+        # derives from the origin.
         full = s._to_result(
-            self._row(content_type='decision', origin='declared', origin_subtype=None),
+            self._row(origin='declared', origin_subtype=None),
             score=0.5,
         )
-        self.assertEqual(full['content_type'], 'decision')
         self.assertEqual(full['origin'], 'declared')
         self.assertEqual(full['governance'], 'mirrored')
 

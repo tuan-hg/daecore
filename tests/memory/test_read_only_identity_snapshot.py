@@ -77,7 +77,7 @@ def test_a_later_damaged_row_cannot_reuse_earlier_integrity(seeded_store, monkey
         if not damaged:
             with closing(open_encrypted_db(writer.store_path, TEST_KEY)) as outsider:
                 outsider.execute('PRAGMA ignore_check_constraints=ON')
-                outsider.execute('UPDATE records SET facet_confidence=2 WHERE id=?', (first.id,))
+                outsider.execute("UPDATE records SET tier_mode='unknown-mode' WHERE id=?", (first.id,))
                 outsider.commit()
             damaged.append(True)
 

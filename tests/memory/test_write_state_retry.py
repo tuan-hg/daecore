@@ -8,8 +8,6 @@ import pytest
 
 from daecore.memory.store import MemoryStore
 
-_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
-
 
 @pytest.fixture(autouse=True)
 def _pinned_store_key(tmp_path, monkeypatch):
@@ -25,15 +23,6 @@ def _pinned_store_key(tmp_path, monkeypatch):
         'daecore.security.key_material.bootstrap_master',
         lambda **_kwargs: MasterKey(b'm' * 32, ProviderId.OS_KEYCHAIN),
     )
-
-def _remember_typed(store, content, types, **kw):
-    """Write a record with EXACTLY `types` as its facet set, deterministically."""
-    posteriors = {f: (0.95 if f in types else 0.02) for f in _TEST_FACETS}
-    return store.remember(
-        content, content_types=list(types), facet_posteriors=posteriors,
-        classifier_version='test-clf', tau_version='test-tau', **kw,
-    ).record
-
 
 def _config(tmp_path: Path) -> types.SimpleNamespace:
     # home derives from memory_root.parent — nest one level so the store
@@ -51,7 +40,7 @@ def test_projection_ack_does_not_change_the_record_revision(
 ) -> None:
     del canonical_store_authority
     store = _store(tmp_path)
-    _remember_typed(store, 'record with a pending projection', ['observation'])
+    store.remember('record with a pending projection')
     before = store.backend.record_revision()
     worker = store.backend.projection_worker_backend()
     try:

@@ -11,7 +11,7 @@ from daecore import file_probe
 from daecore.config import Config
 from daecore.inference import profile as execution_profile
 from daecore.retrieval import embedders, freshness, workspace_resolution
-from daecore.retrieval.build import discovery, facets
+from daecore.retrieval.build import discovery
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import source as build_source
 from daecore.storage.database import DB_ERRORS
@@ -118,7 +118,6 @@ def delta_update_for_file(
     bump_watermark: bool = True,
     refresh_discovered_admission: bool = False,
     document_embedder=None,
-    resident_classifier: bool = False,
 ) -> dict:
     """Apply a chunk-level diff for a single source file.
 
@@ -139,7 +138,7 @@ def delta_update_for_file(
     so it keeps the default. Publication's reconciliation passes False: its
     build stamped the watermark before reading any source, and advancing it
     per file would claim currency for sources that pass never read. The
-    chunk/facet writes still commit per file either way.
+    chunk writes still commit per file either way.
 
     `refresh_discovered_admission` is reserved for publication convergence,
     which supplies a config carrying a freshly approved receipt for this path.
@@ -150,9 +149,6 @@ def delta_update_for_file(
     daemon's watcher passes its singleton so each changed file stops paying a
     cold model load). None constructs and releases a dedicated session, the
     reconcile/CLI posture.
-
-    `resident_classifier`: only a live watcher opts into the serving model's
-    lifetime. Build reconciliation and one-shot callers keep their own session.
 
     Caller responsibility:
       - Hold `_rebuild_lock` to serialize against full rebuilds.
@@ -259,15 +255,6 @@ def delta_update_for_file(
             content_unchanged = _content_unchanged(
                 conn, workspace_id, source, source_path_str, parse_outcome,
             )
-        # Search/filter-visible projection fields used to decide whether the
-        # live searcher's cached rowid sets need invalidation.
-        old_facets = {
-            r['id']: (
-                r['content_type'], r['origin'], r['origin_subtype'], r['corpus_state'],
-            )
-            for r in rows
-        }
-
         document = None
         if file_is_projected and canonical_chunks:
             parsed_chunks, overflow_parents, document = _project_file(
@@ -279,7 +266,6 @@ def delta_update_for_file(
                 workspace_id=workspace_id,
                 source_path_str=source_path_str,
                 parse_outcome=parse_outcome,
-                resident_classifier=resident_classifier,
             )
 
         new_ids = [
@@ -340,11 +326,10 @@ def delta_update_for_file(
                 workspace_id=workspace_id,
                 source_path_str=source_path_str,
             )
-            facets_restamped = _restamp_unchanged_chunks(
+            _refresh_unchanged_chunks(
                 conn,
                 parsed_chunks=parsed_chunks,
                 unchanged_ids=unchanged,
-                old_facets=old_facets,
                 workspace_id=workspace_id,
                 now_epoch=now_epoch,
             )
@@ -408,11 +393,6 @@ def delta_update_for_file(
             'parse_outcome': (
                 parse_outcome.to_dict() if parse_outcome is not None else None
             ),
-            # True when an unchanged chunk's facet-filter columns moved on a
-            # zero-insert edit (for example, a frontmatter state flip) — the
-            # watcher uses it to invalidate the searcher's facet-rowid cache,
-            # which inserted/deleted counts alone would miss.
-            'facets_restamped': facets_restamped,
             # True when this occurrence's bytes hash to what the previous
             # projection parsed, so the replay did no useful work; False for
             # changed bytes or a first projection; None when the file was
@@ -487,8 +467,7 @@ def _existing_rows(conn, source_path_str: str, workspace_id):
     same-relative-path rows.
     """
     rows = conn.execute(
-        "SELECT id, rowid, content_type, origin, origin_subtype, "
-        "corpus_state FROM chunks WHERE memory_id IS NULL "
+        "SELECT id, rowid FROM chunks WHERE memory_id IS NULL "
         "AND source_path = ? AND workspace_id = ?",
         (source_path_str, workspace_id),
     ).fetchall()
@@ -544,31 +523,9 @@ def _project_file(
     workspace_id,
     source_path_str: str,
     parse_outcome,
-    resident_classifier: bool,
 ):
-    """Stamp facets, project the canonical chunks, and cut passages; return the passages, the overflow parents
-    and the file's document.
-
-    Facets belong to canonical semantic units. Residual model-window
-    children inherit that one stamp; classifying children independently
-    would make a source's label depend on the passage cut points.
-    """
-    # Sections whose content survived the edit keep their stored
-    # stamps (the classifier is keyed by content, and the cache is
-    # invalidated by classifier identity); only new sections reach
-    # the model, and the lazily loaded classifier never loads when
-    # every section hits.
-    facets.classify_and_stamp_facets(
-        config,
-        canonical_chunks,
-        classifier=facets._load_ingest_classifier(config, resident=resident_classifier),
-        facet_cache=freshness.read_existing_facets(
-            conn,
-            workspace_id=str(workspace_id or '') or None,
-            source_path=source_path_str,
-        ),
-        workspace_id=workspace_id,
-    )
+    """Prepare canonical inputs and dates, then project and cut passages."""
+    build_source.prepare_corpus_chunks(config, canonical_chunks)
     resolved_workspace_id = str(workspace_id)
     for chunk in canonical_chunks:
         chunk["workspace_id"] = resolved_workspace_id
@@ -735,55 +692,28 @@ def _apply_chunk_diff(
     return now_epoch
 
 
-def _restamp_unchanged_chunks(
+def _refresh_unchanged_chunks(
     conn,
     *,
     parsed_chunks: list[dict],
     unchanged_ids,
-    old_facets: dict,
     workspace_id,
     now_epoch: int,
-) -> bool:
-    """Persist the facets and corpus date of chunks that survived the edit; return whether a facet-filter
-    column flipped.
+) -> None:
+    """Refresh dates, input digests and source metadata without replacing vectors.
 
-    Their content (and embedding) is identical, so they were not re-inserted —
-    but a frontmatter transition may have moved their deterministic facets /
-    corpus_date. The stamped values live on the matching parsed-chunk objects
-    (mutated in place by classify_and_stamp_facets); persisting them lets a
-    frontmatter-only edit auto-repair instead of leaving stale metadata until a
-    full rebuild. Done inside the delta's transaction, before the freshness
-    watermarks bump, so the index is never marked fresh while stale.
+    An edited fragment changes the input of its entire logical group,
+    including passages whose own content and identity did not change.
+    All refreshed fields commit in the same transaction as the delta.
     """
-    facets_restamped = False
-    if unchanged_ids:
-        stamped_by_id = {
-            chunk_projection.resolve_chunk_id(c, workspace_id=workspace_id): c
-            for c in parsed_chunks
-        }
-        for cid in unchanged_ids:
-            c = stamped_by_id.get(cid)
-            if c is None:
-                continue
-            chunk_projection.refresh_chunk_projection(
-                conn,
-                cid,
-                chunk=c,
-                now_epoch=now_epoch,
-            )
-            # Signal a cache invalidation only when a facet-FILTER
-            # column actually flipped. A corpus_date-only move is
-            # served fresh by the generation-bound result cache and must not
-            # force a vocab-cache reread on every no-op file touch.
-            new_facets = (
-                c.get('content_type'),
-                c.get('origin'),
-                c.get('origin_subtype'),
-                c.get('corpus_state'),
-            )
-            if old_facets.get(cid) != new_facets:
-                facets_restamped = True
-    return facets_restamped
+    projected = {
+        chunk_projection.resolve_chunk_id(chunk, workspace_id=workspace_id): chunk
+        for chunk in parsed_chunks
+    }
+    for chunk_id in unchanged_ids:
+        chunk_projection.refresh_chunk_projection(
+            conn, chunk_id, chunk=projected[chunk_id], now_epoch=now_epoch,
+        )
 
 
 def _write_delta_meta(
@@ -909,7 +839,6 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
         'inserted_ids': [],
         'deleted_ids': [],
         'parse_outcome': None,
-        'facets_restamped': False,
         'content_unchanged': True,
     }
 
@@ -920,7 +849,6 @@ def delta_update_discovered_file(
     *,
     bump_watermark: bool = True,
     document_embedder=None,
-    resident_classifier: bool = False,
 ) -> tuple[dict, Config]:
     """Re-admit and apply one convention-discovered filesystem event.
 
@@ -966,7 +894,6 @@ def delta_update_discovered_file(
         bump_watermark=bump_watermark,
         refresh_discovered_admission=True,
         document_embedder=document_embedder,
-        resident_classifier=resident_classifier,
     )
     return result, updated
 

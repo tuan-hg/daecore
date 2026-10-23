@@ -433,7 +433,6 @@ class TestRegistryDriftGuards:
             ModelRole.QUERY_EMBEDDING: EMBED_MODEL,
             ModelRole.RERANKING: RERANKER_MODEL,
             ModelRole.BULK_CLASSIFICATION: CLASSIFIER_BUNDLE.bundle_id,
-            ModelRole.WRITE_CLASSIFICATION: CLASSIFIER_BUNDLE.bundle_id,
         }
         named = {
             (spec.profile_id, entry.role): entry.model_id
@@ -454,11 +453,7 @@ class TestRegistryDriftGuards:
 
         pinned = {entry.key: entry.provider for entry in CLASSIFIER_BUNDLE.realizations}
         for spec in profile.PROFILES.values():
-            for role in (
-                ModelRole.BULK_CLASSIFICATION,
-                ModelRole.WRITE_CLASSIFICATION,
-            ):
-                entry = spec.placement(role)
-                assert pinned[entry.realization] == entry.provider, (spec.profile_id, role)
-                for fallback in entry.fallback_realizations:
-                    assert fallback in pinned, (spec.profile_id, role, fallback)
+            entry = spec.placement(ModelRole.BULK_CLASSIFICATION)
+            assert pinned[entry.realization] == entry.provider, spec.profile_id
+            for fallback in entry.fallback_realizations:
+                assert fallback in pinned, (spec.profile_id, fallback)

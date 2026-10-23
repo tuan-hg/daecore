@@ -47,12 +47,13 @@ deterministic mode.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import threading
 import time
-import weakref
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from daecore import exception_text
@@ -180,9 +181,9 @@ def _temperature_scale_probability(
     return exp_positive / (1.0 + exp_positive)
 
 # Stable display/version tag for the managed classifier bundle. The bundle
-# DIRECTORY name now carries revision + manifest identity, so the stamped
-# classifier version must not derive from it — stamps written before the
-# layout change would otherwise read as a different classifier.
+# DIRECTORY name now carries revision + manifest identity, so the classifier
+# version recorded with each label must not derive from it — an earlier
+# layout would otherwise read as a different classifier.
 _CLASSIFIER_BUNDLE_TAG = 'classifier'
 
 
@@ -241,6 +242,7 @@ class FacetClassifier:
         # supplies the release bundle tag below.
         self._version_tag = version_tag
         contract = artifacts.resolve_artifact_contract(self.model_dir)
+        self._file_bindings = contract.file_bindings if contract is not None else ()
         self._architecture = (
             contract.architecture if contract is not None else None
         )
@@ -303,9 +305,7 @@ class FacetClassifier:
             self.contract_tau = dict(artifacts.TAU_CONTRACT)
             self.contract_tau_version = artifacts.TAU_VERSION_CONTRACT
         # Explicit ONNX execution providers, or None for the active profile's
-        # placement of `role` (the write role follows its own placement: CUDA
-        # under the CUDA profile, CPU under Vulkan whose worker serialises
-        # every caller).
+        # placement of `role`.
         self._providers = providers
         # The placement role this instance serves: it selects the provider
         # tiers, and its incident circuits decide whether an accelerated
@@ -338,8 +338,6 @@ class FacetClassifier:
         # rebuilt only once its device has room, so no path rebuilds an
         # accelerated session while another application holds the device.
         self._tier_lock = threading.RLock()
-        self._session_peers = weakref.WeakSet((self,))
-        self._session_key = None
         self._session_generation = 0
         self._primary_hold_until = 0.0
         self._primary_contended = False
@@ -350,6 +348,7 @@ class FacetClassifier:
             if contract is not None
             else None
         )
+        self._contract_digest: str | None = None
 
     @property
     def version(self) -> str:
@@ -369,11 +368,54 @@ class FacetClassifier:
             self._version = tag
         return self._version
 
+    @property
+    def contract_digest(self) -> str:
+        """One identity for everything that decides this classifier's output for a text.
+
+        It covers the artifact identity, input preprocessing, calibration,
+        facet order and thresholds, but not the execution provider: providers
+        agree within a tolerance, and moving between them is no reason to
+        label everything again. Computing it reads metadata only: no model
+        session, and no weights hashing for a bundle that declares its version.
+        """
+        if self._contract_digest is None:
+            payload = {
+                'version': self.version,
+                'files': self._file_bindings or tuple(
+                    (name, sha256_file(path))
+                    for name in ('config.json', 'model.onnx', 'tokenizer.json', 'tokenizer_config.json')
+                    if (path := self.model_dir / name).is_file()
+                ),
+                'architecture': self._architecture,
+                'max_length': self._max_length,
+                'prompt_prefix': self._prompt_prefix,
+                'probability_calibration': self._probability_calibration,
+                'facets': list(FACETS),
+                'tau': {facet: self.tau[facet] for facet in sorted(self.tau)},
+                'tau_version': self.tau_version,
+                'contract_tau': self.contract_tau,
+                'contract_tau_version': self.contract_tau_version,
+            }
+            if self._architecture == artifacts.ARCHITECTURE_NLI_PAIR:
+                payload['premise_chars'] = PREMISE_CHARS
+                payload['hypotheses'] = FACET_HYPOTHESES
+            encoded = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('utf-8')
+            self._contract_digest = hashlib.sha256(encoded).hexdigest()
+        return self._contract_digest
+
     def _load(self) -> None:
         # Two callers must not construct separate sessions on this instance.
         with self._tier_lock:
             if self._session is None:
                 self._load_onnx()
+
+    def prepare(self) -> None:
+        """Build the inference session now rather than on the first batch.
+
+        A caller can then serialize construction with other models' sessions.
+        """
+        with self._admission():
+            self._load()
 
     def release(self) -> None:
         """Release residency; the next classification lazily reloads it."""
@@ -391,19 +433,19 @@ class FacetClassifier:
         escaping, so a card that cannot host the session serves the floor
         rather than disabling the classifier for the life of the process.
         """
-        from daecore.inference.providers import classifier_providers
+        from daecore.inference import providers
 
         if self._tok is None:
             self._bind_tokenizers()
         if self._tiers is None:
             # Explicit `providers` wins; otherwise the active profile's
-            # placement for this role, resolved through the named helper so
-            # a caller that pins one (the admission benchmark pins bulk
+            # classifier placement, resolved through the named helper at call
+            # time so a caller that pins it (the admission benchmark pins
             # classification to CPU) is honoured. Either way the chain is
             # filtered to the providers this instance's realizations qualify,
             # so an unqualified provider never reaches session construction;
             # an instance without realizations serves its explicit chain.
-            chain = self._providers or classifier_providers(self._role)
+            chain = self._providers or providers.bulk_classifier_providers()
             if self._realizations:
                 chain = artifacts.filter_classifier_providers(chain, self._realizations)
             self._tiers = self._provider_tiers(chain)
@@ -491,10 +533,9 @@ class FacetClassifier:
         worker; LockedSession still serializes any local unknown provider.
         The log floor stays at ERROR, scoped to this session: the previous
         DeBERTa-v3 bundle emitted ~70 benign constant-folding WARNINGs per
-        build, and quieting is harmless for any bundle. The session lives for
-        the daemon's whole life (write-classifier singleton, ingest
-        classifier): capped thread pools, spinning disabled, or an idle
-        daemon's native pool can hold whole cores (see
+        build, and quieting is harmless for any bundle. The session can live
+        for a long labeling run: capped thread pools, spinning disabled, or an
+        idle daemon's native pool can hold whole cores (see
         providers.resident_session_options).
         """
         assert self._tiers is not None
@@ -505,24 +546,17 @@ class FacetClassifier:
         fixed_rows = realization.fixed_rows if realization is not None else None
         if realization is not None and realization.geometry is not None:
             geometry = SessionGeometry(realization.geometry, None)
-        from daecore.inference.providers import provider_entries, resident_intra_op_threads
+        from daecore.inference.providers import resident_intra_op_threads
 
         threads = resident_intra_op_threads()
-        session_key = (
-            provider_entries(provider_chain), threads,
-            None if geometry is None else geometry.geometry,
+        session = create_resident_session(
+            self.model_dir / 'model.onnx',
+            providers=provider_chain,
+            intra_op_threads=threads,
+            log_severity_level=3,
+            retry_on_crash=geometry is None,
+            geometry=geometry.geometry if geometry is not None else None,
         )
-        session = next((peer._session for peer in self._session_peers
-                        if peer._session is not None and peer._session_key == session_key), None)
-        if session is None:
-            session = create_resident_session(
-                self.model_dir / 'model.onnx',
-                providers=provider_chain,
-                intra_op_threads=threads,
-                log_severity_level=3,
-                retry_on_crash=geometry is None,
-                geometry=geometry.geometry if geometry is not None else None,
-            )
         if self._architecture in {
             artifacts.ARCHITECTURE_DIRECT_MULTILABEL,
             artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS,
@@ -535,7 +569,6 @@ class FacetClassifier:
         self._fixed_rows = fixed_rows
         self._lead_provider = lead
         self._session = LockedSession(session)
-        self._session_key = session_key
         self._session_generation += 1
 
     def _entail_probs_onnx(self, premises: list[str], hypothesis: str) -> list[float]:
@@ -667,13 +700,8 @@ class FacetClassifier:
         """Release the current session so its device memory is free before a
         replacement is built. Called under the transition lock."""
         previous = self._session
-        for peer in self._session_peers:
-            if peer._session is previous:
-                peer._session = None
-                peer._geometry = None
-                peer._session_key = None
-                if peer is not self:
-                    peer._session_generation += 1
+        self._session = None
+        self._geometry = None
         # An exception traceback can still own the old proxy during rebuild.
         # Explicit close queues native release even while that proxy is alive.
         close = getattr(previous, 'close', None)
@@ -927,7 +955,7 @@ class FacetClassifier:
         assert self._length_tok is not None
         prefix = self._prompt_prefix or ''
         lengths: list[int] = []
-        # Chunked so a long restamp never materialises every encoding at once.
+        # Chunked so a long batch never materialises every encoding at once.
         for start in range(0, len(texts), 512):
             chunk = [f'{prefix}{text}' for text in texts[start:start + 512]]
             lengths.extend(
@@ -1138,6 +1166,42 @@ class FacetClassifier:
         ]
 
 
+@lru_cache(maxsize=4)
+def _managed_contract_digest(model_dir: Path, manifest: str, metadata_digest: str) -> str:
+    """Cache derived identity after managed resolution admits the serving bytes.
+
+    The manifest and metadata digest invalidate this memo. Managed bundle
+    resolution still checks its file-identity stamps on every reader call.
+    """
+    return FacetClassifier(
+        str(model_dir), version_tag=_CLASSIFIER_BUNDLE_TAG,
+        realizations=artifacts.CLASSIFIER_BUNDLE.realizations,
+    ).contract_digest
+
+
+def current_contract() -> str | None:
+    """The staged classifier's contract digest, or None when no classifier can run.
+
+    Readers use it to find the labels that still describe a text. It reads
+    the bundle's metadata and records nothing, unlike :func:`load_default`.
+    """
+    model_dir = artifacts.resolve_model_dir()
+    if model_dir is None:
+        return None
+    try:
+        import onnxruntime  # noqa: F401
+        import tokenizers  # noqa: F401
+    except ImportError:
+        return None
+    try:
+        return _managed_contract_digest(
+            model_dir, artifacts.CLASSIFIER_BUNDLE.managed_bundle().manifest_sha256,
+            sha256_file(model_dir / artifacts.ARTIFACT_METADATA_FILENAME),
+        )
+    except ValueError:
+        return None
+
+
 def available() -> bool:
     """True when the managed ONNX bundle and its dependencies resolve."""
     model_dir = artifacts.resolve_model_dir()
@@ -1157,65 +1221,20 @@ def available() -> bool:
     return all((model_dir / name).is_file() for name in ('model.onnx', 'tokenizer.json'))
 
 
-_resident_classifiers: dict[ModelRole, tuple[object, FacetClassifier]] = {}
-_resident_classifier_lock = threading.Lock()
-
-
-def _load_resident(providers, role):
-    """Keep at most one resident view per role; builds use independent instances."""
-    from daecore.inference.providers import (
-        classifier_providers,
-        provider_entries,
-        resident_intra_op_threads,
-    )
-
-    with _resident_classifier_lock:
-        model_dir = artifacts.resolve_model_dir()
-        if model_dir is None:
-            return None
-        chain = providers or classifier_providers(role)
-        key = (model_dir.resolve(), provider_entries(chain), resident_intra_op_threads(), providers is None)
-        previous = _resident_classifiers.get(role)
-        if previous is not None and previous[0] == key:
-            return previous[1]
-        classifier = load_default(providers=providers, role=role)
-        if classifier is None:
-            return None
-        for _key, peer in _resident_classifiers.values():
-            if peer.model_dir.resolve() == model_dir.resolve():
-                # A common transition lock protects each planned batch and
-                # invalidates every view before a shared session is closed.
-                # Placement, circuits and batch geometry remain role-owned.
-                with peer._tier_lock:
-                    classifier._tier_lock = peer._tier_lock
-                    classifier._session_peers = peer._session_peers
-                    classifier._session_peers.add(classifier)
-                break
-        _resident_classifiers[role] = (key, classifier)
-        return classifier
-
-
 def load_default(
     providers: list[str] | None = None,
     *,
     role: ModelRole = ModelRole.BULK_CLASSIFICATION,
-    resident: bool = False,
 ) -> FacetClassifier | None:
     """The resolved classifier, or None when its managed bundle or dependencies
-    are unavailable. Callers treat None as
-    'stamp deterministically only' — the degraded mode is the pre-classifier
-    behavior, never an error. Resolution is offline: staging the bundle is a
-    preparation-time concern, never paid on the load path.
+    are unavailable; then nothing can be labeled. Resolution is offline:
+    staging the bundle is a preparation-time concern, never paid on the load
+    path.
 
     `providers` pins the ONNX execution providers; None uses the placement of
-    `role` (bulk classification unless the caller serves the asynchronous
-    write role, see `memory.write_classifier.get_write_classifier`). The role also selects
-    the incident circuits and fallback tiers the instance answers to.
-
-    Resident callers reuse a role's prepared classifier and share compatible
-    native sessions. Build callers keep an independent release boundary."""
-    if resident:
-        return _load_resident(providers, role)
+    `role`. The role also selects the incident circuits and fallback tiers the
+    instance answers to. Each call returns an independent instance with its
+    own session and release boundary."""
     if not available():
         return None
     model_dir = artifacts.resolve_model_dir()
@@ -1238,6 +1257,7 @@ __all__ = [
     'FacetStamps',
     'PREMISE_CHARS',
     'available',
+    'current_contract',
     'load_default',
     'stamps_from_posteriors',
 ]

@@ -21,9 +21,6 @@ def _semantic_contract() -> BuildSemanticContract:
         embedder_max_seq=1024,
         embedder_artifacts=(ArtifactDigest("model.onnx", "2" * 64),),
         tokenizer_artifacts=(ArtifactDigest("tokenizer.json", "3" * 64),),
-        classifier_version="mb5-v0-interim",
-        classifier_artifacts=(ArtifactDigest("classifier.onnx", "4" * 64),),
-        tau_version="mb5-tau-v1",
         encrypted_index=True,
     )
 
@@ -60,7 +57,6 @@ def test_each_semantic_field_changes_the_contract_digest() -> None:
         replace(contract, chunking_contract_version=2),
         replace(contract, resolver_contract_version=2),
         replace(contract, resolved_config_sha256="6" * 64),
-        replace(contract, facet_contract_version=2),
         replace(contract, embedding_contract_version=2),
         replace(contract, projection_contract_version=2),
         replace(contract, passage_counter_sha256="5" * 64),
@@ -76,12 +72,6 @@ def test_each_semantic_field_changes_the_contract_digest() -> None:
             contract,
             tokenizer_artifacts=(ArtifactDigest("tokenizer.json", "8" * 64),),
         ),
-        replace(contract, classifier_version="mb5-v1"),
-        replace(
-            contract,
-            classifier_artifacts=(ArtifactDigest("classifier.onnx", "9" * 64),),
-        ),
-        replace(contract, tau_version="mb5-tau-v2"),
         replace(contract, precision="float16-le"),
         replace(contract, encrypted_index=False),
         replace(contract, embed_compat_contract="other-contract.v1"),
@@ -147,3 +137,9 @@ def test_corpus_realization_changes_vector_reuse_identity() -> None:
 
     assert cpu.embed_compat_contract == cuda.embed_compat_contract
     assert cpu.embedding_sha256 != cuda.embedding_sha256
+
+
+def test_classifier_outputs_are_not_build_identity_axes():
+    names = {field.name for field in fields(BuildSemanticContract)}
+    assert not names & {'facet_contract_version', 'classifier_version', 'classifier_artifacts', 'tau_version'}
+    assert not hasattr(_semantic_contract(), 'facet_sha256')

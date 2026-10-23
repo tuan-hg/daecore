@@ -1,7 +1,7 @@
 """Owned recovery cleanup and the common work-area collector.
 
-The planner lists exact producer roots: completed reclassification backups,
-rejected generations beside a configured index, and explicitly released work.
+The planner lists exact producer roots: rejected generations beside a
+configured index, and explicitly released work.
 It never searches the whole home for temporary-looking names. Unknown legacy
 files, manual recovery trees, models, canonical state and history stay intact.
 """
@@ -17,8 +17,6 @@ import stat
 import time
 import uuid
 from collections.abc import Callable, Iterable, Sequence
-from contextlib import AbstractContextManager
-from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore import file_probe
@@ -32,21 +30,12 @@ SECONDS_PER_DAY: float = 86400.0
 _AUDIT_SCHEMA_VERSION = 2
 _CENSUS_SECONDS = 2.0
 _MAX_FAMILY_SETS = 4096
-_MAX_FAMILY_FILES = 128
 _MAX_PRUNE_ACTIONS = 128
 _REMOVAL_SECONDS = 2.0
-
-# Family retention (reclassify-* directories): newest set always kept; 2nd/3rd newest
-# kept unless older than this many days; 4th-newest and beyond always
-# pruned. See module docstring for the full policy statement.
-_FAMILY_KEEP_UNCONDITIONAL = 1
-_FAMILY_KEEP_CONDITIONAL = 3  # sets 1..3 (0-indexed 0..2) are keepable at all
-_FAMILY_AGE_PRUNE_DAYS = 30.0
 
 # Rejected candidate forensics -- see module docstring, quarantined_generation.
 _QUARANTINED_GENERATION_GRACE_DAYS = 7.0
 _QUARANTINED_GENERATION_MAX_RETENTION_DAYS = 30.0
-
 
 
 @dataclasses.dataclass(frozen=True)
@@ -235,121 +224,6 @@ _QUARANTINED_GENERATION_RE = re.compile(
     r'\.quarantined-(?P<stamp>\d+)(?P<sidecar>-wal|-shm)?$'
 )
 
-# ---------------------------------------------------------------------------
-# Small shared helpers
-# ---------------------------------------------------------------------------
-
-
-def _retained_indices_to_prune(ages_days: Sequence[float]) -> list[int]:
-    """Apply the keep-3/30-day family policy to a newest-first age list.
-
-    Index 0 (newest) always survives. Indices 1-2 (2nd/3rd newest) survive
-    unless older than ``_FAMILY_AGE_PRUNE_DAYS``. Index 3+ always pruned.
-    """
-    to_prune = []
-    for idx, age in enumerate(ages_days):
-        if idx < _FAMILY_KEEP_UNCONDITIONAL:
-            continue
-        if idx < _FAMILY_KEEP_CONDITIONAL:
-            if age > _FAMILY_AGE_PRUNE_DAYS:
-                to_prune.append(idx)
-        else:
-            to_prune.append(idx)
-    return to_prune
-
-
-# ---------------------------------------------------------------------------
-# Family retention: reclassify-* backups
-# ---------------------------------------------------------------------------
-
-_RECLASSIFY_DIR_RE = re.compile(r'^reclassify-(\d{8}T\d{6}Z)$')
-_RECLASSIFY_PAYLOAD_RE = re.compile(r'^pre-restamp\.\d+(?:-\d+)?\.store\.enc$')
-
-
-def _plan_reclassify_family(backups_dir: Path, now: float) -> PrunePlan:
-    sets: list[tuple[Path, float, list[tuple[Path, int]], bool]] = []
-    actions = PrunePlan()
-    deadline = time.monotonic() + _CENSUS_SECONDS
-    if not file_probe.path_exists(backups_dir):
-        return actions
-    if file_probe.path_is_symlink(backups_dir) or getattr(backups_dir.lstat(), 'st_file_attributes', 0) & 0x400:
-        raise WorkError('backup directory was replaced or linked')
-    with os.scandir(backups_dir) as children:
-        for item in children:
-            child = backups_dir / item.name
-            if time.monotonic() >= deadline or len(sets) + len(actions) >= _MAX_FAMILY_SETS:
-                actions.outcomes.append(WorkResult(backups_dir, 'deferred', 'backup inspection budget reached; later sets remain pending'))
-                break
-            m = _RECLASSIFY_DIR_RE.fullmatch(child.name)
-            if not m:
-                continue
-            try:
-                created = datetime.strptime(m.group(1), '%Y%m%dT%H%M%SZ').replace(tzinfo=UTC)
-            except ValueError:
-                continue
-            completed = []
-            wholly_owned = True
-            empty = True
-            try:
-                info = child.lstat()
-                if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
-                    continue
-                with os.scandir(child) as entries:
-                    for item in entries:
-                        entry = child / item.name
-                        empty = False
-                        if time.monotonic() >= deadline or len(completed) >= _MAX_FAMILY_FILES:
-                            wholly_owned = False
-                            actions.outcomes.append(WorkResult(child, 'deferred', 'backup member inspection budget reached'))
-                            break
-                        if not _RECLASSIFY_PAYLOAD_RE.fullmatch(entry.name):
-                            wholly_owned = False
-                            continue
-                        try:
-                            info = entry.lstat()
-                        except FileNotFoundError:
-                            wholly_owned = False
-                            actions.outcomes.append(WorkResult(entry, 'absent', 'backup was already removed'))
-                            continue
-                        if (stat.S_ISREG(info.st_mode) and info.st_size > 0
-                                and not getattr(info, 'st_file_attributes', 0) & 0x400):
-                            completed.append((entry, info.st_size))
-                        else:
-                            wholly_owned = False
-            except FileNotFoundError:
-                actions.outcomes.append(WorkResult(child, 'absent', 'backup set was already removed'))
-                continue
-            except OSError as exc:
-                actions.outcomes.append(WorkResult(child, 'failed', f'backup inspection: {exc}'))
-                continue
-            if empty:
-                actions.append(PruneAction(child, 'empty_reclassify_backup', 'an interrupted backup created no files', 0))
-                continue
-            if not completed:
-                continue
-            sets.append((child, created.timestamp(), completed, wholly_owned))
-    sets.sort(key=lambda item: item[1], reverse=True)  # newest first
-    ages_days = [(now - item[1]) / SECONDS_PER_DAY for item in sets]
-    total = len(sets)
-    for idx in _retained_indices_to_prune(ages_days):
-        set_path, _ts, completed, wholly_owned = sets[idx]
-        reason = (
-            f'set {idx + 1} of {total} in family, {ages_days[idx]:.0f}d old '
-            f'(keep {_FAMILY_KEEP_CONDITIONAL} / {_FAMILY_AGE_PRUNE_DAYS:.0f}d)'
-        )
-        # Unknown members do not grant custody of the directory, and do not
-        # exempt completed snapshots from their existing retention policy.
-        for path, size in [(set_path, sum(size for _path, size in completed))] if wholly_owned else completed:
-            actions.append(PruneAction(
-                path=path,
-                kind='reclassify_backup' if wholly_owned else 'reclassify_backup_file',
-                reason=reason,
-                bytes=size,
-            ))
-    return actions
-
-
-# ---------------------------------------------------------------------------
 def _plan_quarantined_generation_families(
     families: dict[tuple[Path, str], dict[int, list[tuple[Path, str | None]]]],
     now: float,
@@ -424,16 +298,6 @@ def _plan_owned_artifacts(
     home = Path(home).absolute()
     now = time.time() if now is None else now
     actions = PrunePlan()
-    backups = home / 'backups'
-    try:
-        planned = _plan_reclassify_family(backups, now)
-        actions.extend(
-            dataclasses.replace(action, owner_home=home)
-            for action in planned
-        )
-        actions.outcomes.extend(planned.outcomes)
-    except (OSError, WorkError) as exc:
-        actions.outcomes.append(WorkResult(backups, 'failed', f'backup inspection: {exc}'))
     bases = tuple(Path(p).absolute() for p in index_paths) or (home / 'index.db',)
     for base in dict.fromkeys(bases):
         try:
@@ -522,15 +386,6 @@ def plan_prune(
 def _owned_action(action: PruneAction) -> bool:
     if action.owner_home is None:
         return False
-    home = action.owner_home.absolute()
-    if action.kind in {'reclassify_backup', 'empty_reclassify_backup'}:
-        return action.path.parent == home / 'backups' and bool(_RECLASSIFY_DIR_RE.fullmatch(action.path.name))
-    if action.kind == 'reclassify_backup_file':
-        return (
-            action.path.parent.parent == home / 'backups'
-            and bool(_RECLASSIFY_DIR_RE.fullmatch(action.path.parent.name))
-            and bool(_RECLASSIFY_PAYLOAD_RE.fullmatch(action.path.name))
-        )
     if action.kind == 'quarantined_generation' and action.index_base is not None:
         match = _QUARANTINED_GENERATION_RE.fullmatch(action.path.name)
         return bool(match and match['logical'] == action.index_base.name and action.path.parent == action.index_base.parent)
@@ -538,7 +393,7 @@ def _owned_action(action: PruneAction) -> bool:
 
 
 def _delete_owned_actions(
-    actions: Sequence[PruneAction], backup_lease: Callable[..., AbstractContextManager] | None,
+    actions: Sequence[PruneAction],
     *, previewed: bool = True,
 ) -> tuple[WorkResult, ...]:
     """Select once per owner lease; manual approvals retain exact byte checks."""
@@ -551,17 +406,13 @@ def _delete_owned_actions(
     for index, action in enumerate(actions):
         if not _owned_action(action) or _is_hard_excluded(action.path):
             results[index] = WorkResult(action.path, 'retained', 'the action has no matching producer ownership')
-        elif action.index_base is None and backup_lease is None:
-            results[index] = WorkResult(action.path, 'retained', 'the backup owner has not supplied its lease')
         else:
             groups.setdefault((action.owner_home, action.index_base), []).append((index, action))
-    for (home, index_base), members in groups.items():
-        lease = (generation_lease(index_base) if index_base is not None else
-                 backup_lease(home, operation='backup retention', timeout_seconds=0))
+    for (_home, index_base), members in groups.items():
+        lease = generation_lease(index_base)
         try:
             with lease:
-                current_plan = (_plan_index_family(index_base, time.time()) if index_base else
-                                _plan_reclassify_family(home / 'backups', time.time()))
+                current_plan = _plan_index_family(index_base, time.time())
                 diagnostics.extend(current_plan.outcomes)
                 current = {(candidate.path, candidate.kind) for candidate in current_plan}
                 deadline = time.monotonic() + _REMOVAL_SECONDS
@@ -575,17 +426,8 @@ def _delete_owned_actions(
                             result = WorkResult(action.path, 'retained', 'the owner still needs this artifact')
                         elif previewed and (action.preimage is None or _path_preimage(action.path) != action.preimage):
                             result = WorkResult(action.path, 'changed', 'artifact changed since preview')
-                        elif action.kind == 'reclassify_backup':
-                            with WorkArea.for_publication(home, action.path).allocate(
-                                'backup-prune', reason=action.reason,
-                            ) as work:
-                                os.replace(action.path, work.payload)
-                            result = dataclasses.replace(work.cleanup, path=action.path)
                         else:
-                            if action.kind == 'empty_reclassify_backup':
-                                action.path.rmdir()  # Never descend if anything appeared.
-                            else:
-                                action.path.unlink()
+                            action.path.unlink()
                             result = WorkResult(action.path, 'removed', action.reason, action.bytes)
                     except (OSError, WorkError) as exc:
                         result = WorkResult(action.path, 'failed', str(exc))
@@ -623,20 +465,19 @@ def _summarize(results: Sequence[WorkResult]) -> dict:
 
 def execute_prune(
     actions: Sequence[PruneAction], *, audit_path: Path | None = None,
-    backup_lease: Callable[..., AbstractContextManager] | None = None,
     owner_collections: Sequence[tuple[Path, Callable[[], Iterable[WorkResult]]]] = (),
 ) -> dict:
     """Revalidate ownership, release policy and preimage under the owner's lease."""
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
     destination = Path(audit_path) if audit_path is not None else default_home() / 'prune_audit.jsonl'
-    return _audited(destination, lambda: _execute_actions(actions, backup_lease, owner_collections))
+    return _audited(destination, lambda: _execute_actions(actions, owner_collections))
 
 
-def _execute_actions(actions, backup_lease, owner_collections):
+def _execute_actions(actions, owner_collections):
     from daecore._exclusive_lock import LockHeldError
 
     results = list(actions.outcomes) if isinstance(actions, PrunePlan) else []
-    results.extend(_delete_owned_actions([action for action in actions if action.work is None], backup_lease))
+    results.extend(_delete_owned_actions([action for action in actions if action.work is None]))
     for action in actions:
         if action.work is not None and action.owner_home is not None:
             try:
@@ -691,23 +532,22 @@ def _collect_owners(owner_collections):
 
 def collect_disposable(
     home: Path, *, index_paths: Sequence[Path] = (),
-    backup_lease: Callable[..., AbstractContextManager] | None = None,
     owner_collections: Sequence[tuple[Path, Callable[[], Iterable[WorkResult]]]] = (),
 ) -> dict:
     """Run independent cleanup owners and report failures for bounded retry."""
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
     home = Path(home).absolute()
-    return _audited(home / 'prune_audit.jsonl', lambda: _collect_disposable(home, index_paths, backup_lease, owner_collections))
+    return _audited(home / 'prune_audit.jsonl', lambda: _collect_disposable(home, index_paths, owner_collections))
 
 
-def _collect_disposable(home, index_paths, backup_lease, owner_collections):
+def _collect_disposable(home, index_paths, owner_collections):
     results = []
     actions = []
     try:
         planned = _plan_owned_artifacts(home, index_paths=index_paths)
         results.extend(planned.outcomes)
         actions = planned[:_MAX_PRUNE_ACTIONS]
-        results.extend(_delete_owned_actions(actions, backup_lease, previewed=False))
+        results.extend(_delete_owned_actions(actions, previewed=False))
     except Exception as exc:  # noqa: BLE001 - one owner failing is reported for retry; the rest still run
         results.append(WorkResult(home, 'failed', f'artifact owner: {exc}'))
     results.extend(_collect_owners(owner_collections))

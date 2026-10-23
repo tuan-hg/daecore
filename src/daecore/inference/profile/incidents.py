@@ -19,8 +19,8 @@ circuit opens, and cleared when the admitted primary serves a batch again
 The window survives restarts: incidents and circuit state persist in
 ``~/.daecore/provider-circuits.json``, content-free (role, provider,
 timestamps, one-line reasons). Several processes share one ledger (the
-daemon's write classifier, a restamp or ingest in the CLI): every
-transition reloads under a cross-process lock. This ledger is the sole
+daemon's labeler and ``daecore memory reclassify``): every transition
+reloads under a cross-process lock. This ledger is the sole
 classifier-degradation authority; profile health derives its markers from
 it without a second write. Batch admissions carry a generation, so an old
 success cannot clear a newer incident or credit a different campaign.

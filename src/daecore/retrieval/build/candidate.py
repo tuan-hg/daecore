@@ -55,15 +55,6 @@ def _verify_completed_stages(conn) -> None:
                 raise BuildStateIntegrityError(
                     "completed row stage does not match keyword membership"
                 ) from exc
-        elif stage.stage == "facets":
-            # The facet pass seals full corpus membership; per-row facet
-            # VALUES are separately bound by the payload receipt hash.
-            verify_stage_membership(
-                conn,
-                stage="facets",
-                actual_item_ids=corpus_membership(conn),
-                ordered_unique=True,
-            )
         elif stage.stage == "embed":
             verify_stage_membership(
                 conn,

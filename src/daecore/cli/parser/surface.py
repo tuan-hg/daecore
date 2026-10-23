@@ -222,7 +222,6 @@ def command_routes(
 def _finalize_group(
     action: argparse._SubParsersAction,
     path: tuple[str, ...],
-    show_dev: bool,
 ) -> None:
     policy = _policy_for(path)
     # Usage lines name a placeholder; the inventory lives in the designed help
@@ -232,16 +231,14 @@ def _finalize_group(
     action._choices_actions = [  # noqa: SLF001 - argparse exposes no public hook
         choice
         for choice in action._choices_actions  # noqa: SLF001
-        if _is_visible(choice.dest, show_dev, policy)
+        if _is_visible(choice.dest, policy)
     ]
     # A group can nest inside a broader group. Keep this group's policy on its
     # own action and children so outer finalization cannot overwrite the
     # typo-suggestion policy a nested level needs.
     action._dc_subcommand_visibility = policy  # noqa: SLF001
-    action._dc_show_dev = show_dev  # noqa: SLF001
     for child in action.choices.values():
         child._dc_subcommand_visibility = policy  # noqa: SLF001
-        child._dc_show_dev = show_dev  # noqa: SLF001
 
 
 def _inherit_description(parser: argparse.ArgumentParser) -> None:
@@ -264,7 +261,7 @@ def _inherit_description(parser: argparse.ArgumentParser) -> None:
                     child.description = text
 
 
-def finalize_surface(parser: argparse.ArgumentParser, show_dev: bool) -> None:
+def finalize_surface(parser: argparse.ArgumentParser) -> None:
     """Finalize help for every group and refuse an incompletely wired tree.
 
     Called once at the end of ``build_parser``. Walking the built tree means a
@@ -276,7 +273,7 @@ def finalize_surface(parser: argparse.ArgumentParser, show_dev: bool) -> None:
         _inherit_description(node)
         for action in _subparser_actions(node):
             _validate_subparser_action(action, path)
-            _finalize_group(action, path, show_dev)
+            _finalize_group(action, path)
             for name, child in action.choices.items():
                 walk(child, (*path, name))
 

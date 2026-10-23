@@ -28,7 +28,8 @@ def _concurrent_incident(home, role_value, ready):
     ledger.note_incident(ModelRole(role_value), CUDA, 'concurrent failure')
 
 
-@pytest.mark.parametrize('second_role', [ROLE, ModelRole.WRITE_CLASSIFICATION])
+# A second role is any other key in the same ledger file.
+@pytest.mark.parametrize('second_role', [ROLE, ModelRole.RERANKING])
 def test_simultaneous_processes_preserve_same_and_different_role_incidents(tmp_path, second_role):
     context = multiprocessing.get_context('spawn')
     ready = context.Barrier(3)

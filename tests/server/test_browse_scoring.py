@@ -5,12 +5,14 @@ import json
 
 import pytest
 
+from daecore.classifier_inputs import input_digest
 from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.filtering import compile_filters
 from daecore.retrieval.presentation import strong_facets
 from daecore.server.reads.exact import fetch_stats
 from daecore.server.scoping import CorpusWorkspaceSelection
+from tests._helpers.labels import CONTRACT
 from tests._helpers.records import commit_test_records, make_record
 from tests.retrieval.test_unique_text_ranking import _put
 from tests.server.test_exact_search import read_browse
@@ -19,7 +21,8 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 @pytest.mark.parametrize('lane', ['mem_', 'corp_'])
-def test_score_filters_require_complete_numeric_probabilities(native_text_searcher, tmp_path, lane):
+def test_score_filters_require_complete_numeric_probabilities(native_text_searcher, tmp_path, lane, monkeypatch):
+    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
     low = {role: 0 for role in CLASSIFIER_BUNDLE.contract_tau}
     base = {'classifier_version': CLASSIFIER_BUNDLE.classifier_version, 'tau_version': 'tau-test',
             'facet_posteriors': low}
@@ -30,9 +33,7 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
     cases.extend([
         ('missing-score', {**base, 'facet_posteriors': {k: v for k, v in low.items() if k != 'decision'}}, False),
         ('absent-scores', {**base, 'facet_posteriors': None}, False),
-        ('no-threshold', {**base, 'tau_version': None}, False),
         ('empty-threshold', {**base, 'tau_version': ''}, False),
-        ('nontext-threshold', {**base, 'tau_version': 1}, False),
         ('other-model', {**base, 'classifier_version': 'other-model'}, False),
     ])
     backend = SqlcipherBackend(tmp_path / 'memory', b's' * 32)
@@ -40,24 +41,25 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
     try:
         for name, stamp, qualified in cases:
             assert (strong_facets(stamp) is not None) is qualified, name
+            text = f'Score fixture {name}'
             if lane == 'mem_':
-                record = make_record(f'Score fixture {name}', content_types=['decision'], **base)
+                record = make_record(text)
                 commit_test_records(backend, [record])
-                # Corrupt or incomplete stored stamps must not qualify merely
-                # because their JSON fields are present. Unreadable bodies
-                # still follow browse's separate omission contract.
-                raw = json.dumps({**record.to_dict(), **stamp}).replace('Infinity', '1e999')
-                backend._connection().execute('UPDATE records SET payload=? WHERE id=?', (raw, record.id))
-                backend._connection().commit()
-                ids[name] = record.id
+                ids[name], digest = record.id, input_digest(text)
             else:
-                rowid = _put(native_text_searcher, f'{name}.md', f'Score fixture {name}')
-                conn = native_text_searcher.conn
-                conn.execute('UPDATE chunks SET facet_posteriors=?, classifier_version=?, tau_version=? WHERE rowid=?',
-                             (json.dumps(stamp['facet_posteriors']).replace('Infinity', '1e999'),
-                              stamp['classifier_version'], stamp['tau_version'], rowid))
-                conn.commit()
-                ids[name] = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
+                rowid = _put(native_text_searcher, f'{name}.md', text)
+                row = native_text_searcher.conn.execute(
+                    'SELECT id, classifier_input_digest FROM chunks WHERE rowid=?', (rowid,),
+                ).fetchone()
+                ids[name], digest = row['id'], bytes(row['classifier_input_digest'])
+            # Deliberately damage the derived label, never its record or passage.
+            # The raw insert exercises SQL numeric qualification independently of the labeler.
+            conn = backend._connection()
+            conn.execute('INSERT INTO facet_labels VALUES (?,?,?,?,?,?,?)', (
+                digest, CONTRACT, '["decision"]', json.dumps(stamp['facet_posteriors']).replace('Infinity', '1e999'),
+                stamp['classifier_version'], stamp['tau_version'], '2026-10-23T00:00:00Z',
+            ))
+            conn.commit()
 
         args = dict(searcher=native_text_searcher, memory_backend=backend,
                     selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
@@ -65,11 +67,7 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
         def filters(**extra):
             return compile_filters({'id_prefix': [lane], **extra}, resolve_workspace=lambda value: value)
 
-        # SQLite's TEXT affinity makes a numeric tau in the corpus column a
-        # stored string. It is qualified there, as the Python reader also sees.
         qualified_ids = {ids['zero'], ids['one']}
-        if lane == 'corp_':
-            qualified_ids.add(ids['nontext-threshold'])
         scored = read_browse(filters(scored=True), **args)
         assert {item['id'] for item in scored['items']} == qualified_ids
         assert {item['id'] for item in read_browse(filters(facet='decision'), **args)['items']} == {ids['one']}
@@ -81,7 +79,6 @@ def test_score_filters_require_complete_numeric_probabilities(native_text_search
         assert unscored['totals']['records'] == unscored['facets']['unscored'] == report['facets']['unscored']
         assert unscored['facets']['strict'] == {}
         assert fetch_stats(filters(scored=True), **args, include=frozenset(['facets']))['facets']['unscored'] == 0
-        if lane == 'corp_':
-            assert {item['id'] for item in read_browse(filters(scored=False), **args)['items']} == set(ids.values()) - qualified_ids
+        assert {item['id'] for item in read_browse(filters(scored=False), **args)['items']} == set(ids.values()) - qualified_ids
     finally:
         backend.close()

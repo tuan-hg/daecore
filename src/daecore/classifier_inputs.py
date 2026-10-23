@@ -8,7 +8,18 @@ leaf imports no Daecore code.
 """
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable, Mapping
+
+
+def input_digest(text: str) -> bytes:
+    """The 32-byte SHA-256 of an input's exact UTF-8 bytes.
+
+    Classification is a function of this text alone, so the digest identifies
+    a result wherever the same text is read: a change to how inputs are built
+    changes the text, and with it the digest.
+    """
+    return hashlib.sha256(text.encode('utf-8')).digest()
 
 
 def memory_input(content: str | None) -> str:
@@ -32,4 +43,4 @@ def section_input(fragments: Iterable[Mapping[str, object]]) -> str:
     return '\n\n'.join(str(content) for _section, content in distinct)
 
 
-__all__ = ['memory_input', 'section_input']
+__all__ = ['input_digest', 'memory_input', 'section_input']

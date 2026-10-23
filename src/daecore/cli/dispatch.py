@@ -255,11 +255,6 @@ def _dispatch() -> int:
     from daecore.operations.registry import operation_type_for_cli
     from daecore.operations.runtime import operation_scope
     argv = sys.argv[1:]
-    boundary = argv.index('--') if '--' in argv else len(argv)
-    options, literals = argv[:boundary], argv[boundary:]
-    show_all = '--all' in options and any(flag in options for flag in ('--help', '-h'))
-    if show_all:
-        argv = [arg for arg in options if arg != '--all'] + literals
     # Setup owns its argparse surface. Short-circuit before the
     # top-level parser so its flags reach the owning parser. Resolve the
     # selected mode before admission: full setup and inspection have different effects.
@@ -294,13 +289,11 @@ def _dispatch() -> int:
             result = handlers._build_command_handlers()[command](delegated_args)
             context.cli_exit_code = result
             return result
-    parser = parser_builder.build_parser(show_all=show_all)
+    parser = parser_builder.build_parser()
     bare_rc = _designed_bare_screens(parser, argv)
     if bare_rc is not None:
         return bare_rc
     args = parser.parse_args(_ordered_leaf_argv(argv))
-    if args.help_all:
-        parser.error('use --help --all to include advanced commands')
     if (
         args.cmd == 'refresh'
         and bool(getattr(args, 'cold', False))

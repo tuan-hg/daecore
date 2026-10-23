@@ -1,6 +1,6 @@
 """Tests for the artifact janitor (daecore.storage.janitor).
 
-Covers: family retention (keep-3/30d) for reclassify backups,
+Covers: preservation of historical reclassification backups,
 the unowned status of legacy quarantine directories,
 the refusal of unowned temporary-looking files, the
 hard-exclusion safety net, plan/execute purity, and execute_prune's
@@ -15,69 +15,44 @@ from pathlib import Path
 
 import pytest
 
-from daecore.memory.canonical.access_lock import store_access
 from daecore.storage import janitor
 
 pytestmark = pytest.mark.usefixtures('artifact_prune_authority')
 
 
-def test_excess_backup_sets_converge_in_bounded_passes(tmp_path, monkeypatch):
-    import time
-
-    monkeypatch.setattr(janitor, '_MAX_FAMILY_SETS', 4)
-    now = time.time()
-    files = []
-    for age in range(1, 9):
-        files.append(_write(tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, age)}' /
-                            'pre-restamp.123.store.enc', str(age)))
-    saw_pending = False
-    for _ in range(8):
-        result = janitor.collect_disposable(tmp_path, backup_lease=store_access)
-        assert not result['errors']
-        saw_pending |= bool(result['deferred'])
-        if not result['deleted']:
-            break
-    assert saw_pending
-    assert [path.read_text() for path in files if path.exists()] == ['1', '2', '3']
-    assert len(list((tmp_path / 'backups').iterdir())) == 3
+def test_historical_reclassification_backups_are_never_collected(tmp_path):
+    now = 1_800_000_000.0
+    paths = []
+    for age in (1, 2, 3, 40, 90, 400):
+        directory = tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, age)}'
+        paths.append(_write(directory / 'pre-restamp.123.store.enc', str(age)))
+        paths.append(_write(directory / 'notes.txt', 'operator notes'))
+    empty = tmp_path / 'backups' / 'reclassify-20000101T000000Z'
+    empty.mkdir()
+    before = {path: path.read_bytes() for path in paths}
+    assert janitor.plan_prune(tmp_path, now=now) == []
+    report = janitor.collect_disposable(tmp_path)
+    assert report['deleted'] == 0 and not report['errors']
+    assert {path: path.read_bytes() for path in paths} == before
+    assert empty.is_dir()
 
 
-def test_large_backup_sets_do_not_escape_retention_or_leave_empty_job_folders(tmp_path, monkeypatch):
-    import time
-
-    monkeypatch.setattr(janitor, '_MAX_FAMILY_FILES', 2)
-    now = time.time()
-    for age in range(1, 4):
-        _write(tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, age)}' /
-               'pre-restamp.123.store.enc', 'keep')
-    old = tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, 4)}'
-    for number in range(7):
-        _write(old / f'pre-restamp.{number}.store.enc', 'disposable')
-    for _ in range(5):
-        result = janitor.collect_disposable(tmp_path, backup_lease=store_access)
-        assert not result['errors']
-        if not old.exists():
-            break
-    assert not old.exists()
-    assert len(list((tmp_path / 'backups').iterdir())) == 3
-    assert not list((tmp_path / 'work').glob('backup-prune-*'))
-
-
-def test_backup_inspection_failure_does_not_suppress_index_cleanup(tmp_path, monkeypatch):
-    backups = tmp_path / 'backups'
-    backups.mkdir()
-    target = _write(tmp_path / 'index.db.gen-0001.quarantined-1700000000000000000', 'released')
+def test_index_inspection_failure_does_not_suppress_other_index_cleanup(tmp_path, monkeypatch):
+    bad = tmp_path / 'bad'
+    bad.mkdir()
+    good = tmp_path / 'good'
+    target = _write(good / 'index.db.gen-0001.quarantined-1700000000000000000', 'released')
     scan = os.scandir
 
     def unreadable(path):
-        if Path(path) == backups:
-            raise PermissionError('backup census denied')
+        if Path(path) == bad:
+            raise PermissionError('index census denied')
         return scan(path)
 
     monkeypatch.setattr(os, 'scandir', unreadable)
-    result = janitor.collect_disposable(tmp_path, backup_lease=store_access)
+    result = janitor.collect_disposable(tmp_path, index_paths=(bad / 'index.db', good / 'index.db'))
     assert result['deleted'] == 1
-    assert any('backup census denied' in error for error in result['errors'])
+    assert any('index census denied' in error for error in result['errors'])
     assert not target.exists()
 
 
@@ -102,13 +77,9 @@ def test_external_collection_failure_preserves_completed_home_cleanup_receipts(t
 
 
 @pytest.mark.parametrize('boundary', ['member-stat', 'after-census'])
-def test_disappearing_backup_member_does_not_abort_other_sets(tmp_path, monkeypatch, boundary):
-    import time
-
-    now = time.time()
-    snapshots = [_write(tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, age)}' /
-                        'pre-restamp.123.store.enc', f'backup {age}') for age in range(1, 6)]
-    vanished, independent = snapshots[-2:]
+def test_disappearing_index_member_does_not_abort_other_sets(tmp_path, monkeypatch, boundary):
+    vanished = _write(tmp_path / 'index.db.gen-0001.quarantined-1700000000000000000', 'vanishing')
+    independent = _write(tmp_path / 'index.db.gen-0002.quarantined-1700000000000000000', 'independent')
     lstat = Path.lstat
     removed = False
 
@@ -123,14 +94,13 @@ def test_disappearing_backup_member_does_not_abort_other_sets(tmp_path, monkeypa
         return lstat(path)
 
     monkeypatch.setattr(Path, 'lstat', member_stat)
-    plan = janitor.plan_prune(tmp_path, now=now)
+    plan = janitor.plan_prune(tmp_path)
     assert removed
     assert not any(outcome.status == 'failed' for outcome in plan.outcomes)
-    assert independent.parent in {action.path for action in plan}
-    report = janitor.collect_disposable(tmp_path, backup_lease=store_access)
+    assert independent in {action.path for action in plan}
+    report = janitor.collect_disposable(tmp_path)
     assert not report['errors']
     assert not independent.exists()
-    assert all(snapshot.exists() for snapshot in snapshots[:3])
 
 
 def test_partial_index_census_cannot_expire_a_newest_complete_sets_sidecar(tmp_path, monkeypatch):
@@ -213,46 +183,8 @@ def test_pidfile_publication_lock_is_hard_excluded(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Family retention: reclassify-* backups
+# Historical backup preservation
 # ---------------------------------------------------------------------------
-
-
-def test_reclassify_family_keeps_newest_and_prunes_by_age(tmp_path):
-    now = 1_800_000_000.0
-    backups = tmp_path / 'backups'
-    # 5 sets, newest-first ages: 1d, 10d, 40d, 50d, 60d.
-    ages = [1, 10, 40, 50, 60]
-    dirs = []
-    for age in ages:
-        d = backups / f'reclassify-{_reclassify_stamp(now, age)}'
-        _write(d / f'pre-restamp.{int(now)}.store.enc', 'r' * 20)
-        dirs.append(d)
-
-    actions = janitor.plan_prune(tmp_path, now=now)
-    pruned_paths = {a.path for a in actions}
-
-    assert dirs[0] not in pruned_paths, 'newest set must always survive'
-    assert dirs[1] not in pruned_paths, '2nd newest at 10d must survive (<=30d)'
-    assert dirs[2] in pruned_paths, '3rd newest at 40d must be pruned (>30d)'
-    assert dirs[3] in pruned_paths, '4th newest always pruned'
-    assert dirs[4] in pruned_paths, '5th newest always pruned'
-
-    kinds = {a.kind for a in actions if a.path in {dirs[2], dirs[3], dirs[4]}}
-    assert kinds == {'reclassify_backup'}
-    for a in actions:
-        if a.path == dirs[2]:
-            assert a.bytes == 20
-
-
-def test_reclassify_family_all_within_three_survives(tmp_path):
-    now = 1_800_000_000.0
-    backups = tmp_path / 'backups'
-    for age in (1, 5, 10):
-        d = backups / f'reclassify-{_reclassify_stamp(now, age)}'
-        _write(d / f'pre-restamp.{int(now)}.store.enc')
-
-    actions = janitor.plan_prune(tmp_path, now=now)
-    assert actions == []
 
 
 # ---------------------------------------------------------------------------
@@ -284,16 +216,6 @@ def test_legacy_pre_forget_snapshot_directories_are_not_janitor_candidates(tmp_p
 # ---------------------------------------------------------------------------
 # Crash orphans
 # ---------------------------------------------------------------------------
-
-
-
-
-
-
-
-
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -471,7 +393,7 @@ def test_execute_prune_reports_counts_and_reclaims_bytes(tmp_path):
     action_paths = {act.path for act in actions}
     assert file_a in action_paths and file_b in action_paths
 
-    report = janitor.execute_prune(actions, backup_lease=store_access, audit_path=tmp_path / 'audit' / 'prune_audit.jsonl')
+    report = janitor.execute_prune(actions, audit_path=tmp_path / 'audit' / 'prune_audit.jsonl')
     assert (report['deleted'], report['skipped'], report['bytes_reclaimed']) == (2, 0, 17)
     assert report['failed'] == 0 and report['errors'] == ()
     assert not file_a.exists()
@@ -498,7 +420,7 @@ def test_execute_prune_skips_on_permission_error_and_continues(tmp_path, monkeyp
     monkeypatch.setattr(Path, 'unlink', _fake_unlink)
 
     audit_path = tmp_path / 'prune_audit.jsonl'
-    report = janitor.execute_prune(actions, backup_lease=store_access, audit_path=audit_path)
+    report = janitor.execute_prune(actions, audit_path=audit_path)
 
     assert (report['deleted'], report['failed'], report['bytes_reclaimed']) == (1, 1, 4)
     assert report['skipped'] == 0
@@ -511,38 +433,29 @@ def test_execute_prune_skips_on_permission_error_and_continues(tmp_path, monkeyp
     assert lines[0]['path'] == str(normal)
 
 
-def test_interrupted_backup_removal_keeps_its_release_record_for_retry(tmp_path, monkeypatch):
-    now = 1_800_000_000.0
-    stamp = _reclassify_stamp(now, 60)
-    target = tmp_path / 'backups' / f'reclassify-{stamp}'
-    _write(target / f'pre-restamp.{int(now)}.store.enc')
-    # Two more newer sets so `target` (oldest, 4th+) is unconditionally pruned.
-    for age in (1, 5, 10):
-        d = tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, age)}'
-        _write(d / f'pre-restamp.{int(now)}.store.enc')
+def test_interrupted_work_removal_keeps_its_release_record_for_retry(tmp_path, monkeypatch):
+    from daecore.work import WorkArea
 
-    actions = janitor.plan_prune(tmp_path, now=now)
-    assert target in {a.path for a in actions}
-
+    with WorkArea(tmp_path).allocate('snapshot', reason='released copy', cleanup_on_exit=False) as group:
+        group.payload.mkdir()
+        _write(group.payload / 'snapshot.enc', 'data')
+    actions = janitor.plan_prune(tmp_path)
+    assert group.path in {action.path for action in actions}
     original_unlink = Path.unlink
 
     def busy(path, *args, **kwargs):
-        if path.name.startswith('pre-restamp.') and 'work' in path.parts:
+        if path.name == 'snapshot.enc':
             raise PermissionError('snapshot is locked')
         return original_unlink(path, *args, **kwargs)
 
     with monkeypatch.context() as fault:
         fault.setattr(Path, 'unlink', busy)
-        report = janitor.execute_prune(actions, backup_lease=store_access, audit_path=tmp_path / 'prune_audit.jsonl')
-
-    assert report['failed'] >= 1
-    assert report['errors']
-    assert not target.exists()
-    [released] = (tmp_path / 'work').glob('backup-prune-*')
-    assert (released / 'control.json').is_file()
-    assert next((released / 'payload').iterdir()).read_text() == 'data'
+        report = janitor.execute_prune(actions, audit_path=tmp_path / 'prune_audit.jsonl')
+    assert report['failed'] >= 1 and report['errors']
+    assert (group.path / 'control.json').is_file()
+    assert (group.payload / 'snapshot.enc').read_text() == 'data'
     assert janitor.collect_released_work(tmp_path)['deleted'] == 1
-    assert not released.exists()
+    assert not group.path.exists()
 
 
 def test_execute_prune_writes_one_audit_line_per_deleted_path(tmp_path):
@@ -556,7 +469,7 @@ def test_execute_prune_writes_one_audit_line_per_deleted_path(tmp_path):
     assert {act.path for act in actions} == {a, b}
 
     audit_path = tmp_path / 'audit.jsonl'
-    report = janitor.execute_prune(actions, backup_lease=store_access, audit_path=audit_path)
+    report = janitor.execute_prune(actions, audit_path=audit_path)
     assert report['deleted'] == 2
     assert report['skipped'] == 0
 
@@ -583,7 +496,7 @@ def test_execute_prune_default_audit_path_uses_daecore_home(tmp_path, monkeypatc
     actions = janitor.plan_prune(target_root, now=now)
     assert actions and actions[0].path == old
 
-    report = janitor.execute_prune(actions, backup_lease=store_access)
+    report = janitor.execute_prune(actions)
     assert report['deleted'] == 1
     assert (fake_home / 'prune_audit.jsonl').exists()
 
@@ -619,30 +532,21 @@ def test_a_candidate_the_planner_could_not_identify_is_skipped(tmp_path):
 
     victim = _write(tmp_path / 'index.db.gen-0008.quarantined-1700000000000000000', 'unidentified')
     action = replace(janitor.plan_prune(tmp_path)[0], preimage=None)
-    report = janitor.execute_prune([action], backup_lease=store_access)
+    report = janitor.execute_prune([action])
     assert (report['deleted'], report['changed']) == (0, 1)
     assert victim.read_text() == 'unidentified'
 
 
-
-def test_preimage_detects_same_size_and_timestamp_backup_rewrite(tmp_path):
-    now = 1_800_000_000.0
-    for age in (1, 2, 3, 90):
-        directory = tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, age)}'
-        _write(directory / 'pre-restamp.123.store.enc', 'planned')
-    victim = directory
-    nested = victim / 'pre-restamp.123.store.enc'
-    action = next(a for a in janitor.plan_prune(tmp_path, now=now) if a.path == victim)
-    nested_stat = nested.stat()
-    root_stat = victim.stat()
-    nested.write_bytes(b'changed')
-    os.utime(nested, ns=(nested_stat.st_atime_ns, nested_stat.st_mtime_ns))
-    os.utime(victim, ns=(root_stat.st_atime_ns, root_stat.st_mtime_ns))
-    report = janitor.execute_prune([action], backup_lease=store_access)
+def test_preimage_detects_same_size_and_timestamp_index_rewrite(tmp_path):
+    victim = _write(tmp_path / 'index.db.gen-0001.quarantined-1700000000000000000', 'planned')
+    [action] = janitor.plan_prune(tmp_path)
+    before = victim.stat()
+    victim.write_bytes(b'changed')
+    os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+    report = janitor.execute_prune([action])
     assert (report['deleted'], report['changed'], report['bytes_reclaimed']) == (0, 1, 0)
     assert report['errors'] == ()
-    assert nested.read_bytes() == b'changed'
-
+    assert victim.read_bytes() == b'changed'
 
 
 @pytest.mark.parametrize('relative', [
@@ -656,42 +560,6 @@ def test_a_temporary_looking_name_does_not_establish_ownership(tmp_path, relativ
     _age_mtime(target, 1_800_000_000.0, 1000)
     assert janitor.plan_prune(tmp_path, now=1_800_000_000.0) == []
     assert target.read_text() == 'keep'
-
-
-def test_empty_failed_backups_cannot_displace_the_only_completed_backup(tmp_path):
-    now = 1_800_000_000.0
-    completed = tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, 60)}'
-    payload = _write(completed / 'pre-restamp.123.store.enc', 'encrypted snapshot')
-    for age in (1, 2, 3):
-        (completed.parent / f'reclassify-{_reclassify_stamp(now, age)}').mkdir()
-    assert completed not in {a.path for a in janitor.plan_prune(tmp_path, now=now)}
-    assert payload.read_text() == 'encrypted snapshot'
-    result = janitor.execute_prune(janitor.plan_prune(tmp_path, now=now), backup_lease=store_access, audit_path=tmp_path / 'prune_audit.jsonl')
-    assert result['deleted'] == 3
-    assert list(completed.parent.iterdir()) == [completed]
-    assert payload.read_text() == 'encrypted snapshot'
-
-
-def test_unknown_members_do_not_exempt_completed_backup_files_from_retention(tmp_path):
-    now = 1_800_000_000.0
-    recent = []
-    for age in (1, 2, 3):
-        directory = tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, age)}'
-        recent.append(_write(directory / 'pre-restamp.123.store.enc', 'keep snapshot'))
-    old = tmp_path / 'backups' / f'reclassify-{_reclassify_stamp(now, 4)}'
-    disposable = {
-        _write(old / 'pre-restamp.123.store.enc', 'old snapshot'),
-        _write(old / 'pre-restamp.124.store.enc', 'another old snapshot'),
-    }
-    unknown = _write(old / 'notes.txt', 'preserve this unrelated file')
-    actions = janitor.plan_prune(tmp_path, now=now)
-    assert {action.path for action in actions} == disposable
-    result = janitor.execute_prune(actions, backup_lease=store_access)
-    assert result['deleted'] == 2
-    assert not result['errors']
-    assert all(not path.exists() for path in disposable)
-    assert all(path.read_text() == 'keep snapshot' for path in recent)
-    assert unknown.read_text() == 'preserve this unrelated file'
 
 
 def test_audit_failure_is_visible_after_successful_removal(tmp_path, monkeypatch):
@@ -708,7 +576,7 @@ def test_audit_failure_is_visible_after_successful_removal(tmp_path, monkeypatch
 
     with monkeypatch.context() as fault:
         fault.setattr(os, 'fsync', disk_full)
-        result = janitor.execute_prune(actions, backup_lease=store_access, audit_path=audit)
+        result = janitor.execute_prune(actions, audit_path=audit)
         assert result['deleted'] == 1
         assert not target.exists()
         assert result['errors'] and 'disk full' in result['errors'][0]
@@ -844,11 +712,14 @@ with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], in
     assert not list((tmp_path / 'work').glob('.prune-audit-*.json'))
 
 
-def test_backup_cleanup_without_its_owner_lease_preserves_the_artifact(tmp_path):
+def test_an_obsolete_backup_action_cannot_authorize_removal(tmp_path):
     empty = tmp_path / 'backups' / 'reclassify-20200101T000000Z'
     empty.mkdir(parents=True)
-    result = janitor.execute_prune(janitor.plan_prune(tmp_path))
+    action = janitor.PruneAction(empty, 'empty_reclassify_backup', 'old preview', 0,
+                                owner_home=tmp_path)
+    result = janitor.execute_prune([action])
     assert result['retained'] == 1
+    assert result['outcomes'][0].reason == 'the action has no matching producer ownership'
     assert empty.is_dir()
 
 

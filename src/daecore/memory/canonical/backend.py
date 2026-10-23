@@ -34,7 +34,7 @@ from __future__ import annotations
 import hmac
 import json
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -45,6 +45,7 @@ from typing import Any
 from daecore import file_probe, read_posture
 from daecore.memory.canonical import (
     _erasure,
+    _facet_labels,
     _mirrors,
     _projection,
     _returns,
@@ -52,6 +53,7 @@ from daecore.memory.canonical import (
     _transfer,
 )
 from daecore.memory.canonical._erasure import ErasureCommitCounts
+from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical.citation_index import write_event_citations, write_record_citations
 from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
 from daecore.memory.canonical.errors import (
@@ -285,8 +287,6 @@ class SqlcipherBackend:
             runtime_identity,
             stale_holds,
         )
-        from daecore.memory.records.coordinates import has_complete_facet_stamp
-        from daecore.memory.records.schema import classification_eligible
         from daecore.operations.runtime import domain_authority_scope
 
         current_runtime = runtime_identity()
@@ -312,11 +312,6 @@ class SqlcipherBackend:
                 # Re-read under the write transaction so a concurrent recovery
                 # cannot replace bytes between proof and release.
                 rows = stale_holds(conn, current_runtime_identity=current_runtime)
-                anchor_row = conn.execute(
-                    "SELECT value FROM daecore_meta WHERE key = 'classifier_version'"
-                ).fetchone()
-                current_anchor = str(anchor_row[0]) if anchor_row is not None else None
-                classifier_anchor_invalid = False
                 for held in rows:
                     record_id = str(held['record_id'])
                     raw_payload = held['payload']
@@ -367,33 +362,10 @@ class SqlcipherBackend:
                     rowid = conn.execute('SELECT rowid FROM records WHERE id=?', (record.id,)).fetchone()[0]
                     write_record_query(conn, rowid, record.id, payload)
                     write_record_citations(conn, payload)
-                    queued_classification = conn.execute(
-                        "SELECT 1 FROM projection_outbox WHERE record_id=? AND op='classify'",
-                        (record_id,),
-                    ).fetchone()
-                    if queued_classification is None or not classification_eligible(record):
-                        _rows.enqueue_projection(
-                            conn,
-                            record_id,
-                            'upsert' if record.is_current else 'delete',
-                        )
-                    if current_anchor is not None:
-                        classifier_anchor_invalid |= not (
-                            record.classifier_version == current_anchor
-                            and has_complete_facet_stamp(
-                                record.content_types,
-                                record.facet_posteriors,
-                                record.classifier_version,
-                                record.tau_version,
-                            )
-                        )
-                if classifier_anchor_invalid:
-                    # A released row whose exact stamp does not match the
-                    # store-wide anchor was outside the proven population.
-                    # Current, complete rows preserve the anchor instead of
-                    # forcing an unnecessary full-store reclassification.
-                    conn.execute(
-                        "DELETE FROM daecore_meta WHERE key = 'classifier_version'"
+                    _rows.enqueue_projection(
+                        conn,
+                        record_id,
+                        'upsert' if record.is_current else 'delete',
                     )
                 conn.commit()
             except BaseException:
@@ -550,11 +522,9 @@ class SqlcipherBackend:
                     failure=failure,
                     current_runtime_identity=runtime_identity(),
                 ):
-                    # Canonical eligibility hides the held record immediately.
-                    # Retain its first-classification job for repair instead
-                    # of replacing it with disposable index cleanup.
-                    if not self.has_pending_classification(record_id):
-                        _rows.enqueue_projection(conn, record_id, 'delete')
+                    # Canonical eligibility hides the held record immediately;
+                    # the index copy goes too.
+                    _rows.enqueue_projection(conn, record_id, 'delete')
                 conn.commit()
             except BaseException:
                 conn.rollback()
@@ -694,15 +664,19 @@ class SqlcipherBackend:
         if not frozen and after != before:
             raise MemoryQueryChanged('canonical memory changed during retrieval')
 
-    def attach_query_snapshot(self, connection: Any, *, link_scopes=None, include_metadata: bool = False) -> None:
+    def attach_query_snapshot(
+        self, connection: Any, *, link_scopes=None, include_metadata: bool = False, include_labels: bool = False,
+    ) -> None:
         """Expose this validated snapshot to an index reader's native SQL.
 
         The caller owns the read-only outer transaction and must detach
         ``canonical_memory`` after rolling it back. The key stays here. Both
         connections must observe the same eligibility revision before ranking;
         their ordinary closing checks still detect a later canonical write.
-        Metadata consumers also bind the full record revision so annotation,
-        attribution and facet predicates cannot see newer data than hydration.
+        Metadata consumers also bind the full record revision so annotation
+        and attribution predicates cannot see newer data than hydration, and
+        label consumers bind the label revision so facet filters, counts and
+        displayed labels come from one set of labels.
         """
         from daecore.memory.canonical.errors import MemoryQueryChanged
         from daecore.storage.database import READ_PAGE_CACHE_KIB, format_key_pragma
@@ -727,6 +701,8 @@ class SqlcipherBackend:
         revisions = [(_rows._QUERY_REVISION_KEY, self.query_revision())]
         if include_metadata:
             revisions.append((_rows._RECORD_REVISION_KEY, self.record_revision()))
+        if include_labels:
+            revisions.append((_facet_labels.LABEL_REVISION_KEY, self.label_revision()))
         for key, expected in revisions:
             row = connection.execute(
                 'SELECT value FROM canonical_memory.runtime_state WHERE key=?', (key,),
@@ -1113,32 +1089,19 @@ class SqlcipherBackend:
         record: MemoryRecord,
         event: MemoryEvent,
         *,
-        stamp_entry: dict[str, Any] | None = None,
         extra_events: tuple[MemoryEvent, ...] | list[MemoryEvent] = (),
-        classify: bool = False,
     ) -> None:
         """Atomically persist a remember result and its projection obligation.
 
         ``extra_events`` are further events the same write minted, such as
         the citation change that accompanies a creation; they land in the
-        same transaction or not at all. With ``classify`` the record's first
-        classification is queued as a durable stage bound to this exact
-        incarnation and content; publication then derives from that stage
-        instead of being queued here.
+        same transaction or not at all.
         """
         with mutation_transaction(self, [record], [event, *extra_events]) as conn:
-            if classify:
-                _rows.enqueue_projection(
-                    conn, record.id, 'classify',
-                    incarnation_id=str(record.incarnation_id),
-                    content_revision=str(record.correction_revision_identity),
-                )
             _rows.upsert_record(conn, record, force_projection=True)
             _rows.insert_event(conn, event)
             for extra in extra_events:
                 _rows.insert_event(conn, extra)
-            if stamp_entry is not None:
-                _rows.append_stamp(conn, stamp_entry)
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_record_events(
@@ -1194,26 +1157,16 @@ class SqlcipherBackend:
         events: list[MemoryEvent],
         *,
         enqueue_projection: bool = True,
-        classify: bool = False,
     ) -> None:
         """Atomically persist one correction transaction.
 
         Annotation changes canonical metadata only, so its caller disables
         extra projection work. Text and eligibility changes always queue their
-        projection, even when the caller disables an explicit restamp. With
-        ``classify`` each record's classification is queued as a durable stage
-        bound to its incarnation and content, as for a remembered write;
-        publication then derives from that stage.
+        projection, even when the caller disables an explicit one.
         """
 
         with mutation_transaction(self, records, events) as conn:
             for record in records:
-                if classify:
-                    _rows.enqueue_projection(
-                        conn, record.id, 'classify',
-                        incarnation_id=str(record.incarnation_id),
-                        content_revision=str(record.correction_revision_identity),
-                    )
                 _rows.upsert_record(conn, record, force_projection=enqueue_projection)
             _rows.insert_events(conn, events)
 
@@ -1401,7 +1354,7 @@ class SqlcipherBackend:
 
 
     # ------------------------------------------------------------------
-    # Durable projection outbox + encrypted classifier stamp ledger
+    # Durable projection outbox
     # ------------------------------------------------------------------
 
 
@@ -1416,56 +1369,15 @@ class SqlcipherBackend:
             conn.rollback()
             raise
 
-    @_requires_store_effect(Effect.MUTATE)
-    def queue_classification(self, record_id: str) -> bool:
-        """Queue the classification stage for a stored record that still
-        lacks a complete stamp, leaving the record itself unchanged.
-
-        The stage binds the record's current incarnation and content, as a
-        remembered write's does. Returns whether a stage was queued: a
-        missing, held, ineligible or stamped record, or one whose stage for
-        its current content is already queued, needs none. A queued stage bound
-        to earlier content, which the worker would reject, is replaced.
-        Call under the canonical writer lock.
-        """
-        from daecore.memory.records.coordinates import has_complete_facet_stamp
-        from daecore.memory.records.schema import classification_eligible
-
-        record = self.get_record(record_id)
-        if record is None or not classification_eligible(record) or has_complete_facet_stamp(
-            record.content_types, record.facet_posteriors, record.classifier_version, record.tau_version,
-        ):
-            return False
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            binding = (str(record.incarnation_id), str(record.correction_revision_identity))
-            queued = conn.execute(
-                "SELECT incarnation_id, content_revision FROM projection_outbox WHERE record_id = ? AND op = 'classify'",
-                (record_id,),
-            ).fetchone()
-            needed = queued is None or (queued[0], queued[1]) != binding
-            if needed:
-                _rows.enqueue_projection(
-                    conn, record_id, 'classify', incarnation_id=binding[0], content_revision=binding[1],
-                )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-        return needed
-
     def pending_projection(
         self,
         *,
         limit: int | None = None,
         max_attempts: int | None = None,
         newest_first: bool = False,
-        include_held_classification: bool = True,
     ) -> list[ProjectionObligation]:
         return _projection.pending(
-            self._connection(), limit=limit, max_attempts=max_attempts,
-            newest_first=newest_first, include_held_classification=include_held_classification,
+            self._connection(), limit=limit, max_attempts=max_attempts, newest_first=newest_first,
         )
 
     @contextmanager
@@ -1507,39 +1419,73 @@ class SqlcipherBackend:
         ).fetchone()
         return row is not None
 
-    def has_pending_classification(self, record_id: str) -> bool:
-        """Whether a classification stage is still queued for this record.
+    # ------------------------------------------------------------------
+    # Classifier labels, keyed by the exact text they describe
+    # ------------------------------------------------------------------
 
-        A stage that spent its budget has become a plain publication, so
-        readiness reports such a record unavailable and leaves it for
-        ``reclassify`` instead of promising a stamp.
-        """
-        row = self._connection().execute(
-            "SELECT 1 FROM projection_outbox WHERE record_id = ? AND op = 'classify'",
-            (record_id,),
-        ).fetchone()
-        return row is not None
+    def facet_labels(self, digests: Iterable[bytes], *, contract: str) -> dict[bytes, StoredLabel]:
+        """The labels stored for these inputs under ``contract``; an unlabeled input is absent."""
+        return _facet_labels.read(self._connection(), digests, contract=contract)
+
+    def owed_memory_inputs(self, *, contract: str, now: datetime, limit: int) -> list[tuple[str, bytes]]:
+        """Records whose input still lacks a label under ``contract`` and is due for an attempt."""
+        return _facet_labels.owed_records(self._connection(), contract=contract, now=now, limit=limit)
+
+    def owed_memory_digests(self, *, contract: str) -> dict[bytes, int]:
+        """Each memory input still lacking a label under ``contract``, with its record count."""
+        return _facet_labels.owed_record_inputs(self._connection(), contract=contract)
+
+    def facet_label_retries(self, *, contract: str) -> dict[bytes, datetime]:
+        """When each input that failed under ``contract`` may be attempted again."""
+        return _facet_labels.retries(self._connection(), contract=contract)
+
+    def label_revision(self) -> int:
+        return _facet_labels.revision(self._connection())
 
     @_requires_store_effect(Effect.MUTATE)
-    def commit_classification(
+    def commit_facet_labels(
         self,
-        seq: int,
-        record: MemoryRecord | None,
-        events: list[MemoryEvent],
+        labels: Mapping[bytes, StoredLabel],
+        failures: Mapping[bytes, str],
         *,
-        stamp_entry: dict[str, Any] | None = None,
-    ) -> bool:
-        """Finish one classification stage, fenced on its own sequence.
+        contract: str,
+        erasure_generation: int,
+        now: datetime,
+    ) -> int | None:
+        """Store one batch's new labels and failed attempts together.
 
-        The stage row is deleted first, by exact sequence; a row that a newer
-        obligation already replaced leaves nothing to delete, and then
-        nothing is written. Otherwise the record (already carrying the stamp
-        the caller applied under the writer lock), its events, and the
-        stamp ledger entry commit together with the publication obligation
-        the completed stage derives. Returns whether the stage was current.
+        An existing label is never replaced; a failed input waits longer
+        before its next attempt. ``erasure_generation`` is the floor read
+        before the inputs were. When an erasure completed since, the batch
+        may describe erased text and is dropped: returns None and the caller
+        plans again. Otherwise returns how many labels were new.
         """
-        with self._projection_transaction() as conn:
-            return _projection.classify(conn, seq, record, events, stamp_entry=stamp_entry)
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            if self.erasure_generation_floor(connection=conn) != int(erasure_generation):
+                conn.rollback()
+                return None
+            inserted = _facet_labels.insert(conn, labels, contract=contract, now=now)
+            _facet_labels.record_failures(conn, failures, contract=contract, now=now)
+            conn.commit()
+            return inserted
+        except BaseException:
+            conn.rollback()
+            raise
+
+    @_requires_store_effect(Effect.MUTATE)
+    def purge_facet_labels(self) -> int:
+        """Remove every label and retry row in one transaction; returns how many labels went."""
+        conn = self._connection()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            removed = _facet_labels.purge(conn)
+            conn.commit()
+            return removed
+        except BaseException:
+            conn.rollback()
+            raise
 
     @_requires_store_effect(Effect.MUTATE)
     def record_projection_failure(
@@ -1575,9 +1521,7 @@ class SqlcipherBackend:
             items = list(reversed(items))
         out: list[MemoryRecord] = []
         for item in items:
-            # A record behind a classification stage is just as unprojected
-            # as one behind a plain upsert; its publication follows the stage.
-            if item.op not in {'upsert', 'classify'}:
+            if item.op != 'upsert':
                 continue
             record = self.get_record(item.record_id)
             if record is not None:
@@ -1827,44 +1771,6 @@ class SqlcipherBackend:
     def _ensure_dir(self) -> None:
         self.memory_dir.mkdir(parents=True, exist_ok=True)
 
-    # ------------------------------------------------------------------
-    # Store-wide meta k/v (inside store.enc)
-    # ------------------------------------------------------------------
-
-    def get_meta(self, key: str) -> str | None:
-        """Read one row from the encrypted ``daecore_meta`` k/v table, or
-        ``None`` when absent. The table is created by ``init_encrypted_schema``
-        on every connection open, so this is safe on a fresh store. Backend
-        value lives inside ``store.enc``."""
-        conn = self._connection()
-        row = conn.execute(
-            'SELECT value FROM daecore_meta WHERE key = ?', (key,)
-        ).fetchone()
-        return row['value'] if row is not None else None
-
-    @_requires_store_effect(Effect.MUTATE)
-    def set_meta(self, key: str, value: str) -> None:
-        """Upsert one row into the encrypted ``daecore_meta`` table.
-
-        Plain last-writer-wins string UPSERT — deliberately NOT the
-        monotonic-integer guard ``init_encrypted_schema`` uses for
-        ``encrypted_schema_version`` (a classifier-bundle tag is a string, so
-        ``CAST(... AS INTEGER)`` would collapse it to 0 and the guard would
-        drop every write). ``daecore_meta`` is separate from snapshot-owned
-        tables; ``BEGIN IMMEDIATE`` serializes it against concurrent writers."""
-        conn = self._connection()
-        try:
-            conn.execute('BEGIN IMMEDIATE')
-            conn.execute(
-                'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
-                'ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-                (key, value),
-            )
-            conn.commit()
-        except BaseException:
-            conn.rollback()
-            raise
-
 
 # ----------------------------------------------------------------------
 # Row-builders — explicit-column projection from dataclass.to_dict()
@@ -1880,4 +1786,5 @@ __all__ = [
     'MemoryStoreWriteError',
     'ProjectionObligation',
     'SqlcipherBackend',
+    'StoredLabel',
 ]

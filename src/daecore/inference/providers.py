@@ -90,36 +90,8 @@ def rerank_providers() -> list[str]:
 
 
 def bulk_classifier_providers() -> list[str]:
-    """Providers for bulk-ingest facet classification.
-
-    The active profile's bulk-classification placement. Distinct from the
-    asynchronous write classifier, whose placement is its own: only a
-    thread-safe provider may serve the write path, which crosses threads.
-    """
+    """Providers for facet labeling: the active profile's classification placement."""
     return _role_chain(ModelRole.BULK_CLASSIFICATION)
-
-
-def write_classifier_providers() -> list[str]:
-    """Providers for asynchronous durable-memory classification.
-
-    CUDA serves this role on the device. The Vulkan profile keeps individual
-    writes on CPU so they need not wait behind bulk GPU work. Callers ask the
-    named role instead of borrowing another route.
-    """
-    return _role_chain(ModelRole.WRITE_CLASSIFICATION)
-
-
-def classifier_providers(role: ModelRole) -> list[str]:
-    """The provider chain of one classifier role, through its named helper.
-
-    The classifier resolves its chain here rather than through the role
-    directly so a caller that pins one of the named helpers — the admission
-    benchmark pins bulk classification to CPU for a controlled run — is
-    honoured by every session the classifier builds.
-    """
-    if role is ModelRole.WRITE_CLASSIFICATION:
-        return write_classifier_providers()
-    return bulk_classifier_providers()
 
 
 def _configured_intra_op_threads() -> int | None:
@@ -285,5 +257,4 @@ __all__ = [
     'resident_intra_op_threads',
     'resident_session_options',
     'session_arguments',
-    'write_classifier_providers',
 ]

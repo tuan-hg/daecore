@@ -46,12 +46,3 @@ def frozen_forget_clock(request, monkeypatch):
             return frozen if tz is not None else frozen.replace(tzinfo=None)
 
     monkeypatch.setattr('daecore.memory.forget.datetime', FrozenDateTime)
-
-
-@pytest.fixture
-def reclassify_apply_authority():
-    """Run under the offline operation that applies a reclassification."""
-    from tests._helpers.operation_authority import offline_store_operation
-
-    with offline_store_operation('daecore.cli.memory.reclassify.apply'):
-        yield

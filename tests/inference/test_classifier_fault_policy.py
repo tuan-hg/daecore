@@ -1,7 +1,6 @@
 """The classifier's provider-fault policy: one retry, then fallthrough, then recovery by campaign."""
 import threading
 import time
-import weakref
 
 import pytest
 
@@ -45,8 +44,6 @@ def _classifier(
     built on, faults on ``failing_builds`` like a lost device, and refuses
     ``capacity_builds`` like a device with no room for the session."""
     classifier = object.__new__(FacetClassifier)
-    classifier._session_peers = weakref.WeakSet((classifier,))
-    classifier._session_key = None
     classifier._role = ROLE
     classifier._providers = None
     classifier._tiers = list(tiers)
@@ -547,7 +544,7 @@ class TestTiers:
         assert capsys.readouterr().err == ''
 
     def test_explicit_providers_never_fall_through_beyond_cpu(self):
-        assert self._instance([CPU], ModelRole.WRITE_CLASSIFICATION)._provider_tiers([CPU]) == [CPU]
+        assert self._instance([CPU])._provider_tiers([CPU]) == [CPU]
 
     def test_a_blocked_primary_is_skipped_and_a_campaign_is_marked(self, monkeypatch, circuits, capsys):
         classifier = object.__new__(FacetClassifier)
@@ -573,20 +570,9 @@ def test_load_default_passes_the_role(monkeypatch, tmp_path):
     monkeypatch.setattr(classifier_artifacts, 'resolve_model_dir', lambda: tmp_path)
     monkeypatch.setattr('daecore.inference.model.cache.record_runtime_bundle', lambda bundle: None)
     monkeypatch.setattr(cc, 'FacetClassifier', _Fake)
-    cc.load_default(providers=[CPU], role=ModelRole.WRITE_CLASSIFICATION)
-    assert captured['role'] is ModelRole.WRITE_CLASSIFICATION
+    cc.load_default(providers=[CPU])
+    assert captured['role'] is ModelRole.BULK_CLASSIFICATION
     assert captured['providers'] == [CPU]
     # The production instance serves the pinned bundle's realizations; an
     # evaluation instance over another directory passes none.
     assert captured['realizations'] is classifier_artifacts.CLASSIFIER_BUNDLE.realizations
-
-
-def test_the_classifier_resolves_its_chain_through_the_named_helper_so_a_pin_holds(monkeypatch):
-    """The admission benchmark pins bulk classification to CPU by replacing
-    the named helper; the classifier must resolve through that name."""
-    from daecore.inference import providers
-
-    monkeypatch.setattr(providers, 'bulk_classifier_providers', lambda: [CPU])
-    monkeypatch.setattr(providers, 'write_classifier_providers', lambda: [CUDA, CPU])
-    assert providers.classifier_providers(ModelRole.BULK_CLASSIFICATION) == [CPU]
-    assert providers.classifier_providers(ModelRole.WRITE_CLASSIFICATION) == [CUDA, CPU]

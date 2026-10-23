@@ -1,4 +1,4 @@
-"""Every route hands the facet classifier the same text for the same content."""
+"""Exact classifier inputs remain bound to their content across every route."""
 from __future__ import annotations
 
 import json
@@ -7,11 +7,9 @@ from unittest import mock
 
 import pytest
 
-from daecore.classifier_inputs import section_input
+from daecore.classifier_inputs import input_digest, section_input
 from daecore.config import Config, DiscoveryConfig, LiveReindexConfig, SourceConfig
 from daecore.inference.roles import classifier as classifier_role
-from daecore.inference.roles.classifier import FacetStamps
-from daecore.memory.facet_restamp import restamp_records
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
@@ -24,10 +22,9 @@ from daecore.storage.index import connections, model_policy
 from daecore.storage.index.payloads import hydrate_text_rows
 from daecore.workspace.registry import WorkspaceEntry, load_registry, register_workspace
 from tests._authority_fixtures import sync_authority_with_registry
-from tests._helpers.classification import FACETS, complete_pending_classification
+from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
 from tests._helpers.memory_store import store_config
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
-from tests._helpers.operation_authority import offline_store_operation
 
 _WORKSPACE = 'ws-input-parity'
 _GUIDE_PATH = 'docs/guide.md'
@@ -50,36 +47,6 @@ _GUIDE = '\n'.join((
 # stored after the unchanged parts that follow it.
 _GUIDE_EDITED = (_GUIDE.replace(_PARAGRAPHS[0], _PARAGRAPHS[0].replace('detail', 'change'))
                  .replace('about cache sizes', 'about queue depths'))
-
-
-class _Recorder:
-    """Answers like the facet classifier and keeps every text it was asked to read."""
-
-    tau_version = 'parity-tau'
-    tau = dict.fromkeys(FACETS, 0.5)
-
-    def __init__(self, version: str) -> None:
-        self.version = version
-        self.inputs: list[str] = []
-
-    def stamp(self) -> FacetStamps:
-        return FacetStamps(
-            content_types=('decision',),
-            posteriors={facet: (0.9 if facet == 'decision' else 0.1) for facet in FACETS},
-            classifier_version=self.version,
-            tau_version=self.tau_version,
-        )
-
-    def classify(self, text: str) -> FacetStamps:
-        self.inputs.append(text)
-        return self.stamp()
-
-    def classify_batch(self, texts, *, on_progress=None):
-        texts = list(texts)
-        self.inputs.extend(texts)
-        if on_progress is not None:
-            on_progress(len(texts), len(texts))
-        return [self.stamp() for _ in texts]
 
 
 def _workspace(tmp_path: Path, text: str) -> tuple[Config, Path]:
@@ -105,19 +72,13 @@ def _workspace(tmp_path: Path, text: str) -> tuple[Config, Path]:
     return config, document
 
 
-def _use(monkeypatch, classifier: _Recorder) -> None:
-    monkeypatch.setattr(classifier_role, 'load_default', lambda *_args, **_kwargs: classifier)
-
-
-def _build(config: Config, classifier: _Recorder, monkeypatch) -> None:
-    _use(monkeypatch, classifier)
+def _build(config: Config) -> None:
     with mock.patch.object(workspace_resolution, 'resolve_workspace_config', return_value=config):
         global_build.build_global_index(config, load_registry())
 
 
-def _update(config: Config, document: Path, text: str, classifier: _Recorder, monkeypatch) -> None:
+def _update(config: Config, document: Path, text: str) -> None:
     document.write_bytes(text.replace('\n', '\r\n').encode('utf-8'))
-    _use(monkeypatch, classifier)
     assert delta.delta_update_for_file(config, document)['action'] == 'modified'
 
 
@@ -130,9 +91,9 @@ def _stored_units(config: Config) -> list[dict]:
     conn = connections.open_db(config.index_path)
     try:
         rows = conn.execute(
-            "SELECT 'parent' AS kind, id, source_path, section_path, metadata, content_ref "
+            "SELECT 'parent' AS kind, id, source_path, section_path, metadata, content_ref, classifier_input_digest "
             'FROM chunk_parents WHERE source_path = ? UNION ALL '
-            "SELECT 'passage', id, source_path, section_path, metadata, content_ref FROM chunks "
+            "SELECT 'passage', id, source_path, section_path, metadata, content_ref, classifier_input_digest FROM chunks "
             'WHERE source_path = ? AND memory_id IS NULL AND id = parent_id',
             (_GUIDE_PATH, _GUIDE_PATH),
         ).fetchall()
@@ -144,63 +105,85 @@ def _stored_units(config: Config) -> list[dict]:
     return units
 
 
-def _inputs(units: list[dict]) -> set[str]:
-    return {section_input(group) for group in group_logical_sections(units)}
-
-
-@pytest.mark.usefixtures('isolated_daecore_home', 'index_and_store_write_authority', 'model_free_release')
-def test_a_full_build_and_a_file_update_read_the_same_sections(tmp_path, monkeypatch):
-    config, document = _workspace(tmp_path, _GUIDE)
-    _build(config, _Recorder('first'), monkeypatch)
-
-    # A different classifier version reuses nothing, so each route reads every section.
-    update = _Recorder('second')
-    _update(config, document, _GUIDE_EDITED, update, monkeypatch)
-    rebuild = _Recorder('third')
-    _build(config, rebuild, monkeypatch)
-
-    assert len(set(update.inputs)) >= 5
-    assert set(update.inputs) == set(rebuild.inputs)
-
-
-@pytest.mark.usefixtures('isolated_daecore_home', 'index_and_store_write_authority', 'model_free_release')
-def test_stored_rows_rebuild_the_text_the_classifier_read_after_a_later_part_edit(tmp_path, monkeypatch):
-    config, document = _workspace(tmp_path, _GUIDE)
-    first = _Recorder('first')
-    _build(config, first, monkeypatch)
+def _assert_input_digests(config: Config) -> dict[str, bytes]:
     units = _stored_units(config)
-    # The document exercises an overflow parent and a record split into parts.
-    assert any(unit['kind'] == 'parent' for unit in units)
-    assert sum('(part ' in (unit['section_path'] or '') for unit in units) >= 2
-    assert _inputs(units) == set(first.inputs)
-
-    update = _Recorder('second')
-    _update(config, document, _GUIDE_EDITED, update, monkeypatch)
-
-    assert _inputs(_stored_units(config)) == set(update.inputs)
-
-
-@pytest.mark.usefixtures('checked_daecore_home', 'canonical_store_authority')
-def test_a_saved_memory_is_read_as_its_stored_body(tmp_path):
-    store = MemoryStore(store_config(tmp_path), encryption_key=b'C' * 32)
+    expected = {}
+    for group in group_logical_sections(units):
+        digest = input_digest(section_input(group))
+        for unit in group:
+            assert unit['classifier_input_digest'] == digest
+            expected[unit['id']] = digest
+    conn = connections.open_db(config.index_path)
     try:
-        record = store.remember('\ufeffFirst line of the note\r\nsecond line of the note').record
-        writer = _Recorder('write')
-        complete_pending_classification(store, classifier=writer)
-        body = store.get(record.id).content
+        rows = conn.execute(
+            'SELECT id, parent_id, classifier_input_digest FROM chunks WHERE memory_id IS NULL',
+        ).fetchall()
+        assert rows
+        for row in rows:
+            assert row['classifier_input_digest'] == expected[row['parent_id']]
+        return {row['id']: row['classifier_input_digest'] for row in rows}
+    finally:
+        conn.close()
 
-        restamper = _Recorder('restamp')
-        with offline_store_operation('daecore.cli.memory.reclassify.apply'):
-            restamp_records(store, [store.get(record.id)], classifier=restamper)
+
+@pytest.mark.usefixtures('isolated_daecore_home', 'index_and_store_write_authority', 'model_free_release')
+def test_full_build_and_partial_record_update_bind_every_row_without_loading_the_classifier(tmp_path):
+    config, document = _workspace(tmp_path, _GUIDE)
+    with mock.patch.object(classifier_role, 'load_default', side_effect=AssertionError('classifier loaded')) as loader:
+        _build(config)
+        before = _assert_input_digests(config)
+        units = _stored_units(config)
+        assert any(unit['kind'] == 'parent' for unit in units)
+        assert sum('(part ' in (unit['section_path'] or '') for unit in units) >= 2
+
+        _update(config, document, _GUIDE_EDITED)
+        updated = _assert_input_digests(config)
+        # An earlier part changed, so surviving rows of its group need a new key.
+        assert any(before[key] != updated[key] for key in before.keys() & updated.keys())
+
+        _build(config)
+        rebuilt = _assert_input_digests(config)
+        assert updated == rebuilt
+        loader.assert_not_called()
+
+
+@pytest.mark.usefixtures('isolated_daecore_home', 'index_and_store_write_authority', 'model_free_release')
+def test_the_labeler_reads_each_section_exactly_as_the_build_bound_it(tmp_path, monkeypatch):
+    config, document = _workspace(tmp_path, _GUIDE)
+    _build(config)
+    _update(config, document, _GUIDE_EDITED)
+    expected = {section_input(group) for group in group_logical_sections(_stored_units(config))}
+    classifier = FakeClassifier()
+    use_classifier(monkeypatch, classifier)
+    store = MemoryStore(config)
+    try:
+        labeled = label_owed(store, classifier=classifier, index_path=config.index_path)
     finally:
         store.close()
 
-    assert writer.inputs == [body]
-    assert restamper.inputs == [body]
+    # Rebuilt from stored rows after an earlier part changed, each section reads
+    # as the build assembled it, so every passage's fingerprint finds its label.
+    assert set(classifier.calls) == expected
+    assert labeled == len(expected)
+
+
+@pytest.mark.usefixtures('checked_daecore_home', 'canonical_store_authority')
+def test_the_labeler_reads_a_saved_memory_as_its_stored_body(tmp_path, monkeypatch):
+    classifier = FakeClassifier()
+    use_classifier(monkeypatch, classifier)
+    store = MemoryStore(store_config(tmp_path), encryption_key=b'C' * 32)
+    try:
+        record = store.remember('\ufeffFirst line of the note\r\nsecond line of the note').record
+        assert label_owed(store, classifier=classifier) == 1
+        body = store.get(record.id).content
+    finally:
+        store.close()
+
+    assert classifier.calls == [body]
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_an_imported_memory_is_read_as_its_stored_body(tmp_path, monkeypatch):
+def test_the_labeler_reads_an_imported_memory_as_its_stored_body(tmp_path, monkeypatch):
     fake_home = _wire_home(monkeypatch, tmp_path)
     memory_dir = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
     memory_dir.mkdir(parents=True)
@@ -210,10 +193,17 @@ def test_an_imported_memory_is_read_as_its_stored_body(tmp_path, monkeypatch):
     source = discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     config = _config(tmp_path)
-    importer = _Recorder('import')
+    classifier = FakeClassifier()
+    use_classifier(monkeypatch, classifier)
 
-    import_native_memory_sources(config, [source], classifier=importer)
+    import_native_memory_sources(config, [source])
+    assert classifier.calls == []
 
-    records = MemoryStore(config).list_records(include_inactive=True)
-    assert importer.inputs
-    assert importer.inputs == [record.content for record in records]
+    store = MemoryStore(config)
+    try:
+        label_owed(store, classifier=classifier)
+        records = store.list_records(include_inactive=True)
+    finally:
+        store.close()
+    assert classifier.calls
+    assert classifier.calls == [record.content for record in records]

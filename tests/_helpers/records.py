@@ -30,8 +30,6 @@ def source_id_fixture(consent_key: str = 'imported:codex') -> str:
 
 def make_record(
     content: str = "a durable observation",
-    *,
-    content_types: list[str] | None = None,
     **overrides: Any,
 ) -> MemoryRecord:
     """Build one valid current-schema record; ``overrides`` set any field.
@@ -72,7 +70,6 @@ def make_record(
     return MemoryRecord(
         id=overrides.pop("id", default_id),
         content=content,
-        content_types=content_types if content_types is not None else ["observation"],
         **overrides,
     )
 

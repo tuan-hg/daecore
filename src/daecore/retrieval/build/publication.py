@@ -27,8 +27,7 @@ def _memory_store_watermark(config: Config) -> dict:
 
         # Publication evidence is a read.  A corpus-only installation must not
         # gain an empty canonical memory store merely because a build recorded
-        # its completion watermark; doing so creates classifier migration debt
-        # for data that does not exist.
+        # its completion watermark.
         store = MemoryStore(config, create=False)
         try:
             snapshot = store.read_identity_snapshot()

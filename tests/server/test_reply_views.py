@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.classifier_inputs import input_digest
 from daecore.memory import evidence_inspection
 from daecore.memory.correction import SAC_FIRST_RECORDED_KEY
 from daecore.memory.evidence_inspection import inspect_evidence
@@ -36,6 +37,7 @@ from daecore.server.reply_views import (
     validate_include,
 )
 from tests._helpers.evidence_ids import corp_ref, evt_ref, imp_ref, mem_ref
+from tests._helpers.labels import CONTRACT, label
 from tests._helpers.records import make_record
 from tests.retrieval.test_roles import stamp
 
@@ -43,7 +45,7 @@ _AT = datetime(2026, 1, 2, tzinfo=UTC)
 
 
 def memory_packet(first_recorded=None):
-    record = make_record('The stored memory, in full.', created_at=_AT, updated_at=_AT, **stamp(decision=1))
+    record = make_record('The stored memory, in full.', created_at=_AT, updated_at=_AT)
     if first_recorded is not None:
         record.metadata[SAC_FIRST_RECORDED_KEY] = {'corr_prior': first_recorded}
     support = make_record('support')
@@ -66,10 +68,11 @@ def memory_packet(first_recorded=None):
                                         'session': None}))
     store = SimpleNamespace(get=lambda reference: record if reference == record.id else None,
                             subject_events_for_record=lambda _: events, predecessors_of=lambda _: [],
-                            backend=SimpleNamespace(has_pending_classification=lambda _: False))
+                            facet_labels=lambda digests, *, contract: {input_digest(record.content): label('decision', posteriors=stamp(decision=1)['facet_posteriors'])})
     with pytest.MonkeyPatch.context() as patch:
         # One event per page, so the second one needs a continuation.
         patch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 1)
+        patch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
         produced = inspect_evidence(record.id, store=store, now=_AT)
     payload = {'schema_version': evidence_inspection.INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection',
                'lane': 'owned_memory',
@@ -99,7 +102,7 @@ def passage_packet():
                        'workspace_id': 'ws-a', 'origin': 'authored', 'governance': 'source',
                        'corpus_state': 'live', 'parent_id': None, 'passage_ordinal': 0, 'passage_count': 1,
                        'title': 'Title', 'source': 'docs', 'identities': {'passage_content_hash': 'a' * 64},
-                       **stamp(trap=1), 'declared_by': 'frontmatter', 'declared_types': ['procedure']},
+                       **stamp(trap=1)},
         'context': {'siblings': [{'id': corp_ref('neighbor'), 'content': 'Nearby.'}]},
         'lifecycle': None, 'lineage': None, 'delivered_queries': None,
         'source_note': 'Old source explanation', 'lineage_note': 'No history',
@@ -276,7 +279,7 @@ def test_body_count_uses_the_producers_resolved_lineage(expanded, successor_exis
     record = make_record('retired exact text', superseded_by=successor.id, invalid_at=_AT)
     present = {record.id: record, **({successor.id: successor} if successor_exists else {})}
     store = SimpleNamespace(subject_events_for_record=lambda _: [],
-                            backend=SimpleNamespace(has_pending_classification=lambda _: False),
+                            facet_labels=lambda digests, *, contract: {},
                             predecessors_of=lambda _: [], get=present.get)
     payload = inspect_evidence(record.id, store=store, include_bodies=expanded, now=_AT)
     packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
@@ -336,7 +339,7 @@ def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
     assert result['revision_first_seen_at'] == '2026-01-02T00:00:00Z'
     assert not {'created_at', 'updated_at', 'created_at_basis', 'updated_at_basis'} & result.keys()
     assert result['occurrence']['passage_ordinal'] == 0
-    assert result['scores']['declared_by'] == 'frontmatter'
+    assert not {'declared_types', 'declared_by', 'content_type', 'facet_confidence'} & result['scores'].keys()
     packet['inspection']['occurrence']['workspace_root'] = None
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert 'workspace_root' not in result and 'corpus_date_basis' not in result

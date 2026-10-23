@@ -17,20 +17,11 @@ from daecore.inference.residency import (
 from tests._helpers.memory_capacity import capacity
 
 
-def memory(*, host=10000, device=10000, embed=2000, classify=1000, scratch=100):
+def memory(*, host=10000, device=10000, embed=2000, scratch=100):
     return BuildMemory(capacity(host, provider='CPUExecutionProvider'),
                        capacity(device) if device != 'cpu' else None,
-                       ModelNeed(embed, scratch), ModelNeed(classify, scratch),
-                       ModelNeed(embed, scratch), ModelNeed(classify, scratch),
+                       ModelNeed(embed, scratch), ModelNeed(embed, scratch),
                        embedder_target='cpu' if device == 'cpu' else 'accelerator')
-
-
-@pytest.mark.parametrize('build', list(BuildClass))
-def test_exact_fit_uses_one_working_batch_with_both_models_resident(build):
-    m = memory(host=3100, device=3100)
-    assert decide(build, m).mode is ResidencyMode.CORESIDENT
-    assert decide(build, replace(m, device=capacity(3099))).mode is ResidencyMode.SEQUENTIAL
-    assert decide(build, replace(m, host=capacity(3099))).mode is ResidencyMode.SEQUENTIAL
 
 
 @pytest.mark.parametrize('build', list(BuildClass))
@@ -67,8 +58,7 @@ def test_cpu_uses_the_same_capacity_without_fixed_two_or_four_gib_floor():
     assert decide(BuildClass.FULL, memory(host=2099, device='cpu')).mode is ResidencyMode.OFFLINE_REQUIRED
 
 
-@pytest.mark.parametrize('override,expected', [('cpu', ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER),
-    ('coresident', ResidencyMode.CORESIDENT), ('sequential', ResidencyMode.SEQUENTIAL),
+@pytest.mark.parametrize('override,expected', [('sequential', ResidencyMode.SEQUENTIAL),
     ('offline', ResidencyMode.OFFLINE_REQUIRED)])
 def test_explicit_operator_override_is_retained_in_the_receipt(override, expected):
     result = decide(BuildClass.FULL, memory(host=0), override=override)
@@ -84,14 +74,15 @@ def test_total_card_size_never_proves_coresidency():
 
 
 def test_future_larger_model_changes_the_decision_without_a_constant_edit():
-    assert decide(BuildClass.FULL, memory()).mode is ResidencyMode.CORESIDENT
+    assert decide(BuildClass.FULL, memory()).mode is ResidencyMode.SEQUENTIAL
     assert decide(BuildClass.FULL, memory(embed=10001)).mode is ResidencyMode.OFFLINE_REQUIRED
 
 
-@pytest.mark.parametrize('override', [None, 'auto', '', 'unknown'])
+@pytest.mark.parametrize('override', [None, 'auto', '', 'unknown', 'coresident', 'cpu'])
 def test_auto_and_unknown_overrides_decide_normally(override):
+    # The retired two-model choices read as unknown, never as a residency mode.
     result = decide(BuildClass.FULL, memory(), override=override)
-    assert result.mode is ResidencyMode.CORESIDENT and result.rule == 'coresident-fit'
+    assert result.mode is ResidencyMode.SEQUENTIAL and result.rule == 'sequential-fit'
     assert result.override is None
 
 
@@ -101,9 +92,9 @@ def test_to_payload_is_json_safe_and_carries_the_evidence():
                        device=replace(evidence.device, reserve_bytes=456))
     payload = decide(BuildClass.FULL, evidence).to_payload()
     assert json.loads(json.dumps(payload)) == payload
-    assert type(payload['mode']) is str and payload['mode'] == 'coresident'
+    assert type(payload['mode']) is str and payload['mode'] == 'sequential'
     assert type(payload['build_class']) is str and payload['build_class'] == 'full'
-    assert payload['rule'] == 'coresident-fit' and payload['override'] is None
+    assert payload['rule'] == 'sequential-fit' and payload['override'] is None
     assert payload['vram_reserve_mb'] == 456 / (1 << 20)
     assert payload['ram_reserve_mb'] == 123 / (1 << 20)
     assert payload['vram_free_mb'] == 4000 / (1 << 20)
@@ -126,12 +117,10 @@ def test_escalation_error_exposes_decision_and_neutral_message():
 
 
 def test_build_class_and_mode_public_values():
-    assert [value.name for value in BuildClass] == ['DELTA', 'FULL', 'COLD', 'CLASSIFIER_HEAVY']
-    assert [value.name for value in ResidencyMode] == [
-        'CORESIDENT', 'SEQUENTIAL', 'SEQUENTIAL_CPU_CLASSIFIER', 'OFFLINE_REQUIRED',
-    ]
+    assert [value.name for value in BuildClass] == ['DELTA', 'FULL', 'COLD']
+    assert [value.name for value in ResidencyMode] == ['SEQUENTIAL', 'OFFLINE_REQUIRED']
     assert BuildClass.DELTA.value == 'delta'
-    assert ResidencyMode.SEQUENTIAL_CPU_CLASSIFIER.value == 'sequential-cpu-classifier'
+    assert ResidencyMode.SEQUENTIAL.value == 'sequential'
 
 
 def test_decide_returns_frozen_decision():

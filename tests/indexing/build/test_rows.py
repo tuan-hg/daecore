@@ -46,43 +46,33 @@ def _chunk(content: str) -> dict:
     return project_chunks([chunk], source_name="docs")[0]
 
 
-def test_deferred_restage_preserves_an_existing_facet_stamp(tmp_path: Path) -> None:
-    """A resumed re-walk upserts every row with NULL facet columns; the upsert
-    must keep the identical-identity row's durable stamp instead of erasing
-    the classification work (a stamped incoming row still replaces it — see
-    `test_source_rebase_refreshes_metadata_without_reembedding`)."""
-    conn = _candidate(tmp_path / "candidate.db")
+def test_restage_refreshes_group_digest_and_date_without_replacing_the_row(tmp_path: Path) -> None:
+    from daecore.classifier_inputs import input_digest
+
+    conn = _candidate(tmp_path / 'candidate.db')
     try:
-        stamped = _chunk("keep") | {
-            "content_type": "mechanism",
-            "content_types": ["mechanism"],
-            "facet_posteriors": {"mechanism": 0.9},
-            "classifier_version": "clf-v1",
-            "tau_version": "tau-v1",
-        }
+        first = _chunk('keep') | {'classifier_input_digest': input_digest('old logical group'),
+                                  'corpus_date': '2026-01-01', 'corpus_date_basis': 'last_committed'}
         begin_row_staging(conn)
-        stage_chunk_batch(conn, [stamped], now_epoch=1)
+        stage_chunk_batch(conn, [first], now_epoch=1)
         finalize_row_staging(conn)
+        before = conn.execute('SELECT rowid, id FROM chunks').fetchone()
         conn.execute("DELETE FROM build_stages WHERE stage = 'rows'")
         conn.commit()
 
+        second = _chunk('keep') | {'classifier_input_digest': input_digest('new logical group'),
+                                   'corpus_date': '2026-02-01', 'corpus_date_basis': 'dated_in_document'}
         begin_row_staging(conn)
-        bare = _chunk("keep")
-        for field in (
-            "content_type", "content_types", "facet_posteriors",
-            "classifier_version", "tau_version",
-        ):
-            bare.pop(field, None)
-        stage_chunk_batch(conn, [bare], now_epoch=2)
+        result = stage_chunk_batch(conn, [second], now_epoch=2)
         finalize_row_staging(conn)
-
-        chunk_id = chunk_projection.chunk_id("keep", "keep.md", None, workspace_id="ws")
-        row = conn.execute(
-            "SELECT content_type, content_types, classifier_version "
-            "FROM chunks WHERE id = ?",
-            (chunk_id,),
+        after = conn.execute(
+            "SELECT rowid, id, classifier_input_digest, corpus_date, "
+            "json_extract(metadata, '$.corpus_date_basis') AS basis FROM chunks",
         ).fetchone()
-        assert tuple(row) == ("mechanism", '["mechanism"]', "clf-v1")
+        assert result.reused == 1 and result.staged == 0
+        assert (after['rowid'], after['id']) == tuple(before)
+        assert after['classifier_input_digest'] == input_digest('new logical group')
+        assert (after['corpus_date'], after['basis']) == ('2026-02-01', 'dated_in_document')
     finally:
         conn.close()
 
@@ -151,7 +141,7 @@ def test_source_rebase_refreshes_metadata_without_reembedding(tmp_path: Path) ->
         original = _chunk("keep") | {
             "metadata": {"version": 1},
             "corpus_date": "2026-01-01",
-            "content_type": "mechanism",
+            "classifier_input_digest": b"i" * 32,
         }
         begin_row_staging(conn)
         stage_chunk_batch(conn, [original], now_epoch=1)
@@ -168,19 +158,19 @@ def test_source_rebase_refreshes_metadata_without_reembedding(tmp_path: Path) ->
         refreshed = _chunk("keep") | {
             "metadata": {"version": 2},
             "corpus_date": "2026-02-02",
-            "content_type": "decision",
+            "classifier_input_digest": b"d" * 32,
         }
         begin_row_staging(conn)
         result = stage_chunk_batch(conn, [refreshed], now_epoch=2)
         finalize_row_staging(conn)
 
         row = conn.execute(
-            "SELECT metadata, corpus_date, content_type FROM chunks WHERE id = ?",
+            "SELECT metadata, corpus_date, classifier_input_digest FROM chunks WHERE id = ?",
             (chunk_id,),
         ).fetchone()
         assert result.reused == 1
         # Metadata is stored in the writer's canonical compact JSON form.
-        assert tuple(row) == ('{"version":2}', "2026-02-02", "decision")
+        assert tuple(row) == ('{"version":2}', "2026-02-02", b"d" * 32)
         vector = conn.execute(
             "SELECT embedding_ref FROM vec_chunks WHERE rowid = ?", (rowid,)
         ).fetchone()

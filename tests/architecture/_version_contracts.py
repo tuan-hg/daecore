@@ -297,7 +297,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
-        test_owner='tests/memory/test_reclassification.py', rows={
+        test_owner='tests/cli/test_memory_reclassify.py', rows={
             'src/daecore/cli/commands/memory/reclassify.py:'
             'RECLASSIFY_RESULT_SCHEMA_VERSION': 'cli.reclassify-result',
         },
@@ -584,13 +584,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='semantic-identity', compatibility='exact', disposition='current',
-        test_owner='tests/indexing/test_global_build_schema_change.py', rows={
-            'src/daecore/retrieval/recall_policy.py:FACET_CONTRACT_VERSION':
-                'retrieval.facet-contract',
-        },
-    ),
-    **_group(
         kind='evaluation-artifact', compatibility='frozen-artifact',
         disposition='retrieval-evaluation', test_owner=None, rows={
             'src/daecore/admission/cache.py:_SCHEMA':
@@ -638,9 +631,11 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/inference/roles/classifier_artifacts.py:TAU_CONTRACT': 'threshold table',
     'src/daecore/inference/profile/registry.py:COMPATIBILITY_CONTRACTS':
         'compatibility registry',
+    'src/daecore/memory/canonical/_facet_labels.py:LABEL_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_RECORD_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_ACTIVITY_REVISION_KEY': 'field name',
     'src/daecore/memory/canonical/_rows.py:_QUERY_REVISION_KEY': 'field name',
+    'src/daecore/memory/canonical/store_schema.py:_CONTRACT_CHECK': 'SQL check expression',
     'src/daecore/memory/records/contracts.py:REVISION_TOKEN_WIDTH': 'token width',
     'src/daecore/storage/index/search_atoms.py:_ADVANCE_SEARCH_REVISION': 'SQL mutation statement',
     'src/daecore/storage/index/search_atoms.py:_SCHEMA_CONTRACTS': 'schema object registry',
@@ -751,7 +746,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/daemon/assurance_provider.py:default:provider_version='3'": 1,
         'src/daecore/daemon/maintenance/adjudication.py:writer:schema_version=1': 3,
         'src/daecore/daemon/maintenance/decisions.py:writer:schema_version=1': 3,
-        'src/daecore/daemon/continuation.py:writer:schema_version=1': 2,
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='absent'": 1,
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='locked'": 1,
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='unreadable'": 1,
@@ -834,17 +828,16 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     **_literal_group(disposition='external', rows={
         "src/daecore/relay_support/transport.py:writer:version='0'": 1,
     }),
-    **_literal_group(
-        disposition='current-digest-input',
-        test_owner='tests/memory/test_reclassification.py',
-        rows={
-            'src/daecore/daemon/classifier_transition.py:writer:schema_version=1': 5,
-        },
-    ),
 }
 
 
 NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
+    "src/daecore/server/reads/exact.py:writer:classifier_version='classifier_version'": LiteralExclusion(
+        1, 'SQL column alias, not a serialized classifier version',
+    ),
+    "src/daecore/server/reads/exact.py:writer:tau_version='tau_version'": LiteralExclusion(
+        1, 'SQL column alias, not a serialized threshold version',
+    ),
     'src/daecore/observability/usage.py:reader:version=0': LiteralExclusion(
         1, 'uninitialized SQLite database sentinel',
     ),

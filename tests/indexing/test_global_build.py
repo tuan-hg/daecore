@@ -24,7 +24,7 @@ from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
 from daecore.retrieval.build import discovery as discovery_module
 from daecore.retrieval.build import global_build, workspace_build
-from daecore.storage.index import chunk_projection, connections, metadata
+from daecore.storage.index import connections, metadata
 from daecore.storage.index.generations import GenerationCandidateExistsError
 from daecore.storage.index.pointer import generation_path, read_pointer
 from daecore.workspace.registry import (
@@ -42,19 +42,6 @@ pytestmark = pytest.mark.usefixtures(
     'isolated_daecore_home',
     'model_free_release',
 )
-
-_TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
-
-def _remember_typed(store, content, content_types, **kw):
-    """Write a record with exactly ``content_types`` as its facet set."""
-    posteriors = {
-        facet: (0.95 if facet in content_types else 0.02)
-        for facet in _TEST_FACETS
-    }
-    return store.remember(
-        content, content_types=list(content_types), facet_posteriors=posteriors,
-        classifier_version='test-clf', tau_version='test-tau', **kw,
-    ).record
 
 _DIM = 768
 
@@ -142,7 +129,7 @@ def test_global_build_persists_the_canonical_freshness_signature(tmp_path):
             metadata.get_meta(conn, "last_candidate_build_metrics") or "null"
         )
         assert build_metrics["schema_version"] == (
-            "daecore.candidate-build-metrics.v2"
+            "daecore.candidate-build-metrics.v3"
         )
         assert build_metrics["candidate_adopted"] is False
         # No private CHECKPOINT table survives publication. `build_publication`
@@ -396,11 +383,7 @@ def test_global_build_projects_memory_with_zero_corpus_workspaces(tmp_path):
 
     cfg = load_config()
     store = MemoryStore(cfg)
-    record = _remember_typed(
-        store,
-        "Durable memory before any corpus workspace is absorbed.",
-        ["observation"],
-    )
+    record = store.remember("Durable memory before any corpus workspace is absorbed.").record
     store.close()
 
     result = _build_global(cfg, load_registry())
@@ -545,22 +528,10 @@ def test_no_registry_is_global_not_single_repo(tmp_path):
     assert cfg.registry_signature is not None
 
 
-def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
-    # A warm global rebuild (N=1 workspace) reuses classifier facet stamps +
-    # memory vectors — the global core mirror of
-    # test_facet_ingest::test_warm_rebuild_reuses_facet_cache_skips_classifier
-    # and test_warm_rebuild_reuses_memory_embed_cache, but via build_global_index.
-    #
-    # The facet cache is keyed by the STORED,
-    # workspace-SCOPED chunk id, so the warm hit only lands if the per-workspace
-    # classify threads workspace_id into its chunk_id lookup. A bare port (3-arg
-    # key) silently dead-caches → the classifier re-runs on the warm build.
-    from daecore.inference.roles.classifier import FacetStamps
+def test_warm_global_rebuild_reuses_memory_vectors_without_classification(tmp_path):
     from daecore.memory.store import MemoryStore
 
     a = tmp_path / "repo-a"
-    # An unlabeled note (no frontmatter type:) → has no deterministic facet, so
-    # it routes to the classifier; that makes it the cacheable probe.
     _make_workspace(
         a, doc_name="freeform.md",
         body="# Notes\n\n" + (
@@ -577,22 +548,9 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     store = MemoryStore(cfg)
     mem_text = ("Durable note: webhook retries need idempotency keys to avoid "
                 "duplicate ledger writes.")
-    _remember_typed(store, mem_text, ["observation"])
+    store.remember(mem_text)
 
-    calls = {"n": 0}
     seen: list[str] = []
-
-    class _CountingClassifier:
-        version = "stub@1"
-        tau_version = "stub-tau"
-
-        def classify_batch(self, texts, *, on_progress=None):
-            calls["n"] += len(texts)
-            return [
-                FacetStamps(content_types=("mechanism",), posteriors={"mechanism": 0.7},
-                            classifier_version="stub@1", tau_version="stub-tau")
-                for _ in texts
-            ]
 
     class _RecordingEmbedder(_FakeEmbedder):
         def embed(self, texts, batch_size=None, parallel=None):
@@ -604,13 +562,12 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
              mock.patch.object(embedders, "make_embedder",
                                return_value=_RecordingEmbedder()), \
              mock.patch.object(classifier_role, "load_default",
-                               return_value=_CountingClassifier()):
+                               side_effect=AssertionError("classifier loaded")):
             os.environ.pop("DAECORE_CLASSIFIER_DIR", None)
             return global_build.build_global_index(cfg, load_registry(), cold=cold)
 
-    # Cold build: classifier runs, memory content is embedded.
+    # The first build embeds memory content without classifier work.
     _build()
-    assert calls["n"] > 0, "cold global build must invoke the classifier"
     assert mem_text in seen, "cold global build must embed the memory content"
     rows = _chunks_by_workspace(cfg.index_path)
     assert rows.get("ws-a", 0) >= 1
@@ -622,41 +579,16 @@ def test_warm_global_rebuild_reuses_facet_and_memory_caches(tmp_path):
     finally:
         conn.close()
 
-    # Warm build (no content change): both caches must hit.
-    calls["n"] = 0
+    # Warm build (no content change): the memory vector cache must hit.
     seen.clear()
     _build()
-    assert calls["n"] == 0, (
-        "warm global rebuild must reuse cached facets (workspace-scoped key), "
-        "not re-invoke the classifier"
-    )
     assert mem_text not in seen, (
         "warm global rebuild must reuse the cached memory vector, not re-embed it"
     )
-    # Defense-in-depth: the cache must not just be HIT, the stamp must LAND —
-    # a warm rebuild that skips the classifier but drops the facet stamp would
-    # pass the skip assertions above with a null-faceted index.
-    conn = connections.open_db(cfg.index_path)
-    try:
-        cts = {
-            r[0]
-            for r in conn.execute(
-                "SELECT content_type FROM chunks "
-                "WHERE workspace_id='ws-a' AND memory_id IS NULL"
-            )
-        }
-    finally:
-        conn.close()
-    assert "mechanism" in cts, (
-        "warm rebuild must re-apply the cached classifier stamp, not leave NULL"
-    )
-
     # Explicit cold mode keeps the serving generation available for identity
     # and safety checks, but no inference result may cross into the candidate.
-    calls["n"] = 0
     seen.clear()
     cold = _build(cold=True)
-    assert calls["n"] > 0, "cold mode must re-run the corpus classifier"
     assert mem_text in seen, "cold mode must re-embed generated memory"
     assert cold["cached"] == 0
     assert cold["mode"] == "cold"
@@ -809,7 +741,7 @@ def test_build_global_raise_mid_build_leaves_live_index_untouched(tmp_path):
     )
     # The unserved candidate remains as durable resumable work. It is not an
     # orphan: the pointer still protects readers, and the next exact-contract
-    # build adopts it rather than paying completed parse/classify work again.
+    # build adopts it rather than paying completed parsing work again.
     candidate = generation_path(cfg.index_path, ptr_before.generation + 1)
     assert candidate.exists()
 
@@ -904,155 +836,11 @@ def test_cold_global_rebuild_retires_a_resumable_candidate(tmp_path):
     assert result["metrics"]["quarantined_files"] >= 1
 
 
-def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypatch):
-    from daecore.inference.roles.classifier import FacetStamps
-    from daecore.retrieval.build import pipeline
-
-    root = tmp_path / "repo-a"
-    _make_workspace(
-        root,
-        doc_name="a.md",
-        body="# Alpha\n\nFree-form alpha notes with enough body to classify.\n",
-    )
-    (root / "docs" / "b.md").write_text(
-        "# Bravo\n\nFree-form bravo notes with enough body to classify.\n",
-        encoding="utf-8",
-    )
-    register_workspace(_entry("ws-a", root, "repo-a"))
-    _sync_stanzas()
-    cfg = load_config(repo_root=root)
-    monkeypatch.setattr(pipeline, "FACET_WINDOW_GROUPS", 1)
-    # One source file per facet batch so the second file's classify call is a
-    # separate durable transaction — the injected failure must land between
-    # two committed batches, not inside one.
-    from daecore.retrieval.build import facets
-
-    monkeypatch.setattr(facets, "FACET_BATCH_ROW_BUDGET", 1)
-
-    first_calls = {"n": 0}
-
-    class _FailSecondClassifier:
-        version = "resume-clf@1"
-        tau_version = "resume-tau"
-
-        def classify_batch(self, texts, *, on_progress=None):
-            first_calls["n"] += 1
-            if first_calls["n"] == 2:
-                raise RuntimeError("injected classifier failure")
-            return [
-                FacetStamps(
-                    content_types=("mechanism",),
-                    posteriors={"mechanism": 0.8},
-                    classifier_version=self.version,
-                    tau_version=self.tau_version,
-                )
-                for _ in texts
-            ]
-
-    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(classifier_role, "load_default",
-             return_value=_FailSecondClassifier(),
-         ), pytest.raises(RuntimeError, match="injected classifier failure"):
-        global_build.build_global_index(cfg, load_registry())
-
-    assert first_calls["n"] == 2
-    candidate = generation_path(cfg.index_path, 1)
-    conn = connections.open_db(candidate)
-    try:
-        assert conn.execute(
-            "SELECT COUNT(*) FROM chunks WHERE classifier_version = 'resume-clf@1'"
-        ).fetchone()[0] == 1
-    finally:
-        conn.close()
-
-    resumed_calls = {"n": 0}
-
-    class _ResumeClassifier(_FailSecondClassifier):
-        def classify_batch(self, texts, *, on_progress=None):
-            resumed_calls["n"] += 1
-            return [
-                FacetStamps(
-                    content_types=("mechanism",),
-                    posteriors={"mechanism": 0.8},
-                    classifier_version=self.version,
-                    tau_version=self.tau_version,
-                )
-                for _ in texts
-            ]
-
-    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(classifier_role, "load_default",
-             return_value=_ResumeClassifier(),
-         ):
-        result = global_build.build_global_index(cfg, load_registry())
-
-    assert result["metrics"]["candidate_adopted"] is True
-    assert resumed_calls["n"] == 1
-
-
-def test_type_lines_do_not_change_classification_across_a_resume(tmp_path, monkeypatch):
-    """Two files declare `type: decision`; the classifier fails after the first
-    window. The resumed build classifies the rest, and every published section
-    carries only the classifier's labels, with no declaration metadata."""
-    from daecore.inference.roles.classifier import FacetStamps
-    from daecore.retrieval.build import facets, pipeline
-
-    root = tmp_path / "repo-a"
-    for name, title in (("a.md", "Alpha"), ("b.md", "Bravo")):
-        _make_workspace(
-            root, doc_name=name,
-            body=f"---\ntype: decision\n---\n# {title}\n\nWe chose {title.lower()} for its storage costs.\n",
-        )
-    register_workspace(_entry("ws-a", root, "repo-a"))
-    _sync_stanzas()
-    cfg = load_config(repo_root=root)
-    monkeypatch.setattr(pipeline, "FACET_WINDOW_GROUPS", 1)
-    monkeypatch.setattr(facets, "FACET_BATCH_ROW_BUDGET", 1)
-    posteriors = {"trap": 0.1, "decision": 0.2, "constraint": 0.1, "mechanism": 0.9, "procedure": 0.1}
-    calls = {"n": 0, "fail": True}
-
-    class _Classifier:
-        version = "declared-clf@1"
-        tau_version = "declared-tau"
-
-        def classify_batch(self, texts, *, on_progress=None):
-            calls["n"] += 1
-            if calls["fail"] and calls["n"] == 2:
-                raise RuntimeError("injected classifier failure")
-            return [FacetStamps(("mechanism",), dict(posteriors), self.version, self.tau_version) for _ in texts]
-
-    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(classifier_role, "load_default", return_value=_Classifier()), \
-         pytest.raises(RuntimeError, match="injected classifier failure"):
-        global_build.build_global_index(cfg, load_registry())
-    calls.update(n=0, fail=False)
-    with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(classifier_role, "load_default", return_value=_Classifier()):
-        result = global_build.build_global_index(cfg, load_registry())
-
-    assert result["metrics"]["candidate_adopted"] is True and calls["n"] == 1
-    conn = connections.open_db(cfg.index_path)
-    try:
-        rows = conn.execute(
-            "SELECT source_path, content_types, classifier_version, metadata FROM chunks "
-            "WHERE memory_id IS NULL AND source_path LIKE 'docs/%' ORDER BY source_path"
-        ).fetchall()
-    finally:
-        conn.close()
-    assert [row["source_path"] for row in rows] == ["docs/a.md", "docs/b.md"]
-    for row in rows:
-        assert chunk_projection.decode_content_types(row["content_types"]) == ["mechanism"]
-        assert row["classifier_version"] == "declared-clf@1"
-        stored_metadata = json.loads(row["metadata"] or '{}')
-        assert not {'declared_types', 'declared_by'} & stored_metadata.keys()
-
-
 def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     tmp_path,
     monkeypatch,
     capsys,
 ):
-    from daecore.inference.roles.classifier import FacetStamps
     from daecore.retrieval.build import pipeline
 
     root = tmp_path / "repo-a"
@@ -1068,7 +856,7 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
     register_workspace(_entry("ws-a", root, "repo-a"))
     _sync_stanzas()
     cfg = load_config(repo_root=root)
-    monkeypatch.setattr(pipeline, "FACET_WINDOW_GROUPS", 1)
+    monkeypatch.setattr(pipeline, "ROW_WINDOW_GROUPS", 1)
     governors = []
 
     class _Governor:
@@ -1076,55 +864,31 @@ def test_resumable_build_uses_one_governor_and_truthful_phase_progress(
             self.max_batch = max_batch
             self.note_fn = note_fn
             self.before_calls = 0
-            self.pace_calls = 0
             governors.append(self)
 
         def before_batch(self):
             self.before_calls += 1
             return self.max_batch
 
-        def pace(self):
-            self.pace_calls += 1
-
-    class _Classifier:
-        version = "governed-clf@1"
-        tau_version = "governed-tau"
-
-        def classify_batch(self, texts, *, on_progress=None):
-            if on_progress is not None:
-                on_progress(1, 1)
-            return [
-                FacetStamps(
-                    content_types=("mechanism",),
-                    posteriors={"mechanism": 0.8},
-                    classifier_version=self.version,
-                    tau_version=self.tau_version,
-                )
-                for _ in texts
-            ]
-
     monkeypatch.setattr(ingest_governor, "IngestRamGovernor", _Governor)
     with mock.patch.object(embedders, "make_embedder", return_value=_FakeEmbedder()), \
-         mock.patch.object(classifier_role, "load_default", return_value=_Classifier()):
+         mock.patch.object(classifier_role, "load_default", side_effect=AssertionError("classifier loaded")):
         global_build.build_global_index(cfg, load_registry())
 
     captured = capsys.readouterr().err.lower()
     assert len(governors) == 1
     assert governors[0].before_calls >= 1
-    assert governors[0].pace_calls >= 1
-    assert captured.count("loading classifier") <= 1
-    assert "ingesting (classify)" not in captured
+    # A build never classifies; labeling happens later, in the background.
+    assert "classif" not in captured
     assert "building candidate" not in captured
     assert "opening candidate" in captured
     assert "preparing source files" in captured
     assert "matching reusable vectors" in captured
     assert "2 corpus chunks" in captured
-    # Physical section/text counts are separate; internal ETA weights must
-    # never become the user-facing count again.
-    assert re.search(r"classifying sections \S \d+\.\d+s \S 2 / 2\b", captured), captured
+    # The physical text count is shown; internal ETA weights must never
+    # become the user-facing count again.
     assert re.search(r"embedding texts \S \d+\.\d+s \S 2 / 2\b", captured), captured
     assert "embedding vectors" not in captured
-    assert "sections to classify" in captured
 
 
 def test_warm_build_does_not_construct_embedder_when_every_vector_is_reused(

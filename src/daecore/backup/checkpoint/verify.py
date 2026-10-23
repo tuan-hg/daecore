@@ -492,8 +492,11 @@ def _verify_project(
         )
 
 
+# Bookkeeping and derived tables. Labels are derived from the restored text
+# and dropped after a restore, so labeling never makes a store worth a new
+# checkpoint or counts as restorable content.
 _NON_RESTORABLE_PROJECT_TABLES = frozenset(
-    {"daecore_meta", "projection_outbox", "runtime_state"}
+    {"daecore_meta", "projection_outbox", "runtime_state", "facet_labels", "facet_label_attempts"}
 )
 
 

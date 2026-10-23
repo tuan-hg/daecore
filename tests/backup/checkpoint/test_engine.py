@@ -63,10 +63,6 @@ def _record(record_label: str):
         content=content,
         origin=Origin.AUTHORED,
         origin_subtype="test",
-        content_types=["observation"],
-        facet_posteriors={"observation": 1.0},
-        classifier_version="checkpoint-test",
-        tau_version="checkpoint-test",
         workspace_id="ws-checkpoint",
         created_at=now,
         updated_at=now,
@@ -136,9 +132,6 @@ def test_checkpoint_verification_does_not_block_a_memory_write(tmp_path, monkeyp
     def remember(content):
         return store.remember(
             content,
-            facet_posteriors={'observation': 1.0},
-            classifier_version='checkpoint-test',
-            tau_version='checkpoint-test',
         )
 
     try:

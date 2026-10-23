@@ -22,10 +22,11 @@ from bisect import bisect_right
 from collections.abc import Callable
 from typing import Any
 
+from daecore.classifier_inputs import input_digest, memory_input
 from daecore.documents.links import WrittenLink, written_links
 from daecore.documents.text import normalize_document_text
 from daecore.memory.records.contracts import ANNOTATIONS_KEY
-from daecore.memory.records.coordinates import Origin, primary_content_type, validate_content_types
+from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.origin_rights import (
     SOURCE_ID_KEY,
     mirrored_header_length,
@@ -50,13 +51,8 @@ from daecore.time_utils import format_time, sortable_time
 # retrieval rows under otherwise identical record and model artifacts.
 # Lifecycle fields stay out of the current projection: tier and attention are
 # derived store truth, and the index carries no relevance-adjacent state.
-PROJECTION_CONTRACT_VERSION = 4
+PROJECTION_CONTRACT_VERSION = 5
 MEMORY_GEOMETRY_VERSION = "memory-record.v1"
-
-def index_content_types(record: MemoryRecord) -> list[str]:
-    """Return the record's already-validated current routing facets."""
-
-    return validate_content_types(record.content_types)
 
 
 def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
@@ -66,9 +62,6 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
     stored projection with the canonical record field by field.
     """
 
-    kinds = index_content_types(record)
-    posteriors = record.facet_posteriors or None
-    primary = primary_content_type(kinds)
     identity = memory_projection_identity(
         memory_id=record.id,
         correction_revision_identity=str(record.correction_revision_identity),
@@ -94,12 +87,7 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
         'title': None,
         'type': 'memory',
         'metadata': None,
-        'content_type': primary,
-        'content_types': kinds,
-        'facet_confidence': record.facet_confidence,
-        'facet_posteriors': posteriors,
-        'classifier_version': record.classifier_version,
-        'tau_version': record.tau_version,
+        'classifier_input_digest': input_digest(memory_input(record.content)),
         'workspace_id': record.workspace_id,
         'origin': record.origin.value,
         'origin_subtype': record.origin_subtype,
@@ -341,7 +329,7 @@ def _projection_matches(
     expected = record_to_chunk(record)
     for field, value in expected.items():
         actual = row.get(field)
-        if field in {'metadata', 'facet_posteriors', 'content_types'} and actual is not None:
+        if field == 'metadata' and actual is not None:
             try:
                 actual = json.loads(actual)
             except (ValueError, TypeError):
@@ -453,11 +441,6 @@ def converge_projection(
         ):
             store.backend.enqueue_projection(record_id)
     for record_id in projected_ids - expected.keys():
-        if store.backend.has_pending_classification(record_id) and store.backend.is_record_held(record_id):
-            # A hold excludes the row from the readable population, but is
-            # not erasure. Preserve its classification for repair; the drain
-            # below reports the hold instead of clearing that durable work.
-            continue
         store.backend.enqueue_projection(record_id, 'delete')
 
     def project(record):
@@ -506,13 +489,11 @@ def converge_projection(
             finally:
                 conn.close()
 
-    from daecore.memory.deferred_classification import classify_obligation
-
     withdrawals = IndexQueryWithdrawalJournal(config.index_path)
     drainer = OutboxDrainer(
         store.backend, project=project, remove=remove,
         withdrawal_journal=withdrawals, withdraw_results=store.backend.commit_query_result_link_removal,
-        classify=lambda item: classify_obligation(store, item), project_links=refresh_links,
+        project_links=refresh_links,
     )
     completed = 0
     while store.backend.pending_projection(limit=1) or withdrawals.pending(limit=1):
@@ -525,16 +506,11 @@ def converge_projection(
                 pass
         if step == 0:
             pending = store.backend.pending_projection(limit=1)
-            if pending and pending[0].op == 'classify' and store.backend.is_record_held(pending[0].record_id):
-                raise RuntimeError(
-                    f'memory projection awaits repair of quarantined memory {pending[0].record_id}; '
-                    'run daecore doctor --verbose before retrying the update'
-                )
             detail = pending[0].last_error if pending else 'query withdrawal remains pending'
             raise RuntimeError(f'memory projection did not converge: {detail or "no progress"}')
-    # Classification can change canonical rows during draining. Read them back
-    # independently rather than treating a projector callback's input as proof
-    # of the final store. This full scan belongs to offline update verification.
+    # Read the canonical rows back independently rather than treating a
+    # projector callback's input as proof of the final store. This full scan
+    # belongs to offline update verification.
     expected = {
         record.id: record for record in store.list_records(include_inactive=True)
         if record.is_current and imported_record_is_eligible(record, consent)
@@ -562,7 +538,6 @@ __all__ = [
     'citing_scope',
     'converge_projection',
     'document_citations',
-    'index_content_types',
     'project_links',
     'project_record',
     'record_to_chunk',

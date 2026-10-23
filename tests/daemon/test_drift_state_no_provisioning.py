@@ -21,11 +21,6 @@ def test_daemon_drift_capture_writes_nothing_on_fresh_home(tmp_path, monkeypatch
     from daecore.daemon import drift_state
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
-    result = drift_state.capture(
-        _fresh_config(tmp_path),
-        source="daemon",
-        include_store_axis=True,
-        environ={},
-    )
+    result = drift_state.capture(_fresh_config(tmp_path), source="daemon", environ={})
     assert result is None
     assert list(tmp_path.iterdir()) == []

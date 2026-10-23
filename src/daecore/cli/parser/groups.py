@@ -81,12 +81,16 @@ def _wire_memory(memory_sub):
 
     memory_reclassify_p = memory_sub.add_parser(
         'reclassify',
-        help='Finish an interrupted memory reclassification',
-        description='Finish an interrupted memory reclassification. This is a recovery command.',
+        help='Label memories and documents that are not labeled yet',
+        description=(
+            'Label memories and documents that are not labeled yet, here and now. '
+            'Daecore does the same work in the background; while it is labeling, '
+            'this command shows its progress instead.'
+        ),
     )
     memory_reclassify_p.add_argument(
         '--dry-run', action='store_true',
-        help='Check and report the unfinished work without changing anything',
+        help='Report what is not labeled yet without labeling anything',
     )
     memory_reclassify_p.add_argument(
         '--json', action='store_true',

@@ -25,7 +25,6 @@ def _settle_build(serving):
 def _prepared_models(monkeypatch):
     from daecore.inference import profile as execution_profile
     from daecore.inference.model import registry
-    from daecore.memory import write_classifier
 
     class Model:
         def embed(self, texts, **_kwargs):
@@ -37,7 +36,6 @@ def _prepared_models(monkeypatch):
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
     monkeypatch.setattr(model_residency, 'make_embedder', lambda **_kw: Model())
     monkeypatch.setattr(model_residency, 'query_path_providers', lambda: ['CPUExecutionProvider'])
-    monkeypatch.setattr(write_classifier, 'warm_write_classifier', lambda: None)
 
 
 @pytest.mark.parametrize('failure', [False, RuntimeError('build interrupted')])
@@ -183,7 +181,7 @@ def test_running_build_yields_when_a_manual_refresh_preempts(monkeypatch, tmp_pa
     from daecore.retrieval.build.vectors import BuildCancelled
 
     monkeypatch.setattr(resource_posture, 'decide_daemon_build_residency',
-                        lambda _cfg: SimpleNamespace(mode=ResidencyMode.CORESIDENT, reason='test'))
+                        lambda _cfg: SimpleNamespace(mode=ResidencyMode.SEQUENTIAL, reason='test'))
     monkeypatch.setattr(registry, 'register_embed_model', lambda *_a, **_kw: None)
 
     def preempted(*_a, **_kw):

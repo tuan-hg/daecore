@@ -195,7 +195,6 @@ def _memory_only_home() -> bool:
 def _remember_result(outcome, *, calendar, notices=()):
     """One projection of a committed write into its compact agent response,
     with any ``notices`` about the saved memory."""
-    from daecore.memory.records.remember import ClassificationState
     from daecore.server.notices import tool_notices
 
     stored = outcome.record
@@ -207,9 +206,6 @@ def _remember_result(outcome, *, calendar, notices=()):
     if outcome.workspace_id is None and not _memory_only_home():
         notices.append({'code': 'workspace_unattributed', 'message':
                         'Saved without workspace attribution; the request directory is not registered.'})
-    if outcome.classification is ClassificationState.UNAVAILABLE:
-        notices.append({'code': 'classification_unavailable', 'message':
-                        'Memory saved without current classification. Run daecore memory reclassify to repair it.'})
     from daecore.memory.records.citations import citations_revision_for
 
     return PendingToolResult(remember_packet(

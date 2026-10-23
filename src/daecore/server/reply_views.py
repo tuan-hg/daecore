@@ -29,8 +29,7 @@ _ENVELOPE = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable
 _MEMORY_SECTIONS = ('events', 'delivered_queries', 'scores', 'lineage', 'lifecycle', 'hashes', 'bodies', 'provenance')
 _PASSAGE_SECTIONS = ('context', 'hashes', 'occurrence', 'scores')
 _STATS_SECTIONS = ('attribution', 'classification', 'citations', 'facets', 'links', 'snapshot')
-_SCORE_FIELDS = ('facet_posteriors', 'facet_confidence', 'classifier_version', 'tau_version',
-                 'content_types', 'content_type', 'declared_types', 'declared_by', 'classification')
+_SCORE_FIELDS = ('facet_posteriors', 'classifier_version', 'tau_version', 'content_types', 'classification')
 _CITATION_FIELDS = ('edge_id', 'target_id', 'source_quote', 'source_span', 'target_quote', 'target_span', 'at')
 # The times an inspection view shows locally, as key paths; '[]' steps into every list item and '*' into
 # every mapping value. A source's timestamps are stored only as UTC instants, so a passage's dates show

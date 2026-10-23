@@ -36,7 +36,7 @@ def _args(**kw):
 def _rule(name, command):
     return ReconcileRule(
         name=name, meta_key=f'{name}_key', package_fp=lambda: 'pkg',
-        command=command, order=0, subject='index',
+        command=command,
     )
 
 

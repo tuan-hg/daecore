@@ -49,7 +49,7 @@ def test_memory_enrichment_uses_the_shared_read_and_refuses_changed_evidence(cha
     record = make_record('creator evidence', created_at=datetime(2026, 1, 1, tzinfo=UTC))
     payload = inspect_evidence(record.id, store=SimpleNamespace(
         get=lambda _id: record, subject_events_for_record=lambda _id: [],
-        backend=SimpleNamespace(has_pending_classification=lambda _id: False),
+        facet_labels=lambda digests, *, contract: {},
         predecessors_of=lambda _id: [],
     ))
     if changed:

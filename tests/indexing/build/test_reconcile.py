@@ -492,7 +492,7 @@ def test_a_drifted_candidate_is_sealed_consistently(tmp_path, repo):
         ).sha256
         from daecore.retrieval.build.state import read_completed_stages
 
-        assert {stage.stage for stage in read_completed_stages(conn)} >= {"rows", "facets"}, (
+        assert {stage.stage for stage in read_completed_stages(conn)} >= {"rows"}, (
             "the seal recomputes the stages from the corpus the applies produced"
         )
     finally:

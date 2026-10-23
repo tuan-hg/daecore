@@ -207,34 +207,25 @@ def test_dormant_memory_is_never_filtered_out_of_a_recall(
 
 
 @pytest.mark.usefixtures("canonical_store_authority")
-def test_memory_items_keep_current_content_types_as_labels(tmp_path) -> None:
+def test_memory_items_carry_the_input_their_label_belongs_to(tmp_path) -> None:
+    from daecore.classifier_inputs import input_digest, memory_input
     from daecore.retrieval.context_composer import prepare_memory_context
 
     now = datetime(2026, 6, 18, tzinfo=UTC)
     store = MemoryStore(store_config(tmp_path), encryption_key=b"F" * 32)
     try:
-        store.remember(
-            "Always validate trap handling before deployment.",
-            now=now,
-            content_types=["trap"],
-            facet_posteriors={
-                "trap": 0.95,
-                "decision": 0.02,
-                "constraint": 0.02,
-                "mechanism": 0.01,
-                "procedure": 0.01,
-            },
-            classifier_version="test-classifier",
-            tau_version="test-tau",
-        )
+        record = store.remember("Always validate trap handling before deployment.", now=now).record
 
         context = prepare_memory_context(
             store,
             "trap handling",
-            hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1']) for record in store.list_records(include_inactive=True)],
+            hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'])],
         )
 
-        assert context["items"][0]["content_types"] == ["trap"]
+        (item,) = context["items"]
+        # A label attaches later, by this digest of the exact stored text.
+        assert item["classifier_input_digest"] == input_digest(memory_input(record.content))
+        assert "content_types" not in item
     finally:
         store.close()
 

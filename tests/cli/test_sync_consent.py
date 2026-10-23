@@ -365,7 +365,6 @@ def test_connect_completes_a_real_import_under_the_nested_source_lock(
         return import_native_memory_sources(
             config,
             sources,
-            classifier=None,
         )
 
     with patch(
@@ -429,7 +428,7 @@ def test_connect_names_an_item_too_large_to_mirror_and_still_completes(
     config = _config(tmp_path)
 
     def import_with_a_skip(_config, sources):
-        report = import_native_memory_sources(config, sources, classifier=None)
+        report = import_native_memory_sources(config, sources)
         report.skipped.append(skipped)
         return report
 

@@ -167,16 +167,16 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
     with lease:
         busy, payload = invoke('remember', 'never admitted')
         assert busy.returncode != 0 and payload['retryable'] is True
-        assert (payload['code'], payload['schema_version']) == ('operation.admission_busy', 2)
+        assert (payload['code'], payload['schema_version']) == ('operation.admission_busy', 3)
     # Neither refusal is allowed to reach the erasure or memory writer.
     assert not (crash_home / 'erasure.enc').exists()
     assert not (crash_home / 'projects').exists()
 
 
 @pytest.mark.parametrize(('route', 'version'), [
-    ('add', 1), ('remember', 2), ('forget', 3),
-    ('memory reclassify', 1), ('memory revert', 1), ('status', 13), ('sources', 4), ('sync', 3),
-    ('remove', 2), ('doctor', 8), ('search', 8), ('memory backup', 2),
+    ('add', 1), ('remember', 3), ('forget', 3),
+    ('memory reclassify', 2), ('memory revert', 1), ('status', 13), ('sources', 4), ('sync', 3),
+    ('remove', 2), ('doctor', 7), ('search', 8), ('memory backup', 2),
     ('memory restore', 4), ('relocate', 1), ('memory send', 1), ('memory receive', 1),
 ])
 @pytest.mark.parametrize('failure', [RuntimeError('preflight failed'), KeyboardInterrupt()])

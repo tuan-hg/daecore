@@ -153,7 +153,7 @@ def effective_suspect(
     Classifier degradation is never copied into the operating record. An
     incident on an inactive provider cannot degrade a selected CPU profile.
     """
-    classifier_roles = (ModelRole.BULK_CLASSIFICATION, ModelRole.WRITE_CLASSIFICATION)
+    classifier_roles = (ModelRole.BULK_CLASSIFICATION,)
     scopes = {role.value for role in classifier_roles}
     markers = {
         scope: dict(marker)
