@@ -104,7 +104,7 @@ def poll_until(
 
 
 def published_index_chunks(outcome: runner.Outcome) -> int | None:
-    """Verify the served index count that `status --json` (schema 13) reports."""
+    """Verify the served index count reported by `status --json`."""
     if not outcome.ok:
         return None
     try:
@@ -121,9 +121,11 @@ def published_index_chunks(outcome: runner.Outcome) -> int | None:
     if not isinstance(data, dict) or type(data.get('generation')) is not int or data['generation'] <= 0:
         return None
     chunks = data.get('chunks')
+    # Update rehearsals still read the installed schema-13 predecessor.
+    # Schema 14 adds tool-failure details; this corpus-count contract is unchanged.
     if (
         type(payload.get("schema_version")) is int
-        and payload["schema_version"] == 13
+        and payload["schema_version"] in {13, 14}
         and payload.get("ok") is True
         and type(chunks) is int
         and chunks > 0

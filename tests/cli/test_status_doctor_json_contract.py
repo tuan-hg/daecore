@@ -26,7 +26,7 @@ def _status_args(**overrides):
     return Namespace(**values)
 
 
-def test_status_json_is_one_schema_thirteen_snapshot() -> None:
+def test_status_json_is_one_schema_fourteen_snapshot() -> None:
     snapshot = status_snapshot()
     with mock.patch(
         'daecore.cli.commands.status.build_status_snapshot',
@@ -39,7 +39,7 @@ def test_status_json_is_one_schema_thirteen_snapshot() -> None:
     expected = json.loads(json.dumps(time_utils.shown_times(snapshot.as_dict(), STATUS_TIMES, time_utils.calendar())))
     assert payload == {
         **expected,
-        "schema_version": 13,
+        "schema_version": 14,
         "ok": True,
     }
     assert payload['live_updates'] == {}
@@ -52,6 +52,24 @@ def test_status_json_is_one_schema_thirteen_snapshot() -> None:
         'settings',
     }
     assert payload['workspaces'] == []
+
+
+def test_status_json_includes_the_recorded_failure_reason(tmp_path) -> None:
+    from dataclasses import replace
+
+    from daecore.observability.event_log import append_event
+    from daecore.observability.usage import read_usage
+
+    assert append_event(tmp_path / 'mcp_events.jsonl', 'read_audit', 'warn',
+                        tool='inspect', outcome='error', code='rate_limited', duration_ms=6.2)
+    snapshot = replace(status_snapshot(), tool_usage=read_usage(tmp_path))
+    with mock.patch('daecore.cli.commands.status.build_status_snapshot', return_value=snapshot):
+        code, payload = _run_json(status_command.cmd_status, _status_args())
+    assert code == exit_codes.OK and payload['ok']  # A past failed call is not a current service failure.
+    recent = payload['tool_usage']['recent']
+    assert recent['calls'] == recent['errors'] == 1
+    assert recent['error_groups'] == [{'tool': 'inspect', 'code': 'rate_limited', 'calls': 1}]
+    assert recent['errors_omitted'] == 0
 
 
 def test_status_json_shows_its_times_in_local_time(monkeypatch) -> None:
@@ -126,7 +144,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 13,
+        "schema_version": 14,
     }
 
 

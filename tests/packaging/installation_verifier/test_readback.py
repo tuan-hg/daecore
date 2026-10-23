@@ -14,10 +14,12 @@ def _published_status():
     return {'schema_version': snapshot.schema_version, 'ok': True, **snapshot.as_dict()}
 
 
+@pytest.mark.parametrize('schema_version', [13, 14])
 @pytest.mark.parametrize('defect', [None, 'empty', 'boolean', 'missing', 'retained',
                                   'unavailable', 'error', 'generation', 'schema', 'old-schema', 'failed'])
-def test_only_a_positive_current_status_count_proves_publication(defect):
+def test_only_a_positive_supported_status_count_proves_publication(defect, schema_version):
     payload = _published_status()
+    payload['schema_version'] = schema_version
     corpus = payload['inventory']['corpus']
     if defect in ('empty', 'boolean'):
         corpus['data']['chunks'] = 0 if defect == 'empty' else True
@@ -30,9 +32,9 @@ def test_only_a_positive_current_status_count_proves_publication(defect):
     elif defect == 'generation':
         corpus['data']['generation'] = None
     elif defect == 'schema':
-        payload['schema_version'] += 1
+        payload['schema_version'] = 15
     elif defect == 'old-schema':
-        payload['schema_version'] -= 1
+        payload['schema_version'] = 12
     elif defect == 'failed':
         payload['ok'] = False
     outcome = runner.Outcome(('daecore', 'status', '--json'), 0, json.dumps(payload), '', 3.0)

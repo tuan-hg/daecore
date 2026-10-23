@@ -51,11 +51,42 @@ def test_usage_window_and_lifetime_are_distinct_and_unattributed_calls_stay_unkn
     })
     render_status(snapshot)
     ordinary = capsys.readouterr().out
-    assert '4 calls' in ordinary and 'last 24 hours' in ordinary and 'partial coverage' in ordinary
+    assert '4 recorded MCP calls' in ordinary and 'last 24 hours' in ordinary and 'partial coverage' in ordinary
     assert '100 calls' not in ordinary
     render_status(snapshot, verbose=True)
     detailed = capsys.readouterr().out
     assert '100 calls' in detailed and '2 ms avg.' in detailed and 'unknown' in detailed
+
+
+@pytest.mark.parametrize('errors', [0, 1, 2])
+@pytest.mark.parametrize('code', ['rate_limited', None])
+def test_failed_calls_are_a_historical_alert_with_the_reason(errors, code, capsys):
+    snapshot = replace(status_snapshot(), tool_usage={
+        'state': 'available',
+        'recent': {'calls': 3, 'tools': 2, 'complete_window': True, 'errors': errors,
+                   'error_groups': [{'tool': 'inspect', 'code': code, 'calls': errors}] if errors else [],
+                   'errors_omitted': 0},
+    })
+    render_status(snapshot)
+    text = ' '.join(capsys.readouterr().out.split())
+    assert ('Agent tool errors in the last 24 hours' in text) == bool(errors)
+    if errors:
+        assert f"{errors} failed call{'s' if errors != 1 else ''}" in text
+        assert f"inspect: {'rate limited' if code else 'reason not recorded'}" in text
+    assert 'fix: daecore doctor' not in text
+
+
+def test_failure_alert_discloses_details_omitted_from_the_bounded_summary(capsys):
+    snapshot = replace(status_snapshot(), tool_usage={
+        'state': 'available',
+        'recent': {'calls': 8, 'tools': 1, 'complete_window': True, 'errors': 8,
+                   'error_groups': [{'tool': 'inspect', 'code': 'timeout', 'calls': 6}],
+                   'errors_omitted': 2},
+    })
+    render_status(snapshot)
+    text = ' '.join(capsys.readouterr().out.split())
+    assert '8 failed calls' in text and 'inspect: timeout' in text
+    assert '2 more failed calls (details omitted)' in text
 
 
 def test_verbose_lists_the_busiest_first_and_the_newest_work_first(capsys):
@@ -168,7 +199,9 @@ def test_compact_state_preserves_exceptional_states(scope, runtime, daemon, expe
     assert 'runtime  up' not in rendered and 'scope  enabled' not in rendered
 
 
-@pytest.mark.parametrize(('calls', 'tools', 'expected'), [(0, 0, '0 calls'), (1, 1, '1 call'), (2, 2, '2 calls')])
+@pytest.mark.parametrize(('calls', 'tools', 'expected'), [
+    (0, 0, '0 recorded MCP calls'), (1, 1, '1 recorded MCP call'), (2, 2, '2 recorded MCP calls'),
+])
 def test_tool_use_grammar(calls, tools, expected):
     stream = io.StringIO()
     render_status(replace(status_snapshot(), tool_usage={

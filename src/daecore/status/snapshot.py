@@ -7,7 +7,7 @@ from typing import Any
 
 from daecore import exception_text, file_probe
 
-STATUS_SCHEMA_VERSION = 13
+STATUS_SCHEMA_VERSION = 14
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.

@@ -23,17 +23,19 @@ FILENAME = 'tool-usage.sqlite3'
 RECENT_LIMIT = 100_000
 _WINDOW = 86400
 _NAMES_PER_DIMENSION = 64
-_SCHEMA = '''
+_ERROR_GROUP_LIMIT = 5
+_SCHEMA_VERSION = 3
+_SCHEMA = f'''
 CREATE TABLE tracking (started REAL NOT NULL, evicted_through REAL);
 CREATE TABLE totals (
     dimension TEXT NOT NULL, name TEXT NOT NULL, calls INTEGER NOT NULL,
     duration_ms REAL NOT NULL, PRIMARY KEY (dimension, name)
 );
 CREATE TABLE recent (
-    id INTEGER PRIMARY KEY, at REAL NOT NULL, tool TEXT NOT NULL, duration_ms REAL NOT NULL, outcome TEXT
+    id INTEGER PRIMARY KEY, at REAL NOT NULL, tool TEXT NOT NULL, duration_ms REAL NOT NULL, outcome TEXT, code TEXT
 );
 CREATE INDEX recent_at ON recent(at);
-PRAGMA user_version = 2;
+PRAGMA user_version = {_SCHEMA_VERSION};
 '''
 # One writer connection per process: reopening the files on every call made
 # Windows rescan them, and WAL with NORMAL sync skips a disk flush per call.
@@ -125,7 +127,12 @@ def _record(conn: sqlite3.Connection, row: dict, duration: float) -> None:
                 if statement.strip():
                     conn.execute(statement)
             conn.execute('INSERT INTO tracking VALUES (?, NULL)', (now,))
-        elif version != 2:
+        elif version == 2:
+            # Preserve the installed counter's history. Earlier rows never
+            # retained a reason; NULL says so without replaying audit logs.
+            conn.execute('ALTER TABLE recent ADD COLUMN code TEXT')
+            conn.execute(f'PRAGMA user_version = {_SCHEMA_VERSION}')
+        elif version != _SCHEMA_VERSION:
             raise ValueError('unsupported usage schema')
         for dimension, raw in (('tool', row['tool']), ('outcome', row['outcome']),
                                ('agent', row.get('requester') or 'unknown')):
@@ -137,8 +144,9 @@ def _record(conn: sqlite3.Connection, row: dict, duration: float) -> None:
                 ON CONFLICT(dimension, name) DO UPDATE
                 SET calls = calls + 1, duration_ms = duration_ms + excluded.duration_ms''',
                          (dimension, name, duration))
-        cursor = conn.execute('INSERT INTO recent(at, tool, duration_ms, outcome) VALUES (?, ?, ?, ?)',
-                              (now, str(row['tool'])[:64], duration, str(row['outcome'])[:64]))
+        code = str(row['code'])[:64] if row.get('code') else None
+        cursor = conn.execute('INSERT INTO recent(at, tool, duration_ms, outcome, code) VALUES (?, ?, ?, ?, ?)',
+                              (now, str(row['tool'])[:64], duration, str(row['outcome'])[:64], code))
         expired = conn.execute('SELECT MAX(at) FROM recent WHERE at < ?', (now - _WINDOW,)).fetchone()[0]
         if expired is not None:
             # Expired rows only fall outside a window while the clock moves
@@ -174,7 +182,7 @@ def read_usage(home: Path) -> dict:
             conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             conn.execute('BEGIN')
             version = conn.execute('PRAGMA user_version').fetchone()[0]
-            if version != 2:
+            if version not in {2, _SCHEMA_VERSION}:
                 raise ValueError('unsupported usage schema')
             started, evicted = conn.execute('SELECT started, evicted_through FROM tracking').fetchone()
             totals = conn.execute('SELECT dimension, name, calls, duration_ms FROM totals ORDER BY dimension, name').fetchall()
@@ -187,6 +195,14 @@ def read_usage(home: Path) -> dict:
                 "SELECT duration_ms FROM recent WHERE tool = 'recall' AND at >= ? AND at <= ?", (now - _WINDOW, now)))
             errors = conn.execute("SELECT COUNT(*) FROM recent WHERE outcome = 'error' AND at >= ? AND at <= ?",
                                   (now - _WINDOW, now)).fetchone()[0]
+            # Status remains read-only before the first schema-3 writer runs.
+            # Both versions count the same rows; schema 2 has no saved reason.
+            code_column = 'code' if version == _SCHEMA_VERSION else 'NULL'
+            failures = conn.execute(
+                f'''SELECT tool, {code_column} AS reason, COUNT(*) AS calls FROM recent
+                    WHERE outcome = 'error' AND at >= ? AND at <= ?
+                    GROUP BY tool, reason ORDER BY calls DESC, tool, reason LIMIT ?''',
+                (now - _WINDOW, now, _ERROR_GROUP_LIMIT)).fetchall()
         groups = {dimension: [] for dimension in ('tool', 'outcome', 'agent')}
         for dimension, name, calls, elapsed in totals:
             if dimension not in groups or type(calls) is not int or calls < 1 or not math.isfinite(elapsed) or elapsed < 0:
@@ -203,7 +219,9 @@ def read_usage(home: Path) -> dict:
                        'last_call': {'at': last[0], 'tool': last[1]} if last else None,
                        'recall_ms': {'calls': len(recall), 'median': round(statistics.median(recall), 1),
                                      'slowest': round(recall[-1], 1)} if recall else None,
-                       'errors': errors},
+                       'errors': errors,
+                       'error_groups': [{'tool': tool, 'code': code, 'calls': calls} for tool, code, calls in failures],
+                       'errors_omitted': errors - sum(calls for _, _, calls in failures)},
             'all_time': {'calls': counts[0], 'duration_ms': round(sum(item['duration_ms'] for item in groups['tool']), 1),
                          **{'by_' + key: value for key, value in groups.items()}},
         }

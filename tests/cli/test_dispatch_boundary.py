@@ -175,7 +175,7 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
 
 @pytest.mark.parametrize(('route', 'version'), [
     ('add', 1), ('remember', 3), ('forget', 3),
-    ('memory reclassify', 2), ('memory revert', 1), ('status', 13), ('sources', 4), ('sync', 3),
+    ('memory reclassify', 2), ('memory revert', 1), ('status', 14), ('sources', 4), ('sync', 3),
     ('remove', 2), ('doctor', 8), ('search', 8), ('memory backup', 2),
     ('memory restore', 4), ('relocate', 1), ('memory send', 1), ('memory receive', 1),
 ])

@@ -1063,7 +1063,7 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
                 '"excerpt":"promotaris"}]}'
                 if args[:4] == ('search', 'promotaris', '--type', 'memory')
                 else json.dumps({
-                    'schema_version': 13, 'ok': True,
+                    'schema_version': 14, 'ok': True,
                     'inventory': {'corpus': {'state': 'available', 'error': None,
                                             'data': {'generation': 1, 'chunks': 1}}},
                     'daemon': {
@@ -1195,7 +1195,7 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
                       or (defect == 'profile_failed' and args == ('setup', '--accelerator', 'cpu')))
             output = {
                 ('status', '--json'): json.dumps({
-                    'schema_version': 13, 'ok': True,
+                    'schema_version': 14, 'ok': True,
                     'inventory': {'corpus': {'state': 'available', 'error': None,
                                             'data': {'generation': 1, 'chunks': 1}}},
                     'daemon': {'state': 'running', 'recall_ready': True, 'attachments': {'keep_running': True}},

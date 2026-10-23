@@ -42,6 +42,12 @@ def _group(
 
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
+        kind='persisted-schema', compatibility='current-with-v2-bootstrap', disposition='current',
+        test_owner='tests/observability/test_usage.py', rows={
+            'src/daecore/observability/usage.py:_SCHEMA_VERSION': 'observability.tool-usage',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/indexing/test_document_extraction.py', rows={
             'src/daecore/document_extraction/result.py:EXTRACTION_CONTRACT_VERSION': 'documents.extraction',
@@ -790,7 +796,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/status/resources.py:writer:schema=1': 1,
     }),
     **_literal_group(disposition='query-surfaces', test_owner='tests/observability/test_usage.py', rows={
-        'src/daecore/observability/usage.py:reader:version=2': 2,
+        'src/daecore/observability/usage.py:reader:version=2': 1,
     }),
     **_literal_group(disposition='query-surfaces', rows={
         'src/daecore/server/return_credit.py:writer:schema_version=1': 1,

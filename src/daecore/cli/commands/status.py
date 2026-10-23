@@ -209,7 +209,7 @@ def _agent_rows(snapshot, dot):
     last = recent.get('last_call')
     rows.append(('last call', f"{term.format_ago(usage['observed_at'] - last['at'])} {dot} {last['tool']}"
                  if last else 'none recorded'))
-    calls = (f"{term.count(recent['calls'], 'call')} {dot} "
+    calls = (f"{term.count(recent['calls'], 'recorded MCP call')} {dot} "
              f"{recent['tools']:,} of {term.count(len(MCP_ENTRYPOINT_OPERATION_TYPES), 'tool')}")
     rows.append(('last 24 hours', calls + ('' if recent['complete_window'] else ' (partial coverage)')))
     return rows
@@ -362,7 +362,13 @@ def render_status(snapshot, *, verbose=False, stream=None):
     errors = snapshot.tool_usage.get('recent', {}).get('errors') if snapshot.tool_usage.get('state') == 'available' else None
     if errors:
         term.step('warn', 'Agent tool errors in the last 24 hours', detail=term.count(errors, 'failed call'), stream=stream)
-        term.fix_hint('daecore doctor', stream=stream)
+        for failure in snapshot.tool_usage['recent']['error_groups']:
+            reason = failure['code'].replace('_', ' ') if failure['code'] else 'reason not recorded'
+            term.paragraph(f"{failure['tool']}: {reason} {dot} {term.count(failure['calls'], 'call')}",
+                           indent=4, stream=stream)
+        omitted = snapshot.tool_usage['recent']['errors_omitted']
+        if omitted:
+            term.paragraph(f"{term.count(omitted, 'more failed call')} (details omitted)", indent=4, stream=stream)
     if snapshot.models:
         labels = {'embedder': 'Embedding', 'reranker': 'Reranking', 'classifier': 'Classification'}
         rows = []
