@@ -1023,12 +1023,16 @@ def _managed_baseline(tmp_path, monkeypatch, *, payload='d' * 64, fingerprint='f
     return managed
 
 
-@pytest.mark.parametrize('accelerator', ['cpu', 'cuda'])
+@pytest.mark.parametrize('accelerator', ['cpu', 'cuda', 'vulkan'])
 def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     tmp_path,
     monkeypatch,
     accelerator,
 ) -> None:
+    from daecore.cli.parser import build_parser
+    from daecore.setup.cli import parse_args as parse_setup
+
+    parser = build_parser()
     calls = []
     unpinned = []
     rows = []
@@ -1047,6 +1051,10 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
             return runner.Outcome(command=('python',), returncode=0, stdout='', stderr='', duration_ms=1.0)
 
         def run(self, *args, **kwargs):
+            if args[0] == 'setup':
+                parse_setup(list(args[1:]))
+            elif args[0] == 'update':
+                parser.parse_args(list(args))
             calls.append(args)
             if not kwargs.get('pin_dependencies', True):
                 unpinned.append(args)
@@ -1091,12 +1099,11 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
             rows.append((name, fields))
 
         def active_runtime_python(self):
-            return managed if ('update', '--source', str(tmp_path / 'source'), *provider) in calls else None
+            return managed if ('update', '--source', str(tmp_path / 'source')) in calls else None
 
         def retain_for_diagnosis(self, *_args, **_kwargs):
             pytest.fail('a complete baseline must not retain diagnosis state')
 
-    provider = ('--accelerator', accelerator) if accelerator != 'cpu' else ()
     monkeypatch.setattr(
         scenarios,
         '_port_settles',
@@ -1109,14 +1116,14 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     ) == managed
     # The predecessor's setup takes an accelerator or hosts, not both.
     assert calls[0] == ('key_custody',)
-    assert calls[1] == ('setup', '--accelerator', 'cpu')
+    assert calls[1] == ('setup', '--accelerator', accelerator)
     assert calls[2] == ('setup', '--yes', '--host', 'codex', '--skip', 'refresh', '--skip', 'doctor')
     # Only the profile change reinstalls installed bytes by path; every
     # update still resolves the dependency through the pin.
     assert unpinned == [calls[1]]
     # Every baseline, not only an accelerated one, updates itself into a
     # managed runtime before any state exists.
-    assert calls[3] == ('update', '--source', str(tmp_path / 'source'), *provider)
+    assert calls[3] == ('update', '--source', str(tmp_path / 'source'))
     assert calls[4] == ('add', str(tmp_path), '--yes')
     assert calls[5] == ('remember', 'The promotaris marker must survive installed-runtime promotion.')
     assert calls[6] == ('refresh',)
@@ -1227,7 +1234,7 @@ def test_the_baseline_must_serve_from_a_managed_runtime_with_its_payload(tmp_pat
         assert name == 'baseline_daemon_running_for_update'
     elif defect == 'profile_failed':
         # Nothing else runs in a predecessor that could not prepare its runtime.
-        assert name == 'baseline_cpu_profile'
+        assert name == 'baseline_execution_profile'
         assert calls == [('key_custody',), ('setup', '--accelerator', 'cpu')]
     else:
         # Nothing is seeded into a predecessor that is not the managed baseline.

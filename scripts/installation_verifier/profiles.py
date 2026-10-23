@@ -52,7 +52,7 @@ _PROFILES = {
             "baseline_matches_installed_runtime",
             "baseline_update_capability",
             "baseline_key_custody",
-            "baseline_cpu_profile",
+            "baseline_execution_profile",
             "baseline_host_setup",
             # The predecessor moves into a managed runtime, as installed.
             "baseline_managed_runtime",

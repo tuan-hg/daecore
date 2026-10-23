@@ -216,7 +216,7 @@ its own sealed source archive, so it runs as a managed runtime that
 **Prepare a valid predecessor.**
 
 The sandbox predecessor completes workspace and index setup through its
-public `setup` (the CPU profile first, then the Codex host) and `add`
+public `setup` (the requested execution profile first, then the Codex host) and `add`
 commands. It must already use pinned daemon connections; an older predecessor stops before the update. It proves a readable
 served index before update, so the gate never manufactures an invalid
 baseline and blames the candidate for refusing it.

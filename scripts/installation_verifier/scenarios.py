@@ -818,8 +818,8 @@ def _seed_update_baseline(
 
     Returns the predecessor's managed runtime interpreter, or ``None`` when
     the predecessor could not be established. Its setup takes an accelerator
-    or hosts in one call, not both, so the CPU profile is set first, as the
-    release lifecycle does.
+    or hosts in one call, not both, so prepare the requested execution profile
+    before connecting the host. Update preserves that profile.
     """
     runner.workspace_seed(drive.box.workspace)
     # Reconstruct an initialized predecessor before a profile transaction can
@@ -843,8 +843,9 @@ def _seed_update_baseline(
     # the installed wheels and reinstalls them by path, checking every file
     # against the installed one, so the pin adds nothing here and would name a
     # second file for the same package, which the installer refuses.
-    profiled = drive.run('setup', '--accelerator', 'cpu', timeout=2400, pin_dependencies=False)
-    drive.step('baseline_cpu_profile', profiled, proof='the predecessor prepared and verified its CPU runtime')
+    profiled = drive.run('setup', '--accelerator', accelerator, timeout=2400, pin_dependencies=False)
+    drive.step('baseline_execution_profile', profiled,
+               proof=f'the predecessor prepared and verified its {accelerator} runtime')
     if not profiled.ok:
         return None
     installed = drive.run(
@@ -879,8 +880,7 @@ def _seed_update_baseline(
             detail=f'the baseline source could not be frozen: {type(exc).__name__}',
         )
         return None
-    provider = ('--accelerator', accelerator) if accelerator != 'cpu' else ()
-    activated = drive.run('update', '--source', str(source), *provider, timeout=3600)
+    activated = drive.run('update', '--source', str(source), timeout=3600)
     managed = drive.active_runtime_python() if activated.ok else None
     managed_payload = _installed_payload_identity(managed)
     # The seed's files, compiled core included, were compared with the
