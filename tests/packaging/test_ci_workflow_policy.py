@@ -186,6 +186,19 @@ def test_artifacts_are_built_only_by_the_canonical_builder(test_workflow, publis
     assert not offenders, offenders
 
 
+def test_verification_artifacts_expire_after_the_job_handoff(test_workflow, core_build_workflow):
+    assert test_workflow['jobs']['native']['with']['artifact-retention-days'] == 1
+    uploads = [step for _, step in _steps(test_workflow)
+               if 'actions/upload-artifact@' in step.get('uses', '')]
+    assert uploads and all(step['with']['retention-days'] == 1 for step in uploads)
+    option = core_build_workflow['on']['workflow_call']['inputs']['artifact-retention-days']
+    assert option['type'] == 'number' and option['default'] == 0
+    native_uploads = [step for _, step in _steps(core_build_workflow)
+                      if 'actions/upload-artifact@' in step.get('uses', '')]
+    assert native_uploads and all(step['with']['retention-days'] == '${{ inputs.artifact-retention-days || 0 }}'
+                                  for step in native_uploads)
+
+
 def test_every_downloaded_custody_bundle_is_verified_before_use(test_workflow, publish_workflow) -> None:
     for workflow, job_name in (
         (test_workflow, 'wheel'),

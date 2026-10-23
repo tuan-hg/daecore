@@ -770,7 +770,7 @@ class _Snapshot:
             index_state = [self.searcher.resolved_db_path, metadata.get_meta(self.searcher.conn, 'rebuild_nonce'),
                            index_revision]
         reads_store = wants_memory or self.contract is not None
-        present = reads_store and memory_backend is not None and memory_backend.store_path.exists()
+        present = reads_store and memory_backend is not None and file_probe.path_exists(memory_backend.store_path)
         self.reader = None
         try:
             if present:
@@ -828,7 +828,7 @@ class _Snapshot:
         from daecore.inference.roles.classifier import current_contract
 
         if current_contract() != self.contract or access_binding(self._policy_snapshot()) != self._access or (
-            (self._memory_backend is not None and self._memory_backend.store_path.exists()) != self._present
+            (self._memory_backend is not None and file_probe.path_exists(self._memory_backend.store_path)) != self._present
         ):
             raise PageError('cursor_stale', 'metadata or access changed; restart without a cursor')
 

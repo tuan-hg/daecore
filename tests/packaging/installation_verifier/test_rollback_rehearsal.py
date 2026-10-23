@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -424,28 +425,39 @@ def test_the_result_wait_reads_the_journal_before_the_lock(tmp_path):
     assert wait() == {'reached': True, 'ended': True}
 
 
+@contextmanager
+def _waiting_process(command, *, env=None):
+    """Keep a real helper alive until its input closes, independent of scan time."""
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, env=env)
+    try:
+        yield process
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=10)
+        process.stdin.close()
+
+
 def test_the_quiet_wait_counts_every_process_inside_the_sandbox(tmp_path):
     box, neighbour = tmp_path / 'box', tmp_path / 'box-neighbour'
     box.mkdir()
     neighbour.mkdir()
-    sleeper = 'import sys, time; time.sleep(float(sys.argv[1]))'
-    inside = subprocess.Popen([sys.executable, '-c', sleeper, '4', str(box / 'relay.py')])
-    # A sibling sharing the sandbox's name only as a prefix is not inside it.
-    beside = subprocess.Popen([sys.executable, '-c', sleeper, '60', str(neighbour / 'relay.py')])
+    waiter = 'import sys; sys.stdin.buffer.read()'
 
     def quiet(seconds):
         script = scenarios._SANDBOX_QUIET.format(root=str(box), seconds=seconds)
         ran = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, check=True)
         return json.loads(ran.stdout)
 
-    try:
+    # A sibling sharing the sandbox's name only as a prefix is not inside it.
+    with _waiting_process([sys.executable, '-c', waiter, str(box / 'relay.py')]) as inside, \
+            _waiting_process([sys.executable, '-c', waiter, str(neighbour / 'relay.py')]) as beside:
         assert quiet(0)['processes']
+        inside.stdin.close()
+        inside.wait(timeout=10)
+        assert beside.poll() is None
         assert quiet(30) == {'quiet': True, 'processes': []}
-    finally:
-        inside.kill()
-        beside.kill()
-        inside.wait()
-        beside.wait()
+        assert beside.poll() is None
 
 
 def test_the_quiet_wait_sees_a_spawn_by_its_launcher_variable(tmp_path):
@@ -454,16 +466,12 @@ def test_the_quiet_wait_sees_a_spawn_by_its_launcher_variable(tmp_path):
     # The package starts its daemon with the base interpreter; only this
     # variable names the sandbox runtime, never the arguments.
     waiting = (
-        [os.environ['COMSPEC'], '/c', 'ping -n 6 127.0.0.1 > NUL'] if os.name == 'nt' else ['sleep', '5']
+        [os.environ['COMSPEC'], '/c', 'set /p DAECORE_TEST_WAIT='] if os.name == 'nt' else ['cat']
     )
-    spawn = subprocess.Popen(waiting, env={**os.environ, '__PYVENV_LAUNCHER__': str(box / 'python.exe')})
-    try:
+    with _waiting_process(waiting, env={**os.environ, '__PYVENV_LAUNCHER__': str(box / 'python.exe')}):
         script = scenarios._SANDBOX_QUIET.format(root=str(box), seconds=0)
         ran = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, check=True)
         assert json.loads(ran.stdout)['processes']
-    finally:
-        spawn.kill()
-        spawn.wait()
 
 
 def test_one_empty_scan_never_counts_as_quiet(tmp_path):

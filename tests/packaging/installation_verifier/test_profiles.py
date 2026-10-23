@@ -1731,7 +1731,6 @@ class _QuickDrive:
             ("search", "--inspect", memory.id, "--json"): json.dumps({
                 "ok": True, 'inspection': inspect_evidence(memory.id, store=SimpleNamespace(
                     get=lambda _id: memory, subject_events_for_record=lambda _id: [],
-                    backend=SimpleNamespace(has_pending_classification=lambda _id: False),
                     predecessors_of=lambda _id: [],
                 )),
             }),

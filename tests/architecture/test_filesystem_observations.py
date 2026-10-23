@@ -15,7 +15,7 @@ from tests.architecture import _census
 SAFETY_OWNERS = (
     'backup/', 'storage/', 'transfer/', 'assurance/integrity/', 'assurance/intent.py', 'assurance/campaign.py',
     'assurance_runtime/authority.py', 'config/application.py', 'config/loader.py',
-    'memory/canonical/', 'memory/store.py', 'memory/forget.py', 'memory/facet_restamp.py',
+    'memory/canonical/', 'memory/store.py', 'memory/forget.py',
     'memory/native_import/discovery.py', 'memory/assurance_provider.py',
     'operations/rollback_snapshot.py', 'security/key_material/', 'security/posture.py',
     'workspace/registry.py', 'workspace/recovery.py', 'workspace/reattach.py', 'workspace/intake.py',

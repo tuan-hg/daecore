@@ -142,6 +142,12 @@ full suite is the developer's gate above and never runs in CI.
 `ci-gate` is the one aggregator; a branch rule that requires anything should
 require only that name.
 
+Per-push verification retains its native wheels, source distribution and rehearsal
+custody bundle for one day. These artifacts pass exact build bytes between jobs;
+they are not a long-term release archive. Direct native builds and release callers
+keep the repository's default retention unless they request an override. Published
+package assets and release-custody retention in the release workflow are unchanged.
+
 ### Explicit test launches
 
 Ordinary runs ignore the weak-key and crashpoint controls, including wheels

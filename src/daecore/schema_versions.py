@@ -1,9 +1,10 @@
 """Persistent payload-schema versions shared across package boundaries."""
 
-# Index schema 28 drops every classifier label column from passages and their
+# Index schema 29 drops every classifier label column from passages and their
 # parents. Each row carries the fingerprint of the text the classifier reads for
 # it instead: its logical section's for corpus rows, the record body's for memory
 # projections. Labels live in the canonical store's label table.
+# Index schema 28 refreshed written-id links and citation resolution.
 # Index schema 27 added native-document extraction provenance to indexed files.
 # Source format, provider, omissions and source locations remain separate from
 # the normalized text projection. It is an index rebuild, not a memory conversion.
@@ -34,7 +35,7 @@
 # value in its manifest and the destination refuses any other before a member
 # is decoded.
 
-INDEX_SCHEMA_VERSION = 28
+INDEX_SCHEMA_VERSION = 29
 MEMORY_SCHEMA_VERSION = 15
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

@@ -278,11 +278,12 @@ def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(serv
     assert replay['referrers']['more'] is False
 
 
-def test_correction_reports_unprojected_classification_as_pending_referrers(served):
+def test_correction_reports_unpublished_memory_as_pending_referrers(served):
     tools, _base, store = served
     target = store.remember('The old installer constraint.').record
     source = store.remember(f'The new installer note refers to {target.id}.').record
-    assert store.backend.has_pending_classification(source.id)
+    assert any(item.record_id == source.id and item.op == 'upsert'
+               for item in store.backend.pending_projection())
     result = shown_packet(tools['supersede_memory'](
         id=target.id, correction_reason='The constraint no longer applies.', model='test-model'))
     assert result['ok'], result
