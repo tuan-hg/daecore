@@ -5,6 +5,9 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
+from functools import partial
+from multiprocessing import get_context
 from types import SimpleNamespace
 
 import pytest
@@ -151,9 +154,11 @@ def _crash_after_ready(connection) -> None:
     os._exit(37)
 
 
-def _hang_after_ready(connection) -> None:
+def _hang_after_ready(connection, *, started=None) -> None:
     connection.send({"schema": worker._PROTOCOL_SCHEMA, "kind": "ready"})
     connection.recv()
+    if started is not None:
+        started.set()
     time.sleep(60.0)
 
 
@@ -869,20 +874,50 @@ def test_caller_expiry_preserves_started_work_and_other_resident_sessions():
         client.shutdown()
 
 
+@contextmanager
+def _expire_caller_after(monkeypatch, started):
+    """Control caller wait expiry without racing queue or process scheduling."""
+    requester, wait = threading.current_thread(), threading.Event.wait
+
+    def expire_started_wait(event, timeout=None):
+        if threading.current_thread() is requester and timeout is not None and event is not started:
+            assert started.wait(5), 'operation never reached the expiry boundary'
+            return False
+        return wait(event, timeout)
+
+    with monkeypatch.context() as clock:
+        clock.setattr(threading.Event, 'wait', expire_started_wait)
+        yield
+
+
 @pytest.mark.parametrize('frozen', [False, True])
-def test_detached_native_stall_still_retires_worker_and_allows_recovery(caplog, frozen):
+def test_detached_native_stall_still_retires_worker_and_allows_recovery(caplog, monkeypatch, frozen):
     from daecore import read_posture
     from daecore.inference.execution import inference_request
 
-    client = worker._WorkerClient(worker_main=_hang_after_ready, start_timeout_sec=5.)
+    started = get_context('spawn').Event()
+    deadlines = []
+
+    def native_timer(seconds, expire):
+        deadlines.append(expire)
+        return SimpleNamespace(start=lambda: None, cancel=lambda: None)
+
+    client = worker._WorkerClient(worker_main=partial(_hang_after_ready, started=started), start_timeout_sec=5.)
     try:
         client._start_locked(deadline=time.perf_counter() + 5)
         process, generation = client._process, client.generation
-        with read_posture.bind(object() if frozen else None), inference_request(deadline=time.perf_counter() + .55):
+        with _expire_caller_after(monkeypatch, started), monkeypatch.context() as clock, \
+                read_posture.bind(object() if frozen else None), \
+                inference_request(deadline=time.perf_counter() + 5):
+            # Fire the native deadline only after the caller has detached.
+            # Elapsed watchdog timing has its own native-hang test above.
+            clock.setattr(threading, 'Timer', native_timer)
             with pytest.raises(worker.AcceleratorError, match='request deadline'):
-                client.request('run_session', {}, timeout_sec=.3, start=False)
+                client.request('run_session', {}, timeout_sec=30., start=False)
         assert process.is_alive()
+        assert len(deadlines) == 1
         client._worker_main = _echo_after_ready
+        deadlines[0]()
         result, current = client.request('recovered', {}, timeout_sec=2., start=True)
         assert result == 'recovered' and current > generation
         assert not process.is_alive() and client._process.pid != process.pid
@@ -896,25 +931,28 @@ def test_startup_exhaustion_does_not_send_work_or_kill_a_ready_worker(monkeypatc
 
     client = worker._WorkerClient(worker_main=_echo_after_ready, start_timeout_sec=5.)
     start = client._start_locked
-    ready = threading.Event()
+    ready, resume = threading.Event(), threading.Event()
 
     def late_ready(**kwargs):
         start(deadline=time.perf_counter() + 5)
         ready.set()
-        time.sleep(.1)
+        assert resume.wait(5), 'caller did not release completed startup'
 
     monkeypatch.setattr(client, '_start_locked', late_ready)
     try:
-        with inference_request(deadline=time.perf_counter() + .55):
+        with _expire_caller_after(monkeypatch, ready), inference_request(deadline=time.perf_counter() + 5):
             with pytest.raises(worker.AcceleratorError) as caught:
                 client.request('not-sent', {}, timeout_sec=2., start=True)
         assert caught.value.code == 'gpu_request_deadline'
-        assert ready.wait(5)
+        assert ready.is_set()
         assert client._request_id == 0 and client._process.is_alive()
         process = client._process
+        resume.set()
         assert client.request('next', {}, timeout_sec=5., start=False)[0] == 'next'
+        assert client._request_id == 1, 'the abandoned operation must never be sent'
         assert client._process is process
     finally:
+        resume.set()
         client.shutdown()
 
 
