@@ -421,14 +421,14 @@ def test_one_unreadable_file_does_not_block_another_files_withdrawal(
         cfg, [source], classifier=None, reconciliation=_reconciliation(1),
     )
     removed.unlink()
-    original_is_file = Path.is_file
+    original_stat = Path.stat
 
-    def guarded_is_file(path):
+    def guarded_stat(path, *args, **kwargs):
         if path == blocked:
             raise OSError('access denied')
-        return original_is_file(path)
+        return original_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, 'is_file', guarded_is_file)
+    monkeypatch.setattr(Path, 'stat', guarded_stat)
     refreshed = discover_native_memory_sources(fake_home, include_empty=True)[0]
     report = import_native_memory_sources(
         cfg,

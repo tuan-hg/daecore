@@ -6,7 +6,7 @@ import dataclasses
 import sys
 from pathlib import Path
 
-from daecore import envconf, term
+from daecore import envconf, file_probe, term
 from daecore.config import Config
 from daecore.retrieval import delta, workspace_resolution
 from daecore.retrieval.build import discovery
@@ -94,7 +94,7 @@ def _apply_inventory_delta(
     abs_path = Path(effective_config.repo_root) / normalized
     delta_config = effective_config
     refresh_discovered_admission = False
-    if abs_path.is_file():
+    if file_probe.path_is_file(abs_path):
         match = delta.matching_source(effective_config, abs_path)
         if match is not None and match[0].origin == "discovered":
             delta_config = build_ingest.reconcile_discovered_admission(

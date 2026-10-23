@@ -25,9 +25,11 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 
 def suppress_windows_error_dialogs() -> None:
@@ -53,7 +55,43 @@ suppress_windows_error_dialogs()
 # is a stable handoff point, not a second Daecore runtime; this integer lets the
 # managed runtime verify that the handoff logic understands its current
 # protocol without importing the full package from the seed.
-LAUNCHER_PROTOCOL_VERSION = 5
+LAUNCHER_PROTOCOL_VERSION = 6
+
+# BEGIN GENERATED FILESYSTEM OBSERVATION
+def path_stat(path: str | os.PathLike, *, follow_symlinks: bool = True) -> os.stat_result | None:
+    """Inspect a path, returning None only when the OS confirms it is missing."""
+    try:
+        return Path(path).stat(follow_symlinks=follow_symlinks)
+    except FileNotFoundError:
+        return None
+
+def path_exists(path: str | os.PathLike, *, follow_symlinks: bool = True) -> bool:
+    """Test presence; non-following probes count a dangling link as present."""
+    return path_stat(path, follow_symlinks=follow_symlinks) is not None
+
+def path_is_file(path: str | os.PathLike, *, follow_symlinks: bool = True) -> bool:
+    """Test regular-file type without suppressing inspection errors."""
+    info = path_stat(path, follow_symlinks=follow_symlinks)
+    return info is not None and stat.S_ISREG(info.st_mode)
+
+def path_is_dir(path: str | os.PathLike, *, follow_symlinks: bool = True) -> bool:
+    """Test directory type without suppressing inspection errors."""
+    info = path_stat(path, follow_symlinks=follow_symlinks)
+    return info is not None and stat.S_ISDIR(info.st_mode)
+
+def path_is_symlink(path: str | os.PathLike) -> bool:
+    """Inspect the directory entry itself; an unreadable link is not a plain file."""
+    info = path_stat(path, follow_symlinks=False)
+    return info is not None and stat.S_ISLNK(info.st_mode)
+
+file_probe = SimpleNamespace(
+    path_stat=path_stat,
+    path_exists=path_exists,
+    path_is_file=path_is_file,
+    path_is_dir=path_is_dir,
+    path_is_symlink=path_is_symlink,
+)
+# END GENERATED FILESYSTEM OBSERVATION
 
 # BEGIN GENERATED HANDOFF ENVIRONMENT
 HANDOFF_ENV_VARS = frozenset({
@@ -125,9 +163,9 @@ def seed_manager(venv: Path) -> str | None:
     try:
         pipx = venv / 'pipx_metadata.json'
         uv = venv / 'uv-receipt.toml'
-        if pipx.exists() == uv.exists():
+        if file_probe.path_exists(pipx) == file_probe.path_exists(uv):
             return None
-        if pipx.exists():
+        if file_probe.path_exists(pipx):
             apps = json.loads(pipx.read_text(encoding='utf-8'))['main_package']['apps']
             return 'pipx' if isinstance(apps, list) and any(
                 isinstance(app, str) and app.lower() in {'daecore', 'daecore.exe'}
@@ -183,10 +221,10 @@ def _resolve_pointer(link: Path) -> Path | None:
     parent; text markers must contain an absolute path.
     """
     try:
-        if link.is_symlink():
+        if file_probe.path_is_symlink(link):
             target = Path(os.readlink(link))
             return target if target.is_absolute() else link.parent / target
-        if link.is_file():
+        if file_probe.path_is_file(link):
             text = link.read_text(encoding="utf-8").strip()
             target = Path(text) if text else None
             return target if target is not None and target.is_absolute() else None
@@ -205,7 +243,7 @@ def _installed_sites(root: Path) -> list[Path]:
             continue
         sites.extend(
             path / "site-packages" for path in sorted(children)
-            if path.name.startswith("python") and path.is_dir()
+            if path.name.startswith("python") and file_probe.path_is_dir(path)
         )
     return sites
 
@@ -217,7 +255,7 @@ def installed_package_root(runtime_root: Path) -> Path | None:
         root = Path(runtime_root).expanduser().resolve()
         sites = list(dict.fromkeys(
             site.resolve() for site in _installed_sites(root)
-            if (site / "daecore" / "__init__.py").is_file()
+            if file_probe.path_is_file(site / 'daecore' / '__init__.py')
         ))
         if len(sites) != 1:
             return None
@@ -236,7 +274,7 @@ def installed_distribution_evidence(runtime_root: Path) -> tuple[Path, str, str]
     try:
         dist_dirs = [
             path for path in package_root.parent.iterdir()
-            if path.name.startswith("daecore-") and path.name.endswith(".dist-info") and path.is_dir()
+            if path.name.startswith("daecore-") and path.name.endswith(".dist-info") and file_probe.path_is_dir(path)
         ]
         if len(dist_dirs) != 1 or not dist_dirs[0].resolve().is_relative_to(runtime_root.resolve()):
             return None
@@ -257,6 +295,7 @@ def installed_distribution_evidence(runtime_root: Path) -> tuple[Path, str, str]
     return package_root, version, record
 
 
+# BEGIN GENERATED BASE INTERPRETER
 def venv_base_python(runtime_root: Path) -> Path | None:
     """Read the venv's base interpreter without executing a redirector."""
     try:
@@ -274,13 +313,14 @@ def venv_base_python(runtime_root: Path) -> Path | None:
         names = ('python.exe',) if os.name == 'nt' else (*versioned, 'python', 'python3')
         for name in names:
             candidate = home / name
-            if candidate.is_file():
+            if file_probe.path_is_file(candidate):
                 base = candidate.resolve()
-                if not (base.parent / 'pyvenv.cfg').exists() and not (base.parent.parent / 'pyvenv.cfg').exists():
+                if not file_probe.path_exists(base.parent / 'pyvenv.cfg') and not file_probe.path_exists(base.parent.parent / 'pyvenv.cfg'):
                     return base
     except (OSError, ValueError, RuntimeError, UnicodeError):
         pass
     return None
+# END GENERATED BASE INTERPRETER
 
 
 def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
@@ -302,13 +342,13 @@ def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
             return "target is not an immediate managed runtime child"
         if resolved.name.endswith(".gc-tmp"):
             return "target is a retired runtime"
-        if not resolved.is_dir():
+        if not file_probe.path_is_dir(resolved):
             return "target directory is missing"
         binaries = (
             ("Scripts/python.exe", "Scripts/daecore.exe", "Scripts/daecore-mcp.exe")
             if os.name == "nt" else ("bin/python", "bin/daecore", "bin/daecore-mcp")
         )
-        missing = [name for name in binaries if not (resolved / name).is_file()]
+        missing = [name for name in binaries if not file_probe.path_is_file(resolved / name)]
         if missing:
             return "missing " + ", ".join(missing)
         if venv_base_python(resolved) is None:
@@ -515,7 +555,7 @@ def _seed_reinstalled_after_evidence(seed: Path, evidence_mtime: int | None) -> 
                 continue
             distributions.extend(
                 path for path in children if path.name.startswith("daecore-")
-                and path.name.endswith(".dist-info") and path.is_dir()
+                and path.name.endswith(".dist-info") and file_probe.path_is_dir(path)
             )
         if len(distributions) != 1 or not distributions[0].resolve().is_relative_to(seed.resolve()):
             return False

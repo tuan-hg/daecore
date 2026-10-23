@@ -9,7 +9,7 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import dataclass, field, fields, replace
 from typing import Any, Literal, NotRequired, TypedDict
 
-from daecore import read_posture
+from daecore import file_probe, read_posture
 from daecore.documents.excerpts import unframed_text
 from daecore.memory.canonical.query_projection import (
     padded_time_sql,
@@ -762,7 +762,7 @@ class _Snapshot:
             ))
             index_state = [self.searcher.resolved_db_path, metadata.get_meta(self.searcher.conn, 'rebuild_nonce'),
                            index_revision]
-        present = wants_memory and memory_backend is not None and memory_backend.store_path.exists()
+        present = wants_memory and memory_backend is not None and file_probe.path_exists(memory_backend.store_path)
         self.reader = stack.enter_context(memory_backend.query_snapshot()) if present else None
         if not present and wants_memory:
             self.degradations.append('memory_store_unavailable')
@@ -802,7 +802,7 @@ class _Snapshot:
 
     def recheck(self) -> None:
         if access_binding(self._policy_snapshot()) != self._access or (
-            (self._memory_backend is not None and self._memory_backend.store_path.exists()) != self._present
+            (self._memory_backend is not None and file_probe.path_exists(self._memory_backend.store_path)) != self._present
         ):
             raise PageError('cursor_stale', 'metadata or access changed; restart without a cursor')
 

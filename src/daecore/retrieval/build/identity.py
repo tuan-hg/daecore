@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.file_hash import sha256_file
 from daecore.retrieval.build.contract import (
     BUILD_STATE_VERSION,
@@ -122,12 +123,12 @@ def _bundle_artifacts(root: Path) -> tuple[ArtifactDigest, ...]:
     semantic identity between a build and the next scoped-rebuild gate over
     byte-identical model artifacts — collapsing every scoped update into a
     full rebuild."""
-    if not root.is_dir():
+    if not file_probe.path_is_dir(root):
         raise ValueError(f"model bundle is not a directory: {root}")
     return tuple(
         ArtifactDigest(path.relative_to(root).as_posix(), sha256_file(path))
-        for path in sorted(root.rglob("*"))
-        if path.is_file()
+        for path in sorted(file_probe.path_rglob(root, "*"))
+        if file_probe.path_is_file(path)
         and ".tmp." not in path.name
         and not path.name.startswith(".daecore-")
     )
@@ -183,7 +184,7 @@ def stage_passage_tokenizer(
 
     if embedder_bundle_path is not None:
         tokenizer = Path(embedder_bundle_path) / "tokenizer.json"
-        if not tokenizer.is_file():
+        if not file_probe.path_is_file(tokenizer):
             raise ValueError(f"embedder bundle has no tokenizer.json: {embedder_bundle_path}")
         return tokenizer
     raise ValueError(

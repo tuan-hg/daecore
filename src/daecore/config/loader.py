@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.config.schema import (
     DEFAULT_EMBED_MODEL,
     DEFAULT_RERANKER_MODEL,
@@ -146,11 +147,11 @@ def _installation_is_established() -> bool:
     """
     h = home()
     return (
-        (h / 'workspaces.toml').exists()
-        or (h / 'index.db').exists()
-        or (h / 'index.db.pointer.json').exists()
-        or (h / 'memory').exists()
-        or (h / 'daecore.toml.last-valid').exists()
+        file_probe.path_exists(h / 'workspaces.toml')
+        or file_probe.path_exists(h / 'index.db')
+        or file_probe.path_exists(h / 'index.db.pointer.json')
+        or file_probe.path_exists(h / 'memory')
+        or file_probe.path_exists(h / 'daecore.toml.last-valid')
     )
 
 
@@ -391,7 +392,7 @@ def registry_signature(
     ]
     for entry in sorted(registry.workspaces, key=lambda e: e.workspace_id):
         try:
-            root_present = Path(entry.root_path).is_dir()
+            root_present = file_probe.path_is_dir(Path(entry.root_path))
         except OSError:
             root_present = False
         if not root_present:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -472,15 +473,15 @@ def test_a_slow_file_check_never_holds_up_the_refusal_status(tmp_path, monkeypat
     monkeypatch.setattr(native_import, 'import_native_memory_sources',
                         lambda *_a, **_kw: native_import.NativeImportReport(skipped=[refused[0]]))
     entered, release = threading.Event(), threading.Event()
-    exists = Path.exists
+    stat = os.stat
 
-    def stalled(path):
-        if path == notes[0]:
+    def stalled(path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path) == notes[0]:
             entered.set()
             assert release.wait(5)
-        return exists(path)
+        return stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, 'exists', stalled)
+    monkeypatch.setattr(os, 'stat', stalled)
     full = threading.Thread(target=sync.sync_sources, args=(object(), sources))
     full.start()
     try:

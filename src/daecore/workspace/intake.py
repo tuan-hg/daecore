@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
+
 
 @dataclass(frozen=True)
 class WorkspaceIntakePostimage:
@@ -340,7 +342,7 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
         raise ValueError('reattachment needs the new workspace path: daecore add NEW_PATH --reattach WORKSPACE')
     root = normalize_root(path or Path.cwd())
     registered = workspace_at_root(registry, root)
-    if reattach or (registered and registered.root_identity and root.is_dir()
+    if reattach or (registered and registered.root_identity and file_probe.path_is_dir(root)
                     and root_identity(root) != registered.root_identity):
         selector = reattach or registered.workspace_id
         try:
@@ -351,7 +353,7 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
             resolved = UnchangedIntake(entry, 'workspace already at that root' if complete else 'corpus catch-up is pending', complete)
         yield resolved
         return
-    if not root.is_dir():
+    if not file_probe.path_is_dir(root):
         raise ValueError(f'{root} is not a directory; choose an existing workspace directory')
     if registered and registered.disabled:
         from daecore.workspace.scope import selector_argument

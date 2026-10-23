@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 
 STATUS_SCHEMA_VERSION = 13
 
@@ -176,7 +176,7 @@ def _home_unsafe(path: Path) -> bool:
     """True when control writes would refuse this existing home."""
     from daecore.private_files import control_refusal
 
-    return path.is_dir() and control_refusal(path) is not None
+    return file_probe.path_is_dir(path) and control_refusal(path) is not None
 
 
 def setup_absent() -> bool:
@@ -184,7 +184,7 @@ def setup_absent() -> bool:
     from daecore.config import authority_config_path
     from daecore.paths import home, memory_store_present
 
-    return not authority_config_path().exists() and not memory_store_present(home())
+    return not file_probe.path_exists(authority_config_path()) and not memory_store_present(home())
 
 
 def _settings(registry) -> dict[str, Any]:

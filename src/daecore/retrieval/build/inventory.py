@@ -35,10 +35,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import stat
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.file_read import FileChangedError
 from daecore.input_budget import CaptureBudget
 from daecore.retrieval.build.contract import SourceSnapshotItem
@@ -54,6 +56,13 @@ class InventoryCaptureError(Exception):
 
 class InventoryUnreadableError(InventoryCaptureError):
     """A declared source root or file could not be read."""
+
+
+def _source_stat(path: Path):
+    try:
+        return file_probe.path_stat(path)
+    except OSError as exc:
+        raise InventoryUnreadableError(f'declared source cannot be inspected: {path}: {exc}') from exc
 
 
 @dataclass(frozen=True, order=True)
@@ -195,10 +204,9 @@ def capture_current_inventory(
         if not workspace_id:
             raise ValueError("resolved build config has no workspace id")
         repo_root = Path(config.repo_root)
-        # Path.is_dir swallows OSError, so a permission-broken root reads the
-        # same as a missing one: both fail closed here.
-        if not repo_root.is_dir():
-            if allow_missing_roots:
+        root_info = _source_stat(repo_root)
+        if root_info is None or not stat.S_ISDIR(root_info.st_mode):
+            if root_info is None and allow_missing_roots:
                 continue
             raise InventoryUnreadableError(
                 f"workspace root is missing or unreadable: {repo_root} "
@@ -218,7 +226,7 @@ def capture_current_inventory(
                 anchor = Path(anchor_value).expanduser()
                 if not anchor.is_absolute():
                     anchor = repo_root / anchor
-                if not anchor.exists():
+                if _source_stat(anchor) is None:
                     if allow_missing_roots or _settled_single_file(
                         settled, workspace_id, source_name, repo_root, anchor, source_key,
                     ):

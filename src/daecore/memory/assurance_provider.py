@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.assurance.campaign import (
     CampaignEstimate,
     digest_identity,
@@ -368,7 +369,7 @@ def inspect_memory_connection(
 def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
     """Open canonical memory read-only and validate its logical references."""
     store_dir = Path(home) / "projects" / "default"
-    if not (store_dir / "store.enc").is_file():
+    if not file_probe.path_is_file(store_dir / "store.enc"):
         return MemoryInspection(present=False)
 
     from daecore.memory.canonical.store_schema import open_store_snapshot
@@ -393,7 +394,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
 def inspect_memory_lifecycle_full(home: Path, master_key: bytes) -> MemoryInspection:
     """Scan every canonical lifecycle row while holding a read-only snapshot."""
     store_dir = Path(home) / "projects" / "default"
-    if not (store_dir / "store.enc").is_file():
+    if not file_probe.path_is_file(store_dir / "store.enc"):
         return MemoryInspection(present=False)
 
     from daecore.memory.canonical.store_schema import open_store_snapshot

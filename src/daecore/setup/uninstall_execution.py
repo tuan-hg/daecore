@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from daecore import term
+from daecore import file_probe, term
 from daecore._exclusive_lock import lock_fault
 from daecore.term import diagnostic_text, reason
 
@@ -201,7 +201,7 @@ def execute_uninstall(
                             system_home / f'{ERASURE_LEDGER_FILENAME}-wal',
                             system_home / f'{ERASURE_LEDGER_FILENAME}-shm',
                         )
-                        if path.exists()
+                        if file_probe.path_exists(path)
                     )
                     if remaining_payload:
                         payload_failed = True
@@ -479,7 +479,7 @@ def _remove_runtime_root(runtime_root: Path, *, dry_run: bool):
         kind='remove-runtime-root',
         rationale='Side-by-side runtime venvs (daecore-<version>/, current, current.rollback)',
     )
-    if not runtime_root.exists():
+    if not file_probe.path_exists(runtime_root):
         return UninstallReport(item=item, status='noop', detail=f'{runtime_root} absent')
     if dry_run:
         return UninstallReport(
@@ -487,7 +487,7 @@ def _remove_runtime_root(runtime_root: Path, *, dry_run: bool):
         )
     from daecore.daemon.update import remove_runtime_tree
     remove_runtime_tree(runtime_root)
-    if not runtime_root.exists():
+    if not file_probe.path_exists(runtime_root):
         return UninstallReport(item=item, status='removed', detail=f'removed {runtime_root}')
     return UninstallReport(
         item=item, status='warn',
@@ -513,7 +513,7 @@ def _stop_daemon_for_uninstall(system_home: Path) -> tuple[str, str]:
             'failed',
             f'Daecore is still running as pid {owner[0]}; nothing was removed',
         )
-    if lock_path.exists():
+    if file_probe.path_exists(lock_path):
         try:
             with open(lock_path, 'a+') as handle:
                 if probe_lock_held(handle):
@@ -620,14 +620,14 @@ def recover_committed_uninstall(record, checkpoint):
     if not hosts_ok:
         return 1, hosts_detail
     if purge:
-        if system_home.exists():
+        if file_probe.path_exists(system_home):
             return 1, f'purge postcondition failed: {system_home} still exists'
         stores_ok, stores_detail = verify_store_terminal_states(intent)
         if not stores_ok:
             return 1, stores_detail
         try:
             store_residue = [
-                path for path in memory_store_dirs(system_home) if path.exists()
+                path for path in memory_store_dirs(system_home) if file_probe.path_exists(path)
             ]
         except OSError as exc:
             return 1, f'cannot verify memory store purge: {exc}'

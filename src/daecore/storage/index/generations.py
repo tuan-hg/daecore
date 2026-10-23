@@ -30,6 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import file_probe
 from daecore._atomic_file import publication_area
 from daecore._durable_file import durable_replace
 from daecore.storage.index import pointer as _pointer
@@ -278,7 +279,7 @@ def manual_build_priority(reason: str = 'manual refresh'):
 
 def index_exists(base: str | Path) -> bool:
     """Whether a readable index exists at ``base``."""
-    return _pointer.resolve_index_path(base).exists()
+    return file_probe.path_exists(_pointer.resolve_index_path(base))
 
 
 def begin_generation(base: str | Path) -> Path:
@@ -334,7 +335,7 @@ def next_generation_candidate(base: str | Path) -> Path | None:
         return None
     generation = (pointer.generation if pointer is not None else 0) + 1
     candidate = _pointer.generation_path(base_path, generation)
-    return candidate if candidate.exists() else None
+    return candidate if file_probe.path_exists(candidate) else None
 
 
 def refuse_next_generation_candidate(base: str | Path) -> None:
@@ -382,7 +383,7 @@ def adopt_or_begin_generation(
 
     generation = (pointer.generation if pointer is not None else 0) + 1
     candidate = _pointer.generation_path(base_path, generation)
-    if not candidate.exists():
+    if not file_probe.path_exists(candidate):
         return CandidateAdoption(
             target=begin_generation(base_path),
             adopted=False,
@@ -417,7 +418,7 @@ def _quarantine_generation(target: Path) -> tuple[Path, ...]:
 
     with protect_index_move(target, quarantine, rejected=True):
         for source, destination in pairs:
-            if not source.exists():
+            if not file_probe.path_exists(source):
                 continue
             try:
                 _replace_with_retry(source, destination)
@@ -664,7 +665,7 @@ def numeric_generations(base: str | Path) -> list[tuple[int, Path]]:
     base = Path(base)
     prefix = base.name + '.gen-'
     out: list[tuple[int, Path]] = []
-    for cand in base.parent.glob(base.name + '.gen-*'):
+    for cand in file_probe.path_glob(base.parent, base.name + '.gen-*'):
         tail = cand.name[len(prefix):]
         # Sidecars ('0007-wal') and temps fail isdigit — only bare generations pass.
         if tail.isdigit():
@@ -700,11 +701,11 @@ def orphaned_generation_sidecars(base: str | Path) -> list[Path]:
     base = Path(base)
     out: list[Path] = []
     prefix = base.name + '.gen-'
-    for cand in base.parent.glob(base.name + '.gen-*'):
+    for cand in file_probe.path_glob(base.parent, base.name + '.gen-*'):
         tail = cand.name[len(prefix):]
         for suffix in ('-wal', '-shm'):
             if tail.endswith(suffix) and tail[:-len(suffix)].isdigit():
-                if not cand.with_name(cand.name[:-len(suffix)]).exists():
+                if not file_probe.path_exists(cand.with_name(cand.name[:-len(suffix)])):
                     out.append(cand)
                 break
     return out

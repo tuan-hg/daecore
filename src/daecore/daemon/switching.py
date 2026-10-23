@@ -17,7 +17,7 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
-from daecore import paths
+from daecore import file_probe, paths
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.operations.contract import Authority, Effect
 from daecore.relay_support.environment import child_environment
@@ -158,7 +158,7 @@ def gc_runtimes(runtime_root: Path, *, keep: set[Path]) -> list[str]:
             return [str(runtime_root)]
         keep_resolved = {p.resolve() for p in keep if p is not None}
         selected = pointer_target(runtime_root)
-        if selected is None and os.path.lexists(runtime_root / 'current'):
+        if selected is None and file_probe.path_exists(runtime_root / 'current', follow_symlinks=False):
             raise WorkError('runtime pointer is unreadable; retirement is deferred')
         pending = durable_pending_target(runtime_root.parent)
         keep_resolved.update(path.resolve() for path in (selected, pending) if path is not None)
@@ -312,7 +312,7 @@ def _retire_runtime_group(home, group, *, deadline):
                     or pending is not None and path.resolve() == pending.resolve()):
                 results.append(WorkResult(path, 'retained', 'the current or pending activation cancelled this retirement'))
                 continue
-            if os.path.lexists(destination):
+            if file_probe.path_exists(destination, follow_symlinks=False):
                 info = destination.lstat()
                 if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
                         or (info.st_dev, info.st_ino) != (device, inode)):
@@ -363,7 +363,7 @@ def _retry_runtime_retirements(home, deadline):
     complete = True
     try:
         for area in (primary, *primary.publication_areas()):
-            if not area.root.exists():
+            if not file_probe.path_exists(area.root):
                 continue
             with os.scandir(area.root) as groups:
                 for entry in groups:
@@ -409,7 +409,7 @@ def collect_runtime_artifacts(home: Path):
         root_info = root.lstat()
     except FileNotFoundError:
         root_info = None
-        if not (home / 'work').exists():
+        if not file_probe.path_exists(home / 'work'):
             return ()
     except OSError as exc:
         return (WorkResult(root, 'failed', str(exc)),)
@@ -421,12 +421,12 @@ def collect_runtime_artifacts(home: Path):
             if lock is None:
                 return (WorkResult(root, 'deferred', 'a runtime transition is active'),)
             locks.enter_context(lock)
-        if any(os.path.lexists(path) for path in (home / 'runtime-update.json', root / 'current.rollback')):
+        if any(file_probe.path_exists(path, follow_symlinks=False) for path in (home / 'runtime-update.json', root / 'current.rollback')):
             return (WorkResult(root, 'retained', 'a runtime transition still has recovery references'),)
         from daecore.daemon.runtime import pointer_target
 
         selected = pointer_target(root)
-        if selected is None and os.path.lexists(root / 'current'):
+        if selected is None and file_probe.path_exists(root / 'current', follow_symlinks=False):
             return (WorkResult(root, 'failed', 'runtime pointer is unreadable'),)
         deadline = time.monotonic() + 2.0
         results, pending_names, complete = _retry_runtime_retirements(home, deadline)

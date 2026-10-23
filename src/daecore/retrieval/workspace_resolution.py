@@ -18,6 +18,7 @@ import sys
 import threading
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.config import Config, SourceConfig
 from daecore.document_extraction import DocumentExtractionError
 from daecore.filesystem_walk import resolved_logical_path
@@ -910,7 +911,7 @@ def resolve_workspace_config(
     from daecore.config import config_from_authority, resolve_workspace_policy
     from daecore.retrieval.build import discovery as discovery_module
     root = Path(entry.root_path)
-    if not root.is_dir():
+    if not file_probe.path_is_dir(root):
         stderr_note(
             f"  daecore: workspace root missing, skipping: {root}"
         )

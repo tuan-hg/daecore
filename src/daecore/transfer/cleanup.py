@@ -7,7 +7,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.transfer.contracts import TransferRefusal, is_hex64
 from daecore.transfer.request import (
     PHASE_BOUND,
@@ -153,7 +153,7 @@ def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[Wor
                             request.is_expired()
                             and state.phase in {PHASE_LISTENING, PHASE_BOUND}
                             and state.published_receipt() is None
-                            and not receipt_path(home, request_id).exists()
+                            and not file_probe.path_exists(receipt_path(home, request_id))
                         )
                     if disposable:
                         removed = remove_request_state(home, request_id, timeout=0.0)

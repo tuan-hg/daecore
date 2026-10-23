@@ -22,7 +22,7 @@ import uuid
 from dataclasses import asdict
 from pathlib import Path
 
-from daecore import paths
+from daecore import file_probe, paths
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import lock_fault
 from daecore.daemon.maintenance.events import measure_update_phases, measure_update_step
@@ -187,7 +187,7 @@ def prepare_request(request, candidate: Path, *, explicit_accelerator: bool = Fa
     from daecore.daemon.identity import installed_payload_sha256, runtime_fingerprint_for_install
     from daecore.security.key_material import home_identity
 
-    if active_path().exists():
+    if file_probe.path_exists(active_path()):
         raise RuntimeError("an earlier update still needs recovery")
     journal_id = uuid.uuid4().hex
     directory = _directory(journal_id)
@@ -368,7 +368,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
         )
     # A crash cannot be converted into success by an older receipt.
     result_path = directory / "result.json"
-    if completed.returncode != 0 or not result_path.is_file():
+    if completed.returncode != 0 or not file_probe.path_is_file(result_path):
         return ActivationOutcome(
             "restoration-failed",
             "update was interrupted; its recovery evidence was kept. Retry `daecore update`.",
@@ -391,7 +391,7 @@ def recover_pending(*, update_lock=None, restart_service: bool = True):
     from daecore.daemon.switching import update_lock_path
     from daecore.held_lock import acquire_held_lock
 
-    if not active_path().exists():
+    if not file_probe.path_exists(active_path()):
         return None
     owns_lock = update_lock is None
     lock = update_lock or acquire_held_lock(update_lock_path())
@@ -467,7 +467,7 @@ def _capture_preimage(config, request, directory, state, fence, *, next_phase) -
         raise RuntimeError("update did not produce a canonical checkpoint")
     _progress_stage("Saving the previous index for recovery")
     staging = directory / ".preimage-stage"
-    if staging.exists():
+    if file_probe.path_exists(staging):
         shutil.rmtree(staging)
     staging.mkdir()
     with measure_update_step('preimage', update_id=request['id']):
@@ -475,7 +475,7 @@ def _capture_preimage(config, request, directory, state, fence, *, next_phase) -
             config, staging, journal_id=request["id"], family=_FAMILY,
             measure_index=lambda: measure_update_step('preimage_index', update_id=request['id']),
         )
-    if (directory / "preimage").exists():
+    if file_probe.path_exists(directory / "preimage"):
         shutil.rmtree(directory / "preimage")
     from daecore.storage.index.snapshots import protect_snapshot_move
 
@@ -749,7 +749,7 @@ def _model_code_sources() -> dict[str, bytes]:
 
     def module_file(parts):
         base = root.joinpath(*parts)
-        return next((path for path in (base.with_suffix(".py"), base / "__init__.py") if path.is_file()), None)
+        return next((path for path in (base.with_suffix(".py"), base / "__init__.py") if file_probe.path_is_file(path)), None)
 
     # A runtime without this source names nothing, and no check is reused.
     pending = list(filter(None, [module_file(("daecore", "inference", "model_preparation"))]))
@@ -1293,7 +1293,7 @@ def collect_update_artifacts(home: Path):
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
     home = Path(home).absolute()
     root = home / 'recovery' / 'updates'
-    if not os.path.lexists(root):
+    if not file_probe.path_exists(root, follow_symlinks=False):
         return ()
     with contextlib.ExitStack() as locks:
         for path in (update_lock_path(home), home / 'runtime-update.lock'):
@@ -1301,7 +1301,7 @@ def collect_update_artifacts(home: Path):
             if lock is None:
                 return (WorkResult(root, 'deferred', 'an updater or result reader is still active'),)
             locks.enter_context(lock)
-        if os.path.lexists(home / 'runtime-update.json'):
+        if file_probe.path_exists(home / 'runtime-update.json', follow_symlinks=False):
             return (WorkResult(root, 'retained', 'update recovery still references its evidence'),)
         completed, results = _completed_results(home)
         # Five later completed results in even a partial census suffice to

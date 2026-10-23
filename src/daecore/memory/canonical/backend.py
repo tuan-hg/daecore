@@ -42,7 +42,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
-from daecore import read_posture
+from daecore import file_probe, read_posture
 from daecore.memory.canonical import (
     _erasure,
     _mirrors,
@@ -187,7 +187,7 @@ class SqlcipherBackend:
                     self._converge_reference_index(self._conn)
                     self._open_maintenance_pending = False
                 return self._conn
-            store_existed = self.store_path.exists()
+            store_existed = file_probe.path_exists(self.store_path)
             if not store_existed and self._mode != 'recovery-ro':
                 # Materializing an empty encrypted store is provisioning,
                 # not a user-data mutation: escalate through the registered

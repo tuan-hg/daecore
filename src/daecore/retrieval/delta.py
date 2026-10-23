@@ -7,6 +7,7 @@ import sys
 import time
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.config import Config
 from daecore.inference import profile as execution_profile
 from daecore.retrieval import embedders, freshness, workspace_resolution
@@ -169,7 +170,7 @@ def delta_update_for_file(
         raise ValueError("incremental corpus updates require a workspace id")
     abs_path = Path(abs_path)
     repo_root = Path(config.repo_root)
-    file_exists = abs_path.exists() and abs_path.is_file()
+    file_exists = file_probe.path_exists(abs_path) and file_probe.path_is_file(abs_path)
 
     # Normalize path even when the file is gone — the DELETE path
     # still needs to know what `source_path` to target.
@@ -221,7 +222,7 @@ def delta_update_for_file(
     from daecore.storage.index.pointer import resolve_index_path
 
     db_path = str(resolve_index_path(Path(config.index_path)))
-    if not Path(db_path).exists():
+    if not file_probe.path_exists(Path(db_path)):
         # No index yet — nothing to delta against. Caller should run a
         # full build first.
         return {
@@ -845,9 +846,9 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     delta, never a missed edit.
     """
     abs_path = Path(abs_path)
-    if not abs_path.is_file():
-        return None
     try:
+        if not file_probe.path_is_file(abs_path):
+            return None
         match = matching_source(config, abs_path)
     except OSError:
         return None
@@ -862,7 +863,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
     workspace_id = str(getattr(config, 'workspace_id', None) or '')
     try:
         db_path = resolve_index_path(Path(config.index_path))
-        if not db_path.exists():
+        if not file_probe.path_exists(db_path):
             return None
         conn = connections.open_db_readonly(str(db_path), allow_wal=True)
     except Exception:  # noqa: BLE001 - an unreadable index is the delta's to report
@@ -948,7 +949,7 @@ def delta_update_discovered_file(
     updated = build_ingest.reconcile_discovered_admission(
         config,
         source_path,
-        present=abs_path.is_file(),
+        present=file_probe.path_is_file(abs_path),
     )
     updated = dataclasses.replace(
         updated,

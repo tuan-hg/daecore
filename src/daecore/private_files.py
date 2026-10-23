@@ -8,6 +8,8 @@ import stat
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from daecore import file_probe
+
 _FILE_READ_ATTRIBUTES = 0x0080
 
 
@@ -215,7 +217,7 @@ def control_directory(path: Path, *, create: bool = False, trusted: bool = False
                         current /= name
                         # Lock and log paths pass through here on every use, so
                         # only a missing directory pays for the parent's ACL read.
-                        if create and not os.path.lexists(current):
+                        if create and not file_probe.path_exists(current, follow_symlinks=False):
                             # POSIX creates 0o700. Here benign inherited grants
                             # stay; a directory that would inherit write access
                             # for others is created private, so it never has it.

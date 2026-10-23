@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from uuid import uuid4
 
-from daecore import exception_text, term
+from daecore import exception_text, file_probe, term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.memory.canonical.erasure_ledger import ErasureAuthorityError
@@ -402,7 +402,7 @@ def run_candidate_pipeline(
     reuse_activity = None
     reuse_activity_open = False
     try:
-        if serving_path is not None and serving_path.exists():
+        if serving_path is not None and file_probe.path_exists(serving_path):
             serving = _open_serving_cache(serving_path, metadata_only=not reuse_inference_artifacts)
             if serving is not None:
                 connections.callback(serving.close)
@@ -416,7 +416,7 @@ def run_candidate_pipeline(
 
         seeded = bool(
             reuse_inference_artifacts and compatibility is None and not finalized_candidate
-            and not candidate_path.exists() and serving is not None
+            and not file_probe.path_exists(candidate_path) and serving is not None
             and metadata.get_meta(serving, 'schema_version') == str(INDEX_SCHEMA_VERSION)
         )
         if seeded:

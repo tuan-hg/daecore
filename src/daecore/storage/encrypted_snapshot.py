@@ -11,7 +11,7 @@ import contextlib
 import logging
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore._durable_file import durable_replace
 from daecore.sqlite_identity import semantic_database_digest
 
@@ -39,7 +39,7 @@ class EncryptedStoreSnapshot:
 
         if self._connection is not None:
             raise BackupRestoreError('encrypted snapshot is already open')
-        if not self.path.exists():
+        if not file_probe.path_exists(self.path):
             raise BackupRestoreError(f'encrypted store not found: {self.path}')
         try:
             self._connection = open_encrypted_db(self.path, self._key, mode='recovery-ro')
@@ -101,7 +101,7 @@ def backup_encrypted_store(
     verification.
     """
     source_path = Path(source_path)
-    if not source_path.exists():
+    if not file_probe.path_exists(source_path):
         raise BackupRestoreError(f'encrypted store not found: {source_path}')
     return _copy_encrypted_store(None, source_path, dest_path, key, owner_home=owner_home,
                                  expected_digest=expected_digest)
@@ -118,13 +118,13 @@ def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes
     from daecore.work import WorkArea, WorkError
 
     if source_path.resolve() == dest_path.resolve() or (
-        dest_path.exists() and source_path.samefile(dest_path)
+        file_probe.path_exists(dest_path) and source_path.samefile(dest_path)
     ):
         raise BackupRestoreError('the snapshot destination is the source database')
     # Replacing a database while an older WAL can still replay is unsafe.
     # The caller must close/checkpoint the destination before replacement.
     target_wal = Path(str(dest_path) + '-wal')
-    if target_wal.exists() and target_wal.stat().st_size:
+    if file_probe.path_exists(target_wal) and target_wal.stat().st_size:
         raise BackupRestoreError('snapshot destination has a WAL; close and checkpoint it first')
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     try:

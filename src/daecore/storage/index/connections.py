@@ -9,6 +9,8 @@ import sqlite3
 from contextlib import ExitStack, closing
 from pathlib import Path
 
+from daecore import file_probe
+
 
 def _check_vector_storage(conn) -> None:
     """Refuse unsupported storage before SQLite tries to load a removed extension."""
@@ -118,7 +120,7 @@ def open_db_readonly(
         else resolve_index_path(logical_base)
     ).resolve(strict=False)
     wal_path = Path(f'{resolved}-wal')
-    if not allow_wal and wal_path.exists() and wal_path.stat().st_size:
+    if not allow_wal and file_probe.path_exists(wal_path) and wal_path.stat().st_size:
         raise sqlite3.OperationalError(
             'read-only evidence probe refused an index with uncheckpointed WAL data'
         )
@@ -178,7 +180,7 @@ def snapshot_index_copy(
     if source == target:
         raise ValueError('index snapshot source and target must differ')
     target.parent.mkdir(parents=True, exist_ok=True)
-    if any(p.exists() for p in (target, Path(str(target) + '-wal'), Path(str(target) + '-shm'))):
+    if any(file_probe.path_exists(p) for p in (target, Path(str(target) + '-wal'), Path(str(target) + '-shm'))):
         raise FileExistsError(f'index snapshot target already exists: {target}')
 
     key = key_for_open(logical_base=source, resolved_path=source)

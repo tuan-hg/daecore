@@ -11,7 +11,7 @@ from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore._exclusive_lock import lock_contended
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.canonical.errors import (
@@ -116,7 +116,7 @@ def _resolve_memory_store_key(
     home = location.home
 
     memory_store_dir = location.store_dir
-    store_exists = (memory_store_dir / 'store.enc').exists()
+    store_exists = file_probe.path_exists(memory_store_dir / 'store.enc')
     if not create and not store_exists:
         # Read-only construction against a not-yet-provisioned store: do NOT
         # resolve a key (which seals/mints material) and do NOT create the
@@ -201,7 +201,7 @@ class MemoryStore:
             store_dir, encryption_key = _resolve_memory_store_key(
                 config, create=resolve_create,
             )
-        elif not create and not (store_dir / 'store.enc').exists():
+        elif not create and not file_probe.path_exists(store_dir / 'store.enc'):
             raise StoreNotProvisionedError(str(store_dir))
         self._backend = SqlcipherBackend(
             store_dir,
@@ -249,7 +249,7 @@ class MemoryStore:
 
         from daecore.memory.canonical.erasure_ledger import erasure_ledger_path
 
-        if not erasure_ledger_path(self._access_home).exists():
+        if not file_probe.path_exists(erasure_ledger_path(self._access_home)):
             return
         from daecore.memory.forget import (
             due_forget_mutation_unit,

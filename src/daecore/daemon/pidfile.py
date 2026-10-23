@@ -51,6 +51,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import file_probe
 from daecore._atomic_file import atomic_write_bytes
 from daecore.relay_support import identity, protocol, startup
 from daecore.relay_support.protocol import PIDFILE_KNOWN_STATES as _KNOWN_STATES
@@ -190,7 +191,7 @@ def remove_pidfile(path: Path, *, expected_pid: int) -> bool:
         with startup.pidfile_publication_lock(path):
             record = read_pidfile(path)
             if record is None:
-                return not path.exists()
+                return not file_probe.path_exists(path)
             if record.pid != expected_pid:
                 return False
             try:
@@ -217,7 +218,7 @@ def transition_state(path: Path, state: str, *, pid: int, readers=()) -> None:
                 if delay:
                     time.sleep(delay)
                 existing = read_pidfile(path)
-                if existing is not None or not path.exists():
+                if existing is not None or not file_probe.path_exists(path):
                     break
             if existing is None:
                 raise OSError(

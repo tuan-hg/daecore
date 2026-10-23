@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.assurance.campaign import (
     CampaignEstimate,
     CampaignWorkPlan,
@@ -166,13 +167,13 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
 
     @staticmethod
     def _entry_subject(entry) -> tuple[int, str, int]:
-        if entry.path is None or not entry.path.is_dir():
+        if entry.path is None or not file_probe.path_is_dir(entry.path):
             raise CheckpointError("managed checkpoint path is unavailable")
         facts: list[dict[str, object]] = []
         total = 0
         try:
             candidates = sorted(
-                entry.path.rglob("*"),
+                file_probe.path_rglob(entry.path, "*"),
                 key=lambda item: item.relative_to(entry.path).as_posix(),
             )
         except OSError as exc:

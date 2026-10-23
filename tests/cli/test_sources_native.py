@@ -364,15 +364,20 @@ def test_unreadable_unconnected_source_is_informational_not_drift(capsys):
 def test_persisted_missing_workspace_is_reported_without_probing_its_root(tmp_path, monkeypatch):
     from pathlib import Path
 
-    def no_probe(*args):
-        pytest.fail("source observation must not probe a workspace root")
+    root = tmp_path / 'missing'
+    stat_path = Path.stat
 
-    monkeypatch.setattr(Path, "is_dir", no_probe)
+    def no_probe(path, *args, **kwargs):
+        if path == root:
+            pytest.fail("source observation must not probe a workspace root")
+        return stat_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", no_probe)
     entry = SimpleNamespace(
         workspace_id='ws-test',
         source_ref='workspace@abcd1234',
         display_name='workspace',
-        root_path=str(tmp_path / 'missing'),
+        root_path=str(root),
         disabled=False, availability='missing',
     )
     (record,) = _snapshot(workspaces=[entry], watcher={'corpus': {'state': 'active'}}).sources

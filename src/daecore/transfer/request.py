@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore._exclusive_lock import LockHeldError
 from daecore.paths import TRANSFER_WORK_KIND, transfer_request_directory, transfer_state_paths
 from daecore.transfer.contracts import (
@@ -188,13 +189,13 @@ def publish_receive_file(path: Path, request: ReceiveRequest) -> str:
     not exist or holds the complete file. Returns the published SHA-256.
     """
     target = Path(path)
-    if target.exists() or target.is_symlink():
+    if file_probe.path_exists(target) or file_probe.path_is_symlink(target):
         raise TransferRefusal(
             'receive_file_exists',
             f'{target} already exists; choose a path that does not exist',
         )
     parent = target.parent
-    if not parent.is_dir():
+    if not file_probe.path_is_dir(parent):
         raise TransferRefusal(
             'receive_file_location_invalid',
             f'{parent} is not an existing directory',
@@ -392,7 +393,7 @@ class ReceiveRequestState:
     ) -> ReceiveRequestState:
         area = WorkArea(home)
         request_dir(home, request.request_id)  # Refuse a linked or replaced location.
-        if (area.root / f'{TRANSFER_WORK_KIND}-{request.request_id}').exists():
+        if file_probe.path_exists(area.root / f'{TRANSFER_WORK_KIND}-{request.request_id}'):
             raise TransferError('transfer request state already exists')
         context = area.allocate(
             TRANSFER_WORK_KIND, work_id=request.request_id,
@@ -442,7 +443,7 @@ class ReceiveRequestState:
         area = WorkArea(home)
         target = state_path(area.home, request_id)
         group_path = area.root / f'{TRANSFER_WORK_KIND}-{request_id}'
-        if not group_path.exists():
+        if not file_probe.path_exists(group_path):
             raise TransferRefusal(
                 'request_unknown',
                 'this installation holds no private state for that receive request',
@@ -675,7 +676,7 @@ def remove_request_state(home: Path, request_id: str, *, timeout: float = 10.0) 
     except TransferRefusal as exc:
         raise OSError(f'receive cleanup ownership could not be verified: {exc}') from exc
     group_path = area.root / f'{TRANSFER_WORK_KIND}-{request_id}'
-    if group_path.exists():
+    if file_probe.path_exists(group_path):
         try:
             if area.retention(group_path) == 'ready':
                 outcome = area.collect_released(group_path)

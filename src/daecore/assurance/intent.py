@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.assurance.contracts import ApplicabilityPolicy, CapabilityContract
 
 INTENT_SCHEMA_VERSION = 1
@@ -91,7 +92,7 @@ def _record_from_dict(raw: dict) -> CapabilityIntentRecord:
 
 def read_intent_registry(path: Path | str) -> IntentRegistry:
     target = Path(path)
-    if not target.exists():
+    if not file_probe.path_exists(target):
         return IntentRegistry(revision=0, records={}, history=())
     raw = json.loads(target.read_text(encoding="utf-8"))
     if int(raw.get("schema_version", 0)) != INTENT_SCHEMA_VERSION:

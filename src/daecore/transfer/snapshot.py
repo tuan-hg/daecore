@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from daecore import term
+from daecore import file_probe, term
 from daecore.transfer.citations import CitationConversion, OwnedCopy
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
@@ -444,7 +444,7 @@ def capture_source_snapshot(
 
     _refuse_scheduled_erasure(config)
     staging_path = Path(staging_path)
-    if staging_path.exists():
+    if file_probe.path_exists(staging_path):
         raise TransferRefusal(
             'source_busy',
             'the source staging path is already in use; retry after the other export finishes',
@@ -575,9 +575,9 @@ def _require_source_staging_space(config: Any, parent: Path) -> None:
     location = resolve_memory_store_location(config)
     source_bytes = 0
     try:
-        if location.store_dir.is_dir():
-            for candidate in location.store_dir.rglob('*'):
-                if candidate.is_file():
+        if file_probe.path_is_dir(location.store_dir):
+            for candidate in file_probe.path_rglob(location.store_dir, '*'):
+                if file_probe.path_is_file(candidate):
                     source_bytes += candidate.stat().st_size
         free = shutil.disk_usage(parent).free
     except OSError as exc:

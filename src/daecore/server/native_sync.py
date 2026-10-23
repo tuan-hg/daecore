@@ -7,6 +7,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.config import Config
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events, watch_routing
@@ -46,7 +47,7 @@ class NativeSync:
         with self._skipped_lock:
             files = set(self._skipped) | set(found) | (judged or set())
         # Look at the disk outside the lock, so a slow source never stalls a status read.
-        deleted = {path for path in files if not path.exists()}
+        deleted = {path for path in files if not file_probe.path_exists(path)}
         with self._skipped_lock:
             if order < self._full_sync_order:
                 return
@@ -80,7 +81,7 @@ class NativeSync:
                 (abs_path,)
                 if source_group
                 and all(source.readable for source in source_group)
-                and not abs_path.exists()
+                and not file_probe.path_exists(abs_path)
                 else ()
             )
             reconciliation = NativeReconciliation(

@@ -32,6 +32,8 @@ import os
 import threading
 from pathlib import Path
 
+from daecore import file_probe
+
 TELEMETRY_LINE_PREFIX = 'dtl1:'
 _LINE_AAD = b'daecore-telemetry-line-v1'
 _NONCE_BYTES = 12
@@ -172,7 +174,7 @@ def archive_segment_paths(base_path: Path) -> tuple[Path, ...]:
 
     try:
         with control_directory(root, trusted=True):
-            return tuple(sorted(root.glob('*' + ARCHIVE_SEGMENT_SUFFIX)))
+            return tuple(sorted(file_probe.path_glob(root, '*' + ARCHIVE_SEGMENT_SUFFIX)))
     except FileNotFoundError:
         return ()
     except OSError as exc:
@@ -264,7 +266,7 @@ def archive_sealed_segment(
             target = target_dir / f'{digest}{ARCHIVE_SEGMENT_SUFFIX}'
             if segment == target:
                 return target
-            if target.exists():
+            if file_probe.path_exists(target):
                 existing_digest, _existing_lines = _read_sealed_segment(target, collect_lines=False)
                 if existing_digest != digest:
                     raise TelemetrySealError(

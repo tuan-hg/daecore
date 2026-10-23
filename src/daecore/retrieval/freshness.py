@@ -10,7 +10,7 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from daecore import term
+from daecore import file_probe, term
 from daecore.config import Config
 from daecore.file_hash import sha256_file
 from daecore.retrieval.build import discovery
@@ -103,14 +103,14 @@ def index_is_stale(config: Config) -> bool:
     from daecore.storage.index.pointer import resolve_index_path
 
     p = resolve_index_path(Path(config.index_path))
-    if not p.exists():
-        return False
     # Wrap the connection lifecycle in try/finally so an exception
     # between `open_db` and the `close` call doesn't leak the SQLite
     # handle. On Windows a leaked handle blocks the next index rebuild
     # because the file stays locked.
     conn = None
     try:
+        if not file_probe.path_exists(p):
+            return False
         conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
         index_epoch = indexed_at_threshold(conn)
         stored_config_hash = metadata.get_meta(conn, 'config_hash')
@@ -148,7 +148,7 @@ def index_is_stale(config: Config) -> bool:
     for source in config.sources:
         for src in discovery.paths_for_source(config, source):
             try:
-                if src.is_file() and src.stat().st_mtime > index_epoch:
+                if file_probe.path_is_file(src) and src.stat().st_mtime > index_epoch:
                     return True
             except OSError:
                 continue
@@ -239,7 +239,7 @@ def files_changed_since_indexed(config: Config) -> SweepReport:
     """
     from daecore.storage.index.pointer import resolve_index_path
 
-    if not resolve_index_path(Path(config.index_path)).exists():
+    if not file_probe.path_exists(resolve_index_path(Path(config.index_path))):
         return SweepReport.empty()
     # Read the index inventory before touching the filesystem. The layers
     # degrade separately: an index that cannot be opened costs no walk and
@@ -332,7 +332,7 @@ def index_contracts_current(config: Config) -> bool:
     from daecore.retrieval.recall_policy import FACET_CONTRACT_VERSION
     from daecore.storage.index.pointer import resolve_index_path
 
-    if not resolve_index_path(Path(config.index_path)).exists() or index_is_stale(config):
+    if not file_probe.path_exists(resolve_index_path(Path(config.index_path))) or index_is_stale(config):
         return False
     expected = {
         'chunking_contract_version': str(CHUNKING_CONTRACT_VERSION),

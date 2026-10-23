@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.assurance.campaign import (
     CampaignEstimate,
     CampaignProviderAdapter,
@@ -248,7 +249,7 @@ def build_assurance_provider_set(
         action="Checking background services . . .", observe=background.observe_campaign)
     add(McpContinuityProvider(resolved_home), estimate=lambda _health: _path_estimate(
             "daecore.transport-assurance-subject.v1",
-            tuple(sorted(resolved_home.glob("mcp_events.jsonl*")))),
+            tuple(sorted(file_probe.path_glob(resolved_home, "mcp_events.jsonl*")))),
         action="Checking transport continuity . . .")
     if ledger is not None and integrity_owner is not None:
         add(MonitoringRepairProvider(integrity_owner),

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.daemon.maintenance.records import InstallationIdentity
 from daecore.file_hash import sha256_file
 from daecore.time_utils import format_time, utc_now
@@ -123,7 +123,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
         if not encrypted_artifacts_present(home):
             return absent()
         store_path = home / "projects" / GLOBAL_MEMORY_STORE_ID / "store.enc"
-        if store_path.is_file():
+        if file_probe.path_is_file(store_path):
             from daecore.daemon.maintenance.events import emit_maintenance_event
 
             # Byte-stability attestation, not a health claim: the identity
@@ -161,7 +161,7 @@ def _capture_store_identity(config: Any) -> StoreIdentitySnapshot:
         store_path = getattr(backend, "store_path", None)
         from daecore.daemon.maintenance.events import emit_maintenance_event
 
-        if isinstance(store_path, Path) and store_path.is_file():
+        if isinstance(store_path, Path) and file_probe.path_is_file(store_path):
             # A corrupt encrypted store must still admit the fence: refusing
             # here would strand `memory restore` — the verb that repairs
             # exactly this state. Corruption-shaped (`unreadable`, not
@@ -231,7 +231,7 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
         raise MaintenanceIdentityError(
             "maintenance identity could not capture the serving generation"
         ) from exc
-    if snapshot.generation is None and not snapshot.path.exists():
+    if snapshot.generation is None and not file_probe.path_exists(snapshot.path):
         return IndexIdentitySnapshot(-1, None, None, None, None, 0, None)
     legacy = snapshot.generation is None
     pointer = pointer_path(index_path)
@@ -357,13 +357,13 @@ def frozen_read_sources(config: Any) -> dict[str, object]:
 
     base = Path(config.index_path).resolve()
     snapshot = capture_generation_snapshot(base)
-    present = snapshot.path.exists()
+    present = file_probe.path_exists(snapshot.path)
     store = resolve_memory_store_location(config).store_dir / 'store.enc'
     return {
         'index_base': str(base),
         'index_file': str(snapshot.path.resolve()) if present else None,
         'index_generation': (snapshot.generation or 0) if present else -1,
-        'store_file': str(store.resolve()) if store.exists() else None,
+        'store_file': str(store.resolve()) if file_probe.path_exists(store) else None,
         'config_signature': str(config.registry_signature or config.index_signature()),
     }
 

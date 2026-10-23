@@ -21,6 +21,7 @@ from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.file_hash import sha256_file
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
@@ -89,9 +90,9 @@ def _path_preimage(path: Path) -> tuple | None:
     """
     try:
         stat = path.lstat()
-        if path.is_symlink() or getattr(stat, 'st_file_attributes', 0) & 0x400:
+        if file_probe.path_is_symlink(path) or getattr(stat, 'st_file_attributes', 0) & 0x400:
             return None
-        if not path.is_dir():
+        if not file_probe.path_is_dir(path):
             digest = sha256_file(path)
             after = path.stat()
             if (
@@ -110,7 +111,7 @@ def _path_preimage(path: Path) -> tuple | None:
 
         digest = hashlib.sha256()
         digest.update(b'directory\0')
-        for root, directories, files in os.walk(path, topdown=True, followlinks=False):
+        for root, directories, files in file_probe.path_walk(path):
             directories.sort()
             files.sort()
             root_path = Path(root)
@@ -126,7 +127,7 @@ def _path_preimage(path: Path) -> tuple | None:
                 digest.update(int(child_stat.st_mtime_ns).to_bytes(8, 'big', signed=True))
                 if getattr(child_stat, 'st_file_attributes', 0) & 0x400:
                     return None
-                if child.is_symlink():
+                if file_probe.path_is_symlink(child):
                     target = os.readlink(child).encode(
                         'utf-8', errors='surrogateescape',
                     )
@@ -134,7 +135,7 @@ def _path_preimage(path: Path) -> tuple | None:
                     if name in directories:
                         directories.remove(name)
                     continue
-                if child.is_dir():
+                if file_probe.path_is_dir(child):
                     digest.update(b'dir\0')
                     continue
                 digest.update(b'file\0')
@@ -269,9 +270,9 @@ def _plan_reclassify_family(backups_dir: Path, now: float) -> PrunePlan:
     sets: list[tuple[Path, float, list[tuple[Path, int]], bool]] = []
     actions = PrunePlan()
     deadline = time.monotonic() + _CENSUS_SECONDS
-    if not backups_dir.exists():
+    if not file_probe.path_exists(backups_dir):
         return actions
-    if backups_dir.is_symlink() or getattr(backups_dir.lstat(), 'st_file_attributes', 0) & 0x400:
+    if file_probe.path_is_symlink(backups_dir) or getattr(backups_dir.lstat(), 'st_file_attributes', 0) & 0x400:
         raise WorkError('backup directory was replaced or linked')
     with os.scandir(backups_dir) as children:
         for item in children:
@@ -447,9 +448,9 @@ def _plan_owned_artifacts(
 def _plan_index_family(base: Path, now: float) -> PrunePlan:
     parent = base.parent
     plan = PrunePlan()
-    if not parent.exists():
+    if not file_probe.path_exists(parent):
         return plan
-    if parent.is_symlink() or getattr(parent.lstat(), 'st_file_attributes', 0) & 0x400:
+    if file_probe.path_is_symlink(parent) or getattr(parent.lstat(), 'st_file_attributes', 0) & 0x400:
         raise WorkError('index publication directory was replaced or linked')
     members = {}
     deadline = time.monotonic() + _CENSUS_SECONDS
@@ -568,7 +569,7 @@ def _delete_owned_actions(
                     try:
                         if time.monotonic() >= deadline:
                             result = WorkResult(action.path, 'deferred', 'artifact removal budget reached')
-                        elif not action.path.exists():
+                        elif not file_probe.path_exists(action.path):
                             result = WorkResult(action.path, 'absent', 'already removed')
                         elif (action.path, action.kind) not in current:
                             result = WorkResult(action.path, 'retained', 'the owner still needs this artifact')
@@ -876,7 +877,7 @@ def _audited(audit_path, run):
     try:
         audit_path.parent.mkdir(parents=True, exist_ok=True)
         with serialized_path(audit_path, timeout_seconds=2.0):
-            if os.path.lexists(audit_path):
+            if file_probe.path_exists(audit_path, follow_symlinks=False):
                 info = audit_path.lstat()
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or getattr(info, 'st_file_attributes', 0) & 0x400:
                     raise WorkError('prune audit was replaced or linked')

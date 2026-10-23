@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from daecore import exit_codes, term
+from daecore import exit_codes, file_probe, term
 from daecore.daemon import disable as daemon_control
 from daecore.daemon.disable import DaemonControlResult
 
@@ -284,12 +284,12 @@ def _sync_workspace_mirror(entry, *, disabled: bool):
     from daecore.enablement import sentinel_path
 
     root = Path(entry.root_path)
-    if not root.exists():
-        return (
-            f'workspace root {root} is missing; the registry flag still applies',
-            False,
-        )
     try:
+        if not file_probe.path_exists(root):
+            return (
+                f'workspace root {root} is missing; the registry flag still applies',
+                False,
+            )
         if disabled:
             results = sentinel_disable(scope='project', project_root=root)
         else:

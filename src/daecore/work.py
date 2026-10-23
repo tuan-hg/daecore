@@ -27,6 +27,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
+from daecore import file_probe
 from daecore._exclusive_lock import (
     LockHeldError,
     acquire_lease,
@@ -468,7 +469,7 @@ class _PublicationFile:
                 yield self.path
             finally:
                 with contextlib.suppress(OSError, WorkError, LockHeldError):
-                    if not self.path.exists():
+                    if not file_probe.path_exists(self.path):
                         # Successful publication is already acknowledged. A
                         # busy local registry only defers empty-root cleanup.
                         self.area._retire_publication_root(deadline=time.monotonic())
@@ -495,7 +496,7 @@ class WorkArea:
         # An absent home can be normal for an empty explicit checkpoint. Its
         # nearest existing parent still identifies the target volume.
         ancestor = home
-        while not ancestor.exists():
+        while not file_probe.path_exists(ancestor):
             if ancestor.parent == ancestor:
                 raise WorkError(f"home volume is unavailable: {home.anchor}")
             ancestor = ancestor.parent
@@ -603,7 +604,7 @@ class WorkArea:
             if name not in roots:
                 raise WorkError('publication registration disappeared while the root was leased')
             expected = roots[name]
-        if not os.path.lexists(self.root):
+        if not file_probe.path_exists(self.root, follow_symlinks=False):
             # Retirement may have removed the directory before its registry
             # update reached disk. Record that absence BEFORE recreating it.
             if expected is not None:
@@ -694,7 +695,7 @@ class WorkArea:
             raise WorkError('publication directory changed before retirement')
         self._cursor()  # Validate the optional fairness record before unlinking.
         (self.root / '.cursor').unlink(missing_ok=True)
-        if (self.root / _PUBLICATION_OWNER).exists():
+        if file_probe.path_exists(self.root / _PUBLICATION_OWNER):
             self._publication_owner()
             (self.root / _PUBLICATION_OWNER).unlink()
         _rmdir(self.root, self.root.lstat())
@@ -732,14 +733,14 @@ class WorkArea:
                             current = coordinator._publication_records()
                         if current.get(name) != identity or name not in current:
                             continue
-                        if not area.root.exists() or identity is None:
-                            if area.root.exists():
+                        if not file_probe.path_exists(area.root) or identity is None:
+                            if file_probe.path_exists(area.root):
                                 _directory_identity(area.root)
                                 if next(area.root.iterdir(), None) is not None:
                                     area._register_publication(coordinator, deadline=deadline)
                                 else:
                                     area.root.rmdir()  # No ownership proof permits descent.
-                            if not area.root.exists():
+                            if not file_probe.path_exists(area.root):
                                 with coordinator._guard(deadline=deadline, publication=True):
                                     current = coordinator._publication_records()
                                     current.pop(name, None)
@@ -748,7 +749,7 @@ class WorkArea:
                                 continue
                     results.extend(area.collect(seconds=max(0.0, deadline - time.monotonic())))
                     with area._external_guard(deadline=deadline):
-                        if area.root.exists():
+                        if file_probe.path_exists(area.root):
                             area._check_root()
                             area._retire_publication_root(deadline=deadline)
                 except LockHeldError:
@@ -1140,7 +1141,7 @@ class WorkArea:
             try:
                 record = self._read(path)
                 if pin:
-                    if record['state'] != 'ready' or (path / 'payload').exists():
+                    if record['state'] != 'ready' or file_probe.path_exists(path / 'payload'):
                         raise WorkError('external reader bookkeeping has an unexpected dependency')
                 elif record['state'] == 'ready' and not exclusive_lock_held(path / '.owner.lock'):
                     raise WorkError('released work cannot acquire a new reader')
@@ -1275,7 +1276,7 @@ class WorkArea:
             "deadline": deadline,
         }
         self._validate_record(path, record)
-        if replace_released and path.exists():
+        if replace_released and file_probe.path_exists(path):
             outcome = self._collect_one(path, _Budget(4096, time.monotonic() + 2.0))
             if outcome.status in {'retained', 'deferred'}:
                 raise LockHeldError('the previous work still has an owner or dependency')
@@ -1329,7 +1330,7 @@ class WorkArea:
             if _directory_identity(path) != identity:
                 raise WorkError("group changed before final removal")
             owner_path = path / '.owner.lock'
-            if owner_path.exists():
+            if file_probe.path_exists(owner_path):
                 info = owner_path.lstat()
                 if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise WorkError('work owner lock was replaced or linked')

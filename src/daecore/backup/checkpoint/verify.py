@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore._exclusive_lock import LockHeldError, acquire_exclusive
 from daecore.assurance.events import AssuranceEventType
 from daecore.assurance.ledger import AssuranceLedger
@@ -354,10 +355,10 @@ def _declared_files(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def _actual_files(root: Path) -> set[str]:
     files: set[str] = set()
     try:
-        for current, directories, names in os.walk(root, followlinks=False):
+        for current, directories, names in file_probe.path_walk(root):
             current_path = Path(current)
             for name in tuple(directories) + tuple(names):
-                if (current_path / name).is_symlink():
+                if file_probe.path_is_symlink(current_path / name):
                     raise CheckpointError("checkpoint cannot contain symbolic links")
             for name in names:
                 files.add((current_path / name).relative_to(root).as_posix())
@@ -631,7 +632,7 @@ def _verify_checkpoint(
     """
     with checkpoint_access(checkpoint):
         root = Path(checkpoint)
-        if not root.is_dir():
+        if not file_probe.path_is_dir(root):
             raise CheckpointError("checkpoint directory does not exist")
         stamps = _file_stamps(root) if immutable else None
         manifest, _manifest_digest = load_manifest(root)
@@ -757,7 +758,7 @@ def collect_verification_scratch(
 ) -> tuple[WorkResult, ...]:
     """Collect only work admitted by the current ownership mechanism."""
     parent = _scratch_parent(scratch_root)
-    if not parent.exists():
+    if not file_probe.path_exists(parent):
         return ()
     return WorkArea(parent).collect()
 

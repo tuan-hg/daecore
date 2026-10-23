@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import envconf, exception_text
+from daecore import envconf, exception_text, file_probe
 
 
 @dataclass(frozen=True)
@@ -44,7 +44,7 @@ def inspect_rebuild(config) -> RebuildPreflightState:
     base = Path(config.index_path)
     try:
         served = pointer.resolve_index_path(base)
-        if served.exists():
+        if file_probe.path_exists(served):
             conn = connections.open_db_readonly(served, allow_wal=True)
             try:
                 values.update(

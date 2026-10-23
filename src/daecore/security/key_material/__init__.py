@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.security.key_material._derivation import (
     META_KEY_HKDF_INFO,
     META_KEY_HKDF_SALT,
@@ -222,7 +222,7 @@ def encrypted_artifacts_present(home: Path | None = None) -> bool:
     )
     for probe_root, pattern in probes:
         try:
-            if next(probe_root.glob(pattern), None) is not None:
+            if next(file_probe.path_glob(probe_root, pattern), None) is not None:
                 return True
         except OSError:
             return True
@@ -243,9 +243,9 @@ def encrypted_artifacts_present_for_config(
     base = Path(index_path)
     try:
         return (
-            base.exists()
-            or pointer_path(base).exists()
-            or any(base.parent.glob(base.name + '.gen-*'))
+            file_probe.path_exists(base)
+            or file_probe.path_exists(pointer_path(base))
+            or any(file_probe.path_glob(base.parent, base.name + '.gen-*'))
         )
     except OSError:
         return True
@@ -285,7 +285,7 @@ def _ciphertext_witnesses(
 
     def add(path: Path, domain: str) -> None:
         try:
-            if not path.is_file() or path.stat().st_size <= 0:
+            if not file_probe.path_is_file(path) or path.stat().st_size <= 0:
                 return
             identity = str(path.resolve(strict=False))
         except OSError as exc:
@@ -299,7 +299,7 @@ def _ciphertext_witnesses(
     add(home / 'meta.enc', 'meta')
     add(home / 'erasure.enc', _ERASURE_DOMAIN)
     try:
-        stores = sorted((home / 'projects').glob('*/store.enc'))
+        stores = sorted(file_probe.path_glob(home / 'projects', '*/store.enc'))
     except OSError as exc:
         raise KeyMaterialUnavailableError(
             f'cannot enumerate encrypted stores under {home}: {exc}'
@@ -314,7 +314,7 @@ def _ciphertext_witnesses(
     except OSError as exc:
         raise KeyMaterialUnavailableError(f'cannot inspect transfer ciphertext under {home}: {exc}') from exc
     try:
-        generations = sorted(home.glob('*.gen-*'), reverse=True)
+        generations = sorted(file_probe.path_glob(home, '*.gen-*'), reverse=True)
     except OSError as exc:
         raise KeyMaterialUnavailableError(
             f'cannot enumerate encrypted index generations under {home}: {exc}'
@@ -348,7 +348,7 @@ def _ciphertext_witnesses(
             # pointer separately.
             add(base, _INDEX_DOMAIN)
             for generation in sorted(
-                base.parent.glob(base.name + '.gen-*'), reverse=True,
+                file_probe.path_glob(base.parent, base.name + '.gen-*'), reverse=True,
             ):
                 if generation.name.endswith(('-wal', '-shm')):
                     continue
@@ -376,7 +376,7 @@ def _content_artifacts_present(home: Path, config=None) -> bool:
     )
     for probe_root, pattern in probes:
         try:
-            if next(probe_root.glob(pattern), None) is not None:
+            if next(file_probe.path_glob(probe_root, pattern), None) is not None:
                 return True
         except OSError:
             return True
@@ -392,10 +392,10 @@ def _content_artifacts_present(home: Path, config=None) -> bool:
         from daecore.storage.index.shared_generations import catalog_paths
 
         return (
-            base.exists()
-            or pointer_path(base).exists()
-            or any(base.parent.glob(base.name + '.gen-*'))
-            or any(path.is_file() for path in catalog_paths(base))
+            file_probe.path_exists(base)
+            or file_probe.path_exists(pointer_path(base))
+            or any(file_probe.path_glob(base.parent, base.name + '.gen-*'))
+            or any(file_probe.path_is_file(path) for path in catalog_paths(base))
         )
     except OSError:
         return True
@@ -878,13 +878,11 @@ def owns_keystore_dir(path: Path) -> bool:
     )
 
     try:
-        if not path.is_dir():
+        if not file_probe.path_is_dir(path):
             return False
-        if any(path.glob('*.sealed')):
+        if any(file_probe.path_glob(path, '*.sealed')):
             return True
-        return (path / HOME_ID_FILENAME).exists() or (
-            path / PROVIDER_RECORD_FILENAME
-        ).exists()
+        return file_probe.path_exists(path / HOME_ID_FILENAME) or file_probe.path_exists(path / PROVIDER_RECORD_FILENAME)
     except OSError:
         return False
 

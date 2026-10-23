@@ -8,7 +8,7 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
-from daecore import term
+from daecore import file_probe, term
 from daecore.config import Config
 from daecore.parsers import expand_paths
 
@@ -503,7 +503,7 @@ def collect_source_files(config: Config) -> list[Path]:
     out: list[Path] = []
     for source in config.sources:
         for src in paths_for_source(config, source):
-            if src.is_file():
+            if file_probe.path_is_file(src):
                 out.append(src.resolve())
     return out
 
@@ -575,7 +575,7 @@ def _sources_matching_zero_files(cfg: Config) -> set[str]:
                 )
             else:
                 has_file = any(
-                    p.is_file() for p in paths_for_source(cfg, source)
+                    file_probe.path_is_file(p) for p in paths_for_source(cfg, source)
                 )
         except Exception:  # noqa: BLE001 — a resolution error is not a zero-match.
             has_file = True

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.time_utils import utc_now
 
 INVENTORY_REFRESH_SECONDS = 30.0
@@ -76,7 +76,7 @@ def read_corpus_inventory() -> dict:
     from daecore.storage.index.generations import capture_generation_snapshot, observed_index_base
 
     snapshot = capture_generation_snapshot(observed_index_base())
-    if not snapshot.path.exists():
+    if not file_probe.path_exists(snapshot.path):
         if snapshot.generation is not None:
             raise FileNotFoundError('the published index generation is missing')
         return {'generation': None, 'chunks': 0, 'files': 0, 'workspaces': []}

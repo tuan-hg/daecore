@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.file_hash import sha256_file
 
 
@@ -41,7 +42,7 @@ def tree_snapshot_entries(
 ) -> tuple[TreeSnapshotEntry, ...]:
     """Describe a complete tree without following symlinks."""
     root = Path(snapshot_root)
-    if root.is_symlink() or not root.is_dir():
+    if file_probe.path_is_symlink(root) or not file_probe.path_is_dir(root):
         raise error(f"{label} root is not a real directory")
 
     excluded: set[str] = set()
@@ -186,7 +187,7 @@ class RollbackSnapshotFamily:
         from daecore.work import WorkArea
 
         path = self.rollback_dir_path(root, journal_id)
-        if path.exists():
+        if file_probe.path_exists(path):
             raise self.error(f'{self.label} recovery snapshot already exists')
         return WorkArea(root).allocate(
             f'{self.label}-rollback', work_id=journal_id,
@@ -217,7 +218,7 @@ class RollbackSnapshotFamily:
         path = self.rollback_dir_path(root, journal_id)
         try:
             group_path = path.parent
-            if not group_path.exists():
+            if not file_probe.path_exists(group_path):
                 return WorkResult(group_path, 'absent', 'rollback copy is already removed')
             if area.retention(group_path) == 'ready':
                 return area.collect_released(group_path)

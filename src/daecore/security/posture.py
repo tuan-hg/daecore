@@ -29,7 +29,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 
 PRIVATE_DIR_MODE = 0o700
 PRIVATE_FILE_MODE = 0o600
@@ -361,7 +361,7 @@ def _inspect_windows(
     items: list[PostureItem] = []
     for label, path, kind in paths:
         try:
-            if not path.exists():
+            if not file_probe.path_exists(path):
                 items.append(PostureItem(label, kind, STATE_MISSING))
                 continue
             descriptor = win32security.GetFileSecurity(

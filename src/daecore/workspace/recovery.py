@@ -1,6 +1,7 @@
 """Preview admission and ordered recovery of workspace configuration journals."""
 from __future__ import annotations
 
+from daecore import file_probe
 from daecore.workspace.config_transaction import config_transaction_path
 
 
@@ -8,7 +9,7 @@ def require_settled_configuration() -> None:
     """A preview cannot repair a transaction before describing its impact."""
     from daecore.workspace.reattach import reattach_journal_path
 
-    if config_transaction_path().exists() or reattach_journal_path().exists():
+    if file_probe.path_exists(config_transaction_path()) or file_probe.path_exists(reattach_journal_path()):
         raise ValueError('workspace configuration recovery is pending; retry after recovery completes')
 
 

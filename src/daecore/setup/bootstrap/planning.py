@@ -9,7 +9,7 @@ from typing import Any
 
 import daecore.setup.bootstrap.fs_safety as fs_safety
 import daecore.setup.bootstrap.native_memory as native_memory
-from daecore import term
+from daecore import file_probe, term
 from daecore.setup import STEP_NAMES
 from daecore.setup.bootstrap.types import (
     AcceleratorInstallPlan,
@@ -440,7 +440,7 @@ def _refresh_install_plan_currentness(
         from daecore.workspace.registry import load_registry
 
         serving = resolve_index_path(Path(config.index_path))
-        if not serving.exists():
+        if not file_probe.path_exists(serving):
             return False, 'no serving index exists', None
         if not index_contracts_current(config):
             return False, 'serving index config or document contracts are stale', None
@@ -647,7 +647,7 @@ def prepare_install(opts: InstallOptions, *, flow, wizard=None) -> InstallPlan:
         refresh=refresh_plan,
         nodes=nodes,
         dependencies=dependencies,
-        existing_setup=record_path().is_file() and orphan_manifest is None,
+        existing_setup=file_probe.path_is_file(record_path()) and orphan_manifest is None,
     )
     return plan
 
@@ -687,7 +687,7 @@ def _resolve_refresh_plan(runtime_config, registry):
             action = 'unavailable'
             detail = 'repair blocked by unavailable workspaces: ' + ', '.join(missing) + '; existing index retained'
             indexable = None
-        elif not indexable and not resolve_index_path(runtime_config.config.index_path).exists():
+        elif not indexable and not file_probe.path_exists(resolve_index_path(runtime_config.config.index_path)):
             action, detail = 'no-work', 'no indexable content or previous index'
         return replace(plan, action=action, detail=detail, corpus_applicable=indexable,
                        workspace_configs=tuple(frozen.workspace_configs.items()), frozen_inputs=frozen)

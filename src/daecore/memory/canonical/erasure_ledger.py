@@ -28,7 +28,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.memory.records.schema import format_time
 from daecore.operations.context import require_operation_authority
@@ -363,7 +363,7 @@ class ErasureAuthority:
                 'the erasure authority needs the master key or a key-resolving '
                 'config'
             )
-        exists = path.exists()
+        exists = file_probe.path_exists(path)
         if not exists and not create:
             return cls(conn=None, master_key=key, path=path)
         if not exists:
@@ -1136,7 +1136,7 @@ def erasure_admission(
 ) -> ErasureAdmissionSnapshot:
     floor = max(0, int(generation_floor))
     path = erasure_ledger_path(home)
-    if floor == 0 and not path.exists():
+    if floor == 0 and not file_probe.path_exists(path):
         return ErasureAdmissionSnapshot(
             markers=set(), master_key=b'', generation=0,
         )

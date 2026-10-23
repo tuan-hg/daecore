@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 from daecore.storage.index.metadata import get_meta
 from daecore.storage.index.model_policy import EMBED_DIM
@@ -619,7 +620,7 @@ def read_index_profile(
     bound = snapshot or capture_generation_snapshot(base)
     resolved = Path(bound.path)
     pointer_created_at = bound.pointer_created_at
-    if not resolved.exists():
+    if not file_probe.path_exists(resolved):
         return IndexProfile(
             index_path=base,
             resolved_index_path=resolved,

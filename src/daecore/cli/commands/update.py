@@ -42,7 +42,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import package_build, term
+from daecore import file_probe, package_build, term
 from daecore._atomic_file import atomic_copy_file
 from daecore.cli import data
 from daecore.daemon.profile_setup import reconcile_assurance_intents as _reconcile_assurance_intents
@@ -92,7 +92,7 @@ def resolve_source(source: str | None) -> str:
         if state is not None and state.source_kind == 'artifact':
             raise ValueError('this runtime came from an exact artifact; pass --source <local-tree> to choose an update source')
         recorded = state.source_path if state is not None and state.source_kind == 'local' else None
-        if recorded and (Path(recorded) / 'pyproject.toml').is_file():
+        if recorded and file_probe.path_is_file(Path(recorded) / 'pyproject.toml'):
             # `cmd_update` renders the recalled tree as a visible info line
             # after its header — resolution itself stays silent.
             return str(Path(recorded).resolve())
@@ -111,7 +111,7 @@ def resolve_source(source: str | None) -> str:
             )
         return 'daecore'
     src = Path(source).resolve()
-    if not (src / 'pyproject.toml').exists():
+    if not file_probe.path_exists(src / 'pyproject.toml'):
         raise ValueError(
             f'--source must name a local source tree with pyproject.toml; '
             f'{source!r} does not'
@@ -489,7 +489,7 @@ def _build_source_wheels(install_spec: str):
     rebuilt; one built here is published by the update once a runtime it was
     installed into has been validated and selected.
     """
-    if not os.path.isdir(install_spec):
+    if not file_probe.path_is_dir(install_spec):
         yield None
         return
     import shutil
@@ -508,8 +508,8 @@ def _build_source_wheels(install_spec: str):
     native = source / 'core'
     core_identity = None
     binary_identity = None
-    if native.exists():
-        if not (native / 'pyproject.toml').is_file():
+    if file_probe.path_exists(native):
+        if not file_probe.path_is_file(native / 'pyproject.toml'):
             raise RuntimeError(f'compiled source is incomplete: {native / "pyproject.toml"} is missing')
         projects.insert(0, ('daecore-core', native, 'Building the compiled core'))
         core_identity = package_build.native_core_identity(native)
@@ -555,11 +555,11 @@ def _build_source_wheels(install_spec: str):
                 if name == 'daecore-core':
                     _report_core_build_timings(Path(staging) / 'components.json')
                 if rc == 0:
-                    for wheel in Path(staging).glob('*.whl'):
+                    for wheel in file_probe.path_glob(Path(staging), '*.whl'):
                         shutil.move(wheel, wheel_dir / wheel.name)
             if rc != 0:
                 raise RuntimeError(f'failed to build {name} from {project}; see the build error above')
-        wheels = sorted(wheel_dir.glob('*.whl'))
+        wheels = sorted(file_probe.path_glob(wheel_dir, '*.whl'))
         try:
             identities = [parse_wheel_filename(path.name) for path in wheels]
         except ValueError as exc:
@@ -1207,7 +1207,7 @@ def _cmd_update(
         return exit_codes.OK
 
     if activate_flow is not None:
-        local = os.path.isdir(plan.install_spec)
+        local = file_probe.path_is_dir(plan.install_spec)
         mode = 'source tree' if local else 'published package'
         flow = activate_flow(
             f'Updating from {plan.install_spec}' if local else 'Updating from the published package',

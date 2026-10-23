@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import stat
 import time
 from collections.abc import Callable
@@ -12,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.daemon.maintenance.identity import capture_installation_identity
 from daecore.daemon.maintenance.intent import (
@@ -530,7 +529,7 @@ class OfflineMaintenanceFence:
         home = resolve_assurance_home(config_override=self.config)
         area = WorkArea.for_publication(home, maintenance_manifest_path())
         path = area.root / f'{MAINTENANCE_RELEASE_KIND}-{manifest.operation_id}'
-        context = (area.open(path, timeout=timeout_sec) if os.path.lexists(path) else area.allocate(
+        context = (area.open(path, timeout=timeout_sec) if file_probe.path_exists(path, follow_symlinks=False) else area.allocate(
             MAINTENANCE_RELEASE_KIND, work_id=manifest.operation_id, state='retained',
             reason='maintenance reserves its recovery-copy cleanup record',
             reference=manifest.operation_journal_id,
@@ -546,7 +545,7 @@ class OfflineMaintenanceFence:
         context, group, _home = completion
         try:
             try:
-                if not os.path.lexists(group.payload):
+                if not file_probe.path_exists(group.payload, follow_symlinks=False):
                     group.release(reason='maintenance completed no release record')
             finally:
                 context.__exit__(None, None, None)

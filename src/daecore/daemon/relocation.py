@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import exception_text, home_activation
+from daecore import exception_text, file_probe, home_activation
 from daecore.daemon import relocation_state
 from daecore.daemon.relocation_state import (
     RelocationResidual,
@@ -158,7 +158,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             reason="source and target paths overlap",
             action_hint="Choose a target outside the current Daecore home tree.",
         )
-    if source.is_symlink() or source.is_junction() or not source.is_dir():
+    if file_probe.path_is_symlink(source) or file_probe.path_is_junction(source) or not file_probe.path_is_dir(source):
         return RelocatePlan(
             source=source,
             target=target,
@@ -458,7 +458,7 @@ def move_home_payload(
         # publication. Payload entries are copied without following destination
         # aliases; the rollback copy survives failure.
         backup: Path | None = None
-        if plan.activation is not None or (source.exists() and any(source.iterdir())):
+        if plan.activation is not None or (file_probe.path_exists(source) and any(source.iterdir())):
             backup = _backup_path(source)
             create_private_directory(backup)
             _write_retired_marker(
@@ -481,7 +481,7 @@ def move_home_payload(
                 source=source,
                 target=target,
             )
-        if target.exists():
+        if file_probe.path_exists(target):
             # Preflight permits only an empty existing target. Remove that shell so
             # the verified staging directory can be renamed atomically into place.
             target.rmdir()
@@ -528,7 +528,7 @@ def move_home_payload(
 
         # The promoted target remains inert while the source is removed. Only the
         # sealed receipt plus final marker removal activates the new home.
-        if source.exists():
+        if file_probe.path_exists(source):
             remove_control_tree(source)
         receipt = publish_final_receipt(
             target,
@@ -541,7 +541,7 @@ def move_home_payload(
         (target / "daecore.retired.json").unlink()
         invalidate_path(target)
         marker = target / "relocation.json"
-        if not marker.is_file() or receipt != read_final_receipt(target):
+        if not file_probe.path_is_file(marker) or receipt != read_final_receipt(target):
             raise RelocationStateError("relocation receipt was not durably activated")
 
         # Persisting the home authority belongs to the fenced coordinator, after
@@ -715,7 +715,7 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                         ) from exc
                 raise
             daemon_restarted = False
-            if daemon_was_running and not (target / "disabled").is_file():
+            if daemon_was_running and not file_probe.path_is_file(target / "disabled"):
                 daemon_restarted = restart_daemon(target)
             return replace(
                 result,

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon.runtime._artifacts import (
     SEED_ENV_VAR,
@@ -252,7 +252,7 @@ def flip_to(target: Path) -> None:
     from daecore.operations.contract import Authority, Effect
 
     require_operation_authority(Authority.RUNTIME, Effect.REPLACE)
-    if not target.exists():
+    if not file_probe.path_exists(target):
         raise RuntimeError(f"flip_to: target {target} does not exist")
 
     runtime_dir = home() / "runtime"
@@ -377,7 +377,7 @@ def _read_heartbeat_ms_ago() -> int | None:
     is owned elsewhere; consumers decide what counts as too old.
     """
     heartbeat_path = home() / "daemon.last_seen"
-    if not heartbeat_path.exists():
+    if not file_probe.path_exists(heartbeat_path):
         return None
     try:
         last_ts = float(heartbeat_path.read_text().strip())

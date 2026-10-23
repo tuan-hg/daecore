@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.assurance.access import (
     AssuranceAuthority,
     AssuranceAuthorityError,
@@ -32,7 +33,7 @@ def open_assurance_authority(
     """Open existing assurance state without provisioning or repair."""
     home = resolve_assurance_home(home_dir, config_override)
     try:
-        exists = (home / "meta.enc").is_file()
+        exists = file_probe.path_is_file(home / "meta.enc")
     except OSError as exc:
         raise AssuranceAuthorityError(
             AuthorityState.UNAVAILABLE,

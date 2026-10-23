@@ -6,6 +6,7 @@ from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.relay_support.identity import installed_distribution_evidence, installed_package_root
 from daecore.relay_support.protocol import RELAY_PROTOCOL_VERSION
 
@@ -15,15 +16,15 @@ REPLACEMENT_REQUEST_SCHEMA = 1
 def installed_payload_sha256(runtime_root: Path) -> str:
     """Bind a continuation to installed package bytes, not only its RECORD."""
     package = installed_package_root(runtime_root)
-    if package is None or not package.is_dir():
+    if package is None or not file_probe.path_is_dir(package):
         raise RuntimeError('candidate has no installed Daecore package')
     digest = hashlib.sha256()
-    for path in sorted(package.rglob('*')):
+    for path in sorted(file_probe.path_rglob(package, '*')):
         if '__pycache__' in path.parts or path.suffix == '.pyc':
             continue
-        if path.is_symlink():
+        if file_probe.path_is_symlink(path):
             raise RuntimeError('candidate package contains a symbolic link')
-        if path.is_file():
+        if file_probe.path_is_file(path):
             name = path.relative_to(package).as_posix().encode('utf-8')
             digest.update(len(name).to_bytes(8, 'big') + name)
             digest.update(hashlib.sha256(path.read_bytes()).digest())
@@ -124,8 +125,8 @@ def runtime_version_for_install(runtime_root: Path) -> str | None:
 def _source_tree_snapshot(package_root: Path) -> str:
     """Fallback identity for source-tree or incomplete metadata imports."""
     rows: list[str] = []
-    for path in sorted(package_root.rglob("*")):
-        if not path.is_file() or path.suffix == ".pyc" or "__pycache__" in path.parts:
+    for path in sorted(file_probe.path_rglob(package_root, "*")):
+        if not file_probe.path_is_file(path) or path.suffix == ".pyc" or "__pycache__" in path.parts:
             continue
         try:
             stat = path.stat()

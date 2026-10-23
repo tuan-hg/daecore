@@ -5,7 +5,7 @@ import sys
 import time
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import health as server_health
 from daecore.server.lifecycle import get_context
@@ -78,7 +78,7 @@ def _run_boot_housekeeping(profile) -> None:
 
         t = time.perf_counter()
         config = get_context().config()
-        if erasure_ledger_path(daecore_home_for(config)).exists():
+        if file_probe.path_exists(erasure_ledger_path(daecore_home_for(config))):
             # MemoryStore owns the one synchronous due-request + generation
             # convergence gate. Boot only activates that same boundary early.
             get_context().memory_store()

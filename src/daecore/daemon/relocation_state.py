@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
 
+from daecore import file_probe
 from daecore._atomic_file import atomic_write_bytes
 from daecore.file_read import read_bounded_regular
 from daecore.operations.rollback_snapshot import tree_snapshot_sha256
@@ -182,7 +183,7 @@ def _metadata_object(raw: bytes, label: str) -> dict[str, Any]:
 
 
 def _require_real_directory(root: Path, *, label: str) -> None:
-    if root.is_symlink() or root.is_junction() or not root.is_dir():
+    if file_probe.path_is_symlink(root) or file_probe.path_is_junction(root) or not file_probe.path_is_dir(root):
         raise RelocationStateError(f"{label} root is not a real directory")
 
 
@@ -246,7 +247,7 @@ def _marker_from_dict(value: dict[str, Any]) -> RelocationMarker:
 
 def read_relocation_marker(root: Path) -> RelocationMarker | None:
     root = Path(root)
-    if root.is_symlink() or root.is_junction():
+    if file_probe.path_is_symlink(root) or file_probe.path_is_junction(root):
         raise RelocationStateError("relocation marker root is not a real directory")
     value = read_relocation_metadata(root / RELOCATION_MARKER_NAME, label="relocation marker")
     return None if value is None else _marker_from_dict(value)
@@ -322,7 +323,7 @@ def _receipt_from_dict(value: dict[str, Any]) -> RelocationReceipt:
 
 def read_final_receipt(root: Path) -> RelocationReceipt | None:
     root = Path(root)
-    if root.is_symlink() or root.is_junction():
+    if file_probe.path_is_symlink(root) or file_probe.path_is_junction(root):
         raise RelocationStateError("relocation receipt root is not a real directory")
     value = read_relocation_metadata(root / RELOCATION_RECEIPT_NAME, label="relocation receipt")
     return None if value is None else _receipt_from_dict(value)
@@ -396,11 +397,11 @@ def classify_relocation_residual(
     staging = relocation_staging_path(target)
     found: list[RelocationResidual] = []
     for location, root in (("staging", staging), ("target", target)):
-        if root.is_symlink() or root.is_junction():
+        if file_probe.path_is_symlink(root) or file_probe.path_is_junction(root):
             raise RelocationStateError(f"relocation {location} root is a symlink")
-        if not root.exists():
+        if not file_probe.path_exists(root):
             continue
-        if not root.is_dir():
+        if not file_probe.path_is_dir(root):
             raise RelocationStateError(f"relocation {location} path is not a directory")
         marker = _matching_marker(root, source=source, target=target)
         if marker is not None:

@@ -20,7 +20,7 @@ import stat
 from collections.abc import Callable
 from pathlib import Path
 
-from daecore import path_lock
+from daecore import file_probe, path_lock
 from daecore.private_files import control_descriptor, control_directory
 from daecore.relay_support.diagnostics import stderr_note
 
@@ -149,7 +149,7 @@ def _rotate(
                 or getattr(info, 'st_file_attributes', 0) & 0x400):
             raise OSError(f'log generation is linked or not a regular file: {candidate}')
     if max_rolls == 0:
-        if on_evict is not None and path.exists():
+        if on_evict is not None and file_probe.path_exists(path):
             try:
                 on_evict(path)
             except Exception as exc:  # noqa: BLE001 - archival owns its errors
@@ -161,7 +161,7 @@ def _rotate(
         return
 
     oldest = path.with_suffix(path.suffix + f'.{max_rolls}')
-    if on_evict is not None and oldest.exists():
+    if on_evict is not None and file_probe.path_exists(oldest):
         try:
             on_evict(oldest)
         except Exception as exc:  # noqa: BLE001 - archival owns its errors
@@ -205,7 +205,7 @@ def rotated_log_paths(
         for roll in range(max_rolls, 0, -1)
     ]
     candidates.append(path)
-    existing = tuple(candidate for candidate in candidates if candidate.exists())
+    existing = tuple(candidate for candidate in candidates if file_probe.path_exists(candidate))
     return tuple(reversed(existing)) if newest_first else existing
 
 

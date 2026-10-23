@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import ProviderResult
 from daecore.file_hash import sha256_file
@@ -68,13 +68,12 @@ def path_identity(
             result["sha256"] = sha256_file(target)
         except OSError as exc:
             result["content_error"] = exception_text.type_name(exc)
-    if target.is_symlink():
-        try:
+    try:
+        if file_probe.path_is_symlink(target):
             link = os.readlink(target)
-        except OSError as exc:
-            result["link_error"] = exception_text.type_name(exc)
-        else:
             result["link_sha256"] = hashlib.sha256(os.fsencode(link)).hexdigest()
+    except OSError as exc:
+        result["link_error"] = exception_text.type_name(exc)
     return result
 
 

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from daecore import paths
+from daecore import file_probe, paths
 from daecore.daemon import switching
 from daecore.operations.contract import Authority, Effect
 
@@ -256,7 +256,7 @@ def _classify_current_pointer(runtime_root: Path) -> tuple[Path | None, str | No
     pointer = runtime_root / "current"
     target = runtime_mod.pointer_target(runtime_root)
     if target is None:
-        if pointer.exists() or pointer.is_symlink():
+        if file_probe.path_exists(pointer) or file_probe.path_is_symlink(pointer):
             return None, (
                 "the runtime pointer exists but cannot be read; run "
                 "`daecore doctor` before updating"
@@ -303,7 +303,7 @@ def run_update_transition(
     try:
         if not lock.is_held or not _paths_match(str(lock.path), switching.update_lock_path()):
             return switching.ActivationOutcome('refused-state', 'the supplied update lock is not held')
-        if update_transaction.active_path().exists():
+        if file_probe.path_exists(update_transaction.active_path()):
             return update_transaction.recover_pending(update_lock=lock)
         with _transition_authority():
             from daecore.inference.profile import load_state_strict
@@ -314,7 +314,7 @@ def run_update_transition(
             current, refusal = _classify_current_pointer(request.runtime_root)
             if refusal:
                 return switching.ActivationOutcome('refused-state', refusal)
-            if current is not None and current.exists():
+            if current is not None and file_probe.path_exists(current):
                 from daecore.daemon.version_policy import is_downgrade
                 version = _current_runtime_version(resolved, current)
                 if version is None:
@@ -349,7 +349,7 @@ def run_update_transition(
         from daecore.term import reason
 
         return switching.ActivationOutcome(
-            'restoration-failed' if update_transaction.active_path().exists() else 'failed',
+            'restoration-failed' if file_probe.path_exists(update_transaction.active_path()) else 'failed',
             reason(exc),
         )
     finally:

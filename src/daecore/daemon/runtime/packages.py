@@ -18,6 +18,7 @@ from email.parser import Parser
 from importlib import metadata
 from pathlib import Path, PurePosixPath
 
+from daecore import file_probe
 from daecore.relay_support.identity import installed_package_root
 
 _GENERATED = frozenset({'RECORD', 'INSTALLER', 'REQUESTED', 'direct_url.json', 'uv_cache.json'})
@@ -89,7 +90,7 @@ def _members(dist):
             }:
                 continue
             raise RuntimeError(f'installed package contains an unsupported external file: {name}')
-        if path.is_symlink() or not path.resolve().is_relative_to(base):
+        if file_probe.path_is_symlink(path) or not path.resolve().is_relative_to(base):
             raise RuntimeError(f'installed file escapes its package: {name}')
         algorithm, _, expected = recorded_hash.partition('=')
         if algorithm not in {'sha256', 'sha384', 'sha512'} or not expected or not recorded_size.isdigit():
@@ -100,8 +101,8 @@ def _members(dist):
 def _verify_namespace(name, dist, members):
     namespace = name.replace('-', '_')
     package = Path(dist.locate_file(namespace))
-    actual = {f'{namespace}/{path.relative_to(package).as_posix()}' for path in package.rglob('*')
-              if path.is_file() and '__pycache__' not in path.parts and path.suffix != '.pyc'}
+    actual = {f'{namespace}/{path.relative_to(package).as_posix()}' for path in file_probe.path_rglob(package, '*')
+              if file_probe.path_is_file(path) and '__pycache__' not in path.parts and path.suffix != '.pyc'}
     if actual != {member for member in members if member.startswith(f'{namespace}/')}:
         raise RuntimeError(f'the installed {name} tree and its file record disagree')
 

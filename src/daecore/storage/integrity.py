@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 
 _BREACH_MARKERS = (
     "hmac",
@@ -61,11 +61,11 @@ def inspect_page_integrity(
                 (
                     child / "store.enc"
                     for child in root.iterdir()
-                    if child.is_dir() and (child / "store.enc").is_file()
+                    if file_probe.path_is_dir(child) and file_probe.path_is_file(child / "store.enc")
                 ),
                 key=lambda path: path.parent.name,
             )
-        ) if root.is_dir() else ()
+        ) if file_probe.path_is_dir(root) else ()
     except OSError:
         return PageIntegrityReport(0, 0, 0, 1, False, False)
     if not stores:
@@ -126,7 +126,7 @@ def inspect_page_integrity(
 def content_bearing_state(path: Path) -> str:
     """Return ``yes``, ``no``, or ``unknown`` without opening file content."""
     try:
-        if not path.exists():
+        if not file_probe.path_exists(path):
             return "no"
         return "yes" if path.stat().st_size > 0 else "no"
     except OSError:

@@ -31,6 +31,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import file_probe
 from daecore._atomic_file import atomic_copy_file, publish_bytes
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.paths import relay_script_path
@@ -70,8 +71,8 @@ def _site_package_dirs(root: Path) -> list[Path]:
         for base in ('lib', 'lib64'):
             candidates.extend(
                 path / 'site-packages'
-                for path in sorted((root / base).glob('python*'))
-                if path.is_dir()
+                for path in sorted(file_probe.path_glob(root / base, 'python*'))
+                if file_probe.path_is_dir(path)
             )
     except OSError:
         pass
@@ -101,7 +102,7 @@ def relay_source(root: Path) -> Path:
     """
     for site in _site_package_dirs(root):
         candidate = site / 'daecore' / 'relay.py'
-        if candidate.is_file():
+        if file_probe.path_is_file(candidate):
             return candidate
     raise RuntimeCustodyError(
         f'the runtime at {root} does not contain daecore/relay.py'
@@ -119,7 +120,7 @@ def running_relay_source() -> Path:
     from daecore.relay_support import startup
 
     source = startup.relay_artifact_path()
-    if not source.is_file():
+    if not file_probe.path_is_file(source):
         raise RuntimeCustodyError(
             f'the running daecore package at {source.parent} has no relay module'
         )
@@ -315,11 +316,11 @@ def _entry_module_path(venv: Path, *, require_existing: bool) -> Path | None:
     candidates = _site_package_dirs(venv)
     for site in candidates:
         candidate = site / '_daecore_entry.py'
-        if candidate.is_file():
+        if file_probe.path_is_file(candidate):
             return candidate
     if not require_existing:
         for site in candidates:
-            if site.is_dir():
+            if file_probe.path_is_dir(site):
                 return site / '_daecore_entry.py'
     return None
 
@@ -454,7 +455,7 @@ def seed_launcher_from_path(launcher: Path) -> Path | None:
     if owner is None or not current or seed_manager(owner) is None:
         return None
     script = owner / ('Scripts/daecore.exe' if os.name == 'nt' else 'bin/daecore')
-    return script if script.is_file() else None
+    return script if file_probe.path_is_file(script) else None
 
 
 def launcher_conflict_hint() -> str | None:
@@ -631,7 +632,7 @@ def _seed_dist_version(venv: Path) -> str | None:
     """
     for site in _site_package_dirs(venv):
         try:
-            infos = sorted(site.glob('daecore-*.dist-info'))
+            infos = sorted(file_probe.path_glob(site, 'daecore-*.dist-info'))
         except OSError:
             continue
         for info in infos:

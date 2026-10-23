@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import IO
 
+from daecore import file_probe
 from daecore.file_read import copy_bounded_regular
 from daecore.inference.model._file_identity import FileStamp, file_stamp
 from daecore.inference.model._locking import retry_exclusive
@@ -138,11 +139,11 @@ def materialize_verified_blob(sha256: str, size: int, target: Path) -> bool:
 
 def _blob_prefixes() -> Iterator[Path]:
     root = blob_root()
-    if not root.is_dir():
+    if not file_probe.path_is_dir(root):
         return
     resolved_root = root.resolve()
     for prefix in sorted(root.iterdir()):
-        if not prefix.is_dir() or prefix.is_symlink() or len(prefix.name) != 2:
+        if not file_probe.path_is_dir(prefix) or file_probe.path_is_symlink(prefix) or len(prefix.name) != 2:
             continue
         try:
             resolved = prefix.resolve()
@@ -157,8 +158,8 @@ def iter_blob_paths() -> Iterator[Path]:
     for prefix in _blob_prefixes():
         for path in sorted(prefix.iterdir()):
             if (
-                path.is_file()
-                and not path.is_symlink()
+                file_probe.path_is_file(path)
+                and not file_probe.path_is_symlink(path)
                 and len(path.name) == 64
                 and path.name.startswith(prefix.name)
             ):
@@ -178,7 +179,7 @@ def iter_blob_residue_paths() -> Iterator[tuple[Path, str]]:
 
     for prefix in _blob_prefixes():
         for path in sorted(prefix.iterdir()):
-            if not path.is_file() or path.is_symlink():
+            if not file_probe.path_is_file(path) or file_probe.path_is_symlink(path):
                 continue
             match = _LINK_RESIDUE_RE.fullmatch(path.name)
             if match is not None and match.group(1).startswith(prefix.name):

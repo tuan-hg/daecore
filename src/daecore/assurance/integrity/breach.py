@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.time_utils import format_time, utc_now
 
 BREACH_SENTINEL_FILENAME = '.breach_active'
@@ -120,14 +121,17 @@ class BreachWatcher:
         if fallback is not None:
             paths.append(fallback)
         for path in paths:
-            if path.exists():
-                return self._read_state(path)
+            state = self._read_state(path)
+            if state is not None:
+                return state
         return BreachState.healthy()
 
     @staticmethod
-    def _read_state(path: Path) -> BreachState:
+    def _read_state(path: Path) -> BreachState | None:
         try:
             payload = json.loads(path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return None
         except (OSError, ValueError):
             # Sentinel exists but is unreadable — TREAT AS active breach.
             # The sentinel must fail visibly; do not silently unblock recall
@@ -208,10 +212,12 @@ class BreachWatcher:
         if fallback is not None:
             paths.append(fallback)
         for path in paths:
-            if not path.exists():
-                continue
             try:
+                if not file_probe.path_exists(path):
+                    continue
                 path.unlink()
+            except FileNotFoundError:
+                continue
             except OSError:
                 # A concurrent reader or permission fault leaves the durable
                 # denial in place; trusted restore retries idempotently.

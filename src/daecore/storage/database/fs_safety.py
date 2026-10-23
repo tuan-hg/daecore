@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+from daecore import file_probe
 from daecore.storage.database import fs_probe
 
 FsSafetyStatus = Literal['safe', 'unsafe', 'indeterminate']
@@ -318,7 +319,7 @@ def _macos_mount_kind(final: Path) -> Literal['network', 'local', 'unknown']:
     """
     for candidate in (final, *final.parents):
         try:
-            exists = candidate.exists()
+            exists = file_probe.path_exists(candidate)
         except OSError:
             continue
         if not exists:

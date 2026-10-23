@@ -59,6 +59,26 @@ def test_standalone_platform_policy_parity(name, owner):
     assert ast.dump(nodes[0]) == ast.dump(nodes[1])
 
 
+@pytest.mark.parametrize('owner', [entry, identity], ids=['stub', 'relay'])
+def test_base_python_refuses_an_uninspectable_venv_marker(tmp_path, monkeypatch, owner):
+    runtime, base = tmp_path / 'runtime', tmp_path / 'base'
+    runtime.mkdir()
+    base.mkdir()
+    executable = base / ('python.exe' if os.name == 'nt' else 'python')
+    executable.touch()
+    (runtime / 'pyvenv.cfg').write_text(f'home = {base}\n')
+    assert owner.venv_base_python(runtime) == executable
+    stat_path = Path.stat
+
+    def unreadable(path, *args, **kwargs):
+        if path == base / 'pyvenv.cfg':
+            raise PermissionError('base interpreter marker is inaccessible')
+        return stat_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', unreadable)
+    assert owner.venv_base_python(runtime) is None
+
+
 def _pointer(home: Path, target: Path | str) -> None:
     path = home / 'runtime/current'
     path.parent.mkdir(parents=True, exist_ok=True)

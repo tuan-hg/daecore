@@ -24,6 +24,7 @@ import math
 import os
 import re
 import shutil
+import stat
 import sys
 import threading
 import time
@@ -32,7 +33,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore._atomic_file import atomic_write_bytes
 from daecore.inference.model._locking import retry_exclusive
 from daecore.paths import home, models_home
@@ -261,7 +262,7 @@ def _lease_files() -> tuple[Path, ...]:
     return tuple(
         path
         for path in _children(root)
-        if path.is_file() and not path.is_symlink() and path.suffix == ".json"
+        if file_probe.path_is_file(path) and not file_probe.path_is_symlink(path) and path.suffix == ".json"
     )
 
 
@@ -380,11 +381,11 @@ def _bundle_dirs() -> list[Path]:
     root = models_home() / "managed"
     result: list[Path] = []
     for family in _children(root):
-        if not family.is_dir() or family.is_symlink():
+        if not file_probe.path_is_dir(family) or file_probe.path_is_symlink(family):
             continue
         for child in _children(family):
             if (
-                child.is_dir()
+                file_probe.path_is_dir(child)
                 and not child.name.endswith(".staging")
                 and not (child.name.startswith(".") and ".gc-" in child.name)
             ):
@@ -396,10 +397,10 @@ def _gc_dirs() -> list[Path]:
     root = models_home() / "managed"
     result: list[Path] = []
     for family in _children(root):
-        if not family.is_dir() or family.is_symlink():
+        if not file_probe.path_is_dir(family) or file_probe.path_is_symlink(family):
             continue
         for child in _children(family):
-            if child.is_dir() and child.name.startswith(".") and ".gc-" in child.name:
+            if file_probe.path_is_dir(child) and child.name.startswith(".") and ".gc-" in child.name:
                 result.append(child)
     return result
 
@@ -410,8 +411,8 @@ def _owned_partial_bundle(path: Path) -> bool:
     if not _ADDRESSED_BUNDLE_RE.fullmatch(candidate.name):
         return False
     return (
-        candidate.with_name(candidate.name + ".stage.lock").is_file()
-        or candidate.with_name(candidate.name + ".staging").is_dir()
+        file_probe.path_is_file(candidate.with_name(candidate.name + ".stage.lock"))
+        or file_probe.path_is_dir(candidate.with_name(candidate.name + ".staging"))
     )
 
 
@@ -420,10 +421,10 @@ def _staging_dirs() -> list[tuple[Path, Path]]:
     root = models_home() / "managed"
     result: list[tuple[Path, Path]] = []
     for family in _children(root):
-        if not family.is_dir() or family.is_symlink():
+        if not file_probe.path_is_dir(family) or file_probe.path_is_symlink(family):
             continue
         for child in _children(family):
-            if child.is_dir() and child.name.endswith(".staging"):
+            if file_probe.path_is_dir(child) and child.name.endswith(".staging"):
                 result.append((child, child.with_name(child.name.removesuffix(".staging"))))
     return result
 
@@ -683,7 +684,7 @@ def record_runtime_bundle(
 
 def _tree_size(path: Path) -> int:
     try:
-        if Path(path).is_file():
+        if file_probe.path_is_file(Path(path)):
             return Path(path).stat().st_size
     except OSError:
         return 0
@@ -701,13 +702,16 @@ def _tree_size(path: Path) -> int:
 def _latest_mtime(path: Path) -> float:
     latest = 0.0
     try:
-        latest = path.stat().st_mtime
-        for root, dirs, files in os.walk(path):
+        info = path.stat()
+        latest = info.st_mtime
+        if not stat.S_ISDIR(info.st_mode):
+            return latest
+        for root, dirs, files in file_probe.path_walk(path):
             for name in (*dirs, *files):
-                with contextlib.suppress(OSError):
-                    latest = max(latest, (Path(root) / name).stat().st_mtime)
+                latest = max(latest, (Path(root) / name).stat().st_mtime)
     except OSError:
-        return latest
+        # Unknown age never licenses collection of a possibly recent tree.
+        return 0.0
     return latest
 
 
@@ -804,7 +808,7 @@ def _safe_tree_remove(path: Path, *, allowed_root: Path) -> int:
         resolved.relative_to(root)
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"refusing model-cache deletion outside {root}: {target}") from exc
-    if resolved == root or target.is_symlink():
+    if resolved == root or file_probe.path_is_symlink(target):
         raise RuntimeError(f"refusing unsafe model-cache deletion: {target}")
     size = _tree_size(target)
     temporary = target.with_name(f".{target.name}.gc-{uuid.uuid4().hex}")
@@ -830,7 +834,7 @@ def _safe_file_remove(path: Path, *, allowed_root: Path) -> int:
         raise RuntimeError(
             f"refusing model-cache deletion outside {root}: {target}"
         ) from exc
-    if resolved == root or target.is_symlink() or not target.is_file():
+    if resolved == root or file_probe.path_is_symlink(target) or not file_probe.path_is_file(target):
         raise RuntimeError(f"refusing unsafe model-cache file deletion: {target}")
     size = target.stat().st_size
     temporary = target.with_name(f".{target.name}.gc-{uuid.uuid4().hex}")
@@ -838,7 +842,7 @@ def _safe_file_remove(path: Path, *, allowed_root: Path) -> int:
     try:
         temporary.unlink()
     except Exception:
-        if temporary.exists() and not target.exists():
+        if file_probe.path_exists(temporary) and not file_probe.path_exists(target):
             with contextlib.suppress(OSError):
                 temporary.rename(target)
         raise

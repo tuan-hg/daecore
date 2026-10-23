@@ -4,6 +4,8 @@ from __future__ import annotations
 import ssl
 from datetime import UTC, datetime, timedelta
 
+from daecore import file_probe
+
 
 def generate_identity() -> tuple[str, bytes]:
     """Return the public PEM certificate and private PEM key for this run."""
@@ -47,7 +49,7 @@ def server_config(app, *, host: str, port: int, certificate: str, private_key: b
         )
         config.load()
         config.ssl.minimum_version = ssl.TLSVersion.TLSv1_3
-    if cert.path.exists() or key.path.exists():
+    if file_probe.path_exists(cert.path) or file_probe.path_exists(key.path):
         raise OSError('daemon TLS staging could not be removed; listener was not started')
     return config
 

@@ -49,19 +49,20 @@ def _payload_groups(area):
 def test_publication_refuses_an_unavailable_home_volume_without_looping(tmp_path, monkeypatch, home):
     home = home.absolute()
     missing = {home, *home.parents}
-    exists = Path.exists
+    stat_path = Path.stat
     probes = []
 
-    def available(path):
+    def available(path, *args, **kwargs):
         if path in missing:
             probes.append(path)
             assert len(probes) <= len(missing), 'parent walk repeated the unavailable volume root'
-            return False
-        return exists(path)
+            raise FileNotFoundError(errno.ENOENT, 'test volume is absent', str(path))
+        return stat_path(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, 'exists', available)
+    monkeypatch.setattr(Path, 'stat', available)
     with pytest.raises(WorkError, match='home volume is unavailable'):
         WorkArea.for_publication(home, tmp_path / 'snapshot')
+    assert probes
 
 
 def test_allocation_guard_keeps_one_unchanged_lock_file(tmp_path):

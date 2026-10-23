@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 import daecore.setup.bootstrap.planning as planning
-from daecore import term
+from daecore import file_probe, term
 from daecore.setup import STEP_NAMES
 from daecore.setup.bootstrap.apply import apply_install
 from daecore.setup.bootstrap.planning import prepare_install
@@ -67,7 +67,7 @@ def offer_private_home(*, assume_yes: bool) -> int | None:
     from daecore.private_files import control_refusal, custody_refusal
 
     path = home()
-    refusal = control_refusal(path) if path.is_dir() else None
+    refusal = control_refusal(path) if file_probe.path_is_dir(path) else None
     if refusal is None:
         return None
     if refusal.kind != 'write':
@@ -95,7 +95,7 @@ def offer_private_control(*, assume_yes: bool) -> int | None:
     except LifecycleGateError:
         return None
     for folder in folders:
-        refusal = control_refusal(folder) if folder.is_dir() else None
+        refusal = control_refusal(folder) if file_probe.path_is_dir(folder) else None
         if refusal is not None and refusal.kind == 'write':
             refused = _offer_private_folder(refusal, "Daecore's control folder", assume_yes=assume_yes)
             if refused is not None:

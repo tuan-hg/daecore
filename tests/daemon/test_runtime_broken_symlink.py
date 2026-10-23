@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,12 +26,26 @@ def test_health_reports_broken_for_broken_symlink_pointer(tmp_path, monkeypatch,
     else:
         # Exercise the same missing-target observations on hosts without
         # symlink privileges; the other parameter retains the real OS case.
-        lstat = Path.lstat
-        monkeypatch.setattr(Path, "lstat", lambda path: lstat(root) if path == pointer else lstat(path))
-        is_symlink, readlink, lexists = Path.is_symlink, os.readlink, os.path.lexists
-        monkeypatch.setattr(Path, "is_symlink", lambda path: path == pointer or is_symlink(path))
+        stat_path, readlink = Path.stat, os.readlink
+        observed = root.stat()
+        # Preserve the complete metadata (including nanosecond timestamps),
+        # which reconstructing stat_result from its tuple would discard.
+        link_info = SimpleNamespace(**{name: getattr(observed, name) for name in dir(observed)
+                                       if name.startswith('st_')})
+        link_info.st_mode = stat.S_IFLNK | 0o777
+
+        def inspect(path, *args, **kwargs):
+            if path == pointer:
+                if kwargs.get('follow_symlinks', True):
+                    raise FileNotFoundError(str(missing))
+                return link_info
+            return stat_path(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, 'stat', inspect)
+        # Python 3.14's lstat has its own OS call; both observations must
+        # describe the same synthetic entry, including its managed presence.
+        monkeypatch.setattr(Path, 'lstat', lambda path: inspect(path, follow_symlinks=False))
         monkeypatch.setattr(os, "readlink", lambda path, *a, **kw: str(missing) if Path(path) == pointer else readlink(path, *a, **kw))
-        monkeypatch.setattr(os.path, "lexists", lambda path: Path(path) == pointer or lexists(path))
 
     assert pointer_target(root) == missing
     snapshot = health()

@@ -8,6 +8,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterable
 
+from daecore import file_probe
 from daecore.retrieval.watch_specs import derive_watch_specs
 
 
@@ -137,7 +138,7 @@ def start_hint_capture(configs: Iterable[object]) -> HintCaptureSession:
     specs = [
         (directory, recursive)
         for directory, recursive in derive_watch_specs(configs)
-        if directory.exists()
+        if file_probe.path_exists(directory)
     ]
     if not specs:
         return HintCaptureSession()

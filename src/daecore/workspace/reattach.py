@@ -24,6 +24,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.workspace.config_transaction import _entry_from_payload, _entry_payload
 
 SCHEMA_VERSION = 3
@@ -167,7 +168,7 @@ def plan_reattach(registry, selector: str, new_root, *, verified_identity: str |
         raise ReattachRefused(
             f'the new root {new_root!r} could not be resolved: {exc}'
         ) from exc
-    if verified_identity is None and not destination.is_dir():
+    if verified_identity is None and not file_probe.path_is_dir(destination):
         raise ReattachRefused(
             f'{destination} is not an existing directory'
         )
@@ -218,7 +219,7 @@ def plan_reattach(registry, selector: str, new_root, *, verified_identity: str |
         display_name=entry.display_name,
         old_root=str(old_root),
         new_root=str(destination),
-        old_root_exists=old_root.is_dir() if verified_identity is None else False,
+        old_root_exists=file_probe.path_is_dir(old_root) if verified_identity is None else False,
         entry_preimage=_entry_payload(entry),
         entry_postimage=_entry_payload(postimage),
         provenance_note=note,
@@ -318,7 +319,7 @@ def run_reattach(plan: ReattachPlan, *, build_corpus=None) -> dict:
             # One reattachment at a time. The journal is a single file, so
             # starting a second one would overwrite the first's only record of
             # what it had already moved.
-            if reattach_journal_path().exists():
+            if file_probe.path_exists(reattach_journal_path()):
                 raise ReattachRefused(
                     'another reattachment is in progress or needs recovery; '
                     'resolve it before starting a second one'
@@ -361,7 +362,7 @@ def run_reattach(plan: ReattachPlan, *, build_corpus=None) -> dict:
 
 def recover_reattach() -> ReattachRecovery:
     """Recover only root metadata; durable catchup owns unfinished indexing."""
-    if not reattach_journal_path().exists():
+    if not file_probe.path_exists(reattach_journal_path()):
         return ReattachRecovery('none')
     import dataclasses
 

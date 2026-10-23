@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 
 import pytest
 
@@ -149,3 +150,26 @@ def test_runtime_fingerprint_uses_exact_receipt_when_dist_info_is_unreadable(
     payload = '\0'.join((str(package.resolve()), '0.2.0', source_evidence))
     expected = hashlib.sha256(payload.encode('utf-8')).hexdigest()[:32]
     assert identity.runtime_fingerprint_for_install(runtime) == expected
+
+
+def test_payload_digest_covers_code_below_windows_junctions(tmp_path):
+    from daecore.daemon.identity import installed_payload_sha256
+
+    runtime = tmp_path / 'runtime'
+    package = runtime / 'Lib' / 'site-packages' / 'daecore'
+    package.mkdir(parents=True)
+    (package / '__init__.py').write_text('')
+    component = package / 'component'
+    if os.name == 'nt':
+        import _winapi
+
+        linked = runtime / 'linked-code'
+        linked.mkdir()
+        _winapi.CreateJunction(str(linked), str(component))
+    else:
+        component.mkdir()
+    module = component / '__init__.py'
+    module.write_text('VALUE = 1\n')
+    before = installed_payload_sha256(runtime)
+    module.write_text('VALUE = 2\n')
+    assert installed_payload_sha256(runtime) != before

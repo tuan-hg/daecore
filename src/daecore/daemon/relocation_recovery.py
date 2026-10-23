@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+from daecore import file_probe
 from daecore.daemon.relocation_state import (
     RelocationStateError,
     classify_relocation_residual,
@@ -30,9 +31,9 @@ from daecore.tree_copy import copy_private_file
 def _journal_bound_backups(source: Path, journal_id: str) -> list[Path]:
     """Backups next to ``source`` whose retired marker binds this journal."""
     matches: list[Path] = []
-    for candidate in sorted(source.parent.glob(f"{source.name}.backup-*")):
+    for candidate in sorted(file_probe.path_glob(source.parent, f"{source.name}.backup-*")):
         marker = candidate / "daecore.retired.json"
-        if not candidate.is_dir() or not marker.is_file():
+        if not file_probe.path_is_dir(candidate) or not file_probe.path_is_file(marker):
             continue
         try:
             payload = read_relocation_backup_marker(candidate)
@@ -143,8 +144,8 @@ def _recovery_target_state(
     present: list[tuple[str, Path, bool]] = []
     for location, path in (("staging", staging), ("target", target)):
         preserved = _relocation_preserved_path(target, journal_id, location)
-        original_present = os.path.lexists(path)
-        preserved_present = os.path.lexists(preserved)
+        original_present = file_probe.path_exists(path, follow_symlinks=False)
+        preserved_present = file_probe.path_exists(preserved, follow_symlinks=False)
         if original_present and preserved_present:
             raise OperationRecoveryError(
                 f"relocation recovery found both live and preserved {location} state"
@@ -167,7 +168,7 @@ def _recovery_target_state(
             False,
             preserve=True,
         )
-    if path.is_symlink() or path.is_junction() or not path.is_dir():
+    if file_probe.path_is_symlink(path) or file_probe.path_is_junction(path) or not file_probe.path_is_dir(path):
         return _RelocationRecoveryTarget(
             location,
             path,
@@ -209,7 +210,7 @@ def _recovery_target_state(
                 preserve=True,
             )
         receipt_path = path / "relocation.json"
-        if receipt_path.exists():
+        if file_probe.path_exists(receipt_path):
             try:
                 value = read_relocation_metadata(receipt_path, label='relocation target receipt')
             except RelocationStateError:
@@ -263,7 +264,7 @@ def _recovery_target_state(
 
     receipt = None
     receipt_path = path / "relocation.json"
-    if receipt_path.exists():
+    if file_probe.path_exists(receipt_path):
         try:
             value = read_relocation_metadata(receipt_path, label='relocation target receipt')
         except RelocationStateError:
@@ -363,25 +364,25 @@ def _restore_backup_if_absent(backup: Path, source: Path) -> None:
         *rotated_log_paths(source / DAEMON_EVENTS_FILENAME),
         *rotated_log_paths(source / COMMAND_HISTORY_FILENAME),
     }
-    for path in sorted(backup.rglob("*")):
+    for path in sorted(file_probe.path_rglob(backup, "*")):
         relative = path.relative_to(backup)
         if relative == Path("daecore.retired.json"):
             continue
         destination = source / relative
-        destination_present = os.path.lexists(destination)
+        destination_present = file_probe.path_exists(destination, follow_symlinks=False)
         if relative == Path("daemon.lock"):
             # The current recovery owner acquired and released daemon.lock;
             # its process identity must never be restored from the backup.
             if (
-                path.is_symlink() or not path.is_file()
-                or (destination_present and (destination.is_symlink() or not destination.is_file()))
+                file_probe.path_is_symlink(path) or not file_probe.path_is_file(path)
+                or (destination_present and (file_probe.path_is_symlink(destination) or not file_probe.path_is_file(destination)))
             ):
                 raise RuntimeError("relocation recovery process lock is not a regular file")
             continue
-        if path.is_symlink():
+        if file_probe.path_is_symlink(path):
             target = os.readlink(path)
             if destination_present:
-                if not destination.is_symlink() or os.readlink(destination) != target:
+                if not file_probe.path_is_symlink(destination) or os.readlink(destination) != target:
                     raise RuntimeError(
                         f"relocation recovery path conflicts with the sealed backup: {relative}"
                     )
@@ -390,9 +391,9 @@ def _restore_backup_if_absent(backup: Path, source: Path) -> None:
                 os.symlink(target, destination if parent is None else destination.name, dir_fd=parent,
                            target_is_directory=bool(getattr(path.lstat(), 'st_file_attributes', 0) & 0x10))
             continue
-        if path.is_dir():
+        if file_probe.path_is_dir(path):
             if destination_present:
-                if destination.is_symlink() or not destination.is_dir():
+                if file_probe.path_is_symlink(destination) or not file_probe.path_is_dir(destination):
                     raise RuntimeError(
                         f"relocation recovery path conflicts with the sealed backup: {relative}"
                     )
@@ -401,14 +402,14 @@ def _restore_backup_if_absent(backup: Path, source: Path) -> None:
                 continue
             create_private_directory(destination)
             continue
-        if not path.is_file():
+        if not file_probe.path_is_file(path):
             raise RuntimeError(
                 f"relocation recovery snapshot contains an unsupported path: {relative}"
             )
         if destination_present:
             if (
-                destination.is_symlink()
-                or not destination.is_file()
+                file_probe.path_is_symlink(destination)
+                or not file_probe.path_is_file(destination)
                 or (
                     destination not in current_diagnostics
                     and not filecmp.cmp(path, destination, shallow=False)
@@ -429,7 +430,7 @@ def _reactivate_restored_source(
 ) -> None:
     """Remove only the exact relocation marker owned by this rollback."""
     marker = source / "daecore.retired.json"
-    if not marker.exists():
+    if not file_probe.path_exists(marker):
         return
     record = read_relocation_marker(source)
     if (
@@ -511,7 +512,7 @@ class _HomeRelocationRecoveryAdapter:
                 _relocation_preserved_path(current, journal_id, 'target'),
                 _relocation_preserved_path(current, journal_id, 'staging'),
             ):
-                if location != current and location.is_symlink():
+                if location != current and file_probe.path_is_symlink(location):
                     continue
                 for record in (read_final_receipt(location), read_relocation_marker(location)):
                     if record is None or record.journal_id != journal_id:
@@ -695,7 +696,7 @@ class _HomeRelocationRecoveryAdapter:
                     target_state.location,
                 )
                 if target_state.path != preserved:
-                    if os.path.lexists(preserved):
+                    if file_probe.path_exists(preserved, follow_symlinks=False):
                         raise OperationRecoveryError(
                             "relocation preserved-target path is already occupied"
                         )

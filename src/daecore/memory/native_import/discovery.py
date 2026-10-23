@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
+from daecore import file_probe
 from daecore.filesystem_walk import (
     TraversalIncompleteError,
     TraversalLimits,
@@ -179,7 +180,7 @@ def consented_native_memory_routes() -> list[NativeMemorySource]:
         for source_path in source_paths:
             path = Path(str(source_path)).expanduser()
             try:
-                readable = path.is_dir()
+                readable = file_probe.path_is_dir(path)
             except OSError:
                 readable = False
             routes.append(NativeMemorySource(
@@ -233,7 +234,7 @@ def _discover_claude_sources(
     budget: _DiscoveryBudget | None = None,
 ) -> list[NativeMemorySource]:
     projects_root = root / '.claude' / 'projects'
-    if not projects_root.is_dir():
+    if not file_probe.path_is_dir(projects_root):
         return []
     registered_workspaces = _claude_project_workspaces(registry)
     expected_project_dir = (
@@ -276,7 +277,7 @@ def _discover_claude_sources(
         ):
             continue
         memory_dir = project_dir / 'memory'
-        if not memory_dir.is_dir():
+        if not file_probe.path_is_dir(memory_dir):
             continue
         (
             files,
@@ -323,7 +324,7 @@ def _discover_codex_source(root: Path, *, include_empty: bool,
     override = os.environ.get('CODEX_HOME')
     codex_home = Path(override).expanduser() if override else root / '.codex'
     memory_dir = codex_home / 'memories'
-    if not memory_dir.is_dir():
+    if not file_probe.path_is_dir(memory_dir):
         return None
     (
         files,
@@ -391,7 +392,7 @@ def _scan_importable_files(
     for item in traversal.files:
         path = item.path
         try:
-            is_file = path.is_file()
+            is_file = file_probe.path_is_file(path)
         except OSError:
             complete = False
             # The inaccessible entry may be a directory. Preserve any mirrored
@@ -548,7 +549,7 @@ def _encoded_descendant(root: Path, target: str) -> Path | None:
             continue
         for child in children:
             try:
-                if not child.is_dir():
+                if not file_probe.path_is_dir(child):
                     continue
                 resolved = child.resolve()
                 resolved.relative_to(resolved_root)

@@ -11,7 +11,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Final
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore._atomic_file import atomic_write_bytes
 from daecore.daemon.maintenance.decisions import (
     MaintenanceRecoveryAdjudicationError,
@@ -884,7 +884,7 @@ def complete_maintenance_reopen(
         if completed_path is None:
             _unlink_path(manifest_path)
         else:
-            if os.path.lexists(completed_path):
+            if file_probe.path_exists(completed_path, follow_symlinks=False):
                 raise MaintenanceManifestConflictError('completed maintenance record already exists')
             os.rename(manifest_path, completed_path)
             _fsync_parent(completed_path)

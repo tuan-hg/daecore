@@ -12,7 +12,7 @@ import os
 import stat
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.relay_support.identity import daecore_home
 
 
@@ -150,9 +150,9 @@ def memory_store_dirs(home: Path) -> list[Path]:
     """
     dirs: list[Path] = []
     projects_root = home / "projects"
-    if projects_root.is_dir():
+    if file_probe.path_is_dir(projects_root):
         for child in projects_root.iterdir():
-            if child.is_dir() and (child / "store.enc").exists():
+            if file_probe.path_is_dir(child) and file_probe.path_exists(child / "store.enc"):
                 dirs.append(child)
     return dirs
 
@@ -163,7 +163,7 @@ def memory_store_present(home: Path) -> bool:
     Other ``projects/*/store.enc`` files are not the installation-global
     generated-memory authority.
     """
-    return (home / "projects" / "default" / "store.enc").exists()
+    return file_probe.path_exists(home / "projects" / "default" / "store.enc")
 
 
 TRANSFER_WORK_KIND = 'transfer-receive'

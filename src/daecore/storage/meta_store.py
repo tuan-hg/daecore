@@ -21,6 +21,7 @@ from functools import wraps
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
@@ -85,7 +86,7 @@ class MetaStore:
             from daecore.storage.database import StoreFsUnsafeError
 
             try:
-                store_existed = self.store_path.exists()
+                store_existed = file_probe.path_exists(self.store_path)
             except OSError:
                 store_existed = False
             if not store_existed:

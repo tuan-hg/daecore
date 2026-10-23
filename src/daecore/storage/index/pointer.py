@@ -12,6 +12,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import file_probe
+
 POINTER_SUFFIX = '.pointer.json'
 ACTIVATION_SUFFIX = '.generations-activated.json'
 _GEN_FMT = '.gen-{n:04d}'
@@ -133,7 +135,7 @@ def read_pointer(base: str | Path) -> Pointer | None:
         _invalid_pointer(base, 'malformed', activated=activated)
         return None
     gen_file = Path(base).with_name(name)
-    if not gen_file.exists():
+    if not file_probe.path_exists(gen_file):
         _invalid_pointer(
             base,
             f'dangling (missing {gen_file.name})',

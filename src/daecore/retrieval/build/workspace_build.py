@@ -6,7 +6,7 @@ import sys
 import time
 from pathlib import Path
 
-from daecore import envconf
+from daecore import envconf, file_probe
 from daecore.config import Config
 from daecore.retrieval import embedders, freshness, ingest_governor, workspace_resolution
 from daecore.retrieval.build import discovery, facets, global_build
@@ -236,7 +236,7 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
         return True
     if (
         entry is None
-        or not serving.exists()
+        or not file_probe.path_exists(serving)
         or not global_build.existing_index_is_populated(str(serving))
     ):
         return True

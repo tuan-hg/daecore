@@ -11,6 +11,7 @@ import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.setup.merge.types import MergeAction, SetupError
@@ -212,7 +213,7 @@ def _preimage_mismatch(item: PlanItem) -> str | None:
             from daecore.setup.merge.skill_file import validate_skill_path
 
             validate_skill_path(path)
-        actual_exists = path.exists()
+        actual_exists = file_probe.path_exists(path)
         if actual_exists != expected_exists:
             return 'target existence changed after setup plan resolution'
         if not actual_exists:

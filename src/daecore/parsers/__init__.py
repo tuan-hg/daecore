@@ -27,6 +27,7 @@ from functools import cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
+from daecore import file_probe
 from daecore.file_read import lexical_path, open_checked_regular
 from daecore.filesystem_walk import (
     INTRINSIC_SKIP_DIRS,
@@ -419,12 +420,12 @@ def expand_paths(
         if not remainder:
             candidate = _ensure_within_repo(anchor, repo_root)
             _reject_intrinsic_source_anchor(candidate, repo_root)
-            if os.path.isfile(os.fspath(physical_path(candidate))):
+            if file_probe.path_is_file(os.fspath(physical_path(candidate))):
                 out.append(candidate)
         else:
             anchor = _ensure_within_repo(anchor, repo_root)
             _reject_intrinsic_source_anchor(anchor, repo_root)
-            if os.path.isdir(os.fspath(physical_path(anchor))):
+            if file_probe.path_is_dir(os.fspath(physical_path(anchor))):
                 unbounded = any(part == '**' for part in remainder)
                 max_depth = None if unbounded else max(len(remainder) - 1, 0)
                 anchor_parts = PurePosixPath(
@@ -456,9 +457,9 @@ def expand_paths(
         # malicious `path = "/etc"` can't even get a directory listing.
         sp = _ensure_within_repo(sp, repo_root)
         _reject_intrinsic_source_anchor(sp, repo_root)
-        if os.path.isfile(os.fspath(physical_path(sp))):
+        if file_probe.path_is_file(os.fspath(physical_path(sp))):
             out.append(sp)
-        elif os.path.isdir(os.fspath(physical_path(sp))):
+        elif file_probe.path_is_dir(os.fspath(physical_path(sp))):
             if glob:
                 glob_parts = PurePosixPath(glob.replace('\\', '/')).parts
                 explicit_recursive = any(part == '**' for part in glob_parts)

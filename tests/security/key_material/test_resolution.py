@@ -259,12 +259,12 @@ class TestArtifactProbe:
         self, isolated_home, monkeypatch,
     ):
         """Fail-closed: an inconclusive probe must never license minting."""
-        from pathlib import Path
+        import os
 
-        def exploding_glob(self, pattern):
+        def exploding_scandir(path):
             raise OSError('permission denied')
 
-        monkeypatch.setattr(Path, 'glob', exploding_glob)
+        monkeypatch.setattr(os, 'scandir', exploding_scandir)
 
         assert km.encrypted_artifacts_present(isolated_home) is True
 

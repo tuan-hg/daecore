@@ -20,6 +20,7 @@ from heapq import nsmallest
 from itertools import islice
 from pathlib import Path
 
+from daecore import file_probe
 from daecore._atomic_file import publish_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_lease
 from daecore.storage.database import open_encrypted_db
@@ -104,7 +105,7 @@ class SharedObjects:
         self._readonly = readonly
         self._root_directory = self.path.with_name(self.path.name + '.roots')
         self._lifetime = ExitStack()
-        existed = self.path.is_file()
+        existed = file_probe.path_is_file(self.path)
         if not create and not existed:
             raise SchemaMismatchError('Shared retrieval data is missing; rebuild the search index.')
         if create and not existed:
@@ -113,13 +114,13 @@ class SharedObjects:
                           overwrite=False, owner_home=self.path.parent)
         try:
             control = self._root_directory / 'catalog.lock'
-            if self._root_directory.is_symlink() or control.is_symlink():
+            if file_probe.path_is_symlink(self._root_directory) or file_probe.path_is_symlink(control):
                 raise SchemaMismatchError('Shared retrieval catalog ownership is unsafe.')
             try:
                 held = self._lifetime.enter_context(acquire_lease(control, exclusive=False, create=False))
             except FileNotFoundError as exc:
                 raise SchemaMismatchError('Shared retrieval catalog layout or ownership is missing.') from exc
-            if held.read() != catalog_witness(self.path) or (existed and not self.path.is_file()):
+            if held.read() != catalog_witness(self.path) or (existed and not file_probe.path_is_file(self.path)):
                 raise SchemaMismatchError('Shared retrieval catalog ownership changed; reopen the current generation.')
             self._conn = open_encrypted_db(self.path, key, durability='full',
                                            mode='recovery-ro' if readonly else 'active')
@@ -168,7 +169,7 @@ class SharedObjects:
             except ValueError as exc:
                 raise SchemaMismatchError('Shared retrieval catalog identity is invalid.') from exc
             self._conn.commit()
-            if (self._root_directory.is_symlink() or not self._root_directory.is_dir()
+            if (file_probe.path_is_symlink(self._root_directory) or not file_probe.path_is_dir(self._root_directory)
                     or getattr(self._root_directory.lstat(), 'st_file_attributes', 0) & 0x400):
                 raise SchemaMismatchError('Shared retrieval root ownership is missing or unsafe.')
         except BaseException:
@@ -240,7 +241,7 @@ class SharedObjects:
     def root(self, root: str, *, exclusive: bool = False) -> Iterator[Root]:
         """Bind an actual lifetime lease before reading or changing membership."""
         path = self.root_path(root)
-        if path.is_symlink():
+        if file_probe.path_is_symlink(path):
             raise SchemaMismatchError('Shared retrieval root ownership is unsafe.')
         try:
             with ExitStack() as lease:
@@ -287,9 +288,9 @@ class SharedObjects:
             return None
         root = row[0]
         path = self.root_path(root)
-        if path.is_symlink():
+        if file_probe.path_is_symlink(path):
             raise SchemaMismatchError('Shared retrieval root ownership is unsafe.')
-        if not path.exists():
+        if not file_probe.path_exists(path):
             # A previous collection may have removed the witness then died
             # before retiring its empty database row. Live references refuse it.
             with self._transaction() as conn:
@@ -358,7 +359,7 @@ class SharedObjects:
                         roots.append(identity)
                     continue
                 path = self.root_path(identity)
-                if path.is_symlink():
+                if file_probe.path_is_symlink(path):
                     raise SchemaMismatchError('Shared retrieval root ownership is unsafe.')
                 with acquire_lease(path, exclusive=True, create=False) as witness:
                     if witness.read() != self._witness(identity):

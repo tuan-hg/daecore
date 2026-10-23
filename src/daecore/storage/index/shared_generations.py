@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.storage.index.shared_objects import SharedObjects, catalog_witness
 
 
@@ -27,10 +28,10 @@ def catalog_paths(base: Path):
 
     base = logical_index_base(Path(base))
     pattern = re.compile(re.escape(base.name) + r'\.objects-[0-9a-f]{32}\.enc')
-    found = set(base.parent.glob(base.name + '.objects-*.enc'))
-    found.update(path.with_name(path.name[:-6]) for path in base.parent.glob(base.name + '.objects-*.enc.roots'))
+    found = set(file_probe.path_glob(base.parent, base.name + '.objects-*.enc'))
+    found.update(path.with_name(path.name[:-6]) for path in file_probe.path_glob(base.parent, base.name + '.objects-*.enc.roots'))
     for path in sorted(found):
-        if pattern.fullmatch(path.name) and not path.is_symlink():
+        if pattern.fullmatch(path.name) and not file_probe.path_is_symlink(path):
             yield path
 
 
@@ -48,9 +49,9 @@ def remove_empty_catalog(path: Path, key: bytes) -> bool:
 
     directory = path.with_name(path.name + '.roots')
     control = directory / 'catalog.lock'
-    if directory.is_symlink() or control.is_symlink():
+    if file_probe.path_is_symlink(directory) or file_probe.path_is_symlink(control):
         raise SchemaMismatchError('Shared retrieval catalog ownership is unsafe.')
-    if not control.exists() and not any(Path(str(path) + suffix).exists() for suffix in ('', '-wal', '-shm')):
+    if not file_probe.path_exists(control) and not any(file_probe.path_exists(Path(str(path) + suffix)) for suffix in ('', '-wal', '-shm')):
         # Only an empty directory can survive the final unlink/rmdir boundary.
         # rmdir is atomic and refuses anything another writer has placed here.
         directory.rmdir()
@@ -59,7 +60,7 @@ def remove_empty_catalog(path: Path, key: bytes) -> bool:
         with acquire_lease(control, exclusive=True, create=False) as held:
             if held.read() != catalog_witness(path):
                 raise SchemaMismatchError('Shared retrieval catalog ownership differs from its location.')
-            if path.exists():
+            if file_probe.path_exists(path):
                 with closing(open_encrypted_db(path, key, mode='recovery-ro')) as conn:
                     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                     if tables:
@@ -96,7 +97,7 @@ def protect_index_move(source: Path, target: Path, *, rejected: bool = False):
 
     with ExitStack() as lifetime:
         restore_locator = None
-        if source.is_file():
+        if file_probe.path_is_file(source):
             try:
                 key = key_for_open(logical_base=source, resolved_path=source)
             except (IndexKeyUnavailable, PlaintextIndexAfterEncryptionError):
@@ -119,7 +120,7 @@ def protect_index_move(source: Path, target: Path, *, rejected: bool = False):
                 # registered owners can protect the new filename without
                 # trusting the damaged header or its payload-binding table.
                 for catalog_path in catalog_paths(source):
-                    if not catalog_path.is_file():
+                    if not file_probe.path_is_file(catalog_path):
                         continue
                     catalog = lifetime.enter_context(SharedObjects(catalog_path, key))
                     for identity in catalog.roots_protecting(source):
@@ -152,7 +153,7 @@ def protect_index_move(source: Path, target: Path, *, rejected: bool = False):
         try:
             yield
         finally:
-            if restore_locator is not None and source.exists():
+            if restore_locator is not None and file_probe.path_exists(source):
                 connection = open_encrypted_db(source, key, durability='full')
                 try:
                     connection.execute('UPDATE shared_payloads SET catalog=? WHERE id=1', (restore_locator,))
@@ -247,7 +248,7 @@ def reconcile_files(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> Re
                     except FileNotFoundError:
                         binding = None
                     else:
-                        if descriptor.is_symlink():
+                        if file_probe.path_is_symlink(descriptor):
                             raise SchemaMismatchError('Shared retrieval descriptor is a symbolic link.')
                         connection = open_encrypted_db(descriptor, key, mode='recovery-ro')
                         try:
@@ -317,7 +318,7 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
             if remove_empty_catalog(path, key):
                 yield WorkResult(path, 'removed', 'unused shared catalog removed', bytes_removed=before)
                 continue
-            if path.exists():
+            if file_probe.path_exists(path):
                 with SharedObjects(path, key) as catalog:
                     while time.monotonic() < deadline:
                         reconciled = reconcile_files(catalog, key)

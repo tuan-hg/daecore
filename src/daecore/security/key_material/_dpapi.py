@@ -19,6 +19,7 @@ import secrets
 import stat
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.file_read import read_bounded_regular
 from daecore.security.key_material._records import (
     RecordPublicationError,
@@ -190,7 +191,7 @@ def deletion_targets(*, home_id: str | None = None, home: Path | None = None):
     """The sealed file owned by this home, when present."""
     _ = home_id
     path = sealed_path(home)
-    return (path,) if path.exists() else ()
+    return (path,) if file_probe.path_exists(path) else ()
 
 
 def delete(target: Path) -> str:

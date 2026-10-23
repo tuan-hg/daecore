@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from daecore import file_probe
 from daecore.assurance.campaign import (
     CampaignEstimate,
     digest_identity,
@@ -74,7 +75,7 @@ def inspect_retrieval_generation(
     from daecore.storage.index.generations import capture_generation_snapshot
 
     snapshot = capture_generation_snapshot(config.index_path)
-    if not snapshot.path.is_file():
+    if not file_probe.path_is_file(snapshot.path):
         return RetrievalInspection(
             present=False,
         )
@@ -257,7 +258,7 @@ def inspect_retrieval_generation_full(
     from daecore.storage.index.ingestion_reports import read_ingestion_report_summaries
 
     snapshot = capture_generation_snapshot(config.index_path)
-    if not snapshot.path.is_file():
+    if not file_probe.path_is_file(snapshot.path):
         return RetrievalInspection(
             present=False,
         )
@@ -475,7 +476,7 @@ class RetrievalProvider:
 
         snapshot = capture_generation_snapshot(self._config.index_path)
         subject = sqlite_subject_identity(snapshot.path)
-        if snapshot.path.is_file():
+        if file_probe.path_is_file(snapshot.path):
             from contextlib import closing
 
             from daecore.security.key_material import derive_index_key

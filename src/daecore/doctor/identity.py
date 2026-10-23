@@ -10,7 +10,7 @@ import stat as stat_module
 import sys
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.assurance.campaign import sqlite_wal_identity
 from daecore.file_hash import sha256_file
 
@@ -48,7 +48,7 @@ def _file_identity(path: Path, *, content: bool = False, follow_symlinks: bool =
     }
     if content:
         value["sha256"] = _digest_file(path)
-    if path.is_symlink():
+    if file_probe.path_is_symlink(path):
         try:
             target = os.readlink(path)
         except OSError as exc:
@@ -91,7 +91,7 @@ class SubjectIdentity:
         projects: list[dict[str, object]] = []
         projects_root = self._home / "projects"
         try:
-            stores = sorted(projects_root.glob("*/store.enc"), key=lambda item: item.parent.name)
+            stores = sorted(file_probe.path_glob(projects_root, "*/store.enc"), key=lambda item: item.parent.name)
         except OSError as exc:
             projects.append({"state": "unreadable", "error": exception_text.type_name(exc)})
         else:

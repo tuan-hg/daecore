@@ -31,6 +31,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.daemon import update_state
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.daemon.maintenance.events import measure_update_phases
@@ -467,19 +468,10 @@ class InstallOutcome:
     reused_existing: bool = False
 
 
-def _path_present(path: Path) -> bool:
-    """Include dangling links, and never treat an unreadable path as absent."""
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return False
-    return True
-
-
 def _staging_identity(path: Path) -> Path:
     """Resolve an existing prefix strictly, retaining only proven missing suffixes."""
     missing = []
-    while not _path_present(path):
+    while not file_probe.path_exists(path, follow_symlinks=False):
         if path.parent == path:
             raise FileNotFoundError(path)
         missing.append(path.name)
@@ -491,7 +483,7 @@ def _staging_current(runtime_root: Path) -> Path | None:
     from daecore.daemon import runtime
 
     current = runtime.pointer_target(runtime_root)
-    if current is None and _path_present(runtime_root / 'current'):
+    if current is None and file_probe.path_exists(runtime_root / 'current', follow_symlinks=False):
         raise OSError('current pointer cannot be read; runtime staging stopped')
     return _staging_identity(current) if current is not None else None
 
@@ -518,7 +510,7 @@ def resolve_candidate_target(
     notes: list[tuple[str, str, str]] = []
     target_dir = runtime_root / f'daecore-{target_version}'
     if _staging_identity(target_dir) not in reserved:
-        if not _path_present(target_dir):
+        if not file_probe.path_exists(target_dir, follow_symlinks=False):
             return target_version, notes
         if remove_runtime_tree(target_dir):
             notes.append((
@@ -534,7 +526,7 @@ def resolve_candidate_target(
     while True:
         version = f'{target_version}.r{ordinal}'
         candidate = runtime_root / f'daecore-{version}'
-        if _staging_identity(candidate) not in reserved and not _path_present(candidate):
+        if _staging_identity(candidate) not in reserved and not file_probe.path_exists(candidate, follow_symlinks=False):
             return version, notes
         ordinal += 1
 
@@ -583,7 +575,7 @@ def install_side_by_side(
     try:
         current_now = _staging_current(root)
         is_current = current_now is not None and current_now == _staging_identity(target_dir)
-        present = _path_present(target_dir)
+        present = file_probe.path_exists(target_dir, follow_symlinks=False)
     except (OSError, RuntimeError) as exc:
         return InstallOutcome(status='error', detail=f'runtime staging stopped: {exc}')
 
@@ -804,7 +796,7 @@ def _runtime_is_complete(venv_dir: Path) -> bool:
     sub = 'Scripts' if sys.platform == 'win32' else 'bin'
     suffix = '.exe' if sys.platform == 'win32' else ''
     scripts = venv_dir / sub
-    return (scripts / f'daecore{suffix}').exists() and (scripts / f'python{suffix}').exists()
+    return file_probe.path_exists(scripts / f'daecore{suffix}') and file_probe.path_exists(scripts / f'python{suffix}')
 
 
 def update_in_progress() -> bool:
@@ -901,11 +893,11 @@ def remove_runtime_tree(path: Path) -> bool:
     import stat as _stat
 
     try:
-        if not _path_present(path):
+        if not file_probe.path_exists(path, follow_symlinks=False):
             return True
-        if path.is_symlink():
+        if file_probe.path_is_symlink(path):
             path.unlink()
-            return not _path_present(path)
+            return not file_probe.path_exists(path, follow_symlinks=False)
     except OSError:
         return False
 
@@ -921,7 +913,7 @@ def remove_runtime_tree(path: Path) -> bool:
     except OSError:
         pass
     try:
-        if not _path_present(path):
+        if not file_probe.path_exists(path, follow_symlinks=False):
             return True
     except OSError:
         return False
@@ -932,7 +924,7 @@ def remove_runtime_tree(path: Path) -> bool:
         except OSError:
             pass
     try:
-        return not _path_present(path)
+        return not file_probe.path_exists(path, follow_symlinks=False)
     except OSError:
         return False
 

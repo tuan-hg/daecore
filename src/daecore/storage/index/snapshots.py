@@ -8,6 +8,7 @@ import shutil
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.storage.index.connections import open_db_readonly, snapshot_index_copy
 
 
@@ -25,7 +26,7 @@ def protect_snapshot_move(source: Path, target: Path):
     with ExitStack() as lifetime:
         for section in ('index', 'index-generations'):
             directory = source / section
-            if directory.is_dir():
+            if file_probe.path_is_dir(directory):
                 for path in directory.iterdir():
                     if not path.name.endswith(('-wal', '-shm')):
                         lifetime.enter_context(protect_index_move(path, target / section / path.name))
@@ -38,7 +39,7 @@ def snapshot_family(source: Path, directory: Path) -> list[dict]:
     from daecore.storage.index.key import IndexKeyUnavailable, PlaintextIndexAfterEncryptionError
 
     source = Path(source)
-    present = source.is_file()
+    present = file_probe.path_is_file(source)
     metadata = present
     if present:
         try:
@@ -58,11 +59,11 @@ def snapshot_family(source: Path, directory: Path) -> list[dict]:
         directory.mkdir(parents=True, exist_ok=True)
         for suffix in ('', '-wal', '-shm'):
             member = Path(str(source) + suffix)
-            if member.is_file():
+            if file_probe.path_is_file(member):
                 shutil.copy2(member, directory / member.name)
     return [
         {'name': source.name + suffix, 'target': str(source) + suffix,
-         'existed': present and not suffix if metadata else Path(str(source) + suffix).is_file(),
+         'existed': present and not suffix if metadata else file_probe.path_is_file(Path(str(source) + suffix)),
          'format': 'metadata' if metadata and not suffix else 'file'}
         for suffix in ('', '-wal', '-shm')
     ]
@@ -77,7 +78,7 @@ def restore_families(items: list[dict], directory: Path) -> None:
     for item in items:
         if item.get('format') not in {'metadata', 'file'}:
             raise ValueError('unknown retrieval rollback snapshot format')
-        if item['existed'] and not (directory / item['name']).is_file():
+        if item['existed'] and not file_probe.path_is_file(directory / item['name']):
             raise FileNotFoundError(directory / item['name'])
     # Complete every fallible read, key lookup and export before touching the
     # live family. Replacement files stay on their destination volume and have

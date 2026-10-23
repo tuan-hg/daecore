@@ -11,7 +11,7 @@ import json
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 
 AUTHORITY_GEOMETRY_HASH_META = 'authority_geometry_hash'
 RUNTIME_STAMP_FILENAME = 'runtime-config-stamp.json'
@@ -126,7 +126,7 @@ def _served_application_state(config) -> tuple[str | None, str | None, bool]:
     from daecore.storage.index.pointer import resolve_index_path
 
     served = resolve_index_path(Path(config.index_path))
-    if not served.exists():
+    if not file_probe.path_exists(served):
         return None, None, False
     conn = connections.open_db_readonly(served, allow_wal=True)
     try:

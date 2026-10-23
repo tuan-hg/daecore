@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import (
     ObservationVerdict,
@@ -58,7 +59,7 @@ class StorageEncryptionProvider:
                 "storage_authority_unreadable",
                 {"encrypted_meta_stores": 1, "strong_key_tiers": 0},
             )
-        if not meta_path.is_file() or stat.st_size <= 0:
+        if not file_probe.path_is_file(meta_path) or stat.st_size <= 0:
             return self._result(
                 ObservationVerdict.FAIL,
                 "storage_authority_invalid",

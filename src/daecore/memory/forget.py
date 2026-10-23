@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from daecore import file_probe
 from daecore.memory.canonical.erasure_ledger import (
     ERASURE_LEDGER_FILENAME,
     FORGET_DELAY,
@@ -267,7 +268,7 @@ def list_requests(
     *,
     include_closed: bool = False,
 ) -> list[ForgetRequest]:
-    if not erasure_ledger_path(_home(config)).exists():
+    if not file_probe.path_exists(erasure_ledger_path(_home(config))):
         return []
     try:
         with _open_authority(config) as authority:
@@ -306,7 +307,7 @@ def unresolved_forget_requests(config) -> tuple[Any, ...]:
     Read-only: a caller that must not mutate the store (continuity transfer
     opens the source read-only) uses this to refuse rather than converge.
     """
-    if not erasure_ledger_path(_home(config)).exists():
+    if not file_probe.path_exists(erasure_ledger_path(_home(config))):
         return ()
     with ErasureAuthority.open(
         _home(config),
@@ -319,7 +320,7 @@ def unresolved_forget_requests(config) -> tuple[Any, ...]:
 def forget_watermark(config, *, now: datetime | None = None) -> bool:
     """Whether encrypted state proves work is due now."""
 
-    if not erasure_ledger_path(_home(config)).exists():
+    if not file_probe.path_exists(erasure_ledger_path(_home(config))):
         return False
     at = now or _utc_now()
     path = erasure_ledger_path(_home(config))
@@ -368,7 +369,7 @@ def erasure_convergence_required(
 ) -> bool:
     """Whether a live store needs mutation before it may escape."""
 
-    if not erasure_ledger_path(_home(config)).exists():
+    if not file_probe.path_exists(erasure_ledger_path(_home(config))):
         return False
     if forget_watermark(config, now=now):
         return True
@@ -469,7 +470,7 @@ def reconcile_erasure_publication(
     """Apply permanent markers to a restored or externally replaced store."""
 
     path = erasure_ledger_path(_home(config))
-    if not path.exists():
+    if not file_probe.path_exists(path):
         return 0
     owned_store = store is None and store_factory is None
     if store is None:
@@ -524,7 +525,7 @@ def ensure_erasure_ready(
 ) -> list[ForgetExecutionResult]:
     """Synchronous admission gate for a live canonical store."""
 
-    if not erasure_ledger_path(_home(config)).exists():
+    if not file_probe.path_exists(erasure_ledger_path(_home(config))):
         return []
     results = (
         execute_due_forgets(config, now=now, store=store)

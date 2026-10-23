@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore._atomic_file import atomic_copy_file
 from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
@@ -51,7 +52,7 @@ def _index_sidecars(path: Path) -> list[Path]:
 
 def _copy_existing(source: Path, target: Path) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not source.exists():
+    if not file_probe.path_exists(source):
         return False
     if not atomic_copy_file(source, target):
         raise TransferError('could not capture index control for rollback')
@@ -82,8 +83,8 @@ def rollback_footprint_parts(config: Any, home: Path) -> tuple[int, int, Path | 
             index_paths.extend(_index_sidecars(resolve_index_path(base)))
         index_paths.extend((pointer_path(base), generation_activation_marker(base)))
     projects = Path(home) / 'projects'
-    if projects.is_dir():
-        home_paths.extend(entry for entry in projects.rglob('*') if entry.is_file())
+    if file_probe.path_is_dir(projects):
+        home_paths.extend(entry for entry in file_probe.path_rglob(projects, '*') if file_probe.path_is_file(entry))
 
     def _total(paths: list[Path]) -> int:
         total = 0
@@ -118,7 +119,7 @@ def snapshot_publication_targets(
         resolve_index_path,
     )
 
-    if rollback_dir.exists():
+    if file_probe.path_exists(rollback_dir):
         raise TransferError('transfer recovery snapshot already exists')
     with control_directory(rollback_dir.parent, create=True, trusted=True):
         create_private_directory(rollback_dir)
@@ -148,7 +149,7 @@ def snapshot_publication_targets(
             existed = _copy_existing(source, rollback_dir / 'index-control' / source.name)
             manifest['index_control'].append({'name': source.name, 'target': str(source), 'existed': existed})
     projects = Path(home) / 'projects'
-    projects_existed = projects.exists()
+    projects_existed = file_probe.path_exists(projects)
     if projects_existed:
         create_private_directory(rollback_dir / 'projects')
         copy_private_tree(projects, rollback_dir / 'projects')
@@ -183,7 +184,7 @@ def load_publication_manifest(rollback_dir: Path, *, journal_id: str) -> dict[st
                 raise TransferError(f'transfer recovery journal section {section} is invalid')
             if row['existed']:
                 source = rollback_dir / section.replace('_', '-') / row['name']
-                if not source.is_file() or source.is_symlink():
+                if not file_probe.path_is_file(source) or file_probe.path_is_symlink(source):
                     raise TransferError(f'transfer recovery snapshot is incomplete: {source}')
     projects = manifest.get('projects')
     if (
@@ -192,7 +193,7 @@ def load_publication_manifest(rollback_dir: Path, *, journal_id: str) -> dict[st
         or type(projects.get('existed')) is not bool
     ):
         raise TransferError('transfer recovery journal target metadata is invalid')
-    if projects['existed'] and not (rollback_dir / 'projects').is_dir():
+    if projects['existed'] and not file_probe.path_is_dir(rollback_dir / 'projects'):
         raise TransferError('transfer recovery projects snapshot is incomplete')
     return manifest
 
@@ -228,7 +229,7 @@ def restore_publication_targets(rollback_dir: Path, *, journal_id: str) -> None:
             _unlink_control(target)
     projects = manifest['projects']
     target = Path(projects['target'])
-    if target.exists():
+    if file_probe.path_exists(target):
         remove_control_tree(target)
     if projects['existed']:
         create_private_directory(target)

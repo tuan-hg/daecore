@@ -20,6 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import file_probe
 from daecore._atomic_file import atomic_copy_file, atomic_write_bytes
 
 # The record beside an installed runtime naming the native inputs its core was
@@ -44,8 +45,12 @@ def build_inputs(directory: Path, *, output: Path | None = None) -> list[Path]:
     Build noise (``__pycache__``, bytecode, ``.DS_Store``), a nested ``.git``
     and the compiler's ``output`` tree are not inputs; none is traversed.
     """
+    # A standalone source archive has no bundled core project. Confirmed
+    # absence is valid here; an inaccessible input tree is never empty.
+    if not file_probe.path_is_dir(directory):
+        return []
     files: list[Path] = []
-    for current, directories, names in os.walk(directory):
+    for current, directories, names in file_probe.path_walk(directory):
         directories[:] = [
             name for name in directories
             if name not in _SKIP_DIRS and name != '.git' and Path(current) / name != output
@@ -83,17 +88,17 @@ def source_tree_hash(install_spec: str) -> str | None:
 
     A published install carries no inspectable tree → None → never short-circuits.
     """
-    if not os.path.isdir(install_spec):
+    if not file_probe.path_is_dir(install_spec):
         return None
     root = Path(install_spec)
     src = root / 'src'
-    if not src.is_dir():
+    if not file_probe.path_is_dir(src):
         return None
     native = root / 'core'
     files = [*build_inputs(src), *build_inputs(native, output=native / 'target')]
     files.extend(
         root / name for name in ('pyproject.toml', 'README.md', 'LICENSE', 'NOTICE')
-        if (root / name).is_file()
+        if file_probe.path_is_file(root / name)
     )
     return digest_inputs(files, root=root)
 
@@ -137,7 +142,7 @@ def native_binary_identity(native: Path) -> str | None:
 
     try:
         project = tomllib.loads((native / 'pyproject.toml').read_text(encoding='utf-8'))
-        if project['project']['readme'] != 'README.md' or not (native / 'README.md').is_file():
+        if project['project']['readme'] != 'README.md' or not file_probe.path_is_file(native / 'README.md'):
             return None
     except (OSError, ValueError, KeyError, TypeError):
         return None
@@ -164,7 +169,7 @@ def cached_core_wheel(identity: str) -> Path | None:
 
     entry = _cache_root() / identity
     try:
-        wheels = sorted(entry.glob('*.whl')) if entry.is_dir() else []
+        wheels = sorted(file_probe.path_glob(entry, '*.whl')) if file_probe.path_is_dir(entry) else []
     except OSError:
         return None
     if len(wheels) != 1:
@@ -188,7 +193,7 @@ def store_core_wheel(identity: str, wheel: Path, *, binary_identity: str | None 
     entry = cache / identity
     staging: Path | None = None
     try:
-        if entry.exists():
+        if file_probe.path_exists(entry):
             return None
         cache.mkdir(mode=0o700, parents=True, exist_ok=True)
         staging = Path(tempfile.mkdtemp(prefix=f'.{identity}.', dir=cache))
@@ -262,7 +267,7 @@ def _prune(cache: Path, *, keep: int):
     now = time.time()
     for path in children:
         try:
-            if not path.is_dir():
+            if not file_probe.path_is_dir(path):
                 continue
             modified = path.stat().st_mtime
         except OSError:
@@ -287,7 +292,7 @@ def _prune(cache: Path, *, keep: int):
 
 def _tree_bytes(path: Path) -> int:
     try:
-        return sum(item.stat().st_size for item in path.rglob('*') if item.is_file())
+        return sum(item.stat().st_size for item in file_probe.path_rglob(path, '*') if file_probe.path_is_file(item))
     except OSError:
         return 0
 
@@ -295,7 +300,7 @@ def _tree_bytes(path: Path) -> int:
 def collect_core_wheels(home: Path):
     """Bound the compiled-core cache under ``home`` for the artifact janitor."""
     cache = Path(home) / 'core-wheels'
-    if not cache.is_dir():
+    if not file_probe.path_is_dir(cache):
         return ()
     return _prune(cache, keep=_KEEP)
 

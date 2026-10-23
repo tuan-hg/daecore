@@ -5,6 +5,8 @@ import os
 import stat
 from pathlib import Path
 
+from daecore import file_probe
+
 
 def atomic_copy_file(source: Path, dest: Path) -> bool:
     """Copy ``source`` through a durable same-directory temp and replace.
@@ -103,7 +105,7 @@ def _user_base(path: Path, uid: int | None, *, create: bool) -> None:
     """Create missing descendants only beneath an existing user-controlled base."""
     missing = []
     ancestor = path
-    while not os.path.lexists(ancestor):
+    while not file_probe.path_exists(ancestor, follow_symlinks=False):
         if ancestor.parent == ancestor:
             raise OSError(f'external publication volume is unavailable: {path}')
         missing.append(ancestor)
@@ -133,7 +135,7 @@ def _external_owner(*, create: bool = False, removable_home: Path | None = None)
     _user_base(base, uid, create=create)
     if create:
         owner.mkdir(mode=0o700, exist_ok=True)
-    if os.path.lexists(owner):
+    if file_probe.path_exists(owner, follow_symlinks=False):
         _check_user_directory(owner, uid, private=True)
     return owner
 

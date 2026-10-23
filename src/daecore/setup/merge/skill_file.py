@@ -1,6 +1,7 @@
 """Reuse whole-file drift and approval rules with skill frontmatter receipts."""
 from __future__ import annotations
 
+from daecore import file_probe
 from daecore.sentinel.frontmatter import read_frontmatter
 from daecore.sentinel.hashing import canonical_text
 from daecore.sentinel.marker import render_marker
@@ -11,7 +12,7 @@ from daecore.setup.merge.whole_file_sentinel import WholeFileSentinelEngine
 def validate_skill_path(path):
     """Never publish or remove guidance through a symlink or junction."""
     for part in (path, *path.parents):
-        if part.is_symlink() or part.is_junction():
+        if file_probe.path_is_symlink(part) or file_probe.path_is_junction(part):
             raise OSError(f'skill target uses a link: {part}')
 
 

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore._exclusive_lock import LockHeldError
 from daecore.assurance.events import AssuranceEventType
 from daecore.backup.checkpoint.contracts import (
@@ -232,7 +233,7 @@ class CanonicalCheckpointEngine:
                 pass
 
     def _home_lease(self):
-        if not self.home.exists():
+        if not file_probe.path_exists(self.home):
             return contextlib.nullcontext()
         return store_access(self.home, operation="canonical checkpoint")
 
@@ -284,7 +285,7 @@ class CanonicalCheckpointEngine:
                 info = path.lstat()
             except FileNotFoundError:
                 return None
-            if path.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400 or not path.is_dir():
+            if file_probe.path_is_symlink(path) or getattr(info, 'st_file_attributes', 0) & 0x400 or not file_probe.path_is_dir(path):
                 raise CheckpointError('managed checkpoint boundary is linked or not a directory')
             identities.append((info.st_dev, info.st_ino))
         return tuple(identities)
@@ -303,7 +304,7 @@ class CanonicalCheckpointEngine:
                 # must be bound to one installation before it can be approved
                 # as a complete replacement later.
                 home_identity(create=True, home=self.home)
-                if self.master_key is not None and (self.home / "meta.enc").is_file():
+                if self.master_key is not None and file_probe.path_is_file(self.home / "meta.enc"):
                     store = open_meta_store(
                         self.home,
                         self.master_key,
@@ -377,7 +378,7 @@ class CanonicalCheckpointEngine:
         evidence_digest: str | None = None,
         reason_code: str | None = None,
     ) -> None:
-        if self.master_key is None or not (self.home / "meta.enc").is_file():
+        if self.master_key is None or not file_probe.path_is_file(self.home / "meta.enc"):
             return
         payload: dict[str, Any] = {"checkpoint_id": checkpoint_id, "state": state}
         if manifest_digest is not None:
@@ -727,9 +728,9 @@ class CanonicalCheckpointEngine:
                 continue
             try:
                 info = candidate.lstat()
-                if candidate.is_symlink() or getattr(info, 'st_file_attributes', 0) & 0x400 or not candidate.is_dir():
+                if file_probe.path_is_symlink(candidate) or getattr(info, 'st_file_attributes', 0) & 0x400 or not file_probe.path_is_dir(candidate):
                     continue
-                if not (candidate / MANIFEST_NAME).is_file():
+                if not file_probe.path_is_file(candidate / MANIFEST_NAME):
                     continue
                 manifest, manifest_digest = load_manifest(candidate)
                 from .verify import authenticate_manifest
@@ -789,7 +790,7 @@ class CanonicalCheckpointEngine:
             assert entry.path is not None
             source = entry.path.absolute()
             try:
-                if source.parent != self.managed_root.absolute() or source.is_symlink() or getattr(source.lstat(), 'st_file_attributes', 0) & 0x400:
+                if source.parent != self.managed_root.absolute() or file_probe.path_is_symlink(source) or getattr(source.lstat(), 'st_file_attributes', 0) & 0x400:
                     raise CheckpointError('managed checkpoint prune escaped its ring')
                 with checkpoint_access(source, removing=True):
                     if self._managed_boundary() != boundary:
@@ -922,7 +923,7 @@ class CanonicalCheckpointEngine:
                     CheckpointTrigger.PRE_MUTATION, now, source.source_digest
                 )
                 target = self.managed_root / checkpoint_id
-                if target.exists():
+                if file_probe.path_exists(target):
                     manifest, digest = load_manifest(target)
                     self._manifest_sealed()
                     verification = _verify_checkpoint(

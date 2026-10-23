@@ -1,4 +1,5 @@
 """Automatic executable lookup never grants the workspace execution authority."""
+import errno
 import os
 from contextlib import closing
 from pathlib import Path
@@ -7,6 +8,54 @@ import pytest
 
 from daecore.relay_support import startup
 from tests.relay._support import load_relay
+
+
+@pytest.mark.parametrize('bundled', [False, True])
+def test_lookup_skips_an_inaccessible_absolute_path_entry(tmp_path, monkeypatch, bundled):
+    resolve = (load_relay() if bundled else startup).find_executable
+    denied, readable = tmp_path / 'denied', tmp_path / 'readable'
+    denied.mkdir()
+    readable.mkdir()
+    name = 'tool.exe' if os.name == 'nt' else 'tool'
+    target = readable / name
+    target.write_bytes(b'program')
+    target.chmod(0o755)
+    original = os.stat
+
+    def inspect(path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path).parent == denied:
+            raise PermissionError(errno.EACCES, 'inaccessible PATH entry', str(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'stat', inspect)
+    assert resolve(name, path=os.pathsep.join((str(denied), str(readable)))) == str(target)
+    assert resolve(str(denied / name)) is None
+
+
+def test_seed_launch_falls_back_from_an_inaccessible_explicit_override(tmp_path, monkeypatch):
+    relay = load_relay()
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    denied = tmp_path / 'denied'
+    denied.mkdir()
+    readable = tmp_path / 'readable'
+    readable.mkdir()
+    name = 'daecore.exe' if os.name == 'nt' else 'daecore'
+    target = readable / name
+    target.write_bytes(b'program')
+    target.chmod(0o755)
+    monkeypatch.setenv('DAECORE_CLI', str(denied / name))
+    monkeypatch.setenv('PATH', str(readable))
+    original = os.stat
+
+    def inspect(path, *args, **kwargs):
+        if not isinstance(path, int) and Path(path).parent == denied:
+            raise PermissionError(errno.EACCES, 'inaccessible explicit launcher', str(path))
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'stat', inspect)
+    [command] = relay._daecore_serve_commands()
+    assert len(command) == 1
+    assert Path(command[0]) == target
 
 
 @pytest.mark.parametrize('bundled', [False, True])

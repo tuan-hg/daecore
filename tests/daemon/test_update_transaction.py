@@ -1223,10 +1223,16 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     # With no evidence left, a runtime without the preparation source still
     # tests its models: a missing fingerprint never matches missing evidence.
     preparation = package / 'inference' / 'model_preparation.py'
-    is_file = Path.is_file
-    monkeypatch.setattr(Path, 'is_file', lambda path, **kwargs: path != preparation and is_file(path, **kwargs))
+    stat_path = Path.stat
+
+    def without_preparation(path, *args, **kwargs):
+        if path == preparation:
+            raise FileNotFoundError(str(path))
+        return stat_path(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', without_preparation)
     assert 'model_fingerprint' not in update()
-    monkeypatch.setattr(Path, 'is_file', is_file)
+    monkeypatch.setattr(Path, 'stat', stat_path)
     update()
     assert prepared == [*tested, 'GPU 0', 'GPU 0', 'GPU 0']
     # Repairing a profile with a suspect role tests the models again, and a

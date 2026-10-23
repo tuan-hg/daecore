@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from daecore import envconf, exception_text
+from daecore import envconf, exception_text, file_probe
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path
 from daecore.relay_support.diagnostics import stderr_note
@@ -88,7 +88,7 @@ class CorpusMutation:
         route = watch_routing.corpus_event_route(config, abs_path)
         if route is None and watch_routing._corpus_event_is_ignored(config, abs_path):
             return True
-        if abs_path.is_file() and route is None:
+        if file_probe.path_is_file(abs_path) and route is None:
             return True
 
         try:
@@ -116,7 +116,7 @@ class CorpusMutation:
                     config = workspace_resolution.with_published_discovery(config)
                 if config is not routed:
                     route = watch_routing.corpus_event_route(config, abs_path)
-                    if route is None and (abs_path.is_file()
+                    if route is None and (file_probe.path_is_file(abs_path)
                                           or watch_routing._corpus_event_is_ignored(config, abs_path)):
                         return True
                 # A file whose bytes the index already projected changes nothing:

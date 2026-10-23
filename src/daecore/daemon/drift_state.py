@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.paths import home
 
 DRIFT_STATE_FILENAME = "drift-state.json"
@@ -130,7 +131,7 @@ def write_snapshot(snapshot: DriftSnapshot, path: Path | None = None) -> bool:
     """
     target = path or drift_state_path()
     parent = target.parent
-    if not parent.exists():
+    if not file_probe.path_exists(parent):
         return False
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect

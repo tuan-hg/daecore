@@ -12,7 +12,7 @@ from pathlib import Path
 
 import psutil
 
-from daecore import envconf
+from daecore import envconf, file_probe
 from daecore.inference.device_memory import DeviceMemory, device_memory, private_resident_bytes
 from daecore.inference.execution import (
     MODEL_SCHEDULER,
@@ -113,12 +113,12 @@ def artifact_bytes(path: str | Path) -> int | None:
         return None
     path = Path(path)
     try:
-        directory = path if path.is_dir() else path.parent
-        if not path.exists():
+        directory = path if file_probe.path_is_dir(path) else path.parent
+        if not file_probe.path_exists(path):
             return None
-        files = [p for p in directory.rglob('*') if p.is_file()
+        files = [p for p in file_probe.path_rglob(directory, '*') if file_probe.path_is_file(p)
                  and p.suffix.lower() not in {'.json', '.txt', '.md', '.lock'}
-                 and (path.is_dir() or p == path or p.suffix.lower() != '.onnx')]
+                 and (file_probe.path_is_dir(path) or p == path or p.suffix.lower() != '.onnx')]
         return sum(p.stat().st_size for p in files) if files else None
     except OSError:
         return None
@@ -340,13 +340,13 @@ class MemoryBudget:
 def model_identity(path):
     path = Path(path)
     try:
-        if not path.exists():
+        if not file_probe.path_exists(path):
             return hashlib.sha256(str(path.absolute()).encode()).hexdigest()
-        directory = path if path.is_dir() else path.parent
-        files = ([path] if path.is_file() else []) + sorted(
-            p for p in directory.rglob('*') if p.is_file() and p != path
+        directory = path if file_probe.path_is_dir(path) else path.parent
+        files = ([path] if file_probe.path_is_file(path) else []) + sorted(
+            p for p in file_probe.path_rglob(directory, '*') if file_probe.path_is_file(p) and p != path
             and p.suffix.lower() not in {'.json', '.txt', '.md', '.lock'}
-            and (path.is_dir() or p.suffix.lower() != '.onnx'))
+            and (file_probe.path_is_dir(path) or p.suffix.lower() != '.onnx'))
         if not files:
             return hashlib.sha256(str(path.absolute()).encode()).hexdigest()
         identity = '|'.join(f'{p.resolve()}:{p.stat().st_size}:{p.stat().st_mtime_ns}' for p in files)

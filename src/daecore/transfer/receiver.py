@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text, term
+from daecore import exception_text, file_probe, term
 from daecore._exclusive_lock import lock_fault
 from daecore.memory.canonical.access_lock import shown_message
 from daecore.time_utils import format_time
@@ -1033,7 +1033,7 @@ def _consume(session: _Session, receipt: PublicationReceipt) -> TransferOutcome:
         remove_request_state(session.home, request.request_id)
     except OSError:
         incomplete.append(str(request_dir(session.home, request.request_id)))
-    request_consumed = not request_dir(session.home, request.request_id).exists()
+    request_consumed = not file_probe.path_exists(request_dir(session.home, request.request_id))
     if request_consumed:
         if not remove_receive_file_if_owned(session.receive_file, str(session.receive_file_sha256)):
             incomplete.append(str(session.receive_file))
@@ -1087,7 +1087,7 @@ def _abandon(session: _Session) -> None:
         pass
     except OSError:
         session.cleanup_incomplete.append(str(request_dir(session.home, request.request_id)))
-    if request_dir(session.home, request.request_id).exists():
+    if file_probe.path_exists(request_dir(session.home, request.request_id)):
         session.cleanup_incomplete.append(str(session.receive_file))
     elif not remove_receive_file_if_owned(
         session.receive_file,

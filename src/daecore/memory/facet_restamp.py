@@ -11,6 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
+from daecore import file_probe
 from daecore.memory.records.coordinates import has_complete_facet_stamp
 from daecore.time_utils import utc_now
 
@@ -122,14 +123,14 @@ def backup_store(store, out_dir: str | Path) -> list[Path]:
                 filename = f'pre-restamp.{stamp}.store.enc'
                 staged = work.payload / filename
                 store.backup_to(staged)
-                if not staged.is_file() or staged.stat().st_size == 0:
+                if not file_probe.path_is_file(staged) or staged.stat().st_size == 0:
                     raise OSError('the store produced no usable backup')
-                if not out.exists():
+                if not file_probe.path_exists(out):
                     # The family only becomes visible after its complete first
                     # snapshot exists. Failed copies never create empty sets.
                     os.rename(work.payload, out)
                     return [out / filename]
-                if out.is_symlink() or getattr(out.lstat(), 'st_file_attributes', 0) & 0x400:
+                if file_probe.path_is_symlink(out) or getattr(out.lstat(), 'st_file_attributes', 0) & 0x400:
                     raise OSError('backup destination was replaced or linked')
                 counter = 0
                 while True:
@@ -138,7 +139,7 @@ def backup_store(store, out_dir: str | Path) -> list[Path]:
                         # All backup writers hold the store lease. Check names
                         # under that lease before the atomic rename, including
                         # on filesystems without hard-link support.
-                        if os.path.lexists(destination):
+                        if file_probe.path_exists(destination, follow_symlinks=False):
                             counter += 1
                             continue
                         os.rename(staged, destination)

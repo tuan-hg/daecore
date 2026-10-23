@@ -11,6 +11,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.classifier_facets import CLASSIFIER_FACETS as FACETS
 from daecore.file_hash import sha256_file
 from daecore.inference.batch_geometry import RealizationGeometry
@@ -315,7 +316,7 @@ def _validate_bound_files(model_dir: Path, payload: object) -> None:
                 f'GLiClass file binding for {name!r} is malformed'
             )
         path = model_dir / name
-        if not path.is_file():
+        if not file_probe.path_is_file(path):
             raise ValueError(
                 f'GLiClass hash-bound serving file is missing: {name}'
             )
@@ -351,7 +352,7 @@ def _validate_gliclass_preprocessing(payload: object) -> str:
 
 def _read_config(model_dir: Path, *, required: bool) -> dict | None:
     config_path = model_dir / 'config.json'
-    if not config_path.is_file():
+    if not file_probe.path_is_file(config_path):
         if required:
             raise ValueError(
                 'direct-multilabel artifact requires config.json'
@@ -376,7 +377,7 @@ def resolve_artifact_contract(
     no metadata is accepted only when it proves the historical NLI contract.
     """
     metadata_path = model_dir / ARTIFACT_METADATA_FILENAME
-    if metadata_path.is_file():
+    if file_probe.path_is_file(metadata_path):
         try:
             payload = json.loads(metadata_path.read_text(encoding='utf-8'))
         except (OSError, UnicodeError, json.JSONDecodeError) as exc:

@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.backup import core as backup_core
 from daecore.daemon.maintenance.records import MaintenancePhase
 from daecore.file_hash import sha256_file
@@ -32,12 +32,12 @@ from .verify import _verify_checkpoint, authenticate_manifest, checkpoint_access
 
 
 def _canonical_state_exists(home: Path) -> bool:
-    if (home / "meta.enc").is_file():
+    if file_probe.path_is_file(home / "meta.enc"):
         return True
     projects = home / "projects"
-    if not projects.is_dir():
+    if not file_probe.path_is_dir(projects):
         return False
-    return any(path.is_file() for path in projects.glob("*/store.enc"))
+    return any(file_probe.path_is_file(path) for path in file_probe.path_glob(projects, "*/store.enc"))
 
 
 def _same_home_identity(home: Path, manifest: dict[str, Any]) -> None:
@@ -48,7 +48,7 @@ def _same_home_identity(home: Path, manifest: dict[str, Any]) -> None:
             'checkpoint does not carry an installation identity and cannot '
             'be proved to belong to this installation'
         )
-    if not live.is_file():
+    if not file_probe.path_is_file(live):
         return
     try:
         payload = json.loads(live.read_text(encoding="utf-8"))
@@ -67,7 +67,7 @@ def _erasure_state(home: Path, master_key: bytes | None, *, generation_floor: in
     )
 
     if master_key is None:
-        if generation_floor or erasure_ledger_path(home).exists():
+        if generation_floor or file_probe.path_exists(erasure_ledger_path(home)):
             raise CheckpointError(
                 'the live erasure ledger exists but its key is unavailable'
             )
@@ -115,7 +115,7 @@ def _durable_bytes_sha256(path: Path) -> str:
     wal = path.with_name(path.name + '-wal')
     return digest_json({
         'database': sha256_file(path),
-        'wal': sha256_file(wal) if wal.is_file() and wal.stat().st_size else None,
+        'wal': sha256_file(wal) if file_probe.path_is_file(wal) and wal.stat().st_size else None,
     })
 
 
@@ -373,7 +373,7 @@ def _readable_copy(
         # files, which is why they were kept off the checkpoint to begin with.
         try:
             target.unlink(missing_ok=True)
-            for sidecar in target.parent.glob(f'{target.name}-*'):
+            for sidecar in file_probe.path_glob(target.parent, f'{target.name}-*'):
                 sidecar.unlink(missing_ok=True)
         except OSError:
             # A scanner still holding a copy this restore has already read is
@@ -390,7 +390,7 @@ def _prepare_stage(
     *,
     owner_home: Path,
 ) -> None:
-    if stage.exists():
+    if file_probe.path_exists(stage):
         raise CheckpointError("restore staging path already exists")
     stage.mkdir(parents=True)
     meta = manifest["canonical"]["meta"]
@@ -474,28 +474,28 @@ def _publish_stage(
     crashpoint('restore-meta-replaced')
 
     live_projects = home / "projects"
-    if live_projects.exists():
-        if not live_projects.is_dir() or live_projects.is_symlink():
+    if file_probe.path_exists(live_projects):
+        if not file_probe.path_is_dir(live_projects) or file_probe.path_is_symlink(live_projects):
             raise CheckpointError("canonical projects target is not a trusted directory")
         shutil.rmtree(live_projects)
     os.replace(stage / "projects", live_projects)
 
     keystore = home / ".keystore"
-    if keystore.exists() and (not keystore.is_dir() or keystore.is_symlink()):
+    if file_probe.path_exists(keystore) and (not file_probe.path_is_dir(keystore) or file_probe.path_is_symlink(keystore)):
         raise CheckpointError("canonical keystore target is not a trusted directory")
     keystore.mkdir(parents=True, exist_ok=True)
     staged_envelopes = stage / "key-envelopes"
-    if staged_envelopes.is_dir():
+    if file_probe.path_is_dir(staged_envelopes):
         for source in sorted(staged_envelopes.iterdir(), key=lambda item: item.name):
             target = keystore / source.name
             # Preserve a working live envelope. The checkpoint copy is recovery
             # material for a missing envelope, not authority to replace an
             # already-resolved platform key handle.
-            if not target.exists():
+            if not file_probe.path_exists(target):
                 os.replace(source, target)
     staged_identity = stage / "identity" / "home-id.json"
     live_identity = keystore / "home-id.json"
-    if staged_identity.is_file() and not live_identity.exists():
+    if file_probe.path_is_file(staged_identity) and not file_probe.path_exists(live_identity):
         os.replace(staged_identity, live_identity)
 
 
@@ -526,7 +526,7 @@ def _verify_live_state(
         )
         if actual != expected:
             raise CheckpointError("restored meta-store differs from its checkpoint")
-    elif (home / "meta.enc").exists():
+    elif file_probe.path_exists(home / "meta.enc"):
         raise CheckpointError("empty checkpoint left an undeclared meta-store")
 
     declared_projects = {
@@ -535,8 +535,8 @@ def _verify_live_state(
     }
     live_projects = {
         path.parent.name
-        for path in (home / "projects").glob("*/store.enc")
-        if path.is_file()
+        for path in file_probe.path_glob(home / "projects", "*/store.enc")
+        if file_probe.path_is_file(path)
     }
     if live_projects != set(declared_projects):
         raise CheckpointError("restored project inventory differs from its checkpoint")
@@ -572,7 +572,7 @@ def _verify_live_state(
 
     for envelope in manifest["key_envelopes"]:
         live = home / ".keystore" / envelope["name"]
-        if not live.is_file():
+        if not file_probe.path_is_file(live):
             raise CheckpointError("restored key envelope is missing")
     return record_count
 
@@ -666,9 +666,9 @@ def _derived_index_artifacts_exist(config: Any) -> bool:
         pointer_path(base),
         generation_activation_marker(base),
     )
-    if any(path.exists() for path in fixed):
+    if any(file_probe.path_exists(path) for path in fixed):
         return True
-    return any(path.is_file() for path in base.parent.glob(base.name + ".gen-*"))
+    return any(file_probe.path_is_file(path) for path in file_probe.path_glob(base.parent, base.name + ".gen-*"))
 
 
 def _rebuild_derived_index(config: Any, *, required: bool) -> int | None:
@@ -733,7 +733,7 @@ def _keep_damaged_aside(
                 pass
             for suffix in ('', '-wal'):
                 member = snapshot.with_name(snapshot.name + suffix)
-                if member.is_file():
+                if file_probe.path_is_file(member):
                     copied = target.with_name(target.name + suffix)
                     with member.open('rb') as source, open(open_private(copied), 'wb') as copy:
                         shutil.copyfileobj(source, copy, 1 << 20)
@@ -759,7 +759,7 @@ def _clear_breach_after_trusted_restore(home: Path, master_key: bytes | None) ->
     watcher = BreachWatcher(home)
     if not watcher.current_state().active:
         return
-    if master_key is None or not (home / "meta.enc").is_file():
+    if master_key is None or not file_probe.path_is_file(home / "meta.enc"):
         raise CheckpointError(
             "the trusted restore did not include verifiable assurance state"
         )
@@ -866,7 +866,7 @@ def _restore_checkpoint_owned(
                     _clear_breach_after_trusted_restore(home, master_key)
                 except BaseException as exc:
                     try:
-                        if (rollback_dir / "manifest.json").exists():
+                        if file_probe.path_exists(rollback_dir / "manifest.json"):
                             fence.begin_rollback(
                                 reason=f"restore did not commit: {exception_text.error_kind(exc)}"
                             )

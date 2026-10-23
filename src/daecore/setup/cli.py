@@ -13,6 +13,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.setup.merge.types import MergeAction, SetupError
 from daecore.term.verb_help import DesignedVerbParser
 
@@ -606,7 +607,7 @@ def validate_setup_plan(plan: ResolvedSetupPlan) -> str | None:
     # validated with every other planned target.
     if relay.destination_exists is not None:
         try:
-            actual_exists = relay.destination.exists()
+            actual_exists = file_probe.path_exists(relay.destination)
             if actual_exists != relay.destination_exists:
                 return 'stable relay existence changed after setup plan resolution'
             if actual_exists:
@@ -1010,9 +1011,9 @@ def _build_stable_relay_plan() -> StableRelayPlan:
                 destination_hash=destination_hash,
             )
         ancestor = destination.parent
-        while not ancestor.exists() and ancestor != ancestor.parent:
+        while not file_probe.path_exists(ancestor) and ancestor != ancestor.parent:
             ancestor = ancestor.parent
-        if not ancestor.is_dir() or not os.access(ancestor, os.W_OK):
+        if not file_probe.path_is_dir(ancestor) or not os.access(ancestor, os.W_OK):
             return StableRelayPlan(
                 source,
                 destination,

@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.events import validate_opaque_ref
 from daecore.assurance.providers import (
@@ -757,7 +758,7 @@ class RuntimeConfigurationProvider:
         )
 
         # The same check every control write makes before writing here.
-        refusal = control_refusal(self._home) if self._home.is_dir() else None
+        refusal = control_refusal(self._home) if file_probe.path_is_dir(self._home) else None
         if refusal is not None:
             return self._result(
                 ObservationVerdict.FAIL,
@@ -787,7 +788,7 @@ class RuntimeConfigurationProvider:
                 "configuration_authority_unreadable",
                 {"configuration_files": 0, "runtime_pointer": 0},
             )
-        if not config_path.is_file() or stat.st_size > MAX_STANDARD_CONFIG_BYTES:
+        if not file_probe.path_is_file(config_path) or stat.st_size > MAX_STANDARD_CONFIG_BYTES:
             reason = (
                 "configuration_authority_oversized"
                 if stat.st_size > MAX_STANDARD_CONFIG_BYTES
@@ -809,7 +810,7 @@ class RuntimeConfigurationProvider:
             )
 
         pointer = self._home / "runtime" / "current"
-        pointer_present = os.path.lexists(pointer)
+        pointer_present = file_probe.path_exists(pointer, follow_symlinks=False)
         from daecore.relay_support.identity import select_runtime
 
         if select_runtime(self._home).managed:

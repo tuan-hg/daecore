@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from daecore import envconf, term
+from daecore import envconf, file_probe, term
 from daecore.config import Config
 from daecore.inference import residency
 from daecore.retrieval import embedders, freshness, workspace_resolution
@@ -50,7 +50,7 @@ def _journal_full_build_query_withdrawals(
     serving_conn = None
     try:
         serving_path = Path(serving)
-        if serving_path.exists():
+        if file_probe.path_exists(serving_path):
             serving_conn = connections.open_db_readonly(
                 serving_path,
                 encryption_key=encryption_key,
@@ -261,7 +261,7 @@ def build_global_index_leased(
                 config,
                 workspaces=tuple(prepared),
                 candidate_path=target,
-                serving_path=serving if serving.exists() else None,
+                serving_path=serving if file_probe.path_exists(serving) else None,
                 contract=sealed.contract,
                 source_revision=sealed.source_revision,
                 compatibility=compatibility,

@@ -5,6 +5,7 @@ import threading
 import time
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.relay_support.protocol import LIFECYCLE_MAINTENANCE_KIND
 
 
@@ -40,7 +41,7 @@ def _publish_pidfile_state(state: str) -> None:
         from daecore.paths import home
 
         path = _PIDFILE_PATH if _PIDFILE_PATH is not None else home() / 'daemon.pid'
-        if not path.exists():
+        if not file_probe.path_exists(path):
             # Not yet published: the bind-time writer thread is the only
             # first publisher, and it re-checks the drain state after
             # writing, so a pre-publication drain is not lost.

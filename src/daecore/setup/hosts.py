@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.paths import (
     claude_config_home,
     claude_user_mcp_config_path,
@@ -160,7 +161,7 @@ def opencode_config_path() -> Path:
     if root.resolve() == _opencode_global_home().resolve():
         names += ('config.json',)
     return next((root / name for name in names
-                 if (root / name).is_file()), root / 'opencode.json')
+                 if file_probe.path_is_file(root / name)), root / 'opencode.json')
 
 
 def validate_opencode_configuration(target: Path) -> None:
@@ -170,7 +171,7 @@ def validate_opencode_configuration(target: Path) -> None:
     global_root = _opencode_global_home()
     candidates = [global_root / name for name in ('config', 'config.json', 'opencode.json', 'opencode.jsonc')]
     candidates.extend(target.parent / name for name in ('opencode.json', 'opencode.jsonc'))
-    others = sorted({path for path in candidates if path.exists() and path.resolve() != target.resolve()})
+    others = sorted({path for path in candidates if file_probe.path_exists(path) and path.resolve() != target.resolve()})
     if others:
         paths = ', '.join(str(path) for path in [target, *others])
         raise SetupError(
@@ -182,7 +183,7 @@ def validate_opencode_configuration(target: Path) -> None:
 
 def _detect_opencode() -> tuple[bool, str]:
     root = opencode_config_home()
-    found = any((root / name).is_file() for name in ('opencode.json', 'opencode.jsonc', 'config.json', 'AGENTS.md'))
+    found = any(file_probe.path_is_file(root / name) for name in ('opencode.json', 'opencode.jsonc', 'config.json', 'AGENTS.md'))
     return found, f'OpenCode user configuration: `{root}`.'
 
 
@@ -194,7 +195,7 @@ def _antigravity_home() -> Path:
 
 def _detect_antigravity() -> tuple[bool, str]:
     root = _antigravity_home()
-    found = root.is_dir() or (_home() / '.gemini' / 'antigravity-cli').is_dir()
+    found = file_probe.path_is_dir(root) or file_probe.path_is_dir(_home() / '.gemini' / 'antigravity-cli')
     return found, f'Antigravity user configuration: `{root}`.'
 
 
@@ -203,32 +204,32 @@ def _detect_claude() -> tuple[bool, str]:
     registry = claude_user_mcp_config_path()
     # The shared setup skill creates ~/.claude/skills/daecore-management even without
     # Claude. That directory is our output, not evidence of this host.
-    has_host_files = root.is_dir() and any(
-        child.name != 'skills' or not child.is_dir()
+    has_host_files = file_probe.path_is_dir(root) and any(
+        child.name != 'skills' or not file_probe.path_is_dir(child)
         or any(skill.name != 'daecore-management' for skill in child.iterdir())
         for child in root.iterdir()
     )
-    if has_host_files or registry.is_file():
+    if has_host_files or file_probe.path_is_file(registry):
         return True, f'Detected `{root}` — user rules and user-scope MCP.'
     return False, f'No Claude settings found in `{root}` or `{registry}`.'
 
 
 def _detect_cursor() -> tuple[bool, str]:
-    if (_home() / '.cursor').is_dir():
+    if file_probe.path_is_dir(_home() / '.cursor'):
         return True, 'Detected `~/.cursor` — session hook and user MCP config.'
     return False, 'No `~/.cursor` directory.'
 
 
 def _detect_codex() -> tuple[bool, str]:
     root = codex_config_home()
-    if root.is_dir() or (root / 'config.toml').is_file():
+    if file_probe.path_is_dir(root) or file_probe.path_is_file(root / 'config.toml'):
         return True, f'Detected `{root}` — global AGENTS.md and MCP config.'
     return False, f'No `{root}` directory.'
 
 
 def _detect_copilot() -> tuple[bool, str]:
     root = copilot_config_home()
-    if root.is_dir():
+    if file_probe.path_is_dir(root):
         return True, (
             f'Detected `{root}` — shared by the Copilot CLI and the VS Code '
             'Copilot Agent Host.'

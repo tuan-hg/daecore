@@ -5,7 +5,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path
 from daecore.relay_support.diagnostics import stderr_note
@@ -141,7 +141,7 @@ def corpus_event_route(config: Config, abs_path: Path) -> str | None:
     except (OSError, ValueError):
         return None
 
-    if abs_path.is_file():
+    if file_probe.path_is_file(abs_path):
         match = matching_source(config, abs_path)
         if match is not None:
             source, _source_path = match
@@ -157,7 +157,7 @@ def corpus_event_route(config: Config, abs_path: Path) -> str | None:
     stored_route = _stored_corpus_route(config, rel_path)
     if stored_route is not None:
         return stored_route
-    if getattr(config, "admission_report", None) is None or not abs_path.is_file():
+    if getattr(config, "admission_report", None) is None or not file_probe.path_is_file(abs_path):
         return None
 
     from daecore.admission.discovery import consider_discovery_file

@@ -166,14 +166,14 @@ def test_one_unreadable_file_marks_scan_incomplete_without_hiding_source(
     bad = memory / 'memory_summary.md'
     good.write_text('readable', encoding='utf-8')
     bad.write_text('temporarily unavailable', encoding='utf-8')
-    original_is_file = Path.is_file
+    original_stat = Path.stat
 
-    def guarded_is_file(path):
+    def guarded_stat(path, *args, **kwargs):
         if path == bad:
             raise OSError('access denied')
-        return original_is_file(path)
+        return original_stat(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, 'is_file', guarded_is_file)
+    monkeypatch.setattr(Path, 'stat', guarded_stat)
 
     refreshed = refresh_native_memory_source(NativeMemorySource(
         kind=SOURCE_CODEX,
@@ -1212,8 +1212,8 @@ def test_consent_routes_do_not_scan_native_source_trees(tmp_path, monkeypatch):
     source = ni.discover_native_memory_sources(fake_home)[0]
     _grant_consent(source)
     monkeypatch.setattr(
-        Path,
-        'rglob',
+        os,
+        'scandir',
         lambda *_args, **_kwargs: pytest.fail('route lookup must not scan source contents'),
     )
 

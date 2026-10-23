@@ -19,7 +19,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import LockFault, lock_fault
 from daecore.lifecycle_gate import (
@@ -908,7 +908,7 @@ def completed_uninstall_allows_install_start(
         and record.transaction_id == transaction_id
         and record.phase == 'complete'
         and record.disposition in {'uninstalled', 'purged'}
-        and require_home.is_dir()
+        and file_probe.path_is_dir(require_home)
     )
 
 

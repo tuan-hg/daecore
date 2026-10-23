@@ -43,11 +43,18 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "daecore"
 # describe one layering.
 ROOT_LEAVES = _census.ROOT_LEAVES
 
-# Leaves other leaves may import at module level. Each must itself import no
-# daecore code at all, so leaf-to-leaf edges cannot form a cycle.
+# Leaves other leaves may import at module level. The only foundation edges
+# among these leaves are named below; the import-loop guard also checks them.
 LEAF_IMPORTABLE_LEAVES = {
-    "_exclusive_lock", "document_formats", "evidence_identity", "exception_text", "exit_codes", "file_read", "input_budget",
+    "_exclusive_lock", "document_formats", "evidence_identity", "exception_text", "exit_codes", "file_probe", "file_read", "input_budget",
     "live_output", "private_files", "relay_support",
+}
+
+# Strict observations are stdlib-only, below both custody and its standalone
+# relay consumers. Neither consumer may grow a dependency on the other.
+LEAF_FOUNDATIONS = {
+    'private_files': {'file_probe'},
+    'relay_support': {'file_probe'},
 }
 
 # package -> non-leaf packages it may import at module level. Every entry is
@@ -277,6 +284,7 @@ def test_root_leaves_import_no_daecore():
                 for name in LEAF_IMPORTABLE_LEAVES
                 if leaf not in LEAF_IMPORTABLE_LEAVES
             }
+            shared.update(f'daecore.{name}' for name in LEAF_FOUNDATIONS.get(leaf, set()))
             imports = {
                 target for target in _daecore_imports(path)
                 if target != own

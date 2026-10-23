@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.relay_support import custody, diagnostics, protocol
 
 
@@ -634,10 +635,10 @@ def read_runtime_pointer(link: Path) -> Path | None:
     parent; text markers must contain an absolute path.
     """
     try:
-        if link.is_symlink():
+        if file_probe.path_is_symlink(link):
             target = Path(os.readlink(link))
             return target if target.is_absolute() else link.parent / target
-        if link.is_file():
+        if file_probe.path_is_file(link):
             text = link.read_text(encoding="utf-8").strip()
             target = Path(text) if text else None
             return target if target is not None and target.is_absolute() else None
@@ -656,7 +657,7 @@ def _installed_sites(root: Path) -> list[Path]:
             continue
         sites.extend(
             path / "site-packages" for path in sorted(children)
-            if path.name.startswith("python") and path.is_dir()
+            if path.name.startswith("python") and file_probe.path_is_dir(path)
         )
     return sites
 
@@ -668,7 +669,7 @@ def installed_package_root(runtime_root: Path) -> Path | None:
         root = Path(runtime_root).expanduser().resolve()
         sites = list(dict.fromkeys(
             site.resolve() for site in _installed_sites(root)
-            if (site / "daecore" / "__init__.py").is_file()
+            if file_probe.path_is_file(site / "daecore" / "__init__.py")
         ))
         if len(sites) != 1:
             return None
@@ -687,7 +688,7 @@ def installed_distribution_evidence(runtime_root: Path) -> tuple[Path, str, str]
     try:
         dist_dirs = [
             path for path in package_root.parent.iterdir()
-            if path.name.startswith("daecore-") and path.name.endswith(".dist-info") and path.is_dir()
+            if path.name.startswith("daecore-") and path.name.endswith(".dist-info") and file_probe.path_is_dir(path)
         ]
         if len(dist_dirs) != 1 or not dist_dirs[0].resolve().is_relative_to(runtime_root.resolve()):
             return None
@@ -725,9 +726,9 @@ def venv_base_python(runtime_root: Path) -> Path | None:
         names = ('python.exe',) if os.name == 'nt' else (*versioned, 'python', 'python3')
         for name in names:
             candidate = home / name
-            if candidate.is_file():
+            if file_probe.path_is_file(candidate):
                 base = candidate.resolve()
-                if not (base.parent / 'pyvenv.cfg').exists() and not (base.parent.parent / 'pyvenv.cfg').exists():
+                if not file_probe.path_exists(base.parent / 'pyvenv.cfg') and not file_probe.path_exists(base.parent.parent / 'pyvenv.cfg'):
                     return base
     except (OSError, ValueError, RuntimeError, UnicodeError):
         pass
@@ -753,13 +754,13 @@ def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
             return "target is not an immediate managed runtime child"
         if resolved.name.endswith(".gc-tmp"):
             return "target is a retired runtime"
-        if not resolved.is_dir():
+        if not file_probe.path_is_dir(resolved):
             return "target directory is missing"
         binaries = (
             ("Scripts/python.exe", "Scripts/daecore.exe", "Scripts/daecore-mcp.exe")
             if os.name == "nt" else ("bin/python", "bin/daecore", "bin/daecore-mcp")
         )
-        missing = [name for name in binaries if not (resolved / name).is_file()]
+        missing = [name for name in binaries if not file_probe.path_is_file(resolved / name)]
         if missing:
             return "missing " + ", ".join(missing)
         if venv_base_python(resolved) is None:

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.assurance.campaign import CampaignEstimate, digest_identity, path_identity
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.providers import (
@@ -50,12 +51,12 @@ def _resolve_onnx_graph(anchor: Path | None) -> Path | None:
     if anchor is None:
         return None
     path = Path(anchor)
-    if path.is_file():
+    if file_probe.path_is_file(path):
         return path if path.suffix.casefold() == ".onnx" else None
-    if not path.is_dir():
+    if not file_probe.path_is_dir(path):
         return None
     candidates = sorted(
-        path.rglob("*.onnx"),
+        file_probe.path_rglob(path, "*.onnx"),
         key=lambda value: (
             value.name.casefold() not in {"model.onnx", "model_optimized.onnx"},
             "onnx" not in {part.casefold() for part in value.parts},

@@ -135,8 +135,8 @@ def test_external_tensors_count_and_invalidate_learned_identity(tmp_path):
 
 
 def test_unstaged_model_identity_never_scans_its_parent_directory(tmp_path, monkeypatch):
-    from pathlib import Path
-    monkeypatch.setattr(Path, 'rglob', lambda *_args: pytest.fail('unstaged model scanned unrelated files'))
+    import os
+    monkeypatch.setattr(os, 'scandir', lambda *_args: pytest.fail('unstaged model scanned unrelated files'))
     first = model_identity(tmp_path / 'first.onnx')
     assert first == model_identity(tmp_path / 'first.onnx')
     assert first != model_identity(tmp_path / 'second.onnx')

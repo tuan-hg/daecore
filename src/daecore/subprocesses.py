@@ -10,6 +10,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.relay_support.environment import child_environment
 
 FAILURE_LOGS_KEPT = 5
@@ -125,7 +126,7 @@ def collect_failure_logs(home: Path):
 
     directory = Path(home) / 'update-errors'
     try:
-        if not os.path.lexists(directory):
+        if not file_probe.path_exists(directory, follow_symlinks=False):
             return ()
         with _failure_log_guard(directory):
             logs, complete = _failure_logs(directory)

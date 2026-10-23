@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 
 SQLITE_HEADER = b'SQLite format 3\x00'
 
@@ -45,12 +45,12 @@ def superseded_plaintext_index_artifacts(
     """
     base = Path(base)
     active = Path(active).resolve(strict=False)
-    candidates = [base, *base.parent.glob(base.name + '.gen-*')]
+    candidates = [base, *file_probe.path_glob(base.parent, base.name + '.gen-*')]
     return [
         candidate
         for candidate in candidates
         if candidate.resolve(strict=False) != active
-        and candidate.is_file()
+        and file_probe.path_is_file(candidate)
         and is_plaintext_sqlite(candidate)
     ]
 
@@ -75,7 +75,7 @@ def orphaned_plaintext_index_sidecars(
     def _verified_non_plaintext_parent(stem: Path) -> bool:
         try:
             return (
-                stem.is_file()
+                file_probe.path_is_file(stem)
                 and stem.stat().st_size > 0
                 and not is_plaintext_sqlite(stem)
             )
@@ -89,10 +89,10 @@ def orphaned_plaintext_index_sidecars(
             continue
         for suffix in ('-wal', '-shm'):
             sidecar = Path(str(stem) + suffix)
-            if sidecar.is_file():
+            if file_probe.path_is_file(sidecar):
                 out.append(sidecar)
     for suffix in ('-wal', '-shm'):
-        for sidecar in base.parent.glob(base.name + '.gen-*' + suffix):
+        for sidecar in file_probe.path_glob(base.parent, base.name + '.gen-*' + suffix):
             stem = Path(str(sidecar)[:-len(suffix)])
             if stem.resolve(strict=False) == active:
                 continue
@@ -160,7 +160,7 @@ def resolve_index_key(
 
 def key_for_open(*, logical_base: Path, resolved_path: Path) -> bytes:
     """Return the mandatory key and refuse any plaintext index artifact."""
-    if resolved_path.exists():
+    if file_probe.path_exists(resolved_path):
         try:
             empty = resolved_path.stat().st_size == 0
         except OSError:

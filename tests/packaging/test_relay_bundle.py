@@ -13,7 +13,8 @@ _SOURCES = {
     'custody': 'def read_identity_bytes(path):\n    return path.read_bytes()\n',
     'diagnostics': 'def note(message):\n    return message\n',
     'protocol': 'ROUTE = "/mcp"\n',
-    'identity': 'from daecore.relay_support import protocol\n\n\ndef url():\n    return protocol.ROUTE\n',
+    'identity': ('from daecore.relay_support import protocol\n\n\ndef url():\n    return protocol.ROUTE\n'
+                 '\n\ndef venv_base_python(runtime_root):\n    return None\n'),
     'startup': (
         'from pathlib import Path\n\nfrom daecore.relay_support import identity\n\n\n'
         f'{_PATH_RULE}\n\ndef start():\n    return identity.url()\n'
@@ -30,6 +31,8 @@ def _tree(tmp_path: Path, **overrides: str) -> Path:
     package = tmp_path / 'src' / 'daecore'
     (package / 'relay_support').mkdir(parents=True)
     (package / '_error_mode.py').write_bytes(_BOOTSTRAP.encode())
+    (package / 'file_probe.py').write_bytes(
+        (Path(__file__).resolve().parents[2] / 'src/daecore/file_probe.py').read_bytes())
     for name, body in {**_SOURCES, **overrides}.items():
         text = f'"""{name.title()}."""\nfrom __future__ import annotations\n\n{body}'
         (package / 'relay_support' / f'{name}.py').write_bytes(text.encode())

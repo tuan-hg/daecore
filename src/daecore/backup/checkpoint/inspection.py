@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.assurance.ledger import AssuranceLedger
 from daecore.backup.checkpoint.contracts import MAX_ENVELOPE_BYTES, CheckpointError, digest_json
 from daecore.file_read import read_bounded_regular
@@ -289,9 +290,9 @@ def _inspect_file(path: Path, *, description: str) -> _FileIdentity:
 
 def _enumerate_project_stores(home: Path) -> tuple[tuple[str, Path], ...]:
     root = home / "projects"
-    if not root.exists():
+    if not file_probe.path_exists(root):
         return ()
-    if not root.is_dir() or root.is_symlink():
+    if not file_probe.path_is_dir(root) or file_probe.path_is_symlink(root):
         raise CheckpointError("canonical projects path is not a trusted directory")
     projects: list[tuple[str, Path]] = []
     try:
@@ -299,53 +300,53 @@ def _enumerate_project_stores(home: Path) -> tuple[tuple[str, Path], ...]:
     except OSError as exc:
         raise CheckpointError("canonical project inventory is unreadable") from exc
     for candidate in candidates:
-        if not candidate.is_dir() or candidate.is_symlink():
+        if not file_probe.path_is_dir(candidate) or file_probe.path_is_symlink(candidate):
             continue
         store_path = candidate / "store.enc"
-        if not store_path.exists():
+        if not file_probe.path_exists(store_path):
             continue
-        if not store_path.is_file() or store_path.is_symlink():
+        if not file_probe.path_is_file(store_path) or file_probe.path_is_symlink(store_path):
             raise CheckpointError(f"project store is not a trusted file: {candidate.name}")
         projects.append((candidate.name, store_path))
     return tuple(projects)
 
 
 def _source_files(home: Path, master_key: bytes | None) -> _SourceFiles:
-    if home.exists() and (not home.is_dir() or home.is_symlink()):
+    if file_probe.path_exists(home) and (not file_probe.path_is_dir(home) or file_probe.path_is_symlink(home)):
         raise CheckpointError("Daecore home is not a trusted directory")
     meta_path = home / "meta.enc"
-    if meta_path.exists() and (not meta_path.is_file() or meta_path.is_symlink()):
+    if file_probe.path_exists(meta_path) and (not file_probe.path_is_file(meta_path) or file_probe.path_is_symlink(meta_path)):
         raise CheckpointError("canonical meta-store is not a trusted file")
-    project_sources = _enumerate_project_stores(home) if home.exists() else ()
-    has_encrypted_state = meta_path.is_file() or bool(project_sources)
+    project_sources = _enumerate_project_stores(home) if file_probe.path_exists(home) else ()
+    has_encrypted_state = file_probe.path_is_file(meta_path) or bool(project_sources)
     if has_encrypted_state and (master_key is None or len(master_key) != 32):
         raise CheckpointError("a 32-byte master key is required for canonical state")
 
     keystore = home / ".keystore"
     envelopes: tuple[_FileIdentity, ...] = ()
     identity = None
-    if keystore.exists():
-        if not keystore.is_dir() or keystore.is_symlink():
+    if file_probe.path_exists(keystore):
+        if not file_probe.path_is_dir(keystore) or file_probe.path_is_symlink(keystore):
             raise CheckpointError("keystore path is not a trusted directory")
         try:
-            envelope_paths = sorted(keystore.glob("*.sealed"), key=lambda item: item.name)
+            envelope_paths = sorted(file_probe.path_glob(keystore, "*.sealed"), key=lambda item: item.name)
         except OSError as exc:
             raise CheckpointError("key envelope inventory is unreadable") from exc
         for path in envelope_paths:
-            if not path.is_file() or path.is_symlink():
+            if not file_probe.path_is_file(path) or file_probe.path_is_symlink(path):
                 raise CheckpointError("key envelope is not a trusted file")
         envelopes = tuple(
             _inspect_file(path, description=f"key envelope {path.name}")
             for path in envelope_paths
         )
         identity_path = keystore / "home-id.json"
-        if identity_path.exists():
-            if not identity_path.is_file() or identity_path.is_symlink():
+        if file_probe.path_exists(identity_path):
+            if not file_probe.path_is_file(identity_path) or file_probe.path_is_symlink(identity_path):
                 raise CheckpointError("home identity is not a trusted file")
             identity = _inspect_home_identity(identity_path)
 
     return _SourceFiles(
-        meta_path if meta_path.is_file() else None, project_sources, envelopes, identity,
+        meta_path if file_probe.path_is_file(meta_path) else None, project_sources, envelopes, identity,
     )
 
 

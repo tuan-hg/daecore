@@ -24,7 +24,7 @@ from itertools import batched, chain
 from pathlib import Path
 from typing import Any
 
-from daecore import envconf
+from daecore import envconf, file_probe
 from daecore.memory.records.coordinates import governance
 from daecore.observability import profile_io as _profile_io
 from daecore.relay_support.diagnostics import stderr_note
@@ -379,7 +379,7 @@ class SemanticSearcher:
         from daecore.storage.index.pointer import resolve_index_path
         p = resolve_index_path(Path(self.db_path))
         self.resolved_db_path = str(p)
-        if not p.exists():
+        if not file_probe.path_exists(p):
             self.conn = None
             self._closed = False
             return

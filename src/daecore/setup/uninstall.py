@@ -39,7 +39,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 from daecore._atomic_file import publish_bytes
 from daecore.filesystem_walk import physical_path
 from daecore.paths import home
@@ -565,10 +565,10 @@ def _is_daecore_runtime(path: Path) -> bool:
     foreign ``runtime/current`` layout can never authorise the sweep.
     """
     try:
-        if not path.is_dir():
+        if not file_probe.path_is_dir(path):
             return False
         return any(
-            child.is_dir() and child.name.startswith('daecore-')
+            file_probe.path_is_dir(child) and child.name.startswith('daecore-')
             for child in path.iterdir()
         )
     except OSError:
@@ -580,7 +580,7 @@ def _is_daecore_keystore(path: Path) -> bool:
     material — never a bare FILE named ``.keystore`` (the default Java/Android
     keystore filename), which must not authorise the destructive sweep."""
     try:
-        if not path.is_dir():
+        if not file_probe.path_is_dir(path):
             return False
         from daecore.security.key_material import owns_keystore_dir
 
@@ -609,8 +609,8 @@ def _daecore_store_present(target: Path) -> bool:
     """
     try:
         projects_root = target / 'projects'
-        return projects_root.is_dir() and any(
-            child.is_dir() and (child / 'store.enc').is_file()
+        return file_probe.path_is_dir(projects_root) and any(
+            file_probe.path_is_dir(child) and file_probe.path_is_file(child / 'store.enc')
             for child in projects_root.iterdir()
         )
     except OSError:
@@ -630,7 +630,7 @@ def _looks_like_daecore_home(target: Path) -> bool:
     """
     try:
         for name in _OWNERSHIP_MARKERS:
-            if (target / name).exists():
+            if file_probe.path_exists(target / name):
                 return True
         if _daecore_store_present(target):
             return True
@@ -711,7 +711,7 @@ def preflight_home_reduction(target: Path) -> str | None:
     read-only probe lets the command validate the exact same target before it
     asks for approval or stops the daemon.
     """
-    if not target.exists():
+    if not file_probe.path_exists(target):
         return None
     return _refuse_home_reduction(target)
 
@@ -746,7 +746,7 @@ def freeze_home_safety(
     from daecore.paths import memory_store_dirs
 
     target = Path(target)
-    exists = target.exists() or _is_fs_link(target)
+    exists = file_probe.path_exists(target) or _is_fs_link(target)
     resolved = target.resolve(strict=False)
     target_identity = _filesystem_identity(target) if exists else None
     stores: list[tuple[str, Path, tuple[int, int, int, int]]] = []
@@ -798,7 +798,7 @@ def _is_fs_link(path: Path) -> bool:
     recursing through it would delete files this process does not own.
     """
     try:
-        return path.is_symlink() or path.is_junction()
+        return file_probe.path_is_symlink(path) or file_probe.path_is_junction(path)
     except OSError:
         return False
 
@@ -817,12 +817,12 @@ def _remove_path(path: Path, *, dry_run: bool) -> UninstallReport:
         kind='remove-non-bundle',
         rationale='Non-bundle home artifact (index, model cache, config/registry, backups, logs, assurance state)',
     )
-    if not path.exists() and not _is_fs_link(path):
+    if not file_probe.path_exists(path) and not _is_fs_link(path):
         return UninstallReport(item=item, status='noop', detail='absent')
     if dry_run:
         return UninstallReport(item=item, status='removed', detail=f'dry-run: would remove {path}')
     try:
-        if path.is_dir() and not _is_fs_link(path):
+        if file_probe.path_is_dir(path) and not _is_fs_link(path):
             shutil.rmtree(physical_path(path))
         else:
             path.unlink()
@@ -870,7 +870,7 @@ def reduce_home_to_bundle(
 
     target = daecore_home if daecore_home is not None else home()
     reports: list[UninstallReport] = []
-    if not target.exists():
+    if not file_probe.path_exists(target):
         return reports
 
     refusal = _refuse_home_reduction(target)
@@ -921,7 +921,7 @@ def reduce_home_to_bundle(
             continue
         if resolved in store_dirs:
             continue  # an encrypted store — preserve wholesale
-        if resolved == projects_root and entry.is_dir():
+        if resolved == projects_root and file_probe.path_is_dir(entry):
             if _is_fs_link(entry):
                 # A linked projects root — its children live outside the
                 # physical home, so sweeping through it would delete files
@@ -985,7 +985,7 @@ def remove_bundle_payload(
 
     target = daecore_home if daecore_home is not None else home()
     reports: list[UninstallReport] = []
-    if not target.exists():
+    if not file_probe.path_exists(target):
         return reports
     from daecore.memory.canonical.erasure_ledger import ERASURE_LEDGER_FILENAME
 
@@ -997,7 +997,7 @@ def remove_bundle_payload(
             target / ERASURE_LEDGER_FILENAME,
             target / f'{ERASURE_LEDGER_FILENAME}-wal',
             target / f'{ERASURE_LEDGER_FILENAME}-shm',
-        ) if path.exists()
+        ) if file_probe.path_exists(path)
     )
     for path in targets:
         linked_to: Path | None = None
@@ -1039,14 +1039,14 @@ def remove_bundle_custody(
     never from the two filenames alone.
     """
     target = Path(daecore_home if daecore_home is not None else home())
-    if not target.exists():
+    if not file_probe.path_exists(target):
         return []
     targets: list[Path] = []
     keystore = target / _KEYSTORE_DIRNAME
-    if keystore.exists() and _is_daecore_keystore(keystore):
+    if file_probe.path_exists(keystore) and _is_daecore_keystore(keystore):
         targets.append(keystore)
     manifest = target / BUNDLE_MANIFEST_FILENAME
-    if manifest.exists() and _is_daecore_manifest(manifest):
+    if file_probe.path_exists(manifest) and _is_daecore_manifest(manifest):
         targets.append(manifest)
     return [_remove_path(path, dry_run=dry_run) for path in targets]
 
@@ -1069,7 +1069,7 @@ def remove_home_root(
         kind='remove-home-root',
         rationale='Daecore home directory (final --purge wipe)',
     )
-    if not target.exists():
+    if not file_probe.path_exists(target):
         return UninstallReport(item=item, status='noop', detail='absent')
     # Dangerous-root guard only: by the time this final wipe runs, the reduce
     # and bundle passes have already removed the ownership markers, so the
@@ -1174,7 +1174,7 @@ def prove_bundle_adoptable(
     target = Path(daecore_home if daecore_home is not None else home())
     store_dirs = tuple(sorted(memory_store_dirs(target)))
     erasure_path = erasure_ledger_path(target)
-    erasure_present = erasure_path.is_file()
+    erasure_present = file_probe.path_is_file(erasure_path)
     try:
         home_id = home_identity(create=False, home=target)
     except Exception as exc:
@@ -1292,7 +1292,7 @@ def read_orphaned_manifest(daecore_home: Path | None = None) -> dict | None:
     None. ``daecore setup`` uses this to detect a bundle to adopt."""
     target = daecore_home if daecore_home is not None else home()
     path = target / BUNDLE_MANIFEST_FILENAME
-    if not path.exists():
+    if not file_probe.path_exists(path):
         return None
     try:
         data = json.loads(path.read_text(encoding='utf-8'))

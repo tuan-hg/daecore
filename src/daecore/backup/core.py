@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
+from daecore import file_probe
 from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
     rollback_journal_hash,
@@ -53,7 +54,7 @@ def _store_access_for(config, *, operation: str):
 
 def _copy_existing(source: Path, target: Path) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not source.exists():
+    if not file_probe.path_exists(source):
         return False
     shutil.copy2(source, target)
     return True
@@ -114,7 +115,7 @@ def _load_restore_rollback_manifest(
                 )
             if row['existed']:
                 source = rollback_dir / section.replace('_', '-') / row['name']
-                if not source.is_file() or source.is_symlink():
+                if not file_probe.path_is_file(source) or file_probe.path_is_symlink(source):
                     raise BackupRestoreError(
                         f'restore recovery snapshot is incomplete: {source}'
                     )
@@ -125,7 +126,7 @@ def _load_restore_rollback_manifest(
         or type(projects.get('existed')) is not bool
     ):
         raise BackupRestoreError('restore recovery journal target metadata is invalid')
-    if projects['existed'] and not (rollback_dir / 'projects').is_dir():
+    if projects['existed'] and not file_probe.path_is_dir(rollback_dir / 'projects'):
         raise BackupRestoreError('restore recovery projects snapshot is incomplete')
     keystore = manifest.get('keystore')
     if (
@@ -134,7 +135,7 @@ def _load_restore_rollback_manifest(
         or type(keystore.get('existed')) is not bool
     ):
         raise BackupRestoreError('restore recovery keystore metadata is invalid')
-    if keystore['existed'] and not (rollback_dir / 'keystore').is_dir():
+    if keystore['existed'] and not file_probe.path_is_dir(rollback_dir / 'keystore'):
         raise BackupRestoreError('restore recovery keystore snapshot is incomplete')
     return manifest
 
@@ -204,7 +205,7 @@ def snapshot_restore_targets(
             'existed': existed,
         })
     projects = home / 'projects'
-    projects_existed = projects.exists()
+    projects_existed = file_probe.path_exists(projects)
     if projects_existed:
         shutil.copytree(projects, rollback_dir / 'projects')
     manifest['projects'] = {
@@ -212,9 +213,9 @@ def snapshot_restore_targets(
         'existed': projects_existed,
     }
     keystore = home / '.keystore'
-    keystore_existed = keystore.exists()
+    keystore_existed = file_probe.path_exists(keystore)
     if keystore_existed:
-        if not keystore.is_dir() or keystore.is_symlink():
+        if not file_probe.path_is_dir(keystore) or file_probe.path_is_symlink(keystore):
             raise BackupRestoreError('restore target keystore is not a trusted directory')
         shutil.copytree(keystore, rollback_dir / 'keystore')
     manifest['keystore'] = {
@@ -256,7 +257,7 @@ def restore_rollback(
     projects = manifest.get('projects') or {}
     if isinstance(projects, dict):
         target = Path(projects['target'])
-        if target.exists():
+        if file_probe.path_exists(target):
             shutil.rmtree(target)
         if projects.get('existed'):
             shutil.copytree(rollback_dir / 'projects', target)
@@ -264,7 +265,7 @@ def restore_rollback(
     keystore = manifest.get('keystore') or {}
     if isinstance(keystore, dict):
         target = Path(keystore['target'])
-        if target.exists():
+        if file_probe.path_exists(target):
             shutil.rmtree(target)
         if keystore.get('existed'):
             shutil.copytree(rollback_dir / 'keystore', target)

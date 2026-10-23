@@ -485,14 +485,14 @@ class RemoveRuntimeTreeTests:
         target = tmp_path / 'candidate'
         target.mkdir()
         path_type = type(target)
-        lstat = path_type.lstat
+        stat_path = path_type.stat
 
         def unreadable(path, *args, **kwargs):
             if path == target:
                 raise PermissionError('path unreadable')
-            return lstat(path, *args, **kwargs)
+            return stat_path(path, *args, **kwargs)
 
-        monkeypatch.setattr(path_type, 'lstat', unreadable)
+        monkeypatch.setattr(path_type, 'stat', unreadable)
         assert remove_runtime_tree(target) is False
 
 

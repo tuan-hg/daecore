@@ -18,7 +18,21 @@ import time
 import uuid
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.relay_support import diagnostics, environment, identity, protocol
+
+
+def _optional_executable(candidate: Path, *, require_access: bool = False) -> bool:
+    """An optional launcher candidate may fail without hiding later choices.
+
+    Selected runtime validation is a different contract and never uses this
+    fallback. PATH discovery also requires executable access; explicit launcher
+    and interpreter candidates retain their existing file-only admission.
+    """
+    try:
+        return file_probe.path_is_file(candidate) and (not require_access or os.access(candidate, os.X_OK))
+    except OSError:
+        return False
 
 
 def find_executable(name: str, *, path: str | None = None) -> str | None:
@@ -29,7 +43,7 @@ def find_executable(name: str, *, path: str | None = None) -> str | None:
     """
     selected = Path(name).expanduser()
     if selected.is_absolute():
-        return str(selected) if selected.is_file() and os.access(selected, os.X_OK) else None
+        return str(selected) if _optional_executable(selected, require_access=True) else None
     if selected.name != name:
         return None
     suffixes = ['']
@@ -42,7 +56,7 @@ def find_executable(name: str, *, path: str | None = None) -> str | None:
             continue
         for suffix in suffixes:
             candidate = Path(directory) / (name + suffix)
-            if candidate.is_file() and os.access(candidate, os.X_OK):
+            if _optional_executable(candidate, require_access=True):
                 return str(candidate)
     return None
 
@@ -496,7 +510,7 @@ def _daecore_serve_commands(selection: identity.RuntimeSelection | None = None) 
         return [[str(current_python), "-I", "-m", "daecore.cli"]]
 
     explicit = os.environ.get("DAECORE_CLI", "").strip()
-    if explicit and Path(explicit).expanduser().is_file():
+    if explicit and _optional_executable(Path(explicit).expanduser()):
         add([str(Path(explicit).expanduser())])
 
     found = find_executable("daecore")
@@ -916,7 +930,7 @@ def settle_pending_spawn(home: Path) -> bool:
                 directories.append(attempt.path.parent)
             locked = []
             for directory in directories:
-                if directory.exists() and not any(os.path.samefile(directory, other) for other in locked):
+                if file_probe.path_exists(directory) and not any(os.path.samefile(directory, other) for other in locked):
                     held.enter_context(DaemonSpawnAttempt._locked(directory))
                     locked.append(directory)
             publication_home = attempt.path.parent.parent if attempt is not None else home
@@ -957,7 +971,7 @@ def settle_pending_spawn(home: Path) -> bool:
                         pass
             return True
     except FileNotFoundError:
-        return not path.exists()
+        return not file_probe.path_exists(path)
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -1036,7 +1050,7 @@ class DaemonSpawnAttempt:
             os.fsync(stream.fileno())
 
     def _release_pending(self) -> None:
-        if self.pending_path is not None and self.pending_path.exists():
+        if self.pending_path is not None and file_probe.path_exists(self.pending_path):
             state = _read_spawn_pending(self.pending_path)
             if state.get('attempt') == self.identity:
                 self.pending_path.unlink(missing_ok=True)
@@ -1044,8 +1058,8 @@ class DaemonSpawnAttempt:
     def finish(self) -> bool:
         """Cancel dispatch, settle children, then retire the attempt's authority."""
         try:
-            if not self.state_path.exists():
-                return self.pending_path is None or not self.pending_path.exists() or (
+            if not file_probe.path_exists(self.state_path):
+                return self.pending_path is None or not file_probe.path_exists(self.pending_path) or (
                     _read_spawn_pending(self.pending_path).get('attempt') != self.identity
                 )
             if self.pending_path is not None:
@@ -1232,8 +1246,8 @@ def _channel_attempt(value: str, home: Path) -> DaemonSpawnAttempt:
     if (not path.is_absolute() or path.parent.resolve() != (home / 'relay').resolve()
             or not protocol.is_lower_hex(attempt.identity, 32)
             or path.name != f'.daemon-outcome-{attempt.identity}.json'
-            or not path.is_file() or not attempt.state_path.is_file()
-            or not (path.parent / '.daemon-outcomes.lock').is_file()):
+            or not file_probe.path_is_file(path) or not file_probe.path_is_file(attempt.state_path)
+            or not file_probe.path_is_file(path.parent / '.daemon-outcomes.lock')):
         raise ValueError('invalid daemon spawn channel')
     return attempt
 
@@ -1482,7 +1496,7 @@ def _spawn_request_path() -> Path:
     directory.mkdir(parents=True, exist_ok=True)
     cutoff = time.time() - _SPAWN_REQUEST_STALE_SEC
     try:
-        candidates = tuple(directory.glob(".daemon-spawn-*.json"))
+        candidates = tuple(file_probe.path_glob(directory, ".daemon-spawn-*.json"))
     except OSError:
         candidates = ()
     for candidate in candidates:
@@ -1623,7 +1637,7 @@ def relay_artifact_path() -> Path:
 def _broker_python() -> Path:
     base = getattr(sys, "_base_executable", None)
     executable = (
-        Path(base) if isinstance(base, str) and Path(base).is_file()
+        Path(base) if isinstance(base, str) and _optional_executable(Path(base))
         else Path(sys.executable)
     )
     if executable.name.lower() == "pythonw.exe":

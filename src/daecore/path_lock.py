@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+from daecore import file_probe
 from daecore.private_files import control_descriptor, control_directory
 
 DEFAULT_LOCK_TIMEOUT_SECONDS = 5.0
@@ -61,7 +62,7 @@ def serialized_path(
             yield
             return
         lock_path = path.with_name(f'.{path.name}.lock')
-        if not lock_path.parent.is_dir():
+        if not file_probe.path_is_dir(lock_path.parent):
             # The first lock may create the Daecore home itself; control
             # custody keeps other accounts' inherited write access out of it.
             with control_directory(lock_path.parent, create=True):

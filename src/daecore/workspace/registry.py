@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import read_posture
+from daecore import file_probe, read_posture
 from daecore.paths import home
 from daecore.workspace.identity import root_key
 from daecore.workspace.scope import WorkspaceScope, resolve_request_scope
@@ -268,7 +268,7 @@ def registry_path() -> Path:
 
 def registry_exists() -> bool:
     """True when at least one workspace has been absorbed (registry file present)."""
-    return registry_path().exists()
+    return file_probe.path_exists(registry_path())
 
 
 def registry_writer_lock_path() -> Path:
@@ -308,7 +308,7 @@ def load_registry() -> Registry:
     "your other workspaces vanished".
     """
     path = registry_path()
-    if not path.exists():
+    if not file_probe.path_exists(path):
         # Absent file = un-absorbed global install (zero workspaces), not single-repo.
         # Corrupt/legacy files still raise below.
         return Registry()

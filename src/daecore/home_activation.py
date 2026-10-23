@@ -26,6 +26,8 @@ import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from daecore import file_probe
+
 ENV_VAR = 'DAECORE_HOME'
 
 _BLOCK_BEGIN = '# >>> daecore home >>>'
@@ -265,8 +267,8 @@ def plan_activation(target: Path) -> ActivationPlan:
     for name in _POSIX_PROFILES:
         profile = Path.home() / name
         try:
-            exists = profile.exists()
-            if exists and (profile.is_symlink() or not profile.is_file()):
+            exists = file_probe.path_exists(profile)
+            if exists and (file_probe.path_is_symlink(profile) or not file_probe.path_is_file(profile)):
                 raise ActivationError(
                     f'shell profile {profile} is not a trusted regular file'
                 )
@@ -339,9 +341,9 @@ def _rewrite_posix_block(body: str, intended: str) -> str:
 
 def _preimage_matches(preimage: ActivationPreimage) -> bool:
     try:
-        if preimage.path.is_symlink():
+        if file_probe.path_is_symlink(preimage.path):
             return False
-        if not preimage.path.exists():
+        if not file_probe.path_exists(preimage.path):
             return not preimage.existed
         if not preimage.existed:
             return False
@@ -370,7 +372,7 @@ def _restore_posix_preimages(
             expected = _rewrite_posix_block(
                 preimage.body.decode('utf-8'), intended,
             ).encode('utf-8')
-            if preimage.path.is_symlink() or preimage.path.read_bytes() != expected:
+            if file_probe.path_is_symlink(preimage.path) or preimage.path.read_bytes() != expected:
                 failures.append(f'{preimage.path} (changed since activation)')
                 continue
             if preimage.existed:

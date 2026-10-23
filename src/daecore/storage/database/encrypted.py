@@ -27,7 +27,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text
+from daecore import exception_text, file_probe
 
 try:
     from daecore_core import sqlcipher as _sqlcipher
@@ -247,7 +247,7 @@ def open_encrypted_db(
         raise ValueError('deadline requires a read-only database opener')
     if before_write is not None and not writable:
         raise ValueError('before_write requires an active database opener')
-    if writable and before_write is not None and path.exists():
+    if writable and before_write is not None and file_probe.path_exists(path):
         from daecore.sqlite_identity import read_snapshot
 
         preview = open_encrypted_db(path, key, mode='recovery-ro')
@@ -270,7 +270,7 @@ def open_encrypted_db(
         connect_target = path.resolve().as_uri() + '?mode=ro'
         if mode == 'snapshot-ro':
             wal = Path(str(path) + '-wal')
-            if wal.exists() and wal.stat().st_size:
+            if file_probe.path_exists(wal) and wal.stat().st_size:
                 raise EncryptedDbUnavailable('immutable snapshot has uncheckpointed WAL data')
             connect_target += '&immutable=1'
         connect_kwargs = {'check_same_thread': False, 'uri': True}

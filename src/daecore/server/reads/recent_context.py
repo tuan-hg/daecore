@@ -5,6 +5,7 @@ import json
 import sys
 from contextlib import ExitStack
 
+from daecore import file_probe
 from daecore.documents.excerpts import bounded_prefix, unframed_text
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.canonical.query_projection import padded_time_sql
@@ -272,7 +273,7 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
         raise PageError('invalid_cursor', 'the continuation belongs to a different workspace; restart without it')
     after = tuple(page['after']) if page else None
     policy = policy_snapshot()
-    present = memory_backend is not None and memory_backend.store_path.exists()
+    present = memory_backend is not None and file_probe.path_exists(memory_backend.store_path)
     degradations = []
     if selection.state == 'unresolved':
         degradations.append('corpus_workspace_unresolved')
@@ -317,7 +318,7 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
             if page and page['state'] != state:
                 raise PageError('cursor_stale', 'recent activity changed; restart without the continuation')
             if (access_binding(policy_snapshot()) != access_binding(policy)
-                    or (memory_backend is not None and memory_backend.store_path.exists()) != present):
+                    or (memory_backend is not None and file_probe.path_exists(memory_backend.store_path)) != present):
                 raise ActivityChanged('activity access changed; retry the request')
     except (MemoryQueryChanged, RetrievalStateChanged) as exc:
         raise ActivityChanged('activity changed; retry the request') from exc

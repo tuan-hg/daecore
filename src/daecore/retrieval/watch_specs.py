@@ -14,6 +14,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from pathlib import Path
 
+from daecore import file_probe
+
 
 def derive_watch_specs(configs: Iterable[object]) -> list[tuple[Path, bool]]:
     """Map every config's sources into ``(abs_dir, recursive)`` watch targets.
@@ -53,9 +55,9 @@ def derive_watch_specs(configs: Iterable[object]) -> list[tuple[Path, bool]]:
         for source in cfg.sources:
             if source.path:
                 p = (cfg.repo_root / source.path).resolve()
-                if p.is_file():
+                if file_probe.path_is_file(p):
                     specs.append((p.parent, False))
-                elif p.is_dir():
+                elif file_probe.path_is_dir(p):
                     specs.append((p, bool(source.recursive)))
             if source.path_glob:
                 wild = next(
