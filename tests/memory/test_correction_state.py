@@ -1,0 +1,106 @@
+"""Successor resolution distinguishes a known endpoint from an interrupted walk."""
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from itertools import pairwise
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.memory.correction_state import current_memory_state, resolve_successor
+from daecore.memory.records.coordinates import Origin
+from tests._helpers.records import make_record
+
+_AT = datetime(2026, 1, 2, tzinfo=UTC)
+
+
+def _chain(length):
+    records = [make_record(f'revision {i}', created_at=_AT, updated_at=_AT) for i in range(length)]
+    for prior, successor in pairwise(records):
+        prior.invalid_at = _AT
+        prior.superseded_by = successor.id
+    return records
+
+
+@pytest.mark.parametrize('state', ['current', 'retired', 'pending'])
+def test_an_exact_terminal_needs_no_successor_read(state):
+    target = make_record('correction target')
+    record = make_record('terminal', invalid_at=_AT if state == 'retired' else None,
+                         pending_winner_for=target.id if state == 'pending' else None)
+
+    def unexpected_read(_id):
+        pytest.fail('a terminal record has no successor to read')
+
+    resolution = resolve_successor(record, unexpected_read, max_hops=0)
+
+    assert resolution.state == state
+    assert resolution.last_available is record
+    assert current_memory_state(SimpleNamespace(get_record=unexpected_read), record, include_correction=False) == {
+        'id': record.id, 'state': state,
+    }
+
+
+@pytest.mark.parametrize('ending', ['current', 'retired', 'pending', 'unavailable', 'cycle'])
+def test_successor_resolution_does_not_invent_a_current_endpoint(ending):
+    first, middle, last = _chain(3)
+    records = {record.id: record for record in (first, middle, last)}
+    if ending == 'retired':
+        last.invalid_at = _AT
+    elif ending == 'pending':
+        last.pending_winner_for = first.id
+    elif ending == 'unavailable':
+        del records[last.id]
+    elif ending == 'cycle':
+        last.invalid_at = _AT
+        last.superseded_by = middle.id
+    before = {key: record.to_dict() for key, record in records.items()}
+
+    resolution = resolve_successor(first, records.get)
+    state = current_memory_state(SimpleNamespace(get_record=records.get), first, include_correction=False)
+
+    assert resolution.state == ending
+    assert resolution.last_available is (middle if ending == 'unavailable' else last)
+    assert state == {'id': first.id, 'state': 'retired',
+                     **({'replaced_by': last.id} if ending == 'current' else {})}
+    assert {key: record.to_dict() for key, record in records.items()} == before
+
+
+@pytest.mark.parametrize('length,expected', [(257, 'current'), (258, 'limit_reached')])
+def test_bounded_walk_knows_whether_its_last_permitted_read_reached_the_end(length, expected):
+    chain = _chain(length)
+    records = {record.id: record for record in chain}
+    reads = []
+
+    def read(record_id):
+        reads.append(record_id)
+        return records.get(record_id)
+
+    resolution = resolve_successor(chain[0], read, max_hops=256)
+
+    assert resolution.state == expected
+    assert resolution.last_available is chain[256]
+    assert reads == [record.id for record in chain[1:257]]
+    # The retry adapter has no inspection page cap and still finds the end.
+    assert current_memory_state(SimpleNamespace(get_record=records.get), chain[0], include_correction=False) == {
+        'id': chain[0].id, 'state': 'retired', 'replaced_by': chain[-1].id,
+    }
+
+
+def test_retry_state_does_not_disclose_a_successor_without_import_consent():
+    successor = make_record('source-owned replacement', origin=Origin.IMPORTED, origin_subtype='codex')
+    original = make_record('retired wording', superseded_by=successor.id, invalid_at=_AT)
+    backend = SimpleNamespace(get_record={successor.id: successor}.get)
+
+    assert current_memory_state(backend, original, include_correction=False) == {
+        'id': original.id, 'state': 'retired',
+    }
+
+
+def test_successor_read_failure_is_not_reported_as_missing_history():
+    original, _successor = _chain(2)
+
+    def unreadable(_id):
+        raise OSError('canonical store unavailable')
+
+    with pytest.raises(OSError, match='canonical store unavailable'):
+        resolve_successor(original, unreadable)

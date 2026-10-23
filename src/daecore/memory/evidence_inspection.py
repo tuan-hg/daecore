@@ -29,6 +29,7 @@ from daecore.memory.correction import (
     SAC_REPLACEMENT_MARKER,
     first_recorded_at,
 )
+from daecore.memory.correction_state import resolve_successor
 from daecore.memory.records.authorship import AUTHORS_KEY
 from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.records.continuity_provenance import (
@@ -310,22 +311,6 @@ def _continuity_payload(record: MemoryRecord, *, show=None) -> dict[str, Any] | 
     }
 
 
-def _chain_head(store, record: MemoryRecord) -> str:
-    """Follow ``superseded_by`` forward to the current chain head id."""
-    seen = {record.id}
-    cur = record
-    for _ in range(_CHAIN_DEPTH_MAX):
-        next_id = cur.superseded_by
-        if not next_id or next_id in seen:
-            return cur.id
-        nxt = store.get(next_id)
-        if nxt is None:
-            return cur.id
-        seen.add(next_id)
-        cur = nxt
-    return cur.id
-
-
 def _lineage_payload(
     store, record: MemoryRecord, priors: list[MemoryRecord],
 ) -> dict[str, Any]:
@@ -348,7 +333,9 @@ def _lineage_payload(
         for prior in priors[:_PREDECESSOR_LIMIT]
     ]
     return {
-        'chain_head': _chain_head(store, record),
+        # Inspection's existing schema reports the last reachable id. Keep
+        # that projection separate from the resolver's conclusive state.
+        'chain_head': resolve_successor(record, store.get, max_hops=_CHAIN_DEPTH_MAX).last_available.id,
         'superseded_by': record.superseded_by,
         'predecessors': predecessors,
         'predecessors_total': len(priors),

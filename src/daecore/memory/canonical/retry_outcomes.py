@@ -228,7 +228,7 @@ class MutationInvocation:
 
     def _disclose(self, row):
         from daecore.memory.consent import imported_record_is_eligible
-        from daecore.memory.correction import current_memory_state
+        from daecore.memory.correction_state import current_memory_state
 
         available = row['result_json'] is not None
         saved = json.loads(row['result_json']) if available else {}

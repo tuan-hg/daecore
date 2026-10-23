@@ -162,6 +162,7 @@ PUBLIC_MODULES = {
         'daecore.memory.citation_upkeep',
         'daecore.memory.consent',
         'daecore.memory.correction',
+        'daecore.memory.correction_state',
         'daecore.memory.engine',
         'daecore.memory.erasure_selection',
         'daecore.memory.evidence_inspection',

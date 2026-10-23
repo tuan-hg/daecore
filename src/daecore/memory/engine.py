@@ -443,7 +443,7 @@ class Engine:
                             'pending for another correction; finish that correction or use different content'
                         )
                     from daecore.memory.canonical.errors import MemoryRetiredError
-                    from daecore.memory.correction import current_memory_state
+                    from daecore.memory.correction_state import current_memory_state
 
                     state = current_memory_state(self._b, existing)
                     detail = f'memory content matches inactive revision {existing.id!r}, which is retired.'

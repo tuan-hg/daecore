@@ -34,6 +34,7 @@ from daecore.memory.citation_resolution import (
     resolve_note_citation_entries,
     resolve_reason_citation_entries,
 )
+from daecore.memory.correction_state import matches_correction_revision
 from daecore.memory.records.annotations import (
     AnnotationError,
     active_annotations,
@@ -109,53 +110,6 @@ class CorrectionDependencyError(CorrectionError):
     """An undo would invalidate another still-applied correction."""
 
     code = 'correction_has_dependents'
-
-
-def current_memory_state(
-    backend: Any, record: MemoryRecord, *, include_correction: bool = True, correction: MemoryEvent | None = None,
-) -> dict[str, Any]:
-    """Body-free current state for a changed retry or an exact retired re-save.
-
-    Attribute a correction only through its event, not a winner's birth marker.
-    Walk replacement links to an available current memory; never disclose a held
-    or erased successor merely because its identifier remains in an old record.
-    """
-    from daecore.memory.consent import imported_record_is_eligible
-
-    state: dict[str, Any] = {
-        'id': record.id,
-        'state': 'current' if record.is_current else 'pending' if record.pending_winner_for else 'retired',
-    }
-    seen = {record.id}
-    successor = record.superseded_by
-    while successor and successor not in seen:
-        seen.add(successor)
-        replacement = backend.get_record(successor)
-        if replacement is None or not imported_record_is_eligible(replacement):
-            break
-        if replacement.is_current:
-            state['replaced_by'] = replacement.id
-            break
-        successor = replacement.superseded_by
-    if correction is not None:
-        state.update(correction_id=correction.metadata['correction_id'], reason=correction.reason,
-                     correction_action='reverted' if correction.event_type == MemoryEventType.CORRECTION_REVERTED else 'applied')
-    elif include_correction:
-        author = next((entry for entry in reversed(author_chain(record))
-                       if entry.get('action') in ('superseded', 'reverted')), None)
-        if author and (correction_id := author.get('correction_id')):
-            for event in reversed(backend.correction_events(correction_id)):
-                meta = event.metadata or {}
-                applied = (event.event_type == MemoryEventType.SUPERSEDED and event.record_id == record.id
-                           and _matches_correction_revision(record, event, meta.get('winner_id')))
-                reverted = (event.event_type == MemoryEventType.CORRECTION_REVERTED
-                            and author['action'] == 'reverted'
-                            and (event.record_id == record.id or meta.get('winner_id') == record.id))
-                if applied or reverted:
-                    state.update(correction_id=correction_id, reason=event.reason,
-                                 correction_action='reverted' if reverted else 'applied')
-                    break
-    return state
 
 
 def _cite_winner(
@@ -391,20 +345,6 @@ def _restore_snapshot(record: MemoryRecord, snapshot: dict[str, Any], *, now: da
         parse_time(snapshot['invalid_at']) if snapshot.get('invalid_at') else None
     )
     record.updated_at = now
-
-
-def _matches_correction_revision(
-    record: MemoryRecord,
-    event: MemoryEvent,
-    winner_id: str | None,
-) -> bool:
-    """Return whether ``record`` is still closed by exactly ``event``."""
-
-    return (
-        not record.is_current
-        and record.invalid_at == event.created_at
-        and record.superseded_by == winner_id
-    )
 
 
 # --------------------------------------------------------------------------
@@ -1002,7 +942,7 @@ def revert_correction(
         target = get_record(target_id)
         if target is None:
             raise CorrectionError(f"correction {correction_id!r} target {target_id!r} not found")
-        if not _matches_correction_revision(target, event, winner_id):
+        if not matches_correction_revision(target, event, winner_id):
             raise CorrectionError(
                 f"correction {correction_id!r} no longer owns target "
                 f"{target.id!r}; refusing to overwrite its current revision"
@@ -1121,7 +1061,7 @@ def _revert_merge(
                 raise CorrectionError(
                     f"merge {correction_id!r} target {tid!r} not found"
                 )
-            if not _matches_correction_revision(
+            if not matches_correction_revision(
                 target,
                 event_by_target[tid],
                 winner_id,
@@ -1651,7 +1591,6 @@ __all__ = [
     'build_author_entry',
     'capture_snapshot',
     'correction_summary',
-    'current_memory_state',
     'is_annotate_denied',
     'is_source_anchored',
     'merge_records',
