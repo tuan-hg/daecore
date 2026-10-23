@@ -22,7 +22,10 @@ _TEST_FACETS = ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
 
 @pytest.fixture(autouse=True)
-def staged_classifier(monkeypatch):
+def staged_classifier(monkeypatch, configuration_authority):
+    from daecore.classifier_installation import publish_installation
+
+    publish_installation(True)
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
 
 
@@ -571,3 +574,33 @@ def test_memory_projection_reference_resolves_to_the_store_record(tmp_path, _ind
 
     assert payload['lane'] == 'owned_memory'
     assert payload['record']['id'] == record.id
+
+
+
+def test_absent_inspection_hides_historical_classifier_events_without_erasing_them(tmp_path, monkeypatch):
+    from contextlib import closing
+
+    from daecore.memory import evidence_inspection
+    from daecore.memory.evidence_inspection import InvalidContinuation
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
+
+    with closing(MemoryStore(_config(tmp_path))) as store:
+        record = _remember_typed(store, 'The same text in both capability states.', ['decision'])
+        append_historical_events(store, [
+            MemoryEvent(record.id, MemoryEventType.CLASSIFIED, reason='historical classifier'),
+            MemoryEvent(record.id, MemoryEventType.RESTAMPED, reason='historical restamp'),
+            MemoryEvent(record.id, MemoryEventType.REINFORCED, reason='real retained history'),
+        ])
+        before = [event.to_dict() for event in store.subject_events_for_record(record.id)]
+        monkeypatch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 2)
+        full = inspect_evidence(record.id, store=store, classifier_installed=True)
+        absent = inspect_evidence(record.id, store=store, classifier_installed=False)
+        assert full['record']['content'] == absent['record']['content'] == record.content
+        assert 'facet_posteriors' in full['record']
+        assert not {'classification', 'content_types', 'facet_posteriors', 'classifier_version', 'tau_version'} & absent['record'].keys()
+        assert {event['event_type'] for event in absent['events']['rows']} == {'created', 'reinforced'}
+        assert absent['events']['total'] == 2
+        assert [event.to_dict() for event in store.subject_events_for_record(record.id)] == before
+        with pytest.raises(InvalidContinuation, match='capability changed'):
+            inspect_evidence(record.id, store=store, classifier_installed=False, cursor=full['events']['continuation'])

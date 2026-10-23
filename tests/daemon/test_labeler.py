@@ -315,3 +315,56 @@ def test_one_process_labels_at_a_time():
             assert not second
     with labeling_lease() as again:
         assert again
+
+
+
+def test_background_service_reports_owed_work_and_wakes_for_new_text(store, monkeypatch):
+    import time
+
+    from daecore.daemon.labeler import LabelerService
+
+    classifier = FakeClassifier()
+    use_classifier(monkeypatch, classifier)
+    store.remember('The first input awaits a background label.')
+    service = LabelerService(_labeler(store, classifier, pace_seconds=0), idle_seconds=60)
+
+    def completed(count):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            status = service.status()
+            if status.state == 'idle' and status.labeled == count and status.owed is not None:
+                assert status.owed.inputs == 0 and status.owed.retrying == 0
+                return
+            time.sleep(0.01)
+        pytest.fail(f'background labeling did not complete: {service.status()}')
+
+    service.start()
+    try:
+        completed(1)
+        store.remember('A second input arrives while the worker is idle.')
+        service.notify()
+        completed(2)
+        assert store.backend.facet_label_count() == 2
+    finally:
+        service.stop()
+    assert classifier.released == 1
+
+
+
+def test_update_progress_reads_debt_without_loading_a_classifier(tmp_path, monkeypatch, capsys):
+    from contextlib import closing
+
+    from daecore.daemon.labeler import report_labeling
+
+    config = store_config(tmp_path)
+    config.index_path = tmp_path / 'no-index.db'
+    classifier = FakeClassifier()
+    use_classifier(monkeypatch, classifier)
+    with closing(MemoryStore(config)) as store:
+        store.remember('This text will be labeled by the daemon later.')
+    report_labeling(config)
+    assert '1 texts remain; 0 waiting to retry' in capsys.readouterr().out
+    assert classifier.calls == []
+    use_classifier(monkeypatch, None)
+    report_labeling(config)
+    assert capsys.readouterr().out == ''

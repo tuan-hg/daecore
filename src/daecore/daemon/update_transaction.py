@@ -718,10 +718,10 @@ def _model_packages() -> list[tuple[str, str]]:
 
 def _model_code_sources() -> dict[str, bytes]:
     """The code a model check runs, by path: the preparation and every Daecore
-    module it imports, directly or through another, with their packages. That
-    code imports no terminal, daemon or health-check module, so changing those
-    alone leaves the last check valid. Serving code the check never runs is
-    outside it too."""
+    module it imports, directly or through another, with their packages.
+    Operation admission governs publication of the installed choice, not model
+    execution; its control-plane dependencies do not invalidate model proof.
+    The choice and its reader remain part of the fingerprint."""
     import ast
 
     import daecore
@@ -753,6 +753,8 @@ def _model_code_sources() -> dict[str, bytes]:
             for parts in names:
                 if parts[:1] != ("daecore",):
                     continue
+                if parts[:2] == ('daecore', 'operations'):
+                    continue
                 # Importing a module also runs every package above it.
                 pending.extend(filter(None, map(module_file, (parts[:end] for end in range(1, len(parts) + 1)))))
     return {path.relative_to(root).as_posix(): source for path, source in seen.items()}
@@ -776,6 +778,8 @@ def _model_fingerprint(config, record, gpu_detail) -> str | None:
     code the check runs, the packages and interpreter it runs on, the
     execution profile and the GPU. ``None`` when the preparation source is
     absent, so nothing can show that the code is unchanged."""
+    from daecore.classifier_installation import requested_for_preparation
+
     model_code = _model_code()
     if model_code is None:
         return None
@@ -784,6 +788,7 @@ def _model_fingerprint(config, record, gpu_detail) -> str | None:
     # tests again.
     return _sha({
         "models": [str(config.embedder_model), str(config.reranker_model)],
+        "classifier_requested": requested_for_preparation(),
         "model_code": model_code,
         "packages": _model_packages(),
         "python": sys.version,
@@ -1600,6 +1605,10 @@ def _execute(request, directory, *, restart_service: bool = True):
             # files whose ownership is unproven stay protected.
             result['detail'] += '; cleanup is pending; automatic maintenance or a later update can retry eligible removals'
     _write(directory / "result.json", result)
+    if result['status'] == 'committed':
+        from daecore.daemon.labeler import report_labeling
+
+        report_labeling(config)
     if result['status'] == 'committed' and order is not None:
         # Without this record the next update only stays offline and tests
         # its models in full; it never revokes this success. A record left

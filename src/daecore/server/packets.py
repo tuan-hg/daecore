@@ -29,7 +29,7 @@ from daecore.retrieval.presentation import (
     PresentedEvidence,
 )
 from daecore.server.notices import tool_notices
-from daecore.server.rendering import ReplyView, render
+from daecore.server.rendering import ReplyView, capture_view, render
 from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
 
 CHRONOLOGY_EXCERPT_CHARS = 800
@@ -130,6 +130,9 @@ class PendingToolResult:
     on_serialized: Callable[[str], None] | None = None
     audit: dict | None = None
     view: ReplyView | None = None
+
+    def __post_init__(self) -> None:
+        self.view = capture_view(self.view)
 
     def validate(self, function) -> None:
         validated = _packet_validator(get_type_hints(function)['return']).validate_python(self.packet, strict=True)
@@ -278,7 +281,7 @@ _DURATION_RESERVE_BYTES = 16
 
 def reply_body(packet: dict, view: ReplyView | None = None, *, fields: tuple[str, ...] | None = None) -> str:
     """The exact JSON text the agent receives: the rendering, references shortened."""
-    body = shortened_references(render(packet, view))
+    body = shortened_references(render(packet, capture_view(view)))
     if fields is not None:
         body = {key: body[key] for key in fields if key in body}
     return json.dumps(body, ensure_ascii=False, separators=(',', ':'), allow_nan=False)

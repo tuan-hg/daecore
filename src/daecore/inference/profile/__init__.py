@@ -160,6 +160,10 @@ def effective_suspect(
         for scope, marker in (active.record.suspect or {}).items()
         if scope not in scopes
     } if active.record is not None else {}
+    from daecore.classifier_installation import installed
+
+    if not installed(home):
+        return markers or None
     snapshot = circuits_for(home).snapshot_all() if provider_circuits is None else provider_circuits
     for role in classifier_roles:
         placement = active.profile.placement(role)
@@ -191,15 +195,18 @@ def status_snapshot(
 ) -> dict:
     """One bounded, content-free view of the realized system.
 
-    Cheap by construction — one file stat against a parsed-record memo plus
-    in-memory breaker state — so health surfaces may call it per request.
+    Bounded by the small installation record, the profile memo and in-memory
+    breaker state, so health surfaces may call it per request.
     ``include_live=False`` drops the process-local breaker block for callers
     outside the daemon, whose breaker history is not the serving truth.
     """
+    from daecore.classifier_installation import installed
+
+    classifier_installed = installed(home)
     active = active_profile(home)
     record = active.record
-    provider_circuits = circuits_for(home).snapshot_all()
-    return {
+    provider_circuits = circuits_for(home).snapshot_all() if classifier_installed else {}
+    result = {
         "schema": PROFILE_STATUS_SCHEMA,
         "active_profile": active.profile.profile_id,
         "label": active.profile.label,
@@ -236,6 +243,13 @@ def status_snapshot(
         # the home this snapshot describes.
         "provider_circuits": provider_circuits,
     }
+    if not classifier_installed:
+        role = ModelRole.BULK_CLASSIFICATION.value
+        for key in ('roles', 'suspect', 'live', 'provider_circuits'):
+            if isinstance(result.get(key), dict):
+                result[key] = {name: value for name, value in result[key].items()
+                               if name != role and not name.startswith(role + ':')}
+    return result
 
 
 def embed_compat_mismatch(conn) -> str | None:

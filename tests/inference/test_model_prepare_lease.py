@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from daecore.inference import model_preparation as prepare_mod
 from daecore.inference.model import assets
 from daecore.inference.model import cache as cache_mod
@@ -10,8 +12,13 @@ from daecore.inference.model.cache import CacheCollectionReport
 from daecore.inference.roles import classifier_artifacts, lora_reranker
 from daecore.storage.index import model_policy
 
+pytestmark = pytest.mark.usefixtures('configuration_authority')
+
 
 def test_a_reused_model_check_leases_every_ready_bundle_or_none(monkeypatch) -> None:
+    from daecore.classifier_installation import publish_installation
+
+    publish_installation(True)
     config = SimpleNamespace(embedder_model='embedder', reranker_model='reranker')
     bundles = {name: SimpleNamespace(label=name) for name in ('embedder', 'reranker', 'classifier')}
     monkeypatch.setattr(

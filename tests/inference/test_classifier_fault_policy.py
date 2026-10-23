@@ -559,7 +559,10 @@ class TestTiers:
         assert circuits.decide(ROLE, CUDA).use == execution_profile.USE_CAMPAIGN
 
 
-def test_load_default_passes_the_role(monkeypatch, tmp_path):
+def test_load_default_passes_the_role(monkeypatch, tmp_path, configuration_authority):
+    from daecore.classifier_installation import publish_installation
+
+    publish_installation(True)
     captured = {}
 
     class _Fake:

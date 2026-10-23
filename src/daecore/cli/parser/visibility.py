@@ -125,6 +125,11 @@ class RecoveryDisclosure:
 
 
 _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {
+    'memory reclassify': RecoveryDisclosure(
+        DiscoveryKind.FINDING,
+        'Classifier installation and labeling findings disclose the catch-up command when it is available.',
+        owner='cli/commands/memory/reclassify.py', evidence='daecore memory reclassify',
+    ),
     'refresh': RecoveryDisclosure(
         DiscoveryKind.FINDING,
         'Source-state, publication, and configuration findings print the '

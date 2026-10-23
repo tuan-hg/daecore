@@ -137,6 +137,7 @@ from tests.server._auth_support import ticket_header_bytes
 from daecore.server.reads import service
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 import daecore.server.application as server
+app_server = server.create_application(server.AgentFeatures(classifier_installed=True))
 from daecore.server.lifecycle import get_context, close_serving
 
 home = Path(sys.argv[1])
@@ -170,8 +171,8 @@ def controlled_execution(request):
             'memory':{'attempted':True,'delivered':2,'degraded':False,'reason':None}})
     return service.RetrievalExecution(request=request, response=response, bundle=bundle)
 service.execute_retrieval = controlled_execution
-server.mcp.remove_tool('recall')
-@server.mcp.tool(name='recall', structured_output=False)
+app_server.remove_tool('recall')
+@app_server.tool(name='recall', structured_output=False)
 def controlled_recall(ctx: Context) -> ToolPacket:
     result = PendingToolResult({**envelope('recall', outcome='served', duration_ms=0.0),
                           'items': [{'id': record.id, 'content': body}]})
@@ -180,8 +181,8 @@ def controlled_recall(ctx: Context) -> ToolPacket:
     return result.serialize(__import__('time').perf_counter())
 # Screen arguments against the replacement, as startup screens the registered tools.
 from daecore.server.tool_requests import harden_registered_tool_arguments
-harden_registered_tool_arguments(server.mcp)
-app = server.mcp.streamable_http_app()
+harden_registered_tool_arguments(app_server)
+app = app_server.streamable_http_app()
 
 async def drive(*, fail=False):
     frame = {'jsonrpc':'2.0','id':7,'method':'tools/call','params':{'name':'recall','arguments':{}}}

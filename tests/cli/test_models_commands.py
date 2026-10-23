@@ -16,10 +16,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from daecore import exit_codes
 from daecore.config import ResourcesConfig
 from daecore.inference.model.cache import CacheCollectionReport
 from tests.term.shape import closing_verdicts
+
+pytestmark = pytest.mark.usefixtures('configuration_authority')
 
 _CONFIG = SimpleNamespace(
     resources=ResourcesConfig(),

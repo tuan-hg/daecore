@@ -762,6 +762,9 @@ def execute_inspection(request: RetrievalRequest, *, show=None) -> RetrievalExec
                         store = readers.enter_context(get_context().inspection_store())
                     except Exception:  # noqa: BLE001 -- optional display enrichment
                         store = None
+        from daecore.agent_use.features import current_features
+
+        features = current_features()
         payload = inspect_evidence(
             reference,
             store=store,
@@ -770,6 +773,7 @@ def execute_inspection(request: RetrievalRequest, *, show=None) -> RetrievalExec
             cursor=request.cursor,
             now=read_posture.content_time(utc_now),
             show=show,
+            classifier_installed=features.classifier_installed if features is not None else None,
             selections=(
                 {EvidenceKind.CORPUS: _visible_passages(config)}
                 if parsed.kind is EvidenceKind.CORPUS else

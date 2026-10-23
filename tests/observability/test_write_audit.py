@@ -59,16 +59,7 @@ def _through_middleware(tool_name: str, call):
     return asyncio.run(tool_requests.ToolRequestMiddleware()(ctx, call_next))
 
 
-@pytest.fixture
-def unscreened(monkeypatch):
-    """These handlers take no published arguments, so no name or value is screened."""
-    from daecore.server import tool_requests
-
-    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_NAMES', {})
-    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_VALIDATION', {})
-
-
-def test_guarded_write_tool_leaves_one_completed_row(tmp_path, monkeypatch, unscreened) -> None:
+def test_guarded_write_tool_leaves_one_completed_row(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.server import tool_runtime
 
@@ -95,7 +86,7 @@ def test_guarded_write_tool_leaves_one_completed_row(tmp_path, monkeypatch, unsc
 
 
 def test_guarded_write_tool_records_the_error_outcome_and_reraises(
-    tmp_path, monkeypatch, unscreened,
+    tmp_path, monkeypatch,
 ) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.server import tool_runtime
@@ -127,7 +118,7 @@ def _as_sdk(call):
     return answer
 
 
-def test_an_exception_answered_as_an_error_reply_keeps_its_class(tmp_path, monkeypatch, unscreened) -> None:
+def test_an_exception_answered_as_an_error_reply_keeps_its_class(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.server import tool_runtime
 
@@ -143,7 +134,7 @@ def test_an_exception_answered_as_an_error_reply_keeps_its_class(tmp_path, monke
     assert 'index unreadable' not in json.dumps(row)
 
 
-def test_a_reply_that_fails_to_serialize_is_not_recorded_as_served(tmp_path, monkeypatch, unscreened) -> None:
+def test_a_reply_that_fails_to_serialize_is_not_recorded_as_served(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.server import tool_runtime
     from daecore.server.packets import PendingToolResult
@@ -162,7 +153,7 @@ def test_a_reply_that_fails_to_serialize_is_not_recorded_as_served(tmp_path, mon
     assert 'records_read' not in row
 
 
-def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch, unscreened) -> None:
+def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch) -> None:
     """Every refusal the runtime raises is an ``MCPError``; the code is what
     separates a throttled or fenced call from a failure in the audit."""
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -186,7 +177,7 @@ def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch, unscree
     assert (row['kind'], row['outcome'], row['code']) == ('write_audit', 'error', 'operation_refused')
 
 
-def test_read_tools_write_a_read_audit_row(tmp_path, monkeypatch, unscreened) -> None:
+def test_read_tools_write_a_read_audit_row(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     from daecore.server import tool_runtime
 

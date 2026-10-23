@@ -1,7 +1,7 @@
 """The default classifier resolves only its managed release bundle.
 
 No network runs on the load path. A verified managed directory resolves;
-otherwise callers degrade to deterministic/observation stamping.
+an installed capability with missing bytes cannot label text.
 """
 from __future__ import annotations
 
@@ -28,12 +28,15 @@ def _fake_onnx_bundle(d: Path) -> None:
 
 class ResolutionPrecedenceTests:
     @pytest.fixture(autouse=True)
-    def _tmp(self, tmp_path):
+    def _tmp(self, tmp_path, configuration_authority):
+        from daecore.classifier_installation import publish_installation
+
+        publish_installation(True)
         self.tmp = tmp_path
 
     def test_load_default_returns_none_fail_soft_when_nothing_staged(self):
         # The headline fail-soft guarantee: no staged bundle -> None,
-        # NEVER an exception. Callers degrade to deterministic stamping.
+        # NEVER an exception. Text stays unlabeled.
         with mock.patch.object(classifier_artifacts, 'resolve_model_dir', return_value=None):
             assert C.load_default() is None
             assert not C.available()

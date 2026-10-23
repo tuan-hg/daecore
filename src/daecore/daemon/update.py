@@ -728,8 +728,11 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
         'from daecore.config import load_daemon_config\n'
         'from mcp.server.mcpserver import MCPServer\n'
         'load_daemon_config()\n'
-        'import daecore.server.application as server\n'
-        'assert isinstance(server.mcp, MCPServer), type(server.mcp)\n'
+        'from daecore.agent_use.features import AgentFeatures\n'
+        'from daecore.server.application import create_application\n'
+        'for installed in (False, True):\n'
+        '    server = create_application(AgentFeatures(classifier_installed=installed))\n'
+        '    assert isinstance(server, MCPServer), type(server)\n'
     )
     # Each command is built when its turn comes, so a missing uv is reported
     # as the dependency check, after the state and import refusals.

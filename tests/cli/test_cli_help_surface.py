@@ -102,12 +102,16 @@ def test_internal_commands_never_appear_in_typo_suggestions() -> None:
         assert hidden not in result.stderr
 
 
-def test_default_memory_help_lists_every_operator_subcommand() -> None:
+@pytest.mark.parametrize('installed', [False, True])
+def test_default_memory_help_lists_every_operator_subcommand(configuration_authority, installed) -> None:
+    from daecore.classifier_installation import publish_installation
+
+    publish_installation(installed)
     result = _run_cli('memory', '--help')
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert commands == {'revert', 'send', 'receive', 'backup', 'reclassify'}
+    assert commands == {'revert', 'send', 'receive', 'backup'} | ({'reclassify'} if installed else set())
 
 
 def test_add_has_no_config_selector() -> None:
@@ -169,3 +173,18 @@ def test_help_reaches_the_delegated_setup_parser():
     assert result.stdout.startswith('daecore setup\n')
     assert '--host' in result.stdout and '--confirm-detected' in result.stdout
     assert not result.stderr
+
+
+@pytest.mark.parametrize('installed', [False, True])
+def test_search_focus_and_suggestions_follow_the_selected_classifier(configuration_authority, installed):
+    from daecore.classifier_installation import publish_installation
+
+    publish_installation(installed)
+    result = _run_cli('search', '--help')
+    assert result.returncode == 0
+    assert ('--focus' in result.stdout) is installed
+    if not installed:
+        refused = _run_cli('search', 'text', '--focus', 'trap')
+        assert refused.returncode == 2
+        typo = _run_cli('memory', 'reclassif')
+        assert 'reclassify' not in typo.stderr

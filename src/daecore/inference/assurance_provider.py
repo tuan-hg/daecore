@@ -32,6 +32,7 @@ class ModelInventory:
     identity_digest: str
     work_bytes: int
     reranker_applicable: bool = True
+    classifier_installed: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +111,7 @@ def _model_graphs(
 
     embedder = str(config.embedder_model)
     embedder_graph = _resolve_onnx_graph(_embedder_anchor(embedder))
-    classifier_graph = _resolve_onnx_graph(resolve_model_dir())
+    classifier_graph = _resolve_onnx_graph(resolve_model_dir()) if inventory.classifier_installed else None
     reranker_anchor = _reranker_anchor(config)
     graphs: list[tuple[str, Path | None, tuple[str, ...]]] = []
 
@@ -249,13 +250,16 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
     )
     embedder_record = embedder_status(config)
     reranker_record = reranker_status(config)
-    classifier_record = classifier_status()
+    from daecore.classifier_installation import installed
+
+    classifier_installed = installed()
+    classifier_record = classifier_status() if classifier_installed else None
     embedder_ready = valid_policy and embedder_record.ready
     reranker_applicable = reranker_record.applicable
     reranker_ready = valid_policy and reranker_applicable and reranker_record.ready
-    classifier_ready = classifier_record.ready
+    classifier_ready = classifier_record is not None and classifier_record.ready
 
-    classifier_dir = resolve_model_dir()
+    classifier_dir = resolve_model_dir() if classifier_installed else None
     embedder_anchor = _embedder_anchor(embedder)
     reranker_anchor = _reranker_anchor(config, reranker_record)
     anchor_identities = {
@@ -301,16 +305,18 @@ def inspect_model_inventory(config: Any) -> ModelInventory:
             "anchor": anchor_identities["classifier"],
         },
         "valid_policy": valid_policy,
+        "classifier_installed": classifier_installed,
     }
     required = 1 + int(reranker_applicable)
     ready = int(embedder_ready) + int(reranker_ready)
     return ModelInventory(
-        configured_models=3,
+        configured_models=2 + int(classifier_installed),
         required_models=required,
         required_ready_models=ready,
         ready_models=ready + int(classifier_ready),
         artifact_ready_models=ready + int(classifier_ready),
         classifier_ready=classifier_ready,
+        classifier_installed=classifier_installed,
         reranker_applicable=reranker_applicable,
         valid_policy=valid_policy,
         identity_digest=digest_identity(material),
@@ -368,7 +374,7 @@ class ModelInferenceProvider:
                 "model_functional_probe_failed",
                 counts,
             ), details=tuple(line[:512] for line in execution.failures[:20]))
-        if not inventory.classifier_ready:
+        if inventory.classifier_installed and not inventory.classifier_ready:
             return self._result(
                 ObservationVerdict.WARN,
                 "classifier_model_unavailable",
@@ -398,7 +404,7 @@ class ModelInferenceProvider:
             return self._result(ObservationVerdict.FAIL, "model_policy_invalid", counts)
         if inventory.required_ready_models < inventory.required_models:
             return self._result(ObservationVerdict.FAIL, "required_model_missing", counts)
-        if not inventory.classifier_ready:
+        if inventory.classifier_installed and not inventory.classifier_ready:
             return self._result(ObservationVerdict.WARN, "classifier_model_unavailable", counts)
         if not inventory.reranker_applicable:
             return self._result(

@@ -41,6 +41,10 @@ _PRESENTATION = {
 }
 
 _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
+    "labeling_incomplete": (
+        ("labeling_inputs", "unlabeled text", "unlabeled texts", True),
+        ("labeling_retrying", "text waiting to retry", "texts waiting to retry", False),
+    ),
     "background_tasks_failed": (
         ("failed_tasks", "failed background task", "failed background tasks", False),
     ),
@@ -151,7 +155,8 @@ _REASON_MESSAGES = {
     "checkpoint_scratch_unavailable": (
         "The recovery checkpoint could not be verified without temporary space; it was not judged."
     ),
-    "classifier_model_unavailable": "The optional memory classifier is not installed.",
+    "classifier_model_unavailable": "The installed classifier's model is unavailable.",
+    "labeling_incomplete": "Background labeling failed or has texts waiting to retry.",
     "configuration_authority_invalid": "The settings file is invalid.",
     "configuration_keys_ignored": "The settings file has keys this release ignores.",
     "configuration_authority_missing": "The Daecore configuration file is missing.",

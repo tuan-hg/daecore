@@ -152,6 +152,7 @@ def build_snapshot(
         "models_warm": models_warm,
         "accelerator": accelerator,
         "execution_profile": execution_profile,
+        **({'labeling': health['labeling']} if isinstance(health, dict) and 'labeling' in health else {}),
         "attachments": attachments,
         "readiness": readiness,
         "locked": locked,

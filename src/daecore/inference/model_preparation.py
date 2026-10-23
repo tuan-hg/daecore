@@ -1,6 +1,6 @@
 """Shared model preparation: download, verify, and functionally probe.
 
-One operation prepares the three configured model roles, and every surface
+One operation prepares the selected model roles, and every surface
 that needs prepared models — setup and update — calls these functions rather
 than owning a private staging path. Doctor diagnoses and names
 ``daecore update --models``; it never prepares models. The daemon's first-use
@@ -57,6 +57,7 @@ class PrepareResult:
 
     roles: tuple[RolePrepareOutcome, ...]
     cache: CacheCollectionReport | None = None
+    classifier_requested: bool = True
 
     @property
     def state(self) -> str:
@@ -68,10 +69,11 @@ class PrepareResult:
 
     @property
     def servable(self) -> bool:
-        """Each of the three roles prepared once, every one ready but the
+        """Each requested role prepared once, every one ready but the
         reranker, which may serve its documented degraded posture."""
-        return (len(self.roles) == 3
-                and {outcome.role for outcome in self.roles} == {'embedder', 'reranker', 'classifier'}
+        expected = {'embedder', 'reranker'} | ({'classifier'} if self.classifier_requested else set())
+        return (len(self.roles) == len(expected)
+                and {outcome.role for outcome in self.roles} == expected
                 and all(outcome.state == PREPARE_READY
                         or (outcome.role == 'reranker' and outcome.state == PREPARE_DEGRADED)
                         for outcome in self.roles))
@@ -242,7 +244,7 @@ def prepare_classifier() -> None:
     degradation — this function never swallows the evidence."""
     from daecore.inference.placement import placement_failure
     from daecore.inference.providers import bulk_classifier_providers
-    from daecore.inference.roles.classifier import load_default
+    from daecore.inference.roles.classifier import load_for_preparation
     from daecore.inference.roles.classifier_artifacts import (
         filter_classifier_providers,
         stage_classifier_bundle,
@@ -260,7 +262,7 @@ def prepare_classifier() -> None:
         )
         if reason is not None:
             raise RuntimeError(f'classifier CPU write-path probe: {reason}')
-    classifier = load_default(providers=['CPUExecutionProvider'])
+    classifier = load_for_preparation(providers=['CPUExecutionProvider'])
     if classifier is None:
         raise RuntimeError('classifier functional probe: the staged bundle does not load')
     try:
@@ -332,7 +334,7 @@ class PreparePlan:
         return True
 
 
-def preparation_plan(config) -> PreparePlan:
+def preparation_plan(config, *, classifier_requested: bool | None = None) -> PreparePlan:
     """Resolve the owed transfers for `config` from exact on-disk evidence.
 
     Reads through :func:`daecore.inference.model_status.model_role_statuses`
@@ -345,11 +347,14 @@ def preparation_plan(config) -> PreparePlan:
     """
     import shutil
 
+    from daecore.classifier_installation import requested_for_preparation
     from daecore.inference.model_status import model_role_statuses
     from daecore.paths import models_home
 
     transfers: list[PlannedTransfer] = []
-    for record in model_role_statuses(config, trust_persisted_stamp=True):
+    classifier_requested = requested_for_preparation() if classifier_requested is None else classifier_requested
+    for record in model_role_statuses(config, trust_persisted_stamp=True,
+                                      classifier_installed=classifier_requested):
         if record.state in ('verified', 'not-applicable'):
             continue
         owed = (*record.missing, *record.corrupt)
@@ -380,7 +385,7 @@ def _null_observe(role: str, detail: str):
     yield lambda outcome: None
 
 
-def prepare_models(config, *, observe=None, collect) -> PrepareResult:
+def prepare_models(config, *, observe=None, collect, classifier_requested: bool | None = None) -> PrepareResult:
     """Prepare every configured role; report what actually happened.
 
     THE preparation orchestration: setup and update both run their roles
@@ -403,11 +408,16 @@ def prepare_models(config, *, observe=None, collect) -> PrepareResult:
     recorded. Collection must know the runtimes that runtime custody selects,
     which loading code never imports, so every caller supplies it already
     bound."""
+    from daecore.classifier_installation import publish_installation, requested_for_preparation
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
     from daecore.private_files import ControlCustodyError, custody_refusal
     from daecore.storage.index import model_policy
 
     observe = observe or _null_observe
+    classifier_requested = requested_for_preparation() if classifier_requested is None else classifier_requested
+
+    def result_for(outcomes, *, cache=None):
+        return PrepareResult(tuple(outcomes), cache=cache, classifier_requested=classifier_requested)
     embedder = str(config.embedder_model)
     reranker = str(config.reranker_model)
     model_policy.check_model_allowed(
@@ -447,7 +457,7 @@ def prepare_models(config, *, observe=None, collect) -> PrepareResult:
         ),
     )
     if result.state == PREPARE_FAILED:
-        return PrepareResult(tuple(outcomes))
+        return result_for(outcomes)
 
     def _classify_reranker(exc: Exception) -> RolePrepareOutcome:
         if isinstance(exc, RerankerProviderUnavailable):
@@ -459,17 +469,17 @@ def prepare_models(config, *, observe=None, collect) -> PrepareResult:
         return RolePrepareOutcome('reranker', PREPARE_FAILED, f'{reranker}: {exc}')
 
     _run('reranker', reranker, lambda: prepare_reranker(reranker), _classify_reranker)
-    _run(
-        'classifier',
-        'classifier',
-        prepare_classifier,
-        lambda exc: RolePrepareOutcome(
-            'classifier',
-            PREPARE_DEGRADED,
-            f'check failed ({exc}); labeling is degraded',
-        ),
-    )
-    prepared = PrepareResult(tuple(outcomes))
+    if classifier_requested:
+        outcome = _run(
+            'classifier', 'classifier', prepare_classifier,
+            lambda exc: RolePrepareOutcome('classifier', PREPARE_DEGRADED,
+                                           f'check failed ({exc}); labeling is degraded'),
+        )
+        if outcome.state == PREPARE_READY:
+            publish_installation(True)
+    else:
+        publish_installation(False)
+    prepared = result_for(outcomes)
     if prepared.state == PREPARE_FAILED:
         return prepared
 
@@ -490,7 +500,7 @@ def prepare_models(config, *, observe=None, collect) -> PrepareResult:
         # Keep the release bundle leased while any resident role may use it.
         if rerank is not None and bundle_ready(rerank):
             bundles.append(rerank)
-        if (
+        if classifier_requested and (
             by_role['classifier'].state == PREPARE_READY
             or bundle_ready(classifier_bundle)
         ):
@@ -510,8 +520,8 @@ def prepare_models(config, *, observe=None, collect) -> PrepareResult:
             PREPARE_DEGRADED,
             f'model ownership was not recorded ({exc}); cache collection skipped',
         ))
-        return PrepareResult(
-            tuple(outcomes),
+        return result_for(
+            outcomes,
             cache=CacheCollectionReport(
                 blockers=('model ownership was not recorded; collection skipped',),
             ),
@@ -522,7 +532,7 @@ def prepare_models(config, *, observe=None, collect) -> PrepareResult:
         cache = CacheCollectionReport(
             errors=(exception_text.reason(exc),),
         )
-    return PrepareResult(tuple(outcomes), cache=cache)
+    return result_for(outcomes, cache=cache)
 
 
 def _role_bundles(embedder: str, reranker: str) -> tuple:
@@ -548,6 +558,10 @@ def lease_prepared_models(config) -> bool:
     from daecore.inference.model.cache import record_runtime_lease
 
     bundles = _role_bundles(str(config.embedder_model), str(config.reranker_model))
+    from daecore.classifier_installation import installed
+
+    if not installed():
+        bundles = bundles[:2]
     if any(bundle is None for bundle in bundles):
         return False
     try:

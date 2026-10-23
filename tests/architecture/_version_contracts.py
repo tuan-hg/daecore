@@ -451,6 +451,8 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'config.global-corpus-policy-identity',
             'src/daecore/config/authority.py:GEOMETRY_IDENTITY_SCHEMA':
                 'config.geometry-identity',
+            'src/daecore/classifier_installation.py:INSTALLATION_SCHEMA_VERSION':
+                'inference.classifier-installation',
             'src/daecore/daemon/sync_policy.py:SYNC_POLICY_SCHEMA_VERSION':
                 'daemon.sync-policy',
             'src/daecore/retrieval/build/discovery.py:_DISCOVERY_INVENTORY_SCHEMA':

@@ -109,6 +109,7 @@
       "reason": "These existing calls run after import and participate in package-level cycles.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
+        "classifier_installation",
         "daemon",
         "inference",
         "security"
@@ -170,6 +171,7 @@
       "targets": [
         "admission",
         "assurance_runtime",
+        "classifier_installation",
         "daemon",
         "doctor",
         "inference",
@@ -237,7 +239,6 @@
     "server": {
       "targets": [
         "admission",
-        "agent_use",
         "assurance",
         "security",
         "setup",
@@ -261,6 +262,22 @@
         "retrieval",
         "storage",
         "workspace"
+      ]
+    },
+    "classifier_installation": {
+      "owner": "managed classifier installation",
+      "reason": "The managed choice is read by inference and canonical label commits; its publishers require operation authority at call time.",
+      "remove_when": "Remove when this state ownership or admitted publication boundary is removed.",
+      "targets": [
+        "operations"
+      ]
+    },
+    "inference": {
+      "owner": "managed classifier installation",
+      "reason": "The managed choice is read by inference and canonical label commits; its publishers require operation authority at call time.",
+      "remove_when": "Remove when this state ownership or admitted publication boundary is removed.",
+      "targets": [
+        "classifier_installation"
       ]
     }
   },

@@ -1,0 +1,156 @@
+"""Classifier changes cross real managed state and the canonical store in isolated homes."""
+from contextlib import closing
+from types import SimpleNamespace
+
+import pytest
+
+from daecore import classifier_installation as choice
+from daecore import exit_codes
+from daecore.daemon import classifier_setup as setup
+from daecore.inference.model.cache import CacheCollectionReport
+from daecore.memory.store import MemoryStore
+from tests._helpers.labels import CONTRACT, label, put_label
+from tests._helpers.memory_store import store_config
+
+_observe_labels = setup.wait_for_labels
+
+pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
+
+
+@pytest.fixture
+def transition(tmp_path, monkeypatch):
+    config = store_config(tmp_path)
+    config.index_path = tmp_path / 'no-index.db'
+    monkeypatch.setattr('daecore.config.load_daemon_config', lambda: config)
+    events = []
+    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': True})
+    monkeypatch.setattr('daecore.daemon.activation.request_daemon_stop', lambda: events.append('stop') or True)
+    monkeypatch.setattr('daecore.daemon.switching.restart_runtime_daemon', lambda _exe: events.append('restart') or True)
+    monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: tmp_path / 'runtime')
+    monkeypatch.setattr('daecore.enablement.is_disabled', lambda **_kw: False)
+    # Keep the real lifecycle gate and state/store operations. Model transfer,
+    # cache collection and OS process control are isolated at their I/O edges.
+    monkeypatch.setattr('daecore.inference.model_preparation.prepare_classifier', lambda: events.append('probe'))
+    monkeypatch.setattr('daecore.inference.model.cache.release_runtime_bundle_family', lambda _family: True)
+    monkeypatch.setattr('daecore.inference.model.cache.collect_model_cache', lambda **_kw: CacheCollectionReport())
+    monkeypatch.setattr(setup, 'wait_for_labels', lambda _config: events.append('observe') or exit_codes.OK)
+    return config, events
+
+
+def test_install_publishes_only_after_probe_and_restarts_before_observing(transition, monkeypatch):
+    config, events = transition
+    def probe():
+        assert not choice.installed()
+        events.append('probe')
+    monkeypatch.setattr('daecore.inference.model_preparation.prepare_classifier', probe)
+    assert setup.configure_classifier('install') == exit_codes.OK
+    assert choice.installed()
+    assert events == ['stop', 'probe', 'restart', 'observe']
+
+
+@pytest.mark.parametrize('initially_installed', [False, True])
+def test_failed_install_preserves_choice_and_restarts_previous_daemon(transition, monkeypatch, initially_installed):
+    if initially_installed:
+        choice.publish_installation(True)
+    previous = choice.read_installation()
+    def fail():
+        raise RuntimeError('functional probe failed')
+    monkeypatch.setattr('daecore.inference.model_preparation.prepare_classifier', fail)
+    assert setup.configure_classifier('install') == exit_codes.FAILED
+    assert choice.read_installation() == previous
+    assert transition[1] == ['stop', 'restart']
+
+
+def test_declined_removal_never_stops_or_changes_state(transition, monkeypatch):
+    choice.publish_installation(True)
+    previous = choice.read_installation()
+    monkeypatch.setattr('daecore.approval.approve_binary', lambda **_kw: SimpleNamespace(approved=False))
+    assert setup.configure_classifier('remove') == exit_codes.USAGE
+    assert choice.read_installation() == previous
+    assert transition[1] == []
+
+
+def test_failed_stop_cannot_publish_removal(transition, monkeypatch):
+    choice.publish_installation(True)
+    previous = choice.read_installation()
+    def fail():
+        raise RuntimeError('daemon did not stop')
+    monkeypatch.setattr('daecore.daemon.activation.request_daemon_stop', fail)
+    assert setup.configure_classifier('remove', assume_yes=True) == exit_codes.FAILED
+    assert choice.read_installation() == previous
+    assert transition[1] == ['restart']
+
+
+def _labeled_store(config):
+    store = MemoryStore(config)
+    record = store.remember('Keep this exact canonical text.').record
+    put_label(store, record, label('decision'))
+    from daecore.time_utils import utc_now
+    store.commit_facet_labels({}, {b'x' * 32: 'temporary failure'}, contract=CONTRACT,
+                              erasure_generation=store.backend.erasure_generation_floor(),
+                              installation_generation=choice.read_installation().generation, now=utc_now())
+    return store, record
+
+
+def test_remove_purges_labels_and_retries_but_preserves_records_history_and_backup(transition, tmp_path):
+    config, events = transition
+    store, record = _labeled_store(config)
+    with closing(store):
+        before_record = store.get(record.id).to_dict()
+        before_events = [e.to_dict() for e in store.subject_events_for_record(record.id)]
+    backup = tmp_path / 'preserved-backup.enc'
+    backup.write_bytes(b'pre-existing encrypted backup bytes')
+    assert setup.label_count(config) == 1
+    assert setup.configure_classifier('remove', assume_yes=True) == exit_codes.OK
+    assert not choice.installed() and not choice.read_installation().cleanup_pending
+    with closing(MemoryStore(config, create=False)) as store:
+        assert store.backend.facet_label_count() == 0
+        assert store.backend.facet_label_retries(contract=CONTRACT) == {}
+        assert store.get(record.id).to_dict() == before_record
+        assert [e.to_dict() for e in store.subject_events_for_record(record.id)] == before_events
+    assert backup.read_bytes() == b'pre-existing encrypted backup bytes'
+    assert events == ['stop', 'restart']
+
+
+def test_interrupted_remove_is_durably_absent_and_startup_recovery_converges(transition, monkeypatch):
+    config, _ = transition
+    store, record = _labeled_store(config)
+    store.close()
+    real_purge = MemoryStore.purge_facet_labels
+    def fail(_store):
+        assert not choice.installed() and choice.read_installation().cleanup_pending
+        raise OSError('interrupted purge')
+    monkeypatch.setattr(MemoryStore, 'purge_facet_labels', fail)
+    assert setup.configure_classifier('remove', assume_yes=True, no_restart=True) == exit_codes.FAILED
+    assert not choice.installed() and choice.read_installation().cleanup_pending
+    monkeypatch.setattr(MemoryStore, 'purge_facet_labels', real_purge)
+    removed, _ = setup.reconcile_absence(config)
+    assert removed == 1
+    assert not choice.read_installation().cleanup_pending
+    assert setup.reconcile_absence(config)[0] == 0
+    with closing(MemoryStore(config, create=False)) as store:
+        assert store.get(record.id).content == record.content
+        assert store.backend.facet_label_retries(contract=CONTRACT) == {}
+
+
+@pytest.mark.parametrize('no_restart,disabled', [(True, False), (False, True)])
+def test_install_can_defer_daemon_restart(transition, monkeypatch, no_restart, disabled):
+    monkeypatch.setattr('daecore.enablement.is_disabled', lambda **_kw: disabled)
+    assert setup.configure_classifier('install', no_restart=no_restart) == exit_codes.OK
+    assert transition[1] == ['stop', 'probe']
+    assert choice.installed()
+
+
+def test_observer_interrupt_does_not_stop_daemon(transition, monkeypatch):
+    # Restore the actual observer; the interrupt happens after a real owed count.
+    config, events = transition
+    with closing(MemoryStore(config)) as store:
+        store.remember('Waiting for the installed worker.')
+    choice.publish_installation(True)
+    monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
+    monkeypatch.setattr('daecore.daemon.status.build_snapshot', lambda: {'alive': True})
+    def interrupt(_seconds):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(setup.time, 'sleep', interrupt)
+    assert _observe_labels(config) == exit_codes.INTERRUPTED
+    assert events == []

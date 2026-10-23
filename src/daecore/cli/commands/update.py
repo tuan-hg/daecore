@@ -774,6 +774,11 @@ def _repair_models(args) -> int:
         term.step('fail', '--models repairs the installed version on its own',
                   detail='leave out --source and --skip-models', stream=sys.stderr)
         return exit_codes.USAGE
+    if getattr(args, 'classifier', None) is not None:
+        from daecore.daemon.classifier_setup import configure_classifier
+
+        return configure_classifier(args.classifier, assume_yes=bool(getattr(args, 'yes', False)),
+                                    no_restart=bool(getattr(args, 'no_restart', False)))
     from daecore.daemon import runtime
     from daecore.daemon.activation import request_daemon_stop
     from daecore.daemon.status import build_snapshot
@@ -827,6 +832,10 @@ def _repair_models(args) -> int:
                 term.step('fail', 'Restarting Daecore', detail='Daecore did not start again after the model test',
                           fix='daecore restart', stream=sys.stderr)
                 rc = exit_codes.FAILED
+    if rc in (exit_codes.OK, exit_codes.PARTIAL):
+        from daecore.daemon.labeler import report_labeling
+
+        report_labeling()
     return rc
 
 
@@ -977,6 +986,9 @@ def _cmd_update(
 
     flow = None
 
+    if getattr(args, 'classifier', None) is not None and not getattr(args, 'models', False):
+        term.step('fail', '--classifier requires --models', stream=sys.stderr)
+        return exit_codes.USAGE
     if getattr(args, 'models', False):
         finish_checking()
         return _repair_models(args)

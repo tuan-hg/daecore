@@ -73,12 +73,12 @@ class RecallSurfaceTests(unittest.TestCase):
         cross-capability rules here.
         """
         import json
-        constitution = json.loads(server_application.resource_capabilities())['constitution']
+        constitution = json.loads(server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True)))['constitution']
         return ' '.join(constitution.lower().split())
 
     def test_instructions_route_by_operation_not_by_source(self):
         server, _ = configured_server(_BASIC_TOML)
-        text = server._INSTRUCTIONS
+        text = server.mcp.instructions
         for tool_name in (
             'recall', 'browse', 'recent_context', 'inspect',
         ):
@@ -92,7 +92,7 @@ class RecallSurfaceTests(unittest.TestCase):
 
     def test_instructions_frame_daecore_as_the_continuity_substrate(self):
         server, _ = configured_server(_BASIC_TOML)
-        flat = ' '.join(server._INSTRUCTIONS.lower().split())
+        flat = ' '.join(server.mcp.instructions.lower().split())
 
         self.assertIn('daecore keeps memory and continuity', flat)
         self.assertIn('hosts and models are temporary', flat)
@@ -122,10 +122,10 @@ class RecallSurfaceTests(unittest.TestCase):
         from daecore.agent_use.constitution import CONSTITUTION_BODY
 
         server, _ = configured_server(_BASIC_TOML)
-        flat = ' '.join(server._INSTRUCTIONS.lower().split())
+        flat = ' '.join(server.mcp.instructions.lower().split())
         self.assertIn('durable memory stewardship', flat)
         self.assertIn('knowledge settled or the user asked to keep it', flat)
-        self.assertEqual(server._INSTRUCTIONS.count('`remember`'), 1)
+        self.assertEqual(server.mcp.instructions.count('`remember`'), 1)
         # The write brake lives in the installed body.
         body = ' '.join(CONSTITUTION_BODY.lower().split())
         self.assertIn(
@@ -151,7 +151,7 @@ class RecallSurfaceTests(unittest.TestCase):
         # now-invalid args and see tool-call validation failures instead of
         # durable writes.
         server, _ = configured_server(_BASIC_TOML)
-        text = server._INSTRUCTIONS
+        text = server.mcp.instructions
         self.assertNotIn('tags?', text)
         self.assertNotIn('confidence?', text)
         # The INTENT-TO-TOOL TABLE must not advertise the retired `scope?`
@@ -164,7 +164,7 @@ class RecallSurfaceTests(unittest.TestCase):
         # channels; `recall_<source>` names a tool-minting scheme that does
         # not exist. Guidance advertising it sends MCP clients nowhere.
         server, _ = configured_server(_BASIC_TOML)
-        self.assertNotIn('recall_<source>', server._INSTRUCTIONS)
+        self.assertNotIn('recall_<source>', server.mcp.instructions)
 
     def test_recall_renders_memory_items_in_the_flat_packet(self):
         from unittest.mock import patch

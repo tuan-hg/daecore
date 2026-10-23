@@ -52,6 +52,7 @@ def run_from_args(args, *, commands: InstallCommands) -> int:
         confirm_detected=bool(args.confirm_detected),
         plan_file=args.plan,
         interactive_host_selection=interactive_host_selection,
+        without_classifier=bool(getattr(args, 'without_classifier', False)),
     )
     return run_install(opts)
 

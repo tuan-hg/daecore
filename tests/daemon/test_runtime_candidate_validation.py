@@ -30,7 +30,9 @@ def test_probe_checks_server_before_dependencies(tmp_path, monkeypatch) -> None:
     assert 'validate_runtime_state_compatibility' in calls[0][0][5]
     assert 'validate_runtime_state_compatibility(load_daemon_config())' in calls[0][0][5]
     assert 'import daecore.server' not in calls[0][0][5]
-    assert 'import daecore.server' in calls[1][0][5]
+    assert 'from daecore.server.application import create_application' in calls[1][0][5]
+    assert 'for installed in (False, True):' in calls[1][0][5]
+    assert 'server = create_application(AgentFeatures(classifier_installed=installed))' in calls[1][0][5]
     assert 'mcp.server.mcpserver' in calls[1][0][5]
     # The runtime carries no pip; the uv it ships checks its dependencies.
     assert calls[2][0] == ['/tools/uv', 'pip', 'check', '--no-config', '--python', calls[0][0][0]]

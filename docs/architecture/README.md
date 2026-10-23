@@ -19,9 +19,12 @@ replacement of the managed runtime. The daemon owns the actual tools and their
 serving resources; the relay does not implement a second memory store or search
 pipeline.
 
-The server application explicitly registers the public tools and checks that
-registration against its public inventory. Tool handlers validate requests and
-call the shared read or memory services. This keeps the advertised interface
+An application factory receives fixed agent capabilities from its caller before
+registering the public tools and checking the public inventory. The shared
+capability value lives in `agent_use`; each application owns its argument
+validators, descriptions, instructions and discovery resources. Constructing a
+second application cannot change the first one's contract. Tool handlers
+validate requests and call the shared read or memory services. This keeps the advertised interface
 connected to the implementation without making every internal helper a public
 tool. Use the generated [MCP reference](../reference/mcp-tools.md) for arguments and
 responses, and the [CLI reference](../reference/cli.md) for command syntax.

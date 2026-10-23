@@ -517,7 +517,7 @@ def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mappin
     return _result(packet, view, StatsView)
 
 
-def browse_view(packet: dict, *, include: frozenset[str]) -> dict:
+def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: bool = True) -> dict:
     if not packet['ok']:
         return deepcopy(packet)
     items, facts = [], []
@@ -544,7 +544,10 @@ def browse_view(packet: dict, *, include: frozenset[str]) -> dict:
         if item['id'].startswith('mem_'):
             if creator := _known_creator(item.get('created_by') or {}):
                 shown['created_by'] = creator
-        fact = {key: item[key] for key in ('classification', 'citations', 'lifecycle', 'tier') if key in item}
+        fact_keys = ('classification', 'citations', 'lifecycle', 'tier') if classifier_installed else (
+            'citations', 'lifecycle', 'tier',
+        )
+        fact = {key: item[key] for key in fact_keys if key in item}
         if fact:
             facts.append({'id': item['id'], **fact})
         items.append(shown)

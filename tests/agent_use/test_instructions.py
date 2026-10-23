@@ -17,7 +17,12 @@ def test_server_instructions_carry_identity_procedure_and_capability_map() -> No
         constitution_identity,
         render_procedure_summary,
     )
-    from daecore.server.application import MCP_INSTRUCTIONS_MAX_BYTES, mcp
+    from daecore.server.application import (
+        MCP_INSTRUCTIONS_MAX_BYTES,
+        AgentFeatures,
+        create_application,
+    )
+    mcp = create_application(AgentFeatures(classifier_installed=True))
 
     snapshot = build_adoption_snapshot()
     instructions = mcp.instructions
@@ -40,7 +45,12 @@ def test_instruction_budget_leaves_room_for_the_full_summary_budget() -> None:
     """The two budgets are one contract: the fixed prefix plus the largest
     summary the renderer accepts must still fit the block."""
     from daecore.agent_use.capabilities import MAX_COMPACT_SUMMARY_BYTES
-    from daecore.server.application import MCP_INSTRUCTIONS_MAX_BYTES, mcp
+    from daecore.server.application import (
+        MCP_INSTRUCTIONS_MAX_BYTES,
+        AgentFeatures,
+        create_application,
+    )
+    mcp = create_application(AgentFeatures(classifier_installed=True))
 
     prefix = mcp.instructions.split("DAECORE CAPABILITY MAP")[0]
     assert (
@@ -65,7 +75,8 @@ def test_oversized_summary_degrades_to_the_resource_pointer() -> None:
 import json
 from daecore.agent_use import capabilities
 capabilities.render_compact_capability_summary = lambda snapshot: 'x' * 1500
-from daecore.server.application import mcp
+from daecore.server.application import AgentFeatures, create_application
+mcp = create_application(AgentFeatures(classifier_installed=True))
 print(json.dumps(mcp.instructions))
 '''], capture_output=True, text=True, timeout=30)
     assert child.returncode == 0, child.stderr

@@ -61,7 +61,7 @@ _PARENT_EXCERPT_CHARS = 1200
 _CHAIN_DEPTH_MAX = 256
 _PREDECESSOR_LIMIT = 32
 _QUERY_OCCURRENCE_LIMIT = 50
-_CURSOR_VERSION = 1
+_CURSOR_VERSION = 2
 
 
 class ClassificationState(str, Enum):
@@ -361,6 +361,7 @@ def _lineage_payload(
 
 def _events_payload(
     events, memory_id: str, *, limit: int, offset: int,
+    classifier_installed: bool,
 ) -> dict[str, Any]:
     """Typed events in durable append order, including received history."""
     limit = max(1, min(int(limit), _EVENTS_PAGE_MAX))
@@ -379,6 +380,7 @@ def _events_payload(
                 # against another one.
                 'reference': memory_id,
                 'events_offset': next_offset,
+                'classifier_installed': classifier_installed,
             })
             if next_offset < len(rows)
             else None
@@ -420,6 +422,7 @@ def _inspect_store_record(
     events_limit: int,
     events_offset: int,
     contract: str | None,
+    classifier_installed: bool,
     now,
     show=None,
 ) -> dict[str, Any]:
@@ -438,10 +441,13 @@ def _inspect_store_record(
         'lane': 'owned_memory' if owned else 'mirrored_memory',
         'record': {
             **_record_payload(record, show=show),
-            **_label_payload(store, input_digest(memory_input(record.content)), contract=contract),
+            **(_label_payload(store, input_digest(memory_input(record.content)), contract=contract)
+               if classifier_installed else {}),
         },
         'events': _events_payload(
-            events, record.id, limit=events_limit, offset=events_offset,
+            events if classifier_installed else [event for event in events
+                                                 if event.event_type not in {'classified', 'restamped'}],
+            record.id, limit=events_limit, offset=events_offset, classifier_installed=classifier_installed,
         ),
     }
     payload['annotations'] = _annotations_payload(record)
@@ -609,7 +615,8 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
     return context
 
 
-def _inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None) -> dict[str, Any]:
+def _inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None,
+                               classifier_installed: bool) -> dict[str, Any]:
     origin = _row_get(row, 'origin')
     origin_subtype = _row_get(row, 'origin_subtype')
     try:
@@ -645,7 +652,8 @@ def _inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None) 
             'corpus_date': _row_get(row, 'corpus_date'),
             'created_at': _row_epoch_time(row, 'created_at'),
             'updated_at': _row_instant(row, 'updated_at'),
-            **_label_payload(store, bytes(row['classifier_input_digest']), contract=contract),
+            **(_label_payload(store, bytes(row['classifier_input_digest']), contract=contract)
+               if classifier_installed else {}),
             **({'source_document': source_document} if isinstance(source_document, dict) else {}),
             'identities': {
                 'qrel_target_id': _row_get(row, 'qrel_target_id'),
@@ -722,6 +730,7 @@ def inspect_evidence(
     now=None,
     selections=None,
     show=None,
+    classifier_installed: bool | None = None,
 ) -> dict[str, Any]:
     """Resolve one exact recall reference into its retained evidence.
 
@@ -755,9 +764,13 @@ def inspect_evidence(
         selections=selections,
     )
     page = _decode_cursor(cursor)
+    from daecore.classifier_installation import installed
     from daecore.inference.roles.classifier import current_contract
 
-    contract = current_contract()
+    classifier_installed = installed() if classifier_installed is None else classifier_installed
+    if page and page.get('classifier_installed') is not classifier_installed:
+        raise InvalidContinuation('classifier capability changed; call inspect again without a cursor')
+    contract = current_contract() if classifier_installed else None
     at = now or utc_now()
     events_offset = int(page.get('events_offset', 0) or 0)
     events_limit = _EVENTS_PAGE_DEFAULT
@@ -773,6 +786,7 @@ def inspect_evidence(
                 events_limit=events_limit,
                 events_offset=events_offset,
                 contract=contract,
+                classifier_installed=classifier_installed,
                 now=at,
                 show=show,
             )
@@ -796,6 +810,7 @@ def inspect_evidence(
                         events_limit=events_limit,
                         events_offset=events_offset,
                         contract=contract,
+                        classifier_installed=classifier_installed,
                         now=at,
                         show=show,
                     )
@@ -807,7 +822,8 @@ def inspect_evidence(
                     'which is not paginated; call inspect again without '
                     'a cursor'
                 )
-            return _inspect_corpus_occurrence(index_conn, row, store=store, contract=contract)
+            return _inspect_corpus_occurrence(index_conn, row, store=store, contract=contract,
+                                              classifier_installed=classifier_installed)
     raise StaleEvidenceReference(
         f'reference {reference!r} is not present in the current memory store '
         'or serving index. If it came from an earlier recall, the source was '

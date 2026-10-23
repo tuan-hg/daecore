@@ -235,8 +235,8 @@ def classifier_status(*, trust_persisted_stamp: bool = False) -> RoleStatus:
 
 
 def model_role_statuses(
-    config, *, trust_persisted_stamp: bool = False,
-) -> tuple[RoleStatus, RoleStatus, RoleStatus]:
+    config, *, trust_persisted_stamp: bool = False, classifier_installed: bool | None = None,
+) -> tuple[RoleStatus, ...]:
     """Exact per-role evidence for every configured role, in role order.
 
     ``trust_persisted_stamp`` threads to :func:`managed_bundle_status` for
@@ -244,12 +244,15 @@ def model_role_statuses(
     (the preparation plan's pre-transfer disclosure). Doctor keeps the
     hash-exact default.
     """
+    from daecore.classifier_installation import installed
+
+    classifier_installed = installed() if classifier_installed is None else classifier_installed
     kw = {"trust_persisted_stamp": trust_persisted_stamp}
-    return (
+    roles = (
         embedder_status(config, **kw),
         reranker_status(config, **kw),
-        classifier_status(**kw),
     )
+    return (*roles, classifier_status(**kw)) if classifier_installed else roles
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,11 +374,14 @@ def serving_summary(config=None) -> ServingSummary:
 
     embedder = _quick_role_state("embedder", _embed_bundle)
     reranker = _quick_reranker_state(reranker_model)
-    classifier = _quick_role_state("classifier", _classifier_bundle)
-    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
+    from daecore.classifier_installation import installed
 
-    roles = (replace(embedder, model_id=embedder_model), replace(reranker, model_id=reranker_model),
-             replace(classifier, model_id=CLASSIFIER_BUNDLE.hf_repo))
+    roles = (replace(embedder, model_id=embedder_model), replace(reranker, model_id=reranker_model))
+    if installed():
+        from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
+
+        classifier = _quick_role_state("classifier", _classifier_bundle)
+        roles = (*roles, replace(classifier, model_id=CLASSIFIER_BUNDLE.hf_repo))
 
     servable = ("ready", "unverified", "not-applicable")
     if embedder.state in ("missing", "staging", "unknown"):
@@ -397,11 +403,12 @@ def models_staging_in_progress() -> bool:
 
     A probe, never a wait: it takes each lock non-blockingly and gives it
     straight back, so asking can never become the blocking it detects. It
-    covers all three roles — the reranker and classifier downloads are the
+    covers installed roles — the reranker and classifier downloads are the
     longest, so a probe that watched only the embedder would go quiet for
     exactly the waits its consumers (the MCP staging notice) exist to
     explain. Cheap when idle: a bundle without a staging sibling on disk is
     answered from one stat."""
+    from daecore.classifier_installation import installed
     from daecore.inference.model.assets import model_stage_in_progress
     from daecore.inference.model.registry import EMBED_MODEL_SPECS, embed_bundle
     from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
@@ -414,7 +421,8 @@ def models_staging_in_progress() -> bool:
         except ValueError:
             continue
     try:
-        bundles.append(CLASSIFIER_BUNDLE.managed_bundle())
+        if installed():
+            bundles.append(CLASSIFIER_BUNDLE.managed_bundle())
     except ValueError:
         pass
     return any(

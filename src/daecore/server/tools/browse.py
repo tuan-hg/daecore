@@ -264,8 +264,8 @@ def fetch_stats(
     ))] = None,
     include: Annotated[list[StatsSection] | None, Field(description=(
         'Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic '
-        'host-agent fallback is unknown unless a retained event names the client); classification (owned '
-        'revisions in any selected state carrying a complete stamp from any classifier); citations (current '
+        'host-agent fallback is unknown unless a retained event names the client); classification (current '
+        'records labeled under the current classifier contract); citations (current '
         'owned bodies with at least one citation); facets (loose stored labels, strict current-classifier '
         'contract labels and unscored records; one record can carry several); links (body and note citations '
         'by indexed status, including pending and probable moves, and written links in owned bodies, active '

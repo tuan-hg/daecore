@@ -71,14 +71,18 @@ def _fake_download(contents: dict[str, bytes]):
     return download
 
 
-def test_status_is_offline_and_mutation_free(model_home, config, monkeypatch) -> None:
+@pytest.mark.parametrize('installed', [False, True])
+def test_status_is_offline_and_mutation_free(model_home, config, monkeypatch, configuration_authority, installed) -> None:
+    from daecore.classifier_installation import publish_installation
+
+    publish_installation(installed)
     _providers(monkeypatch, ('CPUExecutionProvider',))
     monkeypatch.setattr(
         'huggingface_hub.hf_hub_download',
         lambda *a, **k: (_ for _ in ()).throw(AssertionError('status must not download')),
     )
     records = model_role_statuses(config)
-    assert [record.role for record in records] == ['embedder', 'reranker', 'classifier']
+    assert [record.role for record in records] == ['embedder', 'reranker'] + (['classifier'] if installed else [])
     assert not (model_home / 'models').exists(), 'status must not create directories'
 
 

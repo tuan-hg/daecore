@@ -34,6 +34,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "cli:enable",
             "cli:update",
             "job:workspace-availability",
+            "job:classifier-installation",
             "mcp:health",
         ),
         persisted_authority_refs=(),

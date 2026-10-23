@@ -103,7 +103,7 @@ def health():
     base = get_context().config().index_path
     registry = install_registry(AttachmentRegistry())
     registry.install_attach_token('health-test')
-    app = application.mcp.streamable_http_app()
+    app = application.create_application(application.AgentFeatures(classifier_installed=True)).streamable_http_app()
 
     def read():
         async def request():

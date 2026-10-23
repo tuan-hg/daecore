@@ -376,6 +376,17 @@ def render_status(snapshot, *, verbose=False, stream=None):
                 detail += f' {dot} ' + _placement(jobs)
             rows.append((label, detail))
         term.panel('Local models', rows, stream=stream)
+    if daemon.labeling is not None:
+        labeling = daemon.labeling
+        owed = labeling.get('owed') or {}
+        detail = labeling['state']
+        if owed.get('inputs') is not None:
+            detail += f" {dot} {owed['inputs']} texts remaining"
+            if owed.get('retrying'):
+                detail += f" {dot} {owed['retrying']} waiting to retry"
+        if labeling.get('detail'):
+            detail += f" {dot} {labeling['detail']}"
+        term.panel('Labeling', [('background', detail)], stream=stream)
     memory = snapshot.inventory.get('memory', {})
     counts = memory.get('data')
     if counts is not None:

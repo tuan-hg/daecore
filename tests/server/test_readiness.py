@@ -492,7 +492,7 @@ def test_readiness_middleware_is_registered_on_the_real_server():
 
     assert any(
         isinstance(item, tool_requests.ToolRequestMiddleware)
-        for item in server.mcp.middleware
+        for item in server.create_application(server.AgentFeatures(classifier_installed=True)).middleware
     )
 
 
@@ -509,7 +509,7 @@ def test_async_readiness_wait_does_not_consume_the_sdk_thread_pool(monkeypatch):
         await release.wait()
 
     async def _scenario():
-        middleware = tool_requests.ToolRequestMiddleware()
+        middleware = tool_requests.ToolRequestMiddleware(tool_requests.ToolArguments(content_readiness=frozenset({'recall'})))
         ctx = types.SimpleNamespace(
             method='tools/call', params={'name': 'recall', 'arguments': {'query': 'q'}},
         )
@@ -530,7 +530,6 @@ def test_async_readiness_wait_does_not_consume_the_sdk_thread_pool(monkeypatch):
         assert await asyncio.gather(*calls) == ['recall'] * 40
         return health
 
-    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', {'recall'})
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     monkeypatch.setattr(content_access, 'wait_content_path_ready_async', _wait)
 
@@ -542,7 +541,7 @@ def test_middleware_prewait_is_charged_once_and_skips_the_sync_wait(monkeypatch)
         return None
 
     async def _scenario():
-        middleware = tool_requests.ToolRequestMiddleware()
+        middleware = tool_requests.ToolRequestMiddleware(tool_requests.ToolArguments(content_readiness=frozenset({'recall'})))
         ctx = types.SimpleNamespace(
             method='tools/call', params={'name': 'recall', 'arguments': {'query': 'q'}},
         )
@@ -559,7 +558,6 @@ def test_middleware_prewait_is_charged_once_and_skips_the_sync_wait(monkeypatch)
 
         return await middleware(ctx, _next)
 
-    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', {'recall'})
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     monkeypatch.setattr(content_access, 'wait_content_path_ready_async', _ready)
     monkeypatch.setattr(

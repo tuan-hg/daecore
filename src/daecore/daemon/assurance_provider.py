@@ -70,6 +70,7 @@ class ServiceProbe:
     # answered with this daemon's identity: the service is alive and busy,
     # so a restart is not the remedy.
     busy: bool = False
+    labeling: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,6 +309,10 @@ class BackgroundServicesProvider:
             "posture_unverified": probe.posture_unverified,
             "responsive_services": int(probe.health_valid),
         }
+        if probe.labeling is not None:
+            owed = probe.labeling.get('owed') or {}
+            counts.update({f'labeling_{key}': value for key in ('inputs', 'retrying')
+                           if type(value := owed.get(key)) is int})
         if not probe.listening:
             return self._result(ObservationVerdict.PASS, "service_on_demand", counts)
         if not probe.health_valid:
@@ -333,6 +338,10 @@ class BackgroundServicesProvider:
             return self._result(ObservationVerdict.WARN, "background_work_degraded", counts)
         if probe.native_items_skipped:
             return self._result(ObservationVerdict.WARN, "native_memory_items_skipped", counts)
+        if probe.labeling is not None and (
+            probe.labeling.get('state') in {'failed', 'unavailable'} or counts.get('labeling_retrying', 0)
+        ):
+            return self._result(ObservationVerdict.WARN, 'labeling_incomplete', counts)
         return self._result(ObservationVerdict.PASS, "service_continuity_verified", counts)
 
     def _probe_local_service(self) -> ServiceProbe:
@@ -433,6 +442,7 @@ class BackgroundServicesProvider:
                 _posture_items_in(payload.get("posture"), "unverified") if health_valid else 0
             ),
             credential_unproven=credential_unproven,
+            labeling=payload.get('labeling') if health_valid else None,
         )
 
     @staticmethod

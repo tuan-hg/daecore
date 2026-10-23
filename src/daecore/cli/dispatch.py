@@ -289,7 +289,15 @@ def _dispatch() -> int:
             result = handlers._build_command_handlers()[command](delegated_args)
             context.cli_exit_code = result
             return result
-    parser = parser_builder.build_parser()
+    from daecore.classifier_installation import ClassifierInstallationError, installed
+
+    try:
+        classifier_visible = installed()
+    except (OSError, ClassifierInstallationError):
+        # Help grants no capability. Keep diagnosis callable when state is damaged;
+        # the command's owning boundary still reads the record strictly.
+        classifier_visible = False
+    parser = parser_builder.build_parser(classifier_installed=classifier_visible)
     bare_rc = _designed_bare_screens(parser, argv)
     if bare_rc is not None:
         return bare_rc

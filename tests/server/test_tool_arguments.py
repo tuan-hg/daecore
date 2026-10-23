@@ -38,14 +38,7 @@ class Node(TypedDict):
 def served() -> dict[str, dict]:
     import daecore.server.application as srv
 
-    return {tool.name: tool.input_schema for tool in asyncio.run(srv.mcp.list_tools())}
-
-
-@pytest.fixture
-def fresh_registry(monkeypatch):
-    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_NAMES', {})
-    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_VALIDATION', {})
-    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', set())
+    return {tool.name: tool.input_schema for tool in asyncio.run(srv.create_application(srv.AgentFeatures(classifier_installed=True)).list_tools())}
 
 
 def _branch(schema: dict, kind: str) -> dict:
@@ -117,7 +110,7 @@ def test_a_served_schema_leaves_nothing_for_the_host_to_resolve(served):
         assert '$ref' not in text and '$defs' not in text and '"title"' not in text, name
 
 
-def test_hardening_inlines_each_type_and_keeps_a_property_called_title(fresh_registry):
+def test_hardening_inlines_each_type_and_keeps_a_property_called_title():
     app = MCPServer('schema-probe')
 
     @app.tool()
@@ -134,7 +127,7 @@ def test_hardening_inlines_each_type_and_keeps_a_property_called_title(fresh_reg
     assert '$ref' not in json.dumps(schema)
 
 
-def test_a_self_referring_argument_type_fails_construction(fresh_registry):
+def test_a_self_referring_argument_type_fails_construction():
     app = MCPServer('recursive-probe')
 
     @app.tool()
@@ -154,18 +147,18 @@ def test_a_self_referring_argument_type_fails_construction(fresh_registry):
     ('annotate_memory', {'id': 'mem_1', 'content': None, 'model': None, 'operation': 'remove'},
      "operation: Input should be 'add', 'edit' or 'withdraw'"),
 ])
-def test_a_closed_value_or_object_is_refused_at_the_boundary(monkeypatch, tmp_path, fresh_registry,
+def test_a_closed_value_or_object_is_refused_at_the_boundary(monkeypatch, tmp_path,
                                                               tool, sent, message):
     import daecore.server.application as srv
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    tool_requests.harden_registered_tool_arguments(srv.mcp)
+    app = srv.create_application(srv.AgentFeatures(classifier_installed=True))
 
     async def call_next(_ctx):  # pragma: no cover - a refusal never dispatches
         raise AssertionError('a refused call reached its tool')
 
     ctx = SimpleNamespace(method='tools/call', params={'name': tool, 'arguments': sent})
-    result = asyncio.run(tool_requests.ToolRequestMiddleware()(ctx, call_next))
+    result = asyncio.run(tool_requests.ToolRequestMiddleware(app.tool_arguments)(ctx, call_next))
     error = json.loads(result.content[0].text)['error']
     # Named by field with the values that would work, never the value sent.
     assert error['code'] == 'invalid_arguments' and error['message'].startswith(message), error

@@ -19,12 +19,22 @@ def label(*types, posteriors=None, classifier_version=None, tau_version='test-ta
 
 
 def put_label(store, record_or_digest, value, *, contract=CONTRACT):
+    """Populate derived data for an explicitly installed test classifier."""
+    from daecore.classifier_installation import publish_installation, read_installation
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    state = read_installation()
+    if not state.installed:
+        with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+            state = publish_installation(True)
     digest = (record_or_digest if isinstance(record_or_digest, bytes)
               else input_digest(memory_input(record_or_digest.content)))
     backend = getattr(store, 'backend', store)
     return store.commit_facet_labels(
         {digest: value}, {}, contract=contract,
         erasure_generation=backend.erasure_generation_floor(), now=utc_now(),
+        installation_generation=state.generation,
     )
 
 

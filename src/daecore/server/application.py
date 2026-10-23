@@ -1,4 +1,4 @@
-"""The fixed MCP application: tool/resource registration and SDK capabilities."""
+"""Capability-selected MCP applications, constructed without installation I/O."""
 from __future__ import annotations
 
 from mcp.server.caching import CacheHint
@@ -7,6 +7,7 @@ from mcp.server.request_state import RequestStateBoundary
 from mcp.types import ToolAnnotations
 
 from daecore import exception_text
+from daecore.agent_use.features import AgentFeatures
 from daecore.config import Config
 from daecore.memory.records.coordinates import Attention
 from daecore.retrieval.searcher import RRF_K_DEFAULT
@@ -15,6 +16,7 @@ from daecore.server.lifecycle import get_context
 from daecore.server.tool_inventory import require_public_mcp_tool_inventory, write_audit_tools
 from daecore.server.tool_requests import ToolRequestMiddleware, harden_registered_tool_arguments
 from daecore.server.tools import admin, browse, correction, explore, inspect, memory, recall
+from daecore.server.tools._variants import tool_for_features
 from daecore.storage.index import profiles
 
 
@@ -36,7 +38,7 @@ def _configured_source_entries(config: Config | None = None):
 MCP_INSTRUCTIONS_MAX_BYTES = 1_900
 
 
-def _build_instructions() -> str:
+def _build_instructions(features: AgentFeatures) -> str:
     """Render the MCP instruction contract from source-owned authorities.
 
     The Constitution body stays in the host's user-scoped instruction surface.
@@ -55,7 +57,7 @@ def _build_instructions() -> str:
 
     try:
         adoption_summary = render_compact_capability_summary(
-            build_adoption_snapshot()
+            build_adoption_snapshot(features=features)
         )
     except AdoptionCatalogError:
         # A damaged capability catalog must never make recall itself
@@ -86,12 +88,6 @@ def _build_instructions() -> str:
     return block
 
 
-# Build instructions before MCPServer construction: `instructions` is a
-# read-only property post-init. The guidance is package-owned and does not read
-# installation configuration, so importing the candidate server remains a
-# pure readiness probe; actual daemon boot resolves configuration fail-closed.
-_INSTRUCTIONS = _build_instructions()
-
 # Freshness hints for the static list surfaces (2026-07-28 CacheableResult).
 # The tool/resource surfaces change only on a daemon swap; the relay
 # nudges legacy hosts with list_changed, and 5 minutes bounds modern clients
@@ -107,20 +103,6 @@ class _DaemonServer(MCPServer):
         from daecore.server.http.builder import wrap_http_app
 
         return wrap_http_app(super().streamable_http_app(**kwargs))
-
-
-mcp = _DaemonServer(
-    'daecore',
-    instructions=_INSTRUCTIONS,
-    cache_hints=_CACHE_HINTS,
-)
-# The SDK's request-state boundary refuses a malformed continuation before any
-# middleware passed to the constructor runs. The audit middleware wraps it, so
-# every tools/call, that refusal included, leaves its one audit row.
-mcp.middleware.insert(
-    next(index for index, layer in enumerate(mcp.middleware) if isinstance(layer, RequestStateBoundary)),
-    ToolRequestMiddleware(),
-)
 
 
 # SDK-installed handlers Daecore does not serve. Removing them is required
@@ -153,13 +135,11 @@ def _suppress_undelivered_capabilities(server) -> str:
     return 'listen-and-empty-prompts-removed'
 
 
-_CAPABILITY_TRUTH_MECHANISM = _suppress_undelivered_capabilities(mcp)
-
 # The capability fields an agent decides by, in reading order; the rest follow.
 _AGENT_CAPABILITY_FIELDS = ("title", "purpose", "use_when", "avoid_when", "posture", "posture_reason", "surfaces")
 
-@mcp.resource("daecore://capabilities")
-def resource_capabilities() -> str:
+
+def resource_capabilities(features: AgentFeatures, *, registered_mcp_tools=None) -> str:
     """Content-free capability map with current delivery and intent posture."""
     from daecore.agent_use.capabilities import (
         MAX_CAPABILITY_RESOURCE_BYTES,
@@ -169,11 +149,11 @@ def resource_capabilities() -> str:
     )
     from daecore.agent_use.constitution import constitution_identity, render_constitution
     from daecore.security.lock_state import snapshot as lock_snapshot
-    from daecore.server.tool_inventory import registered_mcp_tool_names
 
     snapshot = build_adoption_snapshot(
         resolve_install_intent=True,
-        registered_mcp_tools=registered_mcp_tool_names(mcp),
+        registered_mcp_tools=registered_mcp_tools,
+        features=features,
     )
     catalog = snapshot.as_dict()
     locked = lock_snapshot().locked
@@ -216,7 +196,6 @@ def resource_capabilities() -> str:
     return rendered
 
 
-@mcp.resource("daecore://sources")
 def resource_sources() -> str:
     """Read-only inventory of configured Daecore sources."""
     from daecore.security.lock_state import assert_unlocked
@@ -249,7 +228,6 @@ def resource_sources() -> str:
     return _resource_json(payload)
 
 
-@mcp.resource("daecore://index/stats")
 def resource_index_stats() -> str:
     """Read-only SQLite index statistics for agent inventory checks."""
     from daecore.retrieval.capacity import assess_capacity
@@ -313,7 +291,6 @@ def resource_index_stats() -> str:
     return _resource_json(payload)
 
 
-@mcp.resource("daecore://memory/stats")
 def resource_memory_stats() -> str:
     """Read-only generated-memory store statistics."""
     from daecore.security.lock_state import assert_unlocked
@@ -380,14 +357,46 @@ def _annotations(name: str) -> ToolAnnotations:
                            open_world_hint=False)
 
 
-# The application owns registration; tool implementations never import it.
-for tool in (
-    admin.health, browse.browse, browse.fetch_stats,
-    correction.supersede_memory, correction.merge_memories,
-    correction.revert_correction, correction.annotate_memory,
-    explore.explore_link, inspect.inspect, memory.remember, memory.update_citations,
-    recall.recall, recall.recent_context,
-):
-    mcp.tool(structured_output=False, annotations=_annotations(tool.__name__))(tool)
-harden_registered_tool_arguments(mcp)
-require_public_mcp_tool_inventory(mcp)
+def create_application(features: AgentFeatures) -> _DaemonServer:
+    """Build one complete advertised and validated contract before serving it.
+
+    Callers resolve the installation choice once. No application or argument
+    registry is shared across constructions, including candidate probes.
+    """
+    if not isinstance(features, AgentFeatures):
+        raise TypeError('application construction requires AgentFeatures')
+    mcp = _DaemonServer('daecore', instructions=_build_instructions(features), cache_hints=_CACHE_HINTS)
+    mcp.agent_features = features
+    mcp.capability_truth_mechanism = _suppress_undelivered_capabilities(mcp)
+
+    @mcp.resource("daecore://capabilities", name="resource_capabilities")
+    def resource_capabilities_for_application() -> str:
+        """Content-free capability map with current delivery and intent posture."""
+        from daecore.server.tool_inventory import registered_mcp_tool_names
+
+        return resource_capabilities(features, registered_mcp_tools=registered_mcp_tool_names(mcp))
+
+    for uri, function in (
+        ('daecore://sources', resource_sources),
+        ('daecore://index/stats', resource_index_stats),
+        ('daecore://memory/stats', resource_memory_stats),
+    ):
+        mcp.resource(uri)(function)
+    # Implementations never import this application. Select signatures and
+    # descriptions before the SDK builds its models and before hardening.
+    for tool in (
+        admin.health, browse.browse, browse.fetch_stats,
+        correction.supersede_memory, correction.merge_memories,
+        correction.revert_correction, correction.annotate_memory,
+        explore.explore_link, inspect.inspect, memory.remember, memory.update_citations,
+        recall.recall, recall.recent_context,
+    ):
+        mcp.tool(structured_output=False, annotations=_annotations(tool.__name__))(tool_for_features(tool, features))
+    mcp.tool_arguments = harden_registered_tool_arguments(mcp)
+    require_public_mcp_tool_inventory(mcp)
+    # Audit must wrap the SDK continuation boundary, including its refusals.
+    mcp.middleware.insert(
+        next(index for index, layer in enumerate(mcp.middleware) if isinstance(layer, RequestStateBoundary)),
+        ToolRequestMiddleware(mcp.tool_arguments, features=features),
+    )
+    return mcp

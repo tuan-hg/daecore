@@ -46,8 +46,11 @@ def use_classifier(monkeypatch, classifier: FakeClassifier | None) -> None:
 
     ``None`` stages no classifier, as an installation without one.
     """
+    from daecore import classifier_installation
     from daecore.inference.roles import classifier as role
 
+    monkeypatch.setattr(classifier_installation, 'read_installation',
+                        lambda *_args: classifier_installation.ClassifierInstallation(classifier is not None, 1))
     monkeypatch.setattr(role, 'current_contract', lambda: None if classifier is None else classifier.contract_digest)
     monkeypatch.setattr(role, 'load_default', lambda *_args, **_kwargs: classifier)
 

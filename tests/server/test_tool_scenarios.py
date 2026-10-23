@@ -113,7 +113,7 @@ def _run(scenario, expected: set[str]) -> None:
     used: set[str] = set()
 
     async def session():
-        async with Client(application.mcp, read_timeout_seconds=60,
+        async with Client(application.create_application(application.AgentFeatures(classifier_installed=True)), read_timeout_seconds=60,
                           client_info=Implementation(name='Scenario Agent', version='1')) as client:
             listed = (await client.list_tools()).tools
             assert {tool.name for tool in listed} == set(PUBLIC_MCP_TOOL_NAMES)

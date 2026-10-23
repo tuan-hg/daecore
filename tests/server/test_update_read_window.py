@@ -241,7 +241,7 @@ def test_http_routes_only_the_approved_reads_through_the_frozen_view(window, mon
     from tests.server.test_frozen_reads import _tool, arguments
 
     assert open_window(window)['state'] == 'open'
-    app = application.mcp.streamable_http_app()
+    app = application.create_application(application.AgentFeatures(classifier_installed=True)).streamable_http_app()
     before = (window.world.store.backend.activity_revision(), rolling.MCP_CALLS.entries(), rolling.RECALLS.entries())
     monkeypatch.setenv('DAECORE_PROFILE_RECALL', '1')
 
@@ -295,7 +295,7 @@ def test_close_waits_for_the_actual_http_reply_to_finish(window):
     from daecore.server.attachments import attachment_registry
 
     assert open_window(window)['state'] == 'open'
-    app = application.mcp.streamable_http_app()
+    app = application.create_application(application.AgentFeatures(classifier_installed=True)).streamable_http_app()
     entered, release = threading.Event(), threading.Event()
     messages = []
 

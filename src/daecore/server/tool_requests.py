@@ -10,12 +10,15 @@ from __future__ import annotations
 import inspect
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Any
 
 from mcp.shared.exceptions import MCPError
 from pydantic import ValidationError
 
 from daecore import read_posture
+from daecore.agent_use.features import AgentFeatures, bind_features, current_features
 from daecore.operations.frozen_read import FrozenReadRefused
 from daecore.relay_support import protocol
 from daecore.server import content_access, tool_audit, tool_runtime
@@ -23,22 +26,27 @@ from daecore.server.lifecycle import get_context
 from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
 from daecore.server.tool_inventory import STRICT_MCP_TOOL_NAMES
 
-# Armed ONLY by the daemon serve path (boot.common_boot). CLI, direct
-# in-process, and test callers run tools against stubbed or fast-loading
-# state where a cold singleton is not a multi-second ONNX load, so the gate
-# must never fire for them.
-_CONTENT_READINESS_TOOLS: set[str] = set()
-# Accepted argument names per tool, copied from the published schema when the
-# registry is hardened. Unknown names are screened against this before
-# dispatch; see `_refuse_unknown_arguments` for why that screen exists here
-# rather than being left to the SDK's own validation.
-_TOOL_ARGUMENT_NAMES: dict[str, frozenset[str]] = {}
-# Each tool's own argument validation, from the same registry; see
-# `_argument_problem` for why values are checked here first.
-_TOOL_ARGUMENT_VALIDATION: dict[str, Callable[[dict[str, Any]], Any]] = {}
+
+@dataclass(frozen=True)
+class ToolArguments:
+    """The hardened registry of one application, never shared with another."""
+
+    names: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    validation: Mapping[str, Callable[[dict[str, Any]], Any]] = field(default_factory=dict)
+    content_readiness: frozenset[str] = frozenset()
 
 
-def _refuse_unknown_arguments(tool_name: str, arguments: Mapping, audit: tool_audit.CallAudit | None = None) -> None:
+def request_agent_features() -> AgentFeatures | None:
+    """The serving contract within this request, including its worker context.
+
+    Non-MCP callers have no application capability and receive None. Reply
+    builders can capture this value rather than consulting installation state.
+    """
+    return current_features()
+
+
+def _refuse_unknown_arguments(contract: ToolArguments, tool_name: str, arguments: Mapping,
+                              audit: tool_audit.CallAudit | None = None) -> None:
     """Refuse an unknown argument name with the set the tool does accept.
 
     Every registered model forbids unknown fields, but that rejection is
@@ -51,7 +59,7 @@ def _refuse_unknown_arguments(tool_name: str, arguments: Mapping, audit: tool_au
     suggested: the nearest string is not the intended argument often enough
     to be worth the confident wrong answer.
     """
-    accepted = _TOOL_ARGUMENT_NAMES.get(tool_name)
+    accepted = contract.names.get(tool_name)
     if accepted is None:
         return
     unknown = sorted(set(arguments) - accepted)
@@ -75,14 +83,14 @@ def _refuse_unknown_arguments(tool_name: str, arguments: Mapping, audit: tool_au
     )
 
 
-def _argument_problem(tool_name: str, arguments: Mapping) -> str | None:
+def _argument_problem(contract: ToolArguments, tool_name: str, arguments: Mapping) -> str | None:
     """Each invalid argument value, by field and rule, else None.
 
     The tool's own validation runs here before the SDK runs it again: the
     SDK's error text repeats every rejected value, and a reply never echoes
     the agent's input, which can be long or private.
     """
-    validate = _TOOL_ARGUMENT_VALIDATION.get(tool_name)
+    validate = contract.validation.get(tool_name)
     if validate is None:
         return None
     try:
@@ -105,15 +113,19 @@ def _argument_refusal(tool_name: str, problem: str, started: float):
     )).serialize(started)
 
 
-def _registered(tool: str) -> bool:
-    return not _TOOL_ARGUMENT_NAMES or tool in _TOOL_ARGUMENT_NAMES
-
-
 class ToolRequestMiddleware:
     """Start every tool's clock before readiness and SDK worker scheduling,
     and write each ``tools/call``'s one audit row once its reply exists."""
 
+    def __init__(self, arguments: ToolArguments | None = None, *, features: AgentFeatures | None = None):
+        self.arguments = arguments if arguments is not None else ToolArguments()
+        self.features = features
+
     async def __call__(self, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
+        with bind_features(self.features):
+            return await self._dispatch(ctx, call_next)
+
+    async def _dispatch(self, ctx: Any, call_next: Callable[[Any], Any]) -> Any:
         frozen = read_posture.current()
         if ctx.method != 'tools/call':
             if frozen is not None:
@@ -144,14 +156,14 @@ class ToolRequestMiddleware:
                     # Before the readiness wait and worker scheduling: a call that
                     # cannot validate should not first pay for a model load.
                     if arguments is not None:
-                        _refuse_unknown_arguments(tool_name, arguments, audit)
-                    problem = _argument_problem(tool_name, arguments or {})
+                        _refuse_unknown_arguments(self.arguments, tool_name, arguments, audit)
+                    problem = _argument_problem(self.arguments, tool_name, arguments or {})
                     if problem is not None:
                         audit.outcome, audit.code = 'refused', 'invalid_arguments'
                         result = _argument_refusal(tool_name, problem, started)
                         return result
                 timeout_sec = protocol.TOOL_TIMEOUT_SEC
-                if frozen is None and tool_name in _CONTENT_READINESS_TOOLS:
+                if frozen is None and tool_name in self.arguments.content_readiness:
                     await content_access.wait_content_path_ready_async(timeout_sec)
                 elif frozen is None and tool_name == 'remember':
                     await content_access.wait_similarity_ready_async(
@@ -166,7 +178,7 @@ class ToolRequestMiddleware:
             finally:
                 tool_audit.emit_call_audit(audit, ctx, result=result, failure=failure,
                                 duration_ms=(time.perf_counter() - started) * 1000,
-                                registered=_registered(audit.tool))
+                                registered=not self.arguments.names or audit.tool in self.arguments.names)
 
 
 # Keywords whose values are data rather than schemas, copied as they are.
@@ -213,14 +225,14 @@ def _served_schema(schema: dict, *, strict: bool = False) -> dict:
     return resolve(schema, ())
 
 
-def harden_registered_tool_arguments(fastmcp: Any) -> None:
+def harden_registered_tool_arguments(fastmcp: Any) -> ToolArguments:
     """Make every registered MCPServer argument model reject unknown fields,
     and serve each description without its source indentation: hosts cut
     long descriptions (Claude Code at 2,048 characters by default), and
     leading spaces would spend that allowance on nothing."""
     manager = getattr(fastmcp, '_tool_manager', None)
     if manager is None:
-        return
+        raise RuntimeError('MCPServer tool registry is unavailable')
     tools = getattr(manager, '_tools', None)
     if not isinstance(tools, dict):
         raise RuntimeError('MCPServer tool registry is unavailable')
@@ -247,12 +259,13 @@ def harden_registered_tool_arguments(fastmcp: Any) -> None:
         argument_validation[name] = metadata.validate_arguments
         if getattr(tool.fn, '_daecore_content_readiness', False):
             content_readiness_tools.add(name)
-    _CONTENT_READINESS_TOOLS.clear()
-    _CONTENT_READINESS_TOOLS.update(content_readiness_tools)
-    _TOOL_ARGUMENT_NAMES.clear()
-    _TOOL_ARGUMENT_NAMES.update(argument_names)
-    _TOOL_ARGUMENT_VALIDATION.clear()
-    _TOOL_ARGUMENT_VALIDATION.update(argument_validation)
+    contract = ToolArguments(MappingProxyType(argument_names), MappingProxyType(argument_validation),
+                             frozenset(content_readiness_tools))
+    fastmcp.tool_arguments = contract
+    for layer in fastmcp.middleware:
+        if isinstance(layer, ToolRequestMiddleware):
+            layer.arguments = contract
+    return contract
 
 
-__all__ = ['ToolRequestMiddleware', 'harden_registered_tool_arguments']
+__all__ = ['ToolArguments', 'ToolRequestMiddleware', 'harden_registered_tool_arguments', 'request_agent_features']

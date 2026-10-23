@@ -50,26 +50,22 @@ def _ctx(tool: str, arguments: dict | None):
 @pytest.fixture
 def armed(monkeypatch):
     """Registry armed with one tool, and the request path otherwise inert."""
-    monkeypatch.setattr(
-        tool_requests, '_TOOL_ARGUMENT_NAMES',
-        {'supersede_memory': frozenset({
-            'id', 'correction_reason', 'new_content',
-            'citations', 'reason_citations', 'model',
-        })},
-    )
-    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_VALIDATION', {})
-    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', set())
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
+    return tool_requests.ToolRequestMiddleware(tool_requests.ToolArguments(
+        names={'supersede_memory': frozenset({
+            'id', 'correction_reason', 'new_content', 'citations', 'reason_citations', 'model',
+        })}, content_readiness=frozenset({'supersede_memory'}),
+    ))
 
 
-def _invoke(ctx, call_next):
-    return asyncio.run(tool_requests.ToolRequestMiddleware()(ctx, call_next))
+
+def _invoke(middleware, ctx, call_next):
+    return asyncio.run(middleware(ctx, call_next))
 
 
 @pytest.mark.parametrize('audit_fails', [False, True], ids=['audit-written', 'audit-unavailable'])
 def test_unknown_argument_refuses_before_the_tool_runs(armed, tmp_path, monkeypatch, audit_fails):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', {'supersede_memory'})
 
     async def wait_for_readiness(_timeout):  # pragma: no cover - must not run
         raise AssertionError('invalid call waited for model readiness')
@@ -89,7 +85,7 @@ def test_unknown_argument_refuses_before_the_tool_runs(armed, tmp_path, monkeypa
         return 'dispatched'
 
     with pytest.raises(MCPError) as caught:
-        _invoke(_ctx('supersede_memory', {
+        _invoke(armed, _ctx('supersede_memory', {
             'id': 'mem_' + 'a' * 64,
             'correction_reason': 'wrong',
             'corrected_content': 'the fix',
@@ -117,7 +113,7 @@ def test_unknown_argument_leaves_an_audit_row(armed, tmp_path, monkeypatch):
         raise AssertionError('dispatched')
 
     with pytest.raises(MCPError):
-        _invoke(_ctx('supersede_memory', {'corrected_content': 'secret body', 'model': None}), call_next)
+        _invoke(armed, _ctx('supersede_memory', {'corrected_content': 'secret body', 'model': None}), call_next)
 
     rows = _rows(tmp_path)
     assert [row['kind'] for row in rows] == ['write_audit'], rows
@@ -136,7 +132,7 @@ def test_known_arguments_dispatch_unchanged(armed, tmp_path, monkeypatch):
     async def call_next(_ctx):
         return 'dispatched'
 
-    result = _invoke(_ctx('supersede_memory', {
+    result = _invoke(armed, _ctx('supersede_memory', {
         'id': 'mem_' + 'a' * 64, 'correction_reason': 'why',
         'new_content': 'corrected',
     }), call_next)
@@ -154,7 +150,7 @@ def test_tool_absent_from_the_registry_passes_through(armed, tmp_path, monkeypat
     async def call_next(_ctx):
         return 'dispatched'
 
-    assert _invoke(_ctx('not_registered', {'anything': 1}), call_next) == 'dispatched'
+    assert _invoke(armed, _ctx('not_registered', {'anything': 1}), call_next) == 'dispatched'
 
 
 def test_non_mapping_arguments_pass_through(armed, tmp_path, monkeypatch):
@@ -163,21 +159,21 @@ def test_non_mapping_arguments_pass_through(armed, tmp_path, monkeypatch):
     async def call_next(_ctx):
         return 'dispatched'
 
-    assert _invoke(_ctx('supersede_memory', None), call_next) == 'dispatched'
+    assert _invoke(armed, _ctx('supersede_memory', None), call_next) == 'dispatched'
 
 
 def test_screen_is_armed_from_the_published_schema() -> None:
     """The accepted set is the schema clients are served, not a second list."""
     import daecore.server.application as srv
 
-    tools = {tool.name: tool for tool in asyncio.run(srv.mcp.list_tools())}
-    assert tool_requests._TOOL_ARGUMENT_NAMES, 'hardening did not arm the screen'
-    assert set(tool_requests._TOOL_ARGUMENT_NAMES) == set(tools)
-    assert set(tool_requests._TOOL_ARGUMENT_VALIDATION) == set(tools)
+    app = srv.create_application(srv.AgentFeatures(classifier_installed=True))
+    tools = {tool.name: tool for tool in asyncio.run(app.list_tools())}
+    assert app.tool_arguments.names, 'hardening did not arm the screen'
+    assert set(app.tool_arguments.names) == set(tools)
+    assert set(app.tool_arguments.validation) == set(tools)
     for name, tool in tools.items():
-        assert tool_requests._TOOL_ARGUMENT_NAMES[name] == frozenset(
-            tool.input_schema.get('properties', {})
-        ), name
+        assert app.tool_arguments.names[name] == frozenset(tool.input_schema.get('properties', {})), name
+
 
 
 @pytest.mark.parametrize('mode', ['legacy', '2026-07-28'])
@@ -187,9 +183,6 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
     An unknown name refuses as a protocol error listing the accepted names. A missing or wrong-typed value
     refuses as the tool's own reply, naming the field and the rule but never the value sent.
     """
-    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_NAMES', {})
-    monkeypatch.setattr(tool_requests, '_TOOL_ARGUMENT_VALIDATION', {})
-    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', set())
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     app = MCPServer('argument-refusal', middleware=[tool_requests.ToolRequestMiddleware()])
     reached = []

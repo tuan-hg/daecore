@@ -6,10 +6,12 @@ import os
 import threading
 from pathlib import Path
 
+from daecore.agent_use.features import AgentFeatures
+from daecore.classifier_installation import installed
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import STAYS_OFF_NOTICE, TURNED_OFF_NOTICE
 from daecore.server import boot as server_boot
-from daecore.server.application import mcp
+from daecore.server.application import create_application
 from daecore.server.lifecycle import serving_lifetime
 
 
@@ -60,10 +62,11 @@ def run_stdio() -> None:
 
     with serving_lifetime():
         server_boot.common_boot(start_lifecycle_services=False)
+        mcp = create_application(AgentFeatures(classifier_installed=installed()))
         anyio.run(serve_stdio, mcp)
 
 
-async def _serve_http(host: str, port: int, listener_failed: threading.Event,
+async def _serve_http(mcp, host: str, port: int, listener_failed: threading.Event,
                       certificate: str, private_key: bytes) -> None:
     """Report a lost listener to its lifetime owner without hiding the error."""
     loop = asyncio.get_running_loop()
@@ -127,7 +130,8 @@ def run_http(
             server_boot.common_boot(start_lifecycle_services=True)
             import anyio
 
-            anyio.run(_serve_http, host, port, listener_failed, certificate, private_key)
+            mcp = create_application(AgentFeatures(classifier_installed=installed()))
+            anyio.run(_serve_http, mcp, host, port, listener_failed, certificate, private_key)
         except BaseException as exc:
             failure = exc
             raise

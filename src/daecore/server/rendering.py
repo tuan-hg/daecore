@@ -9,8 +9,10 @@ arrives in the call's :class:`ReplyView`.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
+
+from daecore.agent_use.features import AgentFeatures, current_features
 
 # One evidence boundary for every reply that returns stored text, at most 100
 # bytes. Only a reply holding a source passage speaks of source snapshots.
@@ -51,9 +53,16 @@ class ReplyView:
     workspace_names: Mapping[str, str] | None = None
     inspection: Any = None
     calendar: Any = None
+    features: AgentFeatures | None = None
 
 
 _PLAIN = ReplyView()
+
+
+def capture_view(view: ReplyView | None = None) -> ReplyView:
+    """Freeze request capabilities before response work crosses a thread boundary."""
+    view = view or _PLAIN
+    return view if view.features is not None else replace(view, features=current_features())
 
 
 def reply_view(workspaces, workspace_ids, **fields) -> ReplyView:
@@ -77,9 +86,9 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
     """The agent-visible body of ``packet``; the packet itself is left as it was."""
     from daecore.server.tool_inventory import write_audit_tools
 
-    if not packet['ok']:
-        return _failure(packet)
     view = view or _PLAIN
+    if not packet['ok']:
+        return _selected_features(_failure(packet), packet['tool'], view)
     tool = packet['tool']
     omitted = _EMPTY_LISTS_OMITTED.get(tool, ())
     writes = tool in write_audit_tools()
@@ -96,7 +105,41 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
     line = _evidence_line(packet)
     if line is not None:
         body['evidence_policy'] = line
-    return body
+    return _selected_features(body, tool, view)
+
+
+def _selected_features(body: dict, tool: str, view: ReplyView) -> dict:
+    """Omit classifier presentation at known contract paths, never inside user data."""
+    if view.features is None or view.features.classifier_installed:
+        return body
+    shown = dict(body)
+    if tool in {'recall', 'recent_context', 'browse'}:
+        for key in ('items', 'pending'):
+            if key in shown:
+                shown[key] = [{name: value for name, value in row.items()
+                               if name not in {'roles', 'focus_strength', 'classification'}} for row in shown[key]]
+        if 'record_facts' in shown:
+            shown['record_facts'] = [{name: value for name, value in row.items() if name != 'classification'}
+                                     for row in shown['record_facts']]
+            shown['record_facts'] = [row for row in shown['record_facts'] if set(row) != {'id'}]
+    if tool == 'inspect':
+        for key in ('roles', 'scores', 'classification'):
+            shown.pop(key, None)
+    if tool == 'fetch_stats':
+        for key in ('classification', 'facets'):
+            shown.pop(key, None)
+    if tool == 'health' and 'models' in shown:
+        shown['models'] = {key: value for key, value in shown['models'].items() if key != 'classifier'}
+    if isinstance(shown.get('more'), dict):
+        shown['more'] = {key: value for key, value in shown['more'].items() if key != 'scores'}
+    elif isinstance(shown.get('more'), list):
+        shown['more'] = [key for key in shown['more'] if key not in {'classification', 'facets', 'scores'}]
+    if 'notices' in shown:
+        shown['notices'] = [notice for notice in shown['notices']
+                            if notice.get('code') not in {'labels_unavailable', 'classification_unavailable'}]
+        if not shown['notices']:
+            shown.pop('notices')
+    return shown
 
 
 def _item_workspace(item: dict, view: ReplyView) -> dict:
@@ -145,7 +188,8 @@ def _projected(packet: dict, view: ReplyView) -> dict:
                                calendar=view.calendar)
     if tool == 'fetch_stats':
         return stats_view(packet, include=view.include, workspace_names=view.workspace_names or {})
-    return browse_view(packet, include=view.include)
+    return browse_view(packet, include=view.include,
+                       classifier_installed=view.features is None or view.features.classifier_installed)
 
 
 def _evidence_line(packet: dict) -> str | None:
@@ -170,4 +214,4 @@ def _after_envelope(body: dict, key: str, value) -> dict:
     return {**head, key: value, **{name: item for name, item in body.items() if name not in head}}
 
 
-__all__ = ['EVIDENCE_LINE', 'SOURCE_EVIDENCE_LINE', 'ReplyView', 'render']
+__all__ = ['EVIDENCE_LINE', 'SOURCE_EVIDENCE_LINE', 'ReplyView', 'capture_view', 'render']

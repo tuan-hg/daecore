@@ -50,14 +50,14 @@ def test_capability_resource_is_content_free_and_intent_resolved(
     server, _ = configured_server(_BASIC_TOML)
 
     assert 'daecore://capabilities' in {str(item.uri) for item in asyncio.run(server.mcp.list_resources())}
-    payload = json.loads(server_application.resource_capabilities())
+    payload = json.loads(server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True)))
     assert payload["intent_resolved"] is True
     assert payload["intent_status"] == "absent"
     assert payload["intent_revision"] == 0
     assert payload["constitution_identity"] == constitution_identity()
     assert payload["catalog_digest"] == build_adoption_snapshot().catalog_digest
     assert len(payload["capabilities"]) == 11
-    encoded = server_application.resource_capabilities()
+    encoded = server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True))
     assert len(encoded.encode("utf-8")) <= MAX_CAPABILITY_RESOURCE_BYTES
     assert list(_string_values({"probe": [str(tmp_path)]})) == [str(tmp_path)]
     assert all(str(tmp_path) not in value for value in _string_values(payload))
@@ -74,7 +74,7 @@ def test_resource_posture_is_honest_when_optional_intent_is_absent(
 ) -> None:
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     server, _ = configured_server(_BASIC_TOML)
-    payload = json.loads(server_application.resource_capabilities())
+    payload = json.loads(server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True)))
     by_family = {item["family_id"]: item for item in payload["capabilities"]}
 
     assert by_family["continuity.recall"]["posture"] == "callable"
@@ -92,7 +92,7 @@ def test_capability_resource_remains_diagnostic_and_honest_while_locked(
     server, _ = configured_server(_BASIC_TOML)
     set_locked("test-keychain-refusal")
     try:
-        payload = json.loads(server_application.resource_capabilities())
+        payload = json.loads(server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True)))
     finally:
         clear_locked()
     assert payload["runtime_admission"] == {
@@ -108,7 +108,7 @@ def test_the_resource_leads_with_what_an_agent_acts_on(monkeypatch, tmp_path) ->
 
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     configured_server(_BASIC_TOML)
-    payload = json.loads(server_application.resource_capabilities())
+    payload = json.loads(server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True)))
     keys = list(payload)
     assert keys[:2] == ["runtime_admission", "capabilities"]
     assert keys.index("constitution") < keys.index("catalog_digest")
@@ -135,7 +135,7 @@ def test_capability_resource_serves_the_complete_constitution(
     """A host without persistent instructions still reaches every rule."""
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     server, _ = configured_server(_BASIC_TOML)
-    payload = json.loads(server_application.resource_capabilities())
+    payload = json.loads(server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True)))
     assert payload["constitution"] == render_constitution()
     assert payload["constitution"].rstrip().endswith(constitution_identity())
 
@@ -151,7 +151,8 @@ from daecore.agent_use import capabilities
 def broken_snapshot(*args, **kwargs):
     raise capabilities.AdoptionCatalogError('test catalog break')
 capabilities.build_adoption_snapshot = broken_snapshot
-from daecore.server.application import mcp
+from daecore.server.application import AgentFeatures, create_application
+mcp = create_application(AgentFeatures(classifier_installed=True))
 print(mcp.instructions)
 '''], capture_output=True, text=True, timeout=30)
     assert child.returncode == 0, child.stderr
@@ -176,7 +177,7 @@ def test_capability_resource_budget_is_enforced_in_production(
         lambda *args, **kwargs: oversized,
     )
     with pytest.raises(AdoptionCatalogError, match="resource exceeds its byte budget"):
-        server_application.resource_capabilities()
+        server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True))
 
 
 def test_live_registration_is_validated_without_another_literal_inventory():

@@ -26,7 +26,8 @@ SRC = ROOT / 'src'
 _TRUTH_PROBE = r"""
 import json, sys
 import anyio
-from daecore.server.application import _CACHE_HINTS, _CAPABILITY_TRUTH_MECHANISM, mcp
+from daecore.server.application import _CACHE_HINTS, AgentFeatures, create_application
+mcp = create_application(AgentFeatures(classifier_installed=True))
 
 low = mcp._lowlevel_server
 modern = low.get_capabilities(protocol_version='2026-07-28')
@@ -45,7 +46,7 @@ first = anyio.run(_names)
 second = anyio.run(_names)
 
 print(json.dumps({
-    'mechanism': _CAPABILITY_TRUTH_MECHANISM,
+    'mechanism': mcp.capability_truth_mechanism,
     'listen_registered': 'subscriptions/listen' in low._request_handlers,
     'prompt_handlers_registered': any(
         method in low._request_handlers for method in ('prompts/list', 'prompts/get')
@@ -133,7 +134,8 @@ def altered(self, *args, **kwargs):
         self._lowlevel_server._request_handlers.pop('prompts/list')
 MCPServer.__init__ = altered
 try:
-    from daecore.server.application import mcp
+    from daecore.server.application import AgentFeatures, create_application
+    mcp = create_application(AgentFeatures(classifier_installed=True))
 except RuntimeError as error:
     assert sys.argv[1] == 'inaccessible' and 'capabilities' in str(error), error
 else:

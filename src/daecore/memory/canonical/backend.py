@@ -1427,6 +1427,10 @@ class SqlcipherBackend:
         """The labels stored for these inputs under ``contract``; an unlabeled input is absent."""
         return _facet_labels.read(self._connection(), digests, contract=contract)
 
+    def facet_label_count(self) -> int:
+        """All retained derived labels, including superseded inference contracts."""
+        return int(self._connection().execute('SELECT COUNT(*) FROM facet_labels').fetchone()[0])
+
     def owed_memory_inputs(self, *, contract: str, now: datetime, limit: int) -> list[tuple[str, bytes]]:
         """Records whose input still lacks a label under ``contract`` and is due for an attempt."""
         return _facet_labels.owed_records(self._connection(), contract=contract, now=now, limit=limit)
@@ -1451,6 +1455,7 @@ class SqlcipherBackend:
         contract: str,
         erasure_generation: int,
         now: datetime,
+        installation_generation: int,
     ) -> int | None:
         """Store one batch's new labels and failed attempts together.
 
@@ -1464,6 +1469,12 @@ class SqlcipherBackend:
         try:
             conn.execute('BEGIN IMMEDIATE')
             if self.erasure_generation_floor(connection=conn) != int(erasure_generation):
+                conn.rollback()
+                return None
+            from daecore.classifier_installation import read_installation
+
+            state = read_installation()
+            if not state.installed or state.generation != installation_generation:
                 conn.rollback()
                 return None
             inserted = _facet_labels.insert(conn, labels, contract=contract, now=now)

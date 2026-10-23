@@ -685,3 +685,23 @@ def test_runtime_provider_never_vouches_for_a_relay_replaced_during_its_read(
     settled = provider.observe(_health("runtime.configuration.health"))
 
     assert settled.verdict is getattr(ObservationVerdict, expected_after)
+
+
+@pytest.mark.parametrize('labeling,warn,counts', [
+    (None, False, {}),
+    ({'state': 'labeling', 'owed': {'inputs': 12, 'retrying': 0}}, False,
+     {'labeling_inputs': 12, 'labeling_retrying': 0}),
+    ({'state': 'idle', 'owed': {'inputs': 2, 'retrying': 2}}, True,
+     {'labeling_inputs': 2, 'labeling_retrying': 2}),
+    ({'state': 'failed', 'owed': None}, True, {}),
+])
+def test_background_provider_distinguishes_optional_labeling_from_failed_work(tmp_path, labeling, warn, counts):
+    from daecore.assurance.providers import ObservationVerdict
+    from daecore.daemon.assurance_provider import BackgroundServicesProvider, ServiceProbe
+
+    result = BackgroundServicesProvider(tmp_path, probe=lambda: ServiceProbe(
+        listening=True, health_valid=True, pidfile_valid=True, labeling=labeling,
+    )).observe(_health('background.services.health'))
+    assert result.verdict is (ObservationVerdict.WARN if warn else ObservationVerdict.PASS)
+    assert result.reason_code == ('labeling_incomplete' if warn else 'service_continuity_verified')
+    assert {key: value for key, value in result.counts.items() if key.startswith('labeling_')} == counts

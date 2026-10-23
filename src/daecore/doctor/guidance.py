@@ -36,6 +36,7 @@ _REASON_ACTIONS = {
         "scratch folder belongs to your account and no program holds its files, then rerun `daecore doctor`."
     ),
     "classifier_model_unavailable": _MODEL_REPAIR_ACTION,
+    "labeling_incomplete": "Run `daecore status` for the labeler's failure and retry progress.",
     "native_memory_items_skipped": (
         "Run `daecore sources` to see which items were skipped; they mirror once smaller."
     ),

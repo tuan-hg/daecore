@@ -206,6 +206,9 @@ def run_mcp_tool[T](
         )
 
     serving = get_context()
+    from daecore.agent_use.features import bind_features, current_features
+
+    features = current_features()
     client_id = tool_audit.client_id(ctx)
     call = _TimedExecution(tool_name, client_id, deadline_started, timeout_sec)
     execution_started_at = call.execution_started_at
@@ -216,11 +219,15 @@ def run_mcp_tool[T](
         if now >= deadline_started + timeout_sec:
             raise call.deadline_error()
         execution_started_at.append(time.perf_counter())
-        result = fn()
-        if finalize is None:
-            return result
-        call.check_complete()
-        return finalize(result)
+        # Native worker threads do not inherit request ContextVars. Carry only
+        # the selected presentation contract; worker admission owns authority.
+        # The frozen-read worker uses this same body and must reset it too.
+        with bind_features(features):
+            result = fn()
+            if finalize is None:
+                return result
+            call.check_complete()
+            return finalize(result)
 
     def _run_guarded() -> T:
         from daecore.inference.execution import inference_request

@@ -111,14 +111,11 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
     ONNX load can exceed the MCP `initialize` deadline.
     """
     # Session startup opens verified installed models only. Arm process-wide
-    # read-only model opens FIRST so no boot or request path can download,
+    # read-only model opens after removal recovery, so no serving path can download,
     # stage, or repair model artifacts; preparation belongs to setup and
     # update.
     from daecore.inference.model.assets import enforce_read_only_model_home
     from daecore.security.lock_state import snapshot as _lock_snapshot
-    enforce_read_only_model_home()
-
-
     # Locked startup is a content-blind diagnostic plane. Do not warm models,
     # inspect or prune query text, execute forgets, capture store drift, or
     # start the file watcher. The HTTP health/admin routes are registered by
@@ -126,6 +123,7 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
     # reaches a terminal state so the attachment boundary fails clearly.
     lock_snap = _lock_snapshot()
     if lock_snap.locked:
+        enforce_read_only_model_home()
         get_context().readiness.begin(
             locked_reason=str(getattr(lock_snap, 'reason', None) or 'store locked'),
         )
@@ -142,6 +140,21 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
     # plane. In particular, a directly launched daemon must not initialize the
     # store while another live process is between runtime/index pointer moves.
     _reassert_execution_profile()
+
+    from daecore.classifier_installation import installed
+    from daecore.daemon.classifier_setup import reconcile_absence
+    from daecore.daemon.quiescence import background_mutation_unit
+
+    # A durable negative choice fences old workers. Finish its purge before
+    # opening the content plane, including after an interrupted removal.
+    if not installed():
+        with background_mutation_unit('classifier-installation') as admitted:
+            if not admitted:
+                raise RuntimeError('classifier installation recovery is waiting for maintenance or enablement')
+            _removed, cache = reconcile_absence(config)
+            if cache is not None and cache.errors:
+                stderr_note('daecore: classifier model cleanup remains incomplete; run daecore update --models --classifier remove')
+    enforce_read_only_model_home()
 
     # Establish the canonical memory plane before the daemon accepts content
     # requests. This is an admitted mutation, not a side effect of health:

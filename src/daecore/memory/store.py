@@ -568,11 +568,13 @@ class MemoryStore:
     @_canonical_store_mutation
     def commit_facet_labels(
         self, labels, failures, *, contract: str, erasure_generation: int, now,
+        installation_generation: int,
     ) -> int | None:
         """Store a batch's labels and failures; None when an erasure completed since it was planned."""
         with self._locked():
             return self._backend.commit_facet_labels(
                 labels, failures, contract=contract, erasure_generation=erasure_generation, now=now,
+                installation_generation=installation_generation,
             )
 
     @_canonical_store_mutation

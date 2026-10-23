@@ -442,6 +442,16 @@ def _apply_install(plan: InstallPlan, *, flow, on_step=None) -> InstallResult:
         acceleration_note: str | None = None
         try:
             if name == 'models':
+                if opts.without_classifier:
+                    from daecore.classifier_installation import (
+                        publish_installation,
+                        read_installation,
+                    )
+
+                    prior = read_installation()
+                    if prior.installed:
+                        raise ValueError('classifier was installed after planning; use daecore update --models --classifier remove')
+                    publish_installation(False, expected=prior)
                 # An empty first install needs no inference in this interpreter.
                 # The transaction proves models in the runtime that will serve
                 # agents. Source work and selected imports still need the seed's

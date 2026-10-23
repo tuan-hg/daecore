@@ -1185,6 +1185,10 @@ def current_contract() -> str | None:
     Readers use it to find the labels that still describe a text. It reads
     the bundle's metadata and records nothing, unlike :func:`load_default`.
     """
+    from daecore.classifier_installation import installed
+
+    if not installed():
+        return None
     model_dir = artifacts.resolve_model_dir()
     if model_dir is None:
         return None
@@ -1235,6 +1239,17 @@ def load_default(
     `role`. The role also selects the incident circuits and fallback tiers the
     instance answers to. Each call returns an independent instance with its
     own session and release boundary."""
+    from daecore.classifier_installation import installed
+
+    if not installed():
+        return None
+    return load_for_preparation(providers=providers, role=role)
+
+
+def load_for_preparation(
+    providers: list[str] | None = None, *, role: ModelRole = ModelRole.BULK_CLASSIFICATION,
+) -> FacetClassifier | None:
+    """Open verified bytes for the probe that must precede installation."""
     if not available():
         return None
     model_dir = artifacts.resolve_model_dir()
@@ -1259,5 +1274,6 @@ __all__ = [
     'available',
     'current_contract',
     'load_default',
+    'load_for_preparation',
     'stamps_from_posteriors',
 ]

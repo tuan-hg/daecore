@@ -63,6 +63,7 @@ class ServingSnapshot:
     reranker_resident: bool
     classifier_resident: bool
     stopping: bool
+    labeling: dict | None = None
 
 
 class ServingContext:
@@ -157,7 +158,15 @@ class ServingContext:
             reranker is not None and reranker.status == 'warm',
             labeler is not None and labeler.resident,
             self._work.stopping.is_set(),
+            self.labeling_status(),
         )
+
+    def labeling_status(self) -> dict | None:
+        """Read the worker's last observation without touching its database connection."""
+        from dataclasses import asdict
+
+        labeler = self._labeler
+        return asdict(labeler.status()) if labeler is not None else None
 
     def search_capacity(self):
         from daecore.retrieval.dense import capacity_snapshot
@@ -464,7 +473,9 @@ class ServingContext:
                 except BaseException:
                     worker_backend.close()
                     raise
-            if prepare and self._labeler is None:
+            from daecore.classifier_installation import installed
+
+            if prepare and installed() and self._labeler is None:
                 # The labeler plans on its own connection and commits through the store.
                 from daecore.daemon.labeler import Labeler, LabelerService
 
@@ -480,18 +491,21 @@ class ServingContext:
                 # Construction is passive. Publish ownership before starting a
                 # thread, and retry a failed start on the next admitted use.
                 self._outbox_drainer.start()
-                self._labeler.start()
+                if self._labeler is not None:
+                    self._labeler.start()
             return self._memory_store
 
 
     def notify_projection(self) -> bool:
-        """Wake the derived-index worker without changing canonical write truth."""
+        """Wake derived-data workers without changing canonical write truth."""
         with self._singleton_lock:
             drainer = self._outbox_drainer
-        if drainer is None:
-            return True
+            labeler = self._labeler
         try:
-            drainer.notify()
+            if drainer is not None:
+                drainer.notify()
+            if labeler is not None:
+                labeler.notify()
         except Exception:  # noqa: BLE001 -- the durable outbox remains authoritative
             return False
         return True

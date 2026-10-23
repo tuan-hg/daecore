@@ -64,6 +64,7 @@ ALLOWED: dict[str, set[str]] = {
     # Shared root helpers that reach managed work are not leaves. Every
     # module-level caller declares the dependency below.
     "(root):corpus_pause": {"_atomic_file"},
+    "(root):classifier_installation": {"_atomic_file"},
     # The installer runs uv without a console window and reports its output.
     "(root):package_install": {"subprocesses"},
     # Source-wheel provenance is shared by update and the evaluation freezer.
@@ -123,6 +124,7 @@ ALLOWED: dict[str, set[str]] = {
     # bind admitted operation contexts and policy descriptors. Daemon health
     # is projected through assurance using observability evidence.
     "daemon": {
+        "classifier_installation",  # One managed choice owns install/remove and worker fencing.
         "(root)",  # Serving publishes the package's public version metadata.
         "_atomic_file",
         "assurance",
@@ -169,6 +171,8 @@ ALLOWED: dict[str, set[str]] = {
         "subprocesses",
     },
     "server": {
+        "classifier_installation",  # Select the advertised application at startup.
+        "agent_use",  # Immutable capabilities select registration and request-local guidance.
         "enablement",  # Frozen reads revoke on the live operator kill switch.
         "operations",  # The frozen facade consumes the negotiated read capability.
         "config",

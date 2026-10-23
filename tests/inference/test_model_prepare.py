@@ -16,6 +16,8 @@ from daecore.inference.model_preparation import (
     prepare_models,
 )
 
+pytestmark = pytest.mark.usefixtures('configuration_authority')
+
 
 @pytest.fixture
 def config():
@@ -268,7 +270,7 @@ def test_prepare_classifier_refuses_invalid_posteriors_and_releases_the_session(
 
     monkeypatch.setattr('daecore.inference.roles.classifier_artifacts.stage_classifier_bundle', lambda: tmp_path)
     monkeypatch.setattr('daecore.inference.placement.placement_failure', lambda path, providers=None: None)
-    monkeypatch.setattr(classifier, 'load_default', lambda providers=None: _Classifier())
+    monkeypatch.setattr(classifier, 'load_for_preparation', lambda providers=None: _Classifier())
     with pytest.raises(RuntimeError, match='classifier functional probe returned invalid posteriors'):
         prepare_mod.prepare_classifier()
     assert released == [True]
@@ -277,7 +279,7 @@ def test_prepare_classifier_refuses_invalid_posteriors_and_releases_the_session(
 def test_prepare_classifier_refuses_a_bundle_its_loader_cannot_load(model_home, monkeypatch, tmp_path):
     monkeypatch.setattr('daecore.inference.roles.classifier_artifacts.stage_classifier_bundle', lambda: tmp_path)
     monkeypatch.setattr('daecore.inference.placement.placement_failure', lambda path, providers=None: None)
-    monkeypatch.setattr('daecore.inference.roles.classifier.load_default', lambda providers=None: None)
+    monkeypatch.setattr('daecore.inference.roles.classifier.load_for_preparation', lambda providers=None: None)
     with pytest.raises(RuntimeError, match='classifier functional probe: the staged bundle does not load'):
         prepare_mod.prepare_classifier()
 
@@ -353,3 +355,17 @@ def test_prepare_models_leaves_unrelated_model_home_files_alone(
     assert prepare_models(config, collect=CacheCollectionReport).state == PREPARE_READY
     assert graph.read_bytes() == b'operator bytes'
     assert marker.is_file()
+
+
+
+def test_removed_classifier_is_not_prepared_or_reenabled_by_model_repair(model_home, config, monkeypatch, prepared_model_ownership):
+    from daecore.classifier_installation import publish_installation, read_installation
+
+    state = publish_installation(False)
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', lambda model_id: None)
+    monkeypatch.setattr(prepare_mod, 'prepare_reranker', lambda model_id: None)
+    monkeypatch.setattr(prepare_mod, 'prepare_classifier', lambda: pytest.fail('an absent classifier must not be staged or probed'))
+    result = prepare_models(config, collect=CacheCollectionReport)
+    assert result.state == PREPARE_READY and result.servable
+    assert [row.role for row in result.roles] == ['embedder', 'reranker']
+    assert read_installation() == state

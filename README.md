@@ -276,6 +276,15 @@ candidates on supported GPU profiles, and uses GLiClass to describe the role of
 a passage, such as a decision or constraint. Classification does not establish
 that a passage is true.
 
+The passage classifier is optional and installed by default. Use
+`daecore setup --without-classifier` for an initial setup without it, or
+`daecore update --models --classifier install` / `remove` to change the choice.
+Installation labels existing text in the background; stopping the progress
+display leaves that work running. Removal clears derived labels and retry state,
+keeps saved text and backups, and reclaims only model files no other runtime needs.
+Agents then receive tools without classifier-specific options or fields.
+Rolling back to a runtime that requires the classifier can label the text again.
+
 Local inference requires no LLM API key. Any subscription or API costs for the
 connected agent are separate.
 

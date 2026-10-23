@@ -471,6 +471,7 @@ def ensure_runtime_provider(
 
 def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
     """Describe release placements and the supported NVIDIA recommendation."""
+    from daecore.classifier_installation import requested_for_preparation
     from daecore.inference.profile import ModelRole, classify_gpu_vendor, profile_for_mode
 
     profile = profile_for_mode(mode)
@@ -479,10 +480,10 @@ def model_runtime_notice(mode: str, *, gpu_detail: str | None = None) -> str:
         provider = profile.placement(role).provider
         return _ACCEL_PROVIDER_LABELS.get(provider, "CPU") if provider else "off"
 
-    detail = (
-        f"Embedding: {label(ModelRole.CORPUS_EMBEDDING)}. "
-        f"Classification: {label(ModelRole.BULK_CLASSIFICATION)}. Reranking: {label(ModelRole.RERANKING)}."
-    )
+    detail = f"Embedding: {label(ModelRole.CORPUS_EMBEDDING)}. "
+    if requested_for_preparation():
+        detail += f"Classification: {label(ModelRole.BULK_CLASSIFICATION)}. "
+    detail += f"Reranking: {label(ModelRole.RERANKING)}."
     cuda = profile_for_mode("cuda")
     if (mode != "cuda" and classify_gpu_vendor(gpu_detail) == "nvidia"
             and all(p.provider == "CUDAExecutionProvider" for p in cuda.placements)):

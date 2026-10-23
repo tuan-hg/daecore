@@ -264,6 +264,10 @@ class Labeler:
 
     def contract(self) -> str | None:
         """The contract labels are written under; None when no classifier is staged."""
+        from daecore.classifier_installation import installed
+
+        if not installed():
+            return None
         if self._classifier is not None:
             return self._classifier.contract_digest
         from daecore.inference.roles.classifier import current_contract
@@ -317,9 +321,11 @@ class Labeler:
         inference never hold the caller's admission; a refused commit is a
         wait, and the batch is planned again later.
         """
+        from daecore.classifier_installation import read_installation
         from daecore.time_utils import utc_now
 
-        contract = self.contract()
+        installation = read_installation()
+        contract = self.contract() if installation.installed else None
         if contract is None:
             raise LabelingUnavailable('no classifier is staged')
         now = now or utc_now()
@@ -350,6 +356,7 @@ class Labeler:
                 raise LabelingDeferred('maintenance is in progress')
             inserted = self._store.commit_facet_labels(
                 labels, failures, contract=contract, erasure_generation=floor, now=now,
+                installation_generation=installation.generation,
             )
         self._next_batch_at = time.monotonic() + self._pace_seconds
         planned = len(inputs) + len(refused)
@@ -441,6 +448,7 @@ class LabelerStatus:
     state: str
     detail: str | None = None
     labeled: int = 0
+    owed: Owed | None = None
 
 
 class LabelerService:
@@ -458,6 +466,7 @@ class LabelerService:
         self._release_after_seconds = release_after_seconds
         self._status = LabelerStatus('idle')
         self._labeled = 0
+        self._owed: Owed | None = None
         self._last_work = time.monotonic()
         self._backoff = 0.5
         self._wake = threading.Event()
@@ -493,7 +502,7 @@ class LabelerService:
         self._labeler.close()
 
     def _set(self, state: str, detail: str | None = None) -> None:
-        self._status = LabelerStatus(state, detail, self._labeled)
+        self._status = LabelerStatus(state, detail, self._labeled, self._owed)
 
     def _sleep(self, seconds: float) -> None:
         if self._wake.wait(seconds):
@@ -517,6 +526,7 @@ class LabelerService:
             try:
                 batch = self._labeler.label_batch(admit=lambda: background_mutation_unit('facet-labeler'),
                                                   pause=self._stop.wait)
+                self._owed = self._labeler.owed()
             except LabelingUnavailable as exc:
                 self._set('unavailable', str(exc))
                 return self._idle_seconds * 5
@@ -543,6 +553,33 @@ class LabelerService:
         return self._backoff
 
 
+def report_labeling(config=None) -> None:
+    """Report owed work after an update without running or waiting for inference."""
+    import sys
+    from contextlib import closing
+
+    from daecore import classifier_installation, term
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+
+    try:
+        if not classifier_installation.installed():
+            return
+        if config is None:
+            from daecore.config import load_daemon_config
+
+            config = load_daemon_config()
+        with closing(MemoryStore(config, create=False, recovery_ro=True)) as store:
+            owed = Labeler(config, None, store.backend).owed()
+        detail = ('the source index could not be counted' if owed.inputs is None
+                  else f'{owed.inputs} texts remain; {owed.retrying} waiting to retry')
+        term.step('info', 'Classifier labels', detail=detail, stream=sys.stdout)
+    except StoreNotProvisionedError:
+        return
+    except Exception as exc:  # noqa: BLE001 -- an observation cannot revoke the committed update
+        term.step('warn', 'Labeling progress unavailable', detail=str(exc),
+                  fix='daecore status', stream=sys.stderr)
+
+
 __all__ = [
     'BATCH_INPUTS',
     'Batch',
@@ -553,4 +590,5 @@ __all__ = [
     'LabelingUnavailable',
     'Owed',
     'labeling_lease',
+    'report_labeling',
 ]

@@ -51,6 +51,7 @@ class DaemonStatus:
     device: str | None = None
     uptime_sec: float | None = None
     rss_bytes: int | None = None
+    labeling: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,8 +121,11 @@ class SystemStatusSnapshot:
     schema_version = STATUS_SCHEMA_VERSION
 
     def as_dict(self) -> dict[str, Any]:
+        daemon = asdict(self.daemon)
+        if daemon['labeling'] is None:
+            daemon.pop('labeling')
         return {
-            "daemon": asdict(self.daemon),
+            "daemon": daemon,
             "runtime": asdict(self.runtime),
             "sync": asdict(self.sync),
             "workspace": asdict(self.workspace),
@@ -293,6 +297,7 @@ def build_status_snapshot(
         device=accelerator_raw.get('device') if alive and isinstance(accelerator_raw, dict) else None,
         uptime_sec=daemon_raw.get('uptime_sec') if alive else None,
         rss_bytes=process_memory(daemon_raw.get('pid'), daemon_raw.get('started_at')) if alive else None,
+        labeling=daemon_raw.get('labeling') if alive else None,
     )
 
     from daecore.daemon.sync_policy import SyncPolicyError, read_sync_policy

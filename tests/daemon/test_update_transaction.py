@@ -1205,7 +1205,7 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     # imports on load, a loader it imports when called, and the launcher
     # deeper down that starts GPU model workers.
     loading = ('inference/model_preparation.py', 'inference/model/assets.py', 'inference/roles/embedding.py',
-               'subprocesses.py')
+               'subprocesses.py', 'classifier_installation.py')
     for name in loading:
         edit(name)
         assert update()['model_fingerprint'] != with_dependency, name
@@ -1245,6 +1245,24 @@ def test_an_update_reuses_the_last_model_check_only_while_everything_it_proved_h
     assert json.loads((directory / 'result.json').read_bytes())['status'] == 'failed-restored'
     assert len(prepared) == len(tested) + 5
     assert profile.effective_suspect(profile.active_profile()) is not None
+    # The selected model set invalidates proof; a new worker generation alone does not.
+    from daecore.classifier_installation import publish_installation
+
+    reranker[0] = 'ready'
+    before_choice = update()['model_fingerprint']
+    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        publish_installation(False)
+    absent_choice = update()['model_fingerprint']
+    assert absent_choice != before_choice
+    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        publish_installation(True)
+    installed_choice = update()['model_fingerprint']
+    assert installed_choice != absent_choice
+    with operation_scope('daecore.cli.update', initiator=Initiator.CLI):
+        publish_installation(True)
+    count_before = len(prepared)
+    assert update()['model_fingerprint'] == installed_choice
+    assert len(prepared) == count_before
 
 
 def test_the_model_fingerprint_covers_every_package_the_inference_code_imports():

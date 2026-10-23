@@ -162,7 +162,7 @@ def test_reranker_claims_the_selected_realization_after_staging(
 
 
 def test_failed_ownership_publication_degrades_prepare_and_skips_collection(
-    models_home, monkeypatch,
+    models_home, monkeypatch, configuration_authority,
 ) -> None:
     config = SimpleNamespace(
         embedder_model="daecore/embeddinggemma-300m-memory-ft-v2",
@@ -394,3 +394,53 @@ def test_read_only_model_home_never_reports_an_unprovable_active_stage(
     )
 
     assert assets_mod.model_stage_in_progress(destination) is False
+
+
+@pytest.mark.parametrize('other_owner', ['none', 'rollback', 'another-home'])
+def test_classifier_removal_collects_only_unprotected_family(models_home, monkeypatch, tmp_path, other_owner):
+    from daecore.inference.model.cache import release_runtime_bundle_family
+
+    classifier = _bundle('classifier', _REV_A, b'classifier')
+    core = _bundle('core', _REV_B, b'core')
+    unused = _bundle('unrelated', _REV_A, b'unrelated')
+    for bundle, content in ((classifier, b'classifier'), (core, b'core'), (unused, b'unrelated')):
+        monkeypatch.setattr('huggingface_hub.hf_hub_download', _download(content))
+        stage_managed_bundle(bundle, quiet=True)
+    current = tmp_path / 'runtime-current'
+    current.mkdir()
+    record_runtime_lease((classifier, core), runtime_path=current)
+    rollback = None
+    if other_owner != 'none':
+        owner = tmp_path / other_owner
+        owner.mkdir()
+        record_runtime_lease((classifier,), runtime_path=owner)
+        rollback = owner if other_owner == 'rollback' else None
+    protect_runtimes(monkeypatch, current, rollback)
+
+    assert release_runtime_bundle_family('classifier', runtime_path=current)
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, grace_seconds=0,
+                                 only_bundles=frozenset({'classifier'}))
+    assert not report.errors and not report.blockers
+    assert classifier.dir().exists() is (other_owner != 'none')
+    assert core.dir().exists() and unused.dir().exists()
+    assert blob_path(hashlib.sha256(b'unrelated').hexdigest()).exists()
+    assert blob_path(hashlib.sha256(b'classifier').hexdigest()).exists() is (other_owner != 'none')
+
+
+def test_classifier_removal_cannot_release_an_invalid_runtime_lease(models_home, monkeypatch, tmp_path):
+    from daecore.inference.model.cache import release_runtime_bundle_family
+
+    classifier = _bundle('classifier', _REV_A, b'classifier')
+    monkeypatch.setattr('huggingface_hub.hf_hub_download', _download(b'classifier'))
+    stage_managed_bundle(classifier, quiet=True)
+    current = tmp_path / 'runtime'
+    current.mkdir()
+    lease = record_runtime_lease((classifier,), runtime_path=current)
+    lease.write_bytes(b'broken ownership proof')
+    protect_runtimes(monkeypatch, current)
+    assert not release_runtime_bundle_family('classifier')
+    report = collect_model_cache(runtime_targets=lease_runtime_targets, grace_seconds=0,
+                                 only_bundles=frozenset({'classifier'}))
+    assert report.blockers
+    assert classifier.dir().exists()
+    assert lease.read_bytes() == b'broken ownership proof'

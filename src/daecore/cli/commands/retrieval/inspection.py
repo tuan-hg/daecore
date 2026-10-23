@@ -8,6 +8,8 @@ from daecore.evidence_identity import EvidenceIdentityError, abbreviate
 
 
 def _label_lines(item: dict) -> list[str]:
+    if 'classification' not in item:
+        return []
     state = item.get('classification')
     if state == 'unavailable':
         return ['- classification: unavailable (no classifier is staged)']

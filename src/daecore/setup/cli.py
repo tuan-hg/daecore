@@ -159,6 +159,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p.add_argument('--skip', action='append', choices=STEP_NAMES, default=[], metavar='STAGE',
                    help='Skip a setup stage and leave readiness incomplete; repeatable')
+    p.add_argument('--without-classifier', action='store_true',
+                   help='Set up core storage and retrieval without the optional classifier')
     p.add_argument('--confirm-detected', action='store_true',
                    help='Import every newly detected agent-memory source')
     p.add_argument('--force-virtualized-fs', action='store_true',
@@ -197,8 +199,10 @@ def parse_args(argv: list[str] | None = None):
     if args.check and (args.force or args.yes):
         parser.error('--check does not apply changes; omit --force and --yes')
     args.bootstrap = not any((args.accelerator, args.guide, args.check, args.refresh_templates, args.emit_plan))
-    if not args.bootstrap and any((args.skip, args.confirm_detected, args.force_virtualized_fs)):
-        parser.error('--skip, --confirm-detected and --force-virtualized-fs apply only to full setup')
+    if not args.bootstrap and any((args.skip, args.confirm_detected, args.force_virtualized_fs, args.without_classifier)):
+        parser.error('--skip, --confirm-detected, --force-virtualized-fs and --without-classifier apply only to full setup')
+    if args.without_classifier and 'models' in args.skip:
+        parser.error('--without-classifier selects the model set; do not also skip the models stage')
     if (args.accelerator or args.guide) and any((args.emit_plan, args.force, args.refresh_templates, args.check,
                                  args.allow_editable_runtime, args.yes)):
         parser.error('--accelerator and --guide cannot be combined with host setup options')

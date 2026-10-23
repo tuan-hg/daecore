@@ -194,7 +194,12 @@ strict setup and rebuild operations refuse the invalid file.
 
 ### Content roles are missing or pending
 
-Role labels, such as decision or procedure, are added in the background after
+The passage classifier is optional. When it is absent, tools omit role fields
+and filters. Install it with `daecore update --models --classifier install`.
+`daecore status` shows the installed models and background labeling progress;
+Doctor reports failed labeling or inputs waiting to retry.
+
+When installed, role labels, such as decision or procedure, are added in the background after
 text is saved, imported or indexed. A restore or a classifier upgrade makes
 existing text owed again. Until labeling reaches a text, inspection reports its
 classification as `pending` and role filters do not match it. Run

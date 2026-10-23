@@ -581,6 +581,44 @@ def _protection_state(runtime_targets: RuntimeTargets) -> tuple[set[Path], tuple
     return protected, tuple(blockers)
 
 
+def _clear_lease_absence(target: Path) -> None:
+    absence = _absence_path(target)
+    try:
+        absence.unlink(missing_ok=True)
+    except OSError as exc:
+        raise RuntimeError(f'could not clear stale model-runtime absence record: {absence}') from exc
+
+
+def _publish_runtime_lease(subject: Path, rows: list[dict[str, str]]) -> Path:
+    """Publish under the cache guard shared by lease changes and collection."""
+    from daecore import __version__
+
+    target = _lease_path(subject)
+    payload = _self_seal({
+        'schema': _LEASE_SCHEMA, 'runtime_path': str(subject),
+        'runtime_version': str(__version__), 'recorded_at': time.time(), 'bundles': rows,
+    })
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _clear_lease_absence(target)
+    if not atomic_write_bytes(target, _canonical_bytes(payload)):
+        raise RuntimeError(f'could not publish model runtime lease: {target}')
+    return target
+
+
+def release_runtime_bundle_family(bundle: str, *, runtime_path: Path | str | None = None) -> bool:
+    """Release only this runtime's selected model family, preserving all other owners."""
+    subject = _runtime_path(runtime_path)
+    with _cache_guard():
+        existing = _read_lease(subject)
+        if existing is None:
+            return False
+        retained = [{'path': _managed_relative(path), 'manifest_sha256': manifest}
+                    for path, manifest in existing if path.parent.name != bundle]
+        if len(retained) != len(existing):
+            _publish_runtime_lease(subject, retained)
+    return True
+
+
 def record_runtime_lease(
     bundles,
     *,
@@ -595,7 +633,6 @@ def record_runtime_lease(
     runtime's prior valid lease so a transient provider or probe fault cannot
     make the collector delete bytes the running process may still serve.
     """
-    from daecore import __version__
     from daecore.inference.model.assets import bundle_ready
 
     subject = _runtime_path(runtime_path)
@@ -633,29 +670,12 @@ def record_runtime_lease(
             {"path": path, "manifest_sha256": rows_by_path[path]}
             for path in sorted(rows_by_path)
         ]
-        payload = _self_seal(
-            {
-                "schema": _LEASE_SCHEMA,
-                "runtime_path": str(subject),
-                "runtime_version": str(__version__),
-                "recorded_at": time.time(),
-                "bundles": rows,
-            }
-        )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        absence = _absence_path(target)
-        try:
-            absence.unlink(missing_ok=True)
-        except OSError as exc:
-            raise RuntimeError(
-                f"could not clear stale model-runtime absence record: {absence}"
-            ) from exc
         if existing is not None and {
             _managed_relative(path): manifest for path, manifest in existing
         } == rows_by_path:
+            _clear_lease_absence(target)
             return target
-        if not atomic_write_bytes(target, _canonical_bytes(payload)):
-            raise RuntimeError(f"could not publish model runtime lease: {target}")
+        _publish_runtime_lease(subject, rows)
     return target
 
 
@@ -983,6 +1003,7 @@ def collect_model_cache(
     runtime_targets: RuntimeTargets,
     now: float | None = None,
     grace_seconds: float = MODEL_CACHE_GRACE_SECONDS,
+    only_bundles: frozenset[str] | None = None,
 ) -> CacheCollectionReport:
     """Collect safely unreferenced model bundles, scratch, and shared blobs.
 
@@ -1009,6 +1030,7 @@ def collect_model_cache(
     bundle_bytes = staging_bytes = blob_bytes = lease_bytes = 0
     report_blockers: list[str] = []
     errors: list[str] = []
+    released_digests: set[str] = set()
 
     # Lease publication and complete-bundle removal share this guard. Prove
     # ownership once, then delete under that same snapshot; no lease can land
@@ -1034,7 +1056,7 @@ def collect_model_cache(
         ) = _reconcile_absent_leases(
             lease_files,
             now=current_time,
-            grace=grace_seconds,
+            grace=MODEL_CACHE_GRACE_SECONDS if only_bundles is not None else grace_seconds,
         )
         deleted_leases += lease_deleted
         lease_bytes += lease_removed
@@ -1044,6 +1066,8 @@ def collect_model_cache(
         protected, ownership_blockers = _protection_state(runtime_targets)
         report_blockers.extend(ownership_blockers)
         for residue in gc_dirs:
+            if only_bundles is not None and residue.parent.name not in only_bundles:
+                continue
             if not _old_enough(residue, current_time, grace_seconds):
                 continue
             try:
@@ -1063,6 +1087,8 @@ def collect_model_cache(
                 errors.append(f"{residue}: {exception_text.reason(exc)}")
         if not ownership_blockers and not absence_blockers:
             for path in bundle_dirs:
+                if only_bundles is not None and path.parent.name not in only_bundles:
+                    continue
                 record = _bundle_record(path)
                 if path.resolve() in protected:
                     continue
@@ -1077,6 +1103,8 @@ def collect_model_cache(
                         )
                     deleted_bundles += 1
                     bundle_bytes += removed
+                    if record is not None:
+                        released_digests.update(artifact.sha256 for artifact in record.artifacts)
                     _append_audit(
                         "model_bundle",
                         path,
@@ -1095,6 +1123,8 @@ def collect_model_cache(
         errors.append(str(exc))
         staging_dirs = []
     for staging, destination in staging_dirs:
+        if only_bundles is not None and destination.parent.name not in only_bundles:
+            continue
         if not _old_enough(staging, current_time, grace_seconds):
             continue
         try:
@@ -1141,12 +1171,13 @@ def collect_model_cache(
         candidates = [
             ("blob", path, path.name)
             for path in iter_blob_paths()
-            if path.name not in referenced
+            if path.name not in referenced and (only_bundles is None or path.name in released_digests)
         ]
         candidates.extend(
             ("residue", path, digest)
             for path, digest in iter_blob_residue_paths()
             if _old_enough(path, current_time, grace_seconds)
+            and (only_bundles is None or digest in released_digests)
         )
     except (ModelCacheScanError, OSError) as exc:
         message = f"model blob store could not be read: {exc}"
@@ -1217,4 +1248,5 @@ __all__ = [
     "inspect_model_cache",
     "record_runtime_bundle",
     "record_runtime_lease",
+    "release_runtime_bundle_family",
 ]

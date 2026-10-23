@@ -1,11 +1,17 @@
 """HTTP health reports which models are actually resident."""
 from types import SimpleNamespace
 
+import pytest
+
 from daecore.server import lifecycle, model_residency
 from tests._helpers.serving_index import create_index
 
 
-def test_health_distinguishes_open_resources_from_completed_recall_warmup(health, monkeypatch):
+@pytest.mark.parametrize('installed', [False, True])
+def test_health_distinguishes_open_resources_from_completed_recall_warmup(health, monkeypatch, configuration_authority, installed):
+    from daecore.classifier_installation import publish_installation
+
+    publish_installation(installed)
     from daecore.inference import profile, providers
     from daecore.inference.model import assets, registry
     from daecore.inference.roles import classifier, lora_reranker
@@ -55,4 +61,7 @@ def test_health_distinguishes_open_resources_from_completed_recall_warmup(health
         'embedder': True, 'reranker': True, 'searcher': True,
     }
     # Recall warm-up never loads the classifier; only the labeler holds it.
-    assert warmed['model_residency']['classifier'] is False
+    if installed:
+        assert warmed['model_residency']['classifier'] is False
+    else:
+        assert 'classifier' not in warmed['model_residency']

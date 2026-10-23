@@ -36,7 +36,7 @@ def inspect(
     include: Annotated[Sequence[InspectSection], Field(description=(
         'Distinct section names, [] for none; sections left out are listed in more. Memory: events (this page\'s '
         'projected history, total and continuation); delivered_queries (recent completed response deliveries, '
-        'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels, declarations and '
+        'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and '
         'classifier identities); lineage (revision references with each predecessor\'s active notes, correction, '
         'authors and archived notes); '
         'lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '

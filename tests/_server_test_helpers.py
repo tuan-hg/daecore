@@ -21,7 +21,9 @@ def configured_server(toml_text: str, *, live_reindex=None):
     for a test by pinning the daemon configuration, as daemon boot does.
     """
     from dataclasses import replace
+    from types import SimpleNamespace
 
+    from daecore.agent_use.features import AgentFeatures
     from daecore.config import pin_daemon_config, resolve_daemon_authority
     from daecore.server import application
     from daecore.server.lifecycle import get_context
@@ -42,7 +44,8 @@ def configured_server(toml_text: str, *, live_reindex=None):
     if live_reindex is not None:
         pin_daemon_config(replace(resolve_daemon_authority()[0], live_reindex=live_reindex))
     get_context().config()
-    return application, str(authority_path)
+    return SimpleNamespace(mcp=application.create_application(AgentFeatures(classifier_installed=True)),
+                           MCP_INSTRUCTIONS_MAX_BYTES=application.MCP_INSTRUCTIONS_MAX_BYTES), str(authority_path)
 
 
 _BASIC_TOML = (

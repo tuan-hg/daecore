@@ -10,6 +10,13 @@ from daecore.inference.roles import classifier, classifier_artifacts
 from tests._helpers.classifier_artifacts import write_gliclass_artifact
 
 
+@pytest.fixture(autouse=True)
+def installed_classifier(configuration_authority):
+    from daecore.classifier_installation import publish_installation
+
+    publish_installation(True)
+
+
 @pytest.mark.parametrize('changed', ['tokenizer.json', 'model.onnx', 'strict_threshold'])
 def test_a_valid_changed_serving_contract_cannot_reuse_labels(tmp_path, monkeypatch, changed):
     metadata = write_gliclass_artifact(tmp_path)

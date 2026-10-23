@@ -14,7 +14,10 @@ PAGE = ROOT / 'docs' / 'reference' / 'mcp-tools.md'
 
 
 def registered_tools():
-    from daecore.server.application import mcp
+    from daecore.agent_use.features import AgentFeatures
+    from daecore.server.application import create_application
+
+    mcp = create_application(AgentFeatures(classifier_installed=True))
 
     return asyncio.run(mcp.list_tools())
 
@@ -27,6 +30,9 @@ def render(tools=None) -> str:
         'Do not edit by hand.', '',
         'Each entry preserves the description and complete input schema served in the tool list. '
         'See [first use](../quickstart.md) to connect your agent.', '',
+        'This reference shows the classifier-installed surface. Without the optional classifier, '
+        'tools omit focus, facet filters and groupings, score sections and classifier fields. '
+        'Read the connected server\'s tool list for its current schema.', '',
         '**Tools:** ' + ' · '.join(f'[`{tool.name}`](#{tool.name})' for tool in tools), '',
     ]
     for tool in tools:

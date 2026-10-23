@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 from daecore.agent_use.constitution import render_constitution
+from daecore.agent_use.features import INSTALLED_FEATURES, AgentFeatures
 from daecore.config import SetupConfig
 from daecore.paths import relay_script_path
 from daecore.relay_support.startup import find_executable
@@ -38,6 +39,7 @@ class RenderParams:
     mcp_command: str
     mcp_json_args: str
     daecore_command: str
+    features: AgentFeatures = INSTALLED_FEATURES
 
     @cached_property
     def _mapping(self) -> dict[str, str]:
@@ -78,6 +80,7 @@ def build_render_params(
     daecore_version: str,
     daemon_port: int = SetupConfig.daemon_port,
     codex_approval_mode: str = SetupConfig.codex_approval_mode,
+    features: AgentFeatures | None = None,
 ) -> RenderParams:
     """Resolve render-time parameters from runtime + caller-provided values.
 
@@ -86,6 +89,9 @@ def build_render_params(
     rendered into every Daecore tool block in the Codex config.toml
     template. Omitted values use `SetupConfig`'s catalogue defaults.
     """
+    from daecore.classifier_installation import installed
+
+    features = features if features is not None else AgentFeatures(classifier_installed=installed())
     python = _mcp_python_executable(sys.executable)
     mcp_command, mcp_args = _mcp_invocation(python)
     mcp_json_args = _args_literal(mcp_args)
@@ -96,6 +102,7 @@ def build_render_params(
         mcp_command=mcp_command,
         mcp_json_args=mcp_json_args,
         daecore_command=_daecore_cli_command(),
+        features=features,
     )
 
 
@@ -418,6 +425,13 @@ def render(template: str, params: RenderParams) -> str:
 
     def repl(match: re.Match[str]) -> str:
         name = match.group('name')
+        if name == 'agent_capability_summary':
+            from daecore.agent_use.capabilities import (
+                build_adoption_snapshot,
+                render_compact_capability_summary,
+            )
+
+            return render_compact_capability_summary(build_adoption_snapshot(features=params.features))
         if name not in mapping:
             return match.group(0)  # leave unknown placeholders intact
         return mapping[name]

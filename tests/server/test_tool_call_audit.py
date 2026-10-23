@@ -47,7 +47,7 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
     calls: list[tuple[str, str, str | None]] = []
 
     async def session():
-        async with Client(application.mcp, read_timeout_seconds=60,
+        async with Client(application.create_application(application.AgentFeatures(classifier_installed=True)), read_timeout_seconds=60,
                           client_info=Implementation(name='Audit Agent', version='1')) as client:
             async def call(name: str, **arguments) -> dict:
                 result = await client.call_tool(name, arguments)
@@ -132,7 +132,7 @@ def test_a_codex_write_records_the_model_its_call_carried(world):  # noqa: F811 
     before = reported()
 
     async def session():
-        async with Client(application.mcp, read_timeout_seconds=60,
+        async with Client(application.create_application(application.AgentFeatures(classifier_installed=True)), read_timeout_seconds=60,
                           client_info=Implementation(name='codex-mcp-client', version='0.160.1')) as client:
             written = await client.call_tool('remember', {'content': 'Codex settled the cache start time.', 'model': None},
                                              meta={'callId': 'exec-1', 'x-codex-turn-metadata': {
@@ -176,7 +176,7 @@ def test_a_write_that_fails_after_attribution_keeps_its_source(world, monkeypatc
     before = health_windows()['write_attribution']['by_client'].get('codex-mcp-client', {}).get('host_reported', 0)
 
     async def session():
-        async with Client(application.mcp, read_timeout_seconds=60,
+        async with Client(application.create_application(application.AgentFeatures(classifier_installed=True)), read_timeout_seconds=60,
                           client_info=Implementation(name='codex-mcp-client', version='0.160.1')) as client:
             result = await client.call_tool('remember', {'content': 'A write whose outcome is lost.', 'model': None},
                                             meta={'callId': 'exec-2', 'x-codex-turn-metadata': {
@@ -211,7 +211,7 @@ async def main():
             return len(line)
         async def flush(self):
             await outgoing.send(self.frame)
-    task = asyncio.create_task(serve_stdio(application.mcp, stdin=Input(), stdout=Output()))
+    task = asyncio.create_task(serve_stdio(application.create_application(application.AgentFeatures(classifier_installed=True)), stdin=Input(), stdout=Output()))
     state = _RelayState()
     async def send(frame):
         if PROTOCOL == '2026-07-28':

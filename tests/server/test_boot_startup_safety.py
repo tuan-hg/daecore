@@ -240,7 +240,7 @@ def test_model_open_never_retries_staging_after_read_only_refusal(monkeypatch):
 
 
 @pytest.mark.parametrize('disabled', [False, True])
-def test_background_drift_capture_has_real_publication_authority(tmp_path, monkeypatch, capsys, disabled):
+def test_background_drift_capture_has_real_publication_authority(tmp_path, monkeypatch, capsys, disabled, configuration_authority):
     from types import SimpleNamespace
 
     from daecore import reconcile
@@ -248,10 +248,14 @@ def test_background_drift_capture_has_real_publication_authority(tmp_path, monke
     from daecore.enablement import sentinel_path
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    from daecore.classifier_installation import publish_installation
     from daecore.config import ResourcesConfig
 
+    # Isolate drift publication from the separate absent-classifier recovery gate.
+    publish_installation(True)
+
     monkeypatch.setattr(serving_context(), 'config', lambda: SimpleNamespace(
-        repo_root=tmp_path, index_path=tmp_path / 'index.enc', resources=ResourcesConfig(),
+        repo_root=tmp_path, index_path=tmp_path / 'index.enc', memory_root=tmp_path / 'memory', resources=ResourcesConfig(),
     ))
     monkeypatch.setattr('daecore.daemon.runtime.detect_seed_drift', lambda _env: None)
     monkeypatch.setattr(reconcile, 'eligible_rules', lambda _config: reconcile.RECONCILE_RULES)
@@ -282,3 +286,15 @@ def test_background_drift_capture_has_real_publication_authority(tmp_path, monke
         assert snapshot is not None, capsys.readouterr().err
         assert snapshot.source == 'daemon'
         assert snapshot.axes == {'schema_version': '23', 'embedder_fingerprint': 'gemma'}
+
+
+
+def test_absent_classifier_recovery_refuses_disabled_content_startup(monkeypatch):
+    from daecore.enablement import sentinel_path
+
+    serving = isolated_content_plane(monkeypatch)
+    sentinel_path(scope='user').parent.mkdir(parents=True, exist_ok=True)
+    sentinel_path(scope='user').write_text('disabled', encoding='utf-8')
+    monkeypatch.setattr(serving, 'run_background', lambda *_a: pytest.fail('blocked startup launched content work'))
+    with pytest.raises(RuntimeError, match='classifier installation recovery'):
+        server_boot.common_boot(start_lifecycle_services=False)

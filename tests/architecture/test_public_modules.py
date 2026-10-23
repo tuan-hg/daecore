@@ -85,6 +85,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.pidfile',
         'daecore.daemon.process_control',
         'daecore.daemon.profile_setup',
+        'daecore.daemon.classifier_setup',
         'daecore.daemon.quiescence',
         'daecore.daemon.recovery',
         'daecore.daemon.refresh_recovery',

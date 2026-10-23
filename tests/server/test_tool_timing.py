@@ -15,7 +15,6 @@ from tests._helpers.replies import run_tool_inline
 def test_request_clock_includes_prewait_scheduling_and_tool_work(monkeypatch, name, readiness):
     clock = [100.0]
     monkeypatch.setattr(tool_runtime.time, 'perf_counter', lambda: clock[0])
-    monkeypatch.setattr(tool_requests, '_CONTENT_READINESS_TOOLS', {'recall'})
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     monkeypatch.setattr(tool_runtime, 'run_mcp_tool', run_tool_inline)
     # This measures the request clock around a controlled handler; registered
@@ -43,7 +42,7 @@ def test_request_clock_includes_prewait_scheduling_and_tool_work(monkeypatch, na
         return operation()
 
     arguments = {'recall': {'query': 'q'}, 'remember': {'content': 'x', 'model': None}}[name]
-    result = asyncio.run(tool_requests.ToolRequestMiddleware()(
+    result = asyncio.run(tool_requests.ToolRequestMiddleware(tool_requests.ToolArguments(content_readiness=frozenset({'recall'})))(
         SimpleNamespace(method='tools/call', params={'name': name, 'arguments': arguments}), invoke,
     ))
     expected = (7 if readiness else 0) + 5 + 3

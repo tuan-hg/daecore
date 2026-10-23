@@ -39,7 +39,7 @@ def test_accelerated_classifier_probes_both_placements_then_classifies_once(
         events.append(('load', providers))
         return _Classifier()
 
-    monkeypatch.setattr('daecore.inference.roles.classifier.load_default', load)
+    monkeypatch.setattr('daecore.inference.roles.classifier.load_for_preparation', load)
 
     prepare_mod.prepare_classifier()
 

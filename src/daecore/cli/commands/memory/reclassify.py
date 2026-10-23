@@ -72,6 +72,12 @@ def cmd_reclassify(args) -> int:
         return exit_codes.FAILED
 
     try:
+        from daecore.classifier_installation import installed
+
+        if not installed():
+            return refuse('Classifier is not installed',
+                          LabelingUnavailable('run daecore update --models --classifier install'),
+                          'reclassify.unavailable')
         config = load_config()
         from daecore.inference.memory_budget import pin_gpu_reserve_mb
 

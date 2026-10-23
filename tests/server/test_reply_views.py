@@ -73,7 +73,7 @@ def memory_packet(first_recorded=None):
         # One event per page, so the second one needs a continuation.
         patch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 1)
         patch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
-        produced = inspect_evidence(record.id, store=store, now=_AT)
+        produced = inspect_evidence(record.id, store=store, now=_AT, classifier_installed=True)
     payload = {'schema_version': evidence_inspection.INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection',
                'lane': 'owned_memory',
                'record': produced['record'],
