@@ -27,7 +27,7 @@ _DOCTOR_AREA_NAMES = (
     "Host integrations",
     "Recovery",
 )
-_DOCTOR_SCHEMA_VERSION = 7
+_DOCTOR_SCHEMA_VERSION = 8
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _LOWER_HEX_32 = re.compile(r"[0-9a-f]{32}")
 _UPDATE_PROBE = Path(__file__).with_name('update_probe.py')

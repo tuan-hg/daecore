@@ -136,7 +136,6 @@ def _agrees_in_view(conn, *, history):
         ), edge
         revision = bytes(row['target_revision']).hex() if row['target_revision'] is not None else None
         assert revision == (document_input_digest(conn, now.document_id) if now.document_id else None), edge
-        assert (row['stale_since'] is not None) == (row['status'] == 'stale'), edge
 
 
 def _read(conn, entry, visible=None):
@@ -187,7 +186,7 @@ def test_a_changed_workspace_boundary_invalidates_cached_judgments_until_reproje
     view = IndexCitationView(index, ('ws-a',), roots=roots)
     assert view.cached(entry['target_binding'], quote=QUOTE, edge_id=entry['edge_id']) is None
     assert view.read(entry['target_binding'], quote=QUOTE).status == expected
-    write_citation_statuses(index, record.id, [('body', entry)], now=123, citing_scope=None, roots=roots)
+    write_citation_statuses(index, record.id, [('body', entry)], citing_scope=None, roots=roots)
     view = IndexCitationView(index, ('ws-a',), roots=roots)
     assert view.cached(entry['target_binding'], quote=QUOTE, edge_id=entry['edge_id']).status == expected
 
@@ -335,7 +334,7 @@ def test_the_reader_serves_the_row_that_describes_the_citation(index):
     # Judged against another revision of the file it names.
     "UPDATE citation_statuses SET status = 'modified', target_revision = randomblob(32)",
     # Recorded as finding no file, though the cited file is there.
-    "UPDATE citation_statuses SET status = 'stale', stale_since = 1, resolved_document_id = NULL, "
+    "UPDATE citation_statuses SET status = 'stale', resolved_document_id = NULL, "
     'target_revision = NULL, heading = NULL, span_start = NULL, span_end = NULL, heading_entry = NULL',
 ])
 def test_a_row_its_document_has_moved_past_is_judged_again_on_read(index, tamper):
@@ -386,35 +385,13 @@ def test_prefetch_preserves_missing_recited_and_hidden_cache_results(index):
     assert cached(hidden, missing) is NOT_AVAILABLE
 
 
-def test_stale_since_is_the_first_observation_until_the_citation_recovers(index):
-    _write(index, 'docs/deploy.md')
-    record = _citing('Deploys rebuild first.', (_target(), QUOTE))
-    _project(index, record)
-
-    def since():
-        (row,) = _rows(index).values()
-        return row['stale_since']
-
-    assert since() is None
-    _write(index, 'docs/deploy.md', WORDS_GONE)
-    assert since() is not None
-    index.execute('UPDATE citation_statuses SET stale_since = 1000')
-    index.commit()
-    # Judged again while still stale, and the memory projected again: the observation holds.
-    _write(index, 'docs/deploy.md', WORDS_GONE + '\nMore words.\n')
-    assert since() == 1000
-    _project(index, record)
-    assert since() == 1000
-    _write(index, 'docs/deploy.md')
-    assert since() is None
 
 
-def test_an_edited_note_starts_its_own_observation(index):
+def test_an_edited_note_rebinds_its_cached_citation(index):
     _write(index, 'docs/deploy.md', WORDS_GONE)
     note = _note('Checked against the deploy notes.', (_target(), QUOTE))
     record = dataclasses.replace(make_record('Deploys rebuild first.'), metadata={'annotations': [note]})
     _project(index, record)
-    index.execute('UPDATE citation_statuses SET stale_since = 1000')
     index.commit()
     # An edited note is a new version whose citations are new edges.
     revision, content = 'f' * 32, 'Checked again against the deploy notes.'
@@ -424,7 +401,7 @@ def test_an_edited_note_starts_its_own_observation(index):
     _project(index, dataclasses.replace(record, metadata={'annotations': [edited]}))
     (row,) = _rows(index).values()
     assert row['edge_id'] == edited['citations'][0]['edge_id'] != note['citations'][0]['edge_id']
-    assert row['stale_since'] not in (None, 1000)
+    assert row['status'] == 'stale'
 
 
 class _Embedder:
@@ -439,7 +416,7 @@ def _build(conn, records, *, now_epoch):
     )
 
 
-def test_a_full_build_caches_what_live_saves_cache_and_restarts_observations(tmp_path, index):
+def test_a_full_build_caches_what_live_saves_cache(tmp_path, index):
     records = [
         _citing('Deploys rebuild first.', (_target(), QUOTE)),
         _citing('The rollback restores a generation.', (_target(entry=2), None)),
@@ -470,10 +447,7 @@ def test_a_full_build_caches_what_live_saves_cache_and_restarts_observations(tmp
         assert 1 <= len(revision_writes) <= 3, revision_writes
         _agrees(built)
         rows = _rows(built)
-        assert {edge: {**row, 'stale_since': None} for edge, row in rows.items()} == {
-            edge: {**row, 'stale_since': None} for edge, row in live.items() if row['memory_id'] != dropped.id
-        }
-        assert [row['stale_since'] for row in rows.values() if row['status'] == 'stale'] == [12345]
+        assert rows == {edge: row for edge, row in live.items() if row['memory_id'] != dropped.id}
         clear_projected_memory_rows(built)
         assert _rows(built) == {}
 
@@ -522,83 +496,3 @@ def test_each_status_fault_is_reported(index, fault):
             (document_id('ws-a', 'docs/copy.md'), hashlib.sha256(NOTES.encode()).digest()),
         )
     assert STATUS_FAULTS & set(document_integrity_faults(index)) == {fault}
-
-
-def test_the_lasting_stale_count_keeps_first_observations_for_selected_memories(index):
-    import json
-
-    from daecore.storage.index.citation_reading import (
-        lasting_stale_citations,
-        write_citation_statuses,
-    )
-    from tests._helpers.evidence_ids import imp_ref
-
-    _write(index, 'docs/deploy.md')
-    # A file never indexed here, with words of its own: no copy of it moved anywhere.
-    gone = _target('docs/gone.md', f'# Gone\n\n{QUOTE}\n')
-    holders = {}
-
-    def judge(record, now, scope=None, memory_id=None):
-        holders[memory_id or record.id] = scope
-        write_citation_statuses(index, memory_id or record.id, [('body', entry) for entry in record.citations],
-                                now=now, citing_scope=scope)
-
-    def count(since, sources=()):
-        visible = [memory_id for memory_id, scope in holders.items() if scope is None or scope in sources]
-        return lasting_stale_citations(index, since=since,
-                                      selection=('SELECT value AS id FROM json_each(?)', (json.dumps(visible),)),
-                                      admits_scope=lambda _scope: True)
-
-    judge(_citing('Deploys rebuild first.', (gone, QUOTE)), 1_000)
-    judge(_citing('Deploys rebuild the index.', (gone, QUOTE)), 5_000)
-    judge(_citing('Deploys rebuild.', (_target(), QUOTE)), 1_000)
-    judge(_citing('Imported: deploys rebuild.', (gone, QUOTE)), 1_000, 'source-a', imp_ref('source-a'))
-    assert count(2_000) == (1, 3)
-    assert count(2_000, ('source-a',)) == (2, 4)
-    assert count(9_000, ('source-a',)) == (3, 4)
-    # A citation that stays stale keeps its first observation when judged again.
-    stale = _citing('Deploys wait.', (gone, QUOTE))
-    judge(stale, 1_000)
-    judge(dataclasses.replace(stale, citations=[*stale.citations, _cite(stale, _target(), QUOTE)]), 8_000)
-    assert count(2_000) == (2, 5)
-
-
-def test_a_citation_into_a_source_the_reader_may_not_see_is_neither_checked_nor_stale(index):
-    """A visible owned memory cites a mirrored note file of an import source
-    the reader's consent does not admit. Whether that file is present or long
-    gone must not change the counts; once the source is admitted again, the
-    same citation is checked and its stale observation counts."""
-    from daecore.storage.index.citation_reading import (
-        lasting_stale_citations,
-        write_citation_statuses,
-    )
-    from tests._helpers.records import source_id_fixture
-
-    source = source_id_fixture('imported:hidden')
-    path = 'notes/deploy.md'
-    note = CitationTarget(id=document_id(source, path), content='', document=DocumentTarget(
-        scope=source, path=path, outline=outline_document(NOTES, markdown=True),
-        input_digest=hashlib.sha256(NOTES.encode()).hexdigest(), entry=None,
-    ))
-    record = _citing('Deploys rebuild first.', (note, QUOTE))
-
-    def counts(*, admitted):
-        # Far in the future: every stale observation has aged past the window.
-        return lasting_stale_citations(
-            index, since=2**62, selection=('SELECT value AS id FROM json_each(?)', (json.dumps([record.id]),)),
-            admits_scope=lambda scope: scope != source or admitted,
-        )
-
-    write_document(index, IndexedDocument(
-        workspace_id=source, source_path=path, corpus_state='live', origin='imported',
-        input_sha256=hashlib.sha256(NOTES.encode()).hexdigest(), outline=outline_document(NOTES, markdown=True),
-    ))
-    write_citation_statuses(index, record.id, [('body', entry) for entry in record.citations],
-                            now=1_000, citing_scope=None)
-    index.commit()
-    present = (counts(admitted=False), counts(admitted=True))
-    delete_document(index, source, path)
-    index.commit()
-    gone = (counts(admitted=False), counts(admitted=True))
-    assert present[0] == gone[0] == (0, 0)
-    assert (present[1], gone[1]) == ((0, 1), (1, 1))

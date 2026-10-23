@@ -54,6 +54,9 @@ def inspect(
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
     ))] = False,
+    history: Annotated[bool, Field(description=(
+        'With links only: include retired memories and archived sources. Keep unchanged when continuing.'
+    ))] = False,
     workspaces: Annotated[Workspaces, Field(description=(
         'With links only: whose documents count, `current` or null (default: the request\'s own workspace, '
         'which the reply names in `workspace`), `all`, or a list of exact workspace names. Broaden only for a '
@@ -88,8 +91,9 @@ def inspect(
     unknown facts stay absent or null. Check the source when currency matters.
 
     With links: true, instead page through up to 32 connections with citation
-    status and unavailable-target reasons; owned citations carry edge_id and
-    citations_revision for editing. explore_link follows the connections.
+    status and unavailable-target reasons; citations name their body or note
+    owner. history=true admits retired roots and archived sources for this view.
+    explore_link follows the connections.
     stale_id means obtain a current id; similar content is never substituted.
     No lifecycle credit, model or generated summary.
     """
@@ -126,7 +130,9 @@ def inspect(
     if links:
         if include:
             return refused('include does not apply with links: true', 'leave include empty for the link view')
-        return _inspect_links(id, cursor=cursor, workspaces=workspaces, ctx=ctx, started=t0)
+        return _inspect_links(id, cursor=cursor, workspaces=workspaces, history=history, ctx=ctx, started=t0)
+    if history:
+        return refused('history applies only with links: true', 'use links=true to inspect historical connections')
     failure = None
     retryable = False
     extras = None
@@ -201,7 +207,7 @@ def inspect(
     return result
 
 
-def _inspect_links(reference, *, cursor, workspaces, ctx, started):
+def _inspect_links(reference, *, cursor, workspaces, history, ctx, started):
     """One page of the links around one item, or the refusal naming why not."""
     from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
     from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
@@ -229,7 +235,7 @@ def _inspect_links(reference, *, cursor, workspaces, ctx, started):
                 raise LinkReadError('links_unavailable', 'the search index is not available; retry shortly',
                                     retryable=True)
             page = inspect_links(str(reference), cursor=cursor, searcher=searcher,
-                                 store=get_context().memory_store(prepare=False), access=access)
+                                 store=get_context().memory_store(prepare=False), access=access, history=history)
         except LinkReadError as exc:
             retryable = exc.retryable
             restart = exc.code in ('invalid_cursor', 'cursor_stale')

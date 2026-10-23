@@ -192,7 +192,9 @@ def supersede_memory(
     Returns `outcome` `retired` or `replaced`, `correction_id` (the id
     `revert_correction` needs to undo it), `retired` (the target) and, when
     replaced, the new memory's short `id` and its `citations_revision` for
-    update_citations. An identical retry within an hour
+    update_citations. `referrers` shows up to five current citations or mentions
+    of retired targets, with a paging route; a mention alone flags no support.
+    An identical retry within an hour
     replays the committed result (`retry.replayed`); errors and refusals say
     whether to retry or what to fix.
     """
@@ -445,7 +447,8 @@ def merge_memories(
 
     Returns `outcome` `merged`, `correction_id` (what `revert_correction`
     needs), the new memory's short `id` and `citations_revision`, and the
-    `retired` targets. An
+    `retired` targets. `referrers` shows up to five current citations or mentions
+    of those targets, with a paging route. An
     identical retry within an hour replays the committed result
     (`retry.replayed`); errors and refusals say whether to retry or what to
     fix.
@@ -695,7 +698,8 @@ def revert_correction(
     `correction_has_dependents`, naming them in an order that is safe to revert.
 
     Returns `outcome` `reverted`, the `restored` targets, the `retired`
-    replacement if there was one, and `citations_removed`. Reverting an
+    replacement if there was one, `citations_removed`, and bounded `referrers`
+    of a retired replacement. Reverting an
     already reverted correction is refused, except that an identical retry
     within an hour replays the committed result (`retry.replayed`); errors
     and refusals say whether to retry or what to fix.

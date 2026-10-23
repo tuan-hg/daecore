@@ -119,20 +119,20 @@ def frozen_world(monkeypatch):
                         lambda **_kw: pytest.fail('frozen reads constructed a model'))
     monkeypatch.setattr(lora_reranker, 'make_reranker',
                         lambda **_kw: pytest.fail('frozen reads constructed a reranker'))
-    from daecore.storage.index import citation_reading
+    from daecore.memory import citation_upkeep
 
-    health_since = []
-    count_stale = citation_reading.lasting_stale_citations
+    health_reads = []
+    count_support = citation_upkeep.citation_backlog
 
-    def observed(connection, *, since, **kwargs):
-        health_since.append(since)
-        return count_stale(connection, since=since, **kwargs)
+    def observed(*args, **kwargs):
+        health_reads.append(1)
+        return count_support(*args, **kwargs)
 
-    monkeypatch.setattr(citation_reading, 'lasting_stale_citations', observed)
+    monkeypatch.setattr(citation_upkeep, 'citation_backlog', observed)
     capability = FrozenReadCapability('update-test', 'a' * 64, at, at + timedelta(hours=1), 20)
     with FrozenReads.open(serving, capability) as view:
         yield SimpleNamespace(view=view, serving=serving, store=store, searcher=searcher, record=record,
-                              chunk_id=chunk_id, health_since=health_since, at=at, clock=clock, capability=capability,
+                              chunk_id=chunk_id, health_reads=health_reads, at=at, clock=clock, capability=capability,
                               model=model, reranker=reranker, calibration_reader=calibration_reader)
 
 
@@ -509,13 +509,11 @@ def test_an_idle_forget_releases_the_view_without_a_request(frozen_world, monkey
                 break
 
 
-def test_healths_relative_count_uses_the_capture_instant(frozen_world):
-    from daecore.server.tools.admin import STALE_CITATION_DAYS
-
+def test_health_upkeep_uses_the_captured_snapshot(frozen_world):
     world = frozen_world
-    assert world.health_since == [int(world.at.timestamp()) - STALE_CITATION_DAYS * 86_400]
+    assert world.health_reads == [1]
     world.view.call('health')
-    assert len(world.health_since) == 1, 'health reopened live evidence instead of using the captured packet'
+    assert len(world.health_reads) == 1, 'health reopened live evidence instead of using the captured packet'
 
 
 def test_a_frozen_health_report_adds_the_operator_figures_only_on_request(frozen_world):
@@ -528,7 +526,7 @@ def test_a_frozen_health_report_adds_the_operator_figures_only_on_request(frozen
     # One captured report, trimmed to each request: only the figures and the timing differ.
     assert ({key: value for key, value in full.items() if key not in (*TELEMETRY, 'duration_ms')}
             == {key: value for key, value in default.items() if key != 'duration_ms'})
-    assert len(world.health_since) == 1, 'health reopened live evidence instead of using the captured packet'
+    assert len(world.health_reads) == 1, 'health reopened live evidence instead of using the captured packet'
 
 
 @pytest.mark.parametrize('tool', ['browse', 'health'])

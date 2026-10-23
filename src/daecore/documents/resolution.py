@@ -59,6 +59,7 @@ from daecore.documents.links import (
     join_path,
 )
 from daecore.documents.outline import OutlineEntry
+from daecore.evidence_identity import MINIMUM_LOOKUP_LENGTH, parse_lookup
 
 Reason = Literal['not available here', 'ambiguous', 'web address']
 Match = Literal['exact', 'fallback']
@@ -92,6 +93,9 @@ class LinkView(Protocol):
 
     def selected(self) -> Sequence[str]:
         """The selected workspaces, in a fixed order."""
+
+    def resolve_id(self, reference: str) -> Resolution:
+        """Resolve a written id among eligible evidence, without redirects."""
 
     def document(self, workspace_id: str, path: str) -> VisibleDocument | None:
         """The visible document at a workspace-relative path."""
@@ -308,6 +312,8 @@ def resolve_link(
     """Resolve one written link for one reader."""
     if link.kind == 'prose' and not prose_paths:
         return _UNCOUNTED
+    if link.target_kind == 'id':
+        return view.resolve_id(link.target)
     if link.target_kind == 'address':
         return _WEB_ADDRESS
     documents = _documents(link, source, view)
@@ -338,6 +344,15 @@ def resolve_link(
 # it is shown, and incoming links therefore always agree with outgoing ones.
 
 
+def id_keys(reference: str) -> tuple[str, ...]:
+    """One candidate bucket shared by every supported spelling of a target.
+
+    Forward resolution still checks the whole written id and ambiguity.
+    """
+    parsed = parse_lookup(reference)
+    return (f'id\t{parsed.kind.prefix}{parsed.body[:MINIMUM_LOOKUP_LENGTH]}',)
+
+
 def fold_path(path: str) -> str:
     """A path as a case-folding filesystem compares it. A character whose lower
     case is longer stays as written, so every offset is the written one."""
@@ -354,6 +369,8 @@ def _key_path(path: str) -> str:
 def link_keys(link: WrittenLink, source: LinkSource) -> tuple[str, ...]:
     """The keys of every place one written link could land."""
     kind = link.target_kind
+    if kind == 'id':
+        return id_keys(link.target)
     if kind == 'address':
         return ()
     if kind == 'absolute':
@@ -415,7 +432,7 @@ def incoming_keys(document: VisibleDocument, roots: Mapping[str, str], *, fold_c
             for workspace, other in roots.items() if workspace != document.workspace_id
             for absolute in absolutes
         )
-    keys = dict.fromkeys(f'abs\t{fold_path(absolute)}' for absolute in absolutes)
+    keys = dict.fromkeys((*id_keys(document.id), *(f'abs\t{fold_path(absolute)}' for absolute in absolutes)))
     for workspace, path in places:
         keys[f'rel\t{workspace}\t{fold_path(path)}'] = None
         if not _climbs(path):
@@ -441,6 +458,7 @@ __all__ = [
     'VisibleDocument',
     'fold_path',
     'incoming_keys',
+    'id_keys',
     'link_keys',
     'resolve_fragment',
     'resolve_link',

@@ -30,7 +30,7 @@ def test_full_result_keeps_health_separate_from_completion(monkeypatch, capsys, 
     payload = json.loads(capsys.readouterr().out)
     # The result as the run returned it, its times shown in the machine's calendar.
     assert payload == time_utils.shown_times(result.as_dict(), DOCTOR_TIMES, time_utils.calendar())
-    assert payload['schema_version'] == 7
+    assert payload['schema_version'] == 8
     assert 'tier' not in payload
     assert payload['completed'] and payload['evidence_persisted']
     assert len(payload['areas']) == 9

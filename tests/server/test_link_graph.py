@@ -461,7 +461,8 @@ def test_roots_by_path_heading_and_passage(world, store):
     chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * DIMENSIONS, now_epoch=0)
     conn.commit()
     (passage,) = [str(row[0]) for row in conn.execute('SELECT id FROM chunks WHERE memory_id IS NULL')]
-    assert graph.root(passage) == (_doc('docs/guide.md', 'Guide', 'Usage'), 'document')
+    # A passage keeps its own identity, even when another passage shares its heading.
+    assert graph.root(passage) == (passage, 'document')
     _write(conn, 'docs/guide.md', GUIDE, workspace=OTHER)
     both = IndexGraph(
         conn=conn, store=store, request=WalkRequest('x', workspaces=(WS, OTHER)), roots=ROOTS,

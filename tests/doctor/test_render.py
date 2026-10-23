@@ -14,6 +14,28 @@ class _Tty(io.StringIO):
         return True
 
 
+def test_citation_upkeep_warns_without_changing_the_operational_verdict():
+    from dataclasses import replace
+
+    from daecore import term
+    from daecore.doctor.contracts import DoctorVerdict
+    from daecore.doctor.render import TITLE, render_human
+    from tests._helpers.doctor import doctor_result
+
+    sealed = doctor_result()
+    counts = {'needs_rechecking': 3, 'gone': 1, 'changed': 1, 'moved': 1,
+              'pending': 2, 'current': 4, 'checked': 7}
+    result = replace(sealed, citations=counts)
+    stream = io.StringIO()
+    with term.lifecycle(TITLE, stream=stream) as rail:
+        render_human(result, rail=rail, stream=stream)
+    assert '3 need rechecking' in stream.getvalue()
+    assert '2 pending evaluation' in stream.getvalue()
+    assert result.verdict is DoctorVerdict.PASS
+    assert result.scan is sealed.scan and result.areas is sealed.areas
+    assert result.as_dict()['citations'] == counts
+
+
 def test_the_loader_names_each_phase_and_check_and_the_size_it_reads() -> None:
     from types import SimpleNamespace
 

@@ -81,15 +81,14 @@ def remember(
     any cut. Cite what a point rests on (files, headings, passages, memories)
     so a later change reaches this memory.
 
-    Returns `outcome` `created` or `reaffirmed`, the short `id`,
-    `citations_revision` for update_citations, and `notices` only when
-    something needs attention. A new memory lists up to three `neighbors`,
-    the closest current memories: candidates to compare, never detected
-    duplicates; correct one whose claim this changes.
-    A `similar_memory` notice marks a nearly identical one; it never merges
-    claims. An identical retry within an hour replays the committed result
-    (`retry.replayed`); errors and refusals say whether to retry or what to
-    fix.
+    Returns `outcome` `created` or `reaffirmed`, short `id` and
+    `citations_revision`. `outgoing` shows up to five citations and written
+    links, with `more` and an inspection route; id mentions are not evidence.
+    A new memory lists up to three `neighbors` to compare, never detected
+    duplicates. `similar_memory` marks a nearly identical one without merging.
+    `notices` report attention needed. An identical retry within an hour
+    replays the commit (`retry.replayed`) with current link visibility.
+    Errors and refusals say whether to retry or what to fix.
     """
 
     from daecore.memory.action_preflight import (

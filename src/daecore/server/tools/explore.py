@@ -99,8 +99,8 @@ def explore_link(
     `depth`, exact `content` (`shortened` when cut), `via` (the ids from
     the root) and `links` (the hop that reached it): a discovery path, not
     every relationship among the items. A file shows its `file` path; a
-    `corp_` root resolves to its heading or file, and only a records file
-    keeps the exact `passage`. A citation carries its `status` (`current`,
+    `corp_` item keeps its exact passage id and text, even when passages share
+    a heading. A citation carries its `status` (`current`,
     `modified` or `stale`, against the indexed source or a memory's current
     revision) and `moved_to` when its file probably moved.
 

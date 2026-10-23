@@ -43,10 +43,11 @@ from daecore.document_formats import PARSER_DOCUMENT_SUFFIXES
 from daecore.documents._html import html_fragment
 from daecore.documents._markdown import markdown, mask_front_matter
 from daecore.documents.text import TextPositions
+from daecore.evidence_identity import CANONICAL_BODY_LENGTH, MINIMUM_LOOKUP_LENGTH
 
 LinkForm = Literal['explicit', 'mention']
-LinkKind = Literal['markdown', 'html', 'wiki', 'code', 'prose', 'section']
-TargetKind = Literal['self', 'path', 'rooted', 'absolute', 'name', 'address']
+LinkKind = Literal['markdown', 'html', 'wiki', 'code', 'prose', 'section', 'id']
+TargetKind = Literal['self', 'path', 'rooted', 'absolute', 'name', 'address', 'id']
 
 PROSE_PATHS_QUALIFIED = False
 """Whether readers follow and count paths written in plain prose. They ship only
@@ -68,6 +69,10 @@ _PROSE_PATH = re.compile(
 _CODE_REJECT = re.compile(r'[\s*?<>|"\'`=,;]|://')
 _LINE_REFERENCE = re.compile(r'(?::\d+(?::\d+)?|#L\d+(?:C\d+)?(?:-L\d+(?:C\d+)?)?)\Z')
 _FILE_NAME = re.compile(r'(?:\A|/)[^/]*[^/.](\.[A-Za-z][A-Za-z0-9]{0,9})\Z')
+_ID_MENTION = re.compile(
+    rf'(?<![\w/\\])(?:mem|imp|corp|doc)_[0-9a-f]{{{MINIMUM_LOOKUP_LENGTH},{CANONICAL_BODY_LENGTH}}}'
+    r'(?![\w/\\]|\.[A-Za-z0-9])',
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -443,7 +448,19 @@ def _escaped(content: str, position: int) -> bool:
     return run % 2 == 1
 
 
-def _text_links(content: str, taken: _Taken, placement, *, markdown_text: bool) -> list[_Found]:
+def _id_links(content: str, taken: _Taken, placement) -> list[_Found]:
+    found = []
+    for match in _ID_MENTION.finditer(content):
+        if taken.overlaps(*match.span()):
+            continue
+        mention = _found(placement, *match.span(), 'mention', 'id', 'id', match.group())
+        if mention is not None:
+            found.append(mention)
+    return found
+
+
+def _text_links(content: str, taken: _Taken, placement, *, markdown_text: bool,
+                id_mentions: bool = False, id_content: str | None = None) -> list[_Found]:
     """Wiki links and prose paths outside other constructs."""
     found: list[_Found] = []
     if markdown_text and '[[' in content:
@@ -472,6 +489,8 @@ def _text_links(content: str, taken: _Taken, placement, *, markdown_text: bool) 
     if '://' in content:
         # A bare web address is not a link, and no prose path starts inside one.
         taken.extend(match.span() for match in _BARE_ADDRESS.finditer(content))
+    if id_mentions:
+        found.extend(_id_links(id_content if id_content is not None else content, taken, placement))
     if '/' not in content and '\\' not in content:
         return found
     for match in _PROSE_PATH.finditer(content):
@@ -485,7 +504,7 @@ def _text_links(content: str, taken: _Taken, placement, *, markdown_text: bool) 
 
 
 def _inline_links(
-    token, text: str, positions: TextPositions, *, cell: tuple[int, int] | None,
+    token, text: str, positions: TextPositions, *, cell: tuple[int, int] | None, id_mentions: bool = False,
 ) -> list[_Found]:
     placement = _Placement(token, text, positions, cell=cell)
     content = token.content
@@ -495,7 +514,13 @@ def _inline_links(
     found: list[_Found] = []
     spans = []
     depth = 0
+    id_content = list(content) if id_mentions else None
     for child in token.children or ():
+        if id_content is not None and child.type in ('em_open', 'em_close', 'strong_open', 'strong_close'):
+            offset = child.meta.get('emphasis_offset')
+            if offset is not None:
+                start = offset - int(child.type == 'strong_open')
+                id_content[start:start + len(child.markup)] = ' ' * len(child.markup)
         span = child.meta.get('span') if child.meta else None
         if child.type == 'link_close':
             depth = max(0, depth - 1)
@@ -519,6 +544,8 @@ def _inline_links(
         elif depth or raw_text.overlaps(span[0], span[0] + 1):
             continue
         elif child.type == 'code_inline':
+            if id_mentions:
+                found.extend(_id_links(content, _Taken([(0, span[0]), (span[1], len(content))]), placement))
             path = code_path(child.content)
             if path is not None:
                 target_kind, target, _ = link_target(path)
@@ -529,7 +556,9 @@ def _inline_links(
             tag = html_tags.get(span[0])
             if tag is not None:
                 found.extend(_html_link(tag, content, placement))
-    found.extend(_text_links(content, _Taken([*spans, *html.raw_text]), placement, markdown_text=True))
+    found.extend(_text_links(content, _Taken([*spans, *html.raw_text]), placement,
+                             markdown_text=True, id_mentions=id_mentions,
+                             id_content=''.join(id_content) if id_content is not None else None))
     return found
 
 
@@ -580,7 +609,8 @@ def _numbered(found: list[_Found], positions: TextPositions, heading_starts: lis
     return tuple(links)
 
 
-def links_from_tokens(tokens, text: str, positions: TextPositions, heading_starts: list[int]) -> tuple[WrittenLink, ...]:
+def links_from_tokens(tokens, text: str, positions: TextPositions, heading_starts: list[int], *,
+                      id_mentions: bool = False) -> tuple[WrittenLink, ...]:
     """The written links of one parsed Markdown text, in text order."""
     found: list[_Found] = []
     in_table = False
@@ -599,13 +629,13 @@ def links_from_tokens(tokens, text: str, positions: TextPositions, heading_start
                 if used[0] < len(cells):
                     cell = cells[used[0]]
                 used[0] += 1
-            found.extend(_inline_links(token, text, positions, cell=cell))
+            found.extend(_inline_links(token, text, positions, cell=cell, id_mentions=id_mentions))
         elif token.type == 'html_block':
             found.extend(_html_block_links(token, text, positions))
     return _numbered(found, positions, heading_starts)
 
 
-def written_links(text: str, *, markdown_text: bool) -> tuple[WrittenLink, ...]:
+def written_links(text: str, *, markdown_text: bool, id_mentions: bool = False) -> tuple[WrittenLink, ...]:
     """The written links of one normalized text, in text order.
 
     Plain text has no link syntax or code, so only its prose paths can count.
@@ -613,9 +643,9 @@ def written_links(text: str, *, markdown_text: bool) -> tuple[WrittenLink, ...]:
     positions = TextPositions(text)
     if markdown_text:
         tokens = markdown().parse(mask_front_matter(text))
-        return links_from_tokens(tokens, text, positions, [])
+        return links_from_tokens(tokens, text, positions, [], id_mentions=id_mentions)
     return _numbered(
-        _text_links(text, _Taken(), _WholeText(text), markdown_text=False), positions, [],
+        _text_links(text, _Taken(), _WholeText(text), markdown_text=False, id_mentions=id_mentions), positions, [],
     )
 
 

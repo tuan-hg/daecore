@@ -159,6 +159,7 @@ PUBLIC_MODULES = {
         'daecore.memory.canonical.store_schema',
         'daecore.memory.citation_lookup',
         'daecore.memory.citation_resolution',
+        'daecore.memory.citation_upkeep',
         'daecore.memory.consent',
         'daecore.memory.correction',
         'daecore.memory.deferred_classification',

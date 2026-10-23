@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import time
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -227,7 +228,12 @@ def run_doctor(
             scratch_capacity=lambda: _scratch_capacity(scratch_root),
             unavailable=provider_set.unavailable, blocker=blocker,
         )
-        return runner.run(progress_factory=progress_factory)
+        result = runner.run(progress_factory=progress_factory)
+        from daecore.assurance_runtime.upkeep import inspect_citation_upkeep
+
+        citations = inspect_citation_upkeep(home, Path(getattr(config, 'index_path', home / 'index.db')), key)
+        return replace(result, citations=citations,
+                       duration_ms=max(0, round((time.monotonic() - started_monotonic) * 1000)))
 
 
 __all__ = ["run_doctor"]

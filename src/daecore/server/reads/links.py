@@ -35,8 +35,6 @@ INSPECTION_CURSOR = 'inspect_links'
 # co-citation shortcut, structure and correction history are walks' business.
 _LISTED = ('cites_out', 'reasons_out', 'links_out', 'passage_links_out', 'cites_in', 'links_in')
 _ROW_DETAIL = ('owner', 'status', 'moved_to', 'archived', 'path', 'form', 'written', 'match', 'path_case_fallback', 'reason')
-# Recall's support flags, worst first.
-SUPPORT = ('gone', 'changed', 'moved')
 
 
 class LinkReadError(RuntimeError):
@@ -211,7 +209,8 @@ def explore_page(
 # -- inspect: the links around one item ---------------------------------------
 
 
-def inspect_links(reference: str, *, cursor: str | None, searcher, store, access: LinkAccess) -> dict[str, Any]:
+def inspect_links(reference: str, *, cursor: str | None, searcher, store, access: LinkAccess,
+                  history: bool = False) -> dict[str, Any]:
     """One page of every link around one item, followed by a walk or not.
 
     Outgoing links come in text order and incoming ones in source order, each
@@ -238,10 +237,10 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
     for attempt in range(2):
         try:
             with link_snapshot(searcher, store, access) as (conn, snapshot):
-                request = WalkRequest(reference, workspaces=access.workspaces)
+                request = WalkRequest(reference, workspaces=access.workspaces, history=history)
                 graph = _graph(conn, snapshot, request, access)
                 exact = graph.resolve_reference(reference, memory_available=store is not None)
-                request_key = digest(['inspect_links', exact, list(access.workspaces)])
+                request_key = digest(['inspect_links', exact, list(access.workspaces), history])
                 if page is not None and page['request'] != request_key:
                     raise LinkReadError(
                         'invalid_cursor', 'the cursor belongs to another item or workspaces; restart without it',
@@ -281,7 +280,11 @@ def _link_rows(graph: IndexGraph, item: str, kind: str, index: int, resume: Any)
         examined += expanded.examined
         for step in expanded.steps:
             for link in step.links:
-                row = _bounded_row(_row(item, link, step.skipped))
+                row = _row(item, link, step.skipped)
+                repair = graph.repair_for(link)
+                if repair is not None:
+                    row['repair'] = repair
+                row = _bounded_row(row)
                 size = len(json.dumps(row, ensure_ascii=False)) + (2 if rows else 0)
                 if rows and (len(rows) >= INSPECTION_LINKS or chars + size > INSPECTION_CHARS):
                     return rows, (index, resume)
@@ -342,7 +345,7 @@ def _row(item: str, link: Link, skipped: str | None) -> dict[str, Any]:
 
 def recall_support(
     references: Sequence[str], *, searcher, get_store: Callable[[], Any], access: LinkAccess,
-) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+) -> tuple[dict[str, dict], dict[str, dict[str, str]]]:
     """Support flags for returned memories, and the connections each returned item has.
 
     A memory is flagged by the worst of its citations the reader may see:
@@ -364,14 +367,15 @@ def recall_support(
     """
     from functools import cache
 
+    from daecore.memory.citation_upkeep import worst_citation_repair
     from daecore.memory.index_projection import current_memory_linkers
     from daecore.memory.records.citations import cites_document, record_citations
-    from daecore.server.reads.browse_links import cited_memories
+    from daecore.server.reads.browse_links import cited_memories, mentioned_memories
     from daecore.storage.index.citation_reading import IndexCitationView
 
     memories = [reference for reference in references if reference.startswith(('mem_', 'imp_'))]
     passages = [reference for reference in references if reference.startswith('corp_')]
-    flags: dict[str, str] = {}
+    flags: dict[str, dict] = {}
     connections: dict[str, dict[str, str]] = {}
 
     def connect(reference: str, kind: str, direction: str) -> None:
@@ -393,12 +397,9 @@ def recall_support(
             selected.append((memory_id, record_citations(record)))
         view.prefetch(entry for _memory, citations in selected for _owner, entry in citations)
         for memory_id, citations in selected:
-            found = [
-                _support(entry, view, record_for, access, cites_document(entry)) for _owner, entry in citations
-            ]
-            worst = min((SUPPORT.index(flag) for flag in found if flag is not None), default=None)
-            if worst is not None:
-                flags[memory_id] = SUPPORT[worst]
+            repair = worst_citation_repair(record_for(memory_id), view, record_for, access.admit)
+            if repair is not None:
+                flags[memory_id] = repair
             if any(_followable(entry, view, record_for, access, cites_document(entry)) for _owner, entry in citations):
                 connect(memory_id, 'cites', 'out')
         if records:
@@ -406,28 +407,11 @@ def recall_support(
                 connect(memory_id, 'cites', 'in')
             for memory_id in sorted(current_memory_linkers(conn, records)):
                 connect(memory_id, 'links_to', 'out')
+            for memory_id in sorted(mentioned_memories(conn, [record.id for record in records], consent=access.consent)):
+                connect(memory_id, 'links_to', 'in')
         for passage in _passages_linking(conn, passages):
             connect(passage, 'links_to', 'out')
     return flags, {reference: connections[reference] for reference in references if reference in connections}
-
-
-def _support(entry: Mapping[str, Any], view, record_for, access: LinkAccess, document: bool) -> str | None:
-    if document:
-        reading = view.cached(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
-        if reading is None or reading.status is None:
-            return None
-        if reading.status == 'stale':
-            return 'gone'
-        if reading.status == 'modified':
-            return 'changed'
-        return 'moved' if reading.moved else None
-    cited = record_for(str(entry['target_id']))
-    if cited is None or not access.admit(cited):
-        return None
-    if not cited.is_current:
-        return 'gone'
-    revision = entry['target_binding']['content_revision']
-    return None if revision == str(cited.correction_revision_identity) else 'changed'
 
 
 def _followable(entry: Mapping[str, Any], view, record_for, access: LinkAccess, document: bool) -> bool:
@@ -494,7 +478,6 @@ def mentions_uncited_files(record, *, workspace_id: str, searcher: Callable[[], 
 __all__ = [
     'INSPECTION_CHARS',
     'INSPECTION_LINKS',
-    'SUPPORT',
     'LinkAccess',
     'LinkReadError',
     'explore_page',

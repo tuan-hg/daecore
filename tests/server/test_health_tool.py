@@ -246,39 +246,39 @@ def test_health_and_index_resource_pin_the_resolved_generation(configured, monke
     assert resource['fusion'] == {'mode': 'rrf', 'rrf_k': 60}
 
 
-def test_health_counts_citations_stale_for_thirty_days_with_the_citations_checked(indexed, monkeypatch):
-    import time
+def _backlog(*, current=0, gone=0, changed=0, moved=0, pending=0):
+    return {'needs_rechecking': gone + changed + moved, 'gone': gone, 'changed': changed,
+            'moved': moved, 'current': current, 'pending': pending,
+            'checked': current + gone + changed + moved}
 
-    assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 0}
+
+def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypatch):
+    assert surfaces()[0]['citations'] == _backlog()
     observed = []
 
-    def count(conn, *, since, selection, admits_scope, roots):
+    def count(store_conn, index_conn, *, scopes, roots, consent):
         assert roots['ws-test'] == (indexed.repo_root / 'workspace').as_posix()
-        # Workspaces are this reader's; an import source is only while consented.
-        assert admits_scope('ws-test') and not admits_scope('src_' + '0' * 32)
-        observed.append(since)
-        return 2, 7
+        assert 'ws-test' in scopes and 'src_' + '0' * 32 not in scopes
+        observed.append((store_conn, index_conn))
+        return _backlog(gone=2, changed=1, moved=1, pending=3, current=3)
 
-    monkeypatch.setattr('daecore.storage.index.citation_reading.lasting_stale_citations', count)
+    monkeypatch.setattr('daecore.memory.citation_upkeep.citation_backlog', count)
     packet, _ = surfaces()
-    assert packet['citations'] == {'stale_for_30_days': 2, 'checked': 7}
-    (since,) = observed
-    # Pin the product's thirty-day threshold independently of its constant.
-    assert abs(since - (time.time() - 30 * 86_400)) < 60
+    assert packet['citations'] == _backlog(gone=2, changed=1, moved=1, pending=3, current=3)
+    assert len(observed) == 1
 
 
 def test_an_unreadable_citation_count_leaves_the_rest_of_health(indexed, monkeypatch):
     def unreadable(*_args, **_kwargs):
         raise RuntimeError('no status cache')
 
-    monkeypatch.setattr('daecore.storage.index.citation_reading.lasting_stale_citations', unreadable)
+    monkeypatch.setattr('daecore.memory.citation_upkeep.citation_backlog', unreadable)
     packet, _ = surfaces()
     assert 'citations' not in packet and packet['readiness']['index'] == 'ready'
 
 
 def test_health_filters_held_citations_before_projection_and_restores_them_on_release(indexed):
     import hashlib
-    import time
 
     from daecore.documents.identity import document_id
     from daecore.documents.outline import outline_document
@@ -312,9 +312,8 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
             ))
             index_projection.project_record(conn, record, [0.25] * 3)
             delete_document(conn, 'ws-test', 'guide.md')
-            conn.execute('UPDATE citation_statuses SET stale_since=?', (int(time.time()) - 31 * 86_400,))
             conn.commit()
-        expected = {'stale_for_30_days': 1, 'checked': 1}
+        expected = _backlog(gone=1)
         assert surfaces()[0]['citations'] == expected
         canonical = store.backend._connection()
         payload = canonical.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0]
@@ -323,7 +322,7 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
                            failure=PayloadFailure('payload_schema_invalid', record.schema_version),
                            current_runtime_identity=identity)
         canonical.commit()
-        assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 0}
+        assert surfaces()[0]['citations'] == _backlog()
         release_hold(canonical, record_id=record.id, raw_hash=payload_sha256(payload), current_runtime_identity=identity)
         canonical.commit()
         assert surfaces()[0]['citations'] == expected
@@ -334,7 +333,6 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
     the source is disconnected, whether that file is present or long gone
     changes nothing health reports; reconnected, the citation counts again."""
     import hashlib
-    import time
     from unittest.mock import patch
 
     from daecore.documents.identity import document_id
@@ -376,7 +374,6 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
                 ))
             else:
                 delete_document(conn, scope, 'notes.md')
-                conn.execute('UPDATE citation_statuses SET stale_since=?', (int(time.time()) - 31 * 86_400,))
             conn.commit()
 
     with closing(MemoryStore(indexed)) as store:
@@ -388,25 +385,24 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
         with closing(connections.open_db(indexed.index_path)) as conn:
             index_projection.project_record(conn, record, [0.25] * 3)
             conn.commit()
-    assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 1}
+    assert surfaces()[0]['citations'] == _backlog(current=1)
     with (patch('daecore.memory.native_import.native_mirror_record_ids', return_value=()),
           patch('daecore.memory.native_import.remove_native_mirror')):
         assert apply_disconnect(plan_disconnect('codex')).reconciled
     present = surfaces()[0]['citations']
     mirror(False)
-    assert present == surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 0}
+    assert present == surfaces()[0]['citations'] == _backlog()
     with patch('daecore.memory.native_import.refresh_native_memory_source', return_value=source):
         apply_connect(plan_connect('codex'))
     # Reconnected before its mirror is rebuilt: the citation is the reader's again, and gone.
-    assert surfaces()[0]['citations'] == {'stale_for_30_days': 1, 'checked': 1}
+    assert surfaces()[0]['citations'] == _backlog(gone=1)
     mirror(True)
-    assert surfaces()[0]['citations'] == {'stale_for_30_days': 0, 'checked': 1}
+    assert surfaces()[0]['citations'] == _backlog(current=1)
 
 
 @pytest.mark.parametrize('access', ['disabled', 'unregistered'])
 def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(indexed, access):
     import hashlib
-    import time
 
     from daecore.documents.identity import document_id
     from daecore.documents.outline import outline_document
@@ -434,19 +430,18 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
             ))
             index_projection.project_record(conn, record, [0.25] * 3)
             conn.commit()
-        assert surfaces()[0]['citations'] == {'checked': 1, 'stale_for_30_days': 0}
+        assert surfaces()[0]['citations'] == _backlog(current=1)
         registry = load_registry()
         hidden = (tuple(replace(entry, disabled=True) for entry in registry.workspaces)
                   if access == 'disabled' else ())
         save_registry(replace(registry, workspaces=hidden))
-        assert surfaces()[0]['citations'] == {'checked': 0, 'stale_for_30_days': 0}
+        assert surfaces()[0]['citations'] == _backlog()
         with closing(connections.open_db(indexed.index_path)) as conn:
             delete_document(conn, 'ws-test', 'guide.md')
-            conn.execute('UPDATE citation_statuses SET stale_since=?', (int(time.time()) - 31 * 86_400,))
             conn.commit()
-        assert surfaces()[0]['citations'] == {'checked': 0, 'stale_for_30_days': 0}
+        assert surfaces()[0]['citations'] == _backlog()
         save_registry(registry)
-        assert surfaces()[0]['citations'] == {'checked': 1, 'stale_for_30_days': 1}
+        assert surfaces()[0]['citations'] == _backlog(gone=1)
 
 
 def test_health_counts_only_the_passages_recall_can_return(indexed):

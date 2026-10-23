@@ -19,7 +19,7 @@ must read correctly both when the Daecore MCP server is connected and when
 it is absent, so it states the disconnected posture conditionally instead of
 asserting that any retrieval occurred.
 
-Three procedural sentences name the moments an agent must act through
+Procedural sentences name the moments an agent must act through
 Daecore. The body carries them verbatim; the MCP instruction block renders
 the same sentences compactly so a host that truncates long instruction text
 still receives the procedure.
@@ -40,6 +40,7 @@ PROCEDURE_SENTENCES: tuple[str, ...] = (
     "memory, merge true duplicates, annotate a still-correct memory, undo a "
     "mistaken correction, or repair its source within existing authority; "
     "never add a contradicting record.",
+    "When support is flagged, check the source, then re-cite or correct the memory.",
 )
 PROCEDURE_EXCLUSIONS = (
     "Session start performs no retrieval; a self-contained trivial task or "
@@ -81,6 +82,7 @@ system.
   add a contradicting record.
   When work fixes a defect or retires a mechanism, find and correct the
   memories that describe it in the same turn.
+- When support is flagged, check the source, then re-cite or correct the memory.
 - Do this without waiting for the user to name Daecore; when an operation is
   unavailable or needs the user's choice, say briefly what would help.
   Nothing is stored when no durable reusable information changed.

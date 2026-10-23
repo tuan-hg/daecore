@@ -213,7 +213,7 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
         found = await call('recall', query='cache rebuilt nightly', workspaces='all')
         (memory,) = [item for item in found['items'] if item['id'] == saved['id']]
         # The quoted words are gone from the file.
-        assert memory['support'] == 'gone'
+        assert memory['support']['status'] == 'gone'
 
         detail = await call('inspect', id=memory['id'])
         (edge,) = [citation['edge_id'] for citation in detail['citations']]
@@ -324,7 +324,7 @@ def test_recent_activity_and_operational_state_are_read_only_views(world):
         state = await call('health')
         assert state['content']['current_memories'] == 1
         assert state['archive'] == [{'workspace': 'test', 'documents': 1, 'passages': 0}]
-        assert set(state['citations']) == {'stale_for_30_days', 'checked'}
+        assert set(state['citations']) == {'needs_rechecking', 'gone', 'changed', 'moved', 'pending', 'current', 'checked'}
         # Both reads left memory exactly as it was.
         assert len(world.store.list_events()) == before
 

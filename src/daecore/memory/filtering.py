@@ -419,9 +419,6 @@ def compile_links(raw: Any) -> dict[str, Any]:
         raise ValueError('absent takes no status or moved')
     if status == 'unresolved' and moved:
         raise ValueError('an unresolved citation has no location to have moved to')
-    if kind == 'links_to' and direction == 'in':
-        raise ValueError('written links land on files and headings, never on memories; '
-                         'explore_link follows the links into a file')
     compiled: dict[str, Any] = {'type': kind, 'direction': direction}
     if status is not None:
         compiled['status'] = status

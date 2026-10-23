@@ -118,7 +118,7 @@ def _stored_links(text: str) -> tuple[WrittenLink, ...]:
     document's are; the carriage returns and byte-order mark normalization
     drops are added back to every offset.
     """
-    found = written_links(normalize_document_text(text), markdown_text=True)
+    found = written_links(normalize_document_text(text), markdown_text=True, id_mentions=True)
     if not found or ('\r\n' not in text and not text.startswith('\ufeff')):
         return found
     raw = text.encode('utf-8')
@@ -261,7 +261,7 @@ def project_record(
         from daecore.memory.mirrored_documents import project_mirrored_record
 
         project_mirrored_record(conn, record)
-    _project_links(conn, record, now=now)
+    _project_links(conn, record)
     return written
 
 
@@ -285,12 +285,12 @@ def project_links(conn, record: MemoryRecord, *, consent: dict | None = None) ->
     ).fetchone()
     if projected is None:
         return False
-    _project_links(conn, record, now=int(time.time()))
+    _project_links(conn, record)
     links_changed(conn, links_key(citing_scope(record)))
     return True
 
 
-def _project_links(conn, record: MemoryRecord, *, now: int) -> None:
+def _project_links(conn, record: MemoryRecord) -> None:
     """Local written links and cited document statuses beside the index row."""
     from daecore.storage.index.citation_reading import write_citation_statuses
     from daecore.storage.index.document_state import write_memory_links
@@ -300,7 +300,7 @@ def _project_links(conn, record: MemoryRecord, *, now: int) -> None:
     citations = document_citations(record)
     roots = {entry.workspace_id: entry.root_path for entry in load_registry_cached().workspaces if entry.root_path} if citations else {}
     write_citation_statuses(
-        conn, record.id, citations, now=now, citing_scope=citing_scope(record), roots=roots,
+        conn, record.id, citations, citing_scope=citing_scope(record), roots=roots,
     )
 
 

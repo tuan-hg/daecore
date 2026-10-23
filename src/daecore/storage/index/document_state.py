@@ -43,11 +43,20 @@ from daecore.documents.resolution import (
     Resolution,
     VisibleDocument,
     fold_path,
+    id_keys,
     incoming_keys,
     link_keys,
     resolve_link,
 )
-from daecore.evidence_identity import EvidenceKind, sql_reference_check
+from daecore.evidence_identity import (
+    MINIMUM_LOOKUP_LENGTH,
+    AmbiguousEvidenceReference,
+    EvidenceIdentityError,
+    EvidenceKind,
+    parse_lookup,
+    resolve,
+    sql_reference_check,
+)
 from daecore.sqlite_identity import sql_contract_tokens
 from daecore.storage.index.document_visibility import DocumentVisibility
 
@@ -217,11 +226,11 @@ DOCUMENT_DDL = (
     end_byte INTEGER NOT NULL,
     form TEXT NOT NULL CHECK (form IN ('explicit', 'mention')),
     kind TEXT NOT NULL CHECK (
-        kind IN ('markdown', 'html', 'wiki', 'code', 'prose', 'section')
+        kind IN ('markdown', 'html', 'wiki', 'code', 'prose', 'section', 'id')
     ),
     written TEXT NOT NULL CHECK (length(written) > 0),
     target_kind TEXT NOT NULL CHECK (
-        target_kind IN ('self', 'path', 'rooted', 'absolute', 'name', 'address')
+        target_kind IN ('self', 'path', 'rooted', 'absolute', 'name', 'address', 'id')
     ),
     target TEXT NOT NULL,
     fragment TEXT,
@@ -265,13 +274,11 @@ DOCUMENT_DDL = (
     span_start INTEGER CHECK (span_start IS NULL OR span_start >= 0),
     span_end INTEGER,
     heading_entry INTEGER CHECK (heading_entry IS NULL OR heading_entry >= 0),
-    stale_since INTEGER,
     CHECK ((memory_id GLOB 'imp_*') = (citing_scope IS NOT NULL)),
     CHECK ((resolved_document_id IS NULL) = (target_revision IS NULL)),
     CHECK (heading_entry IS NULL OR resolved_document_id IS NOT NULL),
     CHECK ((span_start IS NULL) = (span_end IS NULL)),
     CHECK (span_start IS NULL OR span_start < span_end),
-    CHECK ((status = 'stale') = (stale_since IS NOT NULL)),
     CHECK (history IS json_extract(visibility, '$[1]')),
     PRIMARY KEY (edge_id, history)
 )""",
@@ -875,6 +882,43 @@ def _absolute_form(path: str) -> str:
     return posixpath.normpath(path.replace('\\', '/'))
 
 
+def current_link_owner_sql(record_alias: str = 'rec') -> str:
+    """The projected owner ``o`` still describes this canonical record payload."""
+    if not record_alias.isidentifier():
+        raise ValueError('invalid record alias')
+    payload = f'{record_alias}.payload'
+    return (
+        f"((o.owner = 'body' AND o.revision = json_extract({payload}, '$.correction_revision_identity')) OR "
+        f"EXISTS (SELECT 1 FROM json_each({payload}, '$.metadata.annotations') n "
+        "WHERE json_extract(n.value, '$.event_id') = o.owner "
+        "AND json_extract(n.value, '$.revision') = o.revision))"
+    )
+
+
+def incoming_memory_mentions_sql(selection: tuple[str, tuple]) -> tuple[str, tuple]:
+    """A visible, uniquely named memory ``rec.id`` with a current referring owner.
+
+    The same predicate serves population filters and batched recall hints.
+    Candidate buckets narrow the lookup; full spelling, ambiguity, canonical
+    eligibility and owner revision are checked before it can match.
+    """
+    selected, parameters = selection
+    query = (
+        'EXISTS (SELECT 1 FROM link_keys k JOIN memory_links l '
+        'ON l.memory_id=k.source_id AND l.owner=k.owner AND l.ordinal=k.ordinal '
+        'JOIN memory_link_owners o ON o.memory_id=l.memory_id AND o.owner=l.owner '
+        'JOIN canonical_memory.records written ON written.id=l.memory_id '
+        f"WHERE k.key='id' || char(9) || substr(rec.id,1,instr(rec.id,'_')+{MINIMUM_LOOKUP_LENGTH}) "
+        "AND l.target_kind='id' AND substr(rec.id,1,length(l.target))=l.target "
+        f'AND {current_link_owner_sql("written")} '
+        f'AND EXISTS (SELECT 1 FROM ({selected}) source WHERE source.id=l.memory_id) '
+        f'AND EXISTS (SELECT 1 FROM ({selected}) target WHERE target.id=rec.id) '
+        f'AND NOT EXISTS (SELECT 1 FROM ({selected}) candidate WHERE candidate.id<>rec.id '
+        "AND candidate.id>=l.target AND candidate.id<l.target || 'g'))"
+    )
+    return query, parameters * 3
+
+
 class IndexLinkView:
     """The documents one reader may see, for resolving written links.
 
@@ -899,6 +943,7 @@ class IndexLinkView:
         imports: Sequence[str] = (),
         fold_case: bool = _FOLD_ROOT_CASE,
         memory_selection: tuple[str, tuple] | None = None,
+        memory_targets: tuple[str, tuple] | None = None,
     ) -> None:
         self._conn = conn
         self._selected = tuple(dict.fromkeys(selected))
@@ -906,6 +951,7 @@ class IndexLinkView:
         self._visible_workspaces = frozenset(self._selected) | self._imports
         self._history = history
         self._memory_selection = memory_selection
+        self._memory_targets = memory_targets if memory_targets is not None else memory_selection
         self._fold_case = fold_case
         self._roots = {
             workspace_id: _absolute_form(root).rstrip('/')
@@ -1118,12 +1164,72 @@ class IndexLinkView:
             parameters.extend((scope, *params))
         return 'SELECT id FROM documents WHERE ' + (' OR '.join(admitted) or '0'), tuple(parameters)
 
+    def reference(self, reference: str) -> str:
+        """One exact visible id, with eligibility applied before a bounded lookup.
+
+        Memory selection comes from the attached canonical snapshot, never the
+        potentially stale chunk projection. No stored text or target is changed.
+        """
+        parsed = parse_lookup(reference)
+        documents, params = self.document_selection()
+        if parsed.kind in (EvidenceKind.MEMORY, EvidenceKind.IMPORTED):
+            selected, parameters = self._memory_targets or ('SELECT NULL AS id WHERE 0', ())
+        elif parsed.kind is EvidenceKind.DOCUMENT:
+            selected = (f'SELECT id FROM documents WHERE id IN ({documents}) UNION '
+                        f'SELECT id FROM document_outline WHERE document_id IN ({documents})')
+            parameters = (*params, *params)
+        elif parsed.kind is EvidenceKind.CORPUS:
+            selected = (
+                'SELECT c.id FROM chunks c JOIN documents d '
+                'ON d.workspace_id=c.workspace_id AND d.source_path=c.source_path '
+                "WHERE c.memory_id IS NULL AND c.invalid_at IS NULL AND (c.corpus_state='live' OR ?=1) "
+                f'AND d.id IN ({documents})'
+            )
+            parameters = (int(self._history), *params)
+        else:
+            raise EvidenceIdentityError('this id kind is not a link target')
+        upper = parsed.text[:-1] + chr(ord(parsed.text[-1]) + 1)
+        matches = self._conn.execute(
+            f'SELECT id FROM ({selected}) WHERE id >= ? AND id < ? ORDER BY id LIMIT 6',
+            (*parameters, parsed.text, upper),
+        ).fetchall()
+        return resolve(parsed.text, (str(row[0]) for row in matches), operation='link resolution')
+
+    def resolve_id(self, reference: str) -> Resolution:
+        """A mention's exact target; unknown or hidden targets contribute nothing."""
+        try:
+            target = self.reference(reference)
+        except AmbiguousEvidenceReference:
+            return Resolution(counted=True, reason='ambiguous')
+        except EvidenceIdentityError:
+            return Resolution(counted=False)
+        if target.startswith('corp_'):
+            placed = self._conn.execute('SELECT workspace_id, source_path FROM chunks WHERE id=?', (target,)).fetchone()
+            document = self.document(str(placed[0]), str(placed[1])) if placed is not None else None
+            return Resolution(counted=True, target=target, document=document, match='exact')
+        if not target.startswith('doc_'):
+            return Resolution(counted=True, target=target, match='exact')
+        row = self._conn.execute(
+            'SELECT document_id, ordinal FROM document_outline WHERE id = ?', (target,),
+        ).fetchone()
+        file_id, ordinal = (str(row[0]), int(row[1])) if row is not None else (target, 0)
+        placed = self._conn.execute(
+            'SELECT workspace_id, source_path FROM documents WHERE id = ?', (file_id,),
+        ).fetchone()
+        document = self.document(str(placed[0]), str(placed[1])) if placed is not None else None
+        if document is None:
+            return Resolution(counted=False)
+        heading = self.outline_entry(document, ordinal) if ordinal else None
+        return Resolution(counted=True, target=target, document=document,
+                          heading=heading[0] if heading else None, match='exact')
+
     def incoming(
         self,
-        document: VisibleDocument,
+        document: VisibleDocument | str,
         *,
         examine: int,
         after: LinkPosition | None = None,
+        reference: str | None = None,
     ) -> tuple[tuple[IncomingLink, ...], LinkPosition | None, int]:
         """The written links that land on ``document`` for this reader, after
         ``after`` in source order, examining at most ``examine`` candidates;
@@ -1139,21 +1245,24 @@ class IndexLinkView:
         """
         if examine < 1:
             raise ValueError('incoming examination allowance must be positive')
-        keys = incoming_keys(document, self._roots, fold_case=self._fold_case)
+        keys = (id_keys(document) if isinstance(document, str) else
+                incoming_keys(document, self._roots, fold_case=self._fold_case))
+        if reference is not None:
+            keys = tuple(dict.fromkeys((*keys, *id_keys(reference))))
         # A link from a document the reader may not see is left out before the
         # page is cut, so it costs the reader nothing; a memory's links are
         # every reader's, and whether the memory is current is the caller's.
         memory_sql, memory_params = self._memory_selection or ('', ())
         document_sql, admission_params = self.document_selection()
-        query = (
-            'SELECT source_id, owner, ordinal FROM link_keys WHERE key = ?'
-            + f" AND (source_id NOT GLOB 'doc_*' OR EXISTS (SELECT 1 FROM ({document_sql}) visible_document "
+        admission = (
+            f" AND (source_id NOT GLOB 'doc_*' OR EXISTS (SELECT 1 FROM ({document_sql}) visible_document "
             + 'WHERE visible_document.id = link_keys.source_id))'
             + (f" AND (source_id GLOB 'doc_*' OR EXISTS (SELECT 1 FROM ({memory_sql}) visible_memory "
                'WHERE visible_memory.id = link_keys.source_id))' if memory_sql else '')
             + (' AND (source_id, owner, ordinal) > (?, ?, ?)' if after is not None else '')
             + ' ORDER BY source_id, owner, ordinal LIMIT ?'
         )
+        query = 'SELECT source_id, owner, ordinal FROM link_keys WHERE key = ?' + admission
         # Each key seeks an already ordered range. Bound every read before
         # merging duplicate candidates; never sort the file's entire fan-in.
         pages = [
@@ -1162,6 +1271,21 @@ class IndexLinkView:
             ))]
             for key in keys
         ]
+        if not isinstance(document, str):
+            # A file/heading walk includes exact id mentions of its members.
+            # Keep the candidate ranges in SQL and hydrate only this page.
+            targets = (
+                'SELECT id FROM document_outline WHERE document_id=? UNION SELECT ? AS id UNION '
+                'SELECT id FROM chunks WHERE workspace_id=? AND source_path=? AND memory_id IS NULL '
+                "AND invalid_at IS NULL AND (corpus_state='live' OR ?=1)"
+            )
+            bucket = f"'id' || char(9) || substr(id, 1, instr(id, '_') + {MINIMUM_LOOKUP_LENGTH})"
+            pages.append([tuple(row) for row in self._conn.execute(
+                'SELECT source_id, owner, ordinal FROM link_keys WHERE key IN ('
+                f'SELECT {bucket} FROM ({targets}))' + admission,
+                (document.id, document.id, document.workspace_id, document.path, int(self._history),
+                 *admission_params, *memory_params, *(after or ()), examine),
+            )])
         rows = list(islice((row for row, _ in groupby(heapq.merge(*pages))), examine))
         found: list[IncomingLink] = []
         examined: LinkPosition | None = None
@@ -1174,7 +1298,7 @@ class IndexLinkView:
         return tuple(found), examined if len(rows) == examine else None, len(rows)
 
     def _confirmed(
-        self, document: VisibleDocument, source_id: str, owner: str, ordinal: int,
+        self, document: VisibleDocument | str, source_id: str, owner: str, ordinal: int,
     ) -> IncomingLink | None:
         """One candidate link, when this reader resolves it to ``document``."""
         if source_id.startswith('doc_'):
@@ -1202,7 +1326,9 @@ class IndexLinkView:
             return None
         link = link_from_row(stored)
         resolution = resolve_link(link, source, self)
-        if not resolution.resolved or resolution.document.id != document.id:
+        matches = (resolution.target == document if isinstance(document, str) else
+                   resolution.document is not None and resolution.document.id == document.id)
+        if not resolution.resolved or not matches:
             return None
         return IncomingLink(source_id, owner or None, revision, link, resolution)
 
@@ -1245,6 +1371,8 @@ __all__ = [
     'document_payload_membership',
     'document_schema_faults',
     'init_document_schema',
+    'current_link_owner_sql',
+    'incoming_memory_mentions_sql',
     'links_changed',
     'links_key',
     'links_revision',

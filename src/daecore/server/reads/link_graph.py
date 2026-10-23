@@ -86,10 +86,13 @@ class _Document:
     item: str
     visible: VisibleDocument
     entry: OutlineEntry | None
+    span: tuple[int, int] | None = None
 
     def holds(self, start: int) -> bool:
         """Whether a byte offset lies under this item: anywhere in a file, or
         within a heading's section and its subsections."""
+        if self.span is not None:
+            return self.span[0] <= start < self.span[1]
         return self.entry is None or self.entry.start <= start < self.entry.subtree_end
 
 
@@ -151,6 +154,7 @@ class IndexGraph:
         self._stored: dict[str, StoredDocument | None] = {}
         self._texts: dict[str, bytes | None] = {}
         self._passages: dict[str, tuple[str, str]] = {}
+        self._passage_bounds: dict[str, tuple[int, int] | None] = {}
         self._links_revision: int | None = None
 
     # -- what the reader may see -------------------------------------------
@@ -184,6 +188,12 @@ class IndexGraph:
         return self._documents[item]
 
     def _find_document(self, item: str) -> _Document | None:
+        if item.startswith('corp_'):
+            try:
+                holder = self._document(self._passage(item))
+            except WalkRootError:
+                return None
+            return replace(holder, item=item, span=self._passage_bounds.get(item)) if holder is not None else None
         row = self._conn.execute(
             'SELECT document_id, ordinal FROM document_outline WHERE id = ?', (item,),
         ).fetchone()
@@ -261,7 +271,9 @@ class IndexGraph:
             if self._document(spec) is None:
                 raise WalkRootError('not_available', 'root is not available here')
             return spec, 'document'
-        return self._passage(spec), 'document'
+        if self._document(spec) is None:
+            raise WalkRootError('not_available', 'root is not a current passage here')
+        return spec, 'document'
 
     def _exact_root(self, spec: str) -> str:
         """The one id a shown or prefix id names among what this reader may
@@ -313,8 +325,10 @@ class IndexGraph:
             raise WalkRootError('not_available', 'root is not a current passage here')
         stored = self._text(visible.id)
         outline = stored.outline() if stored is not None else None
+        body = rows[0]['content'][rows[0]['header_length']:]
+        self._passages[passage] = (passage, body)
+        self._passage_bounds[passage] = passage_span(outline, body) if outline is not None else None
         if outline is None:
-            self._passages.setdefault(visible.id, (passage, rows[0]['content'][rows[0]['header_length']:]))
             return visible.id
         try:
             locator = locate_citation(
@@ -363,12 +377,13 @@ class IndexGraph:
             wanted = (
                 ('cites_out', out), ('reasons_out', out), ('links_out', out),
                 ('passage_links_out', out and item.startswith('imp_')), ('replaced_out', out and history),
-                ('cites_in', into), ('replaced_in', into and history),
+                ('cites_in', into), ('links_in', into), ('replaced_in', into and history),
                 ('co_cites', self._request.direction == 'both'),
             )
         else:
+            structure = self._request.structure and not item.startswith('corp_')
             wanted = (
-                ('links_out', out), ('structure', self._request.structure), ('contains', self._request.structure),
+                ('links_out', out), ('structure', structure), ('contains', structure),
                 ('cites_in', into), ('links_in', into),
             )
         return tuple(phase for phase, on in wanted if on)
@@ -390,6 +405,8 @@ class IndexGraph:
                 return self._replaced_out(record, resume or 0, examine)
             if phase == 'cites_in':
                 return self._cites_in(item, None, resume, examine)
+            if phase == 'links_in':
+                return self._links_in(item, resume, examine)
             if phase == 'replaced_in':
                 return self._replaced_in(record, resume or '', examine)
             return self._co_cites(record, resume or _CoCitation(), examine)
@@ -403,7 +420,7 @@ class IndexGraph:
         if phase == 'structure':
             return self._structure(document, resume or 0, examine)
         if phase == 'cites_in':
-            return self._cites_in(document.visible.id, document, resume, examine)
+            return self._cites_in(item if item.startswith('corp_') else document.visible.id, document, resume, examine)
         return self._links_in(document, resume, examine)
 
     # -- expansions ----------------------------------------------------------
@@ -488,7 +505,12 @@ class IndexGraph:
         return (document, span) if span is not None else None
 
     def _document_links(self, document: _Document, start: Any, examine: int) -> Expanded:
-        first, last = (document.entry.start, document.entry.subtree_end) if document.entry is not None else (0, None)
+        if document.item.startswith('corp_') and document.span is None:
+            # Repeated or unlocatable words do not identify which file links
+            # belong to this exact passage. Never borrow its holder's links.
+            return Expanded((), 0)
+        first, last = (document.span if document.span is not None else
+                       (document.entry.start, document.entry.subtree_end) if document.entry is not None else (0, None))
         return self._file_links(document.item, document, first, last, start, examine)
 
     def _file_links(self, item, document, first, last, start, examine) -> Expanded:
@@ -571,13 +593,22 @@ class IndexGraph:
         end = start + len(steps)
         return Expanded(tuple(steps), len(steps), end if end < len(neighbors) else None)
 
-    def _links_in(self, document: _Document, resume: Any, examine: int) -> Expanded:
-        found, after, examined = self._view.incoming(document.visible, after=resume, examine=examine)
+    def _links_in(self, document: _Document | str, resume: Any, examine: int) -> Expanded:
+        target = document if isinstance(document, str) else document.item
+        exact = target.startswith(('mem_', 'imp_', 'corp_'))
+        found, after, examined = self._view.incoming(
+            target if exact else document.visible, reference=None if exact else target,
+            after=resume, examine=examine,
+        )
         steps = []
         for incoming in found:
             position = (incoming.source_id, incoming.owner or '', incoming.link.ordinal)
             heading = incoming.resolution.heading
-            if document.entry is not None and (heading is None or not document.holds(heading.start)):
+            landed = (self._document(incoming.resolution.target)
+                      if incoming.resolution.target.startswith('corp_') else None)
+            start = (landed.span[0] if landed is not None and landed.span is not None else
+                     heading.start if heading is not None else None)
+            if not exact and document.entry is not None and (start is None or not document.holds(start)):
                 steps.append(Step(position))
                 continue
             if incoming.owner is not None:
@@ -705,6 +736,20 @@ class IndexGraph:
 
     # -- presentation --------------------------------------------------------
 
+    def repair_for(self, link: Link) -> dict | None:
+        """An inspection row's actionable body/note repair, whichever direction it faces."""
+        from daecore.memory.citation_upkeep import SUPPORT_PRIORITY, citation_repair, support_state
+
+        if link.kind != 'cites' or link.detail.get('owner') == 'correction':
+            return None
+        status = support_state(link.detail.get('status'), moved=bool(link.detail.get('moved_to')))
+        record = self._visible(link.source)
+        if status not in SUPPORT_PRIORITY or record is None or not record.is_current:
+            return None
+        found = next(((owner, entry) for owner, entry in record_citations(record)
+                      if entry['edge_id'] == link.detail.get('edge')), None)
+        return citation_repair(record, *found, status) if found is not None else None
+
     def describe(self, item: str, kind: str) -> dict[str, Any]:
         """One item as the inspection view names it: its id and kind, for a
         document its file and heading, and for a current owned memory the
@@ -758,12 +803,12 @@ class IndexGraph:
         if document.entry is not None:
             shown['heading'] = list(document.entry.path)
         file_id = document.visible.id
-        if document.visible.format == 'records':
-            passage = self._passages.get(file_id)
-            if passage is None:
-                return None, False
+        if reached.item.startswith('corp_'):
+            passage = self._passages[reached.item]
             shown['passage'] = passage[0]
             return excerpt(passage[1])
+        if document.visible.format == 'records':
+            return None, False
         from pathlib import PurePosixPath
 
         from daecore.document_formats import DOCUMENT_EXTRACTION_SUFFIXES

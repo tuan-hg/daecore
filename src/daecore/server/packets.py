@@ -20,6 +20,7 @@ from functools import lru_cache
 from typing import Any, Literal, NotRequired, TypedDict, get_type_hints
 
 from daecore.documents.excerpts import bounded_prefix
+from daecore.memory.citation_upkeep import CitationBacklog
 from daecore.retrieval.presentation import (
     NOTE_PREVIEWS_CHARS_MAX,
     NOTE_TEXT_PER_MEMORY_MAX,
@@ -985,13 +986,6 @@ class FaultWindowSnapshot(TypedDict):
     complete: bool
 
 
-class CitationHealth(TypedDict):
-    # Citations stale or unresolved for 30 days since the index's status cache
-    # first saw them so (a rebuilt index starts over), of ``checked`` cached.
-    stale_for_30_days: int
-    checked: int
-
-
 class ArchiveCounts(TypedDict):
     # One workspace's archived (sealed) source: what current recall leaves out.
     workspace: str
@@ -1011,7 +1005,7 @@ class HealthPacket(ToolPacket):
     faults: NotRequired[FaultWindowSnapshot]
     index: NotRequired[IndexHealth]
     capacity: NotRequired[Capacity]
-    citations: NotRequired[CitationHealth]
+    citations: NotRequired[CitationBacklog]
     archive: NotRequired[list[ArchiveCounts]]
     notices: NotRequired[list[Notice]]
 
@@ -1046,10 +1040,27 @@ class MemoryNeighbor(TypedDict):
     shortened: NotRequired[bool]
 
 
+class LinkSummaryItem(TypedDict):
+    type: Literal['cites', 'links_to']
+    target_id: str
+    owner: str
+    memory_id: NotRequired[str]
+    edge_id: NotRequired[str]
+    form: NotRequired[str]
+
+
+class LinkSummary(TypedDict):
+    items: list[LinkSummaryItem]
+    more: bool
+    pending: NotRequired[bool]
+    hint: str
+
+
 class RememberPacket(MutationPacket):
     id: NotRequired[str]
     citations_revision: NotRequired[str]
     neighbors: NotRequired[list[MemoryNeighbor]]
+    outgoing: NotRequired[LinkSummary]
 
 
 class CitationsPacket(MutationPacket):
@@ -1070,6 +1081,7 @@ class CorrectionPacket(MutationPacket):
     citations_removed: NotRequired[list[str]]
     citations_carried: NotRequired[list[str]]
     citations_dropped: NotRequired[list[str]]
+    referrers: NotRequired[LinkSummary]
 
 
 class NoteHandle(TypedDict):

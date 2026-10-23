@@ -91,6 +91,28 @@ Exact document and passage inspection checks enabled-workspace access and import
 consent; it does not narrow a known id to the request's current workspace.
 Inspect's `workspaces` selection applies only with `links: true`. Use that mode
 for connections and unresolved targets, or `explore_link` to follow them.
+With `links: true`, `history: true` also admits retired memories and archived
+sources. A `corp_` graph item keeps its exact passage identity and text.
+
+Ids written in an owned memory body or active note are mentions: `mem_`, `imp_`,
+`corp_` and `doc_`, followed by 8–64 lowercase hexadecimal characters. Prose
+and inline code count; code blocks, comments and front matter do not. They
+resolve among visible targets when read, and ambiguous prefixes are refused.
+A mention is not a citation and does not follow a replacement automatically.
+
+When recall flags `support`, check the source. Its repair details identify the
+edge and owner: body citations use `update_citations` and `citations_revision`;
+note citations use `annotate_memory` and the note's event id and revision.
+Inspect the note if its preview is incomplete. A body citation can be removed
+without adding a replacement. Correct the memory when its claim is wrong.
+Save replies summarize outgoing links; correction replies list current
+referrers, with an inspection route for more. These summaries follow the write
+and cannot undo it; an unavailable summary is reported separately.
+
+`health` and `daecore doctor` count visible current citations whose support is
+changed, gone or probably moved. Pending evaluation is separate. Doctor shows
+this as passive upkeep alongside its operational checks; it does not change
+the sealed verdict. These counts describe indexed support, not verified truth.
 
 `recent_context` is for a task that needs recent changes, not a session-start
 routine. A memory retired without replacement appears as `retired` with its

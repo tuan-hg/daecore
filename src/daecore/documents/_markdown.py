@@ -15,7 +15,7 @@ from functools import cache
 
 import yaml
 from markdown_it import MarkdownIt
-from markdown_it.rules_inline import autolink, backtick, html_inline, image, link
+from markdown_it.rules_inline import autolink, backtick, emphasis, html_inline, image, link
 from yaml.nodes import MappingNode, ScalarNode
 
 _FRONT_MATTER = re.compile(r'\A(---|\+\+\+)[ \t]*\n(.*?)\n\1[ \t]*(?:\n|\Z)', re.DOTALL)
@@ -48,6 +48,18 @@ def _tracked(rule, primary: str):
     return run
 
 
+def _tracked_emphasis(state, silent: bool) -> bool:
+    """Keep delimiter positions until CommonMark decides which are emphasis."""
+    start = state.pos
+    found = emphasis.tokenize(state, silent)
+    if found and not silent:
+        # push() also flushes preceding pending text. Only the trailing
+        # marker tokens belong to this delimiter run.
+        for offset, token in enumerate(state.tokens[-(state.pos - start):]):
+            token.meta['emphasis_offset'] = start + offset
+    return found
+
+
 @cache
 def markdown() -> MarkdownIt:
     """The shared parser; construct spans land in ``token.meta['span']``."""
@@ -56,6 +68,7 @@ def markdown() -> MarkdownIt:
     parser.validateLink = lambda url: _NOT_A_DESTINATION.match(url.strip()) is None
     for name, rule, primary in _TRACKED:
         parser.inline.ruler.at(name, _tracked(rule, primary))
+    parser.inline.ruler.at('emphasis', _tracked_emphasis)
     return parser
 
 

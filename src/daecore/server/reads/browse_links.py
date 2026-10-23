@@ -20,6 +20,10 @@ from contextlib import closing
 from typing import Any
 
 from daecore.memory.filtering import CITATION_STATUSES
+from daecore.storage.index.document_state import (
+    current_link_owner_sql,
+    incoming_memory_mentions_sql,
+)
 
 _CHUNK = 500
 _DEADLINE_EVERY = 256
@@ -60,16 +64,6 @@ def _same_binding_sql() -> str:
     cached = 'SELECT fullkey, type, atom FROM json_tree(s.locator)'
     asserted = "SELECT fullkey, type, atom FROM json_tree(json_extract(c.value, '$.target_binding'))"
     return f'NOT EXISTS ({cached} EXCEPT {asserted}) AND NOT EXISTS ({asserted} EXCEPT {cached})'
-
-
-def _current_owner_sql() -> str:
-    """The projected owner ``o`` still belongs to canonical record ``rec``."""
-    return (
-        "((o.owner = 'body' AND o.revision = json_extract(rec.payload, '$.correction_revision_identity')) OR "
-        "EXISTS (SELECT 1 FROM json_each(rec.payload, '$.metadata.annotations') n "
-        "WHERE json_extract(n.value, '$.event_id') = o.owner "
-        "AND json_extract(n.value, '$.revision') = o.revision))"
-    )
 
 
 def _cited_memory_sql(status: str | None, consent: dict) -> tuple[str, list[Any]] | None:
@@ -135,7 +129,13 @@ def links_sql(links: Mapping[str, Any], *, consent: dict, scopes: Collection[str
         prose = '' if PROSE_PATHS_QUALIFIED else " AND l.kind <> 'prose'"
         parts.append('EXISTS (SELECT 1 FROM memory_links l JOIN memory_link_owners o '
                      'ON o.memory_id = l.memory_id AND o.owner = l.owner '
-                     f"WHERE l.memory_id = rec.id AND l.target_kind <> 'address'{prose} AND {_current_owner_sql()})")
+                     f"WHERE l.memory_id = rec.id AND l.target_kind <> 'address'{prose} AND {current_link_owner_sql()})")
+    if kind in ('links_to', 'any') and into:
+        from daecore.memory.policy import indexed_memory_selection
+
+        condition, values = incoming_memory_mentions_sql(indexed_memory_selection(consent, current=True))
+        parts.append(condition)
+        params.extend(values)
     if kind in ('replaced_by', 'any'):
         eligible, eligible_params = canonical_selection_sql(consent, alias='w', database='canonical_memory')
         if out:
@@ -154,6 +154,19 @@ def cited_memories(conn, memory_ids: Collection[str], *, consent: dict) -> set[s
     if not memory_ids:
         return set()
     predicate, params = links_sql({'type': 'cites', 'direction': 'in'}, consent=consent, scopes=(), roots={})
+    return {str(row[0]) for row in conn.execute(
+        f'SELECT rec.id FROM (SELECT value AS id FROM json_each(?)) rec WHERE {predicate}',
+        (json.dumps(sorted(memory_ids)), *params),
+    )}
+
+
+def mentioned_memories(conn, memory_ids: Collection[str], *, consent: dict) -> set[str]:
+    """Returned memories reached by current visible id mentions, in one read."""
+    if not memory_ids:
+        return set()
+    from daecore.memory.policy import indexed_memory_selection
+
+    predicate, params = incoming_memory_mentions_sql(indexed_memory_selection(consent, current=True))
     return {str(row[0]) for row in conn.execute(
         f'SELECT rec.id FROM (SELECT value AS id FROM json_each(?)) rec WHERE {predicate}',
         (json.dumps(sorted(memory_ids)), *params),
@@ -242,6 +255,7 @@ def written_link_counts(
     index_conn, *, memory_ids: Sequence[str], files: Sequence[tuple[str, str]], selected: Sequence[str],
     imports: Sequence[str], roots: Mapping[str, str], deadline: float, clock=time.monotonic,
     history: bool = False,
+    consent: Mapping | None = None,
 ) -> dict[str, int]:
     """The written links of visible ``memory_ids`` and of ``files`` (workspace,
     path) by what each resolves to for this reader: ``resolved``, or the
@@ -250,9 +264,11 @@ def written_link_counts(
     counted. Raises :class:`LinkCountDeadline` past ``deadline``."""
     from daecore.documents.identity import document_id
     from daecore.documents.resolution import LinkSource, resolve_link
+    from daecore.memory.policy import indexed_memory_selection
     from daecore.storage.index.document_state import IndexLinkView, document_links_of
 
-    view = IndexLinkView(index_conn, selected, roots=roots, imports=imports, history=history)
+    view = IndexLinkView(index_conn, selected, roots=roots, imports=imports, history=history,
+                         memory_selection=indexed_memory_selection(dict(consent or {}), current=not history))
     counts: dict[str, int] = {'resolved': 0, 'not available here': 0, 'ambiguous': 0, 'web address': 0}
     sources = {document_id(workspace, path): LinkSource(workspace, path) for workspace, path in files}
 
@@ -265,7 +281,7 @@ def written_link_counts(
                 'l.target_kind, l.target, l.fragment, l.section FROM memory_links l '
                 'JOIN memory_link_owners o ON o.memory_id = l.memory_id AND o.owner = l.owner '
                 'JOIN canonical_memory.records rec ON rec.id = l.memory_id '
-                f'WHERE l.memory_id IN (SELECT value FROM json_each(?)) AND {_current_owner_sql()} '
+                f'WHERE l.memory_id IN (SELECT value FROM json_each(?)) AND {current_link_owner_sql()} '
                 'ORDER BY l.memory_id, l.owner, l.ordinal', (json.dumps(chunk),),
             )) as rows:
                 for row in rows:
@@ -294,6 +310,7 @@ __all__ = [
     'LinkCountDeadline',
     'citation_counts',
     'cited_memories',
+    'mentioned_memories',
     'links_sql',
     'written_link_counts',
 ]

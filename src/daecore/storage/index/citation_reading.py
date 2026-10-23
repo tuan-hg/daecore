@@ -16,8 +16,7 @@ alter, in the transaction that makes the change: projecting a memory judges
 its citations, and writing or removing a document judges every citation that
 names it or was judged in it, and every citation of its scope whose cited file
 had its words before or after the change, so a move is followed both ways. A
-row keeps the time its citation was first seen stale until it recovers; a
-rebuilt cache starts observing again. A reader serves a row only while it
+reader serves a row only while it
 describes the stored citation, its document is unchanged, and the reader's
 document eligibility matches. Normal and history reads have separate rows.
 An uncached read judges now; cache-only readers wait for projection to catch up.
@@ -26,8 +25,7 @@ An uncached read judges now; cache-only readers wait for projection to catch up.
 from __future__ import annotations
 
 import json
-import time
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -84,7 +82,7 @@ _CACHED_SQL = (
 )
 _JUDGED_COLUMNS = (
     'edge_id, history, visibility, locator, quote, status, resolved_document_id, target_revision, heading, '
-    'span_start, span_end, heading_entry, stale_since'
+    'span_start, span_end, heading_entry'
 )
 
 
@@ -268,11 +266,6 @@ def _judged(reading: CitationReading, revision: bytes | None) -> tuple:
     return reading.status, reading.document_id, revision, heading, start, end, reading.entry
 
 
-def _stale_since(status: str, before: int | None, now: int) -> int | None:
-    """When a stale citation was first seen stale; kept while it stays stale."""
-    if status != 'stale':
-        return None
-    return before if before is not None else now
 
 
 def citation_status_keys(citations: Iterable[tuple[str, Mapping[str, Any]]], *, roots=None) -> dict:
@@ -299,7 +292,7 @@ def read_citation_status_keys(conn) -> dict[str, dict]:
 
 
 def write_citation_statuses(
-    conn, memory_id: str, citations: Sequence[tuple[str, Mapping[str, Any]]], *, now: int,
+    conn, memory_id: str, citations: Sequence[tuple[str, Mapping[str, Any]]], *,
     citing_scope: str | None, fresh: bool = False, roots: Mapping[str, str] | None = None,
 ) -> None:
     """Make one projected memory's cached statuses exactly those of ``citations``.
@@ -308,20 +301,19 @@ def write_citation_statuses(
     judged now. ``citing_scope`` is the import source of an imported memory,
     None for owned memory: whose links revision the change advances. Rows
     already held for exactly these citations are left as they are: every
-    document change judges them again as it happens. An edge that was stale
-    and still is keeps its first observation. Inside the caller's transaction,
+    document change judges them again as it happens. Inside the caller's transaction,
     after the memory's own row. ``fresh`` is for a full projection that already
     cleared statuses and advanced their revisions in this transaction; no
-    prior rows remain to read or remove, and observations start here.
+    prior rows remain to read or remove.
     """
     view = IndexCitationView(conn, None, roots=roots)
     before = {} if fresh else {
-        (str(row[0]), int(row[1])): (row[2], (str(row[3]), str(row[4]), row[5], row[6])) for row in conn.execute(
-            'SELECT edge_id, history, stale_since, owner, locator, quote, visibility FROM citation_statuses WHERE memory_id = ?',
+        (str(row[0]), int(row[1])): (str(row[2]), str(row[3]), row[4], row[5]) for row in conn.execute(
+            'SELECT edge_id, history, owner, locator, quote, visibility FROM citation_statuses WHERE memory_id = ?',
             (memory_id,),
         )
     }
-    if {edge: key for edge, (_since, key) in before.items()} == citation_status_keys(citations, roots=roots):
+    if before == citation_status_keys(citations, roots=roots):
         return
     if not fresh:
         delete_citation_statuses(conn, memory_id)
@@ -332,52 +324,25 @@ def write_citation_statuses(
         for history in (0, 1):
             visibility = view.visibility(locator.scope, history=bool(history))
             reading, revision = view._judge(locator, visibility)
-            prior_since, prior_key = before.get((entry['edge_id'], history), (None, (None,) * 4))
             rows.append((
                 entry['edge_id'], history, visibility.key, memory_id, citing_scope, owner, locator.scope,
                 document_id(locator.scope, locator.path), locator.file_fingerprint,
                 _binding_text(entry['target_binding']), locator.quote,
                 *_judged(reading, revision),
-                _stale_since(reading.status, prior_since if prior_key[3] == visibility.key else None, now),
             ))
     conn.executemany(
         'INSERT INTO citation_statuses(edge_id, history, visibility, memory_id, citing_scope, owner, scope, cited_document_id, '
         'file_fingerprint, locator, quote, status, resolved_document_id, target_revision, heading, '
-        'span_start, span_end, heading_entry, stale_since) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'span_start, span_end, heading_entry) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         rows,
     )
 
 
-def lasting_stale_citations(conn, *, since: int, selection: tuple[str, tuple],
-                           admits_scope: Callable[[str], bool],
-                           roots: Mapping[str, str] | None = None) -> tuple[int, int]:
-    """How many cached citations were first seen stale at ``since`` or
-    earlier and are stale still, and how many citations the cache holds, over
-    the canonical population selected by the caller. Held or otherwise hidden
-    records must not reappear through an older index row.
-
-    Stale covers every citation that does not resolve here: its quoted words,
-    section or file are gone, or its scope is not indexed on this machine.
-    A citation into a scope ``admits_scope`` refuses -- a workspace or import
-    source the reader cannot access -- is neither checked nor stale: whether
-    its target is present is not the reader's to learn, so it is left out
-    before anything is counted, as a link read leaves it out.
-    """
-    selected, parameters = selection
-    scopes = [row[0] for row in conn.execute('SELECT DISTINCT scope FROM citation_statuses WHERE history = 0')]
-    policies = json.dumps(citation_visibility_keys([scope for scope in scopes if admits_scope(scope)], roots))
-    row = conn.execute(
-        'SELECT COALESCE(SUM(s.stale_since <= ?), 0), COUNT(*) FROM citation_statuses s '
-        'WHERE s.history = 0 AND s.visibility = (SELECT value FROM json_each(?) WHERE key=s.scope) '
-        f'AND EXISTS (SELECT 1 FROM ({selected}) visible WHERE visible.id=s.memory_id)',
-        (since, policies, *parameters),
-    ).fetchone()
-    return int(row[0]), int(row[1])
 
 
 def refresh_citation_statuses(
-    conn, doc_id: str, scope: str, words: Iterable[bytes | None], *, now: int | None = None,
+    conn, doc_id: str, scope: str, words: Iterable[bytes | None],
 ) -> None:
     """Judge again every cached citation one document's change can alter.
 
@@ -397,16 +362,15 @@ def refresh_citation_statuses(
     rows = conn.execute(' UNION '.join(queries), (doc_id, *((scope, *held) if held else ()))).fetchall()
     if not rows:
         return
-    stamp = int(time.time()) if now is None else now
     view = IndexCitationView(conn, None)
-    for edge_id, history, visibility, locator, quote, *stored, stale_since in rows:
+    for edge_id, history, visibility, locator, quote, *stored in rows:
         reading, revision = view._judge(locator_from_binding(json.loads(locator), quote=quote, span=None),
                                         DocumentVisibility.from_key(visibility))
-        judged = (*_judged(reading, revision), _stale_since(reading.status, stale_since, stamp))
-        if judged != (*stored[:2], bytes(stored[2]) if stored[2] is not None else None, *stored[3:], stale_since):
+        judged = _judged(reading, revision)
+        if judged != (*stored[:2], bytes(stored[2]) if stored[2] is not None else None, *stored[3:]):
             conn.execute(
                 'UPDATE citation_statuses SET status = ?, resolved_document_id = ?, target_revision = ?, '
-                'heading = ?, span_start = ?, span_end = ?, heading_entry = ?, stale_since = ? WHERE edge_id = ? AND history = ?',
+                'heading = ?, span_start = ?, span_end = ?, heading_entry = ? WHERE edge_id = ? AND history = ?',
                 (*judged, edge_id, history),
             )
 
@@ -440,7 +404,6 @@ __all__ = [
     'citation_visibility_keys',
     'clear_citation_statuses',
     'delete_citation_statuses',
-    'lasting_stale_citations',
     'read_citation_status_keys',
     'refresh_citation_statuses',
     'write_citation_statuses',

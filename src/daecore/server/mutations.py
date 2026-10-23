@@ -127,43 +127,47 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
 
                 result.packet.setdefault('notices', []).extend(tool_notices(attribution_notices))
             result.validate(function)
-            if replayed:
-                return audited(result)
-            unexpected = result.packet.keys() - _OUTCOME_FIELDS - {'duration_ms', 'notices', 'retry', 'neighbors'}
-            if unexpected:
-                raise ValueError('mutation result has no approved replay disclosure for: ' + ', '.join(sorted(unexpected)))
-            retained = {key: value for key, value in result.packet.items() if key in _OUTCOME_FIELDS}
-            retained['_authoring_notices'] = attribution_notices
-            retained['duration_ms'] = 0.0
-            references = set()
-            if 'id' in retained:
-                references.add(retained['id'])
-            for name in ('retired', 'restored'):
-                references.update(retained.get(name, ()))
-            # A carried or dropped memory is disclosed like a retired one: forgetting
-            # it makes the saved result unavailable. A source target is no record.
-            for name in ('citations_carried', 'citations_dropped'):
-                references.update(target for target in retained.get(name, ()) if target.startswith(('mem_', 'imp_')))
-            if result.packet.get('neighbors'):
-                # An excerpt is body text, so only the ids enter the ledger. They
-                # are not references: forgetting one removes its id from the
-                # saved result and never hides the save itself.
-                retained['neighbors'] = [item['id'] for item in result.packet['neighbors']]
-            invocation.complete(retained, references)
+            if not replayed:
+                unexpected = result.packet.keys() - _OUTCOME_FIELDS - {'duration_ms', 'notices', 'retry', 'neighbors'}
+                if unexpected:
+                    raise ValueError('mutation result has no approved replay disclosure for: ' + ', '.join(sorted(unexpected)))
+                retained = {key: value for key, value in result.packet.items() if key in _OUTCOME_FIELDS}
+                retained['_authoring_notices'] = attribution_notices
+                retained['duration_ms'] = 0.0
+                references = set()
+                if 'id' in retained:
+                    references.add(retained['id'])
+                for name in ('retired', 'restored'):
+                    references.update(retained.get(name, ()))
+                # A carried or dropped memory is disclosed like a retired one: forgetting
+                # it makes the saved result unavailable. A source target is no record.
+                for name in ('citations_carried', 'citations_dropped'):
+                    references.update(target for target in retained.get(name, ()) if target.startswith(('mem_', 'imp_')))
+                if result.packet.get('neighbors'):
+                    # An excerpt is body text, so only the ids enter the ledger. They
+                    # are not references: forgetting one removes its id from the
+                    # saved result and never hides the save itself.
+                    retained['neighbors'] = [item['id'] for item in result.packet['neighbors']]
+                invocation.complete(retained, references)
             if invocation.availability == 'unavailable':
                 retry = {**result.packet['retry'], 'result_availability': 'unavailable'}
                 result = PendingToolResult(envelope(tool_name, outcome=result.packet['outcome'], duration_ms=0.0))
                 result.packet['retry'] = retry
         # A notification is advisory and follows the authoritative commit. It
         # cannot change a successful write into an error or authorize replay.
-        try:
-            deferred = get_context().notify_projection() is False
-        except Exception:  # noqa: BLE001 -- durable outbox remains authoritative
-            deferred = True
+        deferred = False
+        if not replayed:
+            try:
+                deferred = get_context().notify_projection() is False
+            except Exception:  # noqa: BLE001 -- durable outbox remains authoritative
+                deferred = True
         if deferred:
             from daecore.server.notices import tool_notices
 
             result.packet.setdefault('notices', []).extend(tool_notices(['projection_wakeup_deferred']))
+        from daecore.server.reads.link_upkeep import add_mutation_link_summary
+
+        add_mutation_link_summary(result.packet, store=store, context=get_context(), cwd=request_cwd(ctx))
         return audited(result)
     except MutationRetryError as exc:
         # A busy retry slot or a window that closed mid-call asks for the identical call again.

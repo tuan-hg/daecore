@@ -18,8 +18,6 @@ from daecore.server.packets import HealthPacket, PendingToolResult, envelope
 from daecore.server.tool_runtime import mcp_tool_guard
 
 logger = logging.getLogger(__name__)
-# How long a citation stays stale or unresolved before the passive count shows it.
-STALE_CITATION_DAYS = 30
 # The operator's figures, which a reply carries only on request.
 TELEMETRY = ('performance', 'faults', 'storage', 'capacity', 'index')
 
@@ -31,15 +29,12 @@ def _number(value, convert):
         return None
 
 
-def _lasting_stale_citations(resolved_index_path) -> dict | None:
-    """The one passive count of citations stale or unresolved for 30 days,
-    as the index's status cache first observed them, with how many citations
-    it checked; None when that cache cannot be read."""
+def _citation_backlog(resolved_index_path) -> dict | None:
+    """Current visible citation support needing attention; unavailable is unknown."""
+    from daecore.memory.citation_upkeep import citation_backlog
     from daecore.memory.consent import consent_state
-    from daecore.memory.policy import consented_source_ids, indexed_memory_selection
+    from daecore.memory.policy import consented_source_ids
     from daecore.storage.index import connections
-    from daecore.storage.index.citation_reading import lasting_stale_citations
-    from daecore.time_utils import utc_now
     from daecore.workspace.registry import load_registry_cached
 
     try:
@@ -54,13 +49,10 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
                 conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
                 try:
                     conn.execute('BEGIN')
-                    reader.attach_query_snapshot(conn)
                     # The citing memory must be visible, and so must the scope it
                     # cites: a disconnected source's files are not this reader's.
-                    lasting, checked = lasting_stale_citations(
-                        conn, since=int(read_posture.content_time(utc_now).timestamp()) - STALE_CITATION_DAYS * 86_400,
-                        selection=indexed_memory_selection(consent, current=False),
-                        admits_scope=admitted.__contains__,
+                    report = citation_backlog(
+                        reader._connection(), conn, scopes=admitted, consent=consent,
                         roots={entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path},
                     )
                 finally:
@@ -70,9 +62,9 @@ def _lasting_stale_citations(resolved_index_path) -> dict | None:
                         conn.close()
     except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
         if not read_posture.active():
-            logger.warning('the stale citation count could not be read', exc_info=True)
+            logger.warning('citation upkeep could not be read', exc_info=True)
         return None
-    return {'stale_for_30_days': lasting, 'checked': checked}
+    return report
 
 
 def _archive_counts(resolved_index_path) -> list[dict] | None:
@@ -187,9 +179,9 @@ def health(
     return, archived ones apart; `memory_search` shows search updates still
     pending or failed, while its consistency is not verified here; `models`
     names the configured routes, not a fresh inference test. `citations`
-    counts document citations stale or unresolved for 30 days
-    (`stale_for_30_days`) among those the index has judged (`checked`), only
-    as far as this reader may see them. `archive` lists, for each enabled
+    counts current body and note citations needing rechecking (`gone`,
+    `changed` or probably `moved`); `pending` is not yet judged. These are
+    indexed support judgments, within this reader's visibility. `archive` lists, for each enabled
     workspace that has any, the archived documents and passages current
     recall leaves out; an empty list means none. A block that could not be
     read is left out rather than guessed, and a count that could not be read
@@ -310,7 +302,7 @@ def health(
                             'action': 'Run daecore doctor.'})
 
     if profile is not None and profile.exists and index_state != 'unavailable':
-        citations = _lasting_stale_citations(profile.resolved_index_path)
+        citations = _citation_backlog(profile.resolved_index_path)
         if citations is not None:
             packet['citations'] = citations
         packet['content']['corpus_chunks'] = _returnable_passages(profile.resolved_index_path)

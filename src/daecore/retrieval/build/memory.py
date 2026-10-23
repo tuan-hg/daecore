@@ -207,7 +207,7 @@ def project_memory_records(
                 # A citation of a note file this pass writes later is judged
                 # again when that file's document is written.
                 write_citation_statuses(
-                    conn, record.id, document_citations(record), now=now_epoch, citing_scope=citing_scope(record), fresh=True,
+                    conn, record.id, document_citations(record), citing_scope=citing_scope(record), fresh=True,
                     roots=citation_roots,
                 )
                 projected += 1

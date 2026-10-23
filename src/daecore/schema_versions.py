@@ -27,7 +27,7 @@
 # value in its manifest and the destination refuses any other before a member
 # is decoded.
 
-INDEX_SCHEMA_VERSION = 27
+INDEX_SCHEMA_VERSION = 28
 MEMORY_SCHEMA_VERSION = 14
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

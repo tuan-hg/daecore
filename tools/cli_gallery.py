@@ -112,7 +112,9 @@ def doctor():
                 action=action_for_reason('model_probe_unavailable'))
         if check.check_id == 'models.inference.health' else check
         for check in checks)
-    for result in (doctor_result(), doctor_result(checks=unavailable)):
+    upkeep = {'needs_rechecking': 3, 'gone': 1, 'changed': 2, 'moved': 0,
+              'pending': 2, 'current': 12, 'checked': 15}
+    for result in (replace(doctor_result(), citations=upkeep), doctor_result(checks=unavailable)):
         with term.lifecycle(TITLE, stream=sys.stdout) as rail:
             render_human(result, rail=rail, stream=sys.stdout, seconds=seconds)
 

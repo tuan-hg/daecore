@@ -120,13 +120,13 @@ def test_changed_and_gone_support_is_flagged_while_ranking_stays_as_it_was(serve
     # Another section changes: only the whole-file citation's support changed.
     _write(base, GUIDE.replace('Keep the logs.', 'Keep the logs for a week.'))
     changed = _recall(recall)
-    assert {item['id']: item.get('support') for item in changed['items']} == {
+    assert {item['id']: item.get('support', {}).get('status') for item in changed['items']} == {
         quoted: None, whole: 'changed', plain: None,
     }
     # The quoted words go: that citation's support is gone.
     _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
     gone = _recall(recall)
-    assert {item['id']: item.get('support') for item in gone['items']} == {
+    assert {item['id']: item.get('support', {}).get('status') for item in gone['items']} == {
         quoted: 'gone', whole: 'changed', plain: None,
     }
     assert 'links_hint' not in gone
@@ -178,7 +178,144 @@ def test_every_returned_memory_flagged_still_fits_the_response(served):
     _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
     packet = _recall(recall)
     assert packet['ok'] and packet['items']
-    assert all(item['support'] == 'gone' for item in packet['items'])
+    assert all(item['support']['status'] == 'gone' for item in packet['items'])
+    assert all(item['support']['tool'] == 'update_citations' and item['support']['owner'] == 'body'
+               and item['support']['memory_id'] == item['id'] for item in packet['items'])
+
+
+def test_note_support_carries_its_own_repair_token_and_repairs_in_one_call(served):
+    from daecore.memory.correction import annotate_record
+
+    tools, base, store = served
+    memory = _remember(store, base, 'The installer runs twice.',
+                       CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
+    annotate_record(store, memory, content='Installer logs are retained.',
+                    citations=(CitationInput(GUIDE_ID, target_quote='Keep the logs.'),), corpus_resolver=_resolve)
+    original = store.get(memory)
+    note = original.metadata['annotations'][0]
+    with closing(connections.open_db(base)) as conn:
+        index_projection.project_links(conn, original)
+        conn.commit()
+    _write(base, GUIDE.replace('Keep the logs.', 'Discard the logs.'))
+    item, = _recall(tools['recall'])['items']
+    repair = item['support']
+    assert repair == {
+        'status': 'gone', 'memory_id': shown(memory), 'edge_id': shown(note['citations'][0]['edge_id']),
+        'target_id': shown(GUIDE_ID), 'owner': shown(note['event_id']), 'more': False,
+        'tool': 'annotate_memory', 'annotation_event_id': shown(note['event_id']),
+        'annotation_revision': note['revision'],
+    }
+    result = shown_packet(tools[repair['tool']](
+        id=repair['memory_id'], model='test-model', operation='edit', content=note['content'], citations=[],
+        annotation_event_id=repair['annotation_event_id'], annotation_revision=repair['annotation_revision'],
+    ))
+    assert result['ok'], result
+    repaired = store.get(memory)
+    assert repaired.citations == original.citations and repaired.metadata['annotations'][0]['citations'] == []
+    with closing(connections.open_db(base)) as conn:
+        index_projection.project_links(conn, repaired)
+        conn.commit()
+    assert 'support' not in _recall(tools['recall'])['items'][0]
+
+
+def test_body_support_can_be_removed_with_the_returned_token_and_no_replacement(served):
+    tools, base, store = served
+    memory = _remember(store, base, 'The installer guide supports this.', CitationInput(GUIDE_ID))
+    _write(base, GUIDE.replace('Keep the logs.', 'Keep them for one week.'))
+    repair = _recall(tools['recall'])['items'][0]['support']
+    result = shown_packet(tools[repair['tool']](id=repair['memory_id'], model='test-model',
+        citations_revision=repair['citations_revision'], remove=[repair['edge_id']]))
+    assert result['ok'], result
+    assert store.get(memory).citations == []
+
+
+def test_recall_names_incoming_id_mentions_without_marking_them_as_support(served):
+    tools, base, store = served
+    target = _remember(store, base, 'The installer constraint is recorded here.')
+    source = _remember(store, base, f'The installer refers to {target[:12]}.')
+    packet = _recall(tools['recall'])
+    assert _links_of(packet, target) == {'links_to': 'in'}
+    assert _links_of(packet, source) == {'links_to': 'out'}
+    assert not any('support' in item for item in packet['items'])
+
+
+def test_a_save_summarizes_its_committed_mentions_before_projection(served):
+    tools, _base, store = served
+    target = store.remember('The installer target.').record
+    result = shown_packet(tools['remember'](content=f'Installer context refers to {target.id}.', model='test-model'))
+    assert result['ok'], result
+    assert result['outgoing']['items'] == [
+        {'type': 'links_to', 'target_id': shown(target.id), 'owner': 'body', 'form': 'mention'},
+    ]
+    assert result['outgoing']['more'] is False
+
+
+def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(served):
+    from daecore.memory.correction import supersede_record
+
+    tools, base, store = served
+    target = _remember(store, base, 'The original installer claim.')
+    sources = [_remember(store, base, f'Installer context {number} mentions {target} and again {target}.')
+               for number in range(7)]
+    arguments = {'id': target, 'model': 'test-model', 'correction_reason': 'The original claim is obsolete.'}
+    result = shown_packet(tools['supersede_memory'](**arguments))
+    assert result['ok'], result
+    summary = result['referrers']
+    assert len(summary['items']) == 5 and summary['more'] is True
+    assert len({row['memory_id'] for row in summary['items']}) == 5
+    assert {row['memory_id'] for row in summary['items']} <= {shown(source) for source in sources}
+    inspected = shown_packet(tools['inspect'](id=target, links=True, history=True, workspaces='all'))
+    assert inspected['ok'], inspected
+    incoming = {row['item'] for row in inspected['inspection']['links']['items']
+                if row['type'] == 'links_to' and row['direction'] == 'in'}
+    assert incoming == {shown(source) for source in sources}
+    for source in sources:
+        supersede_record(store, source, reason='Old reference retired.')
+    new = _remember(store, base, f'New installer context still names {target}.')
+    replay = shown_packet(tools['supersede_memory'](**arguments))
+    assert replay['ok'] and replay['retry']['replayed'], replay
+    assert [row['memory_id'] for row in replay['referrers']['items']] == [shown(new)]
+    assert replay['referrers']['more'] is False
+
+
+def test_correction_reports_unprojected_classification_as_pending_referrers(served):
+    tools, _base, store = served
+    target = store.remember('The old installer constraint.').record
+    source = store.remember(f'The new installer note refers to {target.id}.').record
+    assert store.backend.has_pending_classification(source.id)
+    result = shown_packet(tools['supersede_memory'](
+        id=target.id, correction_reason='The constraint no longer applies.', model='test-model'))
+    assert result['ok'], result
+    assert result['referrers']['items'] == []
+    assert result['referrers']['pending'] is True
+
+
+def test_an_unavailable_post_write_index_preserves_success_and_replay(served, monkeypatch):
+    from daecore.memory.records.contracts import memory_id
+
+    tools, _base, store = served
+    monkeypatch.setattr(serving_context(), 'searcher', lambda **_kwargs: None)
+    content = 'Installer guidance points to doc_abcdef12 despite a failed advisory link read.'
+    for replayed in (False, True):
+        result = shown_packet(tools['remember'](content=content, model='test-model'))
+        assert result['ok'] and result['retry']['replayed'] is replayed, result
+        assert 'outgoing' not in result
+        assert 'link_upkeep_unavailable' in {notice['code'] for notice in result['notices']}
+        assert store.get(memory_id(content)).content == content
+
+
+def test_a_save_without_links_needs_no_link_reader_access(served, monkeypatch):
+    tools, _base, _store = served
+
+    def unreadable(*_args, **_kwargs):
+        raise PermissionError('workspace registry cannot be read')
+
+    monkeypatch.setattr('daecore.server.reads.links.reader_access', unreadable)
+    for replayed in (False, True):
+        packet = shown_packet(tools['remember'](content='A standalone observation.', model='test-model'))
+        assert packet['ok'] and packet['retry']['replayed'] is replayed
+        assert 'outgoing' not in packet
+        assert 'link_upkeep_unavailable' not in {notice['code'] for notice in packet.get('notices', ())}
 
 
 def test_recall_reads_cached_document_support_in_one_batch(served, monkeypatch):
@@ -205,7 +342,14 @@ def test_recall_reads_cached_document_support_in_one_batch(served, monkeypatch):
 
     monkeypatch.setattr(links, 'link_snapshot', traced)
     packet = _recall(recall)
-    assert [(item['id'], item.get('support')) for item in packet['items']] == [(shown(memory), 'gone')]
+    assert [(item['id'], item['support']['status']) for item in packet['items']] == [(shown(memory), 'gone')]
+    repair = packet['items'][0]['support']
+    record = store.get(memory)
+    from daecore.memory.records.citations import citations_revision_for
+
+    assert repair['edge_id'] == shown(record.citations[0]['edge_id'])
+    assert repair['citations_revision'] == citations_revision_for(record)
+    assert repair['more'] is True
     reads = [sql for sql in statements if 'FROM citation_statuses' in sql]
     assert len(reads) == 1, f'{len(reads)} status queries for one recalled memory with 32 citations'
 
@@ -303,7 +447,7 @@ def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served)
         conn.commit()
     for _ in range(2):
         (item,) = _recall(recall)['items']
-        assert item['support'] == 'moved'
+        assert item['support']['status'] == 'moved'
     record = store.get(memory)
     store.update_citations(
         memory, citations_revision=citations_revision_for(record), remove=(record.citations[0]['edge_id'],),
@@ -343,7 +487,7 @@ def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(serv
     def visible():
         walk = call('explore_link', root=memory)
         return {
-            'recall': [(item['id'], item.get('support')) for item in _recall(recall)['items']],
+            'recall': [(item['id'], item.get('support', {}).get('status')) for item in _recall(recall)['items']],
             'browse': [item['id'] for item in call('browse', filters={'links': {'type': 'cites', 'moved': True}})['items']],
             'counts': call('fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'])['links']['citations'],
             'inspect': call('inspect', id=memory, links=True)['inspection']['links']['items'],

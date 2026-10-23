@@ -1,6 +1,7 @@
 """Small, factual evidence labels for the recall package."""
 from typing import NotRequired, TypedDict
 
+from daecore.memory.citation_upkeep import CitationRepair
 from daecore.time_utils import Calendar
 
 
@@ -110,7 +111,7 @@ class PresentedEvidence(TypedDict):
     # the reply names them publicly.
     origin_workspace_ids: NotRequired[list[str]]
     # What happened to the memory's cited support: changed, gone or moved.
-    support: NotRequired[str]
+    support: NotRequired[CitationRepair]
     # Connections an agent can investigate, by type (cites, links_to) and
     # direction (out, in, both): a memory's own; for a passage, the links
     # its file writes.

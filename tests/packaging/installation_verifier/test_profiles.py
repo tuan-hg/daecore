@@ -52,7 +52,7 @@ def _doctor_areas() -> list[dict[str, object]]:
 
 def _doctor_campaign_payload(*, verdict: str = "pass") -> dict[str, object]:
     return {
-        "schema_version": 7,
+        "schema_version": 8,
         "command": "doctor",
         "completed": True,
         "verdict": verdict,

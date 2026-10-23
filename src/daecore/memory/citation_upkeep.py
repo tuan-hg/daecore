@@ -1,0 +1,143 @@
+"""Read-only citation support and the owner-specific information needed to repair it.
+
+These judgments describe indexed support, never the truth of a memory. The
+reader supplies its snapshot and visibility; no repair or retargeting happens
+as a side effect of reading.
+"""
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from typing import Literal, NotRequired, TypedDict
+
+from daecore.memory.records.citations import (
+    citations_revision_for,
+    cites_document,
+    record_citations,
+)
+from daecore.memory.records.contracts import ANNOTATIONS_KEY
+
+SUPPORT_PRIORITY = ('gone', 'changed', 'moved')
+
+
+class CitationRepair(TypedDict):
+    status: Literal['gone', 'changed', 'moved']
+    memory_id: str
+    edge_id: str
+    target_id: str
+    owner: str
+    tool: Literal['update_citations', 'annotate_memory']
+    more: bool
+    citations_revision: NotRequired[str]
+    annotation_event_id: NotRequired[str]
+    annotation_revision: NotRequired[str]
+
+
+class CitationBacklog(TypedDict):
+    needs_rechecking: int
+    gone: int
+    changed: int
+    moved: int
+    pending: int
+    current: int
+    checked: int
+
+
+def support_state(status: str | None, *, moved: bool = False) -> str:
+    """Translate an admitted citation judgment into its upkeep state."""
+    if status is None:
+        return 'unavailable'
+    if status == 'stale':
+        return 'gone'
+    if status == 'modified':
+        return 'changed'
+    return 'moved' if moved else 'current'
+
+
+def citation_state(entry, view, record_for, admit) -> str:
+    """The same cached support judgment for recall and passive backlog reads."""
+    if cites_document(entry):
+        reading = view.cached(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
+        if reading is None:
+            return 'pending'
+        return support_state(reading.status, moved=reading.moved)
+    cited = record_for(str(entry['target_id']))
+    if cited is None or not admit(cited):
+        return 'unavailable'
+    if not cited.is_current:
+        return 'gone'
+    return ('current' if entry['target_binding']['content_revision'] ==
+            str(cited.correction_revision_identity) else 'changed')
+
+
+def citation_repair(record, owner: str, entry, status: str, *, more: bool = False) -> CitationRepair:
+    """Bind the repair to the body or active note that actually owns the edge."""
+    repair = {
+        'status': status, 'memory_id': record.id, 'edge_id': entry['edge_id'],
+        'target_id': entry['target_id'], 'owner': owner, 'more': more,
+    }
+    if owner == 'body':
+        repair.update(tool='update_citations', citations_revision=citations_revision_for(record))
+    else:
+        note = next(note for note in (record.metadata or {}).get(ANNOTATIONS_KEY, ())
+                    if note['event_id'] == owner)
+        repair.update(tool='annotate_memory', annotation_event_id=owner, annotation_revision=note['revision'])
+    return repair
+
+
+def worst_citation_repair(record, view, record_for, admit) -> CitationRepair | None:
+    """One worst actionable edge, retaining citation order to break equal ties."""
+    found = []
+    for owner, entry in record_citations(record):
+        state = citation_state(entry, view, record_for, admit)
+        if state in SUPPORT_PRIORITY:
+            found.append((SUPPORT_PRIORITY.index(state), owner, entry, state))
+    if not found:
+        return None
+    _, owner, entry, state = min(found, key=lambda item: item[0])
+    return citation_repair(record, owner, entry, state, more=len(found) > 1)
+
+
+def citation_backlog(store_conn, index_conn, *, scopes, roots, consent) -> CitationBacklog:
+    """Current visible bodies and notes, in bounded pages under held snapshots."""
+    from daecore.memory.policy import canonical_selection_sql, record_is_consented
+    from daecore.memory.records.schema import MemoryRecord
+    from daecore.storage.index.citation_reading import IndexCitationView
+
+    eligible, params = canonical_selection_sql(consent, current=True)
+    visible, visible_params = canonical_selection_sql(consent)
+    counts = dict.fromkeys(('needs_rechecking', *SUPPORT_PRIORITY, 'pending', 'current', 'checked'), 0)
+
+    @lru_cache(maxsize=256)
+    def record_for(reference):
+        row = store_conn.execute(
+            'SELECT p.payload FROM records p JOIN record_queries r ON r.id=p.id '
+            f'WHERE r.id=? AND {visible}', (reference, *visible_params),
+        ).fetchone()
+        return MemoryRecord.from_dict(json.loads(row[0])) if row is not None else None
+
+    after = ''
+    while True:
+        rows = store_conn.execute(
+            'SELECT p.id, p.payload FROM records p JOIN record_queries r ON r.id=p.id '
+            f'WHERE r.id>? AND {eligible} AND EXISTS ('
+            "SELECT 1 FROM canonical_citations c WHERE c.holder_id=r.id AND c.owner_kind='record') "
+            'ORDER BY r.id LIMIT 128', (after, *params),
+        ).fetchall()
+        if not rows:
+            break
+        # Status cache hydration stays bounded to this page of citing records.
+        view = IndexCitationView(index_conn, scopes, roots=roots)
+        for reference, payload in rows:
+            record = MemoryRecord.from_dict(json.loads(payload))
+            citations = record_citations(record)
+            view.prefetch(entry for _, entry in citations if cites_document(entry))
+            for _, entry in citations:
+                state = citation_state(entry, view, record_for, lambda target: record_is_consented(target, consent))
+                if state == 'unavailable':
+                    continue
+                counts[state] += 1
+                counts['checked'] += int(state != 'pending')
+                counts['needs_rechecking'] += int(state in SUPPORT_PRIORITY)
+            after = str(reference)
+    return counts

@@ -10,7 +10,7 @@ from enum import Enum
 from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.providers import ObservationVerdict, normalize_counts, normalize_details
 
-DOCTOR_JSON_SCHEMA_VERSION = 7
+DOCTOR_JSON_SCHEMA_VERSION = 8
 # The instants ``doctor --json`` shows in local time; observation records and scan digests keep UTC.
 DOCTOR_TIMES = (
     ('areas', '[]', 'checks', '[]', 'observed_at'), ('scan', 'started_at'), ('scan', 'ended_at'),
@@ -275,6 +275,8 @@ class DoctorResult:
     scan: ScanResult
     blocker: Mapping[str, str | None] | None = None
     diagnostics: Mapping[str, object] | None = None
+    # Passive indexed support, outside the sealed operational verdict.
+    citations: Mapping[str, int] | None = None
 
     schema_version = DOCTOR_JSON_SCHEMA_VERSION
     command = "doctor"
@@ -320,6 +322,7 @@ class DoctorResult:
             payload["blocker"] = dict(self.blocker)
         if self.diagnostics is not None:
             payload['diagnostics'] = dict(self.diagnostics)
+        payload['citations'] = dict(self.citations) if self.citations is not None else None
         return payload
 
 

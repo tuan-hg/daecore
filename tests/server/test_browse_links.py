@@ -328,7 +328,6 @@ def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(serve
 
 @pytest.mark.parametrize('links', [
     {'type': 'links_to', 'status': 'stale'},
-    {'type': 'links_to', 'direction': 'in'},
     {'status': 'stale'},
     {'type': 'cites', 'direction': 'in', 'status': 'current'},
     {'type': 'cites', 'status': 'stale', 'absent': True},
@@ -341,6 +340,16 @@ def test_combinations_without_a_meaning_are_refused(served, links):
     packet = _call(served.browse, filters={'links': links}, workspaces='all')
     assert (packet['ok'], packet['code']) == (False, 'invalid_filter')
     assert packet['error'].startswith('links: ')
+
+
+def test_incoming_id_mentions_filter_before_paging_and_ignore_stale_source_revisions(served):
+    target = _remember(served, 'The referenced installer constraint.')
+    source = _remember(served, f'The installer points to {target[:12]}.')
+    assert _listed(served, {'type': 'links_to', 'direction': 'in'}) == {target}
+    assert _listed(served, {'type': 'links_to', 'direction': 'out'}) == {source}
+    supersede_record(served.store, source, reason='No longer needed.')
+    # No projection drain: canonical visibility must win over the old derived edge.
+    assert _listed(served, {'type': 'links_to', 'direction': 'in'}) == set()
 
 
 def test_stats_count_citations_by_status_and_written_links_by_resolution(served, graph):

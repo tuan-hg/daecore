@@ -26,8 +26,8 @@ def test_server_instructions_carry_identity_procedure_and_capability_map() -> No
     for sentence in PROCEDURE_SENTENCES:
         assert sentence in instructions
     assert render_compact_capability_summary(snapshot) in instructions
-    assert "durable memory and continuity substrate" in instructions
-    assert "current execution vessel" in instructions
+    assert "Daecore keeps memory and continuity" in instructions
+    assert "hosts and models are temporary" in instructions
     # Priority order inside the window a cutting host leaves: identity, then
     # the procedure, then the capability map.
     assert instructions.index(constitution_identity()) < instructions.index(

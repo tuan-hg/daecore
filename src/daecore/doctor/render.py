@@ -480,6 +480,13 @@ def render_human(result: DoctorResult, *, rail, verbose: bool = False, stream=No
             lines = check_lines(check, width=width, verbose=verbose, stream=output)
             if lines:
                 term.block('\n'.join(connector + line for line in lines), stream=output, styled=True)
+    if result.citations is None:
+        term.step('warn', 'Citation upkeep', detail='Could not read indexed support', persistent=True, stream=output)
+    else:
+        count = result.citations['needs_rechecking']
+        pending = result.citations['pending']
+        term.step('warn' if count else 'info', 'Citation upkeep',
+                  detail=f'{count:,} need rechecking · {pending:,} pending evaluation', persistent=True, stream=output)
     if verbose and result.diagnostics:
         for name in ('findings', 'repairs', 'breaches'):
             for item in result.diagnostics.get(name, ()):

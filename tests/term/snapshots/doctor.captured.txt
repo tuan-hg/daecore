@@ -8,6 +8,7 @@
 │  Monitoring & repair · <t>
 │  Host integrations · <t>
 │  Recovery · <t>
+│  ▲ Citation upkeep — 3 need rechecking · 2 pending evaluation
 └  ✓ 13 passed · <t>
 ┌  Checking Daecore
 │  Runtime & configuration · <t>
@@ -23,4 +24,5 @@
 │  Monitoring & repair · <t>
 │  Host integrations · <t>
 │  Recovery · <t>
+│  ▲ Citation upkeep — Could not read indexed support
 └  ▲ 12 passed · 1 could not run · <t>

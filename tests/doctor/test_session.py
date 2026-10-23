@@ -38,8 +38,16 @@ def test_session_holds_and_releases_one_campaign_lease(
 ) -> None:
     from daecore.assurance.providers import ProviderRegistry
     from daecore.doctor import session
+    from tests._helpers.doctor import doctor_result
 
     actions = []
+    sealed = doctor_result()
+    counts = {'needs_rechecking': 3, 'gone': 3, 'changed': 0, 'moved': 0,
+              'current': 0, 'pending': 2, 'checked': 3}
+
+    def upkeep(*_args):
+        actions.append(('upkeep', 'read'))
+        return counts
 
     class Lock:
         def __init__(self, name):
@@ -71,7 +79,7 @@ def test_session_holds_and_releases_one_campaign_lease(
 
         def run(self, **_kwargs):
             actions.append(("receipt", "sealed"))
-            return "doctor-result"
+            return sealed
 
     monkeypatch.setattr(session, "open_assurance_authority", authority)
     monkeypatch.setattr(
@@ -89,6 +97,7 @@ def test_session_holds_and_releases_one_campaign_lease(
         ),
     )
     monkeypatch.setattr(session, "CampaignRunner", Runner)
+    monkeypatch.setattr('daecore.assurance_runtime.upkeep.inspect_citation_upkeep', upkeep)
     monkeypatch.setattr(
         session,
         "load_validated_intent_registry",
@@ -104,10 +113,13 @@ def test_session_holds_and_releases_one_campaign_lease(
         ),
     )
 
-    assert result == "doctor-result"
+    assert result.scan is sealed.scan and result.areas is sealed.areas
+    assert result.verdict == sealed.verdict and result.evidence_persisted == sealed.evidence_persisted
+    assert result.citations == counts
     assert actions == [
         ("acquire", "doctor-deep.lock"),
         ("receipt", "sealed"),
+        ('upkeep', 'read'),
         ("release", "doctor-deep.lock"),
     ]
 
