@@ -20,9 +20,8 @@ The first two tiers are dated in the document; the third was last committed.
 That basis travels with the date as an optional passage metadata key.
 
 `corpus_date` is temporal metadata only: it is deliberately NOT part of the
-index signature / facet reproducibility, so a git-derived date changing across
-rebuilds (the doc was recommitted) is correct and not a "same corpus → same
-facets" violation. Every tier is fail-soft — none may raise into the ingest
+content identity, so a git-derived date changing across rebuilds (the doc
+was recommitted) does not replace the content or its vectors. Every tier is fail-soft — none may raise into the ingest
 path, so an unresolved date degrades to None (NULL column), never an exception.
 """
 from __future__ import annotations
@@ -80,6 +79,29 @@ _REPO_DATES_CACHE: dict[str, tuple[str, dict[str, str] | None]] = {}
 _TRACKED_CACHE: dict[str, tuple[str, frozenset[str]]] = {}
 
 
+_FRONTMATTER_BLOCK_RE = re.compile(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", re.DOTALL)
+
+
+def parse_frontmatter(text: str | None) -> dict[str, str]:
+    """Read only date and updated from a leading YAML frontmatter block.
+
+    Values retain the existing lowercase timestamp convention. Other keys
+    have no structured meaning here; the source text is never changed.
+    """
+    if not text:
+        return {}
+    block_match = _FRONTMATTER_BLOCK_RE.match(text)
+    if not block_match:
+        return {}
+    block = block_match.group(1)
+    out: dict[str, str] = {}
+    for key in ("date", "updated"):
+        km = re.search(rf'^{key}:\s*["\']?(.+?)["\']?\s*$', block, re.MULTILINE | re.IGNORECASE)
+        if km:
+            out[key] = km.group(1).strip().lower()
+    return out
+
+
 def _normalize_iso_date(raw: str | None) -> str | None:
     """The UTC instant of a timestamp that names its offset, else its day, else None.
 
@@ -100,8 +122,7 @@ def _normalize_iso_date(raw: str | None) -> str | None:
 def _date_from_frontmatter(frontmatter: dict[str, str] | None) -> str | None:
     """Frontmatter `date:` then `updated:` — explicit author intent.
 
-    Reads the dict produced by `facet_classifier.parse_frontmatter` (which is
-    extended to surface these keys). Values are validated to a date shape so a
+    Reads the dict produced by `parse_frontmatter`. Values are validated to a date shape so a
     free-text `date: soon` falls through instead of stamping garbage.
     """
     if not frontmatter:

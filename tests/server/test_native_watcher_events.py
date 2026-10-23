@@ -286,7 +286,7 @@ def _two_refusable_notes(tmp_path):
         notes[-1].write_text('A note.', encoding='utf-8')
     sources = [
         native_import.NativeMemorySource(
-            'codex', folder, (native_import.NativeMemoryFile(note, note.name, 'raw', 'raw'),), 'imported:codex',
+            'codex', folder, (native_import.NativeMemoryFile(note, note.name, 'raw'),), 'imported:codex',
         )
         for folder, note in zip(folders, notes, strict=True)
     ]

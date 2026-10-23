@@ -294,7 +294,7 @@ class TestTimestamps:
         assert _date("docs/x.md", "", {"date": written}, repo_root=None) == expected
 
     def test_a_utc_timestamp_keeps_its_instant_through_the_frontmatter_reader(self):
-        from daecore.retrieval.facet_classifier import parse_frontmatter
+        from daecore.retrieval.corpus_date import parse_frontmatter
 
         head = "---\ndate: 2026-09-22T23:30:00Z\n---\nbody\n"
         assert _date(

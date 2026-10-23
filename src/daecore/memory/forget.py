@@ -158,7 +158,7 @@ def plan_forget(config, *, reference=None, workspace=None, all_records=False, fi
         ErasureAuthorityError,
         daecore_home_for,
     )
-    from daecore.memory.erasure_selection import capture_forget_plan
+    from daecore.memory.erasure_selection import capture_forget_plan, reject_classifier_selectors
     from daecore.memory.store import (
         EcsRequiredButUnavailableError,
         MemoryStore,
@@ -169,6 +169,7 @@ def plan_forget(config, *, reference=None, workspace=None, all_records=False, fi
 
     if sum((reference is not None, workspace is not None, bool(all_records), filters is not None)) != 1:
         raise ForgetError('choose exactly one erasure scope: a mem_ reference, --workspace, --filter, or --all')
+    reject_classifier_selectors(filters)
     if reference is not None:
         require_kind(reference, EvidenceKind.MEMORY, operation='permanent erasure')
     at = now or datetime.now(UTC)

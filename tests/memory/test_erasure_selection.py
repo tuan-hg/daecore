@@ -40,8 +40,6 @@ def population(tmp_path):
     ({'contributed_by': {'client': 'cursor', 'model': 'Example Model', 'action': 'annotated'}}, {'b'}),
     ({'contains': 'as_of', 'match': 'phrase'}, {'a'}),
     ({'recorded_from': '2026-08-29', 'recorded_to': '2026-08-29'}, {'a'}),
-    ({'facet': 'observation', 'strict': False}, {'a', 'b'}),
-    ({'scored': False, 'state': 'all'}, {'a', 'b'}),
     ({'lifecycle': 'active', 'tier': 'short'}, {'a', 'b'}),
 ])
 def test_filters_agree_with_browse_and_statistics_without_an_index(population, filters, expected):

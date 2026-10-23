@@ -444,7 +444,7 @@ def doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tup
         return {}, ''
     if source_path in cache:
         return cache[source_path]
-    from daecore.retrieval import facet_classifier as _fc
+    from daecore.retrieval.corpus_date import parse_frontmatter
     fm: dict = {}
     head = ''
     try:
@@ -459,7 +459,7 @@ def doc_frontmatter(config: Config, source_path: str | None, cache: dict) -> tup
             # without rejecting large regular documents or following an alias.
             head = os.read(fd, min(os.fstat(fd).st_size, 4 * 4096)).decode('utf-8', errors='replace')
             head = head.replace('\r\n', '\n').replace('\r', '\n')[:4096]
-        fm = _fc.parse_frontmatter(head)
+        fm = parse_frontmatter(head)
     except OSError:
         fm, head = {}, ''
     cache[source_path] = (fm, head)

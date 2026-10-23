@@ -229,7 +229,7 @@ class _FakeClassifier:
     """Deterministic classifier double for the import seam.
 
     Scores ``facet`` above threshold so a test pins the classify-only contract
-    (routing from the classifier, declared type → declared_types provenance)
+    (labels from the classifier, no declared-type provenance)
     without depending on the real model's score for the content."""
 
     def __init__(self, facet: str) -> None:
@@ -260,9 +260,8 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
     _grant_consent(source)
     cfg = _config(tmp_path)
 
-    # Classify-only: the classifier — not the declared `memory_type` — is the
-    # source of routing facets; the declared `feedback`->`constraint` mapping is
-    # preserved as declared-type provenance. Inject a deterministic classifier so
+    # Classification alone supplies labels; filenames supply no declaration.
+    # Inject a deterministic classifier so
     # the test pins the contract without depending on the real model's score.
     report = import_native_memory_sources(cfg, [source], classifier=_FakeClassifier('constraint'))
 
@@ -275,10 +274,10 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
     # Discovered without project_root -> unattributed (workspace_id=None);
     # attribution is registry-resolved, never invented from the dir name.
     assert record.workspace_id is None
-    # Routing facets come from the classifier; the declared type is provenance only.
+    # Labels come from the classifier; there is no declaration provenance.
     assert record.content_types == ['constraint']
     assert record.content_type == 'constraint'
-    assert record.declared_types == ['constraint']
+    assert record.declared_types is None
     assert record.facet_posteriors is not None
     assert record.facet_posteriors['constraint'] == 0.93
     assert record.classifier_version == 'test-clf'
@@ -295,7 +294,7 @@ def test_import_persists_provenance_attribution_and_type_mapping(tmp_path, monke
 
 def test_import_degrades_to_observation_without_classifier(tmp_path, monkeypatch):
     # No staged classifier -> imports land as the observation residual (no
-    # posteriors, SHORT tier), with the declared type preserved as provenance.
+    # posteriors, SHORT tier), without declared-type provenance.
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
@@ -313,13 +312,13 @@ def test_import_degrades_to_observation_without_classifier(tmp_path, monkeypatch
     assert record.facet_posteriors is None
     # Imports are mirrored, so they carry no Daecore tier to derive at all.
     assert record.effective_tier() is None
-    assert record.declared_types == ['constraint']  # declared 'feedback'->'constraint' preserved
+    assert record.declared_types is None
 
 
 def test_import_facet_follows_the_classifier_not_the_declared_type(tmp_path, monkeypatch):
-    # A 'feedback' file declares -> 'constraint'. When the classifier scores it
+    # A feedback filename supplies no label. When the classifier scores it
     # 'observation', the record's routing facet MUST follow the classification;
-    # the declared label survives as provenance and routes nothing. Tier no
+    # there is no declaration provenance. Tier no
     # longer enters this at all — mirrored imports have no Daecore tier.
     fake_home = _wire_home(monkeypatch, tmp_path)
     claude_memory = fake_home / '.claude' / 'projects' / '-tmp-project' / 'memory'
@@ -335,7 +334,7 @@ def test_import_facet_follows_the_classifier_not_the_declared_type(tmp_path, mon
     assert record.content_types == ['observation']
     assert record.content_type == 'observation'
     assert record.effective_tier() is None
-    assert record.declared_types == ['constraint']
+    assert record.declared_types is None
 
 
 class _BusyClassifier:
@@ -1284,7 +1283,6 @@ def test_refresh_reports_a_missing_source_directory_as_unreadable(tmp_path):
             path=tmp_path / 'memories' / 'raw_memories.md',
             basename='raw_memories.md',
             prefix='raw',
-            memory_type='observation',
         ),),
         consent_key='codex',
     )

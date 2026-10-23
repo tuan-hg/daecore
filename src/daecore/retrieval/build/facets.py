@@ -44,12 +44,10 @@ from daecore.retrieval.build.state import (
 )
 from daecore.retrieval.build.vectors import BuildCancelled
 from daecore.retrieval.corpus_date import GitState
-from daecore.retrieval.recall_policy import FACET_SOURCE_CONTENT_TYPE as _FACET_SOURCE_CONTENT_TYPE
 from daecore.storage.database import DB_ERRORS
 from daecore.storage.index import chunk_projection, metadata
 from daecore.storage.index.schema import (
     CORPUS_DATE_BASIS_KEY,
-    FACET_PROVENANCE_KEYS,
     FACET_STAMP_COLUMNS,
     digest_bytes,
 )
@@ -371,8 +369,6 @@ def _hydrate_stamped_parent(conn: sqlite3.Connection, parent_id: str) -> dict | 
     row = conn.execute(
         "SELECT id, content_type, content_types, facet_confidence, corpus_date, "
         "facet_posteriors, classifier_version, tau_version, "
-        "json_extract(metadata, '$.declared_types') AS declared_types, "
-        "json_extract(metadata, '$.declared_by') AS declared_by, "
         f"json_extract(metadata, '$.{CORPUS_DATE_BASIS_KEY}') AS corpus_date_basis "
         "FROM chunk_parents WHERE id = ? AND content_type IS NOT NULL",
         (parent_id,),
@@ -387,8 +383,6 @@ def _hydrate_stamped_parent(conn: sqlite3.Connection, parent_id: str) -> dict | 
         "facet_posteriors": chunk_projection.decode_posteriors(row["facet_posteriors"]),
         "classifier_version": row["classifier_version"],
         "tau_version": row["tau_version"],
-        "declared_types": chunk_projection.decode_content_types(row["declared_types"]) or None,
-        "declared_by": row["declared_by"],
         CORPUS_DATE_BASIS_KEY: row["corpus_date_basis"],
     }
 
@@ -412,7 +406,6 @@ def _stamp_row(
         tau_version=row.get("tau_version"),
         now_epoch=now_epoch,
         table=table,
-        declaration=(row.get("declared_types"), row.get("declared_by")),
     )
 
 
@@ -421,7 +414,6 @@ def _reduced_plan(plan: dict, keep: list[int]) -> dict:
     index_of = {gi: new_i for new_i, gi in enumerate(keep)}
     return {
         "groups": [plan["groups"][gi] for gi in keep],
-        "det": [plan["det"][gi] for gi in keep],
         "corpus_dates": [plan["corpus_dates"][gi] for gi in keep],
         "clf_idx": [index_of[gi] for gi in plan["clf_idx"] if gi in index_of],
         "clf_stamps": {
@@ -569,7 +561,7 @@ def _process_batch(
                         "facet plan left an in-batch parent unstamped: "
                         f"{parent['id']}"
                     )
-                for field in (*FACET_STAMP_COLUMNS, *FACET_PROVENANCE_KEYS, CORPUS_DATE_BASIS_KEY):
+                for field in (*FACET_STAMP_COLUMNS, CORPUS_DATE_BASIS_KEY):
                     row[field] = parent.get(field)
                 _stamp_row(conn, row, table="chunks", now_epoch=now_epoch)
             for row in orphans:
@@ -582,7 +574,7 @@ def _process_batch(
                         "passage row references a parent that is neither "
                         f"unprocessed nor stamped: {row['parent_id']}"
                     )
-                for field in (*FACET_STAMP_COLUMNS, *FACET_PROVENANCE_KEYS, CORPUS_DATE_BASIS_KEY):
+                for field in (*FACET_STAMP_COLUMNS, CORPUS_DATE_BASIS_KEY):
                     row[field] = source.get(field)
                 _stamp_row(conn, row, table="chunks", now_epoch=now_epoch)
         conn.commit()
@@ -745,23 +737,17 @@ def _plan_facets(
 ) -> dict | None:
     """Plan the ingest classify pass over `chunks` WITHOUT touching the GPU.
 
-    Resolves the deterministic facets and the warm-cache hits, returning a plan
-    dict (`groups` / `det` / `corpus_dates` / `clf_idx` / `clf_stamps` /
+    Resolves document dates and warm-cache hits, returning a plan
+    dict (`groups` / `corpus_dates` / `clf_idx` / `clf_stamps` /
     `discovered_source_names`) the caller feeds to `_run_classify` (the one
     batched model pass) and then to `_stamp_chunks_from_plan`. The split lets
     the global core size ONE progress bar up front: `len(plan['clf_idx'])` is
     the GPU work this workspace adds. Returns None for an empty chunk list
     (nothing to stamp).
 
-    Labels are the classifier's. A declared type -- a frontmatter ``type``
-    naming a current facet, else a source named for one -- is kept as
-    provenance and never stands in for classification. Every section of a
-    configured source goes to `clf_idx` (the classifier, run
-    later), declared or not; a warm `facet_cache` hit reuses a well-formed
-    prior stamp verbatim (keyed by the workspace-scoped chunk id and, for a
-    split record, its complete input identity). A section no classifier stamps keeps
-    the unclassified ``observation`` residual with NULL
-    posteriors/versions/confidence, whatever it declares.
+    Every configured section goes to the classifier unless its complete input
+    has a reusable stamp. Frontmatter and source names declare no labels.
+    Without a classifier the section keeps the unclassified residual.
 
     Source admission provenance is already resolved on each ``SourceConfig``;
     the plan carries that immutable mapping to the stamping boundary.
@@ -770,18 +756,15 @@ def _plan_facets(
     """
     if not chunks:
         return None
-    from daecore.retrieval import facet_classifier as _fc
 
     groups = build_source.group_logical_sections(chunks)
 
-    # Every configured source's chunks are CLASSIFIER-stamped. A declaration
-    # is recorded for every source; it gates nothing.
+    # Every configured source is classified from its content alone.
     source_names = {s.name for s in config.sources}
     from daecore.retrieval.corpus_date import resolve_corpus_date
 
     fm_cache: dict = {}
     date_cache: dict = {}
-    det = []
     # (date, basis) per section: where each document's date came from.
     corpus_dates: list[tuple[str | None, str | None]] = []
     with closing(GitState()) if git_state is None else nullcontext(git_state) as dates:
@@ -789,14 +772,6 @@ def _plan_facets(
             first = group[0]
             sp = first.get('source_path')
             doc_fm, doc_head = build_ingest.doc_frontmatter(config, sp, fm_cache)
-            resolved = _fc.resolve_deterministic_facets(doc_fm)
-            if resolved.content_type is None:
-                # An operator's source named for a facet (`decisions`) declares it
-                # for the file's sections when the file itself declares nothing.
-                facet_ct = _FACET_SOURCE_CONTENT_TYPE.get(first.get('source'))
-                if facet_ct is not None:
-                    resolved = _fc.DeterministicFacets(content_type=facet_ct, source='source_name')
-            det.append(resolved)
             # Resolve from the file HEAD (not the parsed section body) so the
             # frontmatter + in-body marker tiers see real markers; the git tier is
             # fail-soft. Cached per source_path because a document spans many
@@ -854,7 +829,6 @@ def _plan_facets(
                 clf_idx.append(i)
     return {
         'groups': groups,
-        'det': det,
         'corpus_dates': corpus_dates,
         'clf_idx': clf_idx,
         'clf_stamps': clf_stamps,
@@ -966,8 +940,7 @@ def _well_formed_stamp(stamp, facets) -> bool:
 def _stamp_chunks_from_plan(plan: dict) -> None:
     """Write the resolved facet columns onto the plan's chunk dicts in place —
     any classifier stamps scattered by `_run_classify`, else the unclassified
-    residual — and record each section's declared type as provenance. No GPU
-    work; safe to call whether or not the classify pass ran.
+    residual. No GPU work; safe whether or not the classify pass ran.
     """
     from daecore.memory.records.coordinates import (
         ContentType,
@@ -975,11 +948,10 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
         primary_content_type,
     )
     groups = plan['groups']
-    det = plan['det']
     corpus_dates = plan['corpus_dates']
     clf_stamps = plan['clf_stamps']
-    for i, (group, d, (corpus_date, date_basis)) in enumerate(
-        zip(groups, det, corpus_dates, strict=True)
+    for i, (group, (corpus_date, date_basis)) in enumerate(
+        zip(groups, corpus_dates, strict=True)
     ):
         content_type = ContentType.OBSERVATION.value
         content_types: list[str] | None = [content_type]
@@ -1011,9 +983,6 @@ def _stamp_chunks_from_plan(plan: dict) -> None:
             # Where the date came from travels with it; every row writer
             # stores it as an optional metadata key beside the date.
             c[CORPUS_DATE_BASIS_KEY] = date_basis
-            # Provenance, stored beside the labels by every row writer.
-            c['declared_types'] = [d.content_type] if d.content_type is not None else None
-            c['declared_by'] = d.source if d.content_type is not None else None
 
 
 def classify_and_stamp_facets(

@@ -1069,7 +1069,7 @@ def classify_workspace(
 
     `capture_content_snapshot` is reserved for authoritative build resolves.
     It writes every walker candidate to a short-lived disk store so parsing and
-    source-derived facet planning consume the exact bytes admission hashed.
+    document date resolution consume the exact bytes admission hashed.
     Read-only discovery and daemon/watcher resolves leave it False and retain
     no corpus copy.
 
@@ -1394,9 +1394,7 @@ _NAME_HASH_BYTES = 3
 def cap_source_name(name: str, *, salt: str = '') -> str:
     """Cap `name` to `_MAX_SOURCE_NAME_LEN`, hash-suffixing on overflow.
 
-    A short name is returned unchanged (the load-bearing clean facet names
-    `decisions`/`rules`/`design`/`docs`, all <= 9 chars, are never touched, so
-    the indexer's source-name facet tier still fires). A long name keeps a
+    A short name is returned unchanged. A long name keeps a
     readable leading prefix and gains a deterministic `_<hash>` suffix so two
     distinct long inputs stay distinct rather than colliding after truncation.
     `salt` distinguishes otherwise-identical names (e.g. the `_N` collision
@@ -1417,11 +1415,7 @@ def cap_source_name(name: str, *, salt: str = '') -> str:
 def _source_name_for_dir(rel_dir: str) -> str:
     """Deterministic, valid source name from a directory path.
 
-    A directory literally named `decisions` / `rules` / `design` keeps that
-    name so the facet it declares (FACET_SOURCE_CONTENT_TYPE, kept as
-    provenance) and the trap-log suppression still apply for a zero-config
-    operator. Other
-    dirs get a path-joined, underscore-separated, lowercased identifier, capped
+    Directories get a path-joined, underscore-separated, lowercased identifier, capped
     to the loader's 32-char source-name limit (a deep dir hash-suffixes rather
     than overflowing and silently aborting the autodetect config build).
     """
@@ -1442,7 +1436,7 @@ def _source_name_for_group(rel_dir: str, extension: str) -> str:
 
     Identity must not depend on which sibling groups happen to be admitted:
     otherwise deleting one file can renumber an unchanged source and leave
-    stale parser evidence behind. Only the established Markdown facet names
+    stale parser evidence behind. Only the established Markdown source names
     retain their clean spelling; every other group carries its own short key.
     """
 
@@ -1470,8 +1464,8 @@ def build_config_data(report: AdmissionReport) -> dict:
     Discovery consumers therefore intersect expansion with the exact admitted
     paths from the generation's receipt (`build.discovery.paths_for_source`).
 
-    A `.md` group keeps the clean `decisions`/`rules`/`design` source name (so
-    the indexer's source-name facet tier fires). Other groups use a
+    A `.md` group keeps the established `decisions`/`rules`/`design` source name.
+    Other groups use a
     directory-and-suffix-derived identity that cannot renumber when an
     unrelated sibling is added or removed.
 

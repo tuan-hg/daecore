@@ -121,7 +121,7 @@ def _install_classifier(monkeypatch) -> None:
     )
 
 
-def test_reclassify_replaces_routing_stamp_and_preserves_declared_provenance(
+def test_reclassify_replaces_routing_stamp_without_declaration_provenance(
     tmp_path, monkeypatch,
 ) -> None:
     args = _args(tmp_path, monkeypatch)
@@ -136,7 +136,7 @@ def test_reclassify_replaces_routing_stamp_and_preserves_declared_provenance(
     record = _read_record(args, record_id)
     assert record.content_types == ["constraint"]
     assert record.content_type == "constraint"
-    assert record.declared_types == ["decision"]
+    assert record.declared_types is None
     assert record.classifier_version == _Classifier.version
     assert record.facet_posteriors["constraint"] == pytest.approx(0.91)
 
@@ -1150,7 +1150,7 @@ sys.exit(run_classifier_transition(args))
     assert reclassification.owed_classifier_transition(config) is None
     record = _read_record(args, record_id)
     assert record.classifier_version == _Classifier.version
-    assert record.declared_types == ['decision']
+    assert record.declared_types is None
     after = _read_chunk(args, chunk_id)
     assert after['classifier_version'] == _Classifier.version
     assert (after['id'], after['content'], after['vec_embedding']) == (before['id'], before['content'], before['vec_embedding'])

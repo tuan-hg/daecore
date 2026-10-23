@@ -90,7 +90,15 @@ def decode_filter(text: str) -> dict:
         raise ForgetError('filter must be valid JSON with no duplicate fields') from exc
     if not isinstance(value, dict) or not value:
         raise ForgetError('filter must be a non-empty JSON object; use --all for all retained memory')
+    reject_classifier_selectors(value)
     return value
+
+
+def reject_classifier_selectors(raw) -> None:
+    """Classifier descriptions never decide permanent erasure membership."""
+    if isinstance(raw, dict) and (selectors := set(raw) & {'facet', 'strict', 'scored'}):
+        raise ForgetError('forget does not support classifier selectors: ' + ', '.join(sorted(selectors))
+                          + '; find candidates with browse, then forget their exact mem_ references')
 
 
 def _payload(raw, record_id):
@@ -145,23 +153,6 @@ def _held_membership_known(row, filters):
     payload = _payload(row['payload'], row['id'])
     if filters.origin_workspace is not None and _origins(payload) is None:
         return False
-    if filters.facet is not None or filters.scored is not None:
-        if payload is None:
-            return False
-        if filters.facet is not None and not filters.strict:
-            try:
-                facets = json.loads(row['content_types'])
-            except (TypeError, ValueError):
-                return False
-            if not isinstance(facets, list) or any(not isinstance(value, str) for value in facets):
-                return False
-        else:
-            if any(payload.get(key) is not None and not isinstance(payload[key], str)
-                   for key in ('classifier_version', 'tau_version')):
-                return False
-            posteriors = payload.get('facet_posteriors')
-            if posteriors is not None and not isinstance(posteriors, dict):
-                return False
     if filters.query is not None:
         return (payload is not None and isinstance(row['content'], str)
                 and payload.get('content') == row['content'] and memory_id(row['content']) == row['id'])
@@ -180,6 +171,7 @@ def _compile(connection, raw):
 
     if not isinstance(raw, dict) or not raw:
         raise ForgetError('filter must be a non-empty JSON object; use --all for all retained memory')
+    reject_classifier_selectors(raw)
     # Null or blank words filter nothing, so they never stand in for a predicate.
     words = raw.get('contains')
     blank = words is None or (isinstance(words, str) and not words.strip())

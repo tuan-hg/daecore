@@ -84,13 +84,9 @@ def _apply_facet_restamp(record: MemoryRecord, change: FacetRestamp) -> None:
 
     Everything else — content, identity, lifecycle, correction, provenance,
     workspace, evidence — is left untouched. A record that never carried an
-    attributable stamp keeps whatever facets it was written with as
-    ``declared_types`` provenance before the classifier takes ownership.
+    attributable stamp receives only the classifier result.
     """
-    if record.classifier_version is None and not record.declared_types:
-        record.declared_types = list(record.content_types)
-    else:
-        record.declared_types = list(record.declared_types or [])
+    record.declared_types = None
     record.content_types = list(change.content_types)
     record.facet_posteriors = dict(change.posteriors)
     record.classifier_version = change.classifier_version
@@ -407,7 +403,6 @@ class Engine:
         facet_posteriors: dict[str, float] | None = None,
         classifier_version: str | None = None,
         tau_version: str | None = None,
-        declared_types: list[str] | None = None,
         # Origin workspace, resolved at request-handling time from the working
         # directory the request carried and threaded through the WAL (see the
         # remember MCP tool and the CLI verb). None means the caller had no
@@ -451,10 +446,7 @@ class Engine:
             )
         else:
             # A caller-provided facet set without a classifier stamp never
-            # routes, but it is provenance. Preserve it in declared_types unless
-            # the caller supplied that provenance explicitly.
-            if content_types and not declared_types:
-                declared_types = list(content_types)
+            # routes or creates declaration provenance.
             # Free-form write: the record commits with the observation residual
             # and no stamp, and its first classification is a durable stage
             # queued with the record. First classification runs after commit;
@@ -615,7 +607,6 @@ class Engine:
                 facet_posteriors=dict(facet_posteriors) if facet_posteriors else None,
                 classifier_version=classifier_version,
                 tau_version=tau_version,
-                declared_types=list(declared_types) if declared_types else None,
                 workspace_id=origin_workspace_id,
             )
             # Creation is the first qualifying anchor: materialize through the
@@ -716,11 +707,7 @@ class Engine:
             elif stamps is not None and bound:
                 backend.require_write_time((record.id,), at)
                 change = restamp_from_stamps(record, stamps)
-                declared = record.declared_types
                 _apply_facet_restamp(record, change)
-                # The residual a free-form write commits with is not a caller
-                # declaration; only what the caller actually declared survives.
-                record.declared_types = list(declared) if declared else None
                 _validate_record(record)
                 events.append(MemoryEvent(
                     record_id=record.id,

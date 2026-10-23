@@ -314,9 +314,7 @@ def _import_chunk(
     # Classify-only: the classifier is the sole source of an
     # imported record's routing facets — and therefore of its lifecycle tier,
     # not its canonical bytes. Parser output is already bounded and must remain
-    # exact. The declared type survives as provenance (declared_types +
-    # metadata['type']); fail-soft to the observation residual when no
-    # classifier is staged.
+    # exact. Failed inference leaves the observation residual without labels.
     #
     # Intake admits a source by FILE size, but a section parser may prepend the
     # document title to every chunk it emits, so an admitted file can still
@@ -396,7 +394,6 @@ def _import_chunk(
         routing_types, facet_posteriors or None, classifier_version, tau_version,
     )
     metadata = {
-        'type': item.memory_type,
         '_daecore_provenance': source.provenance,
         '_daecore_source_path': source_path,
         IMPORTED_AT_KEY: utc_timestamp(),
@@ -452,7 +449,6 @@ def _import_chunk(
         facet_posteriors=facet_posteriors,
         classifier_version=classifier_version,
         tau_version=tau_version,
-        declared_types=[item.memory_type],
     )
     t_write = time.perf_counter()
     try:

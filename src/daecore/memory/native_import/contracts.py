@@ -15,7 +15,6 @@ class NativeMemoryFile:
     path: Path
     basename: str
     prefix: str
-    memory_type: str
 
 
 @dataclass(frozen=True)

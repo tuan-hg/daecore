@@ -1531,7 +1531,7 @@ def test_update_restamps_both_populations_preserves_vectors_and_rolls_back_toget
         # An unstamped document is classified whether or not the index
         # anchors this classifier.
         assert corpus_after["classifier_version"] == Model.version
-        assert memory_after.declared_types == memory_before["declared_types"]
+        assert memory_after.declared_types is None
         # The update's own checkpoint holds the store, so reclassification
         # makes no second copy.
         assert not list((home() / "backups").glob("reclassify-*"))

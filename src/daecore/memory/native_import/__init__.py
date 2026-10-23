@@ -157,7 +157,7 @@ def import_native_memory_sources(
 
     Classify-only: `classifier` defaults to the resolved comprehension
     classifier (``load_default()``), threaded down so every imported record's
-    routing facets come from the classifier, not the declared `memory_type`.
+    facets come from the classifier, never from the filename or declared types.
     Pass an explicit instance (seam tests inject a deterministic one) or ``None``
     to force the observation-residual degraded path.
 

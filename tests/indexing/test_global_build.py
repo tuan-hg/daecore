@@ -990,10 +990,10 @@ def test_classifier_windows_resume_from_candidate_checkpoint(tmp_path, monkeypat
     assert resumed_calls["n"] == 1
 
 
-def test_declared_sections_are_classified_and_keep_their_declaration_across_a_resume(tmp_path, monkeypatch):
+def test_type_lines_do_not_change_classification_across_a_resume(tmp_path, monkeypatch):
     """Two files declare `type: decision`; the classifier fails after the first
     window. The resumed build classifies the rest, and every published section
-    carries the classifier's labels with the declaration beside them."""
+    carries only the classifier's labels, with no declaration metadata."""
     from daecore.inference.roles.classifier import FacetStamps
     from daecore.retrieval.build import facets, pipeline
 
@@ -1043,8 +1043,8 @@ def test_declared_sections_are_classified_and_keep_their_declaration_across_a_re
     for row in rows:
         assert chunk_projection.decode_content_types(row["content_types"]) == ["mechanism"]
         assert row["classifier_version"] == "declared-clf@1"
-        declared = json.loads(row["metadata"])
-        assert (declared["declared_types"], declared["declared_by"]) == (["decision"], "frontmatter")
+        stored_metadata = json.loads(row["metadata"] or '{}')
+        assert not {'declared_types', 'declared_by'} & stored_metadata.keys()
 
 
 def test_resumable_build_uses_one_governor_and_truthful_phase_progress(

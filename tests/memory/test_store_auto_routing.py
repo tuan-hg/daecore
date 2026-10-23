@@ -333,29 +333,20 @@ class MemoryStoreRecoveryReadOnlyTests(_IsolatedHome):
             store.backend.close()
 
 
-class BareDeclaredTypesProvenanceTests(_IsolatedHome):
-    """A bare ``content_types=`` without posteriors never routes but is provenance.
+class CallerTypesTests(_IsolatedHome):
+    """Caller labels cannot create either learned labels or declaration provenance."""
 
-    Classify-only writes ignore caller-declared facets for routing; the
-    label must survive in ``declared_types`` (provenance) instead of being
-    silently dropped -- the legacy-WAL drain path forwards exactly this
-    shape.
-    """
-
-    def test_bare_types_land_in_declared_types_not_routing(self) -> None:
+    def test_bare_types_create_neither_routing_nor_provenance(self) -> None:
         from daecore.memory.store import MemoryStore
 
         store = MemoryStore(self._config)
         rec = store.remember('a free-form body', content_types=['trap']).record
         assert rec.content_types == ['observation']
-        assert rec.declared_types == ['trap']
+        assert rec.declared_types is None
 
-    def test_explicit_declared_types_win_over_bare_types(self) -> None:
+    def test_explicit_declaration_argument_is_not_supported(self) -> None:
         from daecore.memory.store import MemoryStore
 
         store = MemoryStore(self._config)
-        rec = store.remember(
-            'a free-form body', content_types=['trap'],
-            declared_types=['legacy-label'],
-        ).record
-        assert rec.declared_types == ['legacy-label']
+        with pytest.raises(TypeError):
+            store.remember('a free-form body', declared_types=['legacy-label'])

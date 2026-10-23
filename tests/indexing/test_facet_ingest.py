@@ -42,7 +42,7 @@ def test_frontmatter_reads_a_bounded_head_of_a_large_file(tmp_path):
     import tracemalloc
 
     path = tmp_path / "large.md"
-    content = "---\ntype: decision\n---\n" + "é" * (4 * 1024 * 1024)
+    content = "---\ntype: decision\ndate: 2026-01-02\n---\n" + "é" * (4 * 1024 * 1024)
     path.write_text(content, encoding="utf-8")
     config = _config(tmp_path)
     build_ingest.doc_frontmatter(config, "missing.md", {})  # Exclude first-import allocations.
@@ -52,7 +52,7 @@ def test_frontmatter_reads_a_bounded_head_of_a_large_file(tmp_path):
         _current, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
-    assert frontmatter == {"type": "decision"}
+    assert frontmatter == {"date": "2026-01-02"}
     assert head == content[:4096]
     assert peak < 2 * 1024 * 1024  # Reading the whole 8 MiB file exceeds this.
 
@@ -290,7 +290,7 @@ def _declared_file(root: Path, relative: str, declared: str | None) -> None:
     path.write_text(head + "# Choice\n\nThe cache is rebuilt nightly.\n", encoding="utf-8")
 
 
-def test_a_declared_type_is_provenance_and_the_classifier_still_labels_the_section(tmp_path) -> None:
+def test_a_type_line_is_ignored_and_the_classifier_still_labels_the_section(tmp_path) -> None:
     """The reproduced shortcut: `type: decision` used to queue nothing and stamp
     ['decision'] with no classifier identity. The classifier now owns the labels."""
     _declared_file(tmp_path, "docs/choice.md", "decision")
@@ -302,10 +302,10 @@ def test_a_declared_type_is_provenance_and_the_classifier_still_labels_the_secti
     assert classifier.calls == 1
     assert chunk["content_types"] == ["mechanism"] and chunk["classifier_version"] == "classifier-current"
     assert chunk["facet_posteriors"] == classifier.stamps.posteriors
-    assert (chunk["declared_types"], chunk["declared_by"]) == (["decision"], "frontmatter")
+    assert not {"declared_types", "declared_by"} & chunk.keys()
 
 
-def test_a_source_named_for_a_facet_declares_it_without_labelling(tmp_path) -> None:
+def test_a_source_name_creates_no_declaration(tmp_path) -> None:
     source = SourceConfig(name="decisions", path_glob="decisions/**/*.md")
     classifier = _Classifier(_stamps("constraint"))
     chunk = _chunk("decisions", "decisions/images.md", "Use one image manifest per Mossleaf theme.")
@@ -313,7 +313,7 @@ def test_a_source_named_for_a_facet_declares_it_without_labelling(tmp_path) -> N
     facets.classify_and_stamp_facets(_config(tmp_path, source=source), [chunk], classifier=classifier)
 
     assert classifier.calls == 1 and chunk["content_types"] == ["constraint"]
-    assert (chunk["declared_types"], chunk["declared_by"]) == (["decision"], "source_name")
+    assert not {"declared_types", "declared_by"} & chunk.keys()
 
 
 def test_a_dated_log_shape_is_classified_like_any_other_section(tmp_path) -> None:
@@ -324,7 +324,7 @@ def test_a_dated_log_shape_is_classified_like_any_other_section(tmp_path) -> Non
     facets.classify_and_stamp_facets(_config(tmp_path, source=source), [chunk])
     # With no classifier the shape alone labels nothing.
     assert chunk["content_types"] == ["observation"] and chunk["classifier_version"] is None
-    assert chunk["declared_types"] is None
+    assert "declared_types" not in chunk
 
     classifier = _Classifier(_stamps("trap"))
     facets.classify_and_stamp_facets(_config(tmp_path, source=source), [chunk], classifier=classifier)
@@ -340,7 +340,7 @@ def test_without_a_classifier_a_declared_section_stays_unclassified(tmp_path) ->
 
     assert chunk["content_types"] == ["observation"] and chunk["content_type"] == "observation"
     assert (chunk["facet_posteriors"], chunk["classifier_version"], chunk["facet_confidence"]) == (None, None, None)
-    assert (chunk["declared_types"], chunk["declared_by"]) == (["decision"], "frontmatter")
+    assert not {"declared_types", "declared_by"} & chunk.keys()
 
 
 def test_a_failed_classifier_pass_stamps_nothing(tmp_path) -> None:
@@ -390,7 +390,7 @@ def test_a_declared_section_reuses_its_current_warm_stamp(tmp_path) -> None:
                                        facet_cache={chunk_id: _stamps("mechanism")})
 
     assert classifier.calls == 0 and chunk["content_types"] == ["mechanism"]
-    assert chunk["declared_types"] == ["decision"]
+    assert "declared_types" not in chunk
 
 
 def test_one_section_in_parts_is_classified_once_and_every_part_shares_it(tmp_path) -> None:
@@ -406,10 +406,10 @@ def test_one_section_in_parts_is_classified_once_and_every_part_shares_it(tmp_pa
     assert classifier.calls == 1
     assert classifier.texts == ["Part 1 of the long choice.\n\nPart 2 of the long choice."]
     assert [part["content_types"] for part in parts] == [["procedure"]] * 2
-    assert [part["declared_types"] for part in parts] == [["decision"]] * 2
+    assert all("declared_types" not in part for part in parts)
 
 
-def test_a_stored_declaration_is_kept_beside_the_stamp_and_shown_by_inspection(tmp_path) -> None:
+def test_projection_and_inspection_do_not_create_declaration_provenance(tmp_path) -> None:
     from contextlib import closing
 
     from daecore.memory.evidence_inspection import inspect_evidence
@@ -430,21 +430,21 @@ def test_a_stored_declaration_is_kept_beside_the_stamp_and_shown_by_inspection(t
 
         shown = occurrence()
         assert shown["content_types"] == ["mechanism"]
-        assert (shown["declared_types"], shown["declared_by"]) == (["decision"], "frontmatter")
-        # A restamp that does not name a declaration keeps the recorded one.
+        assert (shown["declared_types"], shown["declared_by"]) == (None, None)
+        # Reclassification updates learned labels without creating declarations.
         chunk_projection.update_chunk_classifier_stamp(
             conn, stored_id, content_type="trap", content_types=["trap"], facet_confidence=None,
             corpus_date=None, corpus_date_basis=None, facet_posteriors=_stamps("trap").posteriors,
             classifier_version="classifier-current",
             tau_version="tau-current", now_epoch=1,
         )
-        assert (occurrence()["content_types"], occurrence()["declared_types"]) == (["trap"], ["decision"])
-        # A build stamp records what the source declares now, and removes a withdrawn one.
+        assert (occurrence()["content_types"], occurrence()["declared_types"]) == (["trap"], None)
+        # Repeated stamping remains free of declaration provenance.
         chunk_projection.update_chunk_classifier_stamp(
             conn, stored_id, content_type="trap", content_types=["trap"], facet_confidence=None,
             corpus_date=None, corpus_date_basis=None, facet_posteriors=_stamps("trap").posteriors,
             classifier_version="classifier-current",
-            tau_version="tau-current", now_epoch=2, declaration=(None, None),
+            tau_version="tau-current", now_epoch=2,
         )
         assert (occurrence()["declared_types"], occurrence()["declared_by"]) == (None, None)
         metadata = conn.execute("SELECT metadata FROM chunks WHERE id=?", (stored_id,)).fetchone()[0]

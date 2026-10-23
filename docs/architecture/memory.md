@@ -88,7 +88,9 @@ search publication has finished.
 
 Classification describes the role a passage appears to play, such as a decision,
 constraint, mechanism or procedure. You do not need to add those tags to a
-`remember` request. Newly written text can be saved before the classifier runs.
+`remember` request. A `type:` line is ordinary text; source names, filenames and
+caller declarations supply no label provenance. Newly written text can be saved
+before the classifier runs.
 The worker performs inference outside the writer lock, then checks that the
 result still belongs to the same record and content revision before applying
 it. Work for superseded content must not relabel its replacement.

@@ -438,13 +438,12 @@ def _scan_importable_files(
         items.append(NativeMemoryFile(
             path=resolved,
             basename=resolved.name,
-            prefix=mapped[0],
-            memory_type=mapped[1],
+            prefix=mapped,
         ))
     return items, readable, complete, withdrawal_safe, tuple(blocked_files)
 
 
-def _map_native_file(kind: str, filename: str) -> tuple[str, str] | None:
+def _map_native_file(kind: str, filename: str) -> str | None:
     return _DISCOVERY[provider_for_kind(kind).kind][1](filename)
 
 
@@ -703,7 +702,8 @@ class _Discoverer(Protocol):
     ) -> list[NativeMemorySource]: ...
 
 
-_FileClassifier = Callable[[str], tuple[str, str] | None]
+# Which of a provider's files hold memory, named by the prefix that marks them.
+_FileClassifier = Callable[[str], str | None]
 
 
 def _discover_claude(
@@ -736,18 +736,16 @@ def _discover_codex(
     return [] if source is None else [source]
 
 
-def _classify_claude_file(filename: str) -> tuple[str, str] | None:
+def _classify_claude_file(filename: str) -> str | None:
     for prefix in ('feedback', 'user', 'reference', 'project'):
         if filename.startswith(f'{prefix}_') and filename.endswith('.md'):
-            return prefix, 'constraint' if prefix != 'project' else 'observation'
+            return prefix
     return None
 
 
-def _classify_codex_file(filename: str) -> tuple[str, str] | None:
-    if filename == 'memory_summary.md':
-        return 'memory_summary', 'constraint'
-    if filename == 'raw_memories.md':
-        return 'raw_memories', 'observation'
+def _classify_codex_file(filename: str) -> str | None:
+    if filename in ('memory_summary.md', 'raw_memories.md'):
+        return filename.removesuffix('.md')
     return None
 
 

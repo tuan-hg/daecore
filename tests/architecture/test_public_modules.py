@@ -282,7 +282,6 @@ TEST_INTERNALS = {
         'daecore.retrieval.build.reconcile',
         'daecore.retrieval.build.residency',
         'daecore.retrieval.build.rows',
-        'daecore.retrieval.facet_classifier',
         'daecore.retrieval.ingest_governor',
         'daecore.retrieval.projection',
         'daecore.retrieval.resource_budget',

@@ -350,13 +350,9 @@ def _chunk_row_values(
     row.setdefault("parent_content_hash", row.get("passage_content_hash"))
     row.setdefault("passage_ordinal", 0)
     row.setdefault("passage_count", 1)
-    if "declared_types" in row and isinstance(row.get("metadata") or {}, dict):
-        # A stamped chunk carries its declaration into its metadata.
-        declared = {key: value for key, value in (row.get("metadata") or {}).items()
-                    if key not in FACET_PROVENANCE_KEYS}
-        if row["declared_types"]:
-            declared.update(declared_types=list(row["declared_types"]), declared_by=row.get("declared_by"))
-        row["metadata"] = declared
+    if isinstance(row.get("metadata") or {}, dict):
+        row["metadata"] = {key: value for key, value in (row.get("metadata") or {}).items()
+                           if key not in FACET_PROVENANCE_KEYS}
     if CORPUS_DATE_BASIS_KEY in row and isinstance(row.get("metadata") or {}, dict):
         # A stamped chunk stores where its date came from beside the date.
         dated = {key: value for key, value in (row.get("metadata") or {}).items()
@@ -454,22 +450,13 @@ def _upsert_chunk_row(
             f"json_extract({table}.metadata, '$.classification_group') IS "
             "json_extract(excluded.metadata, '$.classification_group')"
         )
-        # The declaration and the date's basis travel with the stamp they
-        # were recorded beside.
-        kept_declaration = (
-            f"CASE WHEN {retain_stamp} "
-            f"AND json_type({table}.metadata, '$.declared_types') IS NOT NULL "
-            f"THEN json_set(COALESCE(excluded.metadata, '{{}}'), "
-            f"'$.declared_types', json(json_extract({table}.metadata, '$.declared_types')), "
-            f"'$.declared_by', json_extract({table}.metadata, '$.declared_by')) "
-            "ELSE excluded.metadata END"
-        )
+        # Keep the date's basis with the retained learned stamp.
         kept_metadata = (
             f"CASE WHEN {retain_stamp} "
             f"AND json_type({table}.metadata, '$.{CORPUS_DATE_BASIS_KEY}') IS NOT NULL "
-            f"THEN json_set(COALESCE({kept_declaration}, '{{}}'), '$.{CORPUS_DATE_BASIS_KEY}', "
+            f"THEN json_set(COALESCE(excluded.metadata, '{{}}'), '$.{CORPUS_DATE_BASIS_KEY}', "
             f"json_extract({table}.metadata, '$.{CORPUS_DATE_BASIS_KEY}')) "
-            f"ELSE {kept_declaration} END"
+            f"ELSE excluded.metadata END"
         )
         assignments = ", ".join(
             (
@@ -615,15 +602,12 @@ def update_chunk_classifier_stamp(
     tau_version: str | None,
     now_epoch: int,
     table: str = "chunks",
-    declaration: tuple[list[str] | None, str | None] | None = None,
 ) -> None:
     """Update only classifier-owned metadata without touching identities.
 
     ``chunk_parents`` shares the chunks DDL and carries its own classifier
     stamps (canonical overflow parents), so a corpus-wide restamp must be able
-    to address both tables. ``declaration`` -- the declared types and their
-    tier, or ``(None, None)`` for none -- records the stamp's provenance in
-    the row's metadata; omitted, the recorded declaration stays as it is.
+    to address both tables. Old declaration metadata is discarded.
     ``corpus_date_basis`` is always written with ``corpus_date``, so a restamp
     never pairs a new date with an old basis.
     """
@@ -631,13 +615,7 @@ def update_chunk_classifier_stamp(
     if table not in {"chunks", "chunk_parents"}:
         raise ValueError(f"unsupported chunk row table: {table!r}")
     metadata, metadata_values = "COALESCE(metadata, '{}')", []
-    if declaration is not None:
-        declared_types, declared_by = declaration
-        if declared_types:
-            metadata = f"json_set({metadata}, '$.declared_types', json(?), '$.declared_by', ?)"
-            metadata_values += [json.dumps(list(declared_types)), declared_by]
-        else:
-            metadata = f"json_remove({metadata}, '$.declared_types', '$.declared_by')"
+    metadata = f"json_remove({metadata}, '$.declared_types', '$.declared_by')"
     if corpus_date_basis is not None:
         metadata = f"json_set({metadata}, '$.{CORPUS_DATE_BASIS_KEY}', ?)"
         metadata_values.append(corpus_date_basis)

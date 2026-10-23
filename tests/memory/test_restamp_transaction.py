@@ -37,7 +37,6 @@ RESTAMP_AT = NOW + timedelta(days=1)
 RESTAMP_OWNED_FIELDS = {
     'content_type',
     'content_types',
-    'declared_types',
     'facet_confidence',
     'facet_posteriors',
     'classifier_version',
