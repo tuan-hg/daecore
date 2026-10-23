@@ -217,6 +217,8 @@ def _cmd_uninstall(args, *, flow):
         if dry_run
         else recover_uninstall_transaction()
     )
+    if recovery.fault is not None:
+        raise recovery.fault  # Retrying cannot cure it; the command boundary names the operator's repair.
     if recovery.status in {RecoveryStatus.FAILED, RecoveryStatus.PENDING}:
         flow.stage('preflight', 'Checking prior uninstall recovery', detail='refused')
         with term.suspend_live_output(stream=sys.stderr):

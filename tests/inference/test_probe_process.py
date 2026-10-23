@@ -74,6 +74,30 @@ def test_probe_refuses_an_unknown_accelerator_error():
         probe.run_python_probe('print(\'{"accelerator_error": "unknown"}\'); raise SystemExit(1)')
 
 
+def test_a_queue_lock_fault_survives_the_real_probe_process():
+    from daecore._exclusive_lock import ExecutionQueueLockError
+
+    with pytest.raises(ExecutionQueueLockError) as caught:
+        probe.run_python_probe("raise ExecutionQueueLockError('control', 13, 5)")
+    assert (caught.value.lock, caught.value.errno, caught.value.winerror) == ('control', 13, 5)
+    with pytest.raises(RuntimeError, match='invalid queue fault'):
+        probe.run_python_probe('print(\'{"queue_fault": {"lock": "other"}}\'); raise SystemExit(1)')
+
+
+def test_probe_owners_report_a_failed_queue_lock_rather_than_a_failed_proof(monkeypatch, tmp_path):
+    from daecore._exclusive_lock import ExecutionQueueLockError
+    from daecore.inference.accelerator import runtime_install_plan, verify_runtime_provider
+
+    def fault(*_args, **_kwargs):
+        raise ExecutionQueueLockError('native', 13, 5)
+
+    monkeypatch.setattr(probe, 'run_python_probe', fault)
+    with pytest.raises(ExecutionQueueLockError):
+        placement_failure(tmp_path / 'model.onnx', ['CPUExecutionProvider'])
+    with pytest.raises(ExecutionQueueLockError):
+        verify_runtime_provider(runtime_install_plan('cpu'))
+
+
 @pytest.mark.parametrize('cancel', [False, True], ids=['timeout', 'interrupt'])
 def test_probe_reaps_the_native_child_before_releasing_its_files(monkeypatch, tmp_path, cancel):
     pidfile = tmp_path / 'owner.pid'

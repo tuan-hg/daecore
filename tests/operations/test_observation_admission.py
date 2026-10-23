@@ -50,6 +50,86 @@ def test_interrupted_acquisition_closes_every_untransferred_handle(isolated_cont
     recovered.release()
 
 
+def _failing_admission_lock(monkeypatch, *, code, winerror=None, index=None):
+    """Fail the admission lock attempt at ``index`` (every attempt when None) with ``code``."""
+    import os
+
+    from daecore.operations import lease
+
+    original = lease.lock_operations
+    calls = 0
+
+    def failing(*, exclusive):
+        nonlocal calls
+        targeted = index is None or calls == index
+        calls += 1
+        lock, unlock = original(exclusive=exclusive)
+
+        def acquire(fd):
+            if not targeted:
+                return lock(fd)
+            failure = OSError(code, os.strerror(code))
+            if winerror is not None:
+                failure.winerror = winerror
+            raise failure
+
+        return acquire, unlock
+
+    monkeypatch.setattr(lease, 'lock_operations', failing)
+    return original
+
+
+@pytest.mark.parametrize('index, name', enumerate([
+    'operation admission gate', 'operation admission lock', 'operation writer gate', 'operation writer lock']))
+def test_a_denied_admission_lock_is_a_fault_at_once_and_releases_every_handle(isolated_control, monkeypatch,
+                                                                               index, name):
+    import errno
+    import time
+
+    from daecore._exclusive_lock import OperationAdmissionLockError
+    from daecore.operations import lease
+
+    # Windows reports a denied lock with EACCES and its own code, which names no holder.
+    original = _failing_admission_lock(monkeypatch, code=errno.EACCES, winerror=5, index=index)
+    polled = []
+    started = time.monotonic()
+    with pytest.raises(OperationAdmissionLockError) as raised:
+        acquire_operation_admission_lease(exclusive=True, observation=True, timeout_sec=5,
+                                          on_poll=lambda: polled.append(True))
+    assert time.monotonic() - started < 1 and polled == []
+    assert (raised.value.errno, raised.value.winerror, raised.value.lock) == (errno.EACCES, 5, name)
+    assert raised.value.problem == 'Daecore could not acquire its operation lock (EACCES).'
+    monkeypatch.setattr(lease, 'lock_operations', original)
+    # Nothing leaked: the writer lock (observation) and the main lock (plain exclusive) are each free.
+    for observation in (True, False):
+        recovered = acquire_operation_admission_lease(exclusive=True, observation=observation)
+        assert recovered is not None
+        recovered.release()
+
+
+@pytest.mark.parametrize('code, winerror, contended', [
+    (13, 33, True), (13, 32, True), (11, None, True), (16, None, False), (9, None, False),
+], ids=['lock-violation', 'sharing-violation', 'errno-contention', 'errno-busy', 'errno-fault'])
+def test_admission_reads_only_a_contention_signal_as_another_holder(isolated_control, monkeypatch,
+                                                                     code, winerror, contended):
+    from daecore._exclusive_lock import OperationAdmissionLockError
+    from daecore.operations.lease import exclusive_admission_held
+
+    created = acquire_operation_admission_lease(exclusive=True, observation=True)
+    assert created is not None
+    created.release()
+    _failing_admission_lock(monkeypatch, code=code, winerror=winerror)
+    if contended:
+        assert acquire_operation_admission_lease(exclusive=True, observation=True, timeout_sec=0.0) is None
+        assert exclusive_admission_held() is True
+    else:
+        with pytest.raises(OperationAdmissionLockError):
+            acquire_operation_admission_lease(exclusive=True, observation=True, timeout_sec=0.0)
+        # A lock that failed is no proof that another process holds admission.
+        with pytest.raises(OperationAdmissionLockError):
+            exclusive_admission_held()
+
+
 @pytest.mark.parametrize('end_parent', ['close', 'suspend'])
 def test_internal_child_borrows_custody_but_keeps_its_authority_and_lifetime(isolated_control, end_parent):
     child_type = INTERNAL_OPERATION_TYPES['key-material-provision']

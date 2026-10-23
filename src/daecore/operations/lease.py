@@ -1,7 +1,6 @@
 """Cross-process shared/exclusive admission lease."""
 from __future__ import annotations
 
-import errno
 import os
 import time
 from collections.abc import Callable
@@ -9,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from daecore._exclusive_lock import lock_operations
+from daecore._exclusive_lock import OperationAdmissionLockError, lock_contended, lock_operations
 
 
 def operation_admission_lock_path() -> Path:
@@ -25,10 +24,17 @@ def operation_admission_gate_path() -> Path:
     return lifecycle_control_dir() / "operation-admission-gate.lock"
 
 
-def _is_contention(exc: OSError) -> bool:
-    return exc.errno in {errno.EACCES, errno.EAGAIN, errno.EBUSY} or getattr(
-        exc, "winerror", None
-    ) in {32, 33}
+# Each admission file by the name a fault reports, never its path.
+_LOCK_NAMES = {
+    "operation-admission-gate.lock": "operation admission gate",
+    "operation-admission.lock": "operation admission lock",
+    "operation-writes-gate.lock": "operation writer gate",
+    "operation-writes.lock": "operation writer lock",
+}
+
+
+def _fault(path: Path, exc: OSError) -> OperationAdmissionLockError:
+    return OperationAdmissionLockError.from_fault(_LOCK_NAMES.get(path.name, "operation lock"), exc)
 
 
 @dataclass
@@ -81,18 +87,22 @@ def exclusive_admission_held() -> bool:
     This is only an exclusion proof. The frozen-read handshake separately
     proves the exact maintenance owner and its durable manifest.
     """
+    path = operation_admission_lock_path()
     try:
-        handle = operation_admission_lock_path().open('r+b')
+        handle = path.open('r+b')
     except FileNotFoundError:
         return False
+    except OSError as exc:
+        raise _fault(path, exc) from exc
     lock, unlock = lock_operations(exclusive=False)
     with handle:
         try:
             lock(handle.fileno())
         except OSError as exc:
-            if _is_contention(exc):
+            if lock_contended(exc):
                 return True
-            raise
+            # A lock that failed proves nothing about who holds it.
+            raise _fault(path, exc) from exc
         unlock(handle.fileno())
     return False
 
@@ -163,8 +173,15 @@ def _acquire_gate(
     on_wait: Callable[[], None] | None,
     on_poll: Callable[[], None] | None,
 ) -> OperationAdmissionLease | None:
-    """One writer-priority lock; the exclusive holder keeps its gate closed."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """One writer-priority lock; the exclusive holder keeps its gate closed.
+
+    A failure other than another holder raises :class:`OperationAdmissionLockError` at once; contention
+    waits until ``deadline`` and then returns None.
+    """
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise _fault(path, exc) from exc
     waiting_reported = False
 
     def report_waiting() -> None:
@@ -181,7 +198,10 @@ def _acquire_gate(
     ) -> tuple[BinaryIO, Callable[[int], None]] | None:
         while True:
             flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
-            fd = os.open(lock_path, flags, 0o600)
+            try:
+                fd = os.open(lock_path, flags, 0o600)
+            except OSError as exc:
+                raise _fault(lock_path, exc) from exc
             try:
                 handle = os.fdopen(fd, "r+b")
             except BaseException:
@@ -195,8 +215,10 @@ def _acquire_gate(
                 # Closing also releases a native lock acquired just before
                 # cancellation. A traceback must never retain lock custody.
                 handle.close()
-                if not isinstance(exc, OSError) or not _is_contention(exc):
+                if not isinstance(exc, OSError):
                     raise
+                if not lock_contended(exc):
+                    raise _fault(lock_path, exc) from exc
                 if deadline is not None and time.monotonic() >= deadline:
                     return None
                 if on_poll is not None:

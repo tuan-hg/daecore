@@ -22,6 +22,7 @@ def _emit_error(message: str, *, code: str, json_mode: bool, **details) -> None:
 def cmd_reclassify(args) -> int:
     """Preview or resume one classifier obligation owned by memory."""
     from daecore import exit_codes, term
+    from daecore._exclusive_lock import lock_fault
     from daecore.cli import machine
     from daecore.config import load_config
     from daecore.daemon.classifier_transition import (
@@ -156,6 +157,8 @@ def cmd_reclassify(args) -> int:
         )
         return exit_codes.INTERRUPTED
     except Exception as exc:  # noqa: BLE001 -- contracted command boundary
+        if lock_fault(exc) is not None:
+            raise  # A lock fault is the operator's to repair; the command boundary reports it.
         term.step(
             'fail',
             'Memory reclassification refused',

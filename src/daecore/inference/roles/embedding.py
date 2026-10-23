@@ -14,6 +14,7 @@ from fastembed.text.custom_text_embedding import CustomTextEmbedding
 from tokenizers import Tokenizer
 
 from daecore import read_posture
+from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.batch_geometry import (
     PAD_MULTIPLE,
     SessionGeometry,
@@ -282,6 +283,8 @@ class ManagedTextEmbedding:
                                 )
                             )
                     except Exception as exc:
+                        if isinstance(exc, ExecutionQueueLockError):
+                            raise
                         if generation != self._native.generation and not crash_retried:
                             # Another borrower already retired this generation.
                             crash_retried = True

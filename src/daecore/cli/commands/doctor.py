@@ -104,6 +104,10 @@ def cmd_doctor(args, *, config_override=None) -> int:
         try:
             result = run_doctor(config_override=config_override, progress_factory=progress)
         except Exception as exc:  # noqa: BLE001 - one truthful CLI result boundary
+            from daecore._exclusive_lock import lock_fault
+
+            if lock_fault(exc) is not None:
+                raise  # A lock fault is the operator's to repair; the command boundary reports it.
             duration_ms = round((time.monotonic() - started) * 1000)
             if machine:
                 emit_failure(exc, duration_ms=duration_ms)

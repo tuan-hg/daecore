@@ -1033,6 +1033,15 @@ class CmdUpdateFlowTests:
         assert calls == (['stop (starts refused)', 'prepare (starts refused)', 'restart']
                          if mode == 'cuda' else ['prepare'])
 
+    def test_models_hands_a_failed_lifecycle_lock_to_the_command_boundary(self):
+        from daecore._exclusive_lock import LifecycleLockError
+
+        calls = []
+        with mock.patch('daecore.lifecycle_gate.acquire_lifecycle_lease',
+                        side_effect=LifecycleLockError('lifecycle lease', 13, 5)), pytest.raises(LifecycleLockError):
+            self._run_models(mode='cuda', calls=calls)
+        assert calls == []
+
     @pytest.mark.parametrize('error', [RuntimeError('the pidfile changed ownership'), OSError('pidfile in use')])
     def test_models_starts_daecore_again_when_its_stop_fails_partway(self, error):
         from daecore import exit_codes

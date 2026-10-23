@@ -350,6 +350,65 @@ def test_completed_mutation_keeps_its_committed_outcome_after_deadline(monkeypat
     assert tool_runtime._active_worker_count() == 0
 
 
+def test_a_failed_operation_lock_is_an_operator_error_and_the_tool_never_runs(monkeypatch):
+    import errno
+
+    from daecore.operations import lease
+    from daecore.server.tool_codes import MCP_TOOL_LOCK_FAULT_ERROR_CODE
+
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 5.0)
+    original = lease.lock_operations
+
+    def denied(*, exclusive):
+        _lock, unlock = original(exclusive=exclusive)
+
+        def lock(_fd):
+            # Windows reports a denied lock with EACCES and its own code, which names no holder.
+            failure = OSError(errno.EACCES, os.strerror(errno.EACCES))
+            failure.winerror = 5
+            raise failure
+
+        return lock, unlock
+
+    monkeypatch.setattr(lease, 'lock_operations', denied)
+    calls = []
+    with pytest.raises(MCPError) as raised:
+        tool_runtime.run_mcp_tool('recall', None, lambda: calls.append(True))
+    assert calls == []
+    assert raised.value.code == MCP_TOOL_LOCK_FAULT_ERROR_CODE
+    # The message is the fault's own text, which names the repair the data also carries.
+    assert raised.value.message == f"Daecore could not acquire its operation lock (EACCES); {raised.value.data['action']}."
+    assert {key: raised.value.data[key] for key in ('code', 'retryable', 'by')} == {
+        'code': 'operation_lock_failed', 'retryable': False, 'by': 'operator'}
+    assert 'daecore doctor' in raised.value.data['action']
+    _await_released_slots()
+
+
+@pytest.mark.parametrize('wrapped', [False, True], ids=['direct', 'as-cause'])
+def test_a_failed_model_execution_lock_is_the_same_operator_error(monkeypatch, tmp_path, wrapped):
+    import errno
+
+    from daecore._exclusive_lock import ExecutionQueueLockError
+    from daecore.server.tool_codes import MCP_TOOL_LOCK_FAULT_ERROR_CODE
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 5.0)
+
+    def body(ctx=None):
+        fault = ExecutionQueueLockError('native', errno.EACCES, 5)
+        if wrapped:
+            raise RuntimeError('the query could not be embedded') from fault
+        raise fault
+
+    with pytest.raises(MCPError) as caught:
+        tool_runtime.mcp_tool_guard('recall')(body)()
+    assert caught.value.code == MCP_TOOL_LOCK_FAULT_ERROR_CODE
+    assert caught.value.message == f"Daecore could not acquire its model execution lock (EACCES); {caught.value.data['action']}."
+    assert {key: caught.value.data[key] for key in ('code', 'retryable', 'by')} == {
+        'code': 'execution_queue_lock_failed', 'retryable': False, 'by': 'operator'}
+    _await_released_slots()
+
+
 def _stalled_gpu_worker(connection):
     from daecore.inference.sessions.accelerator_worker import _PROTOCOL_SCHEMA
 

@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from daecore import exception_text
+from daecore._exclusive_lock import LockFault
 from daecore.inference.execution import AcceleratorError, is_capacity_refusal
 from daecore.inference.hardware import CPU_PROVIDER
 
@@ -58,6 +59,8 @@ def placement_failure(
             result = run_python_probe(script, arguments=(str(path), json.dumps(providers), scratch))
         except subprocess.TimeoutExpired as exc:
             raise TimeoutError('model probe exceeded its execution deadline') from exc
+        except LockFault:
+            raise  # A failed lock is the operator's to repair, never a failed proof.
         except OSError as exc:
             return f'probe process unavailable: {exception_text.error_kind(exc)}'
         if result.returncode:
@@ -102,8 +105,8 @@ def inspect_placement(
         chain = list(providers) if providers else ["CPUExecutionProvider"]
         with device_serialization(chain):
             return _execute_probe_graph(ort, np, path, chain, scratch_root=scratch_root)
-    except AcceleratorError:
-        raise  # admission was unavailable; no placement proof ran
+    except (AcceleratorError, LockFault):
+        raise  # admission was unavailable or its lock failed; no placement proof ran
     except Exception as exc:  # noqa: BLE001 - runtime and provider exceptions are the failed proof
         return f'the probe could not run: {exception_text.error_kind(exc)}'
 

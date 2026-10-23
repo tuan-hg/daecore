@@ -219,7 +219,7 @@ def test_deferred_cleanup_retains_its_calls_diagnostic_policy(monkeypatch, caplo
 
     def failed(identity, **kwargs):
         if 'deadline' in kwargs:
-            raise TimeoutError('queue is busy')
+            return False  # Completion could not acquire control before this deadline.
         complete(identity)
         if fault == 'completion':
             raise OSError('completion observer failed')

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import psutil
 
-from daecore._exclusive_lock import lock_operations
+from daecore._exclusive_lock import ExecutionQueueLockError, lock_contended, lock_operations
 
 _SLOT_BYTES = 512 * 1024
 _HEADER = struct.Struct('<QII')
@@ -39,8 +39,12 @@ def _release(mappings, descriptors):
 class _NativeLease:
     def __init__(self, state):
         self.state = state
+        self.closed = False
 
     def close(self):
+        if self.closed:
+            return
+        self.closed = True
         try:
             self.state._native_unlock(self.state._native_fd)
         finally:
@@ -110,15 +114,14 @@ class ExecutionState:
             raise
 
     def _open(self, path):
-        descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
+        try:
+            descriptor = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
+        except OSError as exc:
+            if path in (self.control, self.native):
+                raise ExecutionQueueLockError.from_fault('control' if path == self.control else 'native', exc) from exc
+            raise
         self._descriptors.append(descriptor)
         return descriptor
-
-    @staticmethod
-    def _contended(exc):
-        import errno
-
-        return exc.errno in {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK} or getattr(exc, 'winerror', None) in {32, 33}
 
     def _alive(self, identity):
         if identity == self.identity:
@@ -139,8 +142,8 @@ class ExecutionState:
                 try:
                     self._control_lock(self._control_fd)
                 except OSError as exc:
-                    if not self._contended(exc):
-                        raise
+                    if not lock_contended(exc):
+                        raise ExecutionQueueLockError.from_fault('control', exc) from exc
                     if not waited and on_wait is not None:
                         on_wait()
                     waited = True
@@ -148,7 +151,10 @@ class ExecutionState:
                     if remaining is None:
                         # Deferred completion waits in the OS, with no polling
                         # or model work while another process owns control.
-                        self._control_wait(self._control_fd)
+                        try:
+                            self._control_wait(self._control_fd)
+                        except OSError as fault:
+                            raise ExecutionQueueLockError.from_fault('control', fault) from fault
                         break
                     if remaining <= 0:
                         raise TimeoutError('Native execution queue control is busy') from exc
@@ -260,9 +266,9 @@ class ExecutionState:
                 self._native_lock(self._native_fd)
             except OSError as exc:
                 self._native_thread.release()
-                if self._contended(exc):
+                if lock_contended(exc):
                     return None  # A dead executor's OS lease may not have cleared yet.
-                raise
+                raise ExecutionQueueLockError.from_fault('native', exc) from exc
             native = _NativeLease(self)
             try:
                 if row['phase'] == 'selected':
@@ -277,8 +283,12 @@ class ExecutionState:
 
     def complete(self, ticket, *, native=None, deadline=None):
         """A dispatcher cannot clear ownership adopted by a native executor."""
+        acquired = False
+        deferred = False
+        settled = True
         try:
             with self._locked(deadline=deadline):
+                acquired = True
                 state = self._read()
                 self._prune(state)
                 state['waiting'] = [row for row in state['waiting'] if row['id'] != ticket]
@@ -288,10 +298,23 @@ class ExecutionState:
                         row['phase'] = 'finished'
                     elif row['phase'] != 'running' and row['owner'] == self.identity:
                         state['active'] = None
+                    else:
+                        settled = False
                 self._write(state)
+        except ExecutionQueueLockError:
+            # A completion that never entered control still owns its native
+            # lease. Its scheduler retains both until the finish can publish.
+            deferred = not acquired
+            raise
+        except TimeoutError:
+            if acquired:
+                raise  # Release faults do not mean that acquisition was busy.
+            deferred = True
+            return False
         finally:
-            if native is not None:
+            if native is not None and not deferred:
                 native.close()
+        return settled
 
     def snapshot(self):
         with self._locked():

@@ -422,6 +422,41 @@ def test_entry_never_extends_the_caller_timeout_for_admission(
     assert observed_timeouts == [0.0]
 
 
+def test_a_failed_admission_lock_at_entry_keeps_its_fault_after_cleanup(
+    isolated_control: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import errno
+
+    from daecore._exclusive_lock import OperationAdmissionLockError, lock_fault
+
+    fault = OperationAdmissionLockError.from_fault("operation admission lock", OSError(errno.EACCES, "denied"))
+    monkeypatch.setattr(
+        fence_module,
+        "quiesce_and_stop_daemon",
+        lambda _intent, *, timeout_sec: DaemonStopResult(False, "not running"),
+    )
+    monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: False)
+    monkeypatch.setattr(fence_module, "capture_installation_identity", lambda _config: _identity())
+
+    def denied(*, exclusive: bool, timeout_sec: float):
+        raise fault
+
+    monkeypatch.setattr(fence_module, "acquire_operation_admission_lease", denied)
+    with operation_scope(_RESTORE_OPERATION, initiator=Initiator.CLI) as operation:
+        with pytest.raises(MaintenanceFenceError) as raised:
+            enter_offline_maintenance(
+                _config(tmp_path), operation_context=operation,
+                operation_journal_kind="store-restore-v1", operation_journal_id=uuid4().hex,
+            )
+    # Every command reports the operator's repair from the fault this error still carries.
+    assert lock_fault(raised.value) is fault
+    assert read_maintenance_intent() is None
+    assert read_maintenance_manifest() is None
+    assert read_lifecycle_decision().active is False
+
+
 def test_safe_entry_failure_removes_provisional_barriers(
     isolated_control, tmp_path, monkeypatch, serving_daemon,
 ) -> None:

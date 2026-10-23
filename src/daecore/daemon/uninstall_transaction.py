@@ -14,13 +14,14 @@ import json
 import os
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
+from daecore._exclusive_lock import LockFault, lock_fault
 from daecore.lifecycle_gate import (
     LifecycleMode,
     acquire_host_config_lease,
@@ -95,6 +96,8 @@ class RecoveryResult:
     transaction_id: str | None = None
     disposition: str | None = None
     applied: bool = False
+    # The lock fault that stopped recovery, which only the operator can repair; never serialized.
+    fault: LockFault | None = field(default=None, compare=False)
 
     def as_dict(self) -> dict[str, Any]:
         return protocol.uninstall_recovery_refusal(
@@ -870,6 +873,7 @@ def recover_uninstall_transaction(
             reason,
             record.transaction_id,
             'recovery_required',
+            fault=lock_fault(exc),
         )
     finally:
         if operation_stack is not None:

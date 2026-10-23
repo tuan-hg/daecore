@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import exception_text, term
+from daecore._exclusive_lock import lock_fault
 from daecore.memory.canonical.access_lock import shown_message
 from daecore.time_utils import format_time
 from daecore.transfer import verification
@@ -182,6 +183,8 @@ def receive_continuity(
     except TransferRecoveryRequired:
         raise
     except (TransferRefusal, TransferError) as failure:
+        if lock_fault(failure) is not None:
+            raise  # A lock fault is the operator's to repair; the command boundary reports it.
         if isinstance(failure, TransferRefusal):
             refusal = failure
         else:

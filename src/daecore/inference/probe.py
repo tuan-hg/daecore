@@ -44,10 +44,14 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
         'import json\n'
         'from daecore.inference.memory_budget import pin_gpu_reserve_mb\n'
         f'pin_gpu_reserve_mb({gpu_reserve_mb()!r})\n'
+        'from daecore._exclusive_lock import ExecutionQueueLockError\n'
         'from daecore.inference.execution import AcceleratorError\n'
         'try:\n' + indent(script, '    ') + '\n'
         'except AcceleratorError as exc:\n'
         '    print(json.dumps({"accelerator_error": exc.code}))\n'
+        '    raise SystemExit(1) from None\n'
+        'except ExecutionQueueLockError as exc:\n'
+        '    print(json.dumps({"queue_fault": exc.to_payload()}))\n'
         '    raise SystemExit(1) from None\n'
     )
     command = [*python_command(wrapped, python=python), *arguments]
@@ -102,4 +106,12 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
                 if not isinstance(code, str) or accelerator_message(code) is None:
                     raise RuntimeError('native probe returned an unknown accelerator error')
                 raise AcceleratorError(code, operation='native probe')
+            if isinstance(payload, dict) and set(payload) == {'queue_fault'}:
+                from daecore._exclusive_lock import ExecutionQueueLockError
+
+                try:
+                    fault = ExecutionQueueLockError.from_payload(payload['queue_fault'])
+                except ValueError:
+                    raise RuntimeError('native probe returned an invalid queue fault') from None
+                raise fault
         return subprocess.CompletedProcess(command, process.returncode, *output)

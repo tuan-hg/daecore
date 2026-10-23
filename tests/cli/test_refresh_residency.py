@@ -423,6 +423,31 @@ def test_offline_branch_refuses_neutrally_when_fence_entry_is_blocked(
     assert "blocked by another lifecycle operation" in err
 
 
+def test_offline_branch_hands_a_lock_fault_to_the_command_boundary(tmp_path, monkeypatch, capsys):
+    import errno
+
+    from daecore._exclusive_lock import OperationAdmissionLockError, lock_fault
+    from daecore.daemon.fence import MaintenanceFenceError
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    fault = OperationAdmissionLockError.from_fault("operation admission lock", OSError(errno.EACCES, "denied"))
+
+    def _denied(config, *, operation_context, operation_journal_kind, operation_journal_id, timeout_sec=30.0):
+        raise MaintenanceFenceError(f"offline maintenance entry failed: {fault}") from fault
+
+    monkeypatch.setattr("daecore.daemon.fence.enter_offline_maintenance", _denied)
+    monkeypatch.setattr(
+        "daecore.retrieval.build.global_build.build_global_index",
+        lambda *a, **k: pytest.fail("build must not run when the fence is unavailable"),
+        raising=False,
+    )
+    # Rerunning refresh cannot cure it, so the boundary, not this surface, names the operator's repair.
+    with pytest.raises(MaintenanceFenceError) as raised:
+        retrieval._cmd_refresh_offline(SimpleNamespace(), _config(tmp_path), _offline_decision(), connected=True)
+    assert lock_fault(raised.value) is fault
+    assert "offline refresh did not complete" not in capsys.readouterr().err
+
+
 # --- live backstop ----------------------------------------------------------
 
 

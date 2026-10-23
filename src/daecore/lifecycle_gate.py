@@ -6,7 +6,6 @@ remain, and the next owner safely overwrites them.
 """
 from __future__ import annotations
 
-import errno
 import json
 import os
 import threading
@@ -20,6 +19,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from daecore import exception_text
+from daecore._exclusive_lock import LifecycleLockError, LockFault, lock_contended, lock_operations
 from daecore.private_files import control_descriptor, control_directory
 from daecore.relay_support import protocol, startup
 
@@ -65,6 +65,9 @@ class MaintenanceDecision:
     # A control folder other accounts can change, when that is why the
     # maintenance records could not be read; never serialized.
     cause: OSError | None = field(default=None, compare=False)
+    # The failed lock that left the lease unverified, for a proof of ownership
+    # to report; never serialized.
+    fault: LockFault | None = field(default=None, compare=False)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -86,29 +89,10 @@ class LeaseAttempt:
 
 
 def _platform_lock_ops() -> tuple[Callable[[int], None], Callable[[int], None]]:
-    if os.name == 'nt':
-        import msvcrt
-
-        def lock(fd: int) -> None:
-            os.lseek(fd, protocol.LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-
-        def unlock(fd: int) -> None:
-            os.lseek(fd, protocol.LIFECYCLE_LOCK_BYTE, os.SEEK_SET)
-            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
-    else:
-        import fcntl
-
-        def lock(fd: int) -> None:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-        def unlock(fd: int) -> None:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    return lock, unlock
-
-
-def _is_contention(exc: OSError) -> bool:
-    return exc.errno in {errno.EACCES, errno.EAGAIN}
+    # On Windows, LockFileEx keeps the error code that tells a denied lock from a held one, which
+    # msvcrt.locking loses. It still excludes the relay's and older runtimes' msvcrt.locking on the same
+    # byte, both ways; POSIX keeps a whole-file flock.
+    return lock_operations(exclusive=True, offset=protocol.LIFECYCLE_LOCK_BYTE)
 
 
 def _external_dir(builder) -> Path:
@@ -183,16 +167,19 @@ def _read_payload(path: Path) -> dict[str, Any] | None:
 
 def _probe_held(path: Path) -> bool:
     """True only when another handle currently owns the OS lease."""
-    if not path.exists():
+    try:
+        # Only absence proves the lease free; Path.exists() would also read an unreadable file as absent.
+        path.stat()
+    except FileNotFoundError:
         return False
     lock, unlock = _platform_lock_ops()
     with control_descriptor(path, writable=True) as fd:
         try:
             lock(fd)
         except OSError as exc:
-            if _is_contention(exc):
+            if lock_contended(exc):
                 return True
-            raise
+            raise LifecycleLockError.from_fault('lifecycle lease', exc) from exc
         unlock(fd)
         return False
 
@@ -202,10 +189,13 @@ def _read_lease_decision(path: Path, *, label: str) -> MaintenanceDecision:
     try:
         held = _probe_held(path)
     except OSError as exc:
+        # Still fail closed. Only a failed lock call is a lock fault; finding and opening the file belong
+        # to the control-file checks, which report their own errors.
         return MaintenanceDecision(
             active=True,
             retryable=True,
             reason=f'cannot verify lifecycle control lease: {exception_text.reason(exc)}',
+            fault=exc if isinstance(exc, LockFault) else None,
         )
     payload = _read_payload(path)
     if not held:
@@ -376,15 +366,16 @@ def _try_acquire(
     except BaseException:
         custody.close()
         raise
+    lease = None
     try:
         try:
             lock(handle.fileno())
         except OSError as exc:
-            if _is_contention(exc):
+            if lock_contended(exc):
                 handle.close()
                 custody.close()
                 return None
-            raise
+            raise LifecycleLockError.from_fault('lifecycle lease', exc) from exc
         now = time.time()
         correlation_id = uuid.uuid4().hex
         payload = {
@@ -415,10 +406,16 @@ def _try_acquire(
         )
         lease.start_heartbeat()
         return lease
-    except Exception:
-        if not handle.closed:
-            handle.close()
-        custody.close()
+    except BaseException:
+        # Interruption included: until the caller holds the lease, nothing else can release it, and a kept
+        # traceback must not keep the lock.
+        heartbeat = lease._heartbeat_thread if lease is not None else None
+        if heartbeat is not None and heartbeat.is_alive():
+            lease.release()
+        else:
+            if not handle.closed:
+                handle.close()
+            custody.close()
         raise
 
 
@@ -452,6 +449,8 @@ def acquire_lifecycle_lease(
                 ),
             )
         decision = read_lifecycle_decision()
+        if decision.fault is not None:
+            raise decision.fault  # A lock call that failed is never waited out as busy.
         if time.monotonic() >= deadline:
             return LeaseAttempt(lease=None, decision=decision)
         time.sleep(_LEASE_POLL_SEC)
@@ -529,6 +528,8 @@ def acquire_host_config_lease(
                 ),
             )
         decision = read_host_config_decision()
+        if decision.fault is not None:
+            raise decision.fault  # A lock call that failed is never waited out as busy.
         if time.monotonic() >= deadline:
             return LeaseAttempt(lease=None, decision=decision)
         time.sleep(_LEASE_POLL_SEC)

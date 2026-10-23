@@ -20,6 +20,34 @@ CPU_PROFILE, CUDA_PROFILE, VULKAN_PROFILE = (
 MODEL_ID = 'daecore/ettin-150m-memory-reranker-ft-v1'
 
 
+@pytest.mark.parametrize('phase', ['prepare', 'score'])
+def test_queue_fault_neither_retires_a_reranker_nor_changes_its_breaker(monkeypatch, phase):
+    from daecore._exclusive_lock import ExecutionQueueLockError
+
+    monkeypatch.setattr(execution_profile, 'placement', CUDA_PROFILE.placement)
+    fault = ExecutionQueueLockError('native', 13, 5)
+    factory = mock.Mock(side_effect=fault if phase == 'prepare' else None)
+    monkeypatch.setattr('daecore.inference.roles.lora_reranker.make_reranker', factory)
+    lifetime = RerankerLifetime(MODEL_ID)
+    before = execution_profile.breaker_snapshot(ModelRole.RERANKING)
+    if phase == 'prepare':
+        run = lifetime.prepare
+    else:
+        lifetime.prepare()
+        session = factory.return_value
+
+        def run():
+            lifetime.failed(session, fault)
+    with pytest.raises(ExecutionQueueLockError) as caught:
+        run()
+    assert caught.value is fault
+    assert execution_profile.breaker_snapshot(ModelRole.RERANKING) == before
+    if phase == 'score':
+        with lifetime.session() as (retained, degradation):
+            assert retained is session and degradation is None
+        assert factory.call_count == 1
+
+
 def test_frozen_borrow_never_constructs_a_cold_reranker(monkeypatch):
     from daecore import read_posture
     from daecore.inference.roles import lora_reranker

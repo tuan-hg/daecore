@@ -14,18 +14,22 @@ kind, never by the operator name that raised it:
   and counts one incident;
 - ``input`` — the request itself is wrong (invalid argument, a validator
   refusal); it propagates untouched and counts nothing.
+- ``queue`` - execution coordination could not acquire a lock; it propagates
+  untouched, without provider recovery or incident accounting.
 
 Cancellation and interrupts are ``BaseException`` and never reach here.
 """
 from __future__ import annotations
 
 from daecore import exception_text
+from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.execution import is_capacity_refusal
 
 CAPACITY = 'capacity'
 RETRYABLE = 'retryable'
 NON_RETRYABLE = 'non_retryable'
 INPUT = 'input'
+QUEUE = 'queue'
 
 _INPUT_TYPE_NAMES = frozenset({'InvalidArgument', 'ValueError', 'TypeError', 'KeyError'})
 _NON_RETRYABLE_TYPE_NAMES = frozenset({
@@ -50,6 +54,8 @@ def classify_fault(exc: BaseException) -> str:
     """The fault kind of ``exc`` (see the module docstring)."""
     from daecore.inference.execution import AcceleratorError
 
+    if isinstance(exc, ExecutionQueueLockError):
+        return QUEUE
     if isinstance(exc, AcceleratorError):
         return exc.fault_kind
     if is_capacity_refusal(exc):
@@ -70,4 +76,4 @@ def classify_fault(exc: BaseException) -> str:
     return RETRYABLE
 
 
-__all__ = ['CAPACITY', 'INPUT', 'NON_RETRYABLE', 'RETRYABLE', 'classify_fault']
+__all__ = ['CAPACITY', 'INPUT', 'NON_RETRYABLE', 'QUEUE', 'RETRYABLE', 'classify_fault']

@@ -175,6 +175,35 @@ def test_control_paths_inside_the_home_are_refused_and_fail_closed(relay, tmp_pa
     assert "unavailable" in relay._native_maintenance_artifact_refusal()["reason"]
 
 
+def test_an_unreadable_lifecycle_file_refuses_instead_of_reading_free(relay, tmp_path, monkeypatch):
+    import errno
+    import pathlib
+
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path / "home"))
+    if os.name == "nt":
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    else:
+        monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+        monkeypatch.delenv("XDG_RUNTIME_DIR", raising=False)
+    path = relay.lifecycle_lock_path(relay.daecore_home())
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"{}")
+    stat, exists = pathlib.Path.stat, pathlib.Path.exists
+
+    def denied_stat(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), str(self))
+        return stat(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patches:
+        # Python 3.14's Path.exists() reads a file it cannot stat as absent.
+        patches.setattr(pathlib.Path, "stat", denied_stat)
+        patches.setattr(pathlib.Path, "exists", lambda self, **kwargs: self != path and exists(self, **kwargs))
+        lease = relay._native_lifecycle_spawn_refusal()
+    assert lease is not None and lease["kind"] == relay.LIFECYCLE_MAINTENANCE_KIND
+    assert lease["retryable"] is True and "cannot verify lifecycle control lease" in lease["reason"]
+
+
 def test_runtime_pointer_marker_semantics(relay, tmp_path):
     marker = tmp_path / "current"
     marker.write_text("", encoding="utf-8")

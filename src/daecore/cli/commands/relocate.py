@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from daecore import exit_codes, term
+from daecore._exclusive_lock import lock_fault
 from daecore.cli import data
 from daecore.daemon import relocation
 from daecore.daemon.relocation import RelocatePlan, RelocateResult
@@ -106,6 +107,8 @@ def cmd_relocate_home(args) -> int:
         try:
             result = apply(plan)
         except Exception as exc:  # noqa: BLE001 -- machine boundary
+            if lock_fault(exc) is not None:
+                raise  # A lock fault is the operator's to repair; the command boundary reports it.
             result = failure_result(exc)
         data.emit_json(result.to_dict())
         if result.recovery_required:
@@ -172,6 +175,8 @@ def cmd_relocate_home(args) -> int:
                         detail=str(target) if result.moved else result.detail,
                     )
         except Exception as exc:  # noqa: BLE001 -- CLI boundary
+            if lock_fault(exc) is not None:
+                raise  # A lock fault is the operator's to repair; the command boundary reports it.
             term.step(
                 "fail", "Relocation failed", detail=str(exc), stream=sys.stderr,
             )

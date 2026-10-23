@@ -724,16 +724,20 @@ def test_durable_event_trigger_survives_restart_and_clears_only_after_observatio
         store.close()
 
 
-def test_provider_crash_is_content_free_durable_truth_after_restart(tmp_path) -> None:
+@pytest.mark.parametrize("lock_fault", [False, True], ids=["crash", "lock-fault"])
+def test_provider_crash_is_content_free_durable_truth_after_restart(tmp_path, lock_fault) -> None:
+    from daecore._exclusive_lock import ExecutionQueueLockError
     from daecore.assurance.monitoring import AssuranceMonitor
 
     catalog = _catalog()
-    crashed = StubProvider("test.provider.fast", error=RuntimeError("private path C:\\secret"))
+    # A failed lock keeps its own code, the operator's to repair, rather than reading as a broken check.
+    error = ExecutionQueueLockError("native", 13, 5) if lock_fault else RuntimeError("private path C:\\secret")
+    crashed = StubProvider("test.provider.fast", error=error)
     store = _open(tmp_path)
     try:
         first = AssuranceMonitor(catalog, _registry(crashed), store.assurance_ledger())
         result = first.run_health("test.health.fast")
-        assert result.reason_code == "provider_crashed"
+        assert result.reason_code == ("execution_queue_lock_failed" if lock_fault else "provider_crashed")
 
         restarted = AssuranceMonitor(catalog, _registry(), store.assurance_ledger())
         snapshot = restarted.snapshot("test.health.fast")

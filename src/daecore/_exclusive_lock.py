@@ -1,4 +1,4 @@
-"""Cross-platform held-handle exclusive file lock."""
+"""Cross-platform held-handle exclusive file lock, and the faults Daecore reports when a lock cannot be taken."""
 from __future__ import annotations
 
 import contextlib
@@ -60,7 +60,9 @@ def record_holder(handle: IO, operation: str | None = None, *, durable: bool = F
     text = ''.join(f'{line}\n' for line in lines)
     handle.seek(0)
     handle.truncate()
-    handle.write(text if isinstance(handle, io.TextIOBase) else text.encode('utf-8'))
+    # The handle's own mode decides, so a wrapper around a text handle still receives text.
+    binary = not isinstance(handle, io.TextIOBase) and 'b' in getattr(handle, 'mode', 'b')
+    handle.write(text.encode('utf-8') if binary else text)
     handle.flush()
     if durable:
         with contextlib.suppress(OSError):
@@ -122,6 +124,97 @@ def lock_contended(exc: OSError) -> bool:
     return exc.errno in _CONTENTION_ERRNOS
 
 
+class LockFault(OSError):
+    """A coordination lock that failed for a reason other than another holder, such as an access denial.
+
+    It is Daecore's own fault, which only the operator can repair, so it is never retryable and never reads
+    as busy. It proves only that this acquisition failed. Its text names no path but does name the repair,
+    so any message that shows it tells the operator what to do; MCP, HTTP retrieval, the command line and
+    Doctor report it as itself, whatever error wraps it.
+    """
+
+    code: str
+    noun: str
+    retryable = False
+    # The repair alone, for a screen that adds its own command to run again.
+    repair = "repair access to Daecore's coordination files"
+    action = f"{repair}, then run `daecore doctor` and retry"
+
+    def __init__(self, lock: str, number: int | None, winerror: int | None = None):
+        super().__init__(number, f'the {lock} could not be taken')
+        self.lock = lock
+        self.winerror = winerror
+
+    @classmethod
+    def from_fault(cls, lock: str, exc: OSError):
+        """``lock`` failed because of ``exc``, keeping its numeric causes on every platform."""
+        return cls(lock, exc.errno, getattr(exc, 'winerror', None))
+
+    @property
+    def problem(self) -> str:
+        """The failure without its repair, for a screen that shows the repair on its own line."""
+        return f'{self._failure()}.'
+
+    def _failure(self) -> str:
+        name = errno.errorcode.get(self.errno) if self.errno is not None else None
+        return f"Daecore could not acquire its {self.noun} lock" + (f" ({name})" if name else "")
+
+    def __str__(self) -> str:
+        return f'{self._failure()}; {self.action}.'
+
+
+class OperationAdmissionLockError(LockFault):
+    """An operation admission lock; the command may have changed something before it."""
+
+    code = 'operation_lock_failed'
+    noun = 'operation'
+
+
+class LifecycleLockError(LockFault):
+    """The lifecycle lease's lock."""
+
+    code = 'lifecycle_lock_failed'
+    noun = 'lifecycle'
+
+
+class ExecutionQueueLockError(LockFault):
+    """The native model execution queue's control or native lock, independent of the model and its provider."""
+
+    code = 'execution_queue_lock_failed'
+    noun = 'model execution'
+
+    def to_payload(self):
+        return {'lock': self.lock, 'errno': self.errno, 'winerror': self.winerror}
+
+    @classmethod
+    def from_payload(cls, value):
+        if (not isinstance(value, dict) or set(value) != {'lock', 'errno', 'winerror'}
+                or value['lock'] not in ('control', 'native')
+                or any(number is not None and (type(number) is not int or not 0 <= number <= 0xffffffff)
+                       for number in (value['errno'], value['winerror']))):
+            raise ValueError('invalid execution queue lock fault')
+        return cls(value['lock'], value['errno'], value['winerror'])
+
+
+def lock_fault(exc: BaseException | None) -> LockFault | None:
+    """``exc`` when it is a lock fault, or the lock fault it was explicitly raised from.
+
+    A group's members count as its causes, since a group can carry the failure a wrapper names.
+    """
+    pending, seen = [exc], set()
+    while pending:
+        exc = pending.pop()
+        if exc is None or id(exc) in seen:
+            continue
+        if isinstance(exc, LockFault):
+            return exc
+        seen.add(id(exc))
+        pending.append(exc.__cause__)
+        if isinstance(exc, BaseExceptionGroup):
+            pending.extend(reversed(exc.exceptions))
+    return None
+
+
 def lock_operations(*, exclusive: bool, offset: int = 0, blocking: bool = False) -> tuple[Callable[[int], None], Callable[[int], None]]:
     """Default to immediate refusal; blocking callers wait in the OS without polling."""
     if os.name != "nt":
@@ -177,8 +270,9 @@ def lock_operations(*, exclusive: bool, offset: int = 0, blocking: bool = False)
     def lock(fd: int) -> None:
         handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
         if not lock_file(handle, flags, 0, 1, 0, ctypes.byref(overlapped)):
+            # The code says whether another holder has it or the lock itself failed.
             code = ctypes.get_last_error()
-            raise OSError(code, "file lease is held", None, code)
+            raise OSError(code, "file lock could not be taken", None, code)
 
     def unlock(fd: int) -> None:
         handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
@@ -383,12 +477,17 @@ def exclusive_lock_held(lock_path: Path) -> bool:
 
 
 __all__ = [
+    "ExecutionQueueLockError",
+    "LifecycleLockError",
+    "LockFault",
     "LockHeldError",
     "LockHolder",
+    "OperationAdmissionLockError",
     "acquire_exclusive",
     "acquire_lease",
     "exclusive_lock_held",
     "lock_contended",
+    "lock_fault",
     "probe_lock_held",
     "read_holder",
     "record_holder",

@@ -165,6 +165,7 @@ _REASON_MESSAGES = {
     "event_schema_integrity_failed": "Retained event history could not be verified.",
     "event_schema_patch_required": "Event records need a registered schema repair.",
     "event_schema_probe_crashed": "Event-record inspection could not complete.",
+    "execution_queue_lock_failed": "Daecore could not acquire its model execution lock.",
     "host_integration_drift": "Managed host files differ from the current Daecore templates.",
     "host_integration_not_installed": "No supported agent-host integration is installed.",
     "host_model_evidence_missing": (
@@ -174,6 +175,7 @@ _REASON_MESSAGES = {
     "host_plan_failed": "The managed host-file plan could not be resolved safely.",
     "insufficient_scratch_space": "There is not enough temporary space for the complete scan.",
     "invalid_intent": "The saved record of which features this installation uses is invalid.",
+    "lifecycle_lock_failed": "Daecore could not acquire its lifecycle lock.",
     "memory_consistency_failed": "Stored memory links reference data that no longer exists.",
     "memory_not_initialized": "The generated-memory store has not been created yet.",
     "memory_projection_pending": "Generated-memory changes are still waiting to reach retrieval.",
@@ -184,6 +186,7 @@ _REASON_MESSAGES = {
         "Some native-memory items are too large to mirror; the rest of each source is current."
     ),
     "model_policy_invalid": "The configured model is not permitted by the active policy.",
+    "operation_lock_failed": "Daecore could not acquire its operation lock.",
     "operator_disabled": "Disabled by the operator.",
     "operator_interrupted": "The diagnostic scan was interrupted by the operator.",
     "plaintext_residue_detected": "Unsupported plaintext storage residue was found.",

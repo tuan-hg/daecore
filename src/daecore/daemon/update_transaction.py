@@ -24,6 +24,7 @@ from pathlib import Path
 
 from daecore import paths
 from daecore._atomic_file import atomic_write_bytes
+from daecore._exclusive_lock import lock_fault
 from daecore.daemon.maintenance.events import measure_update_phases, measure_update_step
 from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
 from daecore.relay_support.environment import capture_handoffs, child_environment
@@ -288,12 +289,37 @@ def _show_failure(exc: BaseException) -> None:
         with contextlib.suppress(OSError, ValueError):
             term.step("fail", _STAGE[0], detail=problem, path=exc.path,
                       fix=f"{remedy}, then run daecore update", stream=sys.stdout)
+    elif (fault := lock_fault(exc)) is not None:
+        # The operator's to repair, not a crash: its fix, and no crash log.
+        with contextlib.suppress(OSError, ValueError):
+            term.step("fail", _STAGE[0], detail=fault.problem, fix=fault.action, stream=sys.stdout)
     elif not isinstance(exc, _ShownFailure):
         with contextlib.suppress(OSError, ValueError):
             term.step("fail", _STAGE[0], detail=term.reason(exc), stream=sys.stdout)
         # A failure re-told from an interrupted run has no traceback to keep.
         if exc.__traceback__ is not None:
             write_crash_log(exc, ["update"])
+
+
+def _refuse_unstarted(directory: Path, request: dict, summary: str, exc: BaseException, *,
+                      repair: str | None = None) -> None:
+    """Record an update that failed before maintenance changed anything, and leave no pending update.
+
+    A failed coordination lock's own text names its repair, so every screen that shows the detail shows it;
+    ``repair``, which cannot cure such a fault, is then left out.
+    """
+    from daecore import term
+
+    fault = lock_fault(exc)
+    reason = term.reason(fault or exc)
+    if summary.startswith("Daecore ") and reason.startswith("Daecore "):
+        reason = "it " + reason.removeprefix("Daecore ")
+    result = {"id": request["id"], "request_sha256": _sha(request), "status": "failed",
+              "detail": f"{summary}: {reason}", "daemon_restarted": False}
+    if repair is not None and fault is None:
+        result["repair"] = repair
+    _write(directory / "result.json", result)
+    active_path().unlink()
 
 
 def dispatch(*, update_lock, journal_id: str | None = None, restart_service: bool = True):
@@ -1410,12 +1436,7 @@ def _execute(request, directory, *, restart_service: bool = True):
         # No maintenance entry, predecessor capture or live mutation began.
         # Retrying an immutable failing accelerator/config request must not
         # prevent the next ordinary update from selecting a working request.
-        _write(directory / "result.json", {
-            "id": request["id"], "request_sha256": _sha(request),
-            "status": "failed", "detail": f"update preparation failed before maintenance: {exc}",
-            "daemon_restarted": False,
-        })
-        active_path().unlink()
+        _refuse_unstarted(directory, request, "update preparation failed before maintenance", exc)
         return
     if status.active:
         _progress_stage("Recovering the interrupted update")
@@ -1473,16 +1494,8 @@ def _execute(request, directory, *, restart_service: bool = True):
                     raise
                 # Daecore refused to pause and nothing began: like a failure
                 # before maintenance, report it and leave no pending update.
-                reason = term.reason(exc)
-                if reason.startswith("Daecore "):
-                    reason = "it " + reason.removeprefix("Daecore ")
-                _write(directory / "result.json", {
-                    "id": request["id"], "request_sha256": _sha(request), "status": "failed",
-                    "detail": f"Daecore could not be paused safely: {reason}",
-                    "repair": "daecore disable, then daecore update",
-                    "daemon_restarted": False,
-                })
-                active_path().unlink()
+                _refuse_unstarted(directory, request, "Daecore could not be paused safely", exc,
+                                  repair="daecore disable, then daecore update")
                 return
             fence.restart_on_reopen = False
             next_phase('checkpoint_revalidation' if state.get('preimage_sha256')

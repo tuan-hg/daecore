@@ -27,21 +27,26 @@ def registered_vulkan_device(monkeypatch):
     monkeypatch.setattr('daecore.inference.vulkan.registered_devices', lambda: [device])
 
 
-def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch):
+@pytest.mark.parametrize('lock_fault', [False, True], ids=['unavailable', 'lock-fault'])
+def test_admission_refusal_is_not_a_failed_placement_proof(tmp_path, monkeypatch, lock_fault):
     from contextlib import contextmanager
 
+    from daecore._exclusive_lock import ExecutionQueueLockError
     from daecore.inference import execution
     from daecore.inference.execution import AcceleratorError
 
     @contextmanager
     def refused(*, operation='inference', **_kwargs):
+        # A failed queue lock, like unavailable admission, means no proof ran.
+        if lock_fault:
+            raise ExecutionQueueLockError('control', 13, 5)
         raise AcceleratorError('gpu_queue_timeout', operation=operation)
         yield
 
     monkeypatch.setattr(execution.MODEL_SCHEDULER, 'hold', refused)
-    with pytest.raises(AcceleratorError) as caught:
+    with pytest.raises(ExecutionQueueLockError if lock_fault else AcceleratorError) as caught:
         placement_failure(tmp_path / 'model.onnx', [CUDA])
-    assert caught.value.code == 'gpu_queue_timeout'
+    assert lock_fault or caught.value.code == 'gpu_queue_timeout'
 
 
 def test_construction_capacity_refusal_stays_unavailable_and_recovers(tmp_path, monkeypatch):

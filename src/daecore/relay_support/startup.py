@@ -406,8 +406,15 @@ def _native_lifecycle_spawn_refusal() -> dict | None:
         return protocol.maintenance_refusal(
             reason=f'cannot verify lifecycle control lease: {diagnostics.exception_reason(exc)}',
         )
-    if not path.exists():
+    try:
+        # Only absence proves the lease free; Path.exists() would also read an unreadable file as absent.
+        path.stat()
+    except FileNotFoundError:
         return None
+    except OSError as exc:
+        return protocol.maintenance_refusal(
+            reason=f'cannot verify lifecycle control lease: {diagnostics.exception_reason(exc)}',
+        )
     fd: int | None = None
     unlock_lock = None
     acquired = False

@@ -74,12 +74,15 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
                       ndjson=bool(getattr(args, 'watch', False)))
         return
     if route == 'doctor':
+        from daecore._exclusive_lock import lock_fault
         from daecore.cli.commands.doctor import emit_failure
 
         refusal = getattr(error, 'refusal', None)
-        emit_failure(error, duration_ms=0, reason_code=code,
-                     owner=refusal.blocked_by if refusal else None,
-                     action=refusal.recovery_action if refusal else None)
+        if (fault := lock_fault(error)) is not None:
+            owner, action = 'operator', fault.action
+        else:
+            owner, action = (refusal.blocked_by, refusal.recovery_action) if refusal else (None, None)
+        emit_failure(error, duration_ms=0, reason_code=code, owner=owner, action=action)
         return
     if route == 'search':
         from daecore.cli.commands.retrieval.search import SEARCH_JSON_SCHEMA_VERSION
@@ -117,6 +120,11 @@ def emit_command_failure(args, error: BaseException, *, code: str, outcome_unkno
     if outcome_unknown and route != 'search':
         payload = {'schema_version': payload['schema_version'], 'ok': False,
                    'error': message, 'code': code, 'outcome_unknown': True}
+    else:
+        from daecore._exclusive_lock import lock_fault
+
+        if lock_fault(error) is not None:
+            payload.setdefault('code', code)  # A failed lock names its code whatever the command's result shape.
     machine.emit_document({**payload, **fields})
 
 
@@ -131,12 +139,18 @@ def result_boundary(args):
         yield
     except (Exception, KeyboardInterrupt) as exc:
         if not machine._result_started.get():
+            from daecore._exclusive_lock import lock_fault
+
             refusal = getattr(exc, 'refusal', None)
-            code = refusal.code if refusal else 'interrupted' if isinstance(exc, KeyboardInterrupt) else 'command_failed'
+            if (fault := lock_fault(exc)) is not None:
+                code, fields = fault.code, {'retryable': fault.retryable}
+            elif refusal:
+                code, fields = refusal.code, {'retryable': refusal.retryable}
+            else:
+                code, fields = 'interrupted' if isinstance(exc, KeyboardInterrupt) else 'command_failed', {}
             try:
-                emit_command_failure(args, exc, code=code,
-                                     outcome_unknown=getattr(args, '_daecore_handler_started', False),
-                                     **({'retryable': refusal.retryable} if refusal else {}))
+                emit_command_failure(args, fault or exc, code=code,
+                                     outcome_unknown=getattr(args, '_daecore_handler_started', False), **fields)
             except Exception as output_error:  # noqa: BLE001 - output must not replace the original failure
                 exc.add_note(f'machine failure output unavailable: {output_error}')
         raise

@@ -14,11 +14,13 @@ from dataclasses import dataclass, field
 from queue import Empty, SimpleQueue
 
 from daecore import read_posture
+from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.relay_support.diagnostics import stderr_note
 
 AVAILABILITY_WAIT_SECONDS = 2.0
 NATIVE_OPERATION_SECONDS = 30.0
 RESPONSE_RESERVE_SECONDS = 0.5
+QUEUE_FAULT_RETRY_SECONDS = 1.0
 GPU_PROVIDERS = frozenset({'CUDAExecutionProvider', 'WebGpuExecutionProvider'})
 TEMPORARY_ACCELERATOR_CODES = frozenset({
     'gpu_memory_insufficient', 'gpu_capacity_unknown', 'gpu_allocation_failed',
@@ -38,6 +40,16 @@ _MESSAGES = {
     'gpu_worker_failed': 'The GPU worker became unavailable.',
     'gpu_provider_failed': 'The GPU provider could not execute the operation.',
 }
+
+
+def report_queue_cleanup_fault(error):
+    """Diagnostics cannot replace the body or abandon its retained cleanup."""
+    import logging
+
+    try:
+        logging.getLogger(__name__).error('Deferred model queue cleanup failed: %s', error)
+    except Exception:  # noqa: BLE001 - cleanup still owns the fault when its logger is broken
+        stderr_note(f'daecore: deferred model queue cleanup failed ({error}).', bounded=True)
 
 
 class AcceleratorError(RuntimeError):
@@ -358,9 +370,9 @@ def request_lock(lock, *, provider: str, availability_wait: bool = True):
 class _DispatchTicket:
     """The caller and I/O owner share cancellation, never the native OS handle."""
 
-    def __init__(self, state, identity, defer_completion, *, quiet=False):
+    def __init__(self, state, identity, complete, *, quiet=False):
         self.state, self.identity = state, identity
-        self._defer_completion = defer_completion
+        self._complete = complete
         self._lock = threading.Lock()
         self._references = 1
         self._quiet = quiet or read_posture.active()
@@ -375,10 +387,20 @@ class _DispatchTicket:
         with self._lock:
             self._references -= 1
             if self._references == 0:
-                try:
-                    self.state.complete(self.identity, deadline=time.perf_counter())
-                except TimeoutError:
-                    self._defer_completion(self.state, self.identity, quiet=self._quiet)
+                self._complete(self.state, self.identity, quiet=self._quiet)
+
+
+@dataclass
+class _Completion:
+    state: object
+    identity: str
+    native: object = None
+    quiet: bool = False
+    ready_at: float = 0.0
+
+    @property
+    def key(self):
+        return self.state, self.identity, self.native
 
 
 @dataclass
@@ -405,6 +427,12 @@ class ModelScheduler:
         self._completions = SimpleQueue()
         self._completion_lock = threading.Lock()
         self._completion_thread = None
+        self._completion_runner = threading.Lock()
+        self._completion_wake = threading.Event()
+        self._pending_completions = {}
+        self._fault_lock = threading.Lock()
+        self._completion_faults = {}
+        self._noted_faults = set()
 
     def _state(self, *, deadline=None, on_wait=None):
         from daecore.inference._execution_state import ExecutionState, thread_lock
@@ -421,20 +449,52 @@ class ModelScheduler:
                 self._cached = (key, ExecutionState(lifecycle_control_dir(), deadline=deadline, on_wait=on_wait))
             return self._cached[1]
 
-    def _defer_completion(self, state, identity, *, quiet=False):
-        # The last dispatcher reference is gone, but bookkeeping contention
-        # cannot extend its caller's wait. No native lease is released here.
-        self._completions.put((state, identity, quiet))
-        self._start_completions(quiet=quiet)
+    def _completion_fault(self, state):
+        with self._fault_lock:
+            return max((fault for key, fault in self._completion_faults.items() if key[0] is state),
+                       key=lambda fault: fault[3], default=None)
+
+    def _raise_completion_fault(self, state):
+        if (fault := self._completion_fault(state)) is not None:
+            lock, number, winerror, _ready = fault
+            raise ExecutionQueueLockError(lock, number, winerror)
+
+    def _retain_fault(self, item, error):
+        item.ready_at = time.monotonic() + QUEUE_FAULT_RETRY_SECONDS
+        with self._fault_lock:
+            # Keep facts, never a traceback that can retain a model batch.
+            self._completion_faults[item.key] = (error.lock, error.errno, error.winerror, item.ready_at)
+            report = not item.quiet and item.state not in self._noted_faults
+            if report:
+                self._noted_faults.add(item.state)
+        if report:
+            report_queue_cleanup_fault(error)
+
+    def _complete(self, state, identity, *, native=None, quiet=False):
+        item = _Completion(state, identity, native, quiet or read_posture.active())
+        if (fault := self._completion_fault(state)) is not None:
+            item.ready_at = fault[3]
+        else:
+            try:
+                if state.complete(identity, native=native, deadline=time.perf_counter()) is not False:
+                    return
+            except ExecutionQueueLockError as exc:
+                if native is not None and native.closed:
+                    raise
+                self._retain_fault(item, exc)
+        self._completions.put(item)
+        self._completion_wake.set()
+        self._start_completions(quiet=item.quiet)
 
     def _start_completions(self, *, quiet=False):
         # A resource shortage can prevent thread creation. Keep the pending
         # cancellation and retry on the next ordinary admission. A current
         # starter or departing worker takes responsibility if this lock is busy.
-        if self._completions.empty() or not self._completion_lock.acquire(blocking=False):
+        if ((self._completions.empty() and not self._pending_completions)
+                or not self._completion_lock.acquire(blocking=False)):
             return
         try:
-            if self._completion_thread is None:
+            if self._completion_thread is None and not self._completion_runner.locked():
                 thread = threading.Thread(target=Context().run, args=(self._finish_completions,),
                                           name='daecore-model-queue-cleanup', daemon=True)
                 self._completion_thread = thread
@@ -454,20 +514,57 @@ class ModelScheduler:
             self._completion_lock.release()
 
     def _finish_completions(self):
-        while True:
-            with self._completion_lock:
-                try:
-                    state, identity, quiet = self._completions.get_nowait()
-                except Empty:
-                    self._completion_thread = None
-                    break
-            try:
-                state.complete(identity)
-            except Exception:  # noqa: BLE001 - report failed bookkeeping without losing other completions
-                import logging
-
-                if not quiet:
-                    logging.getLogger(__name__).exception('Deferred model queue cleanup failed')
+        if not self._completion_runner.acquire(blocking=False):
+            return
+        try:
+            while True:
+                self._completion_wake.clear()
+                with self._completion_lock:
+                    try:
+                        item = self._completions.get_nowait()
+                    except Empty:
+                        item = None
+                    while item is not None:
+                        self._pending_completions.setdefault(item.key, item)
+                        if self._completions.empty():
+                            break
+                        try:
+                            item = self._completions.get_nowait()
+                        except Empty:
+                            break
+                    if not self._pending_completions:
+                        self._completion_thread = None
+                        break
+                # Finish native ownership before trying to withdraw its dispatcher.
+                for key, item in sorted(tuple(self._pending_completions.items()),
+                                        key=lambda pair: pair[1].native is None):
+                    fault = self._completion_fault(item.state)
+                    if fault is not None:
+                        item.ready_at = max(item.ready_at, fault[3])
+                    if item.ready_at > time.monotonic():
+                        continue
+                    try:
+                        kwargs = {'native': item.native} if item.native is not None else {}
+                        if item.state.complete(item.identity, **kwargs) is False:
+                            item.ready_at = time.monotonic() + QUEUE_FAULT_RETRY_SECONDS
+                            continue
+                    except ExecutionQueueLockError as exc:
+                        self._retain_fault(item, exc)
+                        continue
+                    except Exception as exc:  # noqa: BLE001 - a failed release is reported, never retried as acquisition
+                        if not item.quiet:
+                            report_queue_cleanup_fault(exc)
+                    del self._pending_completions[key]
+                    with self._fault_lock:
+                        self._completion_faults.pop(key, None)
+                        if not any(other[0] is item.state for other in self._completion_faults):
+                            self._noted_faults.discard(item.state)
+                if self._pending_completions:
+                    delay = max(0., min(item.ready_at for item in self._pending_completions.values())
+                                - time.monotonic())
+                    self._completion_wake.wait(delay)
+        finally:
+            self._completion_runner.release()
         # An enqueue can race the final empty check while its producer cannot
         # take the mutex. Recheck after releasing it so that work has an owner.
         # A producer can have queued a frozen read after the empty check.
@@ -518,9 +615,10 @@ class ModelScheduler:
                 self._start_completions(quiet=quiet)
                 wait.check()
                 state = self._state(deadline=wait.deadline, on_wait=wait.on_wait)
+                self._raise_completion_fault(state)
                 identity = state.register(interactive=budget is not None, deadline=wait.operation_deadline,
                                           wait_deadline=wait.deadline, on_wait=wait.on_wait)
-                ticket = _DispatchTicket(state, identity, self._defer_completion, quiet=quiet)
+                ticket = _DispatchTicket(state, identity, self._complete, quiet=quiet)
                 while True:
                     wait.check()
                     if state.select(ticket.identity, deadline=wait.deadline, on_wait=wait.on_wait):
@@ -542,7 +640,7 @@ class ModelScheduler:
                 ticket.release()
 
     @contextmanager
-    def execute(self, identity, *, cleanup=False, budget=None,
+    def execute(self, identity, *, cleanup=False, budget=None, quiet=False,
                 background_timeout=NATIVE_OPERATION_SECONDS):
         """Executor-only boundary for admission, native work, and memory publication."""
         if not isinstance(identity, str) or not identity:
@@ -554,6 +652,7 @@ class ModelScheduler:
         try:
             wait.check()
             state = self._state(deadline=wait.deadline, on_wait=wait.on_wait)
+            self._raise_completion_fault(state)
             while True:
                 wait.check()
                 native = state.claim(identity, cleanup=cleanup, deadline=wait.deadline, on_wait=wait.on_wait)
@@ -577,7 +676,7 @@ class ModelScheduler:
             finally:
                 scope.active = False
                 self._scope.reset(token)
-                state.complete(identity, native=native)
+                self._complete(state, identity, native=native, quiet=quiet)
 
     @contextmanager
     def hold(self, *, provider='GPU', operation='inference',

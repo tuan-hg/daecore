@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from daecore._exclusive_lock import lock_fault
 from daecore.assurance.catalog import AssuranceCatalog
 from daecore.assurance.contracts import HealthContract
 from daecore.assurance.events import AssuranceEventType, observation_facts
@@ -440,11 +441,13 @@ class AssuranceMonitor:
                 result = provider.observe(health)
                 if not isinstance(result, ProviderResult):
                     raise TypeError("provider returned an unsupported result")
-            except Exception:  # noqa: BLE001 - a crashing provider is a FAIL verdict
+            except Exception as exc:  # noqa: BLE001 - a crashing provider is a FAIL verdict
+                fault = lock_fault(exc)
                 result = self._synthetic_result(
                     health,
                     ObservationVerdict.FAIL,
-                    "provider_crashed",
+                    # A failed lock is the operator's to repair, not a defect in the check.
+                    fault.code if fault is not None else "provider_crashed",
                     observed_at=started_at,
                 )
         evaluated_at = self._now()

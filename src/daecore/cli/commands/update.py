@@ -771,6 +771,7 @@ def _repair_models(args) -> int:
     stops first: its models hold the device memory the probes need. A running
     Daecore then starts again to load the models."""
     from daecore import envconf, exit_codes
+    from daecore._exclusive_lock import lock_fault
     from daecore.cli.commands.models import cmd_models_prepare
     from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 
@@ -798,6 +799,8 @@ def _repair_models(args) -> int:
             if lease is None:
                 raise RuntimeError(attempt.decision.reason or 'another lifecycle operation is active')
         except (OSError, RuntimeError, ValueError) as exc:
+            if lock_fault(exc) is not None:
+                raise  # A lock fault is the operator's to repair; the command boundary reports it.
             term.step('fail', 'Holding off other starts of Daecore', detail=term.reason(exc), stream=sys.stderr)
             return exit_codes.FAILED
     running = stopped = False

@@ -19,6 +19,7 @@ from pathlib import Path
 from mcp.shared.exceptions import MCPError
 
 from daecore import read_posture
+from daecore._exclusive_lock import LockFault
 from daecore.enablement import sentinel_state
 from daecore.inference.execution import inference_request
 from daecore.memory.canonical.erasure_ledger import daecore_home_for, erasure_admission
@@ -222,6 +223,9 @@ class FrozenReads:
             if self._owner_check is not None:
                 try:
                     self._owner_check()
+                except LockFault:
+                    # Daecore's own fault, never an update refusal; the view is still revoked below.
+                    raise
                 except Exception as exc:  # noqa: BLE001 - lost owner proof is an update refusal
                     raise FrozenReadRefused(self.capability.retry_after_sec) from exc
             with read_posture.bind(None):

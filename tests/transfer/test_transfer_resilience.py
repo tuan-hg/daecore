@@ -478,6 +478,30 @@ def test_a_destination_that_gains_memory_after_approval_refuses_under_the_fence_
     assert not homes.receive_file.exists()
 
 
+def test_a_failed_operation_lock_at_publication_is_the_operators_error(homes) -> None:
+    import errno
+
+    from daecore._exclusive_lock import OperationAdmissionLockError, lock_fault
+    from daecore.daemon import fence as fence_module
+    from daecore.transfer.contracts import TransferRefusal
+
+    homes.seed_source()
+    homes.prepare_destination()
+    fault = OperationAdmissionLockError.from_fault('operation admission lock', OSError(errno.EACCES, 'denied'))
+
+    def denied(*, exclusive, timeout_sec):
+        raise fault
+
+    # A scoped patch context: undo would strip the suite's control-plane isolation.
+    with pytest.MonkeyPatch.context() as patches:
+        patches.setattr(fence_module, 'acquire_operation_admission_lease', denied)
+        # Rerunning cannot cure it, so the refusal reaches the command boundary instead of an outcome.
+        with pytest.raises(TransferRefusal) as raised:
+            homes.receive()
+    assert lock_fault(raised.value) is fault
+    assert homes.maintenance_status().active is False
+
+
 def test_a_failed_rollback_leaves_journaled_recovery_that_the_next_run_repairs(homes) -> None:
     from daecore.transfer import publish as publish_module
 

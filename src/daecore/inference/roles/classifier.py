@@ -79,6 +79,7 @@ from daecore.inference.sessions.locked_session import LockedSession
 from daecore.inference.sessions.provider_faults import (
     CAPACITY,
     INPUT,
+    QUEUE,
     RETRYABLE,
     classify_fault,
 )
@@ -703,7 +704,7 @@ class FacetClassifier:
                 return
             except Exception as exc:  # noqa: BLE001 - classified below
                 kind = classify_fault(exc)
-                if kind == INPUT or lead == CPU_PROVIDER:
+                if kind in (INPUT, QUEUE) or lead == CPU_PROVIDER:
                     raise
                 reason = exception_text.reason(exc)[:200]
                 if isinstance(exc, AcceleratorError) and exc.code == 'gpu_request_deadline':
@@ -888,7 +889,7 @@ class FacetClassifier:
                         if not self._yield_for_capacity(str(exc)):
                             raise
                         raise _SessionReplaced from exc
-                    if kind in (CAPACITY, INPUT) or lead == CPU_PROVIDER:
+                    if kind in (CAPACITY, INPUT, QUEUE) or lead == CPU_PROVIDER:
                         raise
                     reason = exception_text.reason(exc)[:200]
                     if kind == RETRYABLE and not retried:

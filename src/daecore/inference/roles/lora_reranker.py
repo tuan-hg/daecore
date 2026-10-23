@@ -23,6 +23,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from daecore import envconf, read_posture
+from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.file_hash import sha256_file
 from daecore.filesystem_walk import physical_path
 from daecore.inference.batch_geometry import (
@@ -214,7 +215,7 @@ class LoraOnnxReranker:
                 geometry=self._geometry.geometry if self._geometry is not None else None,
             )
         except Exception as exc:
-            if isinstance(exc, AcceleratorError):
+            if isinstance(exc, (AcceleratorError, ExecutionQueueLockError)):
                 raise
             if self.required_provider is None:
                 raise

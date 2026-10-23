@@ -119,6 +119,32 @@ def test_a_retryable_fault_is_retried_once_on_a_rebuilt_session_without_an_incid
 
 
 @pytest.mark.parametrize('phase', ['build', 'run'])
+def test_queue_fault_keeps_the_classifiers_provider_and_session(monkeypatch, circuits, phase):
+    from daecore._exclusive_lock import ExecutionQueueLockError
+
+    rebuilt = []
+    classifier = _classifier(monkeypatch, [CUDA, CPU], rebuilds=rebuilt)
+    session = classifier._session
+    fault = ExecutionQueueLockError('control', 13, 5)
+
+    def fail(*_args):
+        raise fault
+
+    if phase == 'build':
+        monkeypatch.setattr(classifier, '_build_session', fail)
+        run = classifier._build_on_current_tier
+    else:
+        def run():
+            return classifier._run_direct(fail, ['a'])
+    with pytest.raises(ExecutionQueueLockError) as caught:
+        run()
+    assert caught.value is fault
+    assert rebuilt == [] and classifier._tier_index == 0
+    assert classifier._session is session
+    assert circuits.snapshot_all() == {} and not circuits.path().exists()
+
+
+@pytest.mark.parametrize('phase', ['build', 'run'])
 @pytest.mark.parametrize('code', ['gpu_request_deadline', 'gpu_availability_timeout'])
 def test_request_deadline_pressure_cannot_count_as_a_provider_incident(monkeypatch, circuits, phase, code):
     from daecore.inference.execution import AcceleratorError

@@ -68,6 +68,7 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         term.step('fail', 'Environment variable invalid', detail=str(exc), stream=sys.stderr)
         return True
     try:
+        from daecore._exclusive_lock import lock_fault
         from daecore.cli.common import shown_error
         from daecore.config import (
             AuthorityConfigError,
@@ -91,7 +92,11 @@ def _render_designed_failure(exc: BaseException, term, *, debug: bool = False) -
         from daecore.workspace.registry import RegistryRenameRequiredError
     except Exception:  # noqa: BLE001 - never replace the original exception
         return False
-    if isinstance(exc, ControlCustodyError):
+    if (fault := lock_fault(exc)) is not None:
+        # First: whatever wrapped it, only the operator's repair can cure it.
+        term.step('fail', f'{fault.noun.capitalize()} lock failed', detail=fault.problem, fix=fault.action,
+                  stream=sys.stderr)
+    elif isinstance(exc, ControlCustodyError):
         problem, remedy = custody_refusal(exc)
         term.step('fail', problem, path=exc.path, fix=f'{remedy}, then run the command again',
                   stream=sys.stderr)

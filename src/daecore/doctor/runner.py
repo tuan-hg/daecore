@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
+from daecore._exclusive_lock import lock_fault
 from daecore.assurance.intent import IntentRegistry, resolve_capability_intent
 from daecore.assurance.providers import (
     ObservationUnavailable,
@@ -472,12 +473,14 @@ class CampaignRunner:
                             identity_digest=plan.identity_digest,
                         )
                         continue
-                    except Exception:  # noqa: BLE001 - a crashing provider is recorded as failed
+                    except Exception as exc:  # noqa: BLE001 - a crashing provider is recorded as failed
+                        fault = lock_fault(exc)
                         records[health.health_id] = replace(
                             _failed_record(
                                 health,
                                 terminal=ScanTerminal.FAILED,
-                                reason_code="provider_crashed",
+                                # A failed lock is the operator's to repair, not a defect in the check.
+                                reason_code=fault.code if fault is not None else "provider_crashed",
                             ),
                             provider_version=plan.provider_version,
                             work_units=plan.work_units,

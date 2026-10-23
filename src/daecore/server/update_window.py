@@ -12,6 +12,7 @@ import threading
 import time
 
 from daecore import exception_text
+from daecore._exclusive_lock import LockFault
 from daecore.daemon import drain, quiescence
 from daecore.daemon.maintenance.intent import read_maintenance_intent
 from daecore.daemon.maintenance.manifest import read_maintenance_manifest
@@ -46,6 +47,8 @@ class UpdateReadWindow:
     def _owner(self, binding):
         intent, manifest = read_maintenance_intent(), read_maintenance_manifest()
         owner = read_lifecycle_decision()
+        if owner.fault is not None:
+            raise owner.fault  # A lease that could not be checked proves nothing; the operator repairs it.
         if (intent is None or manifest is None
                 or manifest.operation_type != INTERNAL_OPERATION_TYPES['runtime-update']
                 or manifest.phase is not MaintenancePhase.FENCED or manifest.recovery_lineage
@@ -179,6 +182,10 @@ class UpdateReadWindow:
                 return None
             try:
                 self._owner(self._binding)
+            except LockFault:
+                # Daecore's own fault, not the update: the view still closes, and the caller learns why.
+                self._capability.close()
+                raise
             except Exception as exc:  # noqa: BLE001 - unproven ownership refuses the frozen route
                 self._capability.close()
                 raise FrozenReadRefused(self._capability.retry_after_sec) from exc

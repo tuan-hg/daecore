@@ -137,6 +137,25 @@ def test_foreign_error_is_not_retried(planned):
     assert len(planned.model.calls) == 1
 
 
+def test_queue_fault_does_not_retry_when_another_call_changed_the_generation(planned, monkeypatch):
+    from daecore._exclusive_lock import ExecutionQueueLockError
+
+    attempts = []
+    fault = ExecutionQueueLockError('control', 13, 5)
+
+    def fail(*_args, **_kwargs):
+        attempts.append(True)
+        planned._native.generation += 1
+        raise fault
+
+    monkeypatch.setattr(planned.model, 'embed', fail)
+    with pytest.raises(ExecutionQueueLockError) as caught:
+        list(planned.embed(['1', '2']))
+    assert caught.value is fault
+    assert attempts == [True]
+    assert planned.model.rebuilds == 0
+
+
 @pytest.mark.parametrize('planned', ['WebGpuExecutionProvider', 'CUDAExecutionProvider'], indirect=True)
 @pytest.mark.parametrize('code,expected', [('gpu_capacity_unknown', [4, 1, 1, 1, 1]),
                                          ('gpu_memory_insufficient', [4, 2, 2])])

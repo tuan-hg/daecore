@@ -68,6 +68,21 @@ def test_a_refused_model_folder_carries_its_path_and_remedy(model_home, config, 
     assert outcome.remedy == "remove other accounts' write access to that folder"
 
 
+def test_a_failed_queue_lock_names_its_repair_on_the_failing_row(model_home, config, monkeypatch):
+    from daecore._exclusive_lock import ExecutionQueueLockError
+
+    fault = ExecutionQueueLockError('native', 13, 5)
+
+    def refuse(model_id):
+        raise fault
+
+    monkeypatch.setattr(prepare_mod, 'prepare_embedder', refuse)
+    [outcome] = prepare_models(config, collect=CacheCollectionReport).roles
+    # The fault's own text carries the repair; no hook in preparation is needed for it.
+    assert (outcome.state, outcome.detail) == (PREPARE_FAILED, f'{config.embedder_model}: {fault}')
+    assert outcome.detail.endswith(f'{fault.action}.')
+
+
 def test_provider_unavailable_reranker_is_supported_degradation(
     model_home, config, monkeypatch, prepared_model_ownership,
 ):

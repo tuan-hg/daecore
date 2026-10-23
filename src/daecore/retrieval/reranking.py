@@ -242,6 +242,10 @@ class RerankerLifetime:
             self._warmed = False
             self._failed = False
         except Exception as e:  # noqa: BLE001 - logged and recorded once; recall degrades to fusion
+            from daecore._exclusive_lock import ExecutionQueueLockError
+
+            if isinstance(e, ExecutionQueueLockError):
+                raise
             # Log once instead of swallowing silently. Without the log,
             # a failed reranker init is invisible — fusion-only recall
             # measurably degrades but the failure mode is subtle.
@@ -322,10 +326,13 @@ class RerankerLifetime:
 
     def failed(self, session, error: BaseException, *, context: str | None = None) -> RerankDegradation:
         """Count a failed session once, even when several active calls fail."""
+        from daecore._exclusive_lock import ExecutionQueueLockError
         from daecore.inference.execution import accelerator_failure
         from daecore.inference.profile import ModelRole, note_failure
         from daecore.inference.sessions.accelerator_worker import needs_session_rebuild
 
+        if isinstance(error, ExecutionQueueLockError):
+            raise error
         fault = accelerator_failure(error)
         detail = exception_text.reason(error)
         if context:

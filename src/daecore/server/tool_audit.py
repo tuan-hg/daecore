@@ -25,6 +25,7 @@ from daecore.server.tool_codes import (
     MCP_TOOL_BUSY_ERROR_CODE,
     MCP_TOOL_CONFIG_ERROR_CODE,
     MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE,
+    MCP_TOOL_LOCK_FAULT_ERROR_CODE,
     MCP_TOOL_OPERATION_REFUSED_ERROR_CODE,
     MCP_TOOL_STORE_LOCKED_ERROR_CODE,
     MCP_TOOL_TIMEOUT_ERROR_CODE,
@@ -70,6 +71,7 @@ _MCP_ERROR_NAMES = {
     MCP_TOOL_WARMING_ERROR_CODE: 'warming',
     MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE: 'invalid_arguments',
     MCP_TOOL_ACCELERATOR_ERROR_CODE: 'accelerator',
+    MCP_TOOL_LOCK_FAULT_ERROR_CODE: 'lock_fault',
     INVALID_PARAMS: 'invalid_params',
 }
 # The caller's own malformed request, refused before any tool ran.

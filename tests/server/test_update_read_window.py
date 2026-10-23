@@ -642,6 +642,51 @@ def test_each_reply_rechecks_ownership_even_if_the_idle_watcher_is_delayed(windo
         window.world.serving.update_window.view()
 
 
+@pytest.mark.parametrize('probe', ['admission', 'lifecycle'])
+def test_a_failed_ownership_probe_closes_the_view_as_daecores_own_error(window, monkeypatch, probe):
+    import errno
+    import os
+
+    from daecore._exclusive_lock import LifecycleLockError, LockFault, OperationAdmissionLockError
+    from daecore.lifecycle_gate import MaintenanceDecision
+
+    start = threading.Thread.start
+    monkeypatch.setattr(threading.Thread, 'start', lambda thread: (
+        None if thread.name == 'daecore-frozen-forget' else start(thread)))
+    assert open_window(window)['state'] == 'open'
+    view = window.world.serving.update_window.view()
+    denial = PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+    if probe == 'admission':
+        name, working = 'exclusive_admission_held', update_window.exclusive_admission_held
+
+        def denied():
+            raise OperationAdmissionLockError.from_fault('operation admission lock', denial)
+    else:
+        name, working = 'read_lifecycle_decision', update_window.read_lifecycle_decision
+
+        def denied():
+            # A lease the reader could not check fails closed and keeps its fault.
+            return MaintenanceDecision(active=True, retryable=True, reason='cannot verify',
+                                       fault=LifecycleLockError.from_fault('lifecycle lease', denial))
+
+    monkeypatch.setattr(update_window, name, denied)
+    # Never "updating, retry": the reply and the next request both carry the operator's fault.
+    with pytest.raises(LockFault):
+        view.submit('browse', lambda: None).result()
+    with pytest.raises(LockFault):
+        window.world.serving.update_window.view()
+    frame = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'browse', 'arguments': {}}}
+    response = asyncio.run(window.post(frame, route=protocol.MCP_ROUTE))
+    error = response.json()['error']
+    assert response.status_code == 500
+    assert (error['code'], error['data']['code'], error['data']['retryable'], error['data']['by']) == (
+        -32040, {'admission': 'operation_lock_failed', 'lifecycle': 'lifecycle_lock_failed'}[probe], False, 'operator')
+    # The view stays closed once the probe works again.
+    monkeypatch.setattr(update_window, name, working)
+    with pytest.raises(FrozenReadRefused, match='updating'):
+        window.world.serving.update_window.view()
+
+
 @pytest.mark.parametrize('action', [[], {}, None, True, 'resume'])
 def test_malformed_actions_never_capture(window, action):
     response = asyncio.run(window.post(dict(window.payload, action=action)))

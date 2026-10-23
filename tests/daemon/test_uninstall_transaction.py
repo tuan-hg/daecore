@@ -139,6 +139,33 @@ def test_prepared_transaction_rolls_back_without_running_executor(
     assert record.disposition == 'rolled_back'
 
 
+def test_a_lock_fault_stops_recovery_and_stays_on_the_result_for_its_operator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import errno
+
+    from daecore._exclusive_lock import LifecycleLockError
+    from daecore.daemon import uninstall_transaction
+
+    commit_uninstall_transaction(begin_uninstall_transaction(_intent(tmp_path)))
+    denial = OSError(errno.EACCES, 'denied')
+    denial.winerror = 5
+    fault = LifecycleLockError.from_fault('lifecycle lease', denial)
+
+    def denied(*_args, **_kwargs):
+        raise fault
+
+    monkeypatch.setattr(uninstall_transaction, 'acquire_lifecycle_lease', denied)
+    result = recover_uninstall_transaction(
+        executor=lambda *_args, **_kwargs: pytest.fail('nothing runs without the lifecycle lease'),
+    )
+
+    assert result.status is RecoveryStatus.FAILED and result.spawn_allowed is False
+    assert result.fault is fault
+    # Callers that only report the structured refusal never serialize the exception.
+    assert 'fault' not in result.as_dict()
+
+
 def test_committed_full_transaction_rolls_forward_once_and_tombstones_uninstalled(
     tmp_path: Path,
 ) -> None:

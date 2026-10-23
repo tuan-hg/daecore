@@ -17,6 +17,26 @@ def _cuda_spec():
     return reranker.RERANK_BUNDLE_SPECS[model_policy.DEFAULT_RERANKER_MODEL]
 
 
+def test_session_creation_preserves_a_queue_fault(monkeypatch):
+    from daecore._exclusive_lock import ExecutionQueueLockError
+
+    fault = ExecutionQueueLockError('control', 13, 5)
+    instance = object.__new__(reranker.LoraOnnxReranker)
+    instance.weights_path = 'unused'
+    instance._providers = ['CUDAExecutionProvider']
+    instance.required_provider = 'CUDAExecutionProvider'
+    instance.include_cpu_control_provider = False
+    instance._geometry = None
+
+    def fail(*_args, **_kwargs):
+        raise fault
+
+    monkeypatch.setattr(reranker, 'create_resident_session', fail)
+    with pytest.raises(ExecutionQueueLockError) as caught:
+        instance._load_session()
+    assert caught.value is fault
+
+
 def test_cuda_selects_the_correct_release_profile() -> None:
     bundle = _cuda_spec()
     spec = reranker.select_serving_realization(bundle, ["CUDAExecutionProvider"])

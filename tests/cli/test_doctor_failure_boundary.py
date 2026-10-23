@@ -38,6 +38,32 @@ def test_failure_keeps_the_interrupted_scan_shape(monkeypatch, capsys) -> None:
     }
 
 
+@pytest.mark.parametrize("kind", ["admission", "model-execution-as-cause"])
+def test_a_failed_coordination_lock_names_the_operator_and_the_repair(monkeypatch, capsys, kind) -> None:
+    import errno
+
+    from daecore._exclusive_lock import ExecutionQueueLockError, OperationAdmissionLockError
+
+    if kind == "admission":
+        error = fault = OperationAdmissionLockError.from_fault("operation writer lock", OSError(errno.EACCES, "denied"))
+    else:
+        fault = ExecutionQueueLockError("control", errno.EACCES, 5)
+        error = RuntimeError("the model check failed")
+        error.__cause__ = fault
+    monkeypatch.setattr("daecore.status.snapshot.setup_absent", lambda: False)
+    monkeypatch.setattr("daecore.doctor.session.run_doctor", lambda **_kwargs: (_ for _ in ()).throw(error))
+    from daecore.cli.results import result_boundary
+
+    args = Namespace(cmd="doctor", json=True, verbose=False, project_root=None)
+    # Doctor hands the fault to the command boundary, which reports it for every command alike.
+    with pytest.raises(type(error)), result_boundary(args):
+        doctor_command.cmd_doctor(args)
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["error"] == str(fault) and str(fault).startswith("Daecore could not acquire its ")
+    assert payload["blocker"]["reason_code"] == fault.code
+    assert payload["blocker"]["owner"] == "operator" and "daecore doctor" in payload["blocker"]["action"]
+
+
 @pytest.mark.parametrize("machine", [True, False])
 def test_a_busy_store_failure_names_its_holder_in_local_time(monkeypatch, capsys, machine) -> None:
     from datetime import UTC, datetime, timedelta, timezone

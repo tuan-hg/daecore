@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from daecore import term
+from daecore._exclusive_lock import lock_fault
 from daecore.term import diagnostic_text, reason
 
 if TYPE_CHECKING:
@@ -732,6 +733,8 @@ def run_approved_uninstall(
             if host_lease is not None:
                 resources.callback(host_lease.release)
         except (LifecycleGateError, OSError) as exc:
+            if lock_fault(exc) is not None:
+                raise  # A lock fault is the operator's to repair; the command boundary reports it.
             refusal_payload = maintenance_refusal(
                 operation=operation,
                 reason=f'lifecycle control unavailable: {reason(exc)}',
@@ -894,6 +897,8 @@ def run_approved_uninstall(
                         )
                 except Exception:  # noqa: BLE001 - retain the primary failure
                     pass
+            if lock_fault(exc) is not None:
+                raise  # A lock fault is the operator's to repair; the command boundary reports it.
             notify('fail', 'Uninstall transaction',
                    detail=reason(exc), error_stream=True)
             return UninstallResult(False, 'uninstall did not complete; rerun to recover')

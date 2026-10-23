@@ -108,6 +108,21 @@ def test_a_busy_service_is_not_sent_to_restart() -> None:
     assert action_for_reason("service_unresponsive") == "Run `daecore restart`."
 
 
+def test_a_check_that_met_a_failed_lock_names_the_lock_and_the_operators_repair() -> None:
+    from daecore._exclusive_lock import (
+        ExecutionQueueLockError,
+        LifecycleLockError,
+        OperationAdmissionLockError,
+    )
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.doctor.render import message_for_reason
+
+    for fault in (OperationAdmissionLockError, LifecycleLockError, ExecutionQueueLockError):
+        assert message_for_reason(fault.code) == f"Daecore could not acquire its {fault.noun} lock."
+        assert action_for_reason(fault.code) == (
+            "Repair access to Daecore's coordination files, then rerun `daecore doctor`.")
+
+
 def test_host_drift_counts_stay_compact_enough_for_one_detail_row() -> None:
     from daecore.doctor.render import detail_for_counts
 

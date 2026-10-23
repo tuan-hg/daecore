@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import exit_codes, term
+from daecore._exclusive_lock import lock_fault
 from daecore.backup.checkpoint.contracts import CheckpointError
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.backup.core import resolve_encrypted_master_key
@@ -295,6 +296,8 @@ def _run_restore(config, engine, plan) -> RestoreOutcome:
             recovery_command='daecore relocate --to <local path>',
         )
     except (BackupRestoreError, CheckpointError, OSError) as exc:
+        if lock_fault(exc) is not None:
+            raise  # A lock fault is the operator's to repair; the command boundary reports it.
         return RestoreOutcome(
             False,
             plan.path,
@@ -456,6 +459,8 @@ def cmd_restore(args) -> int:
                 return exit_codes.OK
             return _restore_approved_checkpoint(config, checkpoint, as_json=as_json, assume_yes=assume_yes)
     except (BackupRestoreError, CheckpointError, OSError) as exc:
+        if lock_fault(exc) is not None:
+            raise  # A lock fault is the operator's to repair; the command boundary reports it.
         outcome = RestoreOutcome(False, checkpoint, shown_error(exc), recovery_command='daecore status')
         if as_json:
             data.emit_json(outcome.to_dict())

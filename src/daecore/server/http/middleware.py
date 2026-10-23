@@ -7,6 +7,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from daecore import read_posture
+from daecore._exclusive_lock import LockFault
 from daecore.daemon import drain
 from daecore.operations.frozen_read import FrozenReadRefused
 from daecore.relay_support.protocol import (
@@ -69,6 +70,13 @@ class DrainGateMiddleware(BaseHTTPMiddleware):
                 except FrozenReadRefused as exc:
                     if path == MCP_ROUTE:
                         return JSONResponse({'jsonrpc': '2.0', 'id': None, 'error': exc.error}, status_code=503)
+                except LockFault as exc:
+                    # Daecore's own fault, never "updating": the view is closed and the agent learns why.
+                    if path == MCP_ROUTE:
+                        from daecore.server.content_access import lock_fault_refusal
+
+                        return JSONResponse({'jsonrpc': '2.0', 'id': None, 'error': lock_fault_refusal(None, exc)},
+                                            status_code=500)
             if maintenance is not None:
                 return JSONResponse(maintenance, status_code=503)
             return JSONResponse(

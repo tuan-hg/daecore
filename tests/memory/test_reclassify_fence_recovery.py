@@ -132,6 +132,32 @@ def test_restamp_failure_after_first_mutation_boundary_reopens_current_state(
     assert fence.evidence['error_type'] == 'ValueError'
 
 
+@pytest.mark.parametrize('json_mode', [False, True])
+def test_a_lock_fault_reaches_the_command_boundary_instead_of_a_refusal(tmp_path, monkeypatch, capsys, json_mode):
+    import errno
+
+    from daecore._exclusive_lock import OperationAdmissionLockError, lock_fault
+    from daecore.daemon.fence import MaintenanceFenceError
+
+    fault = OperationAdmissionLockError.from_fault('operation admission lock', OSError(errno.EACCES, 'denied'))
+
+    def denied(*_args, **_kwargs):
+        raise MaintenanceFenceError(f'offline maintenance entry failed: {fault}') from fault
+
+    monkeypatch.setattr('daecore.config.load_config', lambda: SimpleNamespace(resources=SimpleNamespace(gpu_reserve_mb=0)))
+    monkeypatch.setattr(memory, 'owed_classifier_transition',
+                        lambda _config: memory.ClassifierTransitionPlan('old', 'new', 'classifier-test'))
+    monkeypatch.setattr(classifier_transition, 'execute_classifier_transition', denied)
+    from daecore.cli.commands.memory.reclassify import cmd_reclassify
+
+    # Rerunning cannot cure it, so the command does not report its own refusal.
+    with pytest.raises(MaintenanceFenceError) as raised:
+        cmd_reclassify(SimpleNamespace(dry_run=False, json=json_mode))
+    assert lock_fault(raised.value) is fault
+    captured = capsys.readouterr()
+    assert 'reclassification refused' not in captured.err and 'reclassify.failed' not in captured.out
+
+
 def test_recovery_refuses_an_obligation_that_reappears_before_return(
     tmp_path,
     monkeypatch,

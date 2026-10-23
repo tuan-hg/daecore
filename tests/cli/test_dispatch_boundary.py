@@ -228,6 +228,40 @@ def test_a_clock_refusal_reaching_the_boundary_is_designed_and_local(crash_home,
     assert 'the clock time 2026-10-21T21:52:00-05:00 precedes retained state at 2026-10-21T22:00:00-05:00' in error
 
 
+@pytest.mark.parametrize('json_mode', [True, False])
+@pytest.mark.parametrize('kind', ['admission', 'model-execution'])
+@pytest.mark.parametrize('wrapped', [False, True], ids=['direct', 'in-maintenance'])
+def test_a_failed_coordination_lock_is_a_designed_operator_error(crash_home, monkeypatch, capsys, json_mode, kind,
+                                                                 wrapped):
+    import errno
+
+    from daecore._exclusive_lock import ExecutionQueueLockError, OperationAdmissionLockError
+    from daecore.daemon.fence import MaintenanceFenceError
+
+    fault, code, title = {
+        'admission': (OperationAdmissionLockError.from_fault('operation admission lock', OSError(errno.EACCES, 'denied')),
+                      'operation_lock_failed', 'Operation lock failed'),
+        'model-execution': (ExecutionQueueLockError('native', errno.EACCES, 5), 'execution_queue_lock_failed',
+                            'Model execution lock failed'),
+    }[kind]
+
+    def fail(_args):
+        if wrapped:
+            raise MaintenanceFenceError(f'offline maintenance entry failed: {fault}') from fault
+        raise fault
+
+    code_seen = _run_main_with(fail, ['daecore', 'status', *(['--json'] if json_mode else [])], monkeypatch)
+    captured = capsys.readouterr()
+    assert code_seen == 1
+    if json_mode:
+        payload = json.loads(captured.out)
+        assert (payload['code'], payload['retryable'], payload['error']) == (code, False, str(fault))
+    else:
+        assert title in captured.err and 'unexpected' not in captured.err.lower()
+        # The repair sits on its own fix line, once.
+        assert 'daecore doctor' in captured.err and captured.err.count('coordination') == 1
+
+
 def test_a_custody_handler_crash_does_not_invent_no_change(crash_home, monkeypatch, capsys):
     def fail(_args):
         raise RuntimeError('custody outcome needs inspection')

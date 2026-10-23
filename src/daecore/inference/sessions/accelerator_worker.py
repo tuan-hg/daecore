@@ -30,15 +30,18 @@ from queue import Empty, SimpleQueue
 from typing import Any
 
 from daecore import exception_text, read_posture
+from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.execution import (
     GPU_PROVIDERS,
     MODEL_SCHEDULER,
     NATIVE_OPERATION_SECONDS,
+    QUEUE_FAULT_RETRY_SECONDS,
     AcceleratorError,
     RequestBudget,
     final_inference_batch,
     inference_batch,
     is_capacity_refusal,
+    report_queue_cleanup_fault,
     request_budget,
     request_lock,
     request_scope,
@@ -46,7 +49,7 @@ from daecore.inference.execution import (
 )
 from daecore.subprocesses import windowless_spawn_context
 
-_PROTOCOL_SCHEMA = 8
+_PROTOCOL_SCHEMA = 9
 # Best-effort readings: bounded by, and charged to, the request's availability
 # allowance rather than its operation deadline.
 _MEMORY_PROBES = frozenset({'session_memory', 'device_capacity'})
@@ -99,6 +102,23 @@ class _Resident:
     session: Any
     provider: str
     plan: Any
+
+
+@dataclass
+class _Release:
+    operation: str
+    payload: dict
+    generation: int
+    quiet: bool
+    fault: dict | None = None
+    retry_at: float = 0.0
+
+    def failed(self, error):
+        report = self.fault is None and not self.quiet
+        self.fault = error.to_payload()
+        self.retry_at = time.monotonic() + QUEUE_FAULT_RETRY_SECONDS
+        if report:
+            report_queue_cleanup_fault(error)
 
 
 class _Call:
@@ -243,6 +263,9 @@ def _worker_main(connection) -> None:
                     raise ValueError('Accelerator worker request has an unsupported schema')
                 message = dict(message)
                 ticket = message.pop('ticket', None)
+                quiet = message.pop('quiet', False)
+                if type(quiet) is not bool:
+                    raise ValueError('invalid native execution diagnostic policy')
                 if 'admission' not in message:
                     raise ValueError('Accelerator worker request is missing admission limits')
                 limits = message.pop('admission')
@@ -256,7 +279,7 @@ def _worker_main(connection) -> None:
                 # Admission and footprint publication belong inside the lease
                 # held by this executor, never its dispatching parent.
                 cleanup = message.get('operation') == 'release_session'
-                with MODEL_SCHEDULER.execute(ticket, cleanup=cleanup, budget=admission,
+                with MODEL_SCHEDULER.execute(ticket, cleanup=cleanup, budget=admission, quiet=quiet,
                                              background_timeout=None if cleanup else NATIVE_OPERATION_SECONDS) as native_scope, \
                         request_scope(admission):
                     result = _handle_worker_request(message, sessions=sessions)
@@ -273,6 +296,8 @@ def _worker_main(connection) -> None:
                     "code": exc.code if isinstance(exc, AcceleratorError) else None,
                     "operation": exc.operation if isinstance(exc, AcceleratorError) else None,
                 }
+                if isinstance(exc, ExecutionQueueLockError):
+                    response.update(code=exc.code, queue_fault=exc.to_payload())
             else:
                 response = {
                     "schema": _PROTOCOL_SCHEMA,
@@ -596,9 +621,18 @@ class _WorkerClient:
             # A closed session's release may outlive the previous request.
             # Complete it before allocating its replacement, without holding
             # the gate that the cleanup consumer needs to make progress.
-            with self._release_lock:
-                self._start_releases_locked()
-            wait_for_availability(self._released.wait, provider=provider, operation='session release')
+            try:
+                with self._release_lock:
+                    self._start_releases_locked()
+            except AcceleratorError:
+                self._raise_release_fault()
+                raise
+            self._raise_release_fault()
+            try:
+                wait_for_availability(self._released.wait, provider=provider, operation='session release')
+            except AcceleratorError:
+                self._raise_release_fault()
+                raise
         with nullcontext(ticket) if ticket is not None else MODEL_SCHEDULER.dispatch(
             provider=provider, operation=operation,
             background_timeout=None if operation == 'release_session' else NATIVE_OPERATION_SECONDS,
@@ -641,7 +675,7 @@ class _WorkerClient:
                     completed = call.result if call.done.is_set() and call.error is None else None
                 if operation == 'create_session' and completed is not None:
                     self.release('release_session', {'session_id': payload['session_id']},
-                                 generation=completed[1])
+                                 generation=completed[1], quiet=call.quiet)
                 raise
             finally:
                 if operation in _MEMORY_PROBES and budget is not None:
@@ -725,10 +759,13 @@ class _WorkerClient:
                         # before giving up admission; preserve other models.
                         cleanup = _Call('release_session', {'session_id': call.payload['session_id']},
                                         maximum=_RELEASE_TIMEOUT_SEC, start=False, generation=result[1],
-                                        provider=call.provider, deadline=None, ticket=call.ticket)
+                                        provider=call.provider, deadline=None, ticket=call.ticket, quiet=call.quiet)
                         try:
                             with self._lock:
                                 self._execute_locked(cleanup)
+                        except ExecutionQueueLockError as exc:
+                            self.release('release_session', cleanup.payload, generation=result[1],
+                                         quiet=call.quiet, fault=exc)
                         except Exception:  # noqa: BLE001 - a failed release is logged; dispatch continues
                             if not call.quiet:
                                 _LOG.exception('Could not release an abandoned GPU session')
@@ -780,6 +817,7 @@ class _WorkerClient:
             "operation": operation,
             "ticket": call.ticket,
             "admission": call.admission,
+            "quiet": call.quiet,
             **call.payload,
         }
         # The watchdog covers send and receive, not just poll: a worker
@@ -843,6 +881,7 @@ class _WorkerClient:
                 "operation",
                 "memory_decisions",
                 "admission_wait",
+                "queue_fault",
             })
         ):
             self._discard_locked(terminate=True)
@@ -861,6 +900,17 @@ class _WorkerClient:
             raise AcceleratorWorkerError('Accelerator worker returned invalid memory observations')
         if call.budget is not None:
             call.budget.memory_decisions.extend(observations)
+        if (response.get('fault_kind') == 'queue' or 'queue_fault' in response
+                or response.get('code') == ExecutionQueueLockError.code):
+            try:
+                if (response.get('ok') is not False or response.get('fault_kind') != 'queue'
+                        or response.get('code') != ExecutionQueueLockError.code):
+                    raise ValueError('inconsistent execution queue fault')
+                fault = ExecutionQueueLockError.from_payload(response.get('queue_fault'))
+            except ValueError as exc:
+                self._discard_locked(terminate=True)
+                raise AcceleratorWorkerError('Accelerator worker returned an invalid queue fault') from exc
+            raise fault
         if response.get("ok") is not True:
             error_type = str(response.get("error_type") or "RuntimeError")
             detail = str(response.get("detail") or "")
@@ -881,14 +931,31 @@ class _WorkerClient:
         payload: dict[str, Any],
         *,
         generation: int,
+        quiet: bool | None = None,
+        fault: ExecutionQueueLockError | None = None,
     ) -> None:
         # A finalizer may run after its request deadline. Preserve the release
         # obligation, and give it background admission without blocking that
         # response. One consumer drains all session releases for this client.
+        task = _Release(operation, payload, generation, read_posture.active() if quiet is None else quiet)
+        if fault is not None:
+            task.failed(fault)
         with self._release_lock:
-            self._releases.append((operation, payload, generation, read_posture.active()))
+            self._releases.append(task)
             self._released.clear()
-            self._start_releases_locked()
+            try:
+                self._start_releases_locked()
+            except AcceleratorError:
+                if fault is None:
+                    raise
+                # The queue fault already owns this retained obligation. A
+                # missing cleanup thread must not retire its healthy worker.
+
+    def _raise_release_fault(self):
+        with self._release_lock:
+            fault = next((task.fault for task in self._releases if task.fault is not None), None)
+        if fault is not None:
+            raise ExecutionQueueLockError.from_payload(fault)
 
     def _start_releases_locked(self):
         if self._releases and (self._release_worker is None or not self._release_worker.is_alive()):
@@ -910,10 +977,16 @@ class _WorkerClient:
                     self._released.set()
                     return
                 task = self._releases[0]
-                operation, payload, generation, quiet = task
+            remaining = task.retry_at - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+                continue
             try:
-                self.request(operation, payload, timeout_sec=_RELEASE_TIMEOUT_SEC,
-                             start=False, generation=generation, quiet=quiet)
+                self.request(task.operation, task.payload, timeout_sec=_RELEASE_TIMEOUT_SEC,
+                             start=False, generation=task.generation, quiet=task.quiet)
+            except ExecutionQueueLockError as exc:
+                task.failed(exc)
+                continue
             except AcceleratorError:
                 # A stale generation has no surviving allocation to release;
                 # an unresponsive release retires the whole worker instead.
@@ -921,7 +994,7 @@ class _WorkerClient:
             except BaseException as exc:  # noqa: BLE001 - only the generation owning this release is retired
                 # A failed cleanup controller cannot strand every future
                 # allocation. Retire only the generation owning this release.
-                self._dispatch_failure(exc, operation=operation, generation=generation, quiet=quiet)
+                self._dispatch_failure(exc, operation=task.operation, generation=task.generation, quiet=task.quiet)
             with self._release_lock:
                 if self._releases and self._releases[0] is task:
                     self._releases.popleft()

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from daecore._exclusive_lock import LockFault
 from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 
 # `--accelerator` is hidden from help, so the action lists every accepted mode.
 _ACCELERATOR_ACTION = "Run `daecore setup --accelerator <auto|cpu|cuda|vulkan>`."
 _MODEL_REPAIR_ACTION = f"Run `{MODEL_REPAIR_COMMAND}`."
+_LOCK_REPAIR_ACTION = f"{LockFault.repair[:1].upper()}{LockFault.repair[1:]}, then rerun `daecore doctor`."
 
 _REASON_ACTIONS = {
     "background_tasks_failed": "Run `daecore status` for failed tasks and their planned retries.",
@@ -166,6 +168,10 @@ _REASON_ACTIONS = {
     'scratch_preflight_failed': 'Restore access to temporary storage, then repeat the diagnosis.',
     'proof_persistence_failed': 'Restore write access to the assurance record; the observations have not been saved.',
     'proof_checkpoint_failed': 'Restore access to assurance checkpoints; the observations have not been sealed.',
+    # A check that met a failed coordination lock.
+    'operation_lock_failed': _LOCK_REPAIR_ACTION,
+    'lifecycle_lock_failed': _LOCK_REPAIR_ACTION,
+    'execution_queue_lock_failed': _LOCK_REPAIR_ACTION,
 }
 
 

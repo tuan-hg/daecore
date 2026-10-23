@@ -17,6 +17,7 @@ from daecore.operations.errors import OperationRefusedError
 from daecore.server import attachments as server_attachments
 from daecore.server.auth_gate import SCOPE_CONTENT
 from daecore.server.reads.service import InspectionUnavailable
+from daecore.server.tool_codes import MCP_TOOL_LOCK_FAULT_ERROR_CODE
 from daecore.server.tool_runtime import ToolDeadlineExceeded, ToolWorkersBusy, run_http_tool
 
 
@@ -194,10 +195,12 @@ async def retrieval(request):
                 ('models_warming', 'models_warming'),
                 ('daemon_stopping', 'daemon_stopping'),
             ) if data.get(flag)), data.get('code') or data.get('failure_class') or 'content_refused')
+            # A failed coordination lock is the daemon's own fault, not a temporary unavailability.
+            status = 500 if refusal.code == MCP_TOOL_LOCK_FAULT_ERROR_CODE else 503
             return JSONResponse(RetrievalResponse.failure(
                 parsed, mode=parsed.mode, error=refusal.message, code=code,
                 retryable=bool(data.get('retryable', False)),
-            ).to_payload(), status_code=503)
+            ).to_payload(), status_code=status)
         response_payload = RetrievalResponse.failure(
             parsed,
             mode=parsed.mode,

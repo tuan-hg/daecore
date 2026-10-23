@@ -784,3 +784,31 @@ def _ambient_operation_authority(request):
         'daecore.cli.uninstall.system', initiator=Initiator.CLI,
     ):
         yield
+
+
+@pytest.mark.parametrize('stage', ['lifecycle', 'admission'])
+def test_a_lock_fault_before_the_transaction_reaches_the_command_boundary(tmp_path, monkeypatch, stage):
+    import errno
+
+    from daecore._exclusive_lock import LifecycleLockError, OperationAdmissionLockError, lock_fault
+    from daecore.setup.uninstall_execution import ApprovedUninstallPlan, run_approved_uninstall
+
+    denial = OSError(errno.EACCES, 'denied')
+    denial.winerror = 5
+    if stage == 'lifecycle':
+        fault, target = LifecycleLockError.from_fault('lifecycle lease', denial), 'daecore.lifecycle_gate.acquire_lifecycle_lease'
+    else:
+        fault = OperationAdmissionLockError.from_fault('operation admission lock', denial)
+        target = 'daecore.operations.lease.acquire_operation_admission_lease'
+
+    def denied(*_args, **_kwargs):
+        raise fault
+
+    monkeypatch.setattr(target, denied)
+    # Rerunning cannot cure it, so no uninstall result claims a refusal or a recoverable failure.
+    with pytest.raises(OSError) as raised:
+        run_approved_uninstall(
+            ApprovedUninstallPlan(items=(), dry_run=False, purge=False, system_home=tmp_path), {},
+            home_safety=None,
+        )
+    assert lock_fault(raised.value) is fault

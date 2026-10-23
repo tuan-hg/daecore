@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from daecore import exception_text
+from daecore._exclusive_lock import LockFault
 from daecore.inference import hardware as _hardware
 from daecore.inference.hardware import (
     CPU_PROVIDER,
@@ -405,6 +406,8 @@ def verify_runtime_provider(
         verified = run_python_probe(script, python=python_executable)
     except subprocess.TimeoutExpired as exc:
         return None, f"runtime verification did not finish within {exc.timeout:g} s"
+    except LockFault:
+        raise  # A failed lock is the operator's to repair, never a failed runtime.
     except (OSError, subprocess.SubprocessError) as exc:
         return False, str(exc)
     if verified.returncode == 0:

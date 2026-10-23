@@ -13,12 +13,14 @@ import time
 from mcp.shared.exceptions import MCPError
 
 from daecore import exception_text
+from daecore._exclusive_lock import LockFault, lock_fault
 from daecore.relay_support import protocol
 from daecore.server import tool_audit
 from daecore.server.lifecycle import ServingWarming, get_context
 from daecore.server.tool_codes import (
     MCP_TOOL_ACCELERATOR_ERROR_CODE,
     MCP_TOOL_CONFIG_ERROR_CODE,
+    MCP_TOOL_LOCK_FAULT_ERROR_CODE,
     MCP_TOOL_STORE_LOCKED_ERROR_CODE,
     MCP_TOOL_WARMING_ERROR_CODE,
 )
@@ -447,10 +449,25 @@ def _dispatch_autonomous_forget_sweep(serving, config) -> None:
         serving.notify_projection()
 
 
+def lock_fault_refusal(tool_name: str | None, fault: LockFault) -> dict:
+    """MCP error fields for a failed coordination lock: Daecore's own fault, which only the operator can repair.
+
+    It is never a busy or maintenance refusal. ``tool_name`` is None when the failure came before a tool
+    was chosen.
+    """
+    return {
+        'code': MCP_TOOL_LOCK_FAULT_ERROR_CODE, 'message': str(fault),
+        'data': {'tool': tool_name, 'code': fault.code, 'retryable': fault.retryable, 'by': 'operator',
+                 'action': fault.action},
+    }
+
+
 def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | None:
     """The structured refusal for a known execution failure, or None for any other."""
     from daecore.inference.execution import AcceleratorError
 
+    if (fault := lock_fault(exc)) is not None:
+        return MCPError(**lock_fault_refusal(tool_name, fault))
     if isinstance(exc, AcceleratorError):
         return MCPError(
             code=MCP_TOOL_ACCELERATOR_ERROR_CODE, message=str(exc),
@@ -527,6 +544,7 @@ __all__ = [
     'check_content_access',
     'check_frozen_content_access',
     'content_error',
+    'lock_fault_refusal',
     'wait_content_path_ready',
     'wait_content_path_ready_async',
     'wait_similarity_ready',

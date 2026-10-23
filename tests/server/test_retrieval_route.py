@@ -539,6 +539,31 @@ def test_http_worker_errors_are_not_relabelled_as_the_tool_deadline(
     assert runtime_probe.events == [] and runtime_probe.scopes == []
 
 
+@pytest.mark.parametrize('kind', ['admission', 'model-execution'])
+def test_a_failed_coordination_lock_is_the_daemons_fault_not_unavailability(monkeypatch, registry, runtime_probe,
+                                                                             kind):
+    import errno
+
+    from daecore._exclusive_lock import ExecutionQueueLockError, OperationAdmissionLockError
+    from daecore.server.reads import service
+
+    error, code = {
+        'admission': (OperationAdmissionLockError.from_fault('operation admission lock', OSError(errno.EACCES, 'denied')),
+                      'operation_lock_failed'),
+        'model-execution': (ExecutionQueueLockError('native', errno.EACCES, 5), 'execution_queue_lock_failed'),
+    }[kind]
+
+    def execute(_parsed):
+        raise error
+
+    monkeypatch.setattr(service, 'execute_retrieval', execute)
+    status, payload = _drive(_build_app(monkeypatch), RetrievalRequest.search('query').to_payload())
+    assert status == 500
+    # The fault's own text, which names the repair.
+    assert (payload['code'], payload['retryable'], payload['error']) == (code, False, str(error))
+    assert payload['error'].endswith(f'{error.action}.')
+
+
 def test_cancelled_http_wait_keeps_the_original_deadline_and_slot_until_completion(monkeypatch, runtime_probe):
     import threading
     from types import SimpleNamespace

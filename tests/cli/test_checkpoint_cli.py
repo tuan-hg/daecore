@@ -260,6 +260,32 @@ def test_cmd_restore_replaces_canonical_state_then_reports_the_index(
         assert line in output
 
 
+@pytest.mark.parametrize('as_json', [False, True])
+def test_a_lock_fault_during_restore_reaches_the_command_boundary(monkeypatch, tmp_path, capsys, as_json) -> None:
+    import errno
+
+    from daecore._exclusive_lock import OperationAdmissionLockError, lock_fault
+    from daecore.backup.checkpoint.contracts import CheckpointError
+    from daecore.daemon.fence import MaintenanceFenceError
+
+    fault = OperationAdmissionLockError.from_fault('operation admission lock', OSError(errno.EACCES, 'denied'))
+
+    def _denied(_config, _plan):
+        # The restore owner wraps a fence failure the way it wraps every other one.
+        try:
+            raise MaintenanceFenceError(f'offline maintenance entry failed: {fault}') from fault
+        except MaintenanceFenceError as exc:
+            raise CheckpointError(str(exc)) from exc
+
+    _engine_stub(monkeypatch, restore_explicit=_denied)
+    with pytest.raises(CheckpointError) as raised:
+        backup_commands.cmd_restore(_restore_args(tmp_path, json=as_json))
+    assert lock_fault(raised.value) is fault
+    captured = capsys.readouterr()
+    # Neither output claims a restore failure whose recovery is another status check.
+    assert 'daecore status' not in captured.out + captured.err
+
+
 def test_restore_declined_at_the_prompt_replaces_nothing(monkeypatch, tmp_path, capsys):
     """The approval is the only gate on a complete replacement, so it must hold."""
     from daecore import approval

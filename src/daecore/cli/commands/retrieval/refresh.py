@@ -1022,6 +1022,10 @@ def _cmd_refresh_offline(
             attempt_publication_recovery=attempt_publication_recovery,
         )
     except Exception as exc:  # noqa: BLE001 - the offline surface renders neutrally
+        from daecore._exclusive_lock import lock_fault
+
+        if lock_fault(exc) is not None:
+            raise  # A lock fault is the operator's to repair; the command boundary reports it.
         # Any offline failure renders a neutral refusal, mirroring the offline
         # migration surface: a fence that could not be entered/held (a
         # concurrent lifecycle operation holds the lease), a build failure

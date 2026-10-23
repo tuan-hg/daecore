@@ -255,11 +255,15 @@ def test_changed_identity_invalidates_without_sealing_observation_or_repair() ->
     )
 
 
-def test_provider_crash_is_partial_and_does_not_create_success_shaped_evidence() -> None:
+@pytest.mark.parametrize("lock_fault", [False, True], ids=["crash", "lock-fault"])
+def test_provider_crash_is_partial_and_does_not_create_success_shaped_evidence(lock_fault) -> None:
+    from daecore._exclusive_lock import ExecutionQueueLockError
     from daecore.assurance_runtime.builtin import build_builtin_catalog
 
     failed = build_builtin_catalog().provider_ids[0]
-    runner, _catalog, _calls = _runner(errors={failed: RuntimeError("boom")})
+    # A failed lock is the operator's to repair, so it keeps its own code rather than reading as a broken check.
+    error = ExecutionQueueLockError("native", 13, 5) if lock_fault else RuntimeError("boom")
+    runner, _catalog, _calls = _runner(errors={failed: error})
 
     result = runner.run()
 
@@ -267,7 +271,7 @@ def test_provider_crash_is_partial_and_does_not_create_success_shaped_evidence()
     assert result.scan.completeness.value == "partial"
     assert record.terminal.value == "failed"
     assert record.evidence_digest is None
-    assert record.reason_code == "provider_crashed"
+    assert record.reason_code == ("execution_queue_lock_failed" if lock_fault else "provider_crashed")
     assert not any(
         action == ("observation", record.health_id) for action in runner.store.actions
     )
