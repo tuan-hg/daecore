@@ -1139,9 +1139,7 @@ class WatcherService:
             if not specs:
                 return
             try:
-                from watchdog.observers import Observer
-                watch_events.narrow_windows_notify_flags()
-                observer = Observer()
+                observer = watch_events.create_observer()
                 handler = self._make_native_watcher_handler()
             except Exception as exc:  # noqa: BLE001 - periodic reconciliation remains alive
                 self._native_failed(f'native watcher could not be constructed: {exc}')
@@ -1209,7 +1207,7 @@ class WatcherService:
             # last lifecycle event and answered for a watcher that no longer
             # exists — the check reported healthy while nothing was watching.
             try:
-                from watchdog.observers import Observer
+                import watchdog.observers  # noqa: F401 - distinguish dependency failure from construction
             except Exception as exc:  # noqa: BLE001 — a broken import is a boot outcome
                 stderr_note(
                     "daecore: automatic source sync requested but the active runtime is "
@@ -1262,8 +1260,7 @@ class WatcherService:
                 return
 
             try:
-                watch_events.narrow_windows_notify_flags()
-                observer = Observer()
+                observer = watch_events.create_observer()
                 handler = self._make_watcher_handler()
             except Exception as exc:  # noqa: BLE001 — record the enabled boot failure
                 watch_events._append_watcher_failed(

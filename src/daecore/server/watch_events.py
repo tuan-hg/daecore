@@ -157,6 +157,40 @@ def narrow_windows_notify_flags() -> None:
     winapi.WATCHDOG_FILE_NOTIFY_FLAGS = mask
 
 
+def create_observer():
+    """Construct a service observer whose native cleanup tolerates retries."""
+    from watchdog.observers import Observer
+
+    narrow_windows_notify_flags()
+    if sys.platform != 'win32':
+        return Observer()
+
+    # Observer already selected and imported its backend. Preserve polling
+    # fallback and replacement factories without importing a failed backend.
+    windows = sys.modules.get('watchdog.observers.read_directory_changes')
+    if windows is None or Observer is not windows.WindowsApiObserver:
+        return Observer()
+
+    from watchdog.observers.api import BaseObserver
+
+    class CloseOnceWindowsEmitter(windows.WindowsApiEmitter):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._close_lock = threading.Lock()
+            self._close_completed = False
+
+        def on_thread_stop(self):
+            # watchdog keeps the closed HANDLE and calls this hook on every
+            # stop. A later stop must not close a reused OS handle. Leave its
+            # read-side fields alone; serialize only the native cleanup hook.
+            with self._close_lock:
+                if not self._close_completed:
+                    super().on_thread_stop()
+                    self._close_completed = True
+
+    return BaseObserver(CloseOnceWindowsEmitter)
+
+
 def _native_sync_event(report, source_path: str, duration_ms: int) -> dict:
     """One native_memory_sync event, shaped to the reindex_events schema."""
     errors = [*report.errors, *(f'skipped: {item}' for item in report.skipped)]

@@ -14,6 +14,24 @@ from daecore.server.lifecycle import ServingContext
 from tests._helpers.serving_index import config_for_index
 
 
+def _record_native_closes(monkeypatch):
+    from watchdog.observers import read_directory_changes
+
+    closed_handles, lock = [], threading.Lock()
+    close_handle = read_directory_changes.close_directory_handle
+
+    def recorded_close(handle):
+        with lock:
+            closed_handles.append(handle)
+            # Close the real resource once; a regression must fail its count
+            # assertion without closing a handle Windows may have reassigned.
+            if closed_handles.count(handle) == 1:
+                close_handle(handle)
+
+    monkeypatch.setattr(read_directory_changes, 'close_directory_handle', recorded_close)
+    return closed_handles
+
+
 @pytest.mark.parametrize('cleanup_fails', [False, True])
 def test_failed_observer_start_retires_emitters_or_retains_them_for_close(monkeypatch, tmp_path, cleanup_fails):
     observers, emitters = [], []
@@ -130,15 +148,22 @@ def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline
     from daecore.retrieval.build import source as build_source
 
     harness = watched_corpus
+    closed_handles = []
     if native:
         from watchdog.observers.read_directory_changes import WindowsApiObserver
 
+        from daecore.server import watch_events
+
+        closed_handles = _record_native_closes(monkeypatch)
+        create_observer = watch_events.create_observer
+
         def observer_factory():
-            observer = WindowsApiObserver(timeout=0.1)
+            observer = create_observer()
             harness.observers.append(observer)
             return observer
 
-        monkeypatch.setattr(watchdog.observers, 'Observer', observer_factory)
+        monkeypatch.setattr(watchdog.observers, 'Observer', WindowsApiObserver)
+        monkeypatch.setattr(watch_events, 'create_observer', observer_factory)
         harness.restart()
     observer = harness.observers[-1]
     entered, release = threading.Event(), threading.Event()
@@ -165,6 +190,66 @@ def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline
             release.set()
         harness.serving.close(timeout=5)
     assert not observer.is_alive() and not observer.emitters
+    if native:
+        assert closed_handles and len(closed_handles) == len(set(closed_handles))
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows observer')
+@pytest.mark.parametrize('cleanup_fails', [False, True])
+def test_windows_cleanup_retries_failure_and_serializes_concurrent_stops(monkeypatch, tmp_path, cleanup_fails):
+    from watchdog.events import FileSystemEventHandler
+    from watchdog.observers import read_directory_changes
+
+    from daecore.server import watch_events
+
+    observer = watch_events.create_observer()
+    observer.schedule(FileSystemEventHandler(), str(tmp_path))
+    observer.start()
+    emitter, = observer.emitters
+    entered, release, second_entered = (threading.Event() for _ in range(3))
+    closed_handles = _record_native_closes(monkeypatch)
+    close_handle = read_directory_changes.close_directory_handle
+    calls = 0
+
+    def delayed_close(handle):
+        nonlocal calls
+        calls += 1
+        if cleanup_fails and calls == 1:
+            raise OSError('cleanup interrupted before release')
+        entered.set()
+        assert release.wait(5)
+        close_handle(handle)
+
+    def second_stop():
+        second_entered.set()
+        emitter.stop()
+
+    monkeypatch.setattr(read_directory_changes, 'close_directory_handle', delayed_close)
+    try:
+        if cleanup_fails:
+            with pytest.raises(OSError, match='cleanup interrupted before release'):
+                emitter.stop()
+        with ThreadPoolExecutor(2) as closers:
+            try:
+                first = closers.submit(emitter.stop)
+                assert entered.wait(5)
+                second = closers.submit(second_stop)
+                assert second_entered.wait(5)
+                with pytest.raises(TimeoutError):
+                    second.result(timeout=0.1)
+            finally:
+                release.set()
+            first.result(5)
+            second.result(5)
+        observer.stop()
+        observer.join(timeout=5)
+        assert not observer.is_alive() and not emitter.is_alive()
+        assert calls == (2 if cleanup_fails else 1)
+        assert len(closed_handles) == 1
+    finally:
+        release.set()
+        observer.stop()
+        observer.join(timeout=5)
 
 
 def test_unexpected_dispatcher_exit_retires_emitters_and_clears_reported_coverage(watched_corpus):
