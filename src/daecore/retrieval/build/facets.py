@@ -29,6 +29,7 @@ import time
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
 
+from daecore.classifier_inputs import section_input
 from daecore.config import Config
 from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.build import source as build_source
@@ -712,14 +713,6 @@ def classify_missing_facets(
     return classified
 
 
-def _section_text(group: list[dict]) -> str:
-    """Reassembled text of one logical section (fragments joined in part
-    order — `group_logical_sections` already sorted them). An identical
-    repeated record shares the group and contributes its fragments once."""
-    fragments = dict.fromkeys((c.get('section_path'), c.get('content') or '') for c in group)
-    return "\n\n".join(content for _section, content in fragments)
-
-
 def _load_ingest_classifier(config: Config, *, providers=None, resident=False):
     """The classifier for this ingest pass, or None.
 
@@ -895,7 +888,7 @@ def _run_classify(
     scatter: list[tuple[dict, int]] = []
     for plan in plans:
         for gi in plan['clf_idx']:
-            texts.append(_section_text(plan['groups'][gi]))
+            texts.append(section_input(plan['groups'][gi]))
             scatter.append((plan, gi))
     if not texts:
         return

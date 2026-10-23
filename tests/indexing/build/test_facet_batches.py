@@ -6,6 +6,7 @@ from itertools import groupby
 
 import pytest
 
+from daecore.classifier_inputs import section_input
 from daecore.config import Config, SourceConfig
 from daecore.retrieval.build import facets
 from daecore.retrieval.build.contract import SourceRevision
@@ -72,7 +73,7 @@ class _Classifier(FakeClassifier):
         # Keep that adapter local; grouping, stamping and transactions remain
         # the production pass's responsibility.
         indices = plan["clf_idx"]
-        texts = ["\n\n".join(row["content"] for row in plan["groups"][i]) for i in indices]
+        texts = [section_input(plan["groups"][i]) for i in indices]
         for index, stamp in zip(indices, self.classify_batch(texts), strict=True):
             plan["clf_stamps"][index] = stamp
 

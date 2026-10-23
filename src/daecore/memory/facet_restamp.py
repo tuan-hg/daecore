@@ -11,7 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from daecore import file_probe
+from daecore.classifier_inputs import memory_input
 from daecore.memory.records.coordinates import has_complete_facet_stamp
 from daecore.time_utils import utc_now
 
@@ -123,14 +123,14 @@ def backup_store(store, out_dir: str | Path) -> list[Path]:
                 filename = f'pre-restamp.{stamp}.store.enc'
                 staged = work.payload / filename
                 store.backup_to(staged)
-                if not file_probe.path_is_file(staged) or staged.stat().st_size == 0:
+                if not staged.is_file() or staged.stat().st_size == 0:
                     raise OSError('the store produced no usable backup')
-                if not file_probe.path_exists(out):
+                if not out.exists():
                     # The family only becomes visible after its complete first
                     # snapshot exists. Failed copies never create empty sets.
                     os.rename(work.payload, out)
                     return [out / filename]
-                if file_probe.path_is_symlink(out) or getattr(out.lstat(), 'st_file_attributes', 0) & 0x400:
+                if out.is_symlink() or getattr(out.lstat(), 'st_file_attributes', 0) & 0x400:
                     raise OSError('backup destination was replaced or linked')
                 counter = 0
                 while True:
@@ -139,7 +139,7 @@ def backup_store(store, out_dir: str | Path) -> list[Path]:
                         # All backup writers hold the store lease. Check names
                         # under that lease before the atomic rename, including
                         # on filesystems without hard-link support.
-                        if file_probe.path_exists(destination, follow_symlinks=False):
+                        if os.path.lexists(destination):
                             counter += 1
                             continue
                         os.rename(staged, destination)
@@ -187,7 +187,7 @@ def restamp_records(store, records, *, classifier=None, on_progress=None) -> int
             ))
 
     stamps_list = classifier.classify_batch(
-        [record.content or '' for record in records],
+        [memory_input(record.content) for record in records],
         on_progress=_classifier_progress,
     )
     changes = [

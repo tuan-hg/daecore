@@ -20,6 +20,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from daecore.classifier_inputs import memory_input
 from daecore.memory.records.remember import ClassificationState
 from daecore.memory.records.schema import classification_eligible
 
@@ -60,7 +61,7 @@ def classify_obligation(
 
             classifier = get_write_classifier()
         if classifier is not None:
-            stamps = classifier.classify(record.content)
+            stamps = classifier.classify(memory_input(record.content))
     return store.complete_classification(item, stamps, worker_backend=worker_backend)
 
 

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text, file_read
 from daecore.chunking.structural import validate_header_length
+from daecore.classifier_inputs import memory_input
 from daecore.evidence_identity import EvidenceKind, derive
 from daecore.input_budget import InputBudgetExceeded
 from daecore.memory.consent import utc_timestamp
@@ -385,7 +386,7 @@ def _import_chunk(
     else:
         t_classify = time.perf_counter()
         routing_types, facet_posteriors, classifier_version, tau_version = _classify_import(
-            chunk.content, classifier,
+            memory_input(stored_content), classifier,
         )
         report.add_stage_ms('classify', (time.perf_counter() - t_classify) * 1000.0)
     # A classifier that could not stamp the passage, such as one waiting on a
