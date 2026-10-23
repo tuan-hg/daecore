@@ -37,7 +37,7 @@ AUTO_PROVENANCE_REGISTER = frozenset({
     'src/daecore/chunk_identity.py', 'src/daecore/chunking/contract.py', 'src/daecore/chunking/counter.py',
     'src/daecore/chunking/geometry.py', 'src/daecore/chunking/structural.py',
     'src/daecore/cpu_capacity.py', 'src/daecore/document_formats.py',
-    'src/daecore/documents/identity.py', 'src/daecore/filesystem_walk.py',
+    'src/daecore/documents/identity.py', 'src/daecore/file_read.py', 'src/daecore/filesystem_walk.py',
     'src/daecore/inference/admission_teacher.py', 'src/daecore/inference/model/assets.py',
     'src/daecore/inference/model/registry.py', 'src/daecore/inference/roles/lora_reranker.py',
     'src/daecore/inference/providers.py', 'src/daecore/inference/sequence_budget.py', 'src/daecore/json_records.py',
