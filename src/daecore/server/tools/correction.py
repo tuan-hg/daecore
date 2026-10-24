@@ -12,6 +12,7 @@ from pydantic import Field
 from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
 from daecore.memory.correction import CorrectionTargetChangedError
 from daecore.memory.correction_dependencies import CorrectionIsolationError
+from daecore.memory.records.contracts import CORRECTION_REASON_MAX
 from daecore.memory.records.revisions import MemoryRevisionError
 
 # mcp is bound before tools is imported
@@ -188,7 +189,8 @@ def supersede_memory(
         'characters works.'
     ))],
     correction_reason: Annotated[str, Field(description=(
-        'Why, in at most 256 characters: what is wrong and, ideally, what is true.'
+        f'Why, in at most {CORRECTION_REASON_MAX} characters after trimming outer whitespace: '
+        'what is wrong and, ideally, what is true. Longer reasons are refused, never shortened.'
     ))],
     model: Model,
     memory_revision: MemoryRevision,
@@ -409,7 +411,8 @@ def merge_memories(
         'The one consolidated body that replaces them all; exact retained wording reuses that memory.'
     ))],
     correction_reason: Annotated[str, Field(description=(
-        'Why, in at most 256 characters: what is being consolidated, into what.'
+        f'Why, in at most {CORRECTION_REASON_MAX} characters after trimming outer whitespace: '
+        'what is being consolidated, into what. Longer reasons are refused, never shortened.'
     ))],
     model: Model,
     memory_revisions: Annotated[dict[str, str], Field(description=(

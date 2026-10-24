@@ -67,6 +67,7 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
     forgotten_count,
     memory_event_id,
+    normalize_correction_reason,
 )
 from daecore.memory.records.contracts import annotation_revision as annotation_revision_of
 from daecore.memory.records.correction_effects import canceled_assertion_ids
@@ -128,11 +129,11 @@ class CurrentReplacementRequiredError(CorrectionTargetChangedError):
     code = 'current_replacement_required'
 
 
-def _required_reason(reason: str, *, operation: str) -> str:
-    reason = (reason or '').strip()
-    if not reason:
-        raise CorrectionError(f'{operation} requires a non-empty correction reason')
-    return reason[:CORRECTION_REASON_MAX]
+def _required_reason(reason: str) -> str:
+    try:
+        return normalize_correction_reason(reason)
+    except ValueError as exc:
+        raise CorrectionError(str(exc)) from exc
 
 
 def _cite_winner(
@@ -762,7 +763,7 @@ def supersede_record(
     ``retire`` or ``replace`` and ``notes_left`` counts the target's active notes;
     a carrying replacement adds ``citations_carried`` and ``citations_dropped``.
     """
-    reason = _required_reason(reason, operation='supersede')
+    reason = _required_reason(reason)
 
     if winner is not None and winner.id == target_id:
         raise CorrectionError('a record cannot supersede itself')
@@ -826,7 +827,7 @@ def merge_records(
     with each target's active-note count in ``notes_left``. ``carry_citations``
     and ``judge_documents`` work as in :func:`supersede_record`, over every target.
     """
-    reason = _required_reason(reason, operation='merge')
+    reason = _required_reason(reason)
     if winner is None:
         raise CorrectionError('merge requires a winner record')
     targets = sorted(dict.fromkeys(target_ids or []))  # distinct, deterministic order

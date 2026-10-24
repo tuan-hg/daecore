@@ -96,6 +96,46 @@ class _CorrectionToolCase:
         raise AssertionError('no supersession event with a correction_id found')
 
 
+class CorrectionReasonTests(_CorrectionToolCase):
+    @pytest.mark.parametrize('merge', [False, True], ids=['supersede', 'merge'])
+    @pytest.mark.parametrize('length', [256, 257])
+    def test_trimmed_reason_boundary_precedes_replacement_creation(self, merge, length):
+        from daecore.memory.records.contracts import MemoryEventType, memory_id
+
+        store = self._fresh_store()
+        targets = [store.remember('Use the original endpoint.').record]
+        if merge:
+            targets.append(store.remember('The endpoint needs a single definition.').record)
+        replacement = 'Use the revised endpoint.'
+        before = [record.to_dict() for record in store.list_records(include_inactive=True)]
+        events_before = store.list_events()
+        reason = 'é' * length
+        arguments = dict(model=None, new_content=replacement, correction_reason=' \t' + reason + '\n')
+        if merge:
+            ids = [record.id for record in targets]
+            reply = server_tools_correction.merge_memories(
+                ids=ids, **tool_revision_arguments(ids, replacement), **arguments,
+            )
+        else:
+            reply = server_tools_correction.supersede_memory(
+                id=targets[0].id, **tool_revision_arguments(targets[0].id, replacement), **arguments,
+            )
+        result = json.loads(_text(reply))
+        if length == 257:
+            assert result['error']['code'] == 'action_preflight.invalid_reason'
+            assert '256 characters' in result['error']['message']
+            assert store.get(memory_id(replacement)) is None
+            assert [record.to_dict() for record in store.list_records(include_inactive=True)] == before
+            assert store.list_events() == events_before
+        else:
+            assert result['outcome'] in {'replaced', 'merged'}, result
+            assert store.get(memory_id(replacement)).is_current
+            closures = [event for event in store.list_events()
+                        if event.event_type is MemoryEventType.SUPERSEDED]
+            assert len(closures) == len(targets)
+            assert all(event.reason == reason for event in closures)
+
+
 class SupersedeValidationTests(_CorrectionToolCase):
     def test_rejects_empty_target(self):
         result = _text(server_tools_correction.supersede_memory(model='claude-test', id='', correction_reason='x',
