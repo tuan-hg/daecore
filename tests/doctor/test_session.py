@@ -36,11 +36,16 @@ def test_session_holds_and_releases_one_campaign_lease(
     tmp_path,
     monkeypatch,
 ) -> None:
+    from daecore import disk_capacity
     from daecore.assurance.providers import ProviderRegistry
     from daecore.doctor import session
     from tests._helpers.doctor import doctor_result
 
     actions = []
+    scratch_root = tmp_path / 'missing' / 'scratch'
+    probes = []
+    monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', lambda path: (
+        probes.append(path) or SimpleNamespace(free=123)))
     sealed = doctor_result()
     counts = {'needs_rechecking': 3, 'gone': 3, 'changed': 0, 'moved': 0,
               'current': 0, 'pending': 2, 'checked': 3}
@@ -75,7 +80,7 @@ def test_session_holds_and_releases_one_campaign_lease(
 
     class Runner:
         def __init__(self, *_args, **_kwargs):
-            pass
+            assert _kwargs['scratch_capacity']() == 123
 
         def run(self, **_kwargs):
             actions.append(("receipt", "sealed"))
@@ -106,6 +111,7 @@ def test_session_holds_and_releases_one_campaign_lease(
 
     result = session.run_doctor(
         home_dir=tmp_path,
+        scratch_root=scratch_root,
         config_override=SimpleNamespace(
             resources=ResourcesConfig(),
             repo_root=tmp_path,
@@ -114,6 +120,8 @@ def test_session_holds_and_releases_one_campaign_lease(
     )
 
     assert result.scan is sealed.scan and result.areas is sealed.areas
+    assert probes == [tmp_path.resolve()]
+    assert not scratch_root.exists()
     assert result.verdict == sealed.verdict and result.evidence_persisted == sealed.evidence_persisted
     assert result.citations == counts
     assert actions == [

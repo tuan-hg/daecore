@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
-import shutil
 import socket
 import ssl
 import time
@@ -20,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text, file_probe, term
+from daecore import disk_capacity, exception_text, file_probe, term
 from daecore._exclusive_lock import lock_fault
 from daecore.memory.canonical.access_lock import shown_message
 from daecore.time_utils import format_time
@@ -795,33 +794,20 @@ def _check_disk(session: _Session, manifest: TransferManifest) -> None:
             index_probe,
             manifest.total_bytes + index_rollback + DISK_SAFETY_MARGIN_BYTES,
         ))
-    by_device: dict[int, tuple[Path, int]] = {}
-    for probe, needed in requirements:
-        try:
-            device = probe.stat().st_dev
-        except OSError as exc:
-            raise TransferRefusal(
-                'destination_not_ready',
-                f'the free disk under {probe} cannot be measured ({term.error_kind(exc)})',
-                repair=REPAIR_DOCTOR,
-            ) from exc
-        prior = by_device.get(device)
-        by_device[device] = (probe, needed + (prior[1] if prior else 0))
-    for probe, needed in by_device.values():
-        try:
-            free = shutil.disk_usage(probe).free
-        except OSError as exc:
-            raise TransferRefusal(
-                'destination_not_ready',
-                f'the free disk under {probe} cannot be measured ({term.error_kind(exc)})',
-                repair=REPAIR_DOCTOR,
-            ) from exc
-        if free < needed:
-            raise TransferRefusal(
-                'insufficient_space',
-                f'{term.format_bytes(needed)} is needed on the volume containing {probe} and '
-                f'{term.format_bytes(free)} is free',
-            )
+    try:
+        for capacity in disk_capacity.volume_capacities(requirements):
+            if disk_capacity.capacity_sufficient(capacity.required_bytes, capacity.free_bytes) is False:
+                raise TransferRefusal(
+                    'insufficient_space',
+                    f'{term.format_bytes(capacity.required_bytes)} is needed on the volume containing {capacity.path} and '
+                    f'{term.format_bytes(capacity.free_bytes)} is free',
+                )
+    except disk_capacity.CapacityProbeError as exc:
+        raise TransferRefusal(
+            'destination_not_ready',
+            f'the free disk under {exc.path} cannot be measured ({term.error_kind(exc.cause)})',
+            repair=REPAIR_DOCTOR,
+        ) from exc.cause
 
 
 # ---------------------------------------------------------------------------

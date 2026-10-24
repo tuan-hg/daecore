@@ -47,7 +47,7 @@ ROOT_LEAVES = _census.ROOT_LEAVES
 # Leaves other leaves may import at module level. The only foundation edges
 # among these leaves are named below; the import-loop guard also checks them.
 LEAF_IMPORTABLE_LEAVES = {
-    "_exclusive_lock", "document_formats", "evidence_identity", "exception_text", "exit_codes", "file_probe", "file_read", "input_budget",
+    "_exclusive_lock", "disk_capacity", "document_formats", "evidence_identity", "exception_text", "exit_codes", "file_probe", "file_read", "input_budget",
     "live_output", "private_files", "relay_support", "runtime_use",
 }
 
@@ -55,6 +55,7 @@ LEAF_IMPORTABLE_LEAVES = {
 # relay consumers. Runtime admission is also stdlib-only and cannot import
 # its relay callers; its standalone control helpers are generated from them.
 LEAF_FOUNDATIONS = {
+    'input_budget': {'disk_capacity'},
     'private_files': {'file_probe'},
     'relay_support': {'file_probe', 'runtime_use'},
 }

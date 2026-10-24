@@ -140,7 +140,7 @@ def test_disk_preflight_waits_for_source_approval(homes, monkeypatch):
     def disk_usage(_path):
         assert approved, 'an unapproved offer reached terminal disk preflight'
         return SimpleNamespace(total=1, used=1, free=0)
-    monkeypatch.setattr('daecore.transfer.receiver.shutil.disk_usage', disk_usage)
+    monkeypatch.setattr('daecore.disk_capacity.shutil.disk_usage', disk_usage)
     outcome, sent = homes.receive(on_approval=lambda presentation: approved.append(presentation))
     assert outcome.refusal_code == sent['refusal_code'] == 'insufficient_space'
 

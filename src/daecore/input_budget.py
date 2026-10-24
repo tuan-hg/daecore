@@ -1,13 +1,14 @@
 """Resource admission before source and parser allocations, shared across stages."""
 from __future__ import annotations
 
-import shutil
 import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
+
+from daecore import disk_capacity
 
 # Allocation is cumulative work, not a sample of the process's changing RSS.
 # Charging before construction also bounds short-lived parser amplification.
@@ -167,7 +168,7 @@ class CaptureBudget:
     def __init__(self, directory=None):
         self.remaining = CAPTURE_BYTES
         self.directory = directory
-        self.storage = (shutil.disk_usage(directory).free // 4 if directory is not None else 0)
+        self.storage = (disk_capacity.free_bytes(directory) // 4 if directory is not None else 0)
         self.deadline = time.monotonic() + CAPTURE_SECONDS
         self._lock = threading.Lock()
 
@@ -175,7 +176,7 @@ class CaptureBudget:
         with self._lock:
             if size < 0 or size > self.remaining:
                 raise InputBudgetExceeded(f'{source}: snapshot read budget exhausted')
-            if copied and (size > self.storage or shutil.disk_usage(self.directory).free - size < 256 * 1024 * 1024):
+            if copied and (size > self.storage or disk_capacity.free_bytes(self.directory) - size < 256 * 1024 * 1024):
                 raise InputBudgetExceeded(f'{source}: snapshot disk budget exhausted')
             self.remaining -= size
             if copied:
@@ -187,7 +188,7 @@ class CaptureBudget:
         # extraction results, keep only the byte and disk limits.
         if timed and time.monotonic() > self.deadline:
             raise InputBudgetExceeded(f'{source}: snapshot time budget exhausted')
-        if self.directory is not None and shutil.disk_usage(self.directory).free < 256 * 1024 * 1024:
+        if self.directory is not None and disk_capacity.free_bytes(self.directory) < 256 * 1024 * 1024:
             raise InputBudgetExceeded(f'{source}: snapshot disk reserve exhausted')
 
 

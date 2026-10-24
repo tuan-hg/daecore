@@ -96,6 +96,12 @@ are distinct from the search entry published from them: a completed save can
 precede search visibility, and current-record checks prevent stale search
 entries from reviving retired memory.
 
+Disk admission shares one standard-library-only helper for free-space
+observations and requirements grouped by volume. Each operation owns its
+required bytes, safety margin and response to missing capacity information.
+An incomplete estimate cannot prove that the work fits, and an observation
+does not reserve space against other writers.
+
 For setup and daily use, follow [first use](../quickstart.md) and
 [ongoing use](../usage.md). The [environment reference](../reference/environment.md)
 describes supported environment settings, and

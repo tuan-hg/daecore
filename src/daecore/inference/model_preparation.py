@@ -20,7 +20,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import exception_text
+from daecore import disk_capacity, exception_text
 from daecore.inference.model.assets import quiet_hub_download
 from daecore.inference.model.cache import CacheCollectionReport
 
@@ -325,13 +325,10 @@ class PreparePlan:
         """False only on a provable shortfall — the KNOWN bytes alone exceed
         free space, whatever the unknown remainder adds; ``True`` only when
         every size is known and fits; ``None`` otherwise."""
-        if self.free_disk_bytes is None:
-            return None
-        if self.free_disk_bytes < self.known_required_disk_bytes:
-            return False
-        if self.has_unknown_sizes:
-            return None
-        return True
+        return disk_capacity.capacity_sufficient(
+            self.known_required_disk_bytes, self.free_disk_bytes,
+            complete=not self.has_unknown_sizes,
+        )
 
 
 def preparation_plan(config, *, classifier_requested: bool | None = None) -> PreparePlan:
@@ -345,8 +342,6 @@ def preparation_plan(config, *, classifier_requested: bool | None = None) -> Pre
     install never re-streams every bundle; the staging engine re-proves
     under its lock before fetching anything.
     """
-    import shutil
-
     from daecore.classifier_installation import requested_for_preparation
     from daecore.inference.model_status import model_role_statuses
     from daecore.paths import models_home
@@ -374,7 +369,7 @@ def preparation_plan(config, *, classifier_requested: bool | None = None) -> Pre
     while not probe.exists() and probe.parent != probe:
         probe = probe.parent
     try:
-        free_disk = int(shutil.disk_usage(probe).free)
+        free_disk = int(disk_capacity.free_bytes(probe))
     except OSError:
         free_disk = None
     return PreparePlan(transfers=tuple(transfers), free_disk_bytes=free_disk)

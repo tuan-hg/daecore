@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from daecore import file_probe
+from daecore import disk_capacity, file_probe
 from daecore._exclusive_lock import LockHeldError, acquire_exclusive
 from daecore.assurance.events import AssuranceEventType
 from daecore.assurance.ledger import AssuranceLedger
@@ -678,7 +678,7 @@ def _verify_checkpoint(
             )
             with lock_context:
                 required_free = max(1024 * 1024, total_size * 2)
-                if shutil.disk_usage(parent).free < required_free:
+                if disk_capacity.free_bytes(parent) < required_free:
                     raise CheckpointScratchUnavailable("checkpoint scratch verification has insufficient space")
                 area = WorkArea(parent)
                 with area.allocate('checkpoint-verify', reason='independent verification finished') as work:

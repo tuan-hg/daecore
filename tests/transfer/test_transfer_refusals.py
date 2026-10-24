@@ -104,7 +104,7 @@ def test_a_disk_refusal_keeps_the_destination_path_off_the_wire(homes, monkeypat
     homes.seed_source()
     homes.prepare_destination()
     monkeypatch.setattr(
-        'daecore.transfer.receiver.shutil.disk_usage',
+        'daecore.disk_capacity.shutil.disk_usage',
         lambda _path: SimpleNamespace(total=1, used=1, free=0),
     )
 
@@ -125,7 +125,7 @@ def test_an_unmeasurable_disk_refuses_instead_of_assuming_space(homes, monkeypat
     def _unmeasurable(_path):
         raise OSError('disk usage unavailable')
 
-    monkeypatch.setattr('daecore.transfer.receiver.shutil.disk_usage', _unmeasurable)
+    monkeypatch.setattr('daecore.disk_capacity.shutil.disk_usage', _unmeasurable)
 
     outcome, sent = homes.receive()
 

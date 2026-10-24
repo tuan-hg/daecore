@@ -16,13 +16,12 @@ consecutive rows that share a published identity.
 from __future__ import annotations
 
 import hashlib
-import shutil
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from daecore import file_probe, term
+from daecore import disk_capacity, file_probe, term
 from daecore.transfer.citations import CitationConversion, OwnedCopy
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
@@ -579,7 +578,7 @@ def _require_source_staging_space(config: Any, parent: Path) -> None:
             for candidate in file_probe.path_rglob(location.store_dir, '*'):
                 if file_probe.path_is_file(candidate):
                     source_bytes += candidate.stat().st_size
-        free = shutil.disk_usage(parent).free
+        free = disk_capacity.free_bytes(parent)
     except OSError as exc:
         raise TransferRefusal(
             'source_not_ready',

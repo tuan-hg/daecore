@@ -1,7 +1,6 @@
 """Production assembly for one installation-wide Doctor campaign."""
 from __future__ import annotations
 
-import shutil
 import tempfile
 import time
 from contextlib import ExitStack
@@ -10,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from daecore import disk_capacity
 from daecore.assurance.access import (
     AssuranceAuthorityError,
     AuthorityState,
@@ -48,7 +48,7 @@ def _scratch_capacity(scratch_root: Path | str | None) -> int:
     probe = target.resolve(strict=False)
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
-    return int(shutil.disk_usage(probe).free)
+    return int(disk_capacity.free_bytes(probe))
 
 
 def _key_provider_name(master: Any) -> str:

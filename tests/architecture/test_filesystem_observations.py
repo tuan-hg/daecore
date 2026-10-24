@@ -29,7 +29,7 @@ SAFETY_OWNERS = (
     'server/boot.py', 'server/native_sync.py', 'server/corpus_mutation.py', 'server/watch_routing.py',
     'server/maintenance.py', 'inference/model/cache.py', 'inference/model/blob_store.py',
     'inference/assurance_provider.py', '_atomic_file.py', 'private_files.py', 'paths.py',
-    'path_lock.py', 'home_activation.py', 'work.py', 'subprocesses.py', 'doctor/identity.py',
+    'path_lock.py', 'home_activation.py', 'work.py', 'subprocesses.py', 'doctor/identity.py', 'disk_capacity.py',
     'status/inventory.py', 'status/snapshot.py', 'relay_support/identity.py', 'relay_support/startup.py',
     'observability/rotate.py', 'observability/telemetry_seal.py',
     'assurance_runtime/provider_set.py', 'inference/memory_budget.py',
