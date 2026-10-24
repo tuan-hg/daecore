@@ -1626,6 +1626,7 @@ def test_a_retracted_citation_history_follows_the_record_into_its_owned_identity
                 (old_entry,) = record.citations
                 store.update_citations(
                     citing_id, citations_revision=record.citations_revision, remove=(old_entry['edge_id'],),
+                    memory_revision=store.observe(citing_id).memory_revision,
                 )
         finally:
             store.close()

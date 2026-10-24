@@ -14,6 +14,7 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 
 from daecore import read_posture
+from daecore.memory.records.revisions import MemoryRevisionError, require_observed_revision
 from daecore.server.notices import tool_notices
 from daecore.server.packets import InspectionPacket, inspection_result
 from daecore.server.rendering import ReplyView, reply_view
@@ -33,6 +34,10 @@ def inspect(
         'An id a read tool returned: `mem_`, `imp_`, `corp_` or a `doc_` file or heading. The short form shown '
         'works, as does any unique prefix of at least 8 characters after the underscore.'
     ))],
+    memory_revision: Annotated[str | None, Field(description=(
+        'Optional: require the exact memory state returned by an earlier read. If it changed, inspection '
+        'refuses rather than substituting another state. Omit to read the current retained instance by id.'
+    ))] = None,
     include: Annotated[Sequence[InspectSection], Field(description=(
         'Distinct section names, [] for none; sections left out are listed in more. Memory: events (this page\'s '
         'projected history, total and continuation); delivered_queries (recent completed response deliveries, '
@@ -68,7 +73,8 @@ def inspect(
     needs checking, or a write needs its revision token.
 
     Memory (`mem_`, `imp_`) shows its whole body, known creator or import provider,
-    dates, roles, citations and active notes. Notes carry `annotation_event_id`,
+    dates, roles, citations and active notes. Copy its `memory_revision` into
+    edits. Notes carry `annotation_event_id`,
     `annotation_revision` and `written_by`; `citations_revision` is the citation
     edit token. Owned memory adds tier, attention and replacement ids. `corrected`
     means it replaced earlier wording; `replaced_forgotten` counts erased predecessors.
@@ -130,7 +136,8 @@ def inspect(
     if links:
         if include:
             return refused('include does not apply with links: true', 'leave include empty for the link view')
-        return _inspect_links(id, cursor=cursor, workspaces=workspaces, history=history, ctx=ctx, started=t0)
+        return _inspect_links(id, cursor=cursor, workspaces=workspaces, history=history, ctx=ctx, started=t0,
+                              memory_revision=memory_revision)
     if history:
         return refused('history applies only with links: true', 'use links=true to inspect historical connections')
     failure = None
@@ -156,8 +163,12 @@ def inspect(
             payload = execute_inspection(
                 request, show=calendar.show,
             ).response.inspection or {}
+            require_observed_revision((payload.get('record') or {}).get('memory_revision'), memory_revision)
             extras = read_inspection_extras(payload, serving=get_context())
             hits = 1
+    except MemoryRevisionError as exc:
+        failure = (exc.code, str(exc), 'read the bare memory id again before deciding')
+        hits = 0
     except InspectionUnavailable as exc:
         failure = ('inspection_unavailable', str(exc), 'retry shortly')
         retryable = True
@@ -207,7 +218,7 @@ def inspect(
     return result
 
 
-def _inspect_links(reference, *, cursor, workspaces, history, ctx, started):
+def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memory_revision):
     """One page of the links around one item, or the refusal naming why not."""
     from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
     from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
@@ -236,6 +247,9 @@ def _inspect_links(reference, *, cursor, workspaces, history, ctx, started):
                                     retryable=True)
             page = inspect_links(str(reference), cursor=cursor, searcher=searcher,
                                  store=get_context().memory_store(prepare=False), access=access, history=history)
+            require_observed_revision(page['of'].get('memory_revision'), memory_revision)
+        except MemoryRevisionError as exc:
+            failure = ('refused', exc.code, str(exc), 'read the bare memory id again before deciding')
         except LinkReadError as exc:
             retryable = exc.retryable
             restart = exc.code in ('invalid_cursor', 'cursor_stale')

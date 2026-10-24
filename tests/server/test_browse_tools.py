@@ -14,6 +14,7 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.reads.exact import DEFAULT_PAGE_LIMITS
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.labels import CONTRACT, OLD_CONTRACT, label, put_label, remember_labeled
+from tests._helpers.memory_revisions import tool_revision_arguments
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 from tests._helpers.replies import shown_packet
@@ -66,12 +67,16 @@ def population(tmp_path):
     a = _call(tools['remember'], content='the pool size is ten', model='claude-test', ctx=codex)['id']
     b = _call(tools['remember'], content='the retry budget is three', model='gpt-test', ctx=codex)['id']
     noted = _call(tools['annotate_memory'], id=b, content='Checked on the cluster.',
-                  model='claude-test', ctx=claude)
+                  model='claude-test', ctx=claude,
+        **tool_revision_arguments(b),
+    )
     assert noted['ok']
     c = _call(tools['remember'], content='the old port was 3001', model=None, ctx=None)['id']
     replaced = _call(tools['supersede_memory'], id=c, correction_reason='the port moved',
                      new_content='the port is 3000', model='claude-test',
-                     citations=[{'target_id': a}], ctx=codex)
+                     citations=[{'target_id': a}], ctx=codex,
+        **tool_revision_arguments(c),
+    )
     assert replaced['outcome'] == 'replaced'
     d = replaced['id']
     # Tool responses name records by their short form; the store keys them canonically.
@@ -424,7 +429,7 @@ def test_stats_report_an_exhausted_time_budget_as_incomplete(population, monkeyp
     assert packet['ok'] and packet['outcome'] == 'degraded' and packet['complete'] is False
     assert packet['reason'] == 'the aggregate exceeded its time budget'
     assert not {'totals', 'attribution', 'classification', 'citations', 'groups'} & set(packet), 'no partial numbers'
-    assert packet['population']['state'] == 'current' and 'memory_revision' in packet['snapshot']
+    assert packet['population']['state'] == 'current' and 'memory_store_revision' in packet['snapshot']
     monkeypatch.setattr(exact, 'fetch_stats', fetch)
     next_call = _call(population.tools['fetch_stats'], filters=MEMORY_ONLY, workspaces='all', include=['snapshot'])
     assert next_call['ok'] and next_call['complete'] and next_call['totals']['records'] == 4
@@ -554,7 +559,7 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
         'unit': 'current records whose text is labeled under the current classifier'}
     assert packet['facets'] == {'loose': {}, 'strict': {}, 'unscored': 4,
                                 'unit': 'records carrying the label under each cut; a record can carry several'}
-    assert isinstance(packet['snapshot']['memory_revision'], int) and 'groups' not in packet
+    assert isinstance(packet['snapshot']['memory_store_revision'], int) and 'groups' not in packet
 
     retired = _call(stats, filters={**MEMORY_ONLY, 'state': 'all'}, workspaces='all', include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
     assert retired['totals']['records'] == 5 and retired['attribution']['creator_model']['unknown'] == 2

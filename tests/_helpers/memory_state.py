@@ -131,7 +131,7 @@ def append_historical_events(store, events: Sequence[MemoryEvent]) -> None:
 def raw_record_values(record: MemoryRecord) -> tuple:
     """Current-format columns for tests that intentionally bypass normal admission."""
     payload = record.to_dict()
-    values = {**payload, 'payload': json.dumps(payload, sort_keys=True),
+    values = {**payload, 'payload': json.dumps(payload, sort_keys=True), 'state_revision': 1,
               'classifier_input_digest': input_digest(memory_input(payload['content']))}
     return tuple(values.get(column) for column in RECORD_COLUMNS)
 

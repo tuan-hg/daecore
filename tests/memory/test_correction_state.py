@@ -9,6 +9,7 @@ import pytest
 
 from daecore.memory.correction_state import current_memory_state, resolve_successor
 from daecore.memory.records.coordinates import Origin
+from tests._helpers.memory_revisions import ABSENT_REVISION, observation_fixture
 from tests._helpers.records import make_record
 
 _AT = datetime(2026, 1, 2, tzinfo=UTC)
@@ -35,8 +36,9 @@ def test_an_exact_terminal_needs_no_successor_read(state):
 
     assert resolution.state == state
     assert resolution.last_available is record
-    assert current_memory_state(SimpleNamespace(get_record=unexpected_read), record, include_correction=False) == {
+    assert current_memory_state(SimpleNamespace(get_record=unexpected_read), observation_fixture(record), include_correction=False) == {
         'id': record.id, 'state': state,
+        'memory_revision': ABSENT_REVISION,
     }
 
 
@@ -56,11 +58,12 @@ def test_successor_resolution_does_not_invent_a_current_endpoint(ending):
     before = {key: record.to_dict() for key, record in records.items()}
 
     resolution = resolve_successor(first, records.get)
-    state = current_memory_state(SimpleNamespace(get_record=records.get), first, include_correction=False)
+    state = current_memory_state(SimpleNamespace(get_record=records.get), observation_fixture(first), include_correction=False)
 
     assert resolution.state == ending
     assert resolution.last_available is (middle if ending == 'unavailable' else last)
     assert state == {'id': first.id, 'state': 'retired',
+                     'memory_revision': ABSENT_REVISION,
                      **({'replaced_by': last.id} if ending == 'current' else {})}
     assert {key: record.to_dict() for key, record in records.items()} == before
 
@@ -81,8 +84,9 @@ def test_bounded_walk_knows_whether_its_last_permitted_read_reached_the_end(leng
     assert resolution.last_available is chain[256]
     assert reads == [record.id for record in chain[1:257]]
     # The retry adapter has no inspection page cap and still finds the end.
-    assert current_memory_state(SimpleNamespace(get_record=records.get), chain[0], include_correction=False) == {
+    assert current_memory_state(SimpleNamespace(get_record=records.get), observation_fixture(chain[0]), include_correction=False) == {
         'id': chain[0].id, 'state': 'retired', 'replaced_by': chain[-1].id,
+        'memory_revision': ABSENT_REVISION,
     }
 
 
@@ -91,8 +95,9 @@ def test_retry_state_does_not_disclose_a_successor_without_import_consent():
     original = make_record('retired wording', superseded_by=successor.id, invalid_at=_AT)
     backend = SimpleNamespace(get_record={successor.id: successor}.get)
 
-    assert current_memory_state(backend, original, include_correction=False) == {
+    assert current_memory_state(backend, observation_fixture(original), include_correction=False) == {
         'id': original.id, 'state': 'retired',
+        'memory_revision': ABSENT_REVISION,
     }
 
 

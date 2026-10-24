@@ -15,6 +15,11 @@ from daecore.memory.canonical.retry_outcomes import (
     MutationRetryError,
     current_invocation,
 )
+from daecore.memory.records.revisions import (
+    MemoryRevisionError,
+    require_exact_revisions,
+    require_revision_token,
+)
 from daecore.server.attribution import (
     InvalidModelDeclaration,
     declared_client,
@@ -41,7 +46,56 @@ _OUTCOME_FIELDS = frozenset({
     'tool', 'ok', 'outcome', 'id', 'citations_revision', 'added', 'removed', 'reasserted',
     'correction_id', 'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped',
     'annotation_event_id', 'annotation_revision', 'active_notes', 'notes_left',
+    'memory_revision', 'memory_revisions',
 })
+
+
+def reviewed_targets(store, target_ids, values, *, replacement_id=None, replacement_revision=None):
+    """Bind supplied observations before a compound mutation stages any writes.
+
+    Short input references resolve once; their tokens are never refreshed. A
+    replacement absent during preparation must still be absent at the first
+    write, so a concurrent save cannot become an unreviewed reused winner.
+    """
+    from collections.abc import Mapping
+
+    from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind
+    from daecore.memory.reference import resolve_record_reference
+
+    if not isinstance(values, Mapping):
+        return require_exact_revisions(target_ids, values)  # raises the public refusal
+    normalized = {}
+    for reference, token in values.items():
+        try:
+            record_id = resolve_record_reference(store, reference, expected={EvidenceKind.MEMORY, EvidenceKind.IMPORTED},
+                                                 operation='reviewed memory change')
+        except (EvidenceIdentityError, TypeError) as exc:
+            raise MemoryRevisionError('memory_revision_targets', 'A reviewed-state token names an invalid target.') from exc
+        if record_id in normalized:
+            raise MemoryRevisionError('memory_revision_targets', 'Provide each reviewed target exactly once.')
+        normalized[record_id] = token
+    expected = require_exact_revisions(target_ids, normalized)
+    absent = ()
+    if replacement_id is not None:
+        if store.get(replacement_id) is None:
+            if replacement_revision is not None:
+                raise MemoryRevisionError('memory_changed', 'The reviewed replacement is unavailable; inspect it again.')
+            absent = (replacement_id,)
+        else:
+            try:
+                expected[replacement_id] = require_revision_token(replacement_revision, field='replacement_revision')
+            except MemoryRevisionError as exc:
+                raise MemoryRevisionError(
+                    exc.code, f'Replacement {replacement_id} already exists. Inspect it and copy its memory_revision '
+                    'into replacement_revision before choosing to reuse it.',
+                ) from exc
+    elif replacement_revision is not None:
+        raise MemoryRevisionError('memory_revision_targets', 'A retirement has no replacement to review.')
+    invocation = current_invocation(store.backend)
+    if invocation is None:
+        raise RuntimeError('reviewed tool targets require the mutation transaction owner')
+    invocation.expect_revisions(expected, absent=absent)
+    return expected
 
 
 def mutation_workspace(ctx) -> str | None:
@@ -92,9 +146,9 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                     # The ledger keeps neighbors by id; show those still current as they read now.
                     from daecore.memory.policy import may_earn_lifecycle_events
 
-                    current = [store.get(memory_id) for memory_id in replay.pop('neighbors')]
+                    current = [store.observe(memory_id) for memory_id in replay.pop('neighbors')]
                     if shown := memory_neighbors(
-                            (record for record in current if record is not None and may_earn_lifecycle_events(record)),
+                            (item for item in current if item is not None and may_earn_lifecycle_events(item.record)),
                             calendar=calendar):
                         replay['neighbors'] = shown
                 # A retry reports the original write, including its unknown or
@@ -139,6 +193,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
                     references.add(retained['id'])
                 for name in ('retired', 'restored'):
                     references.update(retained.get(name, ()))
+                references.update(retained.get('memory_revisions', ()))
                 # A carried or dropped memory is disclosed like a retired one: forgetting
                 # it makes the saved result unavailable. A source target is no record.
                 for name in ('citations_carried', 'citations_dropped'):
@@ -169,6 +224,13 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
 
         add_mutation_link_summary(result.packet, store=store, context=get_context(), cwd=request_cwd(ctx))
         return audited(result)
+    except MemoryRevisionError as exc:
+        # Only this boundary, after invocation rollback, can describe the
+        # attempt's effects. An earlier identical action may have succeeded.
+        return audited(PendingToolResult(envelope(
+            tool_name, outcome='refused', ok=False, code=exc.code, error=f'{exc} This attempt changed no memory.',
+            action='Read the affected memories again before deciding on a new change.', duration_ms=0.0,
+        )))
     except MutationRetryError as exc:
         # A busy retry slot or a window that closed mid-call asks for the identical call again.
         return audited(PendingToolResult(envelope(tool_name, outcome=exception_outcome(exc), ok=False, code=exc.code,

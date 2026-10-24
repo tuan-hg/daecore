@@ -12,6 +12,7 @@ from daecore.evidence_identity import (
 )
 from daecore.memory.reference import resolve_evidence_reference
 from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.memory_revisions import reviewed_revisions
 
 
 @pytest.fixture
@@ -121,7 +122,7 @@ def test_correction_prefixes_filter_holds_before_ambiguity_and_the_match_limit(s
     for number, correction_id in enumerate(ids):
         target = store.remember(f'Correction prefix example {number}.').record
         monkeypatch.setattr('daecore.memory.correction.new_correction_id', lambda value=correction_id: value)
-        supersede_record(store, target.id, reason='The source changed.')
+        supersede_record(store, target.id, reason='The source changed.', expected_revisions=reviewed_revisions(store, target.id))
         if number < 7:
             conn = store.backend._connection()
             raw = conn.execute('SELECT payload FROM records WHERE id=?', (target.id,)).fetchone()[0]

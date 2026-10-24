@@ -131,6 +131,9 @@ class _SnapshotStore:
     def get(self, record_id: str):
         return self.backend.get_record(record_id)
 
+    def observe(self, record_id: str):
+        return self.backend.observe_record(record_id)
+
 class _NoMemory:
     """An installation that has provisioned no memory store yet: nothing cites
     and nothing is cited, while its documents still link."""
@@ -139,6 +142,9 @@ class _NoMemory:
         self.backend = self
 
     def get(self, record_id: str):
+        return None
+
+    def observe(self, record_id: str):
         return None
 
     def incoming_citation_candidates(self, target_id: str, **_page):
@@ -385,7 +391,11 @@ def recall_support(
     with link_snapshot(searcher, get_store() if memories else None, access) as (conn, snapshot):
         # Several selected memories may cite the same memory. Decode each
         # canonical identity once, within the same read snapshot.
-        record_for = cache(snapshot.get)
+        observation_for = cache(snapshot.observe)
+
+        def record_for(identity):
+            observation = observation_for(identity)
+            return observation.record if observation is not None else None
         view = IndexCitationView(conn, access.scopes, roots=access.roots)
         selected = []
         records = []
@@ -397,7 +407,7 @@ def recall_support(
             selected.append((memory_id, record_citations(record)))
         view.prefetch(entry for _memory, citations in selected for _owner, entry in citations)
         for memory_id, citations in selected:
-            repair = worst_citation_repair(record_for(memory_id), view, record_for, access.admit)
+            repair = worst_citation_repair(observation_for(memory_id), view, record_for, access.admit)
             if repair is not None:
                 flags[memory_id] = repair
             if any(_followable(entry, view, record_for, access, cites_document(entry)) for _owner, entry in citations):

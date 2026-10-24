@@ -79,7 +79,7 @@ def matches_correction_revision(
 
 
 def current_memory_state(
-    backend: Any, record: MemoryRecord, *, include_correction: bool = True, correction: MemoryEvent | None = None,
+    backend: Any, observation, *, include_correction: bool = True, correction: MemoryEvent | None = None,
 ) -> dict[str, Any]:
     """Body-free current state for a changed retry or an exact retired re-save.
 
@@ -89,12 +89,15 @@ def current_memory_state(
     """
     from daecore.memory.consent import imported_record_is_eligible
 
+    record = observation.record
+
     def read_available(record_id: str) -> MemoryRecord | None:
         replacement = backend.get_record(record_id)
         return replacement if replacement is not None and imported_record_is_eligible(replacement) else None
 
     state: dict[str, Any] = {
         'id': record.id,
+        'memory_revision': observation.memory_revision,
         'state': _retained_state(record),
     }
     resolution = resolve_successor(record, read_available)

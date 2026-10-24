@@ -15,6 +15,7 @@ from daecore.server import lifecycle, model_residency
 from daecore.storage.index import connections
 from daecore.storage.index import generations as gens
 from daecore.time_utils import utc_now
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.records import commit_test_records, make_record
 from tests._helpers.serving_index import config_for_index, publish_index
 
@@ -121,7 +122,9 @@ def test_live_note_refresh_reaches_the_serving_generation_without_body_publicati
 
     monkeypatch.setattr(index_projection, 'project_record', counted)
     with operation_scope('daecore.internal.canonical.store.mutation', initiator=Initiator.INTERNAL):
-        annotate_record(store, record.id, content='See [the guide](docs/guide.md).')
+        annotate_record(store, record.id, content='See [the guide](docs/guide.md).',
+            expected_revisions=reviewed_revisions(store, record.id),
+        )
     serving.notify_projection()
     wait_for_projection(store)
     current = store.get(record.id)

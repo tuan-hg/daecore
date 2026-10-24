@@ -11,6 +11,7 @@ from pydantic import Field
 
 from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
 from daecore.memory.correction import CorrectionTargetChangedError
+from daecore.memory.records.revisions import MemoryRevisionError
 
 # mcp is bound before tools is imported
 from daecore.server.attribution import (
@@ -21,7 +22,7 @@ from daecore.server.attribution import (
     memory_producer_id,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.mutations import MEMORY_STORE_ACQUISITION_ERRORS
+from daecore.server.mutations import MEMORY_STORE_ACQUISITION_ERRORS, reviewed_targets
 from daecore.server.packets import (
     AnnotationPacket,
     CorrectionPacket,
@@ -37,7 +38,9 @@ from daecore.server.tools._arguments import (
     CarriedCitations,
     Citation,
     Citations,
+    MemoryRevision,
     Model,
+    ReplacementRevision,
 )
 from daecore.server.tools._evidence import (
     corpus_citation_resolver,
@@ -155,6 +158,8 @@ def supersede_memory(
         'Why, in at most 256 characters: what is wrong and, ideally, what is true.'
     ))],
     model: Model,
+    memory_revision: MemoryRevision,
+    replacement_revision: ReplacementRevision = None,
     new_content: Annotated[str | None, Field(description=(
         'The corrected body. Give it to replace the memory; leave it null to retire a claim that is simply '
         'wrong.'
@@ -275,6 +280,7 @@ def supersede_memory(
 
     winner = None
     winner_created = False
+    expected = None
     if new_content is not None and new_content.strip():
         # Mirror remember's content-addressed id to detect (a) new_content identical
         # to the target and (b) fresh mint vs collapse onto an existing record.
@@ -328,6 +334,8 @@ def supersede_memory(
                 "onto a retired record would hide both. Revert that record's correction "
                 "first, or use different content."
             ))
+        expected = reviewed_targets(store, [target.id], {target.id: memory_revision},
+                                    replacement_id=prospective_id, replacement_revision=replacement_revision)
         replacement_meta = {
             AUTHORS_KEY: [
                 *author_chain(target),
@@ -358,7 +366,7 @@ def supersede_memory(
             )
         except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
             return _failed_from(packet, exc)
-        except MEMORY_STORE_ACQUISITION_ERRORS:
+        except (MemoryRevisionError, *MEMORY_STORE_ACQUISITION_ERRORS):
             raise
         except (MemoryStoreWriteError, OSError, ValueError) as exc:
             return _failed(packet, 'correction_failed', str(exc), refused=False)
@@ -370,10 +378,14 @@ def supersede_memory(
             and winner.id == prospective_id
         )
 
+    if expected is None:
+        expected = reviewed_targets(store, [target.id], {target.id: memory_revision},
+                                    replacement_revision=replacement_revision)
     try:
         result = supersede_record(
             store,
             target_memory_id,
+            expected_revisions=expected,
             reason=correction_reason,
             winner=winner,
             winner_created=winner_created,
@@ -401,6 +413,7 @@ def supersede_memory(
                    outcome='replaced' if result['mode'] == 'replace' else 'retired',
                    correction_id=result['correction_id'], target_ids=[result['target_id']],
                    memory_id=result.get('winner_id'), notes_left=result['notes_left'],
+                   memory_revisions=result['memory_revisions'],
                    citations_revision=_citations_revision(store, result.get('winner_id')), carried=_carried(result))
 
 
@@ -417,6 +430,11 @@ def merge_memories(
         'Why, in at most 256 characters: what is being consolidated, into what.'
     ))],
     model: Model,
+    memory_revisions: Annotated[dict[str, str], Field(description=(
+        'Exactly one reviewed memory_revision for each target, keyed by its memory id. '
+        'Full ids and unambiguous short forms work; missing or additional targets refuse the change.'
+    ))],
+    replacement_revision: ReplacementRevision = None,
     citations: CarriedCitations = None,
     reason_citations: Annotated[list[Citation] | None, Field(description=(
         'Evidence for the correction reason itself, in the same shape as `citations`; kept on the correction, '
@@ -601,6 +619,8 @@ def merge_memories(
             "merging onto a retired record "
             "would hide it. Revert that record's correction first, or use different content."
         ))
+    expected = reviewed_targets(store, distinct, memory_revisions,
+                                replacement_id=prospective_id, replacement_revision=replacement_revision)
     replacement_meta = {
         AUTHORS_KEY: [
             # Inherit the primary (first sorted) target's lineage + a fresh authored
@@ -631,7 +651,7 @@ def merge_memories(
         )
     except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
         return _failed_from(packet, exc)
-    except MEMORY_STORE_ACQUISITION_ERRORS:
+    except (MemoryRevisionError, *MEMORY_STORE_ACQUISITION_ERRORS):
         raise
     except (MemoryStoreWriteError, OSError, ValueError) as exc:
         return _failed(packet, 'correction_failed', str(exc), refused=False)
@@ -645,6 +665,7 @@ def merge_memories(
         result = merge_records(
             store,
             distinct,
+            expected_revisions=expected,
             reason=correction_reason,
             winner=winner,
             winner_created=winner_created,
@@ -671,6 +692,7 @@ def merge_memories(
     return _finish(packet, outcome='merged', correction_id=result['correction_id'],
                    target_ids=list(result['target_ids']), memory_id=result['winner_id'],
                    notes_left=result['notes_left'],
+                   memory_revisions=result['memory_revisions'],
                    citations_revision=_citations_revision(store, result['winner_id']), carried=_carried(result))
 
 
@@ -759,6 +781,7 @@ def revert_correction(
 
     restored_ids = result.get('target_ids') or [result['target_id']]
     return _finish(packet, outcome='reverted', restored=list(restored_ids),
+                   memory_revisions=result['memory_revisions'],
                    retired=[result['winner_id']] if result.get('replacement_retired') else [],
                    citations_removed=list(result.get('citations_removed') or []))
 
@@ -773,6 +796,7 @@ def annotate_memory(
         'The note, at most 512 characters, for add/edit. For withdrawal, set operation="withdraw" and content=null.'
     ))],
     model: Model,
+    memory_revision: MemoryRevision,
     operation: Annotated[AnnotationOperation, Field(description='`add` (default), `edit` or `withdraw`.')] = 'add',
     annotation_event_id: Annotated[str | None, Field(description=(
         "For edit and withdraw: the note's `annotation_event_id`, as inspect's `notes` or its last result "
@@ -891,7 +915,8 @@ def annotate_memory(
 
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     client = declared_client(agent_runtime)
-    attribution = dict(runtime=client, session=agent_session, model=model)
+    attribution = dict(runtime=client, session=agent_session, model=model,
+                       expected_revisions={target_memory_id: memory_revision})
 
     try:
         if operation == 'add':
@@ -919,6 +944,7 @@ def annotate_memory(
         return _failed(packet, 'correction_failed', str(e), refused=False)
 
     return _finish(packet, outcome=result['outcome'],
+                   memory_revision=result['memory_revisions'][target_memory_id],
                    annotation_event_id=result['annotation_event_id'],
                    annotation_revision=result['annotation_revision'],
                    active_notes=result['annotation_count'])

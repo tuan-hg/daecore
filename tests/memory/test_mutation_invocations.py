@@ -14,6 +14,7 @@ from daecore.memory.canonical.retry_outcomes import (
     MutationRetryError,
 )
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -274,31 +275,40 @@ def test_changed_current_state_is_disclosed_without_reapplying_original_write(st
     assert census(store) == before
 
 
-def test_erasure_between_a_successful_noop_and_its_result_commit_wins_disclosure(store):
+def test_a_reviewed_noop_holds_its_state_until_receipt_then_erasure_redacts_replay(store):
     from daecore.memory.correction import annotate_record
 
     record = store.remember(BODY).record
-    note = annotate_record(store, record.id, content='The boundary also covers workers.')
+    note = annotate_record(store, record.id, content='The boundary also covers workers.',
+        expected_revisions=reviewed_revisions(store, record.id),
+    )
     arguments = {'id': record.id, 'content': 'The boundary also covers workers.'}
-    with MutationInvocation(store, 'annotate_memory', arguments) as invocation:
-        unchanged = annotate_record(store, record.id, content=arguments['content'])
-        assert unchanged['outcome'] == 'unchanged'
-        assert not invocation.started
-        # Simulate a different admitted writer without inheriting this call's
-        # private connection. A result-only no-op has not retained the lock.
-        def erase():
-            from daecore.operations.contract import Authority, Effect
-            from daecore.operations.registry import INTERNAL_OPERATION_TYPES
-            from daecore.operations.runtime import domain_authority_scope
+    ready = Event()
 
-            with domain_authority_scope(internal_operation_type=INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
-                                        authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE), store._locked():
-                store.backend.commit_erasure({record.id: record.incarnation_id})
-        with ThreadPoolExecutor(max_workers=1) as writer:
-            writer.submit(erase).result(timeout=5)
-        invocation.complete({'tool': 'annotate_memory', 'ok': True, 'outcome': 'unchanged', 'duration_ms': 0.0,
-                             'id': record.id, 'annotation_event_id': note['annotation_event_id']}, [record.id])
-        assert invocation.availability == 'unavailable'
+    def erase():
+        from daecore.operations.contract import Authority, Effect
+        from daecore.operations.registry import INTERNAL_OPERATION_TYPES
+        from daecore.operations.runtime import domain_authority_scope
+
+        ready.set()
+        with domain_authority_scope(internal_operation_type=INTERNAL_OPERATION_TYPES['canonical-store-mutation'],
+                                    authority=Authority.CANONICAL_STORE, effect=Effect.MUTATE), store._locked():
+            store.backend.commit_erasure({record.id: record.incarnation_id})
+
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        with MutationInvocation(store, 'annotate_memory', arguments) as invocation:
+            unchanged = annotate_record(store, record.id, content=arguments['content'],
+                expected_revisions=reviewed_revisions(store, record.id),
+            )
+            assert unchanged['outcome'] == 'unchanged' and invocation.started
+            future = writer.submit(erase)
+            assert ready.wait(timeout=5)
+            with pytest.raises(TimeoutError):
+                future.result(timeout=0.05)
+            invocation.complete({'tool': 'annotate_memory', 'ok': True, 'outcome': 'unchanged', 'duration_ms': 0.0,
+                                 'id': record.id, 'annotation_event_id': note['annotation_event_id']}, [record.id])
+            assert invocation.availability == 'unchanged'
+        future.result(timeout=5)
     with MutationInvocation(store, 'annotate_memory', arguments) as replay:
         assert replay.availability == 'unavailable' and replay.replay['outcome'] == 'unchanged'
         assert 'id' not in replay.replay and 'annotation_event_id' not in replay.replay

@@ -81,6 +81,7 @@ from daecore.memory.canonical.store_schema import (
 )
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.lifecycle import OUTCOME_DUPLICATE
+from daecore.memory.records.revisions import ObservedMemory
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
@@ -96,6 +97,11 @@ _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
 DURABLE_REFERENCE_INDEX_REVISION = 7
 """Semantic revision of the reconstructible durable-reference projection."""
 _REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
+_OBSERVED_RECORDS_SQL = (
+    'SELECT id, incarnation_id, payload, state_revision, '
+    '(SELECT value FROM daecore_meta WHERE key=?) AS publication_epoch '
+    'FROM records WHERE id NOT IN (SELECT record_id FROM record_holds)'
+)
 
 
 @dataclass(frozen=True)
@@ -939,6 +945,14 @@ class SqlcipherBackend:
             })
         return out
 
+    def _record_row(self, record_id: str):
+        from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
+
+        return self._connection().execute(
+            _OBSERVED_RECORDS_SQL + ' AND id=?',
+            (PUBLICATION_EPOCH_KEY, record_id),
+        ).fetchone()
+
     def get_record(self, record_id: str) -> MemoryRecord | None:
         """O(1) single-record read by primary key — NOT a full-store scan.
 
@@ -949,15 +963,37 @@ class SqlcipherBackend:
         as the store grows. Returns terminal/superseded records too: state
         gating is a recall-layer concern, not a get-by-id concern.
         """
-        conn = self._connection()
-        row = conn.execute(
-            'SELECT id, payload FROM records WHERE id = ? '
-            'AND id NOT IN (SELECT record_id FROM record_holds)',
-            (record_id,),
-        ).fetchone()
+        row = self._record_row(record_id)
         if row is None:
             return None
         return self._decode_or_hold(row)
+
+    def observe_record(self, record_id: str) -> ObservedMemory | None:
+        """Read a body and its edit token in one SQL snapshot, or withhold both."""
+        return self._observe_row(self._record_row(record_id))
+
+    def observe_records(self) -> list[ObservedMemory]:
+        """Read the full population and its tokens without decoding each body twice."""
+        from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
+
+        rows = self._connection().execute(_OBSERVED_RECORDS_SQL, (PUBLICATION_EPOCH_KEY,)).fetchall()
+        return [observed for row in rows if (observed := self._observe_row(row)) is not None]
+
+    def _observe_row(self, row) -> ObservedMemory | None:
+        from daecore.memory.canonical._revisions import observe
+
+        if row is None:
+            return None
+        record = self._decode_or_hold(row)
+        return observe(record, row) if record is not None else None
+
+    @_requires_store_effect(Effect.MUTATE)
+    def rotate_publication_epoch(self) -> None:
+        """Retire old edit handles when a fenced replacement becomes publishable."""
+        from daecore.memory.canonical._revisions import rotate_publication_epoch
+
+        with mutation_transaction(self, [], []) as conn:
+            rotate_publication_epoch(conn)
 
     def require_write_time(self, record_ids: Iterable[str], at: datetime) -> None:
         """Refuse a local change earlier than its records or retained events.
@@ -1090,7 +1126,7 @@ class SqlcipherBackend:
         event: MemoryEvent,
         *,
         extra_events: tuple[MemoryEvent, ...] | list[MemoryEvent] = (),
-    ) -> None:
+    ) -> str:
         """Atomically persist a remember result and its projection obligation.
 
         ``extra_events`` are further events the same write minted, such as
@@ -1102,13 +1138,20 @@ class SqlcipherBackend:
             _rows.insert_event(conn, event)
             for extra in extra_events:
                 _rows.insert_event(conn, extra)
+            from daecore.memory.canonical._revisions import receipt_revisions
+
+            revision = receipt_revisions(conn, (record.id,))[record.id]
+        return revision
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_record_events(
         self,
         records: list[MemoryRecord],
         events: list[MemoryEvent],
-    ) -> None:
+        *,
+        expected_revisions: dict[str, str] | None = None,
+        revision_ids: tuple[str, ...] = (),
+    ) -> dict[str, str]:
         """Commit record changes and their typed lifecycle events together.
 
         The one ordinary-mutation transaction: every changed record, its
@@ -1145,10 +1188,14 @@ class SqlcipherBackend:
                 'record event commit lacks lifecycle event(s) for: '
                 + ', '.join(uneventful)
             )
-        with mutation_transaction(self, records, events) as conn:
+        with mutation_transaction(self, records, events, expected_revisions=expected_revisions) as conn:
             for record in records:
                 _rows.upsert_record(conn, record, force_projection=True)
             _rows.insert_events(conn, events)
+            from daecore.memory.canonical._revisions import receipt_revisions
+
+            revisions = receipt_revisions(conn, revision_ids)
+        return revisions
 
     @_requires_store_effect(Effect.MUTATE)
     def commit_correction(
@@ -1157,7 +1204,9 @@ class SqlcipherBackend:
         events: list[MemoryEvent],
         *,
         enqueue_projection: bool = True,
-    ) -> None:
+        expected_revisions: dict[str, str] | None = None,
+        revision_ids: tuple[str, ...] = (),
+    ) -> dict[str, str]:
         """Atomically persist one correction transaction.
 
         Annotation changes canonical metadata only, so its caller disables
@@ -1165,10 +1214,14 @@ class SqlcipherBackend:
         projection, even when the caller disables an explicit one.
         """
 
-        with mutation_transaction(self, records, events) as conn:
+        with mutation_transaction(self, records, events, expected_revisions=expected_revisions) as conn:
             for record in records:
                 _rows.upsert_record(conn, record, force_projection=enqueue_projection)
             _rows.insert_events(conn, events)
+            from daecore.memory.canonical._revisions import receipt_revisions
+
+            revisions = receipt_revisions(conn, revision_ids)
+        return revisions
 
     def read_mirror_presence_states(self) -> dict[str, Any]:
         """Read durable native-mirror absence evidence."""
@@ -1509,7 +1562,7 @@ class SqlcipherBackend:
         with self._projection_transaction() as conn:
             return _projection.record_failure(conn, seq, error, spend_attempt=spend_attempt)
 
-    def pending_projection_records(self, *, limit: int | None = None) -> list[MemoryRecord]:
+    def pending_projection_observations(self, *, limit: int | None = None) -> list[ObservedMemory]:
         """Records behind pending upsert obligations, oldest-first.
 
         Capped at the drainer's retry budget on purpose. A dead-lettered row
@@ -1530,13 +1583,13 @@ class SqlcipherBackend:
         )
         if limit is not None:
             items = list(reversed(items))
-        out: list[MemoryRecord] = []
+        out: list[ObservedMemory] = []
         for item in items:
             if item.op != 'upsert':
                 continue
-            record = self.get_record(item.record_id)
-            if record is not None:
-                out.append(record)
+            observation = self.observe_record(item.record_id)
+            if observation is not None:
+                out.append(observation)
         return out
 
 

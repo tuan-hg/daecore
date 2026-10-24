@@ -27,6 +27,7 @@ from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.origin_rights import SOURCE_WRITTEN_AT_KEY
 from daecore.memory.records.schema import MEMORY_SCHEMA_VERSION
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.native_import import (
     _claude_project_dir_name,
@@ -1239,6 +1240,7 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
     annotate_record(
         store, record.id,
         content='operator verified this note',
+        expected_revisions=reviewed_revisions(store, record.id),
     )
     annotated = store.get(record.id)
     assert len(active_annotations(annotated)) == 1
@@ -1260,7 +1262,8 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
         arguments = {'content': 'Must remain historical.'} if operation is edit_annotation else {}
         with pytest.raises(AnnotationError) as refused:
             operation(store, rebuilt.id, annotation_event_id=stale[0]['event_id'][:20],
-                      annotation_revision=stale[0]['revision'], **arguments)
+                      annotation_revision=stale[0]['revision'], **arguments,
+                      expected_revisions=reviewed_revisions(store, rebuilt.id))
         assert refused.value.code == 'annotation_stale'
         assert (store.get(rebuilt.id).to_dict(), store.backend.event_count()) == before
     if had_authors:
@@ -1289,6 +1292,7 @@ def test_resync_of_a_withdrawn_record_keeps_its_old_annotations_historical(
     annotate_record(
         store, record.id,
         content='operator verified this note',
+        expected_revisions=reviewed_revisions(store, record.id),
     )
 
     # The old occurrence is closed; an identical source starts a fresh one.

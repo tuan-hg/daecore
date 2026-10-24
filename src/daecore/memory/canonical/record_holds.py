@@ -136,7 +136,9 @@ def create_hold(
         ),
     )
     from daecore.memory.canonical import _rows
+    from daecore.memory.canonical._revisions import advance_record
 
+    advance_record(conn, record_id)
     _rows.advance_record_revision(conn)
     return True
 
@@ -221,7 +223,9 @@ def release_hold(
     )
     conn.execute("DELETE FROM record_holds WHERE record_id = ?", (record_id,))
     from daecore.memory.canonical import _rows
+    from daecore.memory.canonical._revisions import advance_record
 
+    advance_record(conn, record_id)
     _rows.advance_record_revision(conn)
 
 

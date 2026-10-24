@@ -21,6 +21,7 @@ from daecore.memory.records.coordinates import Origin
 from daecore.memory.search import score_memory
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 
@@ -76,6 +77,7 @@ def test_pure_retire_closes_validity_and_preserves_the_record(store) -> None:
         runtime="codex",
         session="session-1",
         now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id),
     )
 
     retired = store.get(target.id)
@@ -98,6 +100,7 @@ def test_retrieval_visible_correction_still_enqueues_projection(store) -> None:
         target.id,
         reason="The old port is no longer valid.",
         now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id),
     )
 
     assert [
@@ -109,7 +112,9 @@ def test_retrieval_visible_correction_still_enqueues_projection(store) -> None:
 def test_supersede_event_carries_only_current_revert_fields(store) -> None:
     target = _remember(store, "Use two decimal places.")
 
-    result = supersede_record(store, target.id, reason="Use four places.", now=NOW)
+    result = supersede_record(store, target.id, reason="Use four places.", now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id),
+    )
     event = next(
         event
         for event in store.list_events()
@@ -135,6 +140,7 @@ def test_replacement_activation_and_revert_are_atomic_as_one_correction(store) -
         winner_created=True,
         activate_winner=True,
         now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
     )
 
     old = store.get(target.id)
@@ -158,7 +164,9 @@ def test_replacement_activation_and_revert_are_atomic_as_one_correction(store) -
 
 def test_revert_is_idempotently_refused(store) -> None:
     target = _remember(store, "Old setting.")
-    result = supersede_record(store, target.id, reason="Retire it.", now=NOW)
+    result = supersede_record(store, target.id, reason="Retire it.", now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id),
+    )
     revert_correction(store, result["correction_id"], now=NOW + timedelta(seconds=1))
 
     with pytest.raises(CorrectionError, match="already been reverted"):
@@ -170,7 +178,9 @@ def test_resolving_and_reverting_one_correction_does_not_scan_or_decode_unrelate
     from daecore.memory.reference import resolve_correction_reference
 
     target = _remember(store, 'The old deployment rule.')
-    correction_id = supersede_record(store, target.id, reason='No longer applicable.', now=NOW)['correction_id']
+    correction_id = supersede_record(store, target.id, reason='No longer applicable.', now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id),
+    )['correction_id']
     conn = store.backend._connection()
 
     def lookup_steps():
@@ -191,7 +201,9 @@ def test_resolving_and_reverting_one_correction_does_not_scan_or_decode_unrelate
     small_lookup = lookup_steps()
     for number in range(80):
         unrelated = _remember(store, f'Independent durable fact number {number}.')
-        supersede_record(store, unrelated.id, reason='An unrelated correction.', now=NOW)
+        supersede_record(store, unrelated.id, reason='An unrelated correction.', now=NOW,
+            expected_revisions=reviewed_revisions(store, unrelated.id),
+        )
     decoded = []
     decode = MemoryEvent.from_dict
 
@@ -209,9 +221,13 @@ def test_resolving_and_reverting_one_correction_does_not_scan_or_decode_unrelate
 
 def test_revert_refuses_to_overwrite_a_later_revision(store) -> None:
     target = _remember(store, "First revision.")
-    first = supersede_record(store, target.id, reason="First correction.", now=NOW)
+    first = supersede_record(store, target.id, reason="First correction.", now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id),
+    )
     revert_correction(store, first["correction_id"], now=NOW + timedelta(seconds=1))
-    supersede_record(store, target.id, reason="Later correction.", now=NOW + timedelta(seconds=2))
+    supersede_record(store, target.id, reason="Later correction.", now=NOW + timedelta(seconds=2),
+        expected_revisions=reviewed_revisions(store, target.id),
+    )
 
     with pytest.raises(CorrectionError, match="already been reverted"):
         revert_correction(store, first["correction_id"], now=NOW + timedelta(seconds=3))
@@ -225,26 +241,38 @@ def test_undo_refuses_dependents_atomically_and_safe_order_restores_state(store,
     winner = _hidden_winner(store, 'Corrected claim.', first.id)
     if merge:
         correction = merge_records(store, [first.id, other.id], reason='Consolidate.',
-                                   winner=winner, winner_created=True, activate_winner=True, now=NOW)
+                                   winner=winner, winner_created=True, activate_winner=True, now=NOW,
+            expected_revisions=reviewed_revisions(store, [first.id, other.id], winner=winner, winner_created=True),
+        )
     else:
         correction = supersede_record(store, first.id, reason='Correct.',
-                                      winner=winner, winner_created=True, activate_winner=True, now=NOW)
+                                      winner=winner, winner_created=True, activate_winner=True, now=NOW,
+            expected_revisions=reviewed_revisions(store, first.id, winner=winner, winner_created=True),
+        )
     winner = store.get(winner.id)
     at = NOW + timedelta(seconds=1)
     if dependent == 'retire':
-        later = supersede_record(store, winner.id, reason='Withdraw.', now=at)
+        later = supersede_record(store, winner.id, reason='Withdraw.', now=at,
+            expected_revisions=reviewed_revisions(store, winner.id),
+        )
     elif dependent == 'replace':
         newer = _hidden_winner(store, 'Newer corrected claim.', winner.id)
         later = supersede_record(store, winner.id, reason='Correct again.', winner=newer,
-                                 winner_created=True, activate_winner=True, now=at)
+                                 winner_created=True, activate_winner=True, now=at,
+            expected_revisions=reviewed_revisions(store, winner.id, winner=newer, winner_created=True),
+        )
     else:
         extra = _remember(store, 'Independently recorded claim.')
         if dependent == 'merge_reuse':
             extra_two = _remember(store, 'Another independently recorded claim.')
             later = merge_records(store, [extra.id, extra_two.id], reason='Reuse consolidated claim.',
-                                  winner=winner, now=at)
+                                  winner=winner, now=at,
+                expected_revisions=reviewed_revisions(store, [extra.id, extra_two.id], winner=winner),
+            )
         else:
-            later = supersede_record(store, extra.id, reason='Reuse corrected claim.', winner=winner, now=at)
+            later = supersede_record(store, extra.id, reason='Reuse corrected claim.', winner=winner, now=at,
+                expected_revisions=reviewed_revisions(store, extra.id, winner=winner),
+            )
 
     # Compare the entire canonical database, including events and projection work.
     def database_state():
@@ -276,11 +304,17 @@ def test_undo_names_transitive_dependencies_in_safe_order_even_at_the_same_time(
     first = _remember(store, 'First claim.')
     second = _hidden_winner(store, 'Second claim.', first.id)
     c1 = supersede_record(store, first.id, reason='First correction.', winner=second,
-                          winner_created=True, activate_winner=True, now=NOW)
+                          winner_created=True, activate_winner=True, now=NOW,
+        expected_revisions=reviewed_revisions(store, first.id, winner=second, winner_created=True),
+    )
     third = _hidden_winner(store, 'Third claim.', second.id)
     c2 = supersede_record(store, second.id, reason='Second correction.', winner=third,
-                          winner_created=True, activate_winner=True, now=NOW)
-    c3 = supersede_record(store, third.id, reason='Retire third.', now=NOW)
+                          winner_created=True, activate_winner=True, now=NOW,
+        expected_revisions=reviewed_revisions(store, second.id, winner=third, winner_created=True),
+    )
+    c3 = supersede_record(store, third.id, reason='Retire third.', now=NOW,
+        expected_revisions=reviewed_revisions(store, third.id),
+    )
     with pytest.raises(CorrectionError) as refused:
         revert_correction(store, c1['correction_id'], now=NOW)
     message = str(refused.value)
@@ -297,14 +331,20 @@ def test_reused_winners_earlier_merge_marker_does_not_block_valid_undo(store):
     old_two = _remember(store, 'Another old fragment.')
     winner = _hidden_winner(store, 'Existing consolidated claim.', old.id)
     merge_records(store, [old.id, old_two.id], reason='Earlier unrelated merge.', winner=winner,
-                  winner_created=True, activate_winner=True, now=NOW)
+                  winner_created=True, activate_winner=True, now=NOW,
+        expected_revisions=reviewed_revisions(store, [old.id, old_two.id], winner=winner, winner_created=True),
+    )
     first = _remember(store, 'First new fragment.')
     second = _remember(store, 'Second new fragment.')
     reused = merge_records(store, [first.id, second.id], reason='Reuse existing claim.',
-                           winner=store.get(winner.id), now=NOW + timedelta(seconds=1))
+                           winner=store.get(winner.id), now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, [first.id, second.id, winner.id]),
+    )
     newer = _hidden_winner(store, 'Latest consolidated claim.', winner.id, now=NOW + timedelta(seconds=2))
     supersede_record(store, winner.id, reason='Later replacement.', winner=newer,
-                     winner_created=True, activate_winner=True, now=NOW + timedelta(seconds=2))
+                     winner_created=True, activate_winner=True, now=NOW + timedelta(seconds=2),
+        expected_revisions=reviewed_revisions(store, winner.id, winner=newer, winner_created=True),
+    )
     result = revert_correction(store, reused['correction_id'], now=NOW + timedelta(seconds=3))
     assert not result['replacement_retired']
     assert store.get(first.id).is_current and store.get(second.id).is_current
@@ -320,7 +360,9 @@ def test_a_replacement_carries_the_earliest_date_its_claims_were_first_recorded(
     api = _remember(store, "Port 3001 serves the API.", now=NOW - timedelta(days=60))
     moved = _hidden_winner(store, "Port 3002 serves the API.", api.id)
     supersede_record(store, api.id, reason="The API moved.", winner=moved, winner_created=True,
-                     activate_winner=True, now=NOW)
+                     activate_winner=True, now=NOW,
+        expected_revisions=reviewed_revisions(store, api.id, winner=moved, winner_created=True),
+    )
     current = store.get(moved.id)
     assert first_recorded_at(current) == NOW - timedelta(days=60)
 
@@ -328,7 +370,9 @@ def test_a_replacement_carries_the_earliest_date_its_claims_were_first_recorded(
     later = NOW + timedelta(days=1)
     merged = _hidden_winner(store, "Ports 3002 and 3003 serve the APIs.", moved.id)
     merge_records(store, [moved.id, admin.id], reason="One port table.", winner=merged,
-                  winner_created=True, activate_winner=True, now=later)
+                  winner_created=True, activate_winner=True, now=later,
+        expected_revisions=reviewed_revisions(store, [moved.id, admin.id], winner=merged, winner_created=True),
+    )
     winner = store.get(merged.id)
     assert first_recorded_at(winner) == NOW - timedelta(days=90)
 
@@ -347,14 +391,18 @@ def test_a_correction_onto_an_existing_memory_carries_its_date_until_reverted(st
     saved = _remember(store, "Port 3002 serves the API.", now=NOW - timedelta(days=1))
     other = _remember(store, "Port 3004 serves the API.", now=NOW - timedelta(days=30))
     # An agent saved first, then corrected the older memory onto that saved one.
-    replaced = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW)
+    replaced = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW,
+        expected_revisions=reviewed_revisions(store, old.id, winner=saved),
+    )
     assert first_recorded_at(store.get(saved.id)) == NOW - timedelta(days=60)
     revert_correction(store, replaced["correction_id"], now=NOW + timedelta(minutes=1))
     assert store.get(saved.id).is_current
     assert first_recorded_at(store.get(saved.id)) == NOW - timedelta(days=1)
 
     merged = merge_records(store, [old.id, other.id], reason="One port.", winner=store.get(saved.id),
-                           now=NOW + timedelta(minutes=2))
+                           now=NOW + timedelta(minutes=2),
+        expected_revisions=reviewed_revisions(store, [old.id, other.id, saved.id]),
+    )
     assert first_recorded_at(store.get(saved.id)) == NOW - timedelta(days=60)
     revert_correction(store, merged["correction_id"], now=NOW + timedelta(minutes=3))
     assert store.get(saved.id).is_current
@@ -369,10 +417,16 @@ def test_a_reverted_correction_takes_its_date_back_from_a_retired_memory(store, 
     other = _remember(store, "Port 3004 serves the API.", now=NOW - timedelta(days=30))
     saved = _remember(store, "Port 3002 serves the API.", now=NOW - timedelta(days=1))
     if merge:
-        carried = merge_records(store, [old.id, other.id], reason="One port.", winner=saved, now=NOW)
+        carried = merge_records(store, [old.id, other.id], reason="One port.", winner=saved, now=NOW,
+            expected_revisions=reviewed_revisions(store, [old.id, other.id], winner=saved),
+        )
     else:
-        carried = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW)
-    retired = supersede_record(store, saved.id, reason="Wrong port.", now=NOW + timedelta(minutes=1))
+        carried = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW,
+            expected_revisions=reviewed_revisions(store, old.id, winner=saved),
+        )
+    retired = supersede_record(store, saved.id, reason="Wrong port.", now=NOW + timedelta(minutes=1),
+        expected_revisions=reviewed_revisions(store, saved.id),
+    )
     revert_correction(store, carried["correction_id"], now=NOW + timedelta(minutes=2))
     # Bringing the saved memory back must not bring back the reverted date.
     revert_correction(store, retired["correction_id"], now=NOW + timedelta(minutes=3))
@@ -385,10 +439,14 @@ def test_reverting_an_earlier_correction_corrects_the_date_a_later_one_carried_o
 
     old = _remember(store, "Port 3001 serves the API.", now=NOW - timedelta(days=60))
     saved = _remember(store, "Port 3002 serves the API.", now=NOW - timedelta(days=10))
-    first = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW)
+    first = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW,
+        expected_revisions=reviewed_revisions(store, old.id, winner=saved),
+    )
     newer = _hidden_winner(store, "Port 3003 serves the API.", saved.id)
     supersede_record(store, saved.id, reason="It moved again.", winner=newer, winner_created=True,
-                     activate_winner=True, now=NOW + timedelta(minutes=1))
+                     activate_winner=True, now=NOW + timedelta(minutes=1),
+        expected_revisions=reviewed_revisions(store, saved.id, winner=newer, winner_created=True),
+    )
     assert first_recorded_at(store.get(newer.id)) == NOW - timedelta(days=60)
 
     revert_correction(store, first["correction_id"], now=NOW + timedelta(minutes=2))
@@ -403,10 +461,14 @@ def test_a_later_merge_recomputes_its_date_only_while_it_holds_every_target(stor
     old = _remember(store, "Port 3001 serves the API.", now=NOW - timedelta(days=60))
     saved = _remember(store, "Port 3002 serves the API.", now=NOW - timedelta(days=10))
     admin = _remember(store, "Port 3003 serves the admin API.", now=NOW - timedelta(days=admin_age))
-    first = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW)
+    first = supersede_record(store, old.id, reason="The API moved.", winner=saved, now=NOW,
+        expected_revisions=reviewed_revisions(store, old.id, winner=saved),
+    )
     merged = _hidden_winner(store, "Ports 3002 and 3003 serve the APIs.", saved.id)
     merge_records(store, [saved.id, admin.id], reason="One port table.", winner=merged,
-                  winner_created=True, activate_winner=True, now=NOW + timedelta(minutes=1))
+                  winner_created=True, activate_winner=True, now=NOW + timedelta(minutes=1),
+        expected_revisions=reviewed_revisions(store, [saved.id, admin.id], winner=merged, winner_created=True),
+    )
     if forget:
         with store._locked():
             store.backend.commit_erasure({admin.id: admin.incarnation_id})
@@ -430,6 +492,7 @@ def test_merge_is_all_or_nothing_and_revert_restores_every_target(store) -> None
         winner_created=True,
         activate_winner=True,
         now=NOW,
+        expected_revisions=reviewed_revisions(store, [first.id, second.id], winner=winner, winner_created=True),
     )
 
     assert not store.get(first.id).is_current
@@ -454,7 +517,9 @@ def test_merge_event_references_grow_linearly_and_whole_group_remains_reversible
     target_ids = [target.id for target in targets]
     winner = _hidden_winner(store, 'One consolidated fact.', targets[0].id)
     result = merge_records(store, target_ids, reason='Consolidate duplicate fragments.',
-                           winner=winner, winner_created=True, activate_winner=True, now=NOW)
+                           winner=winner, winner_created=True, activate_winner=True, now=NOW,
+        expected_revisions=reviewed_revisions(store, target_ids, winner=winner, winner_created=True),
+    )
     events = store.backend.correction_events(result['correction_id'])
     event_ids = [event.event_id for event in events]
     references = store.backend._connection().execute(
@@ -488,6 +553,7 @@ def test_revert_does_not_partially_restore_a_merge_with_a_held_target(store, hel
     correction_id = merge_records(
         store, [record.id for record in targets], winner=winner, winner_created=True, activate_winner=True,
         reason='Consolidate duplicates.', now=NOW,
+        expected_revisions=reviewed_revisions(store, [record.id for record in targets], winner=winner, winner_created=True),
     )['correction_id']
     held = targets[held_index]
     conn = store.backend._connection()
@@ -518,7 +584,9 @@ def test_revert_does_not_partially_restore_a_merge_with_a_held_target(store, hel
 def test_merge_requires_two_distinct_targets(store, targets) -> None:
     winner = _remember(store, "Winner.")
     with pytest.raises(CorrectionError, match="at least 2 distinct"):
-        merge_records(store, targets, reason="Bad merge.", winner=winner, now=NOW)
+        merge_records(store, targets, reason="Bad merge.", winner=winner, now=NOW,
+            expected_revisions=reviewed_revisions(store, targets, winner=winner),
+        )
 
 
 def test_merge_refusal_leaves_every_valid_target_current(store) -> None:
@@ -529,6 +597,7 @@ def test_merge_refusal_leaves_every_valid_target_current(store) -> None:
         merge_records(
             store,
             [first.id, mem_ref("missing")],
+            expected_revisions=reviewed_revisions(store, [first.id, winner.id]),
             reason="Must refuse together.",
             winner=winner,
             now=NOW,
@@ -567,6 +636,7 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
         imported.id,
         content="Used during verification.",
         now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, imported.id),
     )
 
     assert annotation["target_id"] == imported.id
@@ -574,7 +644,9 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
         "Used during verification."
     )
     with pytest.raises(CorrectionError, match="source-anchored"):
-        supersede_record(store, imported.id, reason="Cannot own this.", now=NOW)
+        supersede_record(store, imported.id, reason="Cannot own this.", now=NOW,
+            expected_revisions=reviewed_revisions(store, imported.id),
+        )
 
 
 def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
@@ -590,6 +662,7 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
         citations=(CitationInput(target.id),),
         runtime="codex",
         now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id),
     )
     after = store.get(target.id)
 
@@ -634,6 +707,7 @@ def test_annotation_refuses_oversized_content_without_partial_storage(store) -> 
             target.id,
             content=('x' * 511) + ' ' + 'tail',
             now=NOW,
+            expected_revisions=reviewed_revisions(store, target.id),
         )
 
     assert active_annotations(store.get(target.id)) == []
@@ -649,7 +723,9 @@ def test_correction_commit_failure_persists_neither_record_nor_event(store, monk
 
     monkeypatch.setattr(store.backend, "commit_correction", _fail)
     with pytest.raises(OSError, match="injected commit failure"):
-        supersede_record(store, target.id, reason="Should not land.", now=NOW)
+        supersede_record(store, target.id, reason="Should not land.", now=NOW,
+            expected_revisions=reviewed_revisions(store, target.id),
+        )
 
     assert store.get(target.id).is_current
     assert store.list_events() == events_before
@@ -663,7 +739,9 @@ def test_pending_winner_refuses_a_target_that_cannot_own_the_correction(store, s
     if state == 'retired':
         target = _remember(store, 'A target already retired by another correction.')
         target_id = target.id
-        supersede_record(store, target_id, reason='retired before staging', now=NOW)
+        supersede_record(store, target_id, reason='retired before staging', now=NOW,
+            expected_revisions=reviewed_revisions(store, target_id),
+        )
     before = [record.to_dict() for record in store.list_records(include_inactive=True)], len(store.list_events())
 
     with pytest.raises(CorrectionTargetChangedError, match='pending correction target.*current'):
@@ -690,7 +768,9 @@ def test_pending_winner_stays_out_of_sql_selection(store):
     revision = store.backend.query_revision()
 
     supersede_record(store, target.id, reason='activate the prepared correction',
-                     winner=winner, activate_winner=True, now=NOW)
+                     winner=winner, activate_winner=True, now=NOW,
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner),
+    )
 
     assert selected(False) == {target.id, winner.id}
     assert selected(True) == {winner.id}
@@ -711,7 +791,9 @@ def test_correction_refuses_an_unusable_replacement_without_retiring_targets(sto
     else:
         winner = _remember(store, 'A previously prepared replacement.')
         if state == 'retired':
-            supersede_record(store, winner.id, reason='retired before activation', now=NOW)
+            supersede_record(store, winner.id, reason='retired before activation', now=NOW,
+                expected_revisions=reviewed_revisions(store, winner.id),
+            )
         else:
             recreated = store.get(winner.id)
             recreated.incarnation_id = 'e' * 64
@@ -721,10 +803,14 @@ def test_correction_refuses_an_unusable_replacement_without_retiring_targets(sto
     with pytest.raises(CorrectionError, match='replacement'):
         if operation == 'supersede':
             supersede_record(store, targets[0].id, reason='replace', winner=winner,
-                             activate_winner=True, now=NOW)
+                             activate_winner=True, now=NOW,
+                expected_revisions=reviewed_revisions(store, targets[0].id, winner=winner),
+            )
         else:
             merge_records(store, [record.id for record in targets], reason='merge',
-                          winner=winner, activate_winner=True, now=NOW)
+                          winner=winner, activate_winner=True, now=NOW,
+                expected_revisions=reviewed_revisions(store, [record.id for record in targets], winner=winner),
+            )
 
     assert ({record.id: record.to_dict() for record in store.list_records(include_inactive=True)},
             len(store.list_events())) == before

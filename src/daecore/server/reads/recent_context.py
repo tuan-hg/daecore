@@ -200,7 +200,8 @@ def _memory_activity(reader, consent, after):
             # more bodies to fill it or exposing the omitted record's detail.
             omitted = {'reference': row['id'], 'activity_at': row['activity_at'], '_omitted': True}
             try:
-                record = reader.get_record(row['id'])
+                observation = reader.observe_record(row['id'])
+                record = observation.record if observation is not None else None
             except MemoryStoreIntegrityError:
                 unreadable = True
                 items.append(omitted)
@@ -240,6 +241,7 @@ def _memory_activity(reader, consent, after):
             if not record.is_owned:
                 source_path = (record.metadata or {}).get('_daecore_source_path')
             items.append({'reference': record.id,
+                          'memory_revision': observation.memory_revision,
                           'kind': 'owned_memory' if record.is_owned else 'source_projection',
                           'origin': record.origin.value, 'origin_subtype': record.origin_subtype,
                           'workspace_id': record.workspace_id,

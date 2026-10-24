@@ -43,14 +43,14 @@ from daecore.storage.index.schema import drop_digest_storage
 class SearchResults(list):
     """Ranked exact texts with their qualification and memory-read status."""
 
-    __slots__ = ("calibration_binding", "memory_degradation", "rerank_degradation", "memory_records", "stages")
+    __slots__ = ("calibration_binding", "memory_degradation", "rerank_degradation", "memory_observations", "stages")
 
     def __init__(self, *args: Any) -> None:
         super().__init__(*args)
         self.calibration_binding = None
         self.memory_degradation = None
         self.rerank_degradation = None
-        self.memory_records = {}
+        self.memory_observations = {}
         # Content-free stage evidence for the recall packet and health windows.
         self.stages = {}
 
@@ -795,7 +795,8 @@ class SemanticSearcher:
                             memory_id = row.get('memory_id')
                             if memory_id is not None:
                                 try:
-                                    record = memory_reader.get_record(memory_id)
+                                    observation = memory_reader.observe_record(memory_id)
+                                    record = observation.record if observation is not None else None
                                 except MemoryStoreIntegrityError:
                                     record = None
                                 except DB_ERRORS as exc:
@@ -823,7 +824,7 @@ class SemanticSearcher:
                                             **row, **self._to_result(corpus_rows[0], score=row['score']),
                                         })
                                     continue
-                                result.memory_records[memory_id] = record
+                                result.memory_observations[memory_id] = observation
                             readable.append(row)
                         result[:] = readable
                     if memory_fault:
@@ -1021,7 +1022,7 @@ class SemanticSearcher:
         out.calibration_binding = results.calibration_binding
         out.memory_degradation = results.memory_degradation
         out.rerank_degradation = results.rerank_degradation
-        out.memory_records = results.memory_records
+        out.memory_observations = results.memory_observations
         out.stages = results.stages
         for result in results:
             name = 'memory' if result.get('memory_id') else 'corpus'

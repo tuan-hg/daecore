@@ -12,6 +12,10 @@ from tests._helpers.records import make_record, remember_long
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
 
 
+def test_an_empty_store_has_no_search_results(store: MemoryStore) -> None:
+    assert search_memory(store, 'no saved memory') == []
+
+
 def test_search_ranks_by_overlap_alone_despite_lifecycle_evidence(store: MemoryStore) -> None:
     now = datetime(2026, 5, 7, tzinfo=UTC)
     relevant = store.remember("Run Daecore parity check eventually.", now=now).record
@@ -25,6 +29,7 @@ def test_search_ranks_by_overlap_alone_despite_lifecycle_evidence(store: MemoryS
     hits = search_memory(store, "Daecore parity check", limit=2)
     assert hits[0].record.id == relevant.id
     assert validated.id in {hit.record.id for hit in hits}
+    assert all(hit.memory_revision == store.observe(hit.record.id).memory_revision for hit in hits)
 
 
 def test_no_population_cap_makes_a_record_a_dormancy_candidate(

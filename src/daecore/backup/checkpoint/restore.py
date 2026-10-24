@@ -652,11 +652,13 @@ def _enforce_erasure_authority(
         store.close()
 
 
-def _drop_restored_labels(config: Any, master_key: bytes | None) -> None:
-    """Drop the restored classifier labels once the restore is verified.
+def _prepare_restored_memory(config: Any, master_key: bytes | None) -> None:
+    """Prepare verified restored memory for a new publication.
 
     Labels are derived from text; the labeler derives them again for the
-    restored records and documents. The checkpoint itself is never modified.
+    restored records and documents. Old edit handles must not regain validity
+    from the snapshot. The checkpoint itself is never modified; a failed,
+    unpublished restore still rolls back to the exact prior installation.
     """
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.security.key_material import derive_memory_key
@@ -668,6 +670,7 @@ def _drop_restored_labels(config: Any, master_key: bytes | None) -> None:
     except StoreNotProvisionedError:
         return
     try:
+        store.backend.rotate_publication_epoch()
         store.purge_facet_labels()
     finally:
         store.close()
@@ -873,7 +876,7 @@ def _restore_checkpoint_owned(
                         config, home, master_key, generation_floor=plan.erasure_generation,
                     )
                     record_count -= erasure_refused_count
-                    _drop_restored_labels(config, master_key)
+                    _prepare_restored_memory(config, master_key)
                     index_chunk_count = _rebuild_derived_index(
                         config,
                         required=(

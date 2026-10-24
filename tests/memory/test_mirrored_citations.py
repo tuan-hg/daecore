@@ -22,6 +22,7 @@ from daecore.memory.native_import import (
 )
 from daecore.memory.records.citations import CitationError, CitationInput
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -156,11 +157,14 @@ def test_a_rebuilt_reference_index_holds_exactly_the_rows_its_writers_recorded(t
         mirror = _mirror_holding(store, BETA)
         cited = CitationInput(mirror.id, target_quote=BETA)
         record = store.remember('beta is documented', citations=(cited,)).record
-        annotate_record(store, record.id, content='Checked against the note.', citations=(cited,))
+        annotate_record(store, record.id, content='Checked against the note.', citations=(cited,),
+            expected_revisions=reviewed_revisions(store, record.id),
+        )
         stale = store.remember('beta was never documented').record
         supersede_record(
             store, stale.id, reason='corrected against the note',
             reason_citations=(CitationInput(mirror.id, source_quote='corrected'),),
+            expected_revisions=reviewed_revisions(store, stale.id),
         )
         citations_sql = 'SELECT * FROM canonical_citations ORDER BY edge_id'
         citation_rows = [tuple(row) for row in store.backend._connection().execute(citations_sql)]

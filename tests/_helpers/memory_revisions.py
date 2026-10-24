@@ -1,0 +1,66 @@
+"""Real read-before-write observations for mutation behavior fixtures."""
+from __future__ import annotations
+
+from daecore.memory.records.revisions import ObservedMemory
+
+# A syntactically valid but deliberately nonexistent observation for tests
+# whose target itself is invalid or absent. Valid targets always use the store.
+ABSENT_REVISION = 'mrv1_' + '0' * 64
+
+
+def observation_fixture(record) -> ObservedMemory:
+    """An isolated presentation/scoring fixture, never a canonical write token."""
+    return ObservedMemory(record, ABSENT_REVISION)
+
+
+def reviewed_revisions(store, record_ids, *, winner=None, winner_created=False) -> dict[str, str]:
+    """Read the fixture's intended participants; never mint or refresh a write's token.
+
+    Stale-state tests capture this result before their intervening change.
+    Missing participants yield no token so the actual mutation must refuse.
+    """
+    ids = [record_ids] if isinstance(record_ids, str) else list(record_ids or ())
+    if winner is not None and not winner_created:
+        ids.append(winner.id)
+    return {
+        record_id: observation.memory_revision
+        for record_id in dict.fromkeys(ids)
+        if (observation := store.observe(record_id)) is not None
+    }
+
+
+def tool_revision_arguments(targets, replacement_content=None) -> dict:
+    """Explicitly read a tool fixture's state before invoking the real tool.
+
+    Retry and race tests must retain this dictionary across their calls instead
+    of reading it again. Invalid-target tests supply an impossible token so
+    they still reach the actual target validation, without inventing a record.
+    """
+    from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind
+    from daecore.memory.records.contracts import memory_id
+    from daecore.memory.records.schema import validate_memory_content
+    from daecore.memory.reference import resolve_record_reference
+    from daecore.server.lifecycle import get_context
+
+    store = get_context().memory_store(prepare=False)
+
+    def token(reference):
+        try:
+            identity = resolve_record_reference(store, reference, expected={EvidenceKind.MEMORY, EvidenceKind.IMPORTED},
+                                                 operation='test fixture read')
+        except EvidenceIdentityError:
+            return ABSENT_REVISION
+        observed = store.observe(identity)
+        return observed.memory_revision if observed is not None else ABSENT_REVISION
+
+    result = ({'memory_revisions': {reference: token(reference) for reference in targets}}
+              if isinstance(targets, list | tuple) else {'memory_revision': token(targets)})
+    if replacement_content is not None:
+        try:
+            replacement_id = memory_id(validate_memory_content(replacement_content))
+        except (ValueError, TypeError):
+            return result  # The production content validator must reject it.
+        observed = store.observe(replacement_id)
+        if observed is not None:
+            result['replacement_revision'] = observed.memory_revision
+    return result

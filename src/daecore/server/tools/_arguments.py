@@ -122,6 +122,15 @@ Model = Annotated[str | None, Field(description=(
     'evidence; both are kept as provenance, never treated as verified identity.'
 ))]
 
+MemoryRevision = Annotated[str, Field(description=(
+    'The exact memory_revision from the memory you reviewed. A changed, removed or recreated instance '
+    'refuses the write; inspect again before deciding. Never shorten or manufacture this token.'
+))]
+ReplacementRevision = Annotated[str | None, Field(description=(
+    'When new_content matches an existing memory, its reviewed memory_revision is required too. '
+    'Leave null for a new replacement or a retirement.'
+))]
+
 _CITATIONS = (
     'Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a '
     'read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional '
@@ -145,5 +154,5 @@ __all__ = [
     'CitationStatus', 'Citations',
     'ContributionAction', 'ContributionFilter', 'Facet', 'Filters', 'Focus', 'GroupDimension', 'IdPrefix',
     'InspectSection', 'Lifecycle', 'LinkDirection', 'LinkType', 'LinksFilter', 'MatchMode', 'Model', 'Order',
-    'RecordState', 'StatsSection', 'Tier', 'Workspaces',
+    'MemoryRevision', 'ReplacementRevision', 'RecordState', 'StatsSection', 'Tier', 'Workspaces',
 ]

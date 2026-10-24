@@ -16,7 +16,7 @@ from daecore.memory.records.remember import (
 )
 from daecore.memory.records.schema import validate_memory_content
 
-REMEMBER_RESULT_SCHEMA_VERSION = 3
+REMEMBER_RESULT_SCHEMA_VERSION = 4
 
 
 def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> str:

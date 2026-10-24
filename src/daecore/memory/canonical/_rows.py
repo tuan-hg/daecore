@@ -25,6 +25,7 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
 )
 from daecore.memory.records.origin_rights import recorded_time
+from daecore.memory.records.revisions import semantic_state
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
@@ -60,6 +61,12 @@ def insert_event(conn: Any, event: MemoryEvent) -> None:
     payload = event.to_dict()
     rowid = conn.execute(_EVENT_INSERT_SQL, event_row(event, payload=payload)).fetchone()[0]
     write_event_projections(conn, event, rowid, payload)
+    if event.event_type in (MemoryEventType.REAFFIRMED, MemoryEventType.REINFORCED):
+        # An intentional assertion is new authored work even when the body
+        # and metadata stay equal. Delivery/classifier events do not do this.
+        from daecore.memory.canonical._revisions import advance_record
+
+        advance_record(conn, event.record_id)
 
 
 def write_event_projections(conn: Any, event: MemoryEvent, rowid: int, payload: dict) -> None:
@@ -104,16 +111,22 @@ def upsert_record(
     if held is not None:
         raise ValueError(f'record {record.id!r} is held and cannot be mutated')
     payload = record.to_dict()
-    previous = conn.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()
+    from daecore.memory.canonical._revisions import next_revision
+
+    previous = conn.execute('SELECT payload, state_revision FROM records WHERE id=?', (record.id,)).fetchone()
+    new_semantic_state = semantic_state(payload)
+    old_payload = None
     try:
         old_payload = json.loads(previous[0]) if previous is not None else None
         query_changed = query_state(old_payload) != query_state(payload)
         links_moved = links_state(old_payload) != links_state(payload)
+        state_changed = old_payload is None or semantic_state(old_payload) != new_semantic_state
     except (ValueError, TypeError, AttributeError):
-        query_changed = links_moved = True
+        query_changed = links_moved = state_changed = True
+    state_revision = next_revision(previous[1] if previous is not None else None, changed=state_changed)
     if query_changed or links_moved:
         advance_links_revision(conn, (record.id,))
-    write_record(conn, record, payload, project_citations=query_changed or links_moved)
+    write_record(conn, record, payload, state_revision=state_revision, project_citations=query_changed or links_moved)
     if query_changed or links_moved:
         # The old scope was advanced before replacement. A newly created
         # record, or one arriving from another scope, advances its new one.
@@ -279,8 +292,8 @@ _QUERY_REVISION_KEY = 'query_revision'
 _ACTIVITY_REVISION_KEY = 'activity_event_revision'
 
 
-def write_record(conn, record, payload, *, project_citations=True):
-    rowid = conn.execute(_RECORD_INSERT_SQL, record_row(record, payload=payload)).fetchone()[0]
+def write_record(conn, record, payload, *, state_revision: int, project_citations=True):
+    rowid = conn.execute(_RECORD_INSERT_SQL, record_row(record, payload=payload, state_revision=state_revision)).fetchone()[0]
     write_record_query(conn, rowid, record.id, payload)
     if project_citations:
         write_record_citations(conn, payload)
@@ -289,6 +302,7 @@ def write_record(conn, record, payload, *, project_citations=True):
 def record_row(
     record: MemoryRecord,
     *,
+    state_revision: int,
     payload: dict[str, Any] | None = None,
 ) -> tuple:
     """Build the explicit-column tuple for the records INSERT.
@@ -302,6 +316,7 @@ def record_row(
     return (
         d['id'],
         d['incarnation_id'],
+        state_revision,
         d['content'],
         d['origin'],
         d.get('origin_subtype'),

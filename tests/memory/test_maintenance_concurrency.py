@@ -17,7 +17,9 @@ from daecore.memory.records.contracts import ANNOTATIONS_CAP, MemoryEventType
 from daecore.memory.records.lifecycle import (
     derive_lifecycle,
 )
+from daecore.memory.records.revisions import MemoryRevisionError
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -39,7 +41,7 @@ def _derived_matches_stored(store: MemoryStore, record_id: str, *, now) -> bool:
     )
 
 
-def test_concurrent_annotation_and_reaffirmation_writes_lose_no_events_or_state(
+def test_concurrent_annotation_and_reaffirmation_never_lose_accepted_events_or_state(
     tmp_path,
 ) -> None:
     iterations = 30
@@ -51,16 +53,21 @@ def test_concurrent_annotation_and_reaffirmation_writes_lose_no_events_or_state(
         record = store.remember("a record with concurrent additive notes").record
         start = threading.Barrier(2)
         errors: list[Exception] = []
+        accepted, refused = [], []
 
         def annotator() -> None:
             try:
                 start.wait()
                 for index in range(notes):
-                    annotate_record(
-                        store,
-                        record.id,
-                        content=f'concurrent annotation {index}',
-                    )
+                    content = f'concurrent annotation {index}'
+                    try:
+                        annotate_record(store, record.id, content=content,
+                                        expected_revisions=reviewed_revisions(store, record.id))
+                    except MemoryRevisionError as exc:
+                        assert exc.code == 'memory_changed'
+                        refused.append(content)
+                    else:
+                        accepted.append(content)
             except Exception as exc:  # noqa: BLE001 - the worker hands its failure to the test, which asserts none
                 errors.append(exc)
 
@@ -88,7 +95,10 @@ def test_concurrent_annotation_and_reaffirmation_writes_lose_no_events_or_state(
             event for event in events
             if event.event_type is MemoryEventType.ANNOTATED
         ]
-        assert len(annotations) == notes
+        assert len(annotations) == len(accepted)
+        assert len(accepted) + len(refused) == notes
+        assert {event.metadata['content'] for event in annotations} == set(accepted)
+        assert {note['content'] for note in store.get(record.id).metadata.get('annotations', [])} == set(accepted)
         assert sum(event.event_type is MemoryEventType.REAFFIRMED for event in events) == iterations
         # Whichever order the two writers interleaved in, the record must end
         # up storing exactly what its own ledger derives.

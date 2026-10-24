@@ -7,6 +7,7 @@ import pytest
 
 from daecore.cli.commands.retrieval.search import cmd_search
 from daecore.retrieval.contracts import RetrievalResponse
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 
 
@@ -99,7 +100,9 @@ def test_inspection_renders_retained_predecessors(tmp_path, canonical_store_auth
     with closing(MemoryStore(store_config(tmp_path), encryption_key=b'r' * 32)) as store:
         prior = store.remember('Original wording.', now=at).record
         winner = store.remember('Corrected wording.', now=at + timedelta(seconds=1)).record
-        supersede_record(store, prior.id, winner=winner, reason='Corrected.', now=at + timedelta(seconds=2))
+        supersede_record(store, prior.id, winner=winner, reason='Corrected.', now=at + timedelta(seconds=2),
+            expected_revisions=reviewed_revisions(store, prior.id, winner=winner),
+        )
         payload = inspect_evidence(winner.id, store=store)
     rendered = render_inspection_markdown(payload)
     assert 'predecessor' in rendered and 'invalid_at' in rendered
@@ -114,6 +117,7 @@ def _search_response(request):
         request,
         items=[{
             'reference': 'mem_' + 'a' * 64,
+            'memory_revision': 'mrv1_' + '0' * 64,
             'kind': 'owned_memory',
             'channel': 'memory',
             'rank': 1,
@@ -191,7 +195,7 @@ def test_json_search_emits_exactly_one_versioned_object(monkeypatch, capsys) -> 
     assert cmd_search(_args(json=True)) == 0
 
     payload = json.loads(capsys.readouterr().out)
-    assert payload['schema_version'] == 8
+    assert payload['schema_version'] == 9
     assert payload['mode'] == 'search'
     assert payload['items'][0]['reference'] == 'mem_' + 'a' * 64
 
@@ -356,7 +360,7 @@ def test_json_flag_conflict_emits_one_machine_usage_envelope(
     streams = capsys.readouterr()
     payload = json.loads(streams.out)
     assert streams.err == ''
-    assert payload['schema_version'] == 8
+    assert payload['schema_version'] == 9
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 
@@ -431,7 +435,8 @@ def test_card_bodies_wrap_to_six_lines_and_pipes_ignore_width(monkeypatch):
     def execute(request):
         response = _search_response(request)
         return replace(response, items=({**response.items[0], 'excerpt': body, 'original_length': len(body)},),
-                       pending=({'reference': pending_reference, 'excerpt': 'Pending content.'},))
+                       pending=({'reference': pending_reference, 'excerpt': 'Pending content.',
+                                 'memory_revision': 'mrv1_' + '0' * 64},))
     monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
     monkeypatch.setenv('NO_COLOR', '1')
     for tty in (False, True):
@@ -517,6 +522,7 @@ def test_pending_unranked_memory_and_notices_precede_the_closing_count(monkeypat
     def execute(request):
         response = _search_response(request)
         return replace(response, items=(), pending=({'reference': 'mem_'+'b'*64,
+                       'memory_revision': 'mrv1_' + '0' * 64,
                        'excerpt': 'Saved but not searchable yet.'},),
                        selection={'policy': 'relevance-threshold', 'status': 'no_candidates',
                                   'depth': 0, 'calibration_id': None, 'estimated_precision': None},

@@ -21,6 +21,7 @@ from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
 from tests._helpers.evidence_ids import shown, stored
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, close_server, configured_server
 from tests.memory.test_mutation_invocations import BODY, NOW_MS
@@ -56,16 +57,21 @@ def mutation_arguments(manager, store, operation):
     second = store.remember('A distinct retained fact supplies another correction target.').record
     parameters = {
         'remember': {'content': 'A separately authored durable constraint.'},
-        'annotate_memory': {'id': first.id, 'content': 'Applies to background workers too.'},
+        'annotate_memory': {'id': first.id, 'memory_revision': store.observe(first.id).memory_revision,
+                            'content': 'Applies to background workers too.'},
         'supersede_memory': {'id': first.id, 'correction_reason': 'The limit changed.',
+                             'memory_revision': store.observe(first.id).memory_revision,
                              'new_content': 'The corrected retry budget is bounded by elapsed time.'},
         'merge_memories': {'ids': [first.id, second.id], 'correction_reason': 'One coherent constraint.',
+                           'memory_revisions': reviewed_revisions(store, [first.id, second.id]),
                            'new_content': 'Both retry count and elapsed time constrain background workers.'},
         'update_citations': {'id': first.id, 'citations_revision': citations_revision_for(first),
+                             'memory_revision': store.observe(first.id).memory_revision,
                              'add': [{'target_id': second.id}]},
     }
     if operation == 'revert_correction':
         retired = call(manager, 'supersede_memory', id=first.id,
+                       memory_revision=store.observe(first.id).memory_revision,
                        correction_reason='Retirement will be reversed.', model=None)
         assert retired['ok'], retired
         parameters[operation] = {'correction_id': retired['correction_id']}
@@ -203,7 +209,7 @@ def test_no_tool_asks_for_a_retry_key(harness):
 
 
 @pytest.mark.parametrize('short', [False, True], ids=['full-id', 'displayed-id'])
-def test_citation_removal_retry_after_response_cache_expires(harness, monkeypatch, short):
+def test_citation_removal_recovery_after_response_cache_expires_requires_review(harness, monkeypatch, short):
     from daecore.memory.records.citations import CitationInput
 
     manager, store = harness
@@ -211,12 +217,19 @@ def test_citation_removal_retry_after_response_cache_expires(harness, monkeypatc
     record = store.remember('A supported claim.', citations=(CitationInput(evidence.id),)).record
     edge = record.citations[0]['edge_id']
     arguments = dict(id=shown(record.id), citations_revision=citations_revision_for(record),
+                     memory_revision=store.observe(record.id).memory_revision,
                      remove=[shown(edge) if short else edge], model=None)
     changed = call(manager, 'update_citations', **arguments)
     assert changed['ok'] and changed['removed'] == [shown(edge)], changed
     before = counts(store)
     monkeypatch.setattr('time.time_ns', lambda: (NOW_MS + RETRY_WINDOW_MS + 1) * 1_000_000)
-    replay = call(manager, 'update_citations', **arguments)
+    refused = call(manager, 'update_citations', **arguments)
+    assert (refused['outcome'], refused['code']) == ('refused', 'memory_changed')
+    assert counts(store) == before
+    # The old citation token still identifies the applied delta. A fresh
+    # parent observation permits recovery, without silently repeating it.
+    reviewed = store.observe(record.id)
+    replay = call(manager, 'update_citations', **dict(arguments, memory_revision=reviewed.memory_revision))
     assert replay['outcome'] == 'already_applied' and not replay['retry']['replayed'], replay
     assert replay['citations_revision'] == changed['citations_revision']
     assert counts(store) == before
@@ -224,6 +237,7 @@ def test_citation_removal_retry_after_response_cache_expires(harness, monkeypatc
     # Re-adding the citation is a later decision. The old removal must not
     # undo it or claim that removal is still the current change.
     restored = call(manager, 'update_citations', id=shown(record.id),
+                    memory_revision=store.observe(record.id).memory_revision,
                     citations_revision=changed['citations_revision'], add=[{'target_id': shown(evidence.id)}], model=None)
     assert restored['ok'], restored
     before = counts(store)

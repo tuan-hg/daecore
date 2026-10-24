@@ -22,6 +22,7 @@ from daecore.storage.index import chunk_projection, connections
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.mcp_context import request_context
+from tests._helpers.memory_revisions import reviewed_revisions, tool_revision_arguments
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.replies import shown_packet
 from tests._helpers.serving_index import create_index
@@ -108,6 +109,7 @@ def test_similarity_notice_names_the_match_while_saving_the_new_text():
     body = json.dumps(packet)
     assert body.count(shown(kept.id)) == 2, 'the notice and the neighbor list each name the match once'
     assert packet['neighbors'] == [{'id': shown(kept.id), 'closeness': 0.99,
+                                    'memory_revision': store.observe(kept.id).memory_revision,
                                     'recorded_at': calendar().show(kept.created_at),
                                     'content': 'the existing memory text'}]
     assert 'Saved separately' in body and 'Inspect' in body
@@ -139,7 +141,9 @@ def test_a_retried_save_returns_its_neighbors_as_they_stand_now():
 
     ctx, _ = request_context('claude-code')
     retired = shown_packet(correction.supersede_memory(
-        id=gone.id, correction_reason='Withdrawn.', model='claude-test', ctx=ctx))
+        id=gone.id, correction_reason='Withdrawn.', model='claude-test', ctx=ctx,
+        **tool_revision_arguments(gone.id),
+    ))
     assert retired['outcome'] == 'retired'
     replay = write('A new memory beside two older ones.')
     # The save itself is unchanged; only the candidates are read as they are now.
@@ -155,7 +159,9 @@ def test_changed_save_replay_explains_current_state_and_does_not_write(replaceme
     store = get_context().memory_store()
     changed = shown_packet(correction.supersede_memory(
         id=original['id'], new_content=replacement,
-        correction_reason='The source corrected this fact.', model='claude-test'))
+        correction_reason='The source corrected this fact.', model='claude-test',
+        **tool_revision_arguments(original['id'], replacement),
+    ))
     assert changed['ok'], changed
     before = [record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()
     replay = write('A fact to correct after the response was lost.')
@@ -179,12 +185,14 @@ def test_changed_replay_does_not_blame_a_correction_for_an_annotation():
 
     original = write('A fact with later context.')
     annotated = shown_packet(correction.annotate_memory(
-        id=original['id'], content='Additional context.', model='claude-test'))
+        id=original['id'], content='Additional context.', model='claude-test',
+        **tool_revision_arguments(original['id']),
+    ))
     assert annotated['ok'], annotated
     replay = write('A fact with later context.')
     assert replay['retry']['result_availability'] == 'changed'
     (current,) = replay['retry']['current']
-    assert current == {'id': original['id'], 'state': 'current'}
+    assert current == {'id': original['id'], 'state': 'current', 'memory_revision': annotated['memory_revision']}
     assert 'correction' not in replay['retry']['message'].lower()
 
 
@@ -193,14 +201,18 @@ def test_changed_replay_does_not_blame_a_retirement_already_in_the_original_resu
 
     original = write('A retirement whose later change is only metadata.')
     arguments = dict(id=original['id'], correction_reason='Withdraw this claim.', model='claude-test')
+    arguments.update(memory_revision=original['memory_revision'])
     retired = shown_packet(correction.supersede_memory(**arguments))
     assert retired['ok'], retired
     annotated = shown_packet(correction.annotate_memory(
-        id=original['id'], content='Context added after retirement.', model='claude-test'))
+        id=original['id'], content='Context added after retirement.', model='claude-test',
+        **tool_revision_arguments(original['id']),
+    ))
     assert annotated['ok'], annotated
     replay = shown_packet(correction.supersede_memory(**arguments))
     assert replay['retry']['result_availability'] == 'changed'
-    assert replay['retry']['current'] == [{'id': original['id'], 'state': 'retired'}]
+    assert replay['retry']['current'] == [{'id': original['id'], 'state': 'retired',
+                                         'memory_revision': annotated['memory_revision']}]
     assert 'correction' not in replay['retry']['message'].lower()
 
 
@@ -212,11 +224,14 @@ def test_changed_replay_names_a_correction_that_reused_its_still_current_winner(
     original = write(body)
     first = write('A first earlier version of the winner.')
     arguments = dict(new_content=body, correction_reason='Use the already saved winner.', model='claude-test')
+    arguments['replacement_revision'] = original['memory_revision']
     if merge:
         second = write('A second earlier version of the winner.')
-        changed = shown_packet(correction.merge_memories(ids=[first['id'], second['id']], **arguments))
+        changed = shown_packet(correction.merge_memories(ids=[first['id'], second['id']], **arguments,
+            **tool_revision_arguments([first['id'], second['id']]),
+        ))
     else:
-        changed = shown_packet(correction.supersede_memory(id=first['id'], **arguments))
+        changed = shown_packet(correction.supersede_memory(id=first['id'], **arguments, **tool_revision_arguments(first['id'])))
     assert changed['ok'] and changed['id'] == original['id'], changed
     (current,) = write(body)['retry']['current']
     assert current['state'] == 'current'
@@ -237,7 +252,9 @@ def test_unavailable_changed_replay_keeps_identifiers_and_correction_details_red
 
     original = write('Erase the result, including its correction disclosure.')
     retired = shown_packet(correction.supersede_memory(
-        id=original['id'], correction_reason='A private reason.', model='claude-test'))
+        id=original['id'], correction_reason='A private reason.', model='claude-test',
+        **tool_revision_arguments(original['id']),
+    ))
     store = get_context().memory_store()
     record = store.get(stored(store, original['id']))
     with store._locked():
@@ -266,7 +283,9 @@ def test_expired_retry_refuses_exact_retired_content_with_its_correction(monkeyp
     original = write('Do not resurrect this retired statement.')
     changed = shown_packet(correction.supersede_memory(
         id=original['id'], new_content=replacement,
-        correction_reason='This statement was wrong.', model='claude-test'))
+        correction_reason='This statement was wrong.', model='claude-test',
+        **tool_revision_arguments(original['id'], replacement),
+    ))
     clock = time.time_ns()
     monkeypatch.setattr(time, 'time_ns', lambda: clock + 3_600_000_000_001)
     store = get_context().memory_store()
@@ -286,9 +305,13 @@ def test_dependency_undo_is_a_refusal_naming_the_safe_order():
     original = write('An original claim for an unsafe undo.')
     first = shown_packet(correction.supersede_memory(
         id=original['id'], new_content='The corrected unsafe-undo claim.',
-        correction_reason='Correct the original.', model='claude-test'))
+        correction_reason='Correct the original.', model='claude-test',
+        **tool_revision_arguments(original['id'], 'The corrected unsafe-undo claim.'),
+    ))
     later = shown_packet(correction.supersede_memory(
-        id=first['id'], correction_reason='Withdraw the replacement.', model='claude-test'))
+        id=first['id'], correction_reason='Withdraw the replacement.', model='claude-test',
+        **tool_revision_arguments(first['id']),
+    ))
     refused = shown_packet(correction.revert_correction(correction_id=first['correction_id'], model='claude-test'))
     assert (refused['outcome'], refused['code']) == ('refused', 'correction_has_dependents')
     assert later['correction_id'] in refused['error'] and 'first' in refused['error']
@@ -406,8 +429,14 @@ def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(
         tool, kwargs = correction.merge_memories, {**kwargs, 'ids': [target.id, peer.id],
             'correction_reason': 'Consolidate.', 'new_content': 'A combined claim.'}
     else:
-        result = supersede_record(store, target.id, reason='Retire.', now=future)
+        result = supersede_record(store, target.id, reason='Retire.', now=future,
+            expected_revisions=reviewed_revisions(store, target.id),
+        )
         tool, kwargs = correction.revert_correction, {**kwargs, 'correction_id': result['correction_id']}
+    if 'id' in kwargs:
+        kwargs.update(tool_revision_arguments(kwargs['id']))
+    elif 'ids' in kwargs:
+        kwargs.update(tool_revision_arguments(kwargs['ids']))
     before = [record.to_dict() for record in store.list_records()], len(store.list_events())
     result = shown_packet(tool(**kwargs))
     # The agent sent no time to correct: the machine's clock is the operator's to fix.
@@ -440,9 +469,9 @@ def test_a_replacement_reaches_the_worker_only_after_the_final_commit(monkeypatc
     kwargs = {'model': 'test-model', 'correction_reason': 'Correct the observations.',
               'new_content': 'A corrected observation.'}
     if operation == 'supersede':
-        result = correction.supersede_memory(id=target.id, **kwargs)
+        result = correction.supersede_memory(id=target.id, **kwargs, **tool_revision_arguments(target.id))
     else:
-        result = correction.merge_memories(ids=[target.id, peer.id], **kwargs)
+        result = correction.merge_memories(ids=[target.id, peer.id], **kwargs, **tool_revision_arguments([target.id, peer.id]))
     packet = shown_packet(result)
     assert packet['ok'], packet
     winner = stored(store, packet['id'])
@@ -465,7 +494,9 @@ def test_neighbors_are_compact_with_closeness_and_openings_cut_at_a_word():
     # The opening is the text's own words, ending where a word ends.
     assert long_text.startswith(near_item['content']) and long_text[len(near_item['content'])] == ' '
     assert far_item['content'] == 'Payments retry with jitter.' and 'shortened' not in far_item
-    assert len(json.dumps(packet['neighbors'], ensure_ascii=False, separators=(',', ':')).encode()) < 400
+    tokens = sum(len(json.dumps({'memory_revision': item['memory_revision']}, separators=(',', ':'))) - 1
+                 for item in packet['neighbors'])
+    assert len(json.dumps(packet['neighbors'], ensure_ascii=False, separators=(',', ':')).encode()) < 400 + tokens
 
 
 @pytest.mark.parametrize('long_text', [

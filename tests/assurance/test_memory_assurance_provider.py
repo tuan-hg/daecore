@@ -9,6 +9,7 @@ import pytest
 
 from daecore.memory.records.contracts import memory_id
 from tests._helpers.evidence_ids import evt_ref, mem_ref
+from tests._helpers.memory_revisions import reviewed_revisions
 
 _ASSURANCE_CONTENT = "memory lifecycle assurance"
 _ASSURANCE_ID = memory_id(_ASSURANCE_CONTENT)
@@ -369,7 +370,9 @@ def test_forgetting_a_superseded_memory_leaves_a_coherent_store(tmp_path) -> Non
         target = store.remember('The interval is daily.', now=now).record
         winner = store.remember('The interval is weekly.', now=now, _pending_winner_for=target.id).record
         supersede_record(store, target.id, reason='The schedule changed.', winner=winner,
-                         winner_created=True, activate_winner=True, now=now)
+                         winner_created=True, activate_winner=True, now=now,
+            expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
+        )
         schedule_forget(config, plan_forget(config, reference=target.id), now=now)
         execute_due_forgets(config, now=now + FORGET_DELAY + timedelta(seconds=1), store=store)
 

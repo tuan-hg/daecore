@@ -388,6 +388,8 @@ def _commit_correction_under_lock(
     *,
     now: datetime | None = None,
     enqueue_projection: bool = True,
+    reviewed_ids: tuple[str, ...] | None = None,
+    expected_revisions: dict[str, str] | None = None,
 ) -> Any:
     """Persist a correction's records and events, plus any needed projection.
 
@@ -407,9 +409,12 @@ def _commit_correction_under_lock(
         # one mutable object for this transaction; unrelated bodies stay unread.
         get_record = cache(store._backend.get_record)
         events, result, changed = mutate(get_record, now or utc_now())
-        # The no-op decision still needs the fresh, locked read above; it does
-        # not need a write transaction once every precondition has passed.
-        if not events and not changed:
+        from daecore.memory.records.revisions import require_exact_revisions
+
+        expected = (require_exact_revisions(reviewed_ids, expected_revisions)
+                    if reviewed_ids is not None else None)
+        # A no-op still checks the reviewed preimage in the mutation transaction.
+        if not events and not changed and expected is None:
             return result
         # Defensive dedup: a closure may report the same record twice (e.g. a
         # target that is also the cycle-back winner in a pathological chain).
@@ -420,11 +425,16 @@ def _commit_correction_under_lock(
 
         for record in changed:
             validate_record(record)
-        store._backend.commit_correction(
+        participants = set(result.get('target_ids', ()))
+        participants.update(result[key] for key in ('target_id', 'winner_id') if result.get(key))
+        revisions = store._backend.commit_correction(
             changed,
             events,
             enqueue_projection=enqueue_projection,
+            expected_revisions=expected,
+            revision_ids=tuple(sorted(participants)),
         )
+        result['memory_revisions'] = revisions
     return result
 
 
@@ -460,6 +470,7 @@ def supersede_record(
     target_id: str,
     *,
     reason: str,
+    expected_revisions: dict[str, str],
     winner: MemoryRecord | None = None,
     winner_created: bool = False,
     activate_winner: bool = False,
@@ -635,7 +646,10 @@ def supersede_record(
         changed = [target] if fresh_winner is None else [target, fresh_winner]
         return [event, *citation_events], result, changed
 
-    result = _commit_correction_under_lock(store, _mutate, now=now)
+    reviewed = (target_id, *((winner.id,) if winner is not None and not winner_created else ()))
+    result = _commit_correction_under_lock(
+        store, _mutate, now=now, reviewed_ids=reviewed, expected_revisions=expected_revisions,
+    )
     return result
 
 
@@ -649,6 +663,7 @@ def merge_records(
     *,
     reason: str,
     winner: MemoryRecord,
+    expected_revisions: dict[str, str],
     winner_created: bool = False,
     activate_winner: bool = False,
     runtime: str | None = None,
@@ -828,7 +843,10 @@ def merge_records(
         changed = [*resolved, fresh_winner]
         return events, result, changed
 
-    result = _commit_correction_under_lock(store, _mutate, now=now)
+    reviewed = (*targets, *((winner.id,) if not winner_created else ()))
+    result = _commit_correction_under_lock(
+        store, _mutate, now=now, reviewed_ids=reviewed, expected_revisions=expected_revisions,
+    )
     return result
 
 
@@ -1382,6 +1400,7 @@ def annotate_record(
     target_id: str,
     *,
     content: str,
+    expected_revisions: dict[str, str],
     citations: tuple[Any, ...] = (),
     corpus_resolver: Any | None = None,
     runtime: str | None = None,
@@ -1457,6 +1476,8 @@ def annotate_record(
         _mutate,
         now=now,
         enqueue_projection=False,
+        reviewed_ids=(target_id,),
+        expected_revisions=expected_revisions,
     )
 
 
@@ -1467,6 +1488,7 @@ def edit_annotation(
     annotation_event_id: str,
     annotation_revision: str,
     content: str,
+    expected_revisions: dict[str, str],
     citations: tuple[Any, ...] | None = None,
     corpus_resolver: Any | None = None,
     runtime: str | None = None,
@@ -1530,7 +1552,10 @@ def edit_annotation(
         _set_active_annotations(target, active)
         return [event], _note_result(target, 'edited', entry, len(active)), [target]
 
-    return _commit_correction_under_lock(store, _mutate, now=now, enqueue_projection=False)
+    return _commit_correction_under_lock(
+        store, _mutate, now=now, enqueue_projection=False,
+        reviewed_ids=(target_id,), expected_revisions=expected_revisions,
+    )
 
 
 def withdraw_annotation(
@@ -1539,6 +1564,7 @@ def withdraw_annotation(
     *,
     annotation_event_id: str,
     annotation_revision: str,
+    expected_revisions: dict[str, str],
     runtime: str | None = None,
     session: str | None = None,
     model: str | None = None,
@@ -1573,7 +1599,10 @@ def withdraw_annotation(
         withdrawn = {'event_id': pointer, 'revision': None}
         return [event], _note_result(target, 'withdrawn', withdrawn, len(active)), [target]
 
-    return _commit_correction_under_lock(store, _mutate, now=now, enqueue_projection=False)
+    return _commit_correction_under_lock(
+        store, _mutate, now=now, enqueue_projection=False,
+        reviewed_ids=(target_id,), expected_revisions=expected_revisions,
+    )
 
 
 __all__ = [

@@ -14,7 +14,8 @@ from datetime import timedelta
 import pytest
 
 from daecore.time_utils import utc_now
-from tests.transfer._harness import DESTINATION_USER, TransferHomes
+from tests._helpers.memory_revisions import reviewed_revisions
+from tests.transfer._harness import DESTINATION_USER, SOURCE_USER, TransferHomes
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -36,6 +37,7 @@ def test_memory_arrives_active_and_anchored_here_not_on_the_machine_it_left(home
     homes.withdraw_source_native_record(seeded['imported_ids'][0])
     homes.prepare_destination()
     homes.seed_destination_disconnected_consent()
+    source_revisions = homes.read_store(homes.source, SOURCE_USER)['memory_revisions']
     before = utc_now()
 
     outcome, sent = homes.receive()
@@ -66,6 +68,8 @@ def test_memory_arrives_active_and_anchored_here_not_on_the_machine_it_left(home
     source = homes.read_store(homes.source, homes.source_user)['records']
     for record_id in seeded['owned_ids']:
         assert destination['records'][record_id].created_at == source[record_id].created_at
+        assert destination['records'][record_id].incarnation_id == source[record_id].incarnation_id
+        assert destination['memory_revisions'][record_id] != source_revisions[record_id]
 
 
 def test_what_the_old_machine_served_does_not_travel_as_usage_here(homes):
@@ -184,7 +188,9 @@ def test_clock_admission_ignores_memory_already_refused_by_destination_erasure(h
         refused = store.remember('A memory this destination already forgot.',
                                  now=future if future_state == 'record' else utc_now()).record
         if future_state == 'event':
-            annotate_record(store, refused.id, content='A note from a faster clock.', now=future)
+            annotate_record(store, refused.id, content='A note from a faster clock.', now=future,
+                expected_revisions=reviewed_revisions(store, refused.id),
+            )
     homes.prepare_destination()
     homes.seal_destination_erasure(refused.id, refused.incarnation_id)
 
@@ -262,7 +268,9 @@ def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(ho
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         original = store.remember('A received decision from a faster clock.', now=authored_at).record
         note = annotate_record(store, original.id, content='The source qualification.',
-                               now=authored_at + timedelta(seconds=1))
+                               now=authored_at + timedelta(seconds=1),
+            expected_revisions=reviewed_revisions(store, original.id),
+        )
     homes.prepare_destination()
     outcome, sent = homes.receive()
     assert outcome.ok and sent['ok'], outcome.to_dict()
@@ -273,7 +281,9 @@ def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(ho
         changed_at = arrival.created_at + timedelta(microseconds=1)
         edited = edit_annotation(store, original.id, annotation_event_id=note['annotation_event_id'],
                                  annotation_revision=note['annotation_revision'], content='The local qualification.',
-                                 now=changed_at)
+                                 now=changed_at,
+            expected_revisions=reviewed_revisions(store, original.id),
+        )
         assert edited['outcome'] == 'edited'
         inspection = inspect_evidence(original.id, store=store)
         assert [event['event_id'] for event in inspection['events']['rows']] == [
@@ -282,11 +292,15 @@ def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(ho
         assert store.remember(original.content, now=changed_at).record.id == original.id
         winner = store.remember('The corrected local decision.', now=changed_at + timedelta(microseconds=1)).record
         corrected_at = changed_at + timedelta(microseconds=2)
-        supersede_record(store, original.id, winner=winner, reason='Updated here.', now=corrected_at)
+        supersede_record(store, original.id, winner=winner, reason='Updated here.', now=corrected_at,
+            expected_revisions=reviewed_revisions(store, original.id, winner=winner),
+        )
         retired = store.get(original.id)
         assert retired.created_at == authored_at and retired.invalid_at == corrected_at < authored_at
         with pytest.raises(ValueError, match='clock'):
-            annotate_record(store, winner.id, content='A reversing clock.', now=changed_at)
+            annotate_record(store, winner.id, content='A reversing clock.', now=changed_at,
+                expected_revisions=reviewed_revisions(store, winner.id),
+            )
 
     # The next transfer must retain receipt/edit order, even though source
     # timestamps alone would sort the first note after its local replacement.
@@ -314,7 +328,9 @@ def test_a_correction_at_receipt_time_supersedes_the_received_snapshot(homes):
         arrival = next(event for event in store.subject_events_for_record(target.id)
                        if event.event_type.value == 'arrived')
         winner = store.remember('A correction made at the receipt instant.', now=arrival.created_at).record
-        supersede_record(store, target.id, winner=winner, reason='Corrected on receipt.', now=arrival.created_at)
+        supersede_record(store, target.id, winner=winner, reason='Corrected on receipt.', now=arrival.created_at,
+            expected_revisions=reviewed_revisions(store, target.id, winner=winner),
+        )
         assert store.get(winner.id).is_current and not store.get(target.id).is_current
 
 
@@ -352,7 +368,9 @@ def test_erasing_a_cited_memory_preserves_received_note_order_and_history(homes)
         evidence = store.remember('Evidence that may later be forgotten.').record
         subject = store.remember('The received claim with an independently useful note.').record
         note = annotate_record(store, subject.id, content='Keep this qualification.',
-                               citations=(CitationInput(evidence.id),))
+                               citations=(CitationInput(evidence.id),),
+            expected_revisions=reviewed_revisions(store, subject.id),
+        )
     homes.prepare_destination()
     outcome, sent = homes.receive()
     assert outcome.ok and sent['ok'], outcome.to_dict()

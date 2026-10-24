@@ -90,6 +90,7 @@ class PresentedEvidence(TypedDict):
     rank: int
     id: str
     roles: list[str] | None
+    memory_revision: NotRequired[str]
     # A passage's or imported memory's workspace, which the reply names publicly.
     workspace_id: NotRequired[str | None]
     source_path: NotRequired[str]
@@ -214,6 +215,8 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
     reference = evidence_reference(item)
     kind = evidence_kind(reference)
     result: PresentedEvidence = {'rank': rank, 'id': reference, 'roles': evidence_roles(item)}
+    if item.get('memory_revision') is not None:
+        result['memory_revision'] = item['memory_revision']
     if item.get('annotations_summary'):
         # Notes are admitted into ``items`` by the packet assembler under
         # the response-wide bounds; the total is fixed here from the same

@@ -18,6 +18,7 @@ from daecore.storage.index import chunk_projection, connections
 from daecore.sync import consent as sc
 from daecore.sync.discovery import persist_native_discovery
 from daecore.workspace.registry import WorkspaceEntry, register_workspace
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.native_import import _claude_project_dir_name, _config, _wire_home
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -71,7 +72,9 @@ def _canonical(mirror):
 def _seed_current(mirror):
     assert mirror.sync().records_imported == 2
     record = mirror.store.list_records(include_inactive=True)[0]
-    annotate_record(mirror.store, record.id, content='Checked by the operator.')
+    annotate_record(mirror.store, record.id, content='Checked by the operator.',
+        expected_revisions=reviewed_revisions(mirror.store, record.id),
+    )
     assert mirror.drainer.drain_once() == 2
     assert not mirror.store.backend.pending_projection()
 

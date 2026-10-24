@@ -382,7 +382,10 @@ def test_snapshot_keeps_memory_body_and_index_passage_after_live_changes(frozen_
 
     world = frozen_world
     first = rendered(world.view.call('inspect', id=world.record.id, include=['provenance']))
+    reviewed = world.store.observe(world.record.id).memory_revision
+    assert first['memory_revision'] == reviewed
     commit_test_records(world.store.backend, [replace(world.record, metadata={'later': 'replacement'})])
+    assert world.store.observe(world.record.id).memory_revision != reviewed
     assert _without_durations(rendered(world.view.call('inspect', id=world.record.id, include=['provenance']))) == _without_durations(first)
     with closing(connections.open_db(world.serving.config().index_path)) as connection:
         connection.execute("UPDATE chunks SET corpus_state='sealed', corpus_state_reason='superseded' WHERE id=?", (world.chunk_id,))

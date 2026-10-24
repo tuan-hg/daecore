@@ -138,7 +138,7 @@ def search_channels(
                     return corpus_results, None, {}
                 memory_hits, memory_rank_metadata = _memory_hits_from_rows(
                     ranked.get('memory', []),
-                    records=ranked.memory_records,
+                    records=ranked.memory_observations,
                 )
                 return corpus_results, memory_hits, memory_rank_metadata
         except (RetrievalStateChanged, MemoryQueryChanged):
@@ -183,7 +183,7 @@ def _memory_hits_from_rows(rows: list[dict], *, records: dict):
     rank_metadata = {}
     for row in rows:
         memory_id = row['memory_id']
-        record = records[memory_id]
+        observation = records[memory_id]
         score = float(row['score'])
         rank_metadata[memory_id] = {
             key: row[key] for key in (
@@ -191,5 +191,6 @@ def _memory_hits_from_rows(rows: list[dict], *, records: dict):
                 'provenance', 'provenance_count', 'score_kind',
             ) if key in row
         }
-        hits.append(MemorySearchHit(record=record, score=score, reasons=[f'hybrid={score:.4f}']))
+        hits.append(MemorySearchHit(record=observation.record, memory_revision=observation.memory_revision,
+                                    score=score, reasons=[f'hybrid={score:.4f}']))
     return hits, rank_metadata

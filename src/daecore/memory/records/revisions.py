@@ -1,0 +1,94 @@
+"""Pure reviewed-state values, separate from stored content and citation identity."""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from daecore.memory.records.schema import MemoryRecord
+
+_TOKEN = re.compile(r'mrv1_[0-9a-f]{64}\Z')
+_BOOKKEEPING_FIELDS = frozenset({
+    'updated_at', 'dormant_at', 'auto_long_until', 'dormancy_basis_event_id',
+    'dormancy_basis_event_type', 'dormancy_basis_event_at', 'lifecycle_policy_id',
+})
+_BOOKKEEPING_METADATA = frozenset({'_daecore_imported_at'})
+
+
+@dataclass(frozen=True)
+class ObservedMemory:
+    """One canonical record and the exact state token read with it.
+
+    The token belongs to this observation, never to the persisted body or a
+    source's citation identity. It grants no mutation or disclosure authority.
+    """
+
+    record: MemoryRecord
+    memory_revision: str
+
+
+class MemoryRevisionError(ValueError):
+    """A reviewed-state token is missing, invalid or no longer matches."""
+
+    retryable = False
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+def require_revision_token(value: Any, *, field: str = 'memory_revision') -> str:
+    """Validate an opaque token without normalizing, refreshing or shortening it."""
+    if not isinstance(value, str) or _TOKEN.fullmatch(value) is None:
+        raise MemoryRevisionError(
+            'memory_revision_required',
+            f'{field} must be the exact token returned with the memory you reviewed; '
+            'inspect the memory and copy that token.',
+        )
+    return value
+
+
+def require_exact_revisions(record_ids, values) -> dict[str, str]:
+    """One exact token per explicitly reviewed participant, with no extra targets."""
+    if not isinstance(values, Mapping) or set(values) != set(record_ids):
+        raise MemoryRevisionError(
+            'memory_revision_targets',
+            'Supply exactly the reviewed target tokens this operation requires, with no missing or additional IDs. '
+            'Inspect those memories before deciding again.',
+        )
+    return {record_id: require_revision_token(token) for record_id, token in values.items()}
+
+
+def require_observed_revision(actual: str | None, expected: str | None) -> None:
+    """An optional pinned read refuses substitution of another retained state."""
+    if expected is not None and actual != require_revision_token(expected):
+        raise MemoryRevisionError('memory_changed', 'This is no longer the reviewed memory state; '
+                                  'read its bare id again before deciding on a new change.')
+
+
+def semantic_state(payload: dict[str, Any]) -> str:
+    """Canonical comparison of state an edit can depend on.
+
+    Delivery and derived lifecycle bookkeeping do not invalidate a reviewed
+    body. Authored metadata, notes, citations, origin, validity and source
+    identity do. Unknown fields remain included so adding state cannot
+    silently remove it from the concurrency check.
+    """
+    state = {key: value for key, value in payload.items() if key not in _BOOKKEEPING_FIELDS}
+    metadata = state.get('metadata')
+    if isinstance(metadata, dict):
+        state['metadata'] = {key: value for key, value in metadata.items() if key not in _BOOKKEEPING_METADATA}
+    # JSON distinguishes true from 1, unlike Python's container equality.
+    return json.dumps(state, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+
+
+def memory_revision(*, epoch: str, record_id: str, incarnation_id: str, state_revision: int) -> str:
+    """Bind an installation publication and a particular saved instance/state."""
+    encoded = json.dumps(
+        ['daecore-memory-revision-v1', epoch, record_id, incarnation_id, state_revision],
+        ensure_ascii=False, separators=(',', ':'),
+    ).encode('utf-8')
+    return 'mrv1_' + hashlib.sha256(encoded).hexdigest()

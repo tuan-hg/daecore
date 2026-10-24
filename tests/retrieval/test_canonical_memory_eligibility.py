@@ -8,6 +8,7 @@ from daecore.memory.index_projection import record_to_chunk
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index import chunk_projection, connections, metadata, vector_encoding
 from daecore.time_utils import utc_now
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 from tests._helpers.records import commit_test_records, make_record
 from tests._helpers.reranking import serving_reranker
@@ -99,8 +100,8 @@ def test_retired_projection_rows_cannot_fill_the_memory_candidate_window(native_
         'anchor', [1.0, 0.0, 0.0], selection=ChunkSelection.memory(), memory_backend=backend,
     )
     assert [row['memory_id'] for row in results] == [wanted.id]
-    assert set(results.memory_records) == {wanted.id}
-    assert results.memory_records[wanted.id].content == results[0]['text']
+    assert set(results.memory_observations) == {wanted.id}
+    assert results.memory_observations[wanted.id].record.content == results[0]['text']
 
 
 def test_memory_projection_repairs_the_vector_shared_with_corpus(native_text_searcher, backend):
@@ -183,7 +184,9 @@ def test_a_correction_during_scoring_retries_without_returning_the_retired_body(
             def rerank(self, _query, passages):
                 calls.append(list(passages))
                 if len(calls) == 1:
-                    supersede_record(store, old.id, reason='The interval changed.', winner=winner)
+                    supersede_record(store, old.id, reason='The interval changed.', winner=winner,
+                        expected_revisions=reviewed_revisions(store, old.id, winner=winner),
+                    )
                 return [1.0] * len(passages)
 
         native_text_searcher.reranker = serving_reranker(monkeypatch, Reranker())
@@ -191,7 +194,7 @@ def test_a_correction_during_scoring_retries_without_returning_the_retired_body(
         assert len(calls) == 2 and set(calls[0]) == {old.content, winner.content}
         assert calls[1] == [winner.content]
         assert [row['memory_id'] for row in result] == [winner.id]
-        assert result.memory_records[winner.id].content == winner.content
+        assert result.memory_observations[winner.id].record.content == winner.content
         assert store.get(old.id).content == old.content and not store.get(old.id).is_current
 
 
@@ -270,7 +273,7 @@ def test_unreadable_memory_keeps_its_healthy_shared_corpus_occurrence(native_tex
     assert result[0]['score'] == expected['score']
     assert result[0]['hybrid_rank'] == expected['hybrid_rank']
     assert result.memory_degradation == 'memory_record_unreadable'
-    assert result.memory_records == {}
+    assert result.memory_observations == {}
 
 
 @pytest.mark.parametrize('withdraw_during_rerank', [False, True])
@@ -326,13 +329,13 @@ def test_native_eligibility_decodes_only_the_bounded_result_set(native_text_sear
     for record in records:
         _project(native_text_searcher, record)
     reads = []
-    original = SqlcipherBackend.get_record
+    original = SqlcipherBackend.observe_record
 
     def read(owner, record_id):
         reads.append(record_id)
         return original(owner, record_id)
 
-    monkeypatch.setattr(SqlcipherBackend, 'get_record', read)
+    monkeypatch.setattr(SqlcipherBackend, 'observe_record', read)
     result = native_text_searcher.hybrid_search(
         'What is anchor?', [1.0, 0.0, 0.0], memory_backend=backend,
         query_variants=[
@@ -401,7 +404,7 @@ def test_canonical_reader_failure_preserves_native_corpus_recall(
     monkeypatch.setattr(serving, 'memory_store', lambda: SimpleNamespace(backend=backend))
     method_name = {
         'open': '_open_query_reader', 'attach': 'attach_query_snapshot',
-        'hydrate': 'get_record', 'close': 'query_revision',
+        'hydrate': 'observe_record', 'close': 'query_revision',
     }[failure_at]
     original = getattr(SqlcipherBackend, method_name)
     connections = []

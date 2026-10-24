@@ -10,6 +10,7 @@ import pytest
 from daecore.memory.records.contracts import MemoryEventType, memory_id
 from daecore.memory.records.lifecycle import SHORT_DORMANCY, Attention, TierMode
 from daecore.memory.store import MemoryStore, MemoryStoreLockTimeout
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -180,7 +181,9 @@ def test_remember_refuses_an_exact_inactive_revision(tmp_path) -> None:
     content = 'A corrected statement must not be reaffirmed while inactive.'
     with _store(tmp_path) as store:
         record = store.remember(content).record
-        supersede_record(store, record.id, reason='the statement is no longer true')
+        supersede_record(store, record.id, reason='the statement is no longer true',
+            expected_revisions=reviewed_revisions(store, record.id),
+        )
         before = store.get(record.id).to_dict()
 
         with pytest.raises(ValueError, match='matches inactive revision'):

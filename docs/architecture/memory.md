@@ -148,6 +148,28 @@ the index copy alone as sufficient proof that a memory remains eligible.
 
 ## Correct the claim that is already saved
 
+Memory reads return a `memory_revision` token alongside the observed text or
+state. Copy it into `supersede_memory`, `annotate_memory` or `update_citations`;
+merge supplies one token per target in `memory_revisions`. Reusing an existing
+replacement also needs its token as `replacement_revision`. The writer checks
+these observations together before applying any part of the change. Missing
+or stale tokens require another read and a new decision. Notes and citations
+also retain their own revision fields, which identify the specific part being
+edited.
+
+A content-based `remember` call is a separate assertion and needs no prior
+token. Ordinary reading and delivery leave tokens valid; authored changes,
+corrections and undo advance them. Restoring a checkpoint or transferring to
+another installation invalidates earlier tokens even if the text is identical.
+A failed restore that returns the exact prior installation preserves its
+tokens. An identical retry preserves its original receipt and reports changed
+state separately. Outside the one-hour replay window, citation-history recovery
+requires a current parent token; its old citation token still identifies the
+applied delta without repeating it. A bare memory ID reads the retained instance now; optionally
+pass `memory_revision` to `inspect` to require a previously observed state.
+These tokens protect the reviewed state, not the truth of its claims or the
+currency of external evidence.
+
 If the build policy changes, a new unrelated memory would leave both claims
 looking current. `supersede_memory` expresses the replacement explicitly: retire
 an owned record with a reason and, when appropriate, provide its replacement

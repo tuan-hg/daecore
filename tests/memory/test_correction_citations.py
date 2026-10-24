@@ -24,6 +24,7 @@ from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
 
@@ -112,6 +113,7 @@ def test_a_replacement_starts_with_exactly_its_supplied_citations(store) -> None
         citations=(CitationInput(measured.id, target_quote='ten under load'),),
         reason_citations=(CitationInput(measured.id, source_quote='measured'),),
         now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
     )
 
     after = store.get(winner.id)
@@ -162,6 +164,7 @@ def test_a_carried_citation_keeps_the_binding_it_was_made_with(store, status) ->
     result = supersede_record(
         store, target.id, reason='load matters', winner=winner, winner_created=True, activate_winner=True,
         carry_citations=True, judge_documents=_judging(status, judged), now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
     )
 
     (made,), (carried,) = target.citations, store.get(winner.id).citations
@@ -182,6 +185,7 @@ def test_a_reused_winner_keeps_its_citations_and_takes_only_what_fits(store) -> 
     result = supersede_record(
         store, target.id, reason='ten was measured', winner=winner, winner_created=False, activate_winner=False,
         carry_citations=True, judge_documents=_judging('current', []), now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=False),
     )
 
     after = store.get(winner.id)
@@ -208,6 +212,7 @@ def test_another_occurrence_of_a_cited_section_leaves_the_winners_citation_as_ma
     result = supersede_record(
         store, target.id, reason='one instruction', winner=winner, winner_created=False, activate_winner=False,
         carry_citations=True, judge_documents=_judging('current', []), now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=False),
     )
 
     assert store.get(winner.id).citations == winner.citations
@@ -238,6 +243,7 @@ def test_a_stale_citation_of_the_same_words_never_shuts_out_a_current_one(store,
     result = merge_records(
         store, [stale.id, valid.id], reason='one instruction', winner=winner, winner_created=False,
         activate_winner=False, carry_citations=True, judge_documents=judge_documents, now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, [stale.id, valid.id], winner=winner, winner_created=False),
     )
 
     assert _targets(store.get(winner.id)) == [current]
@@ -269,7 +275,9 @@ def test_a_batch_judges_one_citation_per_edge_so_judging_stays_within_the_room(s
         return ['current'] * len(entries)
 
     result = merge_records(store, [target.id for target in targets], reason='Consolidate.', winner=winner,
-                           carry_citations=True, judge_documents=judge_documents, now=NOW + timedelta(seconds=1))
+                           carry_citations=True, judge_documents=judge_documents, now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, [target.id for target in targets], winner=winner),
+    )
 
     assert len(store.get(winner.id).citations) == CITATIONS_PER_RECORD_MAX
     assert (result['citations_carried'], result['citations_dropped']) == ([reference], [])
@@ -304,7 +312,9 @@ def test_a_citation_judged_in_a_later_batch_still_lands_in_target_order(store) -
         return ['stale' if entry['target_id'] == old else 'current' for entry in entries]
 
     result = merge_records(store, [target.id for target in targets], reason='One instruction.', winner=winner,
-                           carry_citations=True, judge_documents=judge_documents, now=NOW + timedelta(seconds=1))
+                           carry_citations=True, judge_documents=judge_documents, now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, [target.id for target in targets], winner=winner),
+    )
 
     assert _targets(store.get(winner.id))[-2:] == [current, other]
     assert (result['citations_carried'], result['citations_dropped']) == ([current, other], [])
@@ -333,6 +343,7 @@ def test_carry_judges_no_more_documents_than_the_replacement_can_keep(store) -> 
     result = supersede_record(
         store, target.id, reason='ten was measured', winner=winner, winner_created=False, activate_winner=False,
         carry_citations=True, judge_documents=judge_documents, now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=False),
     )
 
     assert judged == list(quotes[:3])
@@ -353,6 +364,7 @@ def test_a_failed_document_lookup_refuses_the_correction_instead_of_dropping_evi
         supersede_record(
             store, target.id, reason='load matters', winner=winner, winner_created=True, activate_winner=True,
             carry_citations=True, judge_documents=unavailable, now=NOW + timedelta(seconds=1),
+            expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
         )
     assert refused.value.retryable
     assert store.get(target.id).is_current and not store.get(winner.id).is_current
@@ -364,7 +376,9 @@ def test_an_unusable_citation_refuses_the_whole_correction_before_any_effect(sto
     events_before = len(store.list_events())
 
     with pytest.raises(CorrectionError, match='no replacement body'):
-        supersede_record(store, target.id, reason='wrong', citations=(CitationInput(winner.id),), now=NOW)
+        supersede_record(store, target.id, reason='wrong', citations=(CitationInput(winner.id),), now=NOW,
+            expected_revisions=reviewed_revisions(store, target.id),
+        )
     for kwargs in (
         {'citations': (CitationInput(mem_ref('missing')),)},
         {'citations': (CitationInput(winner.id),)},
@@ -374,6 +388,7 @@ def test_an_unusable_citation_refuses_the_whole_correction_before_any_effect(sto
             supersede_record(
                 store, target.id, reason='the measured value differs', winner=winner,
                 winner_created=True, activate_winner=True, now=NOW + timedelta(seconds=1), **kwargs,
+                expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
             )
     assert store.get(target.id).is_current and not store.get(winner.id).is_current
     assert len(store.list_events()) == events_before and store.get(winner.id).citations == []
@@ -389,6 +404,7 @@ def test_a_reused_winner_is_cited_only_inside_the_correction_and_revert_removes_
     correction = supersede_record(
         store, target.id, reason='ten was measured', winner=existing, winner_created=False,
         activate_winner=False, citations=(CitationInput(a.id), CitationInput(b.id)), now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id, winner=existing, winner_created=False),
     )
     reused = store.get(existing.id)
     assert reused.is_current and _targets(reused) == [a.id, b.id]
@@ -400,6 +416,7 @@ def test_a_reused_winner_is_cited_only_inside_the_correction_and_revert_removes_
     store.update_citations(
         existing.id, citations_revision=citations_revision_for(reused), add=(CitationInput(c.id),),
         now=NOW + timedelta(seconds=2),
+        memory_revision=store.observe(existing.id).memory_revision,
     )
     b_edge = next(e['edge_id'] for e in reused.citations if e['target_id'] == b.id)
 
@@ -423,10 +440,12 @@ def test_a_later_independent_reassertion_keeps_the_edge_through_revert(store) ->
     correction = supersede_record(
         store, target.id, reason='ten was measured', winner=existing, winner_created=False,
         activate_winner=False, citations=(CitationInput(b.id),), now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id, winner=existing, winner_created=False),
     )
     token = citations_revision_for(store.get(existing.id))
     reasserted = store.update_citations(
         existing.id, citations_revision=token, add=(CitationInput(b.id),), now=NOW + timedelta(seconds=2),
+        memory_revision=store.observe(existing.id).memory_revision,
     )
     assert reasserted['outcome'] == 'updated' and reasserted['added'] == [] and len(reasserted['reasserted']) == 1
 
@@ -454,6 +473,7 @@ def test_revert_removes_only_the_document_citations_its_correction_added(store) 
         store, target.id, reason='ten was measured', winner=existing, winner_created=False,
         activate_winner=False, citations=(CitationInput(sized), CitationInput(loaded)),
         corpus_resolver=corpus.get, now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id, winner=existing, winner_created=False),
     )
     added = next(entry['edge_id'] for entry in store.get(existing.id).citations if entry['target_id'] == loaded)
 
@@ -470,6 +490,7 @@ def test_revert_refuses_atomically_when_the_citation_history_does_not_replay(sto
     correction = supersede_record(
         store, target.id, reason='ten was measured', winner=existing, winner_created=False,
         activate_winner=False, citations=(CitationInput(b.id),), now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id, winner=existing, winner_created=False),
     )
     tampered = store.get(existing.id)
     tampered.citations_revision = 'f' * 32
@@ -491,6 +512,7 @@ def test_revert_without_introduced_citations_ignores_unrelated_citation_divergen
         store, target.id, reason='ten was measured', winner=existing, winner_created=False,
         activate_winner=False, citations=(CitationInput(evidence.id),) if reassert_existing else (),
         now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id, winner=existing, winner_created=False),
     )
     unrelated = store.get(existing.id)
     unrelated.citations_revision = 'f' * 32
@@ -511,6 +533,7 @@ def test_a_cycled_back_replacement_keeps_its_citations(store) -> None:
     correction = supersede_record(
         store, target.id, reason='ten was measured', winner=winner, winner_created=True,
         activate_winner=True, citations=(CitationInput(b.id),), now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
     )
 
     reverted = revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=2))
@@ -533,6 +556,7 @@ def test_a_merge_cites_its_winner_and_its_reason_and_revert_spares_a_bystander(s
         winner_created=False, activate_winner=False, model='claude-test',
         citations=(CitationInput(b.id),), reason_citations=(CitationInput(a.id, target_quote='evidence a'),),
         now=NOW + timedelta(seconds=1),
+        expected_revisions=reviewed_revisions(store, [first.id, second.id], winner=bystander, winner_created=False),
     )
 
     assert _targets(store.get(bystander.id)) == [a.id, b.id]
@@ -581,6 +605,7 @@ def test_a_correction_cannot_cite_the_record_it_retires(store) -> None:
         supersede_record(
             store, target.id, reason='the measured value differs', winner=winner,
             winner_created=True, activate_winner=True, citations=(CitationInput(target.id),), now=NOW,
+            expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
         )
     assert store.get(target.id).is_current and not store.get(winner.id).is_current
     assert len(store.list_events()) == events_before and store.get(winner.id).citations == []

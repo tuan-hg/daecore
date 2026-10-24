@@ -27,6 +27,7 @@ from daecore.memory.records.remember import RememberDisposition, RememberWriteRe
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now as _utc_now
 from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
 
@@ -196,7 +197,7 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
         authority=Authority.CANONICAL_STORE,
         effect=Effect.MUTATE,
     ):
-        supersede_record(store, target.id, reason="the interval changed")
+        supersede_record(store, target.id, reason="the interval changed", expected_revisions=reviewed_revisions(store, target.id))
     prepared = _prepared(
         prepare_memory_action(
             MemoryActionIntent.ANNOTATE,
@@ -215,6 +216,7 @@ def test_annotate_allows_superseded_historical_target(tmp_path: Path) -> None:
             store,
             prepared.target_memory_ids[0],
             content=prepared.content or "",
+            expected_revisions=reviewed_revisions(store, prepared.target_memory_ids[0]),
         )
 
     after = store.get(target.id)
@@ -256,6 +258,7 @@ def test_prepared_values_are_normalized_immutable_and_commit_exactly(
             store,
             prepared.target_memory_ids[0],
             content=prepared.content,
+            expected_revisions=reviewed_revisions(store, prepared.target_memory_ids[0]),
         )
     stored = store.get(target.id)
     assert stored is not None
@@ -369,6 +372,7 @@ def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path)
         merge_records(
             store,
             list(prepared.target_memory_ids),
+            expected_revisions=reviewed_revisions(store, prepared.target_memory_ids, winner=winner),
             reason=prepared.correction_reason or "",
             winner=winner,
         )
@@ -419,6 +423,10 @@ def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatc
     monkeypatch.setattr(memory, 'mutation_workspace', lambda _ctx: None)
     monkeypatch.setattr(action_preflight, 'prepare_memory_action', refuse)
 
+    if name in {'annotate_memory', 'supersede_memory'}:
+        arguments = {**arguments, 'memory_revision': 'mrv1_' + '0' * 64}
+    elif name == 'merge_memories':
+        arguments = {**arguments, 'memory_revisions': {identity: 'mrv1_' + '0' * 64 for identity in arguments['ids']}}
     result = inspect.unwrap(getattr(owner, name))(model='test-model', **arguments)
 
     assert calls == [(name, store)]
@@ -488,6 +496,7 @@ def test_imported_memory_admits_annotation_and_refuses_owned_rewrites(
         store,
         ready.target_memory_ids[0],
         content=ready.content,
+        expected_revisions=reviewed_revisions(store, ready.target_memory_ids[0]),
     )
     assert committed["target_id"] == imported.id
 

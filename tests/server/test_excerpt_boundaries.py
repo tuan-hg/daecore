@@ -17,6 +17,7 @@ from daecore.storage.index.text_match import (
     excerpt,
 )
 from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.memory_revisions import observation_fixture
 from tests._helpers.records import make_record
 
 
@@ -61,7 +62,7 @@ def test_recall_preserves_whole_words_between_punctuation():
 
 def test_neighbor_openings_use_whole_words_inside_the_rendered_byte_bound():
     body = 'boundary,' * 100
-    (neighbor,) = memory_neighbors([make_record(body, created_at=datetime(2026, 10, 21, tzinfo=UTC))])
+    (neighbor,) = memory_neighbors([observation_fixture(make_record(body, created_at=datetime(2026, 10, 21, tzinfo=UTC)))])
     assert neighbor['content'].rstrip(',').endswith('boundary')
     assert len(json.dumps(neighbor['content'], ensure_ascii=False).encode('utf-8')) - 2 <= 64
     assert neighbor['shortened'] is True
@@ -133,7 +134,7 @@ def test_a_character_whose_marks_exceed_the_bound_is_left_out_whole():
     assert bounded_prefix('árest', 1) == ''
     stacked = 'a' + '́' * 300 + ' and the rest of the body'
     assert bounded_prefix(stacked, 64, size=_utf8) == ''
-    (neighbor,) = memory_neighbors([make_record(stacked, created_at=datetime(2026, 10, 21, tzinfo=UTC))])
+    (neighbor,) = memory_neighbors([observation_fixture(make_record(stacked, created_at=datetime(2026, 10, 21, tzinfo=UTC)))])
     assert neighbor['content'] == '' and neighbor['shortened'] is True
     atom = {'excerpt': stacked, 'original_length': len(stacked), 'excerpt_exact': True}
     fit_excerpts([atom], 64)

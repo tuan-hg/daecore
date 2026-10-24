@@ -149,7 +149,7 @@ class IndexGraph:
             memory_selection=memory_selection,
         )
         self._citations = IndexCitationView(conn, self._scopes, history=request.history, roots=roots, documents=self._view)
-        self._records: dict[str, MemoryRecord | None] = {}
+        self._observations = {}
         self._documents: dict[str, _Document | None] = {}
         self._stored: dict[str, StoredDocument | None] = {}
         self._texts: dict[str, bytes | None] = {}
@@ -160,9 +160,10 @@ class IndexGraph:
     # -- what the reader may see -------------------------------------------
 
     def _record(self, memory_id: str) -> MemoryRecord | None:
-        if memory_id not in self._records:
-            self._records[memory_id] = self._store.get(memory_id)
-        return self._records[memory_id]
+        if memory_id not in self._observations:
+            self._observations[memory_id] = self._store.observe(memory_id)
+        observation = self._observations[memory_id]
+        return observation.record if observation is not None else None
 
     def _admit(self, record: MemoryRecord) -> bool:
         return record_is_consented(record, self._consent)
@@ -748,13 +749,15 @@ class IndexGraph:
             return None
         found = next(((owner, entry) for owner, entry in record_citations(record)
                       if entry['edge_id'] == link.detail.get('edge')), None)
-        return citation_repair(record, *found, status) if found is not None else None
+        return citation_repair(self._observations[record.id], *found, status) if found is not None else None
 
     def describe(self, item: str, kind: str) -> dict[str, Any]:
         """One item as the inspection view names it: its id and kind, for a
         document its file and heading, and for a current owned memory the
         ``citations_revision`` its citation repair needs."""
         shown: dict[str, Any] = {'id': item, 'kind': kind}
+        if kind == 'memory' and self._visible(item) is not None:
+            shown['memory_revision'] = self._observations[item].memory_revision
         if kind == 'memory' and item.startswith('mem_'):
             from daecore.memory.records.citations import citations_revision_for
 
@@ -779,6 +782,8 @@ class IndexGraph:
             shown['links'] = [_shown_link(link) for link in reached.links]
         if reached.kind == 'memory':
             record = self._record(reached.item)
+            if record is not None:
+                shown['memory_revision'] = self._observations[reached.item].memory_revision
             text, cut = excerpt(record.content if record is not None else '')
             if record is not None and not record.is_current:
                 shown['retired'] = True

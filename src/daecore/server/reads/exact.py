@@ -159,6 +159,7 @@ class RecordFacts:
     archived: bool = False
     invalid_at: str | None = None
     superseded_by: str | None = None
+    memory_revision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -243,17 +244,21 @@ def _fts_query(query: CompiledQuery) -> str:
     return ' OR '.join('(' + records_word_query(group, every=True) + ')' for group in query.candidate_groups)
 
 
-def _memory_match(row, *, creators, contract, labels_readable, now_text, matcher, query):
-    from daecore.memory.canonical.record_holds import decode_record
+def _memory_match(row, *, reader, creators, contract, labels_readable, now_text, matcher, query):
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.evidence_inspection import classification_state
     from daecore.memory.records.origin_rights import mirrored_header_length
     from daecore.memory.records.schema import revision_is_current
     from daecore.time_utils import format_time
 
     position = Position(str(row['recorded_key']), str(row['id']))
-    record, failure = decode_record(position.id, row['payload'])
-    if record is None:
+    try:
+        observation = reader.observe_record(position.id)
+    except MemoryStoreIntegrityError:
+        observation = None
+    if observation is None:
         return Omission(position, 'memory_record_unreadable')
+    record = observation.record
     body = unframed_text(record.content, mirrored_header_length(record))
     span = matcher.first_span(query, body) if query else None
     if query is not None and span is None:
@@ -279,6 +284,7 @@ def _memory_match(row, *, creators, contract, labels_readable, now_text, matcher
         lifecycle=lifecycle if owned else None, tier=tier if owned else None,
         invalid_at=format_time(record.invalid_at) if record.invalid_at else None,
         superseded_by=record.superseded_by,
+        memory_revision=observation.memory_revision,
     )
     return ExactMatch(position.id, position, body, span, facts)
 
@@ -404,13 +410,13 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
                     return _memory_rows(snapshot.reader, filters, consent=snapshot.policy['consent'],
                                         now_text=now_text, order=request.order,
                                         after=(position.sort_at, position.id) if position else None, limit=size,
-                                        include_payload=True, link_read=link_read, contract=snapshot.label_contract).fetchall()
+                                        link_read=link_read, contract=snapshot.label_contract).fetchall()
 
                 def memory_project(rows):
                     ids = [str(row['id']) for row in rows]
                     creators = read_creators(snapshot.reader, ids)
                     for row in rows:
-                        yield row, _memory_match(row, creators=creators, contract=snapshot.contract,
+                        yield row, _memory_match(row, reader=snapshot.reader, creators=creators, contract=snapshot.contract,
                                                   labels_readable=snapshot.labels_readable, now_text=now_text,
                                                   matcher=matcher, query=query)
 
@@ -793,8 +799,8 @@ class _Snapshot:
             self.degradations.append('memory_store_unavailable')
         # Annotation and attribution changes bind the record revision; labels
         # have their own revision and contract, including for corpus-only pages.
-        self.memory_revision = self.reader.record_revision() if self.reader and wants_memory else None
-        self.state = digest([index_state, self.memory_revision, self.contract, self.label_revision, self._access])
+        self.memory_store_revision = self.reader.record_revision() if self.reader and wants_memory else None
+        self.state = digest([index_state, self.memory_store_revision, self.contract, self.label_revision, self._access])
         self.index_revision = index_state[2] if index_state else None
         self._memory_backend = memory_backend if reads_store else None
         self._policy_snapshot = policy_snapshot
@@ -1450,7 +1456,7 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
             'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
                            'workspaces': list(selection.workspace_ids), 'filters': plain_filter(filters.public)},
             'unit': 'records',
-            'snapshot': {'memory_revision': snapshot.memory_revision, 'index_revision': snapshot.index_revision},
+            'snapshot': {'memory_store_revision': snapshot.memory_store_revision, 'index_revision': snapshot.index_revision},
             'complete': complete,
             'degradations': snapshot.degradations,
         }

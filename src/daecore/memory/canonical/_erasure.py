@@ -118,6 +118,9 @@ def scrub_references(conn, erased: set[str]):
                 'pending_winner_for = ?, invalid_at = ? WHERE id = ?',
                 (raw, *state, survivor_id),
             )
+            from daecore.memory.canonical._revisions import advance_record
+
+            advance_record(conn, survivor_id)
             conn.execute(
                 'UPDATE record_holds SET payload_sha256 = ? '
                 'WHERE record_id = ?',

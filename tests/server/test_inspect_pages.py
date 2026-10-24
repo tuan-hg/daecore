@@ -15,6 +15,7 @@ from daecore.memory.records.schema import MemoryEvent
 from daecore.storage.index import connections
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
 from tests._helpers.evidence_ids import shown
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import append_historical_events
 from tests._helpers.replies import rendered
 from tests.server.test_recall_support import served as served
@@ -114,7 +115,9 @@ def test_exact_document_lookup_admits_archives_and_ignores_search_scope(served):
 def _family(store, contents):
     winner = store.remember('The consolidated statement for inspection.').record
     targets = [store.remember(content).record for content in contents]
-    merge_records(store, [record.id for record in targets], winner=winner, reason='Consolidate related statements.')
+    merge_records(store, [record.id for record in targets], winner=winner, reason='Consolidate related statements.',
+        expected_revisions=reviewed_revisions(store, [record.id for record in targets], winner=winner),
+    )
     return winner, targets
 
 

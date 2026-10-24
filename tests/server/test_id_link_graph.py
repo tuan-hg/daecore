@@ -16,6 +16,7 @@ from daecore.server.reads.link_walks import ContinuationCache, PageLimits, WalkR
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.chunks import make_chunk, project_chunks
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import seed_exact_state, set_exact_record_state
 from tests._helpers.memory_store import store_config
 from tests._helpers.records import make_record, source_id_fixture
@@ -122,7 +123,7 @@ def test_retirement_requires_history_and_never_redirects_or_rewrites_a_mention(w
     target = store.remember('An earlier claim.').record
     source = store.remember(f'About {target.id}').record
     project(conn, source)
-    supersede_record(store, target.id, reason='No longer applies.')
+    supersede_record(store, target.id, reason='No longer applies.', expected_revisions=reviewed_revisions(store, target.id))
     current, _ = walk(conn, store, source.id, direction='outgoing', mentions=True)
     history, _ = walk(conn, store, source.id, direction='outgoing', mentions=True, history=True)
     assert set(current) == {source.id}

@@ -211,6 +211,7 @@ def _public_items(bundle: dict[str, Any]) -> list[dict[str, Any]]:
         reference = evidence_reference(atom)
         output.append({
             'reference': reference,
+            'memory_revision': atom.get('memory_revision'),
             'kind': evidence_kind(reference),
             'channel': (
                 'memory'
@@ -642,7 +643,7 @@ def _execute_search(
         ranking=ranking,
         channels=channels,
         selection=prefix.metadata(),
-        pending=[{'reference': item['memory_id'], 'excerpt': item['excerpt']}
+        pending=[{'reference': item['memory_id'], 'excerpt': item['excerpt'], 'memory_revision': item['memory_revision']}
                  for item in bundle['pending']],
         notices=notices,
     )

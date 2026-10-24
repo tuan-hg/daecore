@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 RETRIEVAL_REQUEST_SCHEMA_VERSION = 4
-RETRIEVAL_RESPONSE_SCHEMA_VERSION = 7
+RETRIEVAL_RESPONSE_SCHEMA_VERSION = 8
 
 RetrievalMode = Literal['search', 'inspect']
 
@@ -50,6 +50,7 @@ _RESPONSE_KEYS = frozenset({
     'retryable',
 })
 _ITEM_KEYS = frozenset({
+    'memory_revision',
     'reference', 'kind', 'channel', 'rank', 'score', 'score_kind', 'excerpt',
     'source', 'source_path', 'section_path', 'origin', 'lifecycle',
     'annotations', 'evidence', 'fused_rank', 'hybrid_rank',
@@ -150,6 +151,15 @@ def _validate_selection(selection: object, items: tuple[dict, ...]) -> None:
         raise RetrievalContractError('selection exceeds the candidate envelope')
 
 
+def _validate_memory_revision(value, *, field: str) -> None:
+    from daecore.memory.records.revisions import MemoryRevisionError, require_revision_token
+
+    try:
+        require_revision_token(value)
+    except MemoryRevisionError as exc:
+        raise RetrievalContractError(f'{field} lacks its observed memory state token') from exc
+
+
 def _validate_pending(pending: tuple[dict, ...]) -> None:
     from daecore.evidence_identity import EvidenceKind, parse_canonical
     from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
@@ -157,7 +167,8 @@ def _validate_pending(pending: tuple[dict, ...]) -> None:
     if len(pending) > 1:
         raise RetrievalContractError('only one pending write may accompany recall')
     for item in pending:
-        _exact_keys(item, frozenset({'reference', 'excerpt'}), field='pending write')
+        _exact_keys(item, frozenset({'reference', 'excerpt', 'memory_revision'}), field='pending write')
+        _validate_memory_revision(item['memory_revision'], field='pending write')
         try:
             identity = parse_canonical(item['reference'])
         except ValueError as exc:
@@ -197,6 +208,10 @@ def _validate_item(item: dict[str, Any]) -> None:
         raise RetrievalContractError(
             'retrieval item reference, kind, and channel do not agree'
         )
+    if channel == 'memory':
+        _validate_memory_revision(item.get('memory_revision'), field='retrieval memory item')
+    elif item.get('memory_revision') is not None:
+        raise RetrievalContractError('a corpus passage cannot have a memory state token')
     _integer(item.get('rank'), field='retrieval item rank', minimum=1)
     score = item.get('score')
     if score is not None and (
@@ -411,6 +426,7 @@ def _validate_inspection(inspection: dict[str, Any]) -> None:
     else:
         if not isinstance(inspection.get('record'), dict):
             raise RetrievalContractError('inspection record must be an object')
+        _validate_memory_revision(inspection['record'].get('memory_revision'), field='inspection record')
         if not isinstance(inspection.get('events'), dict):
             raise RetrievalContractError('inspection events must be an object')
 

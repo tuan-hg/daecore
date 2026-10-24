@@ -187,6 +187,7 @@ PUBLIC_MODULES = {
         'daecore.memory.records.metadata',
         'daecore.memory.records.origin_rights',
         'daecore.memory.records.remember',
+        'daecore.memory.records.revisions',
         'daecore.memory.records.schema',
         'daecore.memory.records.validation',
         'daecore.memory.reference',

@@ -17,6 +17,7 @@ like the rest of the native-import coverage.
 from __future__ import annotations
 
 import hashlib
+from contextlib import closing
 
 import pytest
 
@@ -25,6 +26,7 @@ from daecore.memory.native_import import (
     import_native_memory_sources,
 )
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.native_import import _config, _grant_consent, _in_file_order, _wire_home
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -63,7 +65,9 @@ class _Mirror:
 
         store = MemoryStore(self.config)
         try:
-            annotate_record(store, record_id, content=note, model=None, **kwargs)
+            annotate_record(store, record_id, content=note, model=None, **kwargs,
+                expected_revisions=reviewed_revisions(store, record_id),
+            )
         finally:
             store.close()
 
@@ -176,6 +180,8 @@ def test_an_edited_source_file_keeps_its_memory_and_its_note(mirror) -> None:
     """One real import, twice, over a file somebody edited in between."""
     (record,) = mirror.sync('Use Decimal for money.\n')
     mirror.annotate(record.id, 'Confirmed against the ledger.')
+    with closing(MemoryStore(mirror.config)) as store:
+        reviewed = store.observe(record.id)
 
     (same,) = mirror.sync('Use Decimal for money, never a binary float.\n')
 
@@ -186,6 +192,16 @@ def test_an_edited_source_file_keeps_its_memory_and_its_note(mirror) -> None:
     assert [note['content'] for note in same.metadata.get('annotations_stale', [])] == [
         'Confirmed against the ledger.'
     ]
+    from daecore.memory.correction import annotate_record
+    from daecore.memory.records.revisions import MemoryRevisionError
+
+    with closing(MemoryStore(mirror.config)) as store:
+        assert store.observe(record.id).memory_revision != reviewed.memory_revision
+        with pytest.raises(MemoryRevisionError) as refused:
+            annotate_record(store, record.id, content='An annotation based on the old source.',
+                            expected_revisions={record.id: reviewed.memory_revision})
+        assert refused.value.code == 'memory_changed'
+        assert store.get(record.id).to_dict() == same.to_dict()
 
 
 def test_a_heading_only_edit_keeps_the_note_active(mirror) -> None:

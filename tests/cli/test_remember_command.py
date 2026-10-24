@@ -132,7 +132,7 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     disposition, human_label, capsys,
 ) -> None:
     record = make_record('typed remember rendering', origin_subtype='cli')
-    result = RememberWriteResult(record, disposition)
+    result = RememberWriteResult(record, disposition, memory_revision='mrv1_' + '0' * 64)
 
     _render_human(result)
     human = capsys.readouterr().out
@@ -148,7 +148,7 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     assert payload['workspace_id'] is None
     assert payload['origin_subtype'] == 'cli'
     assert 'classification' not in payload and 'Classification' not in human
-    assert payload['schema_version'] == 3
+    assert payload['schema_version'] == 4
     assert payload['ok'] is True
     assert 'similar_memory_id' not in payload
 
@@ -156,7 +156,7 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
 def test_optional_similar_memory_hint_preserves_the_saved_identity(capsys) -> None:
     record = make_record('The newly saved body.')
     similar = make_record('An older, different body.')
-    result = RememberWriteResult(record, RememberDisposition.CREATED, similar_memory_id=similar.id)
+    result = RememberWriteResult(record, RememberDisposition.CREATED, memory_revision='mrv1_' + '0' * 64, similar_memory_id=similar.id)
     _render_human(result)
     human = capsys.readouterr().out
     command._render_success(result, json_mode=True)
@@ -181,7 +181,7 @@ def test_command_stamps_cli_provenance_and_returns_the_typed_result(
 
         def remember(self, content, **kwargs):
             calls.append((content, kwargs))
-            return RememberWriteResult(record, RememberDisposition.CREATED)
+            return RememberWriteResult(record, RememberDisposition.CREATED, memory_revision='mrv1_' + '0' * 64)
 
         def close(self):
             pass
@@ -368,7 +368,7 @@ def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys) 
             pass
 
         def remember(self, _content, **_kwargs):
-            return RememberWriteResult(record, RememberDisposition.CREATED)
+            return RememberWriteResult(record, RememberDisposition.CREATED, memory_revision='mrv1_' + '0' * 64)
 
         def close(self):
             raise ValueError('synthetic close failure')

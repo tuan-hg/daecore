@@ -25,6 +25,7 @@ from daecore.storage.index.document_writers import IndexedDocument, write_docume
 from tests._helpers.classification import FakeClassifier, label_owed, use_classifier
 from tests._helpers.document_targets import document_target
 from tests._helpers.memory_links import current_memory_links
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 from tests._helpers.serving_index import create_index
 
@@ -102,6 +103,7 @@ def test_a_citation_change_refreshes_the_links_without_projecting_the_text_again
     store.update_citations(
         record.id, citations_revision=citations_revision_for(record),
         add=(CitationInput(GUIDE_ID, target_quote='Run the installer twice.'),), corpus_resolver=_resolve,
+        memory_revision=store.observe(record.id).memory_revision,
     )
     assert [item.op for item in store.backend.pending_projection()] == ['links']
     drainer.drain_once()
@@ -117,7 +119,9 @@ def test_a_note_brings_its_links_and_a_memory_citation_moves_the_links_revision(
     cited = _remember(store, 'The installer is idempotent.')
     record = _remember(store, 'Installs run twice.')
     drainer.drain_once()
-    annotate_record(store, record.id, content='See [the guide](docs/guide.md).')
+    annotate_record(store, record.id, content='See [the guide](docs/guide.md).',
+        expected_revisions=reviewed_revisions(store, record.id),
+    )
     drainer.drain_once()
     current = store.get(record.id)
     with closing(connections.open_db(index)) as conn:
@@ -127,6 +131,7 @@ def test_a_note_brings_its_links_and_a_memory_citation_moves_the_links_revision(
     # A citation of another memory has no row of its own in the index.
     store.update_citations(
         record.id, citations_revision=citations_revision_for(current), add=(CitationInput(cited.id),),
+        memory_revision=store.observe(record.id).memory_revision,
     )
     drainer.drain_once()
     assert calls['links'] == [record.id, record.id]
@@ -168,13 +173,15 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
             )
 
     before = ranking_rows()
-    annotate_record(store, record.id, content='See [[Old guide]].')
+    annotate_record(store, record.id, content='See [[Old guide]].', expected_revisions=reviewed_revisions(store, record.id))
     (note,) = store.get(record.id).metadata['annotations']
     refresh = drainer.project_links
 
     def edit_after_read(old_record):
         edit_annotation(store, record.id, annotation_event_id=note['event_id'], annotation_revision=note['revision'],
-                        content='See [[New guide]].')
+                        content='See [[New guide]].',
+            expected_revisions=reviewed_revisions(store, record.id),
+        )
         refresh(old_record)
 
     drainer.project_links = edit_after_read
@@ -193,7 +200,9 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
         assert [link.target for link in links['body']] == ['ops/runbook.md']
         assert [link.target for link in links[note['event_id']]] == ['New guide']
     (edited,) = current.metadata['annotations']
-    withdraw_annotation(store, record.id, annotation_event_id=edited['event_id'], annotation_revision=edited['revision'])
+    withdraw_annotation(store, record.id, annotation_event_id=edited['event_id'], annotation_revision=edited['revision'],
+        expected_revisions=reviewed_revisions(store, record.id),
+    )
     assert drainer.drain_once() == 1
     with closing(connections.open_db_readonly(index)) as conn:
         assert set(stored_memory_links(conn, record.id)) == {'body'}
@@ -211,17 +220,22 @@ def test_canonical_link_revision_follows_committed_links_not_projection_or_label
     use_classifier(monkeypatch, classifier)
     assert label_owed(store, classifier=classifier) == 1
     assert store.backend.links_revision(()) == before
-    annotate_record(store, record.id, content='See [the guide](docs/guide.md).')
+    annotate_record(store, record.id, content='See [the guide](docs/guide.md).',
+        expected_revisions=reviewed_revisions(store, record.id),
+    )
     annotated = store.backend.links_revision(())
     assert annotated > before
     current = store.get(record.id)
     store.update_citations(
         record.id, citations_revision=citations_revision_for(current), add=(CitationInput(GUIDE_ID),),
         corpus_resolver=_resolve,
+        memory_revision=store.observe(record.id).memory_revision,
     )
     cited = store.backend.links_revision(())
     assert cited > annotated
-    supersede_record(store, record.id, reason='This claim has been withdrawn.')
+    supersede_record(store, record.id, reason='This claim has been withdrawn.',
+        expected_revisions=reviewed_revisions(store, record.id),
+    )
     assert store.backend.links_revision(()) > cited
 
 
@@ -238,7 +252,9 @@ def test_a_failed_canonical_write_rolls_back_its_link_revision(world, monkeypatc
         error=RuntimeError('event publication failed'))
     with pytest.raises(RuntimeError, match='event publication failed'):
         annotate_record(store, record.id, content='This note cannot commit.',
-                        citations=(CitationInput(GUIDE_ID),), corpus_resolver=_resolve)
+                        citations=(CitationInput(GUIDE_ID),), corpus_resolver=_resolve,
+            expected_revisions=reviewed_revisions(store, record.id),
+        )
     assert fault.matches == 1
     assert store.backend.links_revision(()) == before
     assert not (store.get(record.id).metadata or {}).get('annotations')
@@ -274,7 +290,9 @@ def test_link_attachment_refuses_only_visible_annotation_changes(world, imported
         scopes = ()
     with store.backend.query_snapshot() as reader:
         before = reader.links_revision(scopes)
-        annotate_record(store, record.id, content='A note saved between the two read snapshots.')
+        annotate_record(store, record.id, content='A note saved between the two read snapshots.',
+            expected_revisions=reviewed_revisions(store, record.id),
+        )
         assert (store.backend.links_revision(scopes) > before) is admitted
         with closing(connections.open_db_readonly(index, allow_wal=True)) as conn:
             conn.execute('BEGIN')

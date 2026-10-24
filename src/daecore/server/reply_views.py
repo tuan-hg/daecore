@@ -108,6 +108,8 @@ class _EvidenceView(TypedDict):
 
 
 class MemoryInspectionView(_EvidenceView, total=False):
+    memory_revision: str
+    memory_revisions: dict[str, str]
     created_by: dict[str, str]
     source_provider: str
     workspace: str
@@ -177,6 +179,7 @@ class DocumentPageView(DocumentInspectionView, total=False):
 
 class BrowseItemView(TypedDict, total=False):
     id: str
+    memory_revision: str
     recorded_at: str | None
     time_basis: str
     time_precision: str
@@ -329,7 +332,7 @@ def _events(section: dict, *, notes: list[dict], citations: list[dict]) -> dict:
 def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtras, calendar) -> dict:
     record = payload['record']
     owned = record['id'].startswith('mem_')
-    view = {**_non_null(record, ('id', 'content', 'created_at')),
+    view = {**_non_null(record, ('id', 'memory_revision', 'content', 'created_at')),
             **({'origin_workspaces': list(extras.origin_workspaces)} if extras.origin_workspaces else {}),
             'roles': inspection_roles(payload)}
     # Shown only when corrections carried an earlier claim than the record itself, and like the
@@ -363,6 +366,9 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     if citations:
         view['citations'] = [_citation(entry) for entry in citations]
     view.update(_non_null(record, ('citations_revision',)))
+    if 'bodies' in include and payload.get('memory_revisions'):
+        view['memory_revisions'] = {key: value for key, value in payload['memory_revisions'].items()
+                                    if key in payload.get('expanded_bodies', {})}
     annotations = payload.get('annotations') or {}
     active = annotations.get('active', [])
     if active:
@@ -524,7 +530,7 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
     # Whole bodies make the preview of each one redundant.
     previews = 'full_text' not in include
     for item in packet['items']:
-        shown = {key: item[key] for key in ('id', 'recorded_at', 'time_basis', 'roles') if key in item}
+        shown = {key: item[key] for key in ('id', 'memory_revision', 'recorded_at', 'time_basis', 'roles') if key in item}
         # An instant is the default precision; a date known only to the day says so.
         if item.get('time_precision') == 'day':
             shown['time_precision'] = 'day'

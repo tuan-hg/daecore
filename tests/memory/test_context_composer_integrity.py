@@ -11,6 +11,7 @@ from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES
 from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref, shown
+from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.recall_packet import packaged, rendered_size
 from tests._helpers.records import make_record
 
@@ -134,7 +135,7 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
     erased = {first, second} if state == 'whole-merge' else {first}
     assert scrub_record_fields(record, erased)
     context = composer.prepare_memory_context(
-        SimpleNamespace(), 'current memory', hits=[MemorySearchHit(record, 1., ['hybrid=1'])],
+        SimpleNamespace(), 'current memory', hits=[MemorySearchHit(record, 1., ['hybrid=1'], memory_revision=ABSENT_REVISION)],
     )
     packet = packaged(_bundle(context['items']))
     # A shown reference is a prefix of its canonical form, so neither appears.

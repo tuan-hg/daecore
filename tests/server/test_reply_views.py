@@ -38,6 +38,7 @@ from daecore.server.reply_views import (
 )
 from tests._helpers.evidence_ids import corp_ref, evt_ref, imp_ref, mem_ref
 from tests._helpers.labels import CONTRACT, label
+from tests._helpers.memory_revisions import observation_fixture
 from tests._helpers.records import make_record
 from tests.retrieval.test_roles import stamp
 
@@ -67,6 +68,7 @@ def memory_packet(first_recorded=None):
                                         'revision': note['revision'], 'client': 'Claude Code', 'model': None,
                                         'session': None}))
     store = SimpleNamespace(get=lambda reference: record if reference == record.id else None,
+                            observe=lambda reference: observation_fixture(record) if reference == record.id else None,
                             subject_events_for_record=lambda _: events, predecessors_of=lambda _: [],
                             facet_labels=lambda digests, *, contract: {input_digest(record.content): label('decision', posteriors=stamp(decision=1)['facet_posteriors'])})
     with pytest.MonkeyPatch.context() as patch:
@@ -115,6 +117,7 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(creator_client='Codex'))
     assert set(result) == {
         'tool', 'ok', 'outcome', 'duration_ms', 'notices', 'id', 'content', 'created_by', 'created_at',
+        'memory_revision',
         'tier', 'attention', 'roles', 'citations', 'citations_revision', 'notes', 'replaces', 'corrected', 'more',
     }
     assert result['content'] == 'The stored memory, in full.'
@@ -279,6 +282,7 @@ def test_body_count_uses_the_producers_resolved_lineage(expanded, successor_exis
     record = make_record('retired exact text', superseded_by=successor.id, invalid_at=_AT)
     present = {record.id: record, **({successor.id: successor} if successor_exists else {})}
     store = SimpleNamespace(subject_events_for_record=lambda _: [],
+                            observe=lambda reference: observation_fixture(present[reference]) if reference in present else None,
                             facet_labels=lambda digests, *, contract: {},
                             predecessors_of=lambda _: [], get=present.get)
     payload = inspect_evidence(record.id, store=store, include_bodies=expanded, now=_AT)

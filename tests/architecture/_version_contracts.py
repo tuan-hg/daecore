@@ -327,6 +327,8 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         test_owner='tests/server/test_capability_resource.py', rows={
             'src/daecore/agent_use/capabilities.py:CAPABILITY_RESOURCE_SCHEMA_VERSION':
                 'agent-use.capability-resource',
+            'src/daecore/agent_use/capabilities.py:TOOL_CONTRACT_VERSION':
+                'agent-use.tool-contract',
         },
     ),
     **_group(
@@ -630,6 +632,9 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
 
 
 NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
+    'src/daecore/memory/canonical/_revisions.py:_MAX_REVISION': 'per-record counter ceiling, not a format version',
+    'src/daecore/server/tools/_arguments.py:MemoryRevision': 'input type for an opaque reviewed-state token',
+    'src/daecore/server/tools/_arguments.py:ReplacementRevision': 'input type for an existing replacement token',
     'src/daecore/_version.py:__version__': 'package release identity',
     'src/daecore/assurance/events.py:_VERSION_FIELDS': 'field-name set',
     'src/daecore/assurance/events.py:_VERSION': 'validation regex',

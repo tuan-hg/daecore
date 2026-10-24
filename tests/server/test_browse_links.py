@@ -30,6 +30,7 @@ from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown, stored
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record, source_id_fixture
 from tests._helpers.replies import shown_packet
@@ -195,7 +196,9 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     def add_citation():
         with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
             annotate_record(served.store, memory, content='New support.',
-                            citations=(CitationInput(document_id(WS, 'docs/guide.md')),), corpus_resolver=_resolve)
+                            citations=(CitationInput(document_id(WS, 'docs/guide.md')),), corpus_resolver=_resolve,
+                expected_revisions=reviewed_revisions(served.store, memory),
+            )
 
     def racing(reader, connection, **kwargs):
         nonlocal changed
@@ -242,14 +245,18 @@ def graph(served):
     ids.prose = _remember(served, 'The steps live in docs/guide.md for now.')
     ids.noted = _remember(served, 'Installs are checked by hand.')
     annotate_record(served.store, ids.noted, content='The guide says so.', corpus_resolver=_resolve,
-                    citations=(CitationInput(document_id(WS, 'docs/guide.md'), target_quote=QUOTES['docs/guide.md']),))
+                    citations=(CitationInput(document_id(WS, 'docs/guide.md'), target_quote=QUOTES['docs/guide.md']),),
+        expected_revisions=reviewed_revisions(served.store, ids.noted),
+    )
     _project(served, ids.noted)
     ids.plain = _remember(served, 'Nothing links from here.')
     ids.cites_memory = _remember(served, 'The plain note stands.', ids.plain)
     ids.old = _remember(served, 'The port is 3001.')
     ids.cites_old = _remember(served, 'Deploys use the old port.', ids.old)
     ids.new = _remember(served, 'The port is 3000.')
-    supersede_record(served.store, ids.old, reason='The port moved.', winner=served.store.get(ids.new))
+    supersede_record(served.store, ids.old, reason='The port moved.', winner=served.store.get(ids.new),
+        expected_revisions=reviewed_revisions(served.store, [ids.old, ids.new]),
+    )
     with closing(connections.open_db(served.base)) as conn:
         delete_document(conn, WS, 'docs/notes.md')
         delete_document(conn, WS, 'docs/moving.md')
@@ -292,16 +299,21 @@ def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served)
 
     cited = _remember(served, 'The guide supports this.', (WS, 'docs/guide.md'))
     noted = _remember(served, 'This memory has a local note.')
-    annotate_record(served.store, noted, content='Read [the guide](docs/guide.md).')
+    annotate_record(served.store, noted, content='Read [the guide](docs/guide.md).',
+        expected_revisions=reviewed_revisions(served.store, noted),
+    )
     _project(served, noted)
     assert _listed(served, {'type': 'cites', 'status': 'current'}) == {cited}
     assert _listed(served, {'type': 'links_to'}) == {noted}
     record = served.store.get(cited)
     served.store.update_citations(cited, citations_revision=citations_revision_for(record),
+                                 memory_revision=served.store.observe(cited).memory_revision,
                                  remove=(record.citations[0]['edge_id'],))
     note = served.store.get(noted).metadata['annotations'][0]
     edit_annotation(served.store, noted, annotation_event_id=note['event_id'], annotation_revision=note['revision'],
-                    content='The note no longer links anywhere.')
+                    content='The note no longer links anywhere.',
+        expected_revisions=reviewed_revisions(served.store, noted),
+    )
     assert _listed(served, {'type': 'cites', 'status': 'current'}) == set()
     assert _listed(served, {'type': 'links_to'}) == set()
     assert _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=['links'])['links']['written']['resolved'] == 0
@@ -318,6 +330,7 @@ def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(serve
     before = served.store.get(cited).citations[0]['edge_id']
     served.store.update_citations(
         cited, citations_revision=citations_revision_for(served.store.get(cited)),
+        memory_revision=served.store.observe(cited).memory_revision,
         add=(CitationInput(document_id(WS, path), target_quote=QUOTES[path]),),
         corpus_resolver=lambda reference: document_target(
             reference, revised, scope=WS, path=path,
@@ -350,7 +363,9 @@ def test_incoming_id_mentions_filter_before_paging_and_ignore_stale_source_revis
     source = _remember(served, f'The installer points to {target[:12]}.')
     assert _listed(served, {'type': 'links_to', 'direction': 'in'}) == {target}
     assert _listed(served, {'type': 'links_to', 'direction': 'out'}) == {source}
-    supersede_record(served.store, source, reason='No longer needed.')
+    supersede_record(served.store, source, reason='No longer needed.',
+        expected_revisions=reviewed_revisions(served.store, source),
+    )
     # No projection drain: canonical visibility must win over the old derived edge.
     assert _listed(served, {'type': 'links_to', 'direction': 'in'}) == set()
 
@@ -402,7 +417,9 @@ def test_stats_include_local_annotation_links_on_consented_imported_memories(ser
     record = make_record('An imported deployment observation.', origin=Origin.IMPORTED,
                          metadata={'_daecore_source_id': consent[source.consent_key]['source_id']})
     set_exact_record_state(served.store, [record])
-    annotate_record(served.store, record.id, content='Read [the guide](docs/guide.md).')
+    annotate_record(served.store, record.id, content='Read [the guide](docs/guide.md).',
+        expected_revisions=reviewed_revisions(served.store, record.id),
+    )
     _project(served, record.id, consent=consent)
     assert _listed(served, {'type': 'links_to'}) == {record.id}
     packet = _call(served.stats, filters={'id_prefix': ['imp_']}, workspaces='all', include=['links'])

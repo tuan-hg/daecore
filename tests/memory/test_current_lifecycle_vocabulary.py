@@ -9,6 +9,7 @@ from daecore.memory.correction import annotate_record
 from daecore.memory.records.lifecycle import Attention
 from daecore.memory.records.validation import RecordValidationError, validate_record
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 from tests._helpers.records import make_record
 
@@ -32,6 +33,7 @@ def test_annotation_changes_neither_lifecycle_nor_the_labeled_text(tmp_path) -> 
         record.id,
         content='Verified against the source.',
         now=NOW,
+        expected_revisions=reviewed_revisions(store, record.id),
     )
     annotated = store.get(record.id)
 

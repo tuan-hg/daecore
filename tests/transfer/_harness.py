@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from tests._helpers.memory_revisions import reviewed_revisions
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / 'src'
 SENDER_SCRIPT = Path(__file__).with_name('_sender_process.py')
@@ -610,6 +612,7 @@ class TransferHomes:
                     annotate_record(
                         store, record_id, content='Context from the attributed session.',
                         runtime=client, model=model, session=session,
+                        expected_revisions=reviewed_revisions(store, record_id),
                     )
             finally:
                 store.close()
@@ -792,6 +795,7 @@ class TransferHomes:
                         store, record_id, content=note, runtime='test-runtime',
                         citations=tuple(CitationInput(ref) for ref in cites or []),
                         corpus_resolver=corpus,
+                        expected_revisions=reviewed_revisions(store, record_id),
                     )
             finally:
                 store.close()
@@ -817,10 +821,12 @@ class TransferHomes:
                         return withdraw_annotation(
                             store, record_id, annotation_event_id=event_id,
                             annotation_revision=revision, runtime='test-runtime',
+                            expected_revisions=reviewed_revisions(store, record_id),
                         )
                     return edit_annotation(
                         store, record_id, annotation_event_id=event_id,
                         annotation_revision=revision, content=content, runtime='test-runtime',
+                        expected_revisions=reviewed_revisions(store, record_id),
                     )
             finally:
                 store.close()
@@ -884,6 +890,7 @@ class TransferHomes:
                         activate_winner=True,
                         runtime='test-runtime',
                         reason_citations=reason_citations,
+                        expected_revisions=reviewed_revisions(store, record_id, winner=winner, winner_created=True),
                     )
                     return winner.id
             finally:
@@ -1349,12 +1356,14 @@ class TransferHomes:
                         records[item.id] = item
                     elif kind == 'event':
                         events.append(item)
+                revisions = {record_id: store.observe(record_id).memory_revision for record_id in records}
             finally:
                 store.close()
         return {
             'provisioned': True,
             'records': records,
             'event_list': events,
+            'memory_revisions': revisions,
             'events': meta.get('event_count'),
         }
 

@@ -27,6 +27,7 @@ from daecore.memory.native_import import (
 )
 from daecore.memory.native_providers import SOURCE_CLAUDE, SOURCE_CODEX
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.native_import import (
     _claude_project_dir_name,
     _config,
@@ -323,6 +324,7 @@ def test_positive_file_removal_keeps_old_annotations_historical_after_restoratio
         store,
         record.id,
         content='operator verified this note',
+        expected_revisions=reviewed_revisions(store, record.id),
     )
     source_file.unlink()
     missing = discover_native_memory_sources(fake_home, include_empty=True)[0]
@@ -378,6 +380,7 @@ def test_missing_source_directory_is_transient_and_preserves_annotations(
         store,
         record.id,
         content='used while implementing the mirror safety contract',
+        expected_revisions=reviewed_revisions(store, record.id),
     )
     source_file.unlink()
     codex_memory.rmdir()
@@ -694,7 +697,9 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         _revoke_consent(source)
 
         assert search_memory(store, 'revoked native evidence', limit=None) == []
-        prefetched = [MemorySearchHit(record=record, score=1.0, reasons=['hybrid=1'])]
+        prefetched = [MemorySearchHit(record=record, score=1.0, reasons=['hybrid=1'],
+            memory_revision=store.observe(record.id).memory_revision,
+        )]
         context = prepare_memory_context(
             store,
             'revoked native evidence',
@@ -716,6 +721,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
                 store,
                 record.id,
                 content='must also fail at the commit boundary',
+                expected_revisions=reviewed_revisions(store, record.id),
             )
         with pytest.raises(StaleEvidenceReference, match='disconnected native source'):
             inspect_evidence(record.id, store=store)
@@ -1074,11 +1080,13 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     annotate_record(
         store, citing.id, content='Checked against the mirror.',
         citations=(CitationInput(imported.id),),
+        expected_revisions=reviewed_revisions(store, citing.id),
     )
     stale = store.remember('The old interval was five seconds.').record
     supersede_record(
         store, stale.id, reason='corrected against the host note',
         reason_citations=(CitationInput(imported.id, source_quote='corrected'),),
+        expected_revisions=reviewed_revisions(store, stale.id),
     )
     assert store.get(citing.id).citations and store.get(citing.id).metadata['annotations'][0]['citations']
     store.close()

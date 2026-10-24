@@ -20,6 +20,7 @@ from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -461,6 +462,7 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
 
     stored = tool.store.get(record.id)
     assert page['of'] == {'id': shown(record.id), 'kind': 'memory',
+                          'memory_revision': tool.store.observe(record.id).memory_revision,
                           'citations_revision': citations_revision_for(stored)}
     assert page['continuation'] is None
     rows = {(row['type'], row.get('item'), row.get('status'), row.get('reason')) for row in page['items']}
@@ -479,6 +481,7 @@ def test_inspection_lists_every_link_around_an_item_followed_or_not(tool):
     repaired = shown_packet(tool.update_citations(
         id=page['of']['id'], citations_revision=page['of']['citations_revision'], model='test-model',
         remove=[stale['edge_id']],
+        memory_revision=page['of']['memory_revision'],
     ))
     assert repaired['ok'], repaired
     assert [entry['target_id'] for entry in tool.store.get(record.id).citations] == [GUIDE_ID]
@@ -596,7 +599,9 @@ def test_a_walk_resolves_short_ids_and_explains_retired_or_ambiguous_roots(tool)
         assert packet['ok'] and packet['root'] == shown(memory), packet
     # A retired memory still resolves, so the refusal names the real remedy.
     retired = tool.store.remember('A claim that was later retired.').record
-    supersede_record(tool.store, retired.id, reason='Retired for the test.')
+    supersede_record(tool.store, retired.id, reason='Retired for the test.',
+        expected_revisions=reviewed_revisions(tool.store, retired.id),
+    )
     refused = _packet(tool, root=retired.id[:20])
     assert (refused['code'], refused['action']) == ('retired', 'call explore_link again with history=true')
     historical = _packet(tool, root=retired.id[:20], history=True)

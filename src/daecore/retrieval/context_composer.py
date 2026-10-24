@@ -108,6 +108,8 @@ def _memory_item(
     now,
 ) -> dict[str, Any]:
     record = hit.record
+    if hit.memory_revision is None:
+        raise ValueError('a served memory hit must carry its observed memory revision')
     score_kind = _hit_score_kind(hit)
     lifecycle = _lifecycle_payload(record, now=now)
     recorded_at, time_basis = recorded_time(record.origin, record.created_at, record.metadata)
@@ -115,6 +117,7 @@ def _memory_item(
         'channel': 'generated_memory',
         'kind': 'owned_memory' if record.is_owned else 'source_projection',
         'memory_id': record.id,
+        'memory_revision': hit.memory_revision,
         'workspace_id': record.workspace_id,
         'revision_identity': record.correction_revision_identity,
         'incarnation_id': record.incarnation_id,
@@ -193,15 +196,17 @@ def prepare_memory_context(
 
     ranking_pipeline = 'memory_hybrid' if hits is not None else 'memory_unavailable'
     pending_ids: set[str] = set()
-    pending_reader = getattr(store, 'pending_projection_records', None)
+    pending_reader = getattr(store, 'pending_projection_observations', None)
     if callable(pending_reader):
         seen_ids = {hit.record.id for hit in raw_hits}
         # Newest first, so the request's eligibility applies before the one-item choice;
         # a chosen write the ranking already holds leaves the sidecar empty.
-        for record in reversed(pending_reader(limit=PENDING_SCAN)):
+        for observation in reversed(pending_reader(limit=PENDING_SCAN)):
+            record = observation.record
             if pending_admits is not None and not pending_admits(record):
                 continue
-            hit = None if record.id in seen_ids else score_memory(record, query, consent=consent_for(record))
+            hit = None if record.id in seen_ids else score_memory(
+                record, query, consent=consent_for(record), memory_revision=observation.memory_revision)
             if hit is not None:
                 raw_hits.append(hit)
                 pending_ids.add(record.id)

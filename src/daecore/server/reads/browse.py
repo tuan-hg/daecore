@@ -82,6 +82,7 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
             if facts.archived:
                 item['archived'] = True
         else:
+            item['memory_revision'] = facts.memory_revision
             creator = facts.created_by
             item['created_by'] = {'client': creator.client if creator else None,
                                   'model': creator.model if creator else None}

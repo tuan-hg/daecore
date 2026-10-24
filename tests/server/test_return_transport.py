@@ -153,10 +153,12 @@ registry = install_registry(AttachmentRegistry())
 registry.install_attach_token('test-token')
 body = 'the exact visible evidence: café\u2028next line'
 bundle = {'query':'which gate?', 'items':[{'memory_id':record.id, 'kind':'owned_memory',
+    'memory_revision':store.observe(record.id).memory_revision,
     'revision_identity':record.correction_revision_identity, 'incarnation_id':record.incarnation_id}]}
 bundle['items'][0].update(channel='generated_memory', excerpt=body, excerpt_exact=True,
     original_length=len(body), selection_confident=True, usefulness_probability=0.9)
 bundle['items'].append(dict(bundle['items'][0], memory_id=weak_record.id,
+    memory_revision=store.observe(weak_record.id).memory_revision,
     revision_identity=weak_record.correction_revision_identity, incarnation_id=weak_record.incarnation_id,
     selection_confident=False, usefulness_probability=0.2))
 bundle['selection'] = {'policy':'relevance-threshold', 'status':'confident', 'depth':2,
@@ -175,7 +177,8 @@ app_server.remove_tool('recall')
 @app_server.tool(name='recall', structured_output=False)
 def controlled_recall(ctx: Context) -> ToolPacket:
     result = PendingToolResult({**envelope('recall', outcome='served', duration_ms=0.0),
-                          'items': [{'id': record.id, 'content': body}]})
+                          'items': [{'id': record.id, 'content': body,
+                                     'memory_revision': bundle['items'][0]['memory_revision']}]})
     response_write.prepare_return(result, bundle=bundle, request=ctx.request_context.request,
         request_id=ctx.request_context.request_id, requester='probe', retrieval_identity='test-ranking', eligible=True)
     return result.serialize(__import__('time').perf_counter())
@@ -224,6 +227,7 @@ async def drive(*, fail=False):
         else:
             answer=RetrievalResponse.from_payload(json.loads(wire))
             assert answer.ok and answer.items[0]['excerpt']==body
+            assert answer.items[0]['memory_revision']==bundle['items'][0]['memory_revision']
 
 async def main():
     requests, results=asyncio.Queue(),asyncio.Queue()
@@ -246,6 +250,7 @@ assert conn.execute('SELECT count(*) FROM query_result_links WHERE lifecycle_cre
 assert conn.execute("SELECT count(*) FROM events WHERE event_type='returned'").fetchone()[0]==1
 assert store.get(record.id).dormancy_basis_event_type=='returned'
 assert store.get(weak_record.id).dormancy_basis_event_type=='created'
+assert store.observe(record.id).memory_revision==bundle['items'][0]['memory_revision']
 close_serving()
 store.close()
 print('http-return-ok')

@@ -11,13 +11,15 @@ We conservatively count the complete published schema, including fields a
 host might remove. These are size checks, not proof of what an installed
 host displays.
 
-Five tools also meet strict tool mode on both providers, checked against
-their documentation on 2026-10-21. OpenAI requires every property of every
+The selected tools also meet strict tool mode on both providers. OpenAI requires every property of every
 object listed as required and closed, with null marking an optional value,
 and refuses keywords such as `uniqueItems` and `minProperties`. Anthropic
 refuses numeric and length bounds, `minItems` above 1 and open objects, and
 caps one request's strict schemas at 20 tools, 24 optional parameters and
-16 parameters typed by `anyOf` or a type list.
+16 parameters typed by `anyOf` or a type list (checked 2026-10-23 at
+https://platform.claude.com/docs/en/build-with-claude/structured-outputs#schema-complexity-limits).
+Inspection keeps ordinary validated inputs so its optional reviewed-state
+guard does not consume the critical tools' combined strict-schema allowance.
 """
 from __future__ import annotations
 

@@ -11,6 +11,7 @@ from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 from tests._helpers.evidence_ids import corp_ref, shown, stored
+from tests._helpers.memory_revisions import tool_revision_arguments
 from tests._helpers.replies import shown_packet
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -59,6 +60,7 @@ def test_citations_do_not_copy_retained_text_from_an_ineligible_workspace(correc
     allowed = shown_packet(correction.annotate_memory(
         target.id, 'This citation is allowed while its workspace serves.', model='claude-test',
         citations=[citation],
+        **tool_revision_arguments(target.id),
     ))
     assert allowed['ok'] is True
     registry = load_registry()
@@ -73,6 +75,7 @@ def test_citations_do_not_copy_retained_text_from_an_ineligible_workspace(correc
     result = shown_packet(correction.annotate_memory(
         target.id, 'A note referencing a disabled source.', model='claude-test',
         citations=[citation],
+        **tool_revision_arguments(target.id),
     ))
     assert result['ok'] is False and result['code'] == 'citation_target_unavailable'
     assert store.get(target.id).to_dict() == before
@@ -82,7 +85,9 @@ def test_an_absent_reference_never_schedules_an_index_build(correction_store, mo
     serving, store, target = correction_store
     builds = []
     monkeypatch.setattr(serving.index_rebuilds, 'rebuild', lambda: builds.append(True))
-    result = shown_packet(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': corp_ref('missing')}]))
+    result = shown_packet(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': corp_ref('missing')}],
+        **tool_revision_arguments(target.id),
+    ))
     serving.close()
     assert not builds, 'validating an exact reference started a full index build'
     assert result['ok'] is False and result['code'] == 'citation_lookup_failed'
@@ -138,6 +143,7 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
     result = shown_packet(correction.annotate_memory(
         target.id, 'A note with several sources.', model='claude-test',
         citations=[{'target_id': ref} for ref in [*refs, refs[0]]],
+        **tool_revision_arguments(target.id),
     ))
     assert result['ok'] is True
     assert len(snapshots) == 1
@@ -178,6 +184,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
     def annotate(content, citations):
         return shown_packet(correction.annotate_memory(
             target.id, content, model='claude-test', citations=citations,
+            **tool_revision_arguments(target.id),
         ))
 
     assert annotate('The guide and its records.', [
@@ -275,7 +282,9 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         return value
 
     monkeypatch.setattr(reference_module, 'resolve_evidence_reference', flip_between_reads)
-    result = shown_packet(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': reference}]))
+    result = shown_packet(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': reference}],
+        **tool_revision_arguments(target.id),
+    ))
     assert len(calls) >= 2, 'the retired reader was not retried'
     assert result['ok'] is retained
     if retained:
@@ -315,6 +324,7 @@ def test_a_replacement_carries_a_document_citation_as_it_was_made(correction_sto
     result = shown_packet(correction.supersede_memory(
         id=target.id, correction_reason='Load matters.', model='claude-test',
         new_content='The pool size is ten under load.',
+        **tool_revision_arguments(target.id, 'The pool size is ten under load.'),
     ))
 
     assert result['ok'] is True and result['citations_carried'] == [shown(pool)], result
@@ -341,6 +351,7 @@ def test_an_unreadable_index_refuses_a_carrying_correction_as_retryable(correcti
     replacement = 'The pool size is ten under load.'
     result = shown_packet(correction.supersede_memory(
         id=target.id, correction_reason='Load matters.', model='claude-test', new_content=replacement,
+        **tool_revision_arguments(target.id, replacement),
     ))
 
     assert (result['ok'], result['code'], result['retryable']) == (False, 'citation_lookup_failed', True)

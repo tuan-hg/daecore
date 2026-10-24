@@ -97,7 +97,9 @@ def test_prepare_memory_context_is_global_across_attributions(tmp_path):
     context = prepare_memory_context(
         store,
         'zebra fact',
-        hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1']) for record in store.list_records(include_inactive=True)],
+        hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
+            memory_revision=store.observe(record.id).memory_revision,
+        ) for record in store.list_records(include_inactive=True)],
     )
     ids = {item['memory_id'] for item in context['items']}
     assert ids == {
@@ -114,7 +116,9 @@ def test_workspace_filter_argument_is_retired(tmp_path):
         prepare_memory_context(
             store,
             'zebra fact',
-            hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1']) for record in store.list_records(include_inactive=True)],
+            hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
+                memory_revision=store.observe(record.id).memory_revision,
+            ) for record in store.list_records(include_inactive=True)],
             workspace_filter=frozenset({'ws-a', None}),
         )
 
@@ -143,7 +147,9 @@ def test_recall_lists_the_workspaces_that_saved_a_memory_only_when_several_did(t
     context = prepare_memory_context(
         store,
         'zebra fact',
-        hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1']) for record in store.list_records(include_inactive=True)],
+        hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
+            memory_revision=store.observe(record.id).memory_revision,
+        ) for record in store.list_records(include_inactive=True)],
     )
     assert {item['memory_id']: item['origin_workspace_ids'] for item in context['items']} == {
         memory_id('zebra shared fact'): ['ws-a', 'ws-b'],

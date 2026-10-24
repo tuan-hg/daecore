@@ -57,14 +57,17 @@ class _SnapshotStore:
     def get(self, record_id):
         return self.backend.get_record(record_id)
 
+    def observe(self, record_id):
+        return self.backend.observe_record(record_id)
+
     def predecessors_of(self, record_id):
         return self.backend.predecessors_of(record_id)
 
     def subject_events_for_record(self, record_id):
         return self.backend.subject_events_for_record(record_id)
 
-    def pending_projection_records(self, **options):
-        return self.backend.pending_projection_records(**options)
+    def pending_projection_observations(self, **options):
+        return self.backend.pending_projection_observations(**options)
 
     def delivered_queries_for(self, record_id, **options):
         return self.backend.query_occurrences_for_record(record_id, **options)

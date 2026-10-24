@@ -56,7 +56,9 @@ def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(
         memory_context = prepare_memory_context(
             store,
             'CUDA reranker CPU allowance',
-            hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1']) for record in store.list_records(include_inactive=True)],
+            hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
+                memory_revision=store.observe(record.id).memory_revision,
+            ) for record in store.list_records(include_inactive=True)],
             now=now,
         )
         [item] = memory_context['items']

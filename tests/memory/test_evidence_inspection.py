@@ -15,6 +15,7 @@ from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.labels import CONTRACT, label, remember_labeled
+from tests._helpers.memory_revisions import observation_fixture, reviewed_revisions
 from tests._helpers.memory_state import append_historical_events, set_exact_record_state
 from tests._helpers.records import make_record
 
@@ -178,6 +179,7 @@ def test_delivered_query_history_discloses_its_bounded_tail():
     record = make_record('retained query history')
     store = SimpleNamespace(
         get=lambda _id: record,
+        observe=lambda _id: observation_fixture(record),
         facet_labels=lambda digests, *, contract: {},
         subject_events_for_record=lambda _id: [],
         predecessors_of=lambda _id: [],
@@ -206,6 +208,7 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
         reason='corrected by test',
         winner=winner,
         runtime='operator',
+        expected_revisions=reviewed_revisions(store, original.id, winner=winner),
     )
     assert result['mode'] == 'replace'
 
@@ -229,7 +232,9 @@ def test_inspection_is_read_only(tmp_path, canonical_store_authority):
 
     store = MemoryStore(_config(tmp_path))
     record = _remember_typed(store, 'read only proof', ['constraint'])
-    annotate_record(store, record.id, content='A separate note.', runtime='test')
+    annotate_record(store, record.id, content='A separate note.', runtime='test',
+        expected_revisions=reviewed_revisions(store, record.id),
+    )
     before = store.get(record.id).to_dict()
     events_before = len(store.list_events())
 

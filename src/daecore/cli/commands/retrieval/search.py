@@ -9,7 +9,7 @@ from daecore.cli import data
 
 # ``search --json`` is the daemon's retrieval response with its times in local time, so it carries its
 # own version, not the protocol's.
-SEARCH_JSON_SCHEMA_VERSION = 8
+SEARCH_JSON_SCHEMA_VERSION = 9
 # The times an inspection shows locally, a passage's dates included; a date known only to the day names no
 # offset and stays as written.
 INSPECTION_TIMES = (

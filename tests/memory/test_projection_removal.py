@@ -17,6 +17,7 @@ from daecore.paths import home
 from daecore.server.lifecycle import ServingContext
 from daecore.storage.index import connections, metadata, model_policy
 from tests._helpers.execution_profile import stamp_active_embedding_execution
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.operation_authority import offline_store_operation
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests._helpers.serving_index import config_for_index, create_index
@@ -60,7 +61,9 @@ def _pending_record(store, config, kind, projected):
     if kind == 'retired':
         # Retiring before publication produces a real retired upsert.
         supersede_record(store, record.id, reason='The rule no longer applies.',
-                         now=record.created_at + timedelta(seconds=1))
+                         now=record.created_at + timedelta(seconds=1),
+            expected_revisions=reviewed_revisions(store, record.id),
+        )
         record = store.get(record.id)
         assert not record.is_current
     pending, = store.backend.pending_projection()

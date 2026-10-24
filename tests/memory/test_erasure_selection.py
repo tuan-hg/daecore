@@ -22,6 +22,7 @@ from daecore.memory.store import MemoryStore
 from daecore.server.reads.browse import browse_request
 from daecore.server.reads.exact import fetch_stats, read_exact_page
 from daecore.server.scoping import CorpusWorkspaceSelection
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.records import commit_test_records, make_record
 
 pytestmark = pytest.mark.usefixtures('frozen_forget_clock', 'forget_executor_authority')
@@ -59,10 +60,16 @@ def test_filters_agree_with_browse_and_statistics_without_an_index(population, f
     store.backend.commit_record_events(list(records.values()), events)
     from daecore.memory.correction import annotate_record
 
-    annotate_record(store, records['b'].id, content='Matched note.', runtime='cursor', model='Example Model', now=_NOW)
+    annotate_record(store, records['b'].id, content='Matched note.', runtime='cursor', model='Example Model', now=_NOW,
+        expected_revisions=reviewed_revisions(store, records['b'].id),
+    )
     # Different events must not combine into one contributor match.
-    annotate_record(store, records['a'].id, content='One contributor.', runtime='cursor', model='different', now=_NOW)
-    annotate_record(store, records['a'].id, content='Another contributor.', runtime='other', model='Example Model', now=_NOW)
+    annotate_record(store, records['a'].id, content='One contributor.', runtime='cursor', model='different', now=_NOW,
+        expected_revisions=reviewed_revisions(store, records['a'].id),
+    )
+    annotate_record(store, records['a'].id, content='Another contributor.', runtime='other', model='Example Model', now=_NOW,
+        expected_revisions=reviewed_revisions(store, records['a'].id),
+    )
     compiled = compile_filters({'id_prefix': ['mem_'], **filters}, resolve_workspace=lambda value: value)
     deps = dict(searcher=None, memory_backend=store.backend, selection=CorpusWorkspaceSelection.pinned(),
                 policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})

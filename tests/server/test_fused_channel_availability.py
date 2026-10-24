@@ -15,6 +15,7 @@ import pytest
 import daecore.server.reads.recall as server_search_corpus
 import daecore.server.reads.recall as server_search_recall
 from daecore.server.lifecycle import get_context as serving_context
+from tests._helpers.memory_revisions import observation_fixture
 from tests._helpers.search_membership import membership_connection, memory_store_stub
 
 
@@ -201,7 +202,7 @@ def test_memory_hydration_carries_the_query_snapshot_record_and_rank(monkeypatch
     snapshot_record = SimpleNamespace(id='m-live', content='ranked exact text')
     stub = fused_boundary(memory_rowids={7}, ranked={})
     ranked = FusedSearchResults({'memory': [{'memory_id': 'm-live', 'score': .8, 'hybrid_rank': 2}]})
-    ranked.memory_records = {'m-live': snapshot_record}
+    ranked.memory_observations = {'m-live': observation_fixture(snapshot_record)}
     store = memory_store_stub()
     reads = []
 

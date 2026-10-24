@@ -15,6 +15,7 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref, mem_ref
+from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.memory_store import store_config
 from tests._server_test_helpers import text_of as _text
 
@@ -35,6 +36,7 @@ def _corpus_item() -> dict:
 def _memory_item(*, memory_id: str, content_type: str) -> dict:
     return {
         "memory_id": memory_id,
+        "memory_revision": ABSENT_REVISION,
         "tier": "long",
         "attention": "active",
         # Distinct per id: byte-identical bodies collapse as exact duplicates,
@@ -219,7 +221,9 @@ def test_memory_items_carry_the_input_their_label_belongs_to(tmp_path) -> None:
         context = prepare_memory_context(
             store,
             "trap handling",
-            hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'])],
+            hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
+                memory_revision=store.observe(record.id).memory_revision,
+            )],
         )
 
         (item,) = context["items"]

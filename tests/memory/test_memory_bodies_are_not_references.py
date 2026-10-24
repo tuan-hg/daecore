@@ -20,6 +20,7 @@ from daecore.memory.canonical.reference_cleanup import (
 )
 from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY
 from tests._helpers.annotations import make_annotated_event
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 
 QUOTED = 'mem_' + 'a1' * 32
@@ -86,13 +87,19 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
         target = store.remember('Reference evidence.').record
         source = store.remember('Reference owner.', linked_memory_ids=[target.id],
                                 citations=(CitationInput(target.id),)).record
-        annotate_record(store, source.id, content='A separate note.', citations=(CitationInput(target.id),))
+        annotate_record(store, source.id, content='A separate note.', citations=(CitationInput(target.id),),
+            expected_revisions=reviewed_revisions(store, source.id),
+        )
         note = store.get(source.id).metadata['annotations'][0]
         edit_annotation(store, source.id, annotation_event_id=note['event_id'],
-                        annotation_revision=note['revision'], content='An edited separate note.')
+                        annotation_revision=note['revision'], content='An edited separate note.',
+            expected_revisions=reviewed_revisions(store, source.id),
+        )
         retired = store.remember('Earlier claim.').record
         supersede_record(store, retired.id, reason='Evidence corrects this.',
-                         reason_citations=(CitationInput(target.id),))
+                         reason_citations=(CitationInput(target.id),),
+            expected_revisions=reviewed_revisions(store, retired.id),
+        )
         conn = store.backend._connection()
         sql = 'SELECT owner_kind, owner_id, owner, target_id FROM durable_reference_index'
         written = {tuple(row) for row in conn.execute(sql)}
@@ -114,7 +121,9 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
 
         source = store.get(source.id)
         store.update_citations(source.id, citations_revision=citations_revision_for(source),
-                               remove=(source.citations[0]['edge_id'],))
+                               remove=(source.citations[0]['edge_id'],),
+            memory_revision=store.observe(source.id).memory_revision,
+        )
         assert {row[2] for row in conn.execute(sql) if row[1] == source.id and row[3] == target.id} == {
             'note', 'structure',
         }

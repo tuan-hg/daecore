@@ -9,6 +9,7 @@ import pytest
 from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES, evidence_reference
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
+from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.recall_packet import packaged, rendered_size
 
 
@@ -145,7 +146,7 @@ def test_pending_write_is_one_unranked_sidecar_and_cannot_evict_evidence():
 
 @pytest.mark.parametrize('text', ['A whole pending memory.', 'A pending memory needs its full qualification. ' * 100])
 def test_pending_previews_disclose_only_actual_shortening(text):
-    pending = {'memory_id': mem_ref('pending'), 'kind': 'owned_memory', 'text': text}
+    pending = {'memory_id': mem_ref('pending'), 'kind': 'owned_memory', 'text': text, 'memory_revision': ABSENT_REVISION}
     bundle = _compose([], memory_context={'pending': [pending]})
     before = copy.deepcopy(bundle)
     packet = packaged(bundle)
@@ -317,11 +318,13 @@ def test_excerpts_start_at_the_passage_words_and_name_the_parser_frame_once(monk
         HEADER_LENGTH_KEY: len(frame), SOURCE_RELATIVE_PATH_KEY: 'notes/deploy.md',
         PARSER_SECTION_PATH_KEY: '## Rollback',
     })
-    hit = MemorySearchHit(record=record, score=.5, reasons=['hybrid=0.5000'])
+    hit = MemorySearchHit(record=record, score=.5, reasons=['hybrid=0.5000'], memory_revision=ABSENT_REVISION)
     monkeypatch.setattr('daecore.memory.consent.consent_state', lambda: {
         'imported:codex': {'enabled': True, 'source_id': record.metadata['_daecore_source_id']},
     })
-    owned_hit = MemorySearchHit(record=make_record(frame + body), score=.4, reasons=['hybrid=0.4000'])
+    owned_hit = MemorySearchHit(record=make_record(frame + body), score=.4, reasons=['hybrid=0.4000'],
+        memory_revision=ABSENT_REVISION,
+    )
     mirrored, owned = composer.prepare_memory_context(
         SimpleNamespace(), 'query', hits=[hit, owned_hit], now=utc_now(),
     )['items']

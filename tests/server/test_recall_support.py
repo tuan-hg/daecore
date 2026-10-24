@@ -18,6 +18,7 @@ from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown
+from tests._helpers.memory_revisions import reviewed_revisions, tool_revision_arguments
 from tests._helpers.replies import internal_packet, shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -190,7 +191,9 @@ def test_note_support_carries_its_own_repair_token_and_repairs_in_one_call(serve
     memory = _remember(store, base, 'The installer runs twice.',
                        CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
     annotate_record(store, memory, content='Installer logs are retained.',
-                    citations=(CitationInput(GUIDE_ID, target_quote='Keep the logs.'),), corpus_resolver=_resolve)
+                    citations=(CitationInput(GUIDE_ID, target_quote='Keep the logs.'),), corpus_resolver=_resolve,
+        expected_revisions=reviewed_revisions(store, memory),
+    )
     original = store.get(memory)
     note = original.metadata['annotations'][0]
     with closing(connections.open_db(base)) as conn:
@@ -201,12 +204,14 @@ def test_note_support_carries_its_own_repair_token_and_repairs_in_one_call(serve
     repair = item['support']
     assert repair == {
         'status': 'gone', 'memory_id': shown(memory), 'edge_id': shown(note['citations'][0]['edge_id']),
+        'memory_revision': item['memory_revision'],
         'target_id': shown(GUIDE_ID), 'owner': shown(note['event_id']), 'more': False,
         'tool': 'annotate_memory', 'annotation_event_id': shown(note['event_id']),
         'annotation_revision': note['revision'],
     }
     result = shown_packet(tools[repair['tool']](
         id=repair['memory_id'], model='test-model', operation='edit', content=note['content'], citations=[],
+        memory_revision=repair['memory_revision'],
         annotation_event_id=repair['annotation_event_id'], annotation_revision=repair['annotation_revision'],
     ))
     assert result['ok'], result
@@ -224,6 +229,7 @@ def test_body_support_can_be_removed_with_the_returned_token_and_no_replacement(
     _write(base, GUIDE.replace('Keep the logs.', 'Keep them for one week.'))
     repair = _recall(tools['recall'])['items'][0]['support']
     result = shown_packet(tools[repair['tool']](id=repair['memory_id'], model='test-model',
+        memory_revision=repair['memory_revision'],
         citations_revision=repair['citations_revision'], remove=[repair['edge_id']]))
     assert result['ok'], result
     assert store.get(memory).citations == []
@@ -258,6 +264,7 @@ def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(serv
     sources = [_remember(store, base, f'Installer context {number} mentions {target} and again {target}.')
                for number in range(7)]
     arguments = {'id': target, 'model': 'test-model', 'correction_reason': 'The original claim is obsolete.'}
+    arguments.update(memory_revision=store.observe(target).memory_revision)
     result = shown_packet(tools['supersede_memory'](**arguments))
     assert result['ok'], result
     summary = result['referrers']
@@ -270,7 +277,7 @@ def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(serv
                 if row['type'] == 'links_to' and row['direction'] == 'in'}
     assert incoming == {shown(source) for source in sources}
     for source in sources:
-        supersede_record(store, source, reason='Old reference retired.')
+        supersede_record(store, source, reason='Old reference retired.', expected_revisions=reviewed_revisions(store, source))
     new = _remember(store, base, f'New installer context still names {target}.')
     replay = shown_packet(tools['supersede_memory'](**arguments))
     assert replay['ok'] and replay['retry']['replayed'], replay
@@ -285,7 +292,9 @@ def test_correction_reports_unpublished_memory_as_pending_referrers(served):
     assert any(item.record_id == source.id and item.op == 'upsert'
                for item in store.backend.pending_projection())
     result = shown_packet(tools['supersede_memory'](
-        id=target.id, correction_reason='The constraint no longer applies.', model='test-model'))
+        id=target.id, correction_reason='The constraint no longer applies.', model='test-model',
+        **tool_revision_arguments(target.id),
+    ))
     assert result['ok'], result
     assert result['referrers']['items'] == []
     assert result['referrers']['pending'] is True
@@ -419,14 +428,18 @@ def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
     tools, base, store = served
     recall = tools['recall']
     memory = _remember(store, base, 'An installer observation.')
-    annotate_record(store, memory, content='Read [the guide](docs/guide.md).')
+    annotate_record(store, memory, content='Read [the guide](docs/guide.md).',
+        expected_revisions=reviewed_revisions(store, memory),
+    )
     with closing(connections.open_db(base)) as conn:
         index_projection.project_links(conn, store.get(memory))
         conn.commit()
     assert _links_of(_recall(recall), memory) == {'links_to': 'out'}
     [note] = store.get(memory).metadata['annotations']
     edit_annotation(store, memory, annotation_event_id=note['event_id'], annotation_revision=note['revision'],
-                    content='The installer observation is still useful.')
+                    content='The installer observation is still useful.',
+        expected_revisions=reviewed_revisions(store, memory),
+    )
     assert _links_of(_recall(recall), memory) is None
 
 
@@ -456,6 +469,7 @@ def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served)
         corpus_resolver=lambda reference: document_target(
             reference, GUIDE, scope=WS, path='docs/archive/guide.md',
         ) if reference == moved_id else None,
+        memory_revision=store.observe(memory).memory_revision,
     )
     with closing(connections.open_db(base)) as conn:
         index_projection.project_links(conn, store.get(memory))

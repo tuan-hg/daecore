@@ -48,6 +48,7 @@ from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.document_targets import document_target
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
 from tests._helpers.native_import import _config, _grant_consent, _wire_home
@@ -121,6 +122,7 @@ def world(tmp_path, store):
     annotate_record(
         store, memories['first'].id, content='The deploy notes agree.',
         citations=(_cite(_doc('docs/deploy.md')),), corpus_resolver=_resolve,
+        expected_revisions=reviewed_revisions(store, memories['first'].id),
     )
     path = tmp_path / 'index.db'
     create_index(path)
@@ -171,7 +173,7 @@ def test_unprojected_retirements_do_not_consume_incoming_link_pages(world, store
         record = store.remember(f'Obsolete note {number}: [guide](docs/guide.md).').record
         index_projection.project_record(conn, record, [0.25] * DIMENSIONS)
         conn.commit()
-        supersede_record(store, record.id, reason='No longer applies.')
+        supersede_record(store, record.id, reason='No longer applies.', expected_revisions=reviewed_revisions(store, record.id))
     after = _shown(_walk(conn, store, 'docs/guide.md', direction='incoming', limits=limits))
     assert after == before
 
@@ -252,7 +254,7 @@ def test_a_stale_citation_is_counted_never_followed(world, store):
 def test_retirement_makes_an_owned_citation_stale_in_both_directions(world, store):
     conn, memories = world
     target, citer = memories['first'].id, memories['citer'].id
-    supersede_record(store, target, reason='No longer applies.')
+    supersede_record(store, target, reason='No longer applies.', expected_revisions=reviewed_revisions(store, target))
     for root, direction in ((target, 'incoming'), (citer, 'outgoing')):
         pages = _walk(conn, store, root, direction=direction, history=True)
         assert set(_items(pages)) == {root}
@@ -264,8 +266,12 @@ def test_history_labels_each_correction_even_when_the_winner_already_existed(wor
     winner = store.remember('The consolidated account already exists.').record
     merged = [store.remember(f'Fragment {number} of the old account.').record for number in range(2)]
     replaced = store.remember('A separate mistaken account.').record
-    merge_records(store, [record.id for record in merged], winner=winner, reason='Combine these fragments.')
-    supersede_record(store, replaced.id, winner=winner, reason='Use the existing account.')
+    merge_records(store, [record.id for record in merged], winner=winner, reason='Combine these fragments.',
+        expected_revisions=reviewed_revisions(store, [record.id for record in merged], winner=winner),
+    )
+    supersede_record(store, replaced.id, winner=winner, reason='Use the existing account.',
+        expected_revisions=reviewed_revisions(store, replaced.id, winner=winner),
+    )
     expected = {record.id: 'merge' for record in merged} | {replaced.id: 'replace'}
     assert set(_items(_walk(conn, store, winner.id, direction='incoming'))) == {winner.id}
     incoming = _items(_walk(conn, store, winner.id, direction='incoming', history=True,
@@ -487,7 +493,9 @@ def test_hidden_evidence_changes_nothing_a_page_shows_while_narrowing_or_withdra
     assert hidden.id in _items(_walk(conn, store, guide, consent=ADMITTED))
     widened = _items(_walk(conn, store, guide, workspaces=(WS, OTHER)))
     assert _doc('docs/elsewhere.md', workspace=OTHER) in widened
-    supersede_record(store, memories['same_words'].id, reason='Withdrawn.')
+    supersede_record(store, memories['same_words'].id, reason='Withdrawn.',
+        expected_revisions=reviewed_revisions(store, memories['same_words'].id),
+    )
     assert memories['same_words'].id not in _items(_walk(conn, store, guide))
 
 
@@ -516,7 +524,9 @@ def test_hidden_candidates_cost_a_page_nothing(world, store):
 def test_a_memory_whose_links_wait_for_the_index_counts_pending_both_ways(world, store):
     conn, memories = world
     record = memories['same_section']
-    note = annotate_record(store, record.id, content='The [usage notes](docs/guide.md#usage) cover it.')
+    note = annotate_record(store, record.id, content='The [usage notes](docs/guide.md#usage) cover it.',
+        expected_revisions=reviewed_revisions(store, record.id),
+    )
     index_projection.project_record(conn, store.get(record.id), [0.25] * DIMENSIONS)
     conn.commit()
     usage = _doc('docs/guide.md', 'Guide', 'Usage')
@@ -525,6 +535,7 @@ def test_a_memory_whose_links_wait_for_the_index_counts_pending_both_ways(world,
     edit_annotation(
         store, record.id, annotation_event_id=note['annotation_event_id'],
         annotation_revision=note['annotation_revision'], content='The usage notes cover it.',
+        expected_revisions=reviewed_revisions(store, record.id),
     )
     incoming = _walk(conn, store, usage, direction='incoming')
     assert record.id not in _items(incoming) and _skipped(incoming) == {'pending': 1}
@@ -549,7 +560,9 @@ def test_imported_local_annotation_links_follow_consent_and_current_revision(wor
     set_exact_record_state(store, [record])
     hidden_revision = store.backend.links_revision(())
     visible_revision = store.backend.links_revision((source_id,))
-    note = annotate_record(store, record.id, content='See [usage](docs/guide.md#usage).')
+    note = annotate_record(store, record.id, content='See [usage](docs/guide.md#usage).',
+        expected_revisions=reviewed_revisions(store, record.id),
+    )
     assert store.backend.links_revision(()) == hidden_revision
     assert store.backend.links_revision((source_id,)) > visible_revision
     record = store.get(record.id)
@@ -566,6 +579,7 @@ def test_imported_local_annotation_links_follow_consent_and_current_revision(wor
     edit_annotation(
         store, record.id, annotation_event_id=note['annotation_event_id'],
         annotation_revision=note['annotation_revision'], content='No longer a link.',
+        expected_revisions=reviewed_revisions(store, record.id),
     )
     outgoing = _walk(conn, store, record.id, direction='outgoing', consent=consent)
     assert usage not in _items(outgoing) and _skipped(outgoing) == {'pending': 1}
@@ -725,7 +739,9 @@ def test_continuation_never_uses_an_unavailable_earlier_step_as_evidence(tmp_pat
         assert [item.item for item in first.items] == [root.id, withdrawn.id, middle.id]
         assert first.cursor
         if withdrawal == 'retire':
-            supersede_record(store, withdrawn.id, reason='This step is no longer evidence.')
+            supersede_record(store, withdrawn.id, reason='This step is no longer evidence.',
+                expected_revisions=reviewed_revisions(store, withdrawn.id),
+            )
         elif withdrawal == 'hold':
             from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
 

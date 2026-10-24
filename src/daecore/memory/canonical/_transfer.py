@@ -94,6 +94,7 @@ def members(conn):
 
 def publish(conn, members, *, erasure_generation):
     'Validate emptiness and publish all received families without owning the transaction.'
+    from daecore.memory.canonical._revisions import next_revision, rotate_publication_epoch
     from daecore.memory.records.validation import validate_record
 
     for table in EMPTY_TABLES:
@@ -118,7 +119,8 @@ def publish(conn, members, *, erasure_generation):
         if kind == 'record':
             validate_record(item)
             payload = item.to_dict()
-            _rows.write_record(conn, item, payload)
+            # Edit revisions are local to this publication, not transferred body state.
+            _rows.write_record(conn, item, payload, state_revision=next_revision(None, changed=True))
             _rows.advance_links_revision(conn, (item.id,))
             _rows.replace_reference_index(
                 conn,
@@ -136,6 +138,7 @@ def publish(conn, members, *, erasure_generation):
         else:
             raise ValueError(f'unknown transfer member kind {kind!r}')
     _rows.advance_record_revision(conn)
+    rotate_publication_epoch(conn)
     conn.execute(
         'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
         'ON CONFLICT(key) DO UPDATE SET value = excluded.value '

@@ -23,6 +23,7 @@ SUPPORT_PRIORITY = ('gone', 'changed', 'moved')
 class CitationRepair(TypedDict):
     status: Literal['gone', 'changed', 'moved']
     memory_id: str
+    memory_revision: str
     edge_id: str
     target_id: str
     owner: str
@@ -70,10 +71,12 @@ def citation_state(entry, view, record_for, admit) -> str:
             str(cited.correction_revision_identity) else 'changed')
 
 
-def citation_repair(record, owner: str, entry, status: str, *, more: bool = False) -> CitationRepair:
+def citation_repair(observation, owner: str, entry, status: str, *, more: bool = False) -> CitationRepair:
     """Bind the repair to the body or active note that actually owns the edge."""
+    record = observation.record
     repair = {
         'status': status, 'memory_id': record.id, 'edge_id': entry['edge_id'],
+        'memory_revision': observation.memory_revision,
         'target_id': entry['target_id'], 'owner': owner, 'more': more,
     }
     if owner == 'body':
@@ -85,9 +88,10 @@ def citation_repair(record, owner: str, entry, status: str, *, more: bool = Fals
     return repair
 
 
-def worst_citation_repair(record, view, record_for, admit) -> CitationRepair | None:
+def worst_citation_repair(observation, view, record_for, admit) -> CitationRepair | None:
     """One worst actionable edge, retaining citation order to break equal ties."""
     found = []
+    record = observation.record
     for owner, entry in record_citations(record):
         state = citation_state(entry, view, record_for, admit)
         if state in SUPPORT_PRIORITY:
@@ -95,7 +99,7 @@ def worst_citation_repair(record, view, record_for, admit) -> CitationRepair | N
     if not found:
         return None
     _, owner, entry, state = min(found, key=lambda item: item[0])
-    return citation_repair(record, owner, entry, state, more=len(found) > 1)
+    return citation_repair(observation, owner, entry, state, more=len(found) > 1)
 
 
 def citation_backlog(store_conn, index_conn, *, scopes, roots, consent) -> CitationBacklog:

@@ -222,13 +222,13 @@ def test_unreadable_activity_is_bounded_and_advances_to_older_records(recent, mo
     writer.executemany("UPDATE records SET payload='{}' WHERE id=?", [(record.id,) for record in damaged])
     writer.commit()
     reads = []
-    original = SqlcipherBackend.get_record
+    original = SqlcipherBackend.observe_record
 
     def observed(owner, identity):
         reads.append(identity)
         return original(owner, identity)
 
-    monkeypatch.setattr(SqlcipherBackend, 'get_record', observed)
+    monkeypatch.setattr(SqlcipherBackend, 'observe_record', observed)
     cursor, found, pages = None, [], 0
     while True:
         reads.clear()
@@ -294,13 +294,13 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
     commit_test_records(backend, imports)
     policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
     reads = []
-    read = SqlcipherBackend.get_record
+    read = SqlcipherBackend.observe_record
 
     def record_read(owner, identity):
         reads.append(identity)
         return read(owner, identity)
 
-    monkeypatch.setattr(SqlcipherBackend, 'get_record', record_read)
+    monkeypatch.setattr(SqlcipherBackend, 'observe_record', record_read)
     from contextlib import contextmanager
 
     memory_statements, corpus_statements, memory_plan = [], [], []
@@ -358,7 +358,7 @@ def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(rece
     source = {'enabled': True, 'lifecycle': 'current', 'source_id': source_id_fixture(),
               'last_indexed_at': '2026-09-01T00:00:00Z', 'updated_at': '2026-09-01T00:00:00Z', 'imported_count': 1}
     policy['consent'] = {'imported:codex': dict(source)}
-    original = SqlcipherBackend.get_record
+    original = SqlcipherBackend.observe_record
 
     def mutate(reader, identity):
         result = original(reader, identity)
@@ -377,7 +377,7 @@ def test_concurrent_activity_changes_are_refused_but_maintenance_is_ignored(rece
                                                        created_at=BASE + timedelta(days=1))], enqueue_projection=False)
         return result
 
-    monkeypatch.setattr(SqlcipherBackend, 'get_record', mutate)
+    monkeypatch.setattr(SqlcipherBackend, 'observe_record', mutate)
     if change in ('maintenance', 'sync_bookkeeping'):
         assert snapshot()['items'][0]['reference'] == record.id
     else:

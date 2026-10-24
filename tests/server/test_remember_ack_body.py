@@ -22,7 +22,7 @@ def _body(harness, monkeypatch) -> str:
     manager, store = harness
     record = _stored()
     commit_test_records(store.backend, [record])
-    outcome = RememberWriteResult(record, RememberDisposition.CREATED)
+    outcome = RememberWriteResult(record, RememberDisposition.CREATED, store.observe(record.id).memory_revision)
     monkeypatch.setattr(store, 'remember', lambda *_a, **_kw: outcome)
     result = manager.get_tool('remember').fn(content='a durable decision', model='provider/test-model')
     assert not result.is_error

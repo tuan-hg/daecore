@@ -160,7 +160,7 @@ _REFERENCE_FIELDS = frozenset({
     'root', 'via', 'from', 'to', 'item', 'owner', 'passage',
 })
 # Maps keyed by the ids of the records they describe.
-_REFERENCE_KEYED_FIELDS = frozenset({'expanded_bodies', 'bodies', 'notes_left'})
+_REFERENCE_KEYED_FIELDS = frozenset({'expanded_bodies', 'bodies', 'notes_left', 'memory_revisions'})
 # These are retained data, including arbitrary user metadata. Their keys and
 # values stay exact even when they reuse a navigation field's name.
 _RETAINED_FIELDS = frozenset({'metadata', 'provenance', 'target_binding', 'revision_identity'})
@@ -245,6 +245,7 @@ class EvidenceItem(PresentedEvidence):
 
 class PendingEvidence(TypedDict):
     id: str
+    memory_revision: str
     content: str
     shortened: NotRequired[bool]
     original_chars: NotRequired[int]
@@ -392,7 +393,7 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
         packet['metadata_omitted'] = True
     if bundle.get('pending'):
         packet['pending'] = [
-            {'id': item['memory_id'], 'content': item['excerpt'],
+            {'id': item['memory_id'], 'content': item['excerpt'], 'memory_revision': item['memory_revision'],
              **({'shortened': True, 'original_chars': item['original_length']}
                 if not item.get('excerpt_exact', True) else {})}
             for item in bundle['pending']
@@ -584,6 +585,7 @@ def _drop_one_note(annotated) -> bool:
 
 class BrowseItem(TypedDict, total=False):
     id: str
+    memory_revision: str
     roles: list[str] | None
     recorded_at: str | None
     time_basis: str
@@ -802,6 +804,7 @@ ExploreLink = TypedDict('ExploreLink', {
 
 class ExploreItem(TypedDict):
     id: str
+    memory_revision: NotRequired[str]
     kind: str
     depth: int
     via: list[str]
@@ -1014,6 +1017,7 @@ class HealthPacket(ToolPacket):
 
 
 class CurrentMemoryState(TypedDict):
+    memory_revision: str
     id: str
     state: Literal['current', 'retired', 'pending']
     replaced_by: NotRequired[str]
@@ -1032,11 +1036,14 @@ class MutationRetry(TypedDict):
 class MutationPacket(ToolPacket):
     retry: NotRequired[MutationRetry]
     notices: NotRequired[list[Notice]]
+    memory_revision: NotRequired[str]
+    memory_revisions: NotRequired[dict[str, str]]
 
 
 class MemoryNeighbor(TypedDict):
     # A current memory close to a new one: a candidate to compare, not a duplicate.
     id: str
+    memory_revision: str
     closeness: NotRequired[float]
     recorded_at: str
     content: str
@@ -1101,11 +1108,14 @@ class AnnotationPacket(MutationPacket):
     notes: NotRequired[list[NoteHandle]]
 
 
-def remember_packet(*, memory_id: str | None = None, citations_revision: str | None = None,
+def remember_packet(*, memory_id: str | None = None, memory_revision: str | None = None,
+                    citations_revision: str | None = None,
                     notices=(), neighbors=(), **status) -> RememberPacket:
     packet = envelope('remember', **status)
     if memory_id is not None:
         packet['id'] = memory_id
+    if memory_revision is not None:
+        packet['memory_revision'] = memory_revision
     if citations_revision is not None:
         packet['citations_revision'] = citations_revision
     if neighbors:
@@ -1131,12 +1141,13 @@ def memory_neighbors(records, closeness=(), *, calendar: Calendar | None = None)
     calendar = calendar or UTC_CALENDAR
     records = list(records)
     shown = []
-    for record, value in zip(records, closeness or (None,) * len(records), strict=True):
+    for observation, value in zip(records, closeness or (None,) * len(records), strict=True):
+        record = observation.record
         text = ' '.join(record.content.split())
         opening = text
         if _rendered_text_bytes(text) > NEIGHBOR_EXCERPT_BYTES:
             opening = _rendered_prefix(text, NEIGHBOR_EXCERPT_BYTES)
-        item: MemoryNeighbor = {'id': record.id}
+        item: MemoryNeighbor = {'id': record.id, 'memory_revision': observation.memory_revision}
         if value is not None:
             item['closeness'] = round(float(value), 2)
         item.update(recorded_at=calendar.show(record.created_at), content=opening)
@@ -1149,12 +1160,18 @@ def memory_neighbors(records, closeness=(), *, calendar: Calendar | None = None)
 def correction_packet(tool: str, *, correction_id: str | None = None, target_ids=(),
                       memory_id: str | None = None, citations_revision: str | None = None, restored=(),
                       retired=(), citations_removed=(), notes_left=None, notices=(), carried=None,
-                      **status) -> CorrectionPacket:
+                      memory_revisions=None, **status) -> CorrectionPacket:
     packet = envelope(tool, **status)
     if correction_id is not None:
         packet['correction_id'] = correction_id
     if memory_id is not None:
         packet['id'] = memory_id
+    if memory_revisions:
+        revisions = dict(memory_revisions)
+        if memory_id in revisions:
+            packet['memory_revision'] = revisions.pop(memory_id)
+        if revisions:
+            packet['memory_revisions'] = revisions
     if citations_revision is not None:
         packet['citations_revision'] = citations_revision
     if packet['ok'] and packet['outcome'] in {'retired', 'replaced', 'merged'}:
@@ -1175,11 +1192,14 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
     return packet
 
 
-def citations_packet(*, memory_id: str | None = None, citations_revision: str | None = None,
+def citations_packet(*, memory_id: str | None = None, memory_revision: str | None = None,
+                     citations_revision: str | None = None,
                      added=(), removed=(), reasserted=(), notices=(), **status) -> CitationsPacket:
     packet = envelope('update_citations', **status)
     if memory_id is not None and packet['ok']:
         packet['id'] = memory_id
+    if memory_revision is not None:
+        packet['memory_revision'] = memory_revision
     if citations_revision is not None:
         packet['citations_revision'] = citations_revision
     if packet['ok']:
@@ -1193,10 +1213,12 @@ def citations_packet(*, memory_id: str | None = None, citations_revision: str | 
 
 def annotation_packet(*, memory_id: str | None = None, annotation_event_id: str | None = None,
                       annotation_revision: str | None = None, active_notes: int | None = None,
-                      notes=(), **status) -> AnnotationPacket:
+                      memory_revision: str | None = None, notes=(), **status) -> AnnotationPacket:
     packet = envelope('annotate_memory', **status)
     if memory_id is not None and packet['ok']:
         packet['id'] = memory_id
+    if memory_revision is not None:
+        packet['memory_revision'] = memory_revision
     if annotation_event_id is not None:
         packet['annotation_event_id'] = annotation_event_id
     if annotation_revision is not None:
@@ -1217,6 +1239,7 @@ class InspectionPayload(TypedDict, total=False):
     """Complete exact-read details, including primary and expanded evidence."""
 
     schema_version: int
+    memory_revisions: dict[str, str]
     kind: str
     lane: str
     record: dict[str, Any]
@@ -1273,6 +1296,7 @@ class ActivityItem(TypedDict):
     heading ``outline`` instead; a withdrawn note carries no text."""
 
     id: str
+    memory_revision: NotRequired[str]
     activity_at: str
     activity_kind: str
     reason: NotRequired[str]

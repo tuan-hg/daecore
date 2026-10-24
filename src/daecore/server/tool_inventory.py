@@ -16,9 +16,11 @@ PUBLIC_MCP_TOOL_NAMES = _authority_tool_names()
 
 # Tools whose served schemas also meet both providers' strict tool mode: every
 # property required, every object closed. Anthropic caps a request's strict
-# schemas at 24 optional and 16 union-typed parameters, so the rest stay typed
-# and closed but keep their optional arguments.
-STRICT_MCP_TOOL_NAMES = frozenset({'recall', 'inspect', 'remember', 'supersede_memory', 'health'})
+# schemas at 24 optional and 16 union-typed parameters. Inspect's optional
+# reviewed-state guard uses the ordinary typed schema, keeping room for the
+# write preconditions without changing token-or-null inputs. Every tool still
+# validates its inputs on the server; this selection only shapes generation.
+STRICT_MCP_TOOL_NAMES = frozenset({'recall', 'remember', 'supersede_memory', 'health'})
 
 
 def registered_mcp_tool_names(server: Any) -> frozenset[str]:

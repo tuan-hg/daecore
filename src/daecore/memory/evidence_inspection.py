@@ -52,7 +52,7 @@ from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.database import DB_ERRORS
 from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 9
+INSPECTION_SCHEMA_VERSION = 10
 
 _EVENTS_PAGE_MAX = 200
 _EVENTS_PAGE_DEFAULT = 50
@@ -403,7 +403,7 @@ def _delivered_queries_payload(store, memory_id: str) -> dict[str, Any]:
 
 def _inspect_store_record(
     store,
-    record: MemoryRecord,
+    observation,
     *,
     include_bodies: bool,
     events_limit: int,
@@ -413,6 +413,7 @@ def _inspect_store_record(
     now,
     show=None,
 ) -> dict[str, Any]:
+    record = observation.record
     owned = record.is_owned
     # One indexed read serves the events page and detailed lifecycle history.
     # Recall uses materialized labels and does not read these events.
@@ -428,6 +429,7 @@ def _inspect_store_record(
         'lane': 'owned_memory' if owned else 'mirrored_memory',
         'record': {
             **_record_payload(record, show=show),
+            'memory_revision': observation.memory_revision,
             **(_label_payload(store, input_digest(memory_input(record.content)), contract=contract)
                if classifier_installed else {}),
         },
@@ -447,14 +449,20 @@ def _inspect_store_record(
             # Bodies stay exact for correction and audit diffing. The CLI reads
             # them whole; the MCP adapter pages this fresh set by body identity.
             bodies: dict[str, str] = {}
+            revisions: dict[str, str] = {}
             for prior in priors:
-                bodies[prior.id] = prior.content
+                observed = store.observe(prior.id)
+                if observed is not None:
+                    bodies[prior.id] = observed.record.content
+                    revisions[prior.id] = observed.memory_revision
             successor_id = record.superseded_by
             if successor_id:
-                successor = store.get(successor_id)
+                successor = store.observe(successor_id)
                 if successor is not None:
-                    bodies[successor.id] = successor.content
+                    bodies[successor.record.id] = successor.record.content
+                    revisions[successor.record.id] = successor.memory_revision
             payload['expanded_bodies'] = dict(sorted(bodies.items()))
+            payload['memory_revisions'] = revisions
     else:
         # Mirrored records (imported): the external source owns any history,
         # and they carry no Daecore lifecycle at all. Owned annotations
@@ -762,13 +770,14 @@ def inspect_evidence(
     events_offset = int(page.get('events_offset', 0) or 0)
     events_limit = _EVENTS_PAGE_DEFAULT
     if store is not None and reference.startswith(('mem_', 'imp_')):
-        record = store.get(reference)
-        if record is not None:
+        observation = store.observe(reference)
+        if observation is not None:
+            record = observation.record
             _require_source_consent(record)
             _require_cursor_reference(page, record.id)
             return _inspect_store_record(
                 store,
-                record,
+                observation,
                 include_bodies=include_bodies,
                 events_limit=events_limit,
                 events_offset=events_offset,
@@ -786,13 +795,14 @@ def inspect_evidence(
         if row is not None:
             row_memory_id = _row_get(row, 'memory_id')
             if row_memory_id and store is not None:
-                record = store.get(str(row_memory_id))
-                if record is not None:
+                observation = store.observe(str(row_memory_id))
+                if observation is not None:
+                    record = observation.record
                     _require_source_consent(record)
                     _require_cursor_reference(page, record.id)
                     return _inspect_store_record(
                         store,
-                        record,
+                        observation,
                         include_bodies=include_bodies,
                         events_limit=events_limit,
                         events_offset=events_offset,

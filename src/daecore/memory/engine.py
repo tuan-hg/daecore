@@ -35,6 +35,7 @@ from daecore.memory.records.remember import (
     RememberDisposition,
     RememberWriteResult,
 )
+from daecore.memory.records.revisions import ObservedMemory, require_revision_token
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
@@ -175,12 +176,12 @@ class Engine:
         *,
         now: datetime,
         extra_events: list[MemoryEvent] | None = None,
-    ) -> MemoryRecord:
+    ) -> ObservedMemory:
         """Materialize the derived state and commit record+event atomically."""
         self._materialize_lifecycle(record, pending_events=[event], now=now)
         record.updated_at = now
-        self._b.commit_record_events([record], [event, *(extra_events or [])])
-        return record
+        revisions = self._b.commit_record_events([record], [event, *(extra_events or [])], revision_ids=(record.id,))
+        return ObservedMemory(record, revisions[record.id])
 
     # ------------------------------------------------------------------
     # Writes
@@ -200,7 +201,7 @@ class Engine:
         session: str | None = None,
         citations: tuple[Any, ...] = (),
         corpus_resolver: Any | None = None,
-    ) -> MemoryRecord:
+    ) -> ObservedMemory:
         """Reaffirm an exact repeat without changing its body.
 
         A current record earns lifecycle credit. A retry of an uncommitted
@@ -287,8 +288,8 @@ class Engine:
             metadata={'lifecycle_credit': False, 'client': client, 'model': model, 'session': session},
         )
         target.updated_at = created_at
-        self._b.commit_record_events([target], [event])
-        return target
+        revisions = self._b.commit_record_events([target], [event], revision_ids=(target.id,))
+        return ObservedMemory(target, revisions[target.id])
 
     def _similar_memory_probe_result(
         self,
@@ -338,7 +339,7 @@ class Engine:
         """
         with self._store._locked():
             existing = self._b.get_record(record_id)
-            yield existing, {candidate: self._b.get_record(candidate) for candidate in candidate_ids}
+            yield existing, {candidate: self._b.observe_record(candidate) for candidate in candidate_ids}
 
     def remember(
         self,
@@ -445,7 +446,7 @@ class Engine:
                     from daecore.memory.canonical.errors import MemoryRetiredError
                     from daecore.memory.correction_state import current_memory_state
 
-                    state = current_memory_state(self._b, existing)
+                    state = current_memory_state(self._b, self._b.observe_record(existing.id))
                     detail = f'memory content matches inactive revision {existing.id!r}, which is retired.'
                     if replacement := state.get('replaced_by'):
                         detail += f' Current replacement: {replacement}. Inspect that replacement.'
@@ -468,16 +469,17 @@ class Engine:
                     corpus_resolver=corpus_resolver,
                 )
                 return RememberWriteResult(
-                    record=reinforced,
+                    record=reinforced.record,
                     disposition=RememberDisposition.REAFFIRMED,
+                    memory_revision=reinforced.memory_revision,
                     warnings=tuple(warnings),
                 )
             # Re-fetched under the lock, so a retired, held or erased candidate
             # never becomes a hint or a neighbor. Neither grants lifecycle credit.
             eligible = [(matched[candidate], cosine) for candidate, cosine in neighbors
-                        if matched[candidate] is not None and may_earn_lifecycle_events(matched[candidate])]
+                        if matched[candidate] is not None and may_earn_lifecycle_events(matched[candidate].record)]
             similar_memory_id = (
-                eligible[0][0].id if eligible and eligible[0][1] >= float(self._similar_memory_threshold) else None
+                eligible[0][0].record.id if eligible and eligible[0][1] >= float(self._similar_memory_threshold) else None
             )
             closest = tuple((record, cosine) for record, cosine in eligible
                             if cosine >= NEIGHBOR_MIN_COSINE)[:NEIGHBORS_SHOWN]
@@ -536,10 +538,11 @@ class Engine:
                     client=client, model=model, session=session, now=created_at,
                 ))
             _validate_record(record)
-            self._b.commit_remember(record, created_event, extra_events=citation_events)
+            revision = self._b.commit_remember(record, created_event, extra_events=citation_events)
             return RememberWriteResult(
                 record=record,
                 disposition=RememberDisposition.CREATED,
+                memory_revision=revision,
                 warnings=tuple(warnings),
                 similar_memory_id=similar_memory_id,
                 neighbors=tuple(record for record, _cosine in closest),
@@ -698,6 +701,7 @@ class Engine:
         record_id: str,
         *,
         citations_revision: str,
+        memory_revision: str,
         add: tuple[Any, ...],
         remove: tuple[str, ...],
         corpus_resolver: Any | None,
@@ -733,9 +737,11 @@ class Engine:
             citations_revision_for,
         )
 
+        require_revision_token(memory_revision)
         with self._store._locked():
             at = now or utc_now()
-            record = self._b.get_record(record_id)
+            observation = self._b.observe_record(record_id)
+            record = observation.record if observation is not None else None
             if record is None or not record.is_current or not record.is_owned:
                 raise CitationError(
                     'citation_source_unavailable',
@@ -787,7 +793,12 @@ class Engine:
                 # later edit moved or reverted it, and hand back a token the
                 # next write refuses.
                 if proven is not None and proven == current:
-                    return {'outcome': 'already_applied', 'revision': proven, 'added': [], 'removed': [], 'reasserted': []}
+                    revisions = self._b.commit_correction(
+                        [], [], enqueue_projection=False,
+                        expected_revisions={record_id: memory_revision}, revision_ids=(record_id,),
+                    )
+                    return {'outcome': 'already_applied', 'revision': proven, 'added': [], 'removed': [], 'reasserted': [],
+                            'memory_revision': revisions[record_id]}
                 raise CitationRevisionConflict(stale_message)
             self._b.require_write_time([record.id], at)
             event = apply_citation_delta(
@@ -795,10 +806,12 @@ class Engine:
                 client=client, model=model, session=session, now=at,
             )
             _validate_record(record)
-            self._b.commit_correction([record], [event], enqueue_projection=False)
+            revisions = self._b.commit_correction([record], [event], enqueue_projection=False,
+                                                   expected_revisions={record_id: memory_revision}, revision_ids=(record_id,))
             metadata = event.metadata
             return {
                 'outcome': 'updated', 'revision': metadata['revision'],
+                'memory_revision': revisions[record_id],
                 'added': [entry['edge_id'] for entry in metadata['added']
                           if entry['edge_id'] not in metadata['reasserted']],
                 'removed': list(metadata['removed']), 'reasserted': list(metadata['reasserted']),

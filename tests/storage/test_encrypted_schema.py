@@ -189,9 +189,14 @@ def test_fresh_schema_writes_current_versions_and_disabled_future_seams() -> Non
 
     assert metadata == {
         "encrypted_schema_version": str(ENCRYPTED_SCHEMA_VERSION),
+        "memory_publication_epoch": metadata['memory_publication_epoch'],
         "memory_schema_version": str(MEMORY_SCHEMA_VERSION),
     }
     assert runtime == {}
+    epoch = metadata['memory_publication_epoch']
+    assert isinstance(epoch, str) and len(epoch) == 64 and set(epoch) <= set('0123456789abcdef')
+    init_encrypted_schema(conn)
+    assert dict(conn.execute('SELECT key, value FROM daecore_meta')) == metadata
 
 
 @pytest.mark.parametrize("damage", ["old_version", "missing_table", "wrong_records", "retired_table", "missing_correction_index"])

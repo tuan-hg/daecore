@@ -110,11 +110,11 @@ def current_invocation(backend=None):
 
 
 @contextmanager
-def mutation_transaction(backend, records, events):
+def mutation_transaction(backend, records, events, *, expected_revisions=None):
     """The three memory-write owners join the admitted invocation transaction."""
     invocation = current_invocation(backend)
     if invocation is not None:
-        invocation.begin_write()
+        invocation.begin_write(expected_revisions=expected_revisions)
         try:
             invocation.attribute_events(events)
             yield invocation.connection
@@ -126,6 +126,9 @@ def mutation_transaction(backend, records, events):
     connection = backend._connection()
     try:
         connection.execute('BEGIN IMMEDIATE')
+        from daecore.memory.canonical._revisions import require_revisions
+
+        require_revisions(connection, expected_revisions)
         yield connection
         connection.commit()
     except BaseException:
@@ -158,6 +161,9 @@ class MutationInvocation:
         self.availability = 'unchanged'
         self.current: list[dict] = []
         self.references: set[str] = set()
+        self._expected_revisions: dict[str, str] = {}
+        self._expected_absent: frozenset[str] = frozenset()
+        self._checked_revisions: dict[str, str] = {}
         self.started = self.finished = self.failed = False
         self._resources = ExitStack()
 
@@ -233,41 +239,100 @@ class MutationInvocation:
         available = row['result_json'] is not None
         saved = json.loads(row['result_json']) if available else {}
         positions = saved.pop('_correction_positions', {})
+        receipt_revisions = dict(saved.get('memory_revisions', {}))
+        if saved.get('id') and saved.get('memory_revision'):
+            receipt_revisions[saved['id']] = saved['memory_revision']
         changed = []
         for ref in self.connection.execute(
             'SELECT * FROM mutation_invocation_references WHERE request_digest=?', (self.request_digest,),
         ).fetchall():
-            record = self.backend.get_record(ref['record_id'])
+            observation = self.backend.observe_record(ref['record_id'])
+            record = observation.record if observation is not None else None
             if (record is None or record.incarnation_id != ref['incarnation_id']
                     or not imported_record_is_eligible(record)):
                 available = False
                 break
-            if self._revision(record) != ref['revision']:
+            if (self._revision(record) != ref['revision']
+                    or (record.id in receipt_revisions
+                        and observation.memory_revision != receipt_revisions[record.id])):
                 self.availability = 'changed'
-                changed.append(record)
+                changed.append(observation)
         if available:
-            for record in changed:
+            for observation in changed:
+                record = observation.record
                 correction = (self.backend.latest_correction_for_record(record.id, after=positions[record.id])
                               if record.id in positions else None)
                 self.current.append(current_memory_state(
-                    self.backend, record, include_correction=False, correction=correction[1] if correction else None,
+                    self.backend, observation, include_correction=False, correction=correction[1] if correction else None,
                 ))
             return saved
         self.availability = 'unavailable'
         return {'tool': self.operation, 'outcome': row['outcome'], 'ok': True, 'duration_ms': 0.0}
 
-    def begin_write(self):
+    def expect_revisions(self, revisions: dict[str, str], *, absent=()) -> None:
+        """Bind reviewed preimages before a compound correction stages any write.
+
+        Validation waits for the writer transaction, so inference/preparation
+        still runs unlocked. Later stages may use the same checked preimage;
+        they cannot replace it with a token for their own uncommitted edits.
+        """
+        from daecore.memory.records.revisions import MemoryRevisionError, require_revision_token
+
+        if self.started or self.finished or self.failed or self.replay is not None:
+            raise RuntimeError('reviewed preimages must be declared before mutation')
+        for record_id, value in revisions.items():
+            token = require_revision_token(value)
+            prior = self._expected_revisions.get(record_id)
+            if prior is not None and prior != token:
+                raise MemoryRevisionError('conflicting_memory_revisions', 'One target has conflicting reviewed-state tokens.')
+        absent = frozenset(absent)
+        if (self._expected_revisions.keys() | revisions.keys()) & (self._expected_absent | absent):
+            raise MemoryRevisionError('conflicting_memory_revisions', 'One target is both reviewed and expected to be absent.')
+        self._expected_revisions.update(revisions)
+        self._expected_absent |= absent
+
+    def _check_revisions(self, expected):
+        from daecore.memory.canonical._revisions import require_revisions
+        from daecore.memory.records.revisions import MemoryRevisionError
+
+        unchecked = {}
+        for record_id, token in (expected or {}).items():
+            if record_id in self._checked_revisions:
+                if self._checked_revisions[record_id] != token:
+                    raise MemoryRevisionError(
+                        'conflicting_memory_revisions', 'A mutation cannot replace its checked preimage with another token.',
+                    )
+            else:
+                unchecked[record_id] = token
+        require_revisions(self.connection, unchecked)
+        self._checked_revisions.update(unchecked)
+
+    def begin_write(self, *, expected_revisions=None):
         if self.replay is not None or self.finished or self.failed:
             raise RuntimeError('a completed or failed invocation cannot mutate memory')
         if self.started:
             if not self.connection.in_transaction:
                 raise RuntimeError('mutation transaction ended before its outcome')
+            try:
+                self._check_revisions(expected_revisions)
+            except BaseException:
+                self.failed = True
+                raise
             return
         # The calling domain owner may already hold this reentrant lock. Keep
         # one extra scope until the outcome is validated and committed.
         self._resources.enter_context(self.store._locked())
         self.connection.execute('BEGIN IMMEDIATE')
         self.started = True
+        try:
+            from daecore.memory.canonical._revisions import require_absent
+
+            self._check_revisions(self._expected_revisions)
+            self._check_revisions(expected_revisions)
+            require_absent(self.connection, self._expected_absent)
+        except BaseException:
+            self.failed = True
+            raise
 
     def attribute_events(self, events):
         """Attribute only this writer's new events, before their atomic insertion."""

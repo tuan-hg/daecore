@@ -28,6 +28,7 @@ from daecore.memory.canonical.location import (
 from daecore.memory.engine import Engine
 from daecore.memory.inventory import empty_counts as empty_inventory_counts
 from daecore.memory.records.remember import RememberWriteResult
+from daecore.memory.records.revisions import ObservedMemory
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
@@ -429,8 +430,8 @@ class MemoryStore:
         """One index-served read of the events each record is the SUBJECT of."""
         return self._backend.subject_events_for_records(record_ids)
 
-    def pending_projection_records(self, *, limit: int | None = None) -> list[MemoryRecord]:
-        """Pending-upsert records for the composed-recall canonical union.
+    def pending_projection_observations(self, *, limit: int | None = None) -> list[ObservedMemory]:
+        """Pending bodies and tokens from one committed snapshot.
 
         A live ``MemoryStore`` cannot reach this method until its constructor
         has synchronously applied every due request and reconciled the
@@ -438,7 +439,17 @@ class MemoryStore:
         request does not suppress unrelated projection rows, while a missing,
         unreadable, or rolled-back authority prevents construction entirely.
         """
-        return self._backend.pending_projection_records(limit=limit)
+        with self._observation_snapshot() as reader:
+            return reader.pending_projection_observations(limit=limit)
+
+    @contextmanager
+    def _observation_snapshot(self):
+        # Keep normal lazy provisioning/admission, but never let a public
+        # observation borrow an unfinished writer transaction. A token for
+        # rolled-back state could otherwise match an unrelated later edit.
+        self._backend._connection()
+        with self._backend.query_snapshot(frozen=True) as reader:
+            yield reader
 
     # ------------------------------------------------------------------
     # Engine delegates
@@ -446,6 +457,16 @@ class MemoryStore:
 
     def get(self, record_id: str) -> MemoryRecord | None:
         return self._engine.get(record_id)
+
+    def observe(self, record_id: str) -> ObservedMemory | None:
+        """The committed record and the exact edit token read with that state."""
+        with self._observation_snapshot() as reader:
+            return reader.observe_record(record_id)
+
+    def observe_all(self) -> list[ObservedMemory]:
+        """The complete retained population from one committed snapshot."""
+        with self._observation_snapshot() as reader:
+            return reader.observe_records()
 
     def predecessors_of(self, record_id: str) -> list[MemoryRecord]:
         """Reverse supersession edge — records superseded BY ``record_id``.
@@ -589,6 +610,7 @@ class MemoryStore:
         record_id: str,
         *,
         citations_revision: str,
+        memory_revision: str,
         add: tuple[Any, ...] = (),
         remove: tuple[str, ...] = (),
         corpus_resolver: Any | None = None,
@@ -599,6 +621,6 @@ class MemoryStore:
     ) -> dict[str, Any]:
         """Edit one current owned memory's citations; see the engine owner."""
         return self._engine.update_citations(
-            record_id, citations_revision=citations_revision, add=add, remove=remove,
+            record_id, citations_revision=citations_revision, memory_revision=memory_revision, add=add, remove=remove,
             corpus_resolver=corpus_resolver, client=client, model=model, session=session, now=now,
         )

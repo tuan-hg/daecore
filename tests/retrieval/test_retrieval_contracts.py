@@ -5,6 +5,7 @@ import pytest
 from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
 from daecore.retrieval.contracts import (
     RETRIEVAL_REQUEST_SCHEMA_VERSION,
+    RETRIEVAL_RESPONSE_SCHEMA_VERSION,
     RetrievalContractError,
     RetrievalRequest,
     RetrievalResponse,
@@ -25,6 +26,7 @@ def _valid_search_payload(tmp_path) -> dict:
         request,
         items=[{
             'reference': 'corp_' + 'c' * 64,
+            'memory_revision': None,
             'kind': 'corpus',
             'channel': 'corpus',
             'rank': 1,
@@ -162,6 +164,7 @@ def test_response_round_trip_is_closed_and_versioned(tmp_path) -> None:
         request,
         items=[{
             'reference': 'corp_' + 'c' * 64,
+            'memory_revision': None,
             'kind': 'corpus',
             'channel': 'corpus',
             'rank': 1,
@@ -373,6 +376,7 @@ def test_search_response_refuses_non_finite_scores(tmp_path, score) -> None:
         request,
         items=[{
             'reference': 'corp_' + 'c' * 64,
+            'memory_revision': None,
             'kind': 'corpus',
             'channel': 'corpus',
             'rank': 1,
@@ -449,6 +453,7 @@ def test_search_response_requires_reference_kind_and_channel_to_agree(tmp_path) 
     ).to_payload()
     response['items'] = [{
         'reference': 'not-an-evidence-reference',
+        'memory_revision': None,
         'kind': 'corpus',
         'channel': 'corpus',
         'rank': 1,
@@ -533,7 +538,7 @@ def test_selection_status_and_pending_objects_have_closed_types(tmp_path):
         RetrievalResponse.from_payload(payload)
 
 
-@pytest.mark.parametrize('version', [6, 8])
+@pytest.mark.parametrize('version', [RETRIEVAL_RESPONSE_SCHEMA_VERSION - 1, RETRIEVAL_RESPONSE_SCHEMA_VERSION + 1])
 def test_retrieval_refuses_other_response_versions(tmp_path, version):
     payload = _valid_search_payload(tmp_path)
     payload['schema_version'] = version
@@ -547,6 +552,6 @@ def test_retrieval_refuses_other_response_versions(tmp_path, version):
 ], ids=['wrong-kind', 'oversize-utf8'])
 def test_pending_memory_retains_its_identity_and_content_bounds(tmp_path, reference, text):
     payload = _valid_search_payload(tmp_path)
-    payload['pending'] = [{'reference': reference, 'excerpt': text}]
+    payload['pending'] = [{'reference': reference, 'excerpt': text, 'memory_revision': 'mrv1_' + '0' * 64}]
     with pytest.raises(RetrievalContractError):
         RetrievalResponse.from_payload(payload)

@@ -10,6 +10,7 @@ from daecore.memory.records.remember import RememberDisposition
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import imp_ref
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
 
@@ -117,7 +118,9 @@ def test_match_retired_during_probe_is_not_suggested(store):
     first = store.remember('A candidate which will retire.').record
 
     def probe(text):
-        supersede_record(store, first.id, reason='The assertion was withdrawn.')
+        supersede_record(store, first.id, reason='The assertion was withdrawn.',
+            expected_revisions=reviewed_revisions(store, first.id),
+        )
         return [(first.id, 1.0)]
 
     store.configure_similar_memory_probe(threshold=0.94, probe=probe)
@@ -196,13 +199,13 @@ def test_a_new_memory_lists_its_closest_current_neighbors_nearest_first(store):
     near, retired, far, middle, extra, faint = (store.remember(text).record for text in (
         'Near neighbor.', 'A neighbor that will retire.', 'Farther neighbor.', 'Middle neighbor.',
         'One more neighbor.', 'A faint neighbor.'))
-    supersede_record(store, retired.id, reason='Withdrawn.')
+    supersede_record(store, retired.id, reason='Withdrawn.', expected_revisions=reviewed_revisions(store, retired.id))
     store.configure_similar_memory_probe(threshold=0.94, probe=lambda text: [
         (near.id, 0.96), (retired.id, 0.9), (far.id, 0.6), (middle.id, 0.55), (extra.id, 0.5), (faint.id, 0.39)])
 
     result = store.remember('The new claim.')
 
-    assert [record.id for record in result.neighbors] == [near.id, far.id, middle.id]
+    assert [observed.record.id for observed in result.neighbors] == [near.id, far.id, middle.id]
     assert result.similar_memory_id == near.id
     assert store.remember('The new claim.').neighbors == (), 'an exact repeat compares nothing'
 

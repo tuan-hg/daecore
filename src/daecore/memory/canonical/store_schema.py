@@ -7,6 +7,7 @@ the current schema; any other schema is refused.
 from __future__ import annotations
 
 import re
+import secrets
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -32,13 +33,15 @@ from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import sql_contract_tokens
 
-# Store 18 requires payload 15, whose records carry no classifier labels: each
+# Store 19 adds local edit revisions and a publication epoch. Neither is part
+# of an exported memory body or its content identity. It requires payload 15,
+# whose records carry no classifier labels: each
 # record keeps only the fingerprint of the text the classifier reads, and labels
 # live in their own tables. It keeps store 16's exact-text owned identity and
 # revision rules. Unused predecessor tables are absent. Intermediate development
 # layouts are not supported store formats; one-time preparation is external to
 # the runtime.
-ENCRYPTED_SCHEMA_VERSION = 18
+ENCRYPTED_SCHEMA_VERSION = 19
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -49,6 +52,7 @@ def _table_name(value: str) -> str:
 RECORD_COLUMNS = (
     "id",
     "incarnation_id",
+    "state_revision",
     "content",
     "origin",
     "origin_subtype",
@@ -91,6 +95,9 @@ CREATE TABLE {existence}{table} (
     incarnation_id               TEXT NOT NULL UNIQUE CHECK (
         length(incarnation_id) = 64
         AND incarnation_id NOT GLOB '*[^0-9a-f]*'
+    ),
+    state_revision               INTEGER NOT NULL DEFAULT 1 CHECK (
+        typeof(state_revision) = 'integer' AND state_revision >= 1
     ),
     content                      TEXT NOT NULL,
     origin                       TEXT NOT NULL CHECK (
@@ -605,6 +612,14 @@ def validate_encrypted_schema(conn: Any) -> None:
                 "; this runtime only opens the current store schema. Convert the "
                 "store before starting this runtime; the failed open did not change it"
             )
+    from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY, checked_epoch
+    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+
+    epoch = conn.execute('SELECT value FROM daecore_meta WHERE key=?', (PUBLICATION_EPOCH_KEY,)).fetchone()
+    try:
+        checked_epoch(epoch[0] if epoch is not None else None)
+    except MemoryStoreIntegrityError as exc:
+        raise EncryptedSchemaMismatchError(str(exc)) from exc
     expected_tables = EXPECTED_ENCRYPTED_TABLES
     missing_tables = sorted(expected_tables - tables)
     if missing_tables:
@@ -730,6 +745,7 @@ def init_encrypted_schema(conn: Any) -> None:
     """
 
     require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
+    from daecore.memory.canonical._revisions import PUBLICATION_EPOCH_KEY
     conn.execute('BEGIN IMMEDIATE')
     try:
         tables, indexes, triggers, views = _schema_inventory(conn)
@@ -744,7 +760,8 @@ def init_encrypted_schema(conn: Any) -> None:
             conn.executemany(
                 "INSERT INTO daecore_meta(key, value) VALUES (?, ?)",
                 (("encrypted_schema_version", str(ENCRYPTED_SCHEMA_VERSION)),
-                 ("memory_schema_version", str(MEMORY_SCHEMA_VERSION))),
+                 ("memory_schema_version", str(MEMORY_SCHEMA_VERSION)),
+                 (PUBLICATION_EPOCH_KEY, secrets.token_hex(32))),
             )
             validate_encrypted_schema(conn)
         conn.commit()

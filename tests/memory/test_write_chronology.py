@@ -12,6 +12,7 @@ from daecore.memory.correction import (
 )
 from daecore.memory.records.citations import CitationInput, citations_revision_for
 from daecore.memory.store import MemoryStore
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
@@ -32,19 +33,25 @@ def test_independent_backdated_write_is_allowed_but_annotating_future_state_is_n
     assert independent.created_at == EARLY and latest.created_at == LATE
     before = store.get(latest.id).to_dict(), len(store.list_events())
     with pytest.raises(ValueError, match='clock'):
-        annotate_record(store, latest.id, content='Must not appear before its parent.', now=EARLY)
+        annotate_record(store, latest.id, content='Must not appear before its parent.', now=EARLY,
+            expected_revisions=reviewed_revisions(store, latest.id),
+        )
     assert (store.get(latest.id).to_dict(), len(store.list_events())) == before
 
 
 def test_a_withdrawn_note_still_fences_a_later_local_change(store):
     parent = store.remember('A parent with a withdrawn note.', now=EARLY).record
-    note = annotate_record(store, parent.id, content='A note.', now=LATE)
+    note = annotate_record(store, parent.id, content='A note.', now=LATE, expected_revisions=reviewed_revisions(store, parent.id))
     withdrew_at = LATE + timedelta(microseconds=1)
     withdraw_annotation(store, parent.id, annotation_event_id=note['annotation_event_id'],
-                        annotation_revision=note['annotation_revision'], now=withdrew_at)
+                        annotation_revision=note['annotation_revision'], now=withdrew_at,
+        expected_revisions=reviewed_revisions(store, parent.id),
+    )
     before = store.get(parent.id).to_dict(), len(store.list_events())
     with pytest.raises(ValueError, match='clock'):
-        annotate_record(store, parent.id, content='A new note from a regressed clock.', now=LATE)
+        annotate_record(store, parent.id, content='A new note from a regressed clock.', now=LATE,
+            expected_revisions=reviewed_revisions(store, parent.id),
+        )
     assert (store.get(parent.id).to_dict(), len(store.list_events())) == before
 
 
@@ -52,17 +59,23 @@ def test_removing_the_last_citation_does_not_erase_its_time_fence(store):
     target = store.remember('Evidence.', now=EARLY).record
     parent = store.remember('A supported claim.', now=EARLY, citations=(CitationInput(target.id),)).record
     store.update_citations(parent.id, citations_revision=citations_revision_for(parent),
-                           remove=(parent.citations[0]['edge_id'],), now=LATE)
+                           remove=(parent.citations[0]['edge_id'],), now=LATE,
+        memory_revision=store.observe(parent.id).memory_revision,
+    )
     current = store.get(parent.id)
     with pytest.raises(ValueError, match='clock'):
         store.update_citations(parent.id, citations_revision=citations_revision_for(current),
-                               add=(CitationInput(target.id),), now=EARLY)
+                               add=(CitationInput(target.id),), now=EARLY,
+            memory_revision=store.observe(parent.id).memory_revision,
+        )
     assert store.get(parent.id).to_dict() == current.to_dict()
 
 
 def test_revert_cannot_rewrite_a_period_from_before_its_correction(store):
     target = store.remember('A claim later retired.', now=EARLY).record
-    correction = supersede_record(store, target.id, reason='No longer correct.', now=LATE)
+    correction = supersede_record(store, target.id, reason='No longer correct.', now=LATE,
+        expected_revisions=reviewed_revisions(store, target.id),
+    )
     before = store.get(target.id).to_dict(), len(store.list_events())
     with pytest.raises(ValueError, match='clock'):
         revert_correction(store, correction['correction_id'], reason='Undo.', now=EARLY)
@@ -73,9 +86,13 @@ def test_retirement_checks_event_time_at_fractional_second_precision(store):
     created_at = EARLY + timedelta(microseconds=1)
     target = store.remember('A local retirement must follow creation.', now=created_at).record
     with pytest.raises(ValueError, match='clock'):
-        supersede_record(store, target.id, reason='Too early.', now=EARLY)
+        supersede_record(store, target.id, reason='Too early.', now=EARLY,
+            expected_revisions=reviewed_revisions(store, target.id),
+        )
     assert store.get(target.id).is_current
-    supersede_record(store, target.id, reason='Correct instant.', now=created_at + timedelta(microseconds=1))
+    supersede_record(store, target.id, reason='Correct instant.', now=created_at + timedelta(microseconds=1),
+        expected_revisions=reviewed_revisions(store, target.id),
+    )
     assert store.get(target.id).invalid_at == created_at + timedelta(microseconds=1)
 
 
@@ -87,7 +104,9 @@ def test_a_missing_stored_column_date_is_an_integrity_error_not_clock_skew(store
     conn.execute('UPDATE records SET updated_at=? WHERE id=?', ('', parent.id))
     conn.commit()
     with pytest.raises(MemoryStoreIntegrityError, match='invalid stored timestamp'):
-        annotate_record(store, parent.id, content='Cannot infer its chronology.', now=LATE)
+        annotate_record(store, parent.id, content='Cannot infer its chronology.', now=LATE,
+            expected_revisions=reviewed_revisions(store, parent.id),
+        )
 
 
 def test_an_empty_latest_event_date_is_not_replaced_with_the_current_clock(store):
@@ -99,7 +118,9 @@ def test_an_empty_latest_event_date_is_not_replaced_with_the_current_clock(store
     conn.commit()
     before = conn.total_changes
     with pytest.raises(MemoryStoreIntegrityError, match='invalid stored timestamp'):
-        annotate_record(store, parent.id, content='Cannot guess when its history happened.', now=LATE)
+        annotate_record(store, parent.id, content='Cannot guess when its history happened.', now=LATE,
+            expected_revisions=reviewed_revisions(store, parent.id),
+        )
     assert conn.total_changes == before
 
 
@@ -122,10 +143,12 @@ def test_live_clock_is_sampled_after_waiting_for_the_writer_lock(store, monkeypa
     if operation == 'remember':
         store.remember(parent.content)
     elif operation == 'annotate':
-        annotate_record(store, parent.id, content='The queued note.')
+        annotate_record(store, parent.id, content='The queued note.', expected_revisions=reviewed_revisions(store, parent.id))
     else:
         store.update_citations(parent.id, citations_revision=citations_revision_for(parent),
-                               add=(CitationInput(target.id),))
+                               add=(CitationInput(target.id),),
+            memory_revision=store.observe(parent.id).memory_revision,
+        )
     assert max(event.created_at for event in store.subject_events_for_record(parent.id)) == clock[0]
 
 
@@ -146,7 +169,9 @@ def test_pending_replacement_checks_its_target_before_saving_anything(store):
 def test_suggested_candidate_clock_does_not_block_independent_creation(store, retired):
     candidate = store.remember('A later-dated candidate.', now=LATE).record
     if retired:
-        supersede_record(store, candidate.id, reason='Retired.', now=LATE)
+        supersede_record(store, candidate.id, reason='Retired.', now=LATE,
+            expected_revisions=reviewed_revisions(store, candidate.id),
+        )
     before = store.get(candidate.id).to_dict()
     store.configure_similar_memory_probe(threshold=0.9, probe=lambda _content: [(candidate.id, 1.0)])
 

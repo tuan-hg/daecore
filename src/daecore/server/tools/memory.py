@@ -30,7 +30,7 @@ from daecore.server.packets import (
     remember_packet,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import CitationList, Citations, Model
+from daecore.server.tools._arguments import CitationList, Citations, MemoryRevision, Model
 from daecore.server.tools._evidence import corpus_citation_resolver
 
 logger = logging.getLogger(__name__)
@@ -210,7 +210,8 @@ def _remember_result(outcome, *, calendar, notices=()):
 
     return PendingToolResult(remember_packet(
         outcome=outcome.disposition.value, duration_ms=0,
-        memory_id=stored.id, citations_revision=citations_revision_for(stored) if stored.is_owned else None,
+        memory_id=stored.id, memory_revision=outcome.memory_revision,
+        citations_revision=citations_revision_for(stored) if stored.is_owned else None,
         notices=notices, neighbors=memory_neighbors(outcome.neighbors, outcome.neighbor_closeness, calendar=calendar),
     ))
 
@@ -232,6 +233,7 @@ def update_citations(
         "The full token inspect or the memory's last write returned for its current citation set."
     ))],
     model: Model,
+    memory_revision: MemoryRevision,
     add: Citations = None,
     remove: Annotated[list[str] | None, Field(description=(
         "`edge_` ids of this memory's citations to retract, as inspect shows them. Omitted, null or [] removes nothing."
@@ -242,7 +244,8 @@ def update_citations(
 
     Use when a memory's body is still right but the evidence behind it
     changed: a source was found or corrected, or should no longer be cited.
-    It edits links only; the body, creator, classification, lifecycle and
+    Supply both the parent's reviewed `memory_revision` and its
+    `citations_revision`. It edits links only; the body, creator, classification, lifecycle and
     notes stay as they were. Change the text with `supersede_memory`; edit
     a note's citations with `annotate_memory`. Imported and source evidence
     cannot be edited here.
@@ -259,7 +262,7 @@ def update_citations(
 
     Returns `outcome` `updated` with the new full `citations_revision` and the
     `edge_` ids `added`, `removed` and `reasserted`, or `already_applied`
-    when a lost response's change is still in force. `citations_revision_stale`
+    when a lost response's change is still in force and the parent token is current. `citations_revision_stale`
     means another change came first; its message names the current token, and
     inspect shows what changed, so decide again. An identical retry within an
     hour replays the committed result (`retry.replayed`); errors and refusals
@@ -316,7 +319,8 @@ def update_citations(
     store = get_context().memory_store()
     try:
         result = store.update_citations(
-            memory_id, citations_revision=citations_revision.strip(), add=additions, remove=tuple(removals),
+            memory_id, citations_revision=citations_revision.strip(), memory_revision=memory_revision,
+            add=additions, remove=tuple(removals),
             corpus_resolver=corpus_citation_resolver(additions),
             client=declared_client(agent_runtime), model=declared, session=agent_session,
         )
@@ -332,6 +336,7 @@ def update_citations(
         ))
     return PendingToolResult(citations_packet(
         outcome=result['outcome'], duration_ms=0, memory_id=memory_id,
+        memory_revision=result['memory_revision'],
         citations_revision=result['revision'], added=result['added'], removed=result['removed'],
         reasserted=result['reasserted'],
     ))

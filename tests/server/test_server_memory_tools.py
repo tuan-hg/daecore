@@ -16,6 +16,7 @@ from daecore.retrieval.context_composer import PENDING_SCAN
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.rendering import EVIDENCE_LINE
 from tests._helpers.evidence_ids import mem_ref, shown
+from tests._helpers.memory_revisions import ABSENT_REVISION, observation_fixture
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 from tests._server_test_helpers import text_of as _text  # noqa: E402
 
@@ -172,6 +173,7 @@ class RecallSurfaceTests(unittest.TestCase):
         items = [
             {
                 'memory_id': mem_ref('m-abc'),
+                'memory_revision': ABSENT_REVISION,
                 'kind': 'owned_memory',
                 'origin': 'authored',
                 'text': 'size chart for PNG exports is in product spec',
@@ -247,9 +249,9 @@ class RecallSurfaceTests(unittest.TestCase):
         class FakeStore:
             backend = _InertStoreBackend()
 
-            def pending_projection_records(self, *, limit):
+            def pending_projection_observations(self, *, limit):
                 assert limit == PENDING_SCAN
-                return [pending]
+                return [observation_fixture(pending)]
 
         # `memory_hits is None` says the index carries no projected memory
         # rows, so the composer falls back to the lexical scorer over the
@@ -279,8 +281,8 @@ class RecallSurfaceTests(unittest.TestCase):
         class FakeStore:
             backend = _InertStoreBackend()
 
-            def pending_projection_records(self, *, limit):
-                return [pending]
+            def pending_projection_observations(self, *, limit):
+                return [observation_fixture(pending)]
 
         with patch.object(serving_context(), 'memory_store', return_value=FakeStore()), \
              patch.object(server_search_service, 'search_channels',
@@ -303,9 +305,11 @@ class RecallSurfaceTests(unittest.TestCase):
         fake_context = {
             'items': [
                 {'memory_id': mem_ref('m-top'), 'kind': 'owned_memory',
+                 'memory_revision': ABSENT_REVISION,
                  'text': 'delivered item', 'score': 0.9,
                  'score_kind': 'hybrid_fused', 'rank': 1},
                 {'memory_id': mem_ref('m-next'), 'kind': 'owned_memory',
+                 'memory_revision': ABSENT_REVISION,
                  'text': 'second delivered item', 'score': 0.4,
                  'score_kind': 'hybrid_fused', 'rank': 2},
             ],
@@ -360,6 +364,7 @@ class RecallSurfaceTests(unittest.TestCase):
         fake_context = {
             'items': [
                 {'memory_id': mem_ref('m-top'), 'kind': 'owned_memory',
+                 'memory_revision': ABSENT_REVISION,
                  'text': 'delivered item', 'score': 0.9,
                  'score_kind': 'bm25', 'rank': 1},
             ],
@@ -406,9 +411,9 @@ class RecallSurfaceTests(unittest.TestCase):
         class FakeStore:
             backend = _InertStoreBackend()
 
-            def pending_projection_records(self, *, limit):
+            def pending_projection_observations(self, *, limit):
                 assert limit == PENDING_SCAN
-                return [marker_like]
+                return [observation_fixture(marker_like)]
 
         with patch.object(serving_context(), 'memory_store', return_value=FakeStore()), \
              patch.object(server_search_service, 'search_channels',
@@ -423,7 +428,7 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertEqual(json.loads(body)['pending'][0]['content'], marker_like.content)
         self.assertNotIn('code', json.loads(body))
         self.assertNotIn('items', json.loads(body))
-        self.assertEqual(set(json.loads(body)['pending'][0]), {'id', 'content'})
+        self.assertEqual(set(json.loads(body)['pending'][0]), {'id', 'memory_revision', 'content'})
         self.assertEqual(json.loads(body)['evidence_policy'], EVIDENCE_LINE)
 
     def test_recall_logs_delivered_count_and_focus_to_query_log(self):

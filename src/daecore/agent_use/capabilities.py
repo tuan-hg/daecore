@@ -28,8 +28,9 @@ from daecore.agent_use.features import INSTALLED_FEATURES, AgentFeatures
 # (`daecore.server.MCP_INSTRUCTIONS_MAX_BYTES`); a test pins the sum.
 MAX_COMPACT_SUMMARY_BYTES = 975
 MAX_CAPABILITY_RESOURCE_BYTES = 32_768
-CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION = 1
-CAPABILITY_RESOURCE_SCHEMA_VERSION = 1
+CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION = 2
+CAPABILITY_RESOURCE_SCHEMA_VERSION = 2
+TOOL_CONTRACT_VERSION = 2
 
 
 class _CapabilityDeclaration(Protocol):
@@ -143,6 +144,7 @@ class AdoptionSnapshot:
     """Immutable package catalog plus an optional install-level posture view."""
 
     schema_version: int
+    tool_contract_version: int
     catalog_digest: str
     assurance_catalog_digest: str
     operation_registry_generation: str
@@ -160,6 +162,7 @@ class AdoptionSnapshot:
     def as_dict(self) -> dict[str, object]:
         return {
             "schema_version": self.schema_version,
+            "tool_contract_version": self.tool_contract_version,
             "catalog_digest": self.catalog_digest,
             "assurance_catalog_digest": self.assurance_catalog_digest,
             "operation_registry_generation": self.operation_registry_generation,
@@ -271,6 +274,7 @@ def _catalog_payload(
 ) -> dict[str, object]:
     return {
         "schema_version": CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION,
+        "tool_contract_version": TOOL_CONTRACT_VERSION,
         "capabilities": [
             {
                 "family_id": item.family_id,
@@ -570,6 +574,7 @@ def build_adoption_snapshot(
 
     return AdoptionSnapshot(
         schema_version=CAPABILITY_RESOURCE_SCHEMA_VERSION,
+        tool_contract_version=TOOL_CONTRACT_VERSION,
         catalog_digest=catalog_digest,
         assurance_catalog_digest=assurance_catalog.digest,
         operation_registry_generation=generation,

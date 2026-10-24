@@ -24,6 +24,9 @@ class MemorySearchHit:
     record: MemoryRecord
     score: float
     reasons: list[str]
+    # Pure lexical scoring also serves offline evaluation without a store.
+    # A served hit must carry the token read with its record.
+    memory_revision: str | None = None
 
 
 # Separators the token regex keeps INSIDE a token so identifiers survive whole
@@ -56,6 +59,7 @@ def score_memory(
     record: MemoryRecord, query: str, *,
     include_retired: bool = False,
     consent: dict | None = None,
+    memory_revision: str | None = None,
 ) -> MemorySearchHit | None:
     """Score one record on query/content term overlap alone.
 
@@ -80,7 +84,7 @@ def score_memory(
         return None
     score = round(len(overlap) / len(q_terms), 6)
     reasons = [f'overlap={len(overlap)}/{len(q_terms)}']
-    return MemorySearchHit(record=record, score=score, reasons=reasons)
+    return MemorySearchHit(record=record, score=score, reasons=reasons, memory_revision=memory_revision)
 
 
 def search_memory(
@@ -109,7 +113,9 @@ def search_memory(
     from daecore.memory.consent import consent_state
     from daecore.memory.records.coordinates import Origin
 
-    records = store.list_records(include_inactive=include_retired)
+    observations = store.observe_all()
+    records = [item.record for item in observations]
+    revisions = {item.record.id: item.memory_revision for item in observations}
     if consent is None:
         consent = (
             consent_state()
@@ -129,6 +135,7 @@ def search_memory(
             query,
             include_retired=include_retired,
             consent=consent,
+            memory_revision=revisions[record.id],
         )
         if hit:
             hits.append(hit)

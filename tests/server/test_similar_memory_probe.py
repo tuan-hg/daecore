@@ -139,7 +139,7 @@ def test_a_new_memory_lists_its_nearest_current_memories_above_the_floor(duplica
         ('a distant memory', _toward(0.35)), ('a related memory', _toward(0.7)), ('a close memory', _toward(0.9)),
     ])
 
-    assert [neighbor.content for neighbor in result.neighbors] == ['a close memory', 'a related memory']
+    assert [neighbor.record.content for neighbor in result.neighbors] == ['a close memory', 'a related memory']
     assert result.similar_memory_id is None
 
 
@@ -148,7 +148,7 @@ def test_memories_only_the_index_still_holds_leave_room_for_current_neighbors(du
         ('a forgotten memory', _toward(0.95)), ('a retired memory', _toward(0.92)),
     ], others=[('a close memory', _toward(0.9)), ('a related memory', _toward(0.7)), ('a near-topic memory', _toward(0.6))])
 
-    assert [neighbor.content for neighbor in result.neighbors] == [
+    assert [neighbor.record.content for neighbor in result.neighbors] == [
         'a close memory', 'a related memory', 'a near-topic memory']
 
 
@@ -380,12 +380,12 @@ def test_remember_vector_is_ready_before_commit_exposes_projection(handoff_conte
     assert result.similar_memory_id == existing.id and result.warnings == ()
     assert store.get(result.record.id).content == content
     if not eager:
-        assert [r.id for r in store.pending_projection_records(limit=1)] == [result.record.id]
+        assert [item.record.id for item in store.pending_projection_observations(limit=1)] == [result.record.id]
         assert published == []
         assert drainer.drain_once() == 1
     assert published == [vector.tobytes()]
     assert calls == [((content,), 'passage')]
-    assert store.pending_projection_records(limit=1) == []
+    assert store.pending_projection_observations(limit=1) == []
     assert context._embedding_handoff.snapshot()['entries'] == 0
     # A replay after lost acknowledgment consumes no hint twice.
     context._memory_projection.project(result.record)

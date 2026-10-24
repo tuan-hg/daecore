@@ -139,6 +139,10 @@ retry or what to fix.
       "description": "The owned `mem_` or imported `imp_` memory the note belongs to; the short form shown or a unique prefix of at least 8 characters works.",
       "type": "string"
     },
+    "memory_revision": {
+      "description": "The exact memory_revision from the memory you reviewed. A changed, removed or recreated instance refuses the write; inspect again before deciding. Never shorten or manufacture this token.",
+      "type": "string"
+    },
     "model": {
       "anyOf": [
         {
@@ -164,7 +168,8 @@ retry or what to fix.
   "required": [
     "id",
     "content",
-    "model"
+    "model",
+    "memory_revision"
   ],
   "type": "object"
 }
@@ -1009,7 +1014,8 @@ Read an exact returned id when its excerpt is insufficient, a correction
 needs checking, or a write needs its revision token.
 
 Memory (`mem_`, `imp_`) shows its whole body, known creator or import provider,
-dates, roles, citations and active notes. Notes carry `annotation_event_id`,
+dates, roles, citations and active notes. Copy its `memory_revision` into
+edits. Notes carry `annotation_event_id`,
 `annotation_revision` and `written_by`; `citations_revision` is the citation
 edit token. Owned memory adds tier, attention and replacement ids. `corrected`
 means it replaced earlier wording; `replaced_forgotten` counts erased predecessors.
@@ -1092,6 +1098,18 @@ No lifecycle credit, model or generated summary.
       "description": "List the item's connections instead of its evidence.",
       "type": "boolean"
     },
+    "memory_revision": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional: require the exact memory state returned by an earlier read. If it changed, inspection refuses rather than substituting another state. Omit to read the current retained instance by id."
+    },
     "workspaces": {
       "anyOf": [
         {
@@ -1116,12 +1134,7 @@ No lifecycle credit, model or generated summary.
     }
   },
   "required": [
-    "id",
-    "include",
-    "cursor",
-    "links",
-    "history",
-    "workspaces"
+    "id"
   ],
   "type": "object"
 }
@@ -1226,6 +1239,13 @@ fix.
       },
       "type": "array"
     },
+    "memory_revisions": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Exactly one reviewed memory_revision for each target, keyed by its memory id. Full ids and unambiguous short forms work; missing or additional targets refuse the change.",
+      "type": "object"
+    },
     "model": {
       "anyOf": [
         {
@@ -1284,13 +1304,26 @@ fix.
       ],
       "default": null,
       "description": "Evidence for the correction reason itself, in the same shape as `citations`; kept on the correction, never on the new body."
+    },
+    "replacement_revision": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too. Leave null for a new replacement or a retirement."
     }
   },
   "required": [
     "ids",
     "new_content",
     "correction_reason",
-    "model"
+    "model",
+    "memory_revisions"
   ],
   "type": "object"
 }
@@ -1785,6 +1818,10 @@ whether to retry or what to fix.
       "description": "The current owned `mem_` memory to correct; the short form shown or a unique prefix of at least 8 characters works.",
       "type": "string"
     },
+    "memory_revision": {
+      "description": "The exact memory_revision from the memory you reviewed. A changed, removed or recreated instance refuses the write; inspect again before deciding. Never shorten or manufacture this token.",
+      "type": "string"
+    },
     "model": {
       "anyOf": [
         {
@@ -1846,12 +1883,26 @@ whether to retry or what to fix.
         "type": "object"
       },
       "type": "array"
+    },
+    "replacement_revision": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too. Leave null for a new replacement or a retirement."
     }
   },
   "required": [
     "id",
     "correction_reason",
     "model",
+    "memory_revision",
+    "replacement_revision",
     "new_content",
     "citations",
     "reason_citations"
@@ -1871,7 +1922,8 @@ Add, remove or renew selected citations on one current owned memory.
 
 Use when a memory's body is still right but the evidence behind it
 changed: a source was found or corrected, or should no longer be cited.
-It edits links only; the body, creator, classification, lifecycle and
+Supply both the parent's reviewed `memory_revision` and its
+`citations_revision`. It edits links only; the body, creator, classification, lifecycle and
 notes stay as they were. Change the text with `supersede_memory`; edit
 a note's citations with `annotate_memory`. Imported and source evidence
 cannot be edited here.
@@ -1888,7 +1940,7 @@ the link.
 
 Returns `outcome` `updated` with the new full `citations_revision` and the
 `edge_` ids `added`, `removed` and `reasserted`, or `already_applied`
-when a lost response's change is still in force. `citations_revision_stale`
+when a lost response's change is still in force and the parent token is current. `citations_revision_stale`
 means another change came first; its message names the current token, and
 inspect shows what changed, so decide again. An identical retry within an
 hour replays the committed result (`retry.replayed`); errors and refusals
@@ -1954,6 +2006,10 @@ say whether to retry or what to fix.
       "description": "The current owned `mem_` memory to change; the short form shown or a unique prefix of at least 8 characters works.",
       "type": "string"
     },
+    "memory_revision": {
+      "description": "The exact memory_revision from the memory you reviewed. A changed, removed or recreated instance refuses the write; inspect again before deciding. Never shorten or manufacture this token.",
+      "type": "string"
+    },
     "model": {
       "anyOf": [
         {
@@ -1984,7 +2040,8 @@ say whether to retry or what to fix.
   "required": [
     "id",
     "citations_revision",
-    "model"
+    "model",
+    "memory_revision"
   ],
   "type": "object"
 }

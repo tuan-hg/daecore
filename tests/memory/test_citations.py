@@ -179,7 +179,9 @@ def test_the_same_words_under_two_headings_stay_two_citations(tmp_path) -> None:
 
     first = store.remember('the first section says so', citations=(quoted[in_a],), corpus_resolver=corpus).record
     result = store.update_citations(first.id, citations_revision=citations_revision_for(first),
-                                    add=(quoted[in_b],), corpus_resolver=corpus)
+                                    add=(quoted[in_b],), corpus_resolver=corpus,
+        memory_revision=store.observe(first.id).memory_revision,
+    )
     assert len(result['added']) == 1 and result['reasserted'] == []
     assert [entry['target_id'] for entry in store.get(first.id).citations] == [in_a, in_b]
 
@@ -235,14 +237,19 @@ def test_update_citations_is_atomic_token_checked_and_replay_safe(tmp_path) -> N
     edge = record.citations[0]['edge_id']
 
     with pytest.raises(CitationError, match='at least one'):
-        store.update_citations(record.id, citations_revision=token)
+        store.update_citations(record.id, citations_revision=token, memory_revision=store.observe(record.id).memory_revision)
     with pytest.raises(CitationRevisionConflict):
-        store.update_citations(record.id, citations_revision='0' * 32, add=(CitationInput(other.id),))
+        store.update_citations(record.id, citations_revision='0' * 32, add=(CitationInput(other.id),),
+            memory_revision=store.observe(record.id).memory_revision,
+        )
     with pytest.raises(CitationError, match='not an active citation'):
-        store.update_citations(record.id, citations_revision=token, remove=('edge_' + 'f' * 64,))
+        store.update_citations(record.id, citations_revision=token, remove=('edge_' + 'f' * 64,),
+            memory_revision=store.observe(record.id).memory_revision,
+        )
 
     result = store.update_citations(
         record.id, citations_revision=token, add=(CitationInput(other.id),), remove=(edge,), model='claude-test',
+        memory_revision=store.observe(record.id).memory_revision,
     )
     assert result['outcome'] == 'updated' and result['removed'] == [edge] and len(result['added']) == 1
     current = store.get(record.id)
@@ -251,10 +258,15 @@ def test_update_citations_is_atomic_token_checked_and_replay_safe(tmp_path) -> N
     assert current.updated_at == record.updated_at, 'a citation edit is not a content revision'
 
     # The identical retry with the stale token is proven already applied; a different one conflicts.
-    replay = store.update_citations(record.id, citations_revision=token, add=(CitationInput(other.id),), remove=(edge,))
-    assert replay == {'outcome': 'already_applied', 'revision': result['revision'], 'added': [], 'removed': [], 'reasserted': []}
+    replay = store.update_citations(record.id, citations_revision=token, add=(CitationInput(other.id),), remove=(edge,),
+        memory_revision=store.observe(record.id).memory_revision,
+    )
+    assert replay == {'outcome': 'already_applied', 'revision': result['revision'], 'added': [], 'removed': [], 'reasserted': [],
+                      'memory_revision': result['memory_revision']}
     with pytest.raises(CitationRevisionConflict):
-        store.update_citations(record.id, citations_revision=token, add=(CitationInput(evidence.id),))
+        store.update_citations(record.id, citations_revision=token, add=(CitationInput(evidence.id),),
+            memory_revision=store.observe(record.id).memory_revision,
+        )
     events = [e for e in store.subject_events_for_record(record.id) if e.event_type is MemoryEventType.CITATIONS_CHANGED]
     assert [e.metadata['operation'] for e in events] == ['create', 'update']
     replayed, revision, consistent = reduce_citations(events, incarnation_id=current.incarnation_id)
@@ -262,7 +274,9 @@ def test_update_citations_is_atomic_token_checked_and_replay_safe(tmp_path) -> N
 
     # Only a current owned body edits citations.
     with pytest.raises(CitationError, match='current owned'):
-        store.update_citations(mem_ref('absent'), citations_revision=token, add=(CitationInput(other.id),))
+        store.update_citations(mem_ref('absent'), citations_revision=token, add=(CitationInput(other.id),),
+            memory_revision='mrv1_' + '0' * 64,
+        )
 
 
 def test_citation_limits_and_conflicts_are_refused_atomically(tmp_path) -> None:
@@ -272,10 +286,14 @@ def test_citation_limits_and_conflicts_are_refused_atomically(tmp_path) -> None:
     assert len(record.citations) == 32
     token = citations_revision_for(record)
     with pytest.raises(CitationError, match='exceed 32'):
-        store.update_citations(record.id, citations_revision=token, add=(CitationInput(targets[32].id),))
+        store.update_citations(record.id, citations_revision=token, add=(CitationInput(targets[32].id),),
+            memory_revision=store.observe(record.id).memory_revision,
+        )
     edge = record.citations[0]['edge_id']
     with pytest.raises(CitationError, match='added and removed'):
-        store.update_citations(record.id, citations_revision=token, add=(CitationInput(targets[0].id),), remove=(edge,))
+        store.update_citations(record.id, citations_revision=token, add=(CitationInput(targets[0].id),), remove=(edge,),
+            memory_revision=store.observe(record.id).memory_revision,
+        )
     assert store.get(record.id).citations_revision == record.citations_revision
 
 
@@ -294,6 +312,7 @@ def test_batch_citation_changes_keep_unmentioned_evidence_and_refuse_partial_upd
         store.update_citations(
             record.id, citations_revision=citations_revision_for(record), remove=(reference,),
             add=(CitationInput(replacement.id), CitationInput(mem_ref('missing'))),
+            memory_revision=store.observe(record.id).memory_revision,
         )
     assert refused.value.code == 'citation_target_unavailable'
     assert store.get(record.id).to_dict() == before
@@ -301,6 +320,7 @@ def test_batch_citation_changes_keep_unmentioned_evidence_and_refuse_partial_upd
     changed = store.update_citations(
         record.id, citations_revision=citations_revision_for(record), remove=(reference,),
         add=(CitationInput(replacement.id),),
+        memory_revision=store.observe(record.id).memory_revision,
     )
     assert changed['removed'] == [removed]
     assert [entry['target_id'] for entry in store.get(record.id).citations] == [kept.id, replacement.id]
@@ -317,12 +337,16 @@ def test_colliding_short_citation_ids_refuse_without_removing_either(tmp_path, m
     before = record.to_dict(), store.backend.event_count()
 
     with pytest.raises(CitationError) as ambiguous:
-        store.update_citations(record.id, citations_revision=revision, remove=(edges[0][:21],))
+        store.update_citations(record.id, citations_revision=revision, remove=(edges[0][:21],),
+            memory_revision=store.observe(record.id).memory_revision,
+        )
     assert ambiguous.value.code == 'invalid_citation'
     assert all(edge in str(ambiguous.value) for edge in edges)
     assert (store.get(record.id).to_dict(), store.backend.event_count()) == before
 
-    changed = store.update_citations(record.id, citations_revision=revision, remove=(edges[1],))
+    changed = store.update_citations(record.id, citations_revision=revision, remove=(edges[1],),
+        memory_revision=store.observe(record.id).memory_revision,
+    )
     assert changed['removed'] == [edges[1]]
     assert [entry['edge_id'] for entry in store.get(record.id).citations] == [edges[0]]
 
@@ -344,7 +368,9 @@ def test_reciting_rechunked_corpus_refreshes_binding_and_replay_proof(tmp_path, 
     refreshed = document_target(new_id, text, path='docs/deploy.md', near=words)
     request = (CitationInput(new_id, target_quote=target_quote),)
     resolver = _corpus({new_id: refreshed})
-    result = store.update_citations(record.id, citations_revision=token, add=request, corpus_resolver=resolver)
+    result = store.update_citations(record.id, citations_revision=token, add=request, corpus_resolver=resolver,
+        memory_revision=store.observe(record.id).memory_revision,
+    )
     assert result['added'] == [] and result['reasserted'] == [edge]
     current = store.get(record.id)
     entry = current.citations[0]
@@ -361,6 +387,7 @@ def test_reciting_rechunked_corpus_refreshes_binding_and_replay_proof(tmp_path, 
     assert consistent and replayed == current.citations and revision == current.citations_revision
     assert store.update_citations(
         record.id, citations_revision=token, add=request, corpus_resolver=resolver,
+        memory_revision=store.observe(record.id).memory_revision,
     )['outcome'] == 'already_applied'
 
     newer_id = corp_ref('rechunked-again-deploy-notes')
@@ -369,6 +396,7 @@ def test_reciting_rechunked_corpus_refreshes_binding_and_replay_proof(tmp_path, 
             record.id, citations_revision=token,
             add=(CitationInput(newer_id, target_quote=target_quote),),
             corpus_resolver=_corpus({newer_id: {**refreshed, 'id': newer_id}}),
+            memory_revision=store.observe(record.id).memory_revision,
         )
 
 
@@ -429,14 +457,22 @@ def test_a_stale_retry_is_proven_applied_only_while_nothing_moved_since(tmp_path
     evidence = store.remember('measured evidence').record
     record = store.remember('a claim').record
     token = citations_revision_for(record)
-    added = store.update_citations(record.id, citations_revision=token, add=(CitationInput(evidence.id),))
+    added = store.update_citations(record.id, citations_revision=token, add=(CitationInput(evidence.id),),
+        memory_revision=store.observe(record.id).memory_revision,
+    )
     (edge,) = added['added']
-    removed = store.update_citations(record.id, citations_revision=added['revision'], remove=(edge,))
+    removed = store.update_citations(record.id, citations_revision=added['revision'], remove=(edge,),
+        memory_revision=store.observe(record.id).memory_revision,
+    )
     assert store.get(record.id).citations == []
 
     with pytest.raises(CitationRevisionConflict):
-        store.update_citations(record.id, citations_revision=token, add=(CitationInput(evidence.id),))
-    replay = store.update_citations(record.id, citations_revision=added['revision'], remove=(edge,))
+        store.update_citations(record.id, citations_revision=token, add=(CitationInput(evidence.id),),
+            memory_revision=store.observe(record.id).memory_revision,
+        )
+    replay = store.update_citations(record.id, citations_revision=added['revision'], remove=(edge,),
+        memory_revision=store.observe(record.id).memory_revision,
+    )
     assert replay['outcome'] == 'already_applied' and replay['revision'] == removed['revision']
     assert replay['revision'] == citations_revision_for(store.get(record.id)), 'the proof names the current token'
 
@@ -492,15 +528,21 @@ def test_a_stale_token_conflicts_before_any_target_is_resolved(tmp_path) -> None
 
     with pytest.raises(CitationRevisionConflict):
         store.update_citations(record.id, add=(CitationInput(PASSAGE),), citations_revision='0' * 32,
-                               corpus_resolver=resolver)
+                               corpus_resolver=resolver,
+            memory_revision=store.observe(record.id).memory_revision,
+        )
     assert looked_up == [], 'a stale token refuses before the corpus index is read'
 
     with pytest.raises(CitationError, match='at least one addition or removal'):
-        store.update_citations(record.id, citations_revision='0' * 32, corpus_resolver=resolver)
+        store.update_citations(record.id, citations_revision='0' * 32, corpus_resolver=resolver,
+            memory_revision=store.observe(record.id).memory_revision,
+        )
 
     revision = store.update_citations(record.id, add=(CitationInput(PASSAGE),),
                                       citations_revision=citations_revision_for(record),
-                                      corpus_resolver=resolver)['revision']
+                                      corpus_resolver=resolver,
+        memory_revision=store.observe(record.id).memory_revision,
+    )['revision']
     assert looked_up == [PASSAGE] and revision != citations_revision_for(record)
 
 

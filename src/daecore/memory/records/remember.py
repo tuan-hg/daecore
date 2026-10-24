@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from daecore.memory.records.revisions import ObservedMemory
 from daecore.memory.records.schema import MemoryRecord
 
 
@@ -21,12 +22,13 @@ class RememberWriteResult:
 
     record: MemoryRecord
     disposition: RememberDisposition
+    memory_revision: str
     warnings: tuple[str, ...] = ()
     similar_memory_id: str | None = None
     # The closest current memories, nearest first, as read under the writer
     # lock: candidates to compare, never detected duplicates. Each one's
     # cosine closeness to the new memory follows in the same order.
-    neighbors: tuple[MemoryRecord, ...] = ()
+    neighbors: tuple[ObservedMemory, ...] = ()
     neighbor_closeness: tuple[float, ...] = ()
 
     @property
@@ -43,6 +45,7 @@ class RememberWriteResult:
         """Stable content shared by terminal JSON and human/MCP renderers."""
         payload = {
             "memory_id": self.record.id,
+            "memory_revision": self.memory_revision,
             "disposition": self.disposition.value,
             "workspace_id": self.record.workspace_id,
             "origin_subtype": self.record.origin_subtype,
