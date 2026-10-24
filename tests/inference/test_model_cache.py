@@ -193,7 +193,9 @@ def test_collection_keeps_current_and_rollback_leases_only(
     assert current.dir().is_dir()
     assert rollback.dir().is_dir()
     assert not obsolete.dir().exists()
-    assert report.deleted_blobs == 1
+    assert report.deleted_blobs == 3
+    assert (current.dir() / 'model.onnx').read_bytes() == b'current'
+    assert (rollback.dir() / 'model.onnx').read_bytes() == b'rollback'
 
 
 def test_missing_rollback_lease_blocks_complete_bundle_collection(

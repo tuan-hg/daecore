@@ -33,10 +33,81 @@ def runtime(home, name):
     return path
 
 
-def test_process_death_after_retirement_preserves_current_and_releases_unused_predecessor(tmp_path, monkeypatch):
+def test_intentional_runtime_retirement_releases_its_model_lease(tmp_path, monkeypatch):
+    from daecore.inference.model.cache import record_runtime_lease
+
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
+    current, previous = [runtime(tmp_path, name) for name in ('2.0', '1.0')]
+    select_current(current)
+    current_lease = record_runtime_lease((), runtime_path=current)
+    previous_lease = record_runtime_lease((), runtime_path=previous)
+
+    collect_runtime_artifacts(tmp_path)
+
+    assert not previous.exists()
+    assert not previous_lease.exists(), 'verified retirement must not wait for an absence timer'
+    assert current_lease.exists()
+
+
+@pytest.mark.parametrize('fault', ['sharing', 'malformed'])
+@pytest.mark.parametrize('selection', ['unchanged', 'new-version', 'reused-path'])
+def test_runtime_retirement_retries_model_lease_release_without_releasing_other_environments(tmp_path, monkeypatch, fault, selection):
+    from daecore.inference.model.cache import record_runtime_lease
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
+    current, old = [runtime(tmp_path, name) for name in ('2.0', '1.0')]
+    select_current(current)
+    lease = record_runtime_lease((), runtime_path=old)
+    outside = tmp_path / 'development-environment'
+    outside.mkdir()
+    outside_lease = record_runtime_lease((), runtime_path=outside)
+    original = lease.read_bytes()
+    unlink = Path.unlink
+
+    def denied(path, *args, **kwargs):
+        if path.name.startswith(f'.{lease.name}.gc-'):
+            raise PermissionError('lease file held by another process')
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as failed:
+        if fault == 'sharing':
+            failed.setattr(Path, 'unlink', denied)
+        else:
+            lease.write_bytes(b'invalid model lease')
+        result = collect_runtime_artifacts(tmp_path)
+    assert any(item.status == 'retained' for item in result)
+    assert not old.exists() and lease.exists()
+    assert list((tmp_path / 'work').glob(f'runtime-prune-*/payload/{old.name}'))
+    assert outside.exists() and outside_lease.exists()
+    if fault == 'malformed':
+        lease.write_bytes(original)
+    if selection != 'unchanged':
+        current = runtime(tmp_path, '1.0' if selection == 'reused-path' else '3.0')
+        select_current(current)
+        record_runtime_lease((), runtime_path=current)
+    preserved = lease.read_bytes() if selection == 'reused-path' else None
+
+    collect_runtime_artifacts(tmp_path)
+
+    if selection == 'reused-path':
+        assert lease.read_bytes() == preserved
+    else:
+        assert not lease.exists()
+    assert not list((tmp_path / 'work').glob('runtime-prune-*'))
+    assert current.exists()
+    assert outside.exists() and outside_lease.exists()
+
+
+def test_process_death_after_retirement_preserves_current_and_releases_unused_predecessor(tmp_path, monkeypatch):
+    from daecore.inference.model.cache import record_runtime_lease
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
     current, previous, stale = [runtime(tmp_path, name) for name in ('3.0', '2.0', '1.0')]
     select_current(current)
+    lease = record_runtime_lease((), runtime_path=stale)
     child = subprocess.run([sys.executable, '-c', '''
 import sys
 from pathlib import Path
@@ -46,11 +117,13 @@ gc_runtimes(Path(sys.argv[1]), keep={Path(sys.argv[2])})
         env={**os.environ, 'DAECORE_CRASHPOINT': 'drill:runtime-prune-detached'})
     assert child.returncode == CRASH_EXIT_CODE, child.stdout + child.stderr
     assert not stale.exists()
+    assert lease.exists(), 'crash after detachment precedes model lease release'
     assert len(list((tmp_path / 'work').glob('runtime-prune-*'))) == 1
     assert [outcome.status for outcome in WorkArea(tmp_path).collect()] == ['retained']
     assert any(outcome.status == 'removed' for outcome in collect_runtime_artifacts(tmp_path))
     assert (current / 'package.bin').read_bytes() == b'3.0'
     assert not previous.exists(), 'scheduled cleanup must not require another update'
+    assert not lease.exists(), 'retry must finish the retired runtime model lease release'
     assert not list((tmp_path / 'work').glob('runtime-prune-*'))
 
 

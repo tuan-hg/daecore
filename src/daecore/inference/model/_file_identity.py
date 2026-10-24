@@ -11,8 +11,8 @@ def file_stamp(path: Path) -> FileStamp | None:
 
     ``ctime`` is deliberately excluded. Creating or removing a hard link
     changes ctime on POSIX (and on newer Windows/Python combinations) without
-    changing the file's bytes. Including it made Daecore invalidate its own
-    proof while publishing a verified model into the shared blob pool.
+    changing the file's bytes. Removing an optional pool name must not make
+    a retained older shared-inode serving file appear rewritten.
 
     Device, inode, size, and nanosecond mtime still detect ordinary
     replacement or content mutation. The digest remains the authority; this

@@ -291,6 +291,7 @@ def _runtime_retirement_intent(group):
 
 def _retire_runtime_group(home, group, *, deadline):
     """Retry exact directory identities recorded before the first rename."""
+    from daecore.inference.model.cache import release_retired_runtime_lease
     from daecore.testing.crashpoints import crashpoint
     from daecore.work import WorkError, WorkResult
 
@@ -305,22 +306,26 @@ def _retire_runtime_group(home, group, *, deadline):
     for name, device, inode in intent['members']:
         path, destination = root / name, group.payload / name
         try:
-            selected = _runtime_retirement_selection(root)
-            if selected != intent['selected']:
-                group.release(reason='a later runtime selection cancelled the remaining retirements')
-                return (*results, WorkResult(root, 'retained', 'a later runtime selection owns the remaining directories'))
-            pending = durable_pending_target(home)
-            if (selected is not None and path.resolve() == Path(selected[0]).resolve()
-                    or pending is not None and path.resolve() == pending.resolve()):
-                results.append(WorkResult(path, 'retained', 'the current or pending activation cancelled this retirement'))
-                continue
+            # Detachment already proved this member disposable. A later
+            # selection may cancel attached members, but cannot erase the
+            # retry input needed to finish its model lease and gate release.
             if file_probe.path_exists(destination, follow_symlinks=False):
                 info = destination.lstat()
                 if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
                         or (info.st_dev, info.st_ino) != (device, inode)):
                     raise WorkError('staged runtime identity changed')
                 with runtime_use.RuntimeUsePin(destination, exclusive=True, home=home) as pin:
+                    release_retired_runtime_lease(path, detached=destination, pin=pin)
                     pin.retire_gate(destination)
+                continue
+            selected = _runtime_retirement_selection(root)
+            if selected != intent['selected']:
+                results.append(WorkResult(path, 'retained', 'a later runtime selection owns the attached directory'))
+                continue
+            pending = durable_pending_target(home)
+            if (selected is not None and path.resolve() == Path(selected[0]).resolve()
+                    or pending is not None and path.resolve() == pending.resolve()):
+                results.append(WorkResult(path, 'retained', 'the current or pending activation cancelled this retirement'))
                 continue
             try:
                 parent = root.lstat()
@@ -352,8 +357,9 @@ def _retire_runtime_group(home, group, *, deadline):
                         or runtime_use.runtime_directory_identity(path) != (device, inode)):
                     raise WorkError('runtime selection or recovery dependencies changed before retirement')
                 path.rename(destination)
+                crashpoint('runtime-prune-detached')
+                release_retired_runtime_lease(path, detached=destination, pin=pin)
                 pin.retire_gate(destination)
-            crashpoint('runtime-prune-detached')
         except (OSError, WorkError) as exc:
             remaining.append([name, device, inode])
             results.append(WorkResult(path, 'retained', f'runtime retirement is blocked: {exc}'))

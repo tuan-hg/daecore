@@ -141,7 +141,7 @@ def configure_classifier(action: str, *, assume_yes: bool = False, no_restart: b
             removed, cache = reconcile_absence(config)
             term.step('ok', 'Classifier removed', detail=f'{removed} derived labels removed', stream=sys.stdout)
             if cache is not None:
-                term.step('info', 'Model files', detail=f'{term.format_bytes(cache.bytes_removed)} reclaimed',
+                term.step('info', 'Model files', detail=f'{term.format_bytes(cache.bytes_removed)} addressed bytes removed',
                           stream=sys.stdout)
                 for reason in (*cache.blockers, *cache.errors):
                     term.step('warn', 'Model files retained', detail=reason, stream=sys.stdout)

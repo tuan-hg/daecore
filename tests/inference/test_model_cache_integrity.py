@@ -91,9 +91,10 @@ def test_collection_acquires_one_lock_per_blob_stripe(
     real_guard = blob_store.blob_guard
 
     @contextmanager
-    def observe_guard(digest):
+    def observe_guard(digest, *, wait):
+        assert wait is False
         calls.append(digest)
-        with real_guard(digest):
+        with real_guard(digest, wait=wait):
             yield
 
     monkeypatch.setattr(blob_store, "blob_guard", observe_guard)

@@ -6,8 +6,8 @@ This module owns everything around its lifetime:
 * each runtime records the exact bundle manifests it can serve;
 * every live runtime sharing the model home contributes to the protected set;
 * collection removes only old Daecore-owned bundles outside that set;
-* content-addressed blobs are removed only after every surviving bundle stops
-  referencing them; and
+* optional blobs can retire after independent serving bytes and their pinned
+  repair source are proved, once active and unfinished preparation end; and
 * read-only inventory reports logical bytes, hard-link reuse, resume scratch,
   and why collection is blocked.
 
@@ -73,6 +73,7 @@ class BundleRecord:
     revision: str
     manifest_sha256: str
     artifacts: tuple[BundleArtifact, ...]
+    source: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,6 +106,7 @@ class CacheInventory:
 
 @dataclass(frozen=True, slots=True)
 class CacheCollectionReport:
+    """Removed names and addressed logical bytes, not reclaimed allocation."""
     deleted_bundles: int = 0
     deleted_staging: int = 0
     deleted_blobs: int = 0
@@ -376,6 +378,9 @@ def _bundle_record(path: Path, *, metadata=_UNREAD_METADATA) -> BundleRecord | N
         common["revision"],
         common["manifest"],
         tuple(artifacts),
+        payload['hf_repo'] if isinstance(payload.get('hf_repo'), str)
+        and payload['hf_repo'].strip() and '\x00' not in payload['hf_repo']
+        and re.fullmatch('[0-9a-fA-F]{40}', common['revision']) else None,
     )
 
 
@@ -621,6 +626,58 @@ def release_runtime_bundle_family(bundle: str, *, runtime_path: Path | str | Non
     return True
 
 
+def release_retired_runtime_lease(runtime_path: Path, *, detached: Path, pin) -> None:
+    """Release the exact runtime's lease through its held retirement outcome.
+
+    A missing directory alone is not proof. The runtime owner must still hold
+    exclusive process admission over the exact directory in its disposal job.
+    Failure leaves that job pending so restart can retry before discarding it.
+    """
+    from daecore import runtime_use
+    from daecore.inference.model.assets import read_only_model_home
+
+    subject = _runtime_path(runtime_path)
+    if (not pin.exclusive or pin.handle is None or not runtime_use.is_managed_runtime_location(subject)
+            or runtime_use.is_managed_runtime_location(detached)
+            or runtime_use.runtime_directory_identity(detached) != pin.identity):
+        raise OSError('model lease release requires the exact detached runtime and its exclusive process pin')
+
+    def replaced():
+        try:
+            identity = runtime_use.runtime_directory_identity(subject)
+        except FileNotFoundError:
+            return False
+        if identity == pin.identity:
+            raise OSError('the detached runtime remains reachable at its original path')
+        # A later installation can reuse the old pathname. Preserve its model
+        # lease while allowing disposal of the unrelated detached directory.
+        return True
+
+    if replaced():
+        return
+    target = _lease_path(subject)
+    if not file_probe.path_exists(target, follow_symlinks=False):
+        return
+    if read_only_model_home():
+        raise OSError('model home is read-only; retired runtime lease remains retained')
+    try:
+        with _cache_guard(timeout=0.0):
+            if replaced():
+                return
+            if not file_probe.path_exists(target, follow_symlinks=False):
+                return
+            if _read_lease(subject) is None:
+                raise OSError(f'retired runtime model lease is invalid or unreadable: {target}')
+            absence = _absence_path(target)
+            if file_probe.path_exists(absence, follow_symlinks=False):
+                _read_absence(absence, subject)
+                _safe_file_remove(absence, allowed_root=target.parent)
+            size = _safe_file_remove(target, allowed_root=target.parent)
+            _append_audit('model_runtime_lease', target, size, 'owned runtime retired after its process dependencies ended')
+    except (ValueError, RuntimeError) as exc:
+        raise OSError(str(exc)) from exc
+
+
 def record_runtime_lease(
     bundles,
     *,
@@ -786,6 +843,7 @@ def _inventory(now: float, grace: float, runtime_targets: RuntimeTargets) -> Cac
         if (
             not ownership_blockers
             and path.resolve() not in protected
+            and record.source is not None
             and _old_enough(path, now, grace)
         ):
             eligible += size
@@ -858,6 +916,7 @@ def observe_model_artifacts(budget):
             matches = tuple(runtime for runtime, digest in owners
                             if record is not None and digest == record.manifest_sha256)
             mismatch = bool(owners) and len(matches) != len(owners)
+            source_unknown = record is not None and record.source is None
             yield ArtifactObservation(
                 path=str(path.absolute()), owner='models', purpose='Model serving bundle',
                 role='leased_model' if matches else 'retained_model',
@@ -870,9 +929,13 @@ def observe_model_artifacts(budget):
                 if record is not None else ArtifactVerification(),
                 retention_reason=('Recorded model leases: ' + '; '.join(matches))[:4096] if matches else
                 'The model owner must recheck runtime leases, age and active preparation before removal.',
-                cleanup='protected' if matches or error or mismatch else 'unknown',
-                blockers=(error,) if error else ('A runtime lease names different bundle bytes.',) if mismatch else (),
-                next_action='Keep while a recorded environment needs these bytes; collection revalidates all dependencies.',
+                cleanup='protected' if matches or error or mismatch or source_unknown else 'unknown',
+                blockers=tuple(reason for reason in (error,
+                    'A runtime lease names different bundle bytes.' if mismatch else None,
+                    'No pinned download source is recorded; serving and repair copies are retained.' if source_unknown else None,
+                ) if reason),
+                next_action='Preserve these bytes until a dependable repair source is established.' if source_unknown else
+                'Keep while a recorded environment needs these bytes. Repair may require downloading the pinned source again.',
             )
     for name, purpose in (('blobs', 'Model download and repair cache'), ('staging', 'Unfinished model preparation')):
         path = models_home() / name
@@ -880,8 +943,8 @@ def observe_model_artifacts(budget):
             yield ArtifactObservation(
                 path=str(path.absolute()), owner='models', purpose=purpose, role='cache' if name == 'blobs' else 'staging',
                 identity=str(path.absolute()), compatibility_reason='Individual cached artifacts have not been verified.',
-                retention_reason='The model owner retains references and in-use preparation before collection.',
-                cleanup='retained', next_action='Model maintenance rechecks ownership before collecting optional files.',
+                retention_reason='Active or unfinished preparation and uncertain ownership protect repair input.',
+                cleanup='retained', next_action='Verified independent serving copies allow optional cache removal. Repair may need network; source availability is not checked here.',
             )
 
 
@@ -961,7 +1024,10 @@ def _append_audit(kind: str, path: Path, size: int, reason: str) -> None:
 def _bundle_metadata_notices(paths: list[Path]) -> tuple[str, ...]:
     notices: list[str] = []
     for path in paths:
-        if _bundle_record(path) is not None:
+        record = _bundle_record(path)
+        if record is not None:
+            if record.source is None:
+                notices.append(f'model bundle has no pinned download source; serving and repair copies are retained: {path}')
             continue
         if _owned_partial_bundle(path):
             notices.append(
@@ -1063,6 +1129,132 @@ def _reconcile_absent_leases(
     return deleted, removed_bytes, skipped, tuple(blockers), tuple(errors)
 
 
+def _serving_copy_blocker(record: BundleRecord) -> str | None:
+    """Prove a complete independent copy before dropping its optional pool name."""
+    from daecore.inference.model._file_identity import file_stamp
+    from daecore.inference.model.assets import ArtifactFile, verify_artifacts
+
+    if record.source is None:
+        return f'no pinned download source is recorded for {record.path}; repair cache retained'
+    try:
+        before = []
+        for item in record.artifacts:
+            target = record.path.joinpath(*PurePosixPath(item.path).parts)
+            for parent in (target, *target.parents):
+                info = parent.lstat()
+                if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                    return f'serving storage is linked: {target}; repair cache retained'
+                if parent == target and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1):
+                    return f'serving bytes do not have independent storage: {target}; repair cache retained'
+                if parent == record.path:
+                    break
+            before.append(file_stamp(target))
+        # This is installed-byte verification only. Do not recalculate the
+        # registered manifest identity from these local proof inputs.
+        artifacts = tuple(ArtifactFile(item.path, item.path, item.sha256, item.bytes) for item in record.artifacts)
+        if not verify_artifacts(record.path, artifacts):
+            return f'serving bytes failed verification: {record.path}; repair cache retained'
+        after = [file_stamp(record.path.joinpath(*PurePosixPath(item.path).parts)) for item in record.artifacts]
+        if before != after or _bundle_record(record.path) != record:
+            return f'serving files or their metadata changed: {record.path}; repair cache retained'
+    except (OSError, ValueError) as exc:
+        return f'serving copy could not be verified: {record.path}: {exception_text.reason(exc)}'
+    return None
+
+
+def _collect_pool(*, now: float, grace: float, only_digests: set[str] | None) -> CacheCollectionReport:
+    """Release reproducible optional copies outside all preparation lifetimes."""
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.inference.model.blob_store import (
+        blob_guard,
+        iter_blob_paths,
+        iter_blob_residue_paths,
+        pool_guard,
+    )
+
+    deleted = removed = skipped = 0
+    blockers: list[str] = []
+    errors: list[str] = []
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(pool_guard(exclusive=True))
+        except LockHeldError:
+            return CacheCollectionReport(skipped=1, blockers=('model preparation is using the download cache',))
+        except OSError as exc:
+            return CacheCollectionReport(blockers=(f'model pool ownership could not be acquired: {exc}',), errors=(str(exc),))
+        try:
+            # A failed operation keeps its resume inputs even after its process
+            # exits. The existing staging owner must finish or release them.
+            unfinished = _staging_dirs()
+            if unfinished:
+                return CacheCollectionReport(blockers=tuple(
+                    f'unfinished model preparation retains repair input: {path}' for path, _dest in unfinished
+                ))
+            remaining = _bundle_dirs()
+            blockers.extend(_bundle_metadata_notices(remaining))
+            references: dict[str, list[BundleRecord]] = {}
+            for path in remaining:
+                record = _bundle_record(path)
+                if record is None:
+                    # An unsupported bundle may depend on the pool in a way
+                    # this protocol cannot describe. No old-format reader or
+                    # assumption about historical hardlinks can prove release.
+                    return CacheCollectionReport(blockers=tuple(blockers))
+                for item in record.artifacts:
+                    references.setdefault(item.sha256, []).append(record)
+            candidates = [('blob', path, path.name) for path in iter_blob_paths()
+                          if only_digests is None or path.name in only_digests]
+            candidates.extend(('residue', path, digest) for path, digest in iter_blob_residue_paths()
+                              if _old_enough(path, now, grace) and (only_digests is None or digest in only_digests))
+        except (ModelCacheScanError, OSError) as exc:
+            message = f'model blob store could not be read: {exc}'
+            return CacheCollectionReport(blockers=(message,), errors=(message,))
+        proofs: dict[Path, str | None] = {}
+        stripes: dict[str, list[tuple[str, Path, str]]] = {}
+        for candidate in candidates:
+            stripes.setdefault(candidate[2][:2], []).append(candidate)
+        for stripe, rows in sorted(stripes.items()):
+            try:
+                # Collection never waits behind a materializer or publisher.
+                with blob_guard(rows[0][2], wait=False):
+                    for kind, path, digest in rows:
+                        if kind == 'blob' and digest in references:
+                            reasons = []
+                            for record in references[digest]:
+                                if record.path not in proofs:
+                                    proofs[record.path] = _serving_copy_blocker(record)
+                                reason = proofs[record.path]
+                                if reason is not None:
+                                    reasons.append(reason)
+                            if reasons:
+                                blockers.extend(reasons)
+                                skipped += 1
+                                continue
+                        if kind == 'residue' and not _old_enough(path, now, grace):
+                            skipped += 1
+                            continue
+                        try:
+                            info = path.lstat()
+                            if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                                raise OSError('model pool entry changed or is linked')
+                            path.unlink()
+                            deleted += 1
+                            removed += info.st_size
+                            _append_audit('model_blob' if kind == 'blob' else 'model_blob_residue', path, info.st_size,
+                                          'optional pool name removed; serving and repair dependencies are satisfied'
+                                          if kind == 'blob' else 'interrupted blob publication exceeded grace')
+                        except FileNotFoundError:
+                            continue
+                        except Exception as exc:  # noqa: BLE001 - retain one candidate without starving others
+                            skipped += 1
+                            errors.append(f'{path}: {exception_text.reason(exc)}')
+            except Exception as exc:  # noqa: BLE001 - independent candidates must still progress
+                skipped += len(rows)
+                errors.append(f'blob lock stripe {stripe}: {exception_text.reason(exc)}')
+    return CacheCollectionReport(deleted_blobs=deleted, blob_bytes_removed=removed, skipped=skipped,
+                                 blockers=tuple(dict.fromkeys(blockers)), errors=tuple(errors))
+
+
 def collect_model_cache(
     *,
     runtime_targets: RuntimeTargets,
@@ -1070,7 +1262,7 @@ def collect_model_cache(
     grace_seconds: float = MODEL_CACHE_GRACE_SECONDS,
     only_bundles: frozenset[str] | None = None,
 ) -> CacheCollectionReport:
-    """Collect safely unreferenced model bundles, scratch, and shared blobs.
+    """Collect unreferenced bundles, scratch, and redundant optional pool copies.
 
     Collection is best-effort per candidate.  A runtime-reference ambiguity
     blocks complete-bundle deletion but never turns prepared models into a
@@ -1082,12 +1274,6 @@ def collect_model_cache(
         model_stage_lock,
         read_only_model_home,
     )
-    from daecore.inference.model.blob_store import (
-        blob_guard,
-        iter_blob_paths,
-        iter_blob_residue_paths,
-    )
-
     if read_only_model_home():
         return CacheCollectionReport(blockers=("model home is read-only",))
     current_time = time.time() if now is None else now
@@ -1157,6 +1343,8 @@ def collect_model_cache(
                 record = _bundle_record(path)
                 if path.resolve() in protected:
                     continue
+                if record is not None and record.source is None:
+                    continue
                 if record is None and not _owned_partial_bundle(path):
                     continue
                 if not _old_enough(path, current_time, grace_seconds):
@@ -1214,81 +1402,14 @@ def collect_model_cache(
             skipped += 1
             errors.append(f"{staging}: {exception_text.reason(exc)}")
 
-    # Complete bundle directories own their bytes independently through hard
-    # links. Therefore an incomplete or future-format directory can constrain
-    # its own removal without disabling the whole shared pool: unlinking the
-    # pool name never removes a bundle's inode. A single reference scan is
-    # enough, and each stripe is held only while its own candidates are handled.
-    referenced: set[str] = set()
-    try:
-        remaining_dirs = _bundle_dirs()
-        report_blockers.extend(_bundle_metadata_notices(remaining_dirs))
-        surviving = [
-            record
-            for path in remaining_dirs
-            if (record := _bundle_record(path)) is not None
-        ]
-        referenced = {
-            artifact.sha256
-            for record in surviving
-            for artifact in record.artifacts
-        }
-        candidates = [
-            ("blob", path, path.name)
-            for path in iter_blob_paths()
-            if path.name not in referenced and (only_bundles is None or path.name in released_digests)
-        ]
-        candidates.extend(
-            ("residue", path, digest)
-            for path, digest in iter_blob_residue_paths()
-            if _old_enough(path, current_time, grace_seconds)
-            and (only_bundles is None or digest in released_digests)
-        )
-    except (ModelCacheScanError, OSError) as exc:
-        message = f"model blob store could not be read: {exc}"
-        report_blockers.append(message)
-        errors.append(message)
-        candidates = []
-    by_stripe: dict[str, list[tuple[str, Path, str]]] = {}
-    for candidate in candidates:
-        by_stripe.setdefault(candidate[2][:2], []).append(candidate)
-    for stripe in sorted(by_stripe):
-        rows = by_stripe[stripe]
-        try:
-            with blob_guard(rows[0][2]):
-                for kind, path, digest in rows:
-                    if kind == "blob" and digest in referenced:
-                        skipped += 1
-                        continue
-                    if kind == "residue":
-                        if not _old_enough(path, current_time, grace_seconds):
-                            skipped += 1
-                            continue
-                    try:
-                        size = path.stat().st_size
-                        path.unlink()
-                        deleted_blobs += 1
-                        blob_bytes += size
-                        _append_audit(
-                            "model_blob" if kind == "blob" else "model_blob_residue",
-                            path,
-                            size,
-                            (
-                                "no surviving managed bundle references this digest"
-                                if kind == "blob"
-                                else "interrupted blob publication exceeded grace"
-                            ),
-                        )
-                    except FileNotFoundError:
-                        continue
-                    except Exception as exc:  # noqa: BLE001 - retain and continue
-                        skipped += 1
-                        errors.append(f"{path}: {exception_text.reason(exc)}")
-        except Exception as exc:  # noqa: BLE001 - one busy stripe is skipped
-            skipped += len(rows)
-            errors.append(
-                f"blob lock stripe {stripe}: {exception_text.reason(exc)}"
-            )
+    pool = (CacheCollectionReport() if ownership_blockers or absence_blockers else
+            _collect_pool(now=current_time, grace=grace_seconds,
+                          only_digests=released_digests if only_bundles is not None else None))
+    deleted_blobs += pool.deleted_blobs
+    blob_bytes += pool.blob_bytes_removed
+    skipped += pool.skipped
+    report_blockers.extend(pool.blockers)
+    errors.extend(pool.errors)
 
     return CacheCollectionReport(
         deleted_bundles=deleted_bundles,
@@ -1315,4 +1436,5 @@ __all__ = [
     "record_runtime_bundle",
     "record_runtime_lease",
     "release_runtime_bundle_family",
+    "release_retired_runtime_lease",
 ]

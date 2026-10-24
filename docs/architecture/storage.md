@@ -157,6 +157,31 @@ fallback requires a recorded verified activation; a newer staged or failed
 candidate cannot win because of its directory timestamp. Status and Doctor
 disclose retained environments whose process ownership cannot be established.
 
+## Serving models and optional download copies
+
+Serving bundles own independent files whose bytes are verified against the
+registered model manifest. Pool copies are optional repair and preparation
+input. Maintenance can remove a redundant pool copy after verifying complete,
+independent serving bytes and a declared pinned download source. It does not
+check that source over the network during cleanup: later repair may require a
+download, and an unavailable source makes repair fail visibly.
+
+Preparation holds a shared pool lease before creating its destination; eviction
+requires exclusive access. An interrupted preparation keeps its staging and
+repair input until it resumes or the existing staging owner releases it.
+Unknown ownership, absent repair-source metadata and unverified serving files
+retain the affected copies with a reason. Other installations and development
+environments continue to protect their bundles through their model leases.
+
+Verified retirement of an enrolled runtime releases its exact model lease
+without waiting for an absence timer. A failed release keeps the runtime's
+disposal job for retry. Unclaimed bundles, abandoned staging and unannounced
+external-runtime absence retain their existing grace period.
+
+Cleanup totals describe addressed logical bytes. Unlinking a pool name that
+still shares an inode with another file does not free that allocation; use
+the resource inventory for measured physical footprint.
+
 ## What a checkpoint includes
 
 An explicit `daecore memory backup CHECKPOINT_DIR` creates an authenticated,

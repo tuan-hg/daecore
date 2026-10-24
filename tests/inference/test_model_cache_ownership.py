@@ -256,7 +256,7 @@ def test_invalid_absence_evidence_keeps_the_lease_and_bundle(
     assert any("absence evidence is invalid" in blocker for blocker in report.blockers)
 
 
-def test_unknown_bundle_is_reported_without_disabling_safe_blob_cleanup(
+def test_unknown_bundle_keeps_pool_dependencies_until_ownership_is_resolved(
     models_home, monkeypatch, tmp_path,
 ) -> None:
     unknown = models_home / "managed" / "future" / f"{_REV_A[:12]}-{'1' * 12}"
@@ -274,9 +274,14 @@ def test_unknown_bundle_is_reported_without_disabling_safe_blob_cleanup(
     report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
 
     assert unknown.is_dir()
-    assert report.deleted_blobs == 1
-    assert not pooled.exists()
+    assert report.deleted_blobs == 0
+    assert pooled.exists()
     assert any(str(unknown) in blocker for blocker in report.blockers)
+    # Simulate the explicitly reviewed removal of this fixture's foreign data.
+    (unknown / 'opaque-model-file').unlink()
+    unknown.rmdir()
+    assert collect_model_cache(runtime_targets=lease_runtime_targets, grace_seconds=0).deleted_blobs == 1
+    assert not pooled.exists()
 
 
 def test_pool_crash_residue_is_counted_and_collected(
@@ -313,7 +318,8 @@ def test_blob_collection_does_not_hold_the_global_cache_guard(
     protect_runtimes(monkeypatch, runtime.resolve())
 
     @contextlib.contextmanager
-    def guard(_digest):
+    def guard(_digest, *, wait):
+        assert wait is False
         assert not cache_mod._CACHE_THREAD_LOCK.locked()
         yield None
 

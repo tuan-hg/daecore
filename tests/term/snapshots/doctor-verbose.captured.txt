@@ -50,6 +50,12 @@ Retained artifacts
 │    · checked           Content and recovery eligibility have not been verified.
 │    · blocked by        checkpoint schema version is unsupported; preserve this backup for explicit offline recovery or conversion
 │    · next              Preserve this artifact for an explicit recovery or retirement review.
+│  ▲ aaaaaaaaaaaa-60cf0232e99d-private: retained model; version aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa — supported metadata; 256 MiB unique file bytes; 256 MiB allocated
+│    /state/daecore/models/managed/retained-model/aaaaaaaaaaaa-60cf0232e99d-private
+│    · retained because  The model owner must recheck runtime leases, age and active preparation before removal.
+│    · checked           Bundle manifest structure and recorded runtime lease identities.
+│    · blocked by        No pinned download source is recorded; serving and repair copies are retained.
+│    · next              Preserve these bytes until a dependable repair source is established.
 │  ▲ daecore-0.2.0-previous: rollback runtime; version 0.2.0 — compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0 GiB shared allocation
 │    /state/daecore/runtime/daecore-0.2.0-previous
 │    · retained because  Selected by the active runtime or transaction rollback pointer.
@@ -61,6 +67,16 @@ Retained artifacts
 │    · retained because  Managed recovery history; readers and operations may also retain this copy.
 │    · checked           Manifest structure and digest only; authenticity and checkpoint contents are unchecked.
 │    · next              Full verification and an explicit restore preview are required before replacing live memory.
+│  · blobs: cache — compatibility unknown; 256 MiB unique file bytes; 256 MiB allocated
+│    /state/daecore/models/blobs
+│    · retained because  Active or unfinished preparation and uncertain ownership protect repair input.
+│    · checked           Content and recovery eligibility have not been verified.
+│    · next              Verified independent serving copies allow optional cache removal. Repair may need network; source availability is not checked here.
+│  · aaaaaaaaaaaa-60cf0232e99d-private: retained model; version aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa — supported metadata; 256 MiB unique file bytes; 256 MiB allocated
+│    /state/daecore/models/managed/embedder/aaaaaaaaaaaa-60cf0232e99d-private
+│    · retained because  The model owner must recheck runtime leases, age and active preparation before removal.
+│    · checked           Bundle manifest structure and recorded runtime lease identities.
+│    · next              Keep while a recorded environment needs these bytes. Repair may require downloading the pinned source again.
 │  · daecore-0.2.0-active: active runtime; version 0.2.0 — compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0 GiB shared allocation
 │    /state/daecore/runtime/daecore-0.2.0-active
 │    · retained because  Selected by the active runtime or transaction rollback pointer.

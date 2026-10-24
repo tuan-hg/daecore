@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from daecore.artifact_observation import ArtifactSize, ObservationBudget
 from daecore.backup.checkpoint.contracts import (
@@ -69,6 +70,32 @@ def _populate(home, control):
         _write_manifest(path, manifest)
 
 
+def _model_observations(home, budget):
+    from daecore.inference.model.assets import BUNDLE_SENTINEL, ArtifactFile, ManagedBundle
+    from daecore.inference.model.cache import observe_model_artifacts
+
+    # Redirect only the location selector. The real constructor, metadata
+    # parser and observer own every compatibility and cleanup disclosure.
+    root = home / 'models'
+    with patch.dict(os.environ, {'DAECORE_MODELS_HOME': str(root)}):
+        body = b'illustrative model bytes; metadata observation only'
+        digest = hashlib.sha256(body).hexdigest()
+        for family in ('embedder', 'retained-model'):
+            bundle = ManagedBundle(family, 'example/model', 'a' * 40,
+                                   (ArtifactFile('model.onnx', 'model.onnx', digest, len(body)),))
+            directory = bundle.dir()
+            directory.mkdir(parents=True)
+            (directory / 'model.onnx').write_bytes(body)
+            manifest = bundle.sentinel_payload()
+            if family == 'retained-model':
+                del manifest['hf_repo']
+            (directory / BUNDLE_SENTINEL).write_text(json.dumps(manifest), encoding='utf-8')
+        pooled = root / 'blobs' / 'sha256' / digest[:2] / digest
+        pooled.parent.mkdir(parents=True)
+        pooled.write_bytes(body)
+        return tuple(observe_model_artifacts(budget))
+
+
 def recovery_gallery():
     """Current owner output shared by status, Doctor and restore previews."""
     gib = 1024**3
@@ -78,6 +105,7 @@ def recovery_gallery():
         _populate(home, control)
         budget = ObservationBudget()
         runtimes = tuple(observe_runtime_artifacts(home, budget))
+        models = _model_observations(home, budget)
         root = home / 'recovery' / 'checkpoints'
         declared = read_managed(root, None, home=home, authenticate=False)
         authenticated = read_managed(root, MASTER_KEY, home=home)
@@ -99,13 +127,13 @@ def recovery_gallery():
 
         observation = {
             'state': 'available', 'observed_at': OBSERVED_AT.isoformat(),
-            'items': [display(item).as_dict() for item in (*runtimes, *declared.artifacts)], 'issues': [],
+            'items': [display(item).as_dict() for item in (*runtimes, *models, *declared.artifacts)], 'issues': [],
         }
         disk = {
             'state': 'available', 'observed_at': OBSERVED_AT.isoformat(),
-            'logical_file_bytes': 9 * gib, 'unique_file_bytes': 7 * gib,
-            'allocated_bytes': 6 * gib, 'shared_allocated_bytes': 4 * gib,
-            'categories': {'Runtimes': 6 * gib, 'Recovery': 3 * gib // 4, 'Memory': gib // 4},
+            'logical_file_bytes': 39 * gib // 4, 'unique_file_bytes': 31 * gib // 4,
+            'allocated_bytes': 27 * gib // 4, 'shared_allocated_bytes': 4 * gib,
+            'categories': {'Runtimes': 6 * gib, 'Models': 3 * gib // 4, 'Recovery': 3 * gib // 4, 'Memory': gib // 4},
             'files': 100, 'file_paths': 120, 'entries': 150, 'duration_ms': 15.0,
             'roots': [DISPLAY_HOME.as_posix()], 'issues': [],
         }

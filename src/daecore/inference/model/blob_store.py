@@ -1,8 +1,8 @@
 """Verified cache copies for managed models.
 
 Serving bundles and pooled payloads have independent inodes. Every cache reuse
-hashes the exact bytes copied into private serving storage. Earlier writable
-verification receipts are retained only for collection of legacy residue.
+hashes the exact bytes copied into private serving storage. Preparation shares
+a lifetime lease; eviction takes it exclusively before inspecting dependencies.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import IO
 
 from daecore import file_probe
+from daecore._exclusive_lock import acquire_lease
 from daecore.file_read import copy_bounded_regular
 from daecore.inference.model._file_identity import FileStamp, file_stamp
 from daecore.inference.model._locking import retry_exclusive
@@ -33,6 +34,20 @@ _THREAD_LOCKS_GUARD = threading.Lock()
 
 def blob_root() -> Path:
     return models_home() / "blobs" / "sha256"
+
+
+@contextlib.contextmanager
+def pool_guard(*, exclusive: bool):
+    """Exclude pool eviction from preparation, including before files exist.
+
+    Acquisition is nonblocking. The stage owner supplies its existing bounded
+    wait; maintenance defers immediately. Stripe locks still protect direct
+    copies and publications of individual payloads.
+    """
+    directory = models_home() / 'blobs'
+    with control_directory(directory, create=True, trusted=True):
+        with acquire_lease(directory / 'pool.lock', exclusive=exclusive) as handle:
+            yield handle
 
 
 def _digest(value: str) -> str:
@@ -67,7 +82,7 @@ def _thread_lock(sha256: str) -> threading.Lock:
 
 
 @contextlib.contextmanager
-def blob_guard(sha256: str) -> Iterator[IO]:
+def blob_guard(sha256: str, *, wait: bool = True) -> Iterator[IO]:
     """Serialize publication, reuse, and collection for one payload.
 
     A blocked cache optimization must not hang model preparation forever.  A
@@ -81,7 +96,7 @@ def blob_guard(sha256: str) -> Iterator[IO]:
     with retry_exclusive(
         blob_lock_path(digest),
         _thread_lock(digest),
-        timeout=_BLOB_LOCK_TIMEOUT,
+        timeout=_BLOB_LOCK_TIMEOUT if wait else 0.0,
         poll=_BLOB_LOCK_POLL,
         contention_message=f"model blob lock held: {digest}",
         timeout_message=timeout_message,
@@ -194,5 +209,6 @@ __all__ = [
     "iter_blob_paths",
     "iter_blob_residue_paths",
     "materialize_verified_blob",
+    "pool_guard",
     "remember_verified_artifact",
 ]

@@ -679,7 +679,9 @@ def model_stage_lock(dest: Path, *, wait: bool = True) -> Iterator[IO]:
     refuses to queue: it retries only long enough to ride out a status
     probe's momentary hold, then raises :class:`ModelStageBusy`."""
 
-    busy = f"model bundle is already being staged: {dest}"
+    from daecore.inference.model.blob_store import pool_guard
+
+    busy = f"model bundle is already being staged or its cache is being collected: {dest}"
     deadline = time.monotonic() + _STAGE_WAIT_TIMEOUT
     attempts = 0
     local = _thread_lock(dest)
@@ -687,6 +689,7 @@ def model_stage_lock(dest: Path, *, wait: bool = True) -> Iterator[IO]:
         if local.acquire(blocking=False):
             stack = contextlib.ExitStack()
             try:
+                stack.enter_context(pool_guard(exclusive=False))
                 handle = stack.enter_context(acquire_exclusive(
                     _stage_lock_path(dest), contention_message=busy,
                 ))
@@ -995,9 +998,8 @@ def stage_managed_bundle(
                 )
                 if stamp is not None:
                     proofs[item.local_path] = stamp
-                    # Older managed bundles predate the shared pool.  Adopt
-                    # their already-proven bytes lazily instead of requiring
-                    # a migration pass over gigabytes of model data.
+                    # Preserve completed artifacts as independent retry input
+                    # until the entire preparation has published successfully.
                     remember_verified_artifact(
                         target,
                         item.local_sha256,
