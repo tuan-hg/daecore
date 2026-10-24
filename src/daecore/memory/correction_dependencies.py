@@ -19,7 +19,7 @@ from daecore.memory.canonical.reference_cleanup import (
     structural_reference_signatures,
     written_body_parts,
 )
-from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
 from daecore.memory.records.correction_occurrences import (
     WinnerDisposition,
     canceled_operation_effects,
@@ -207,7 +207,7 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
             signatures.update('reassert:' + edge for edge in event.metadata['reasserted'] if edge in cited_edges)
         for _kind, _identity, content in written_body_parts(payload, event=True):
             signatures |= _written_signatures(content, target_id)
-        if event.event_type in {MemoryEventType.REAFFIRMED, MemoryEventType.REINFORCED}:
+        if event.event_type in ASSERTION_EVENT_TYPES:
             signatures |= asserted_references.get(event.record_id, set())
         if event.reason:
             signatures |= _written_signatures(event.reason, target_id)

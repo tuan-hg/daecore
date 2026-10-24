@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from daecore.memory.records.continuity_provenance import (
+    CONTINUITY_NATIVE_RECORDS_KEY,
     CONTINUITY_PROVENANCE_KEY,
     CONTINUITY_TRANSFER_SUBTYPE,
     describe_continuity_provenance,
@@ -47,6 +48,38 @@ def test_the_shape_is_exactly_five_bounded_fields() -> None:
     ):
         with pytest.raises(ValueError):
             validate_continuity_provenance(bad)
+
+
+@pytest.mark.parametrize('change', [
+    {CONTINUITY_NATIVE_RECORDS_KEY: True},
+    {CONTINUITY_NATIVE_RECORDS_KEY: 0},
+    {'workspace_id': 'ws-unexplained'},
+])
+def test_unknown_absorption_shape_cannot_hide_later_author_work(store, canonical_store_authority, change):
+    from daecore.memory.correction import (
+        CorrectionDependencyError,
+        revert_correction,
+        supersede_record,
+    )
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    target = store.remember('The earlier policy.').record
+    winner = store.remember('The independently saved policy.', workspace_id='ws-original').record
+    correction = supersede_record(store, target.id, winner=winner, reason='An accidental correction.',
+                                   workspace_id='ws-correction',
+                                   expected_revisions=reviewed_revisions(store, target.id, winner=winner))
+    store.backend.commit_record_events([store.get(winner.id)], [MemoryEvent(
+        record_id=winner.id, event_type=MemoryEventType.REINFORCED,
+        metadata={CONTINUITY_NATIVE_RECORDS_KEY: 1, 'lifecycle_credit': False, **change},
+    )])
+    before = [record.to_dict() for record in store.list_records(include_inactive=True)]
+    events = store.list_events()
+    with pytest.raises(CorrectionDependencyError, match='provenance cannot be reconstructed'):
+        revert_correction(store, correction['correction_id'])
+    assert [record.to_dict() for record in store.list_records(include_inactive=True)] == before
+    assert store.list_events() == events
 
 
 @pytest.mark.parametrize('bad', [

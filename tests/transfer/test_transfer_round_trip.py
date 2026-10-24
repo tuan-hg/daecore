@@ -116,9 +116,9 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     assert authority_path.read_bytes() == authority_before
     # What crosses is the source's history minus what only this machine did
     # with it; what lands adds one arrival per record now living here.
-    # One creation per identity and the attributed note. The reaffirmation
-    # and three delivery events belong to the source only.
-    offered_events = len(seeded['record_ids']) + 1
+    # One creation per identity, the authored reinforcement and attributed
+    # note travel. The three delivery events belong to the source only.
+    offered_events = len(seeded['record_ids']) + 2
     assert outcome.counts == {
         'records': len(seeded['record_ids']),
         'converted_records': 1,

@@ -12,8 +12,10 @@ from daecore.evidence_identity import (
 )
 from daecore.memory.records.contracts import (
     ANNOTATIONS_CAP,
+    ASSERTION_EVENT_TYPES,
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEventType,
+    assertion_credit,
     correction_revision_identity,
     memory_event_id,
 )
@@ -44,7 +46,7 @@ from daecore.time_utils import (
 # Independent payload-validator revision for record-hold revalidation. Schema
 # and validator semantics move separately: a validator-only fix must still
 # cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 12
+MEMORY_RECORD_VALIDATOR_REVISION = 13
 
 
 def _require_current_payload_schema(
@@ -398,6 +400,8 @@ class MemoryEvent:
             kind='event',
         )
         self.event_type = MemoryEventType(self.event_type)
+        if self.event_type in ASSERTION_EVENT_TYPES:
+            assertion_credit(self.metadata)
         require_canonical_kind(
             self.event_id,
             EvidenceKind.EVENT,

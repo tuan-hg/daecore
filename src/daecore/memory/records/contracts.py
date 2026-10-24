@@ -149,6 +149,19 @@ class MemoryEventType(str, Enum):
     ARRIVED = 'arrived'
 
 
+# Authored assertions affect provenance, reviewed state and dependency proof.
+# Their history is portable; lifecycle credit is a separate, local decision.
+ASSERTION_EVENT_TYPES = frozenset({MemoryEventType.REAFFIRMED, MemoryEventType.REINFORCED})
+
+
+def assertion_credit(metadata: dict) -> bool:
+    """Read an assertion's explicit credit flag; its event kind decides eligibility."""
+    credit = metadata.get('lifecycle_credit', True)
+    if type(credit) is not bool:
+        raise ValueError('assertion lifecycle_credit must be a boolean when present')
+    return credit
+
+
 ACTIVITY_EVENT_TYPES = (
     MemoryEventType.CREATED, MemoryEventType.ANNOTATED,
     MemoryEventType.ANNOTATION_EDITED, MemoryEventType.ANNOTATION_WITHDRAWN,

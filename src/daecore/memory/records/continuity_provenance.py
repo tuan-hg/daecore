@@ -23,6 +23,9 @@ from daecore.time_utils import format_time, parse_time
 CONTINUITY_PROVENANCE_KEY = 'continuity_provenance'
 """Record metadata key carrying the converted-native description."""
 
+CONTINUITY_NATIVE_RECORDS_KEY = 'continuity_native_records'
+"""Native-row count carried by a creation or absorption event during transfer."""
+
 CONTINUITY_TRANSFER_SUBTYPE = 'continuity-transfer'
 """Producer stamped on memory a continuity transfer minted from native memory.
 
@@ -42,6 +45,26 @@ MAX_CONTINUITY_PROVENANCE_KINDS = 16
 """Distinct native product kinds one converted identity may name."""
 
 _MAX_KIND_LENGTH = 64
+
+
+def is_native_absorption(event: Any) -> bool:
+    """Whether an event records only a received copy, without new author inputs.
+
+    A copy is independent work for deletion eligibility. It changes continuity
+    provenance, not the original author or workspace, so a selective inverse
+    of an unrelated correction keeps that provenance without replaying it as
+    a deliberate author assertion. Unknown or mixed metadata is not proof.
+    """
+    from daecore.memory.records.contracts import MemoryEventType
+
+    metadata = event.metadata
+    count = metadata.get(CONTINUITY_NATIVE_RECORDS_KEY)
+    return (
+        event.event_type is MemoryEventType.REINFORCED
+        and set(metadata) == {CONTINUITY_NATIVE_RECORDS_KEY, 'lifecycle_credit'}
+        and type(count) is int and count > 0
+        and metadata['lifecycle_credit'] is False
+    )
 
 
 def validate_continuity_provenance(raw: object) -> dict[str, Any]:
@@ -152,6 +175,7 @@ def combine_continuity_provenance(existing: Any, added: Any) -> dict[str, Any]:
 
 
 __all__ = [
+    'CONTINUITY_NATIVE_RECORDS_KEY',
     'CONTINUITY_PROVENANCE_FIELDS',
     'CONTINUITY_PROVENANCE_KEY',
     'CONTINUITY_PROVENANCE_SCHEMA',
@@ -159,5 +183,6 @@ __all__ = [
     'MAX_CONTINUITY_PROVENANCE_KINDS',
     'combine_continuity_provenance',
     'describe_continuity_provenance',
+    'is_native_absorption',
     'validate_continuity_provenance',
 ]

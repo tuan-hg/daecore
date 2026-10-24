@@ -591,8 +591,10 @@ def test_a_destination_that_dies_mid_publication_recovers_and_finishes_on_the_ne
     assert len(current) == len(destination['records']) - 1
     assert {event.record_id for event in arrivals} == set(destination['records'])
     assert len(arrivals) == len(destination['records'])
-    # One creation per transferred identity, the source withdrawal, and all arrivals.
-    assert destination['events'] == len(seeded['record_ids']) + 1 + len(arrivals)
+    # One creation per identity, the authored reinforcement, withdrawal and arrivals.
+    assert destination['events'] == len(seeded['record_ids']) + 2 + len(arrivals)
+    (assertion,) = [event for event in destination['event_list'] if event.event_type.value == 'reinforced']
+    assert assertion.metadata['lifecycle_credit'] is False
     assert homes.index_memory_ids(homes.destination, DESTINATION_USER) == current
     assert homes.pending_requests() == []
     assert not homes.receive_file.exists()

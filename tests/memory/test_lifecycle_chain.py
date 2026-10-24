@@ -124,7 +124,8 @@ def test_an_identical_restore_keeps_the_period_alive_without_adding_a_day() -> N
     lives in, but only credited returns add days."""
     base = [_created(), _credit(_day(1))]
     # Without the re-store, day 48 falls after dormancy (day 31) and resets.
-    reset = _derive([*base, _credit(_day(48))], now=_day(49))
+    later_credit = _credit(_day(48))
+    reset = _derive([*base, later_credit], now=_day(49))
     assert reset.effective_tier is MemoryTier.SHORT
     assert reset.active_period_credited_days == 1
     # With a re-store on day 20 the period reaches day 50, so day 48 is the
@@ -133,6 +134,13 @@ def test_an_identical_restore_keeps_the_period_alive_without_adding_a_day() -> N
     assert kept.effective_tier is MemoryTier.LONG
     assert kept.active_period_credited_days == 2
     assert kept.credited_deliveries == 2
+
+    # A portable assertion preserves authored work without keeping this
+    # installation's attention alive or bridging its promotion period.
+    carried = _reaffirmed(_day(20))
+    carried.metadata['lifecycle_credit'] = False
+    uncredited = _derive([*base, carried, later_credit], now=_day(49))
+    assert uncredited == reset
 
 
 def test_credited_returns_renew_an_active_long_revision() -> None:

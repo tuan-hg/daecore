@@ -25,8 +25,8 @@ from daecore.memory.canonical.reference_cleanup import (
     map_event_metadata_references,
     map_record_metadata_references,
 )
+from daecore.memory.records.continuity_provenance import CONTINUITY_NATIVE_RECORDS_KEY
 from daecore.transfer.contracts import (
-    CONTINUITY_NATIVE_RECORDS_KEY,
     MAX_CHUNK_BYTES,
     MAX_MEMBER_BYTES,
     MAX_VALIDATION_FACTS,

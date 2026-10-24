@@ -40,9 +40,6 @@ CONVERTED_CREATION_DOMAIN = 'daecore.transfer.converted-creation.v1'
 ABSORBED_NATIVE_DOMAIN = 'daecore.transfer.absorbed-native.v1'
 """Domain for the non-qualifying event an owned record gets when it absorbs history."""
 
-CONTINUITY_NATIVE_RECORDS_KEY = 'continuity_native_records'
-"""Request-local native-row count carried by a synthesized transfer event."""
-
 REQUEST_LIFETIME = timedelta(hours=24)
 
 MAX_FRAME_BYTES = 8 * 1024 * 1024
@@ -498,7 +495,6 @@ class TransferOutcome:
 
 __all__ = [
     'ABSORBED_NATIVE_DOMAIN',
-    'CONTINUITY_NATIVE_RECORDS_KEY',
     'CONVERTED_CREATION_DOMAIN',
     'DISK_SAFETY_MARGIN_BYTES',
     'MAX_CHUNKS',

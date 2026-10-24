@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.memory.records.continuity_provenance import CONTINUITY_NATIVE_RECORDS_KEY
 from tests._helpers.annotations import make_annotation
 from tests.transfer._harness import (
     CLAUDE_CONTENT,
@@ -999,16 +1000,17 @@ def test_a_later_move_absorbs_onto_memory_that_already_absorbed(homes, tmp_path)
     assert provenance['combined'] == 3
     assert provenance['first_seen_at'] == first_provenance['first_seen_at']
     assert provenance['last_seen_at'] >= first_provenance['last_seen_at']
-    # Identity-collapse provenance survives each move; ordinary reinforcement
-    # usage stays on its original installation.
+    # Every absorption keeps its own identity; other authored assertions may
+    # also travel without local credit, so provenance identifies the copies.
     absorbed = [
         event for event in final['event_list']
         if event.record_id == target and event.event_type.value == 'reinforced'
-        and event.metadata.get('lifecycle_credit') is False
+        and CONTINUITY_NATIVE_RECORDS_KEY in event.metadata
     ]
     assert len(absorbed) == 2
     assert len({event.event_id for event in absorbed}) == 2
-    assert all(event.event_type.value == 'reinforced' for event in absorbed)
+    assert [event.metadata[CONTINUITY_NATIVE_RECORDS_KEY] for event in absorbed] == [2, 1]
+    assert all(event.metadata['lifecycle_credit'] is False for event in absorbed)
 
 
 def test_a_superseded_owned_memory_absorbs_its_native_duplicate_without_revival(homes) -> None:
@@ -1038,10 +1040,11 @@ def test_a_superseded_owned_memory_absorbs_its_native_duplicate_without_revival(
     absorbed = [
         event for event in destination['event_list']
         if event.record_id == target and event.event_type.value == 'reinforced'
-        and event.metadata.get('lifecycle_credit') is False
+        and CONTINUITY_NATIVE_RECORDS_KEY in event.metadata
     ]
     assert len(absorbed) == 1
-    assert absorbed[0].event_type.value == 'reinforced'
+    assert absorbed[0].metadata[CONTINUITY_NATIVE_RECORDS_KEY] == 1
+    assert absorbed[0].metadata['lifecycle_credit'] is False
 
 # ---------------------------------------------------------------------------
 # Refusals name something the operator can open

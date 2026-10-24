@@ -25,6 +25,7 @@ from daecore.memory.records.contracts import (
     ALTERNATE_PHRASINGS_KEY,
     ANNOTATIONS_KEY,
     ANNOTATIONS_STALE_KEY,
+    ASSERTION_EVENT_TYPES,
     CORRECTION_FORGOTTEN_KEY,
     SAC_CORRECTION_PROVENANCE_KEY,
     forgotten_count,
@@ -159,7 +160,7 @@ def _protected_event_metadata(event_type: object, metadata: Any, *, carried: boo
     if not isinstance(metadata, dict):
         return metadata
     metadata = _protected_author_fields(metadata)
-    if str(kind) in {'reaffirmed', 'reinforced'} and 'assertion' in metadata:
+    if kind in ASSERTION_EVENT_TYPES and 'assertion' in metadata:
         # Assertion origin is attribution, even if a workspace's opaque name
         # happens to have the spelling of a memory reference.
         metadata['assertion'] = _ExactBody(metadata['assertion'])

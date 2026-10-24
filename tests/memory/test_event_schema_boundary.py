@@ -70,3 +70,20 @@ def test_persisted_event_time_cannot_default_to_the_read_time(value):
     payload['created_at'] = value
     with pytest.raises(ValueError, match='created_at'):
         MemoryEvent.from_dict(payload)
+
+
+@pytest.mark.parametrize('event_type', [MemoryEventType.REAFFIRMED, MemoryEventType.REINFORCED])
+@pytest.mark.parametrize('credit', [None, 0, 1, 'false'])
+def test_assertion_credit_is_a_boolean_at_read_and_commit(event_type, credit, store, canonical_store_authority):
+    record = store.remember('The saved procedure.').record
+    event = MemoryEvent(record_id=record.id, event_type=event_type)
+    payload = event.to_dict()
+    payload['metadata']['lifecycle_credit'] = credit
+    with pytest.raises(ValueError, match='lifecycle_credit'):
+        MemoryEvent.from_dict(payload)
+    event.metadata['lifecycle_credit'] = credit
+    before = store.observe(record.id).memory_revision
+    with pytest.raises(ValueError, match='lifecycle_credit'):
+        store.backend.commit_record_events([record], [event])
+    assert store.observe(record.id).memory_revision == before
+    assert [item.event_type for item in store.list_events()] == [MemoryEventType.CREATED]

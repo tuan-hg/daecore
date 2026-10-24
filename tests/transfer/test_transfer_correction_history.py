@@ -1,0 +1,147 @@
+"""Moving a store preserves the authored history needed for safe correction undo."""
+from __future__ import annotations
+
+from contextlib import closing
+from datetime import timedelta
+
+import pytest
+
+from daecore.config import load_config
+from daecore.memory.correction import CorrectionDependencyError, revert_correction, supersede_record
+from daecore.memory.correction_state import correction_state_conflicts
+from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.lifecycle import derive_lifecycle, is_qualifying_event
+from daecore.memory.store import MemoryStore
+from daecore.time_utils import utc_now
+from tests._helpers.memory_revisions import reviewed_revisions
+from tests.transfer._harness import DESTINATION_USER, TransferHomes
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def test_transfer_preserves_the_owned_effects_of_a_reused_winner(homes):
+    homes.seed_source(imported=False, owned=0)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        at = utc_now()
+        original, winner = [store.remember(body, now=at).record for body in ('The earlier policy.', 'The later policy.')]
+        correction = supersede_record(store, original.id, winner=winner, reason='The policy changed.',
+                                       now=at,
+                                       expected_revisions=reviewed_revisions(store, original.id, winner=winner))
+        source = {record.id: record for record in store.list_records(include_inactive=True)}
+        assert correction_state_conflicts(source, store.list_events()) == set()
+        ordered_ids = [event.event_id for event in store.list_events()]
+    homes.prepare_destination()
+    outcome, sent = homes.receive()
+    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    assert [event.event_id for event in destination['event_list']
+            if event.event_type is not MemoryEventType.ARRIVED] == ordered_ids
+    assert correction_state_conflicts(destination['records'], destination['event_list']) == set()
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        revert_correction(store, correction['correction_id'])
+        assert store.get(original.id).is_current and store.get(winner.id).is_current
+
+
+def test_transfer_cannot_make_undo_safe_by_dropping_a_later_deliberate_save(homes):
+    homes.seed_source(imported=False, owned=0)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        original = store.remember('The original procedure.').record
+        replacement = store.remember('The replacement procedure.', _pending_winner_for=original.id).record
+        correction = supersede_record(
+            store, original.id, winner=replacement, winner_created=True, activate_winner=True,
+            reason='The original correction.', expected_revisions=reviewed_revisions(store, original.id),
+        )
+        store.remember(replacement.content)
+        with pytest.raises(CorrectionDependencyError):
+            revert_correction(store, correction['correction_id'])
+    homes.prepare_destination()
+    outcome, sent = homes.receive()
+    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        before = [record.to_dict() for record in store.list_records(include_inactive=True)]
+        with pytest.raises(CorrectionDependencyError):
+            revert_correction(store, correction['correction_id'])
+        assert [record.to_dict() for record in store.list_records(include_inactive=True)] == before
+
+
+@pytest.mark.parametrize('created', [True, False], ids=['created-winner', 'reused-winner'])
+def test_undo_preserves_an_independent_copy_absorbed_during_transfer(homes, created):
+    from daecore.memory.records.continuity_provenance import CONTINUITY_PROVENANCE_KEY
+
+    seeded = homes.seed_source(imported=True, owned=0)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        original = store.remember('The original local procedure.').record
+        replacement = store.remember('The independently supported procedure.', workspace_id='ws-original',
+                                     _pending_winner_for=original.id if created else None).record
+        correction = supersede_record(
+            store, original.id, winner=replacement, winner_created=created, activate_winner=created,
+            reason='The original correction.', workspace_id='ws-correction',
+            expected_revisions=reviewed_revisions(store, original.id, winner=replacement, winner_created=created),
+        )
+    homes.add_native_records([replacement.content], seeded=seeded)
+    homes.prepare_destination()
+    outcome, sent = homes.receive()
+    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    assert outcome.offered_counts['combined_native_duplicates'] == 1
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        before = [record.to_dict() for record in store.list_records(include_inactive=True)]
+        if created:
+            with pytest.raises(CorrectionDependencyError):
+                revert_correction(store, correction['correction_id'])
+            assert [record.to_dict() for record in store.list_records(include_inactive=True)] == before
+        else:
+            continuity = store.get(replacement.id).metadata[CONTINUITY_PROVENANCE_KEY]
+            revert_correction(store, correction['correction_id'])
+            restored = store.get(replacement.id)
+            assert store.get(original.id).is_current and restored.is_current
+            assert restored.metadata[CONTINUITY_PROVENANCE_KEY] == continuity
+            for key in ('producer_history', 'corroboration_origins'):
+                assert restored.metadata.get(key) == replacement.metadata.get(key)
+            assert correction_state_conflicts(
+                {record.id: record for record in store.list_records(include_inactive=True)}, store.list_events(),
+            ) == set()
+
+
+def test_assertions_keep_their_authorship_across_moves_without_crediting_local_use(homes, tmp_path):
+    homes.seed_source(imported=False, owned=0)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        at = utc_now() + timedelta(hours=2)
+        record = store.remember('The operating procedure.', now=at).record
+        store.remember(record.content, now=at, client='codex-cli', model='test-model',
+                       session='source-conversation', workspace_id='source-workspace')
+        source_event = store.subject_events_for_record(record.id)[-1]
+        assert is_qualifying_event(source_event)
+    homes.prepare_destination()
+    outcome, sent = homes.receive()
+    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    with homes.as_destination(), closing(MemoryStore(load_config())) as store:
+        events = store.subject_events_for_record(record.id)
+        carried = next(event for event in events if event.event_id == source_event.event_id)
+        assert carried.to_dict() == {
+            **source_event.to_dict(),
+            'metadata': {**source_event.metadata, 'session': None, 'lifecycle_credit': False},
+        }
+        assert not is_qualifying_event(carried)
+        arrival = events[-1]
+        assert arrival.event_type is MemoryEventType.ARRIVED
+        for now in (arrival.created_at, at + timedelta(hours=1)):
+            state = derive_lifecycle(created_at=record.created_at, events=events, now=now)
+            assert state.dormancy_basis_event_id == arrival.event_id
+            assert state.credited_deliveries == 0
+        store.remember(record.content, now=arrival.created_at + timedelta(seconds=1))
+        local_event = store.subject_events_for_record(record.id)[-1]
+        assert is_qualifying_event(local_event)
+        assert store.get(record.id).dormancy_basis_event_id == local_event.event_id
+
+    onward = TransferHomes(tmp_path / 'onward', source_user=DESTINATION_USER)
+    onward.source = homes.destination
+    onward.source_codex_root = homes.destination_codex_root
+    onward.prepare_destination()
+    outcome, sent = onward.receive()
+    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    with onward.receiving() as config, closing(MemoryStore(config)) as store:
+        events = store.subject_events_for_record(record.id)
+        assertions = [event for event in events if event.event_type is MemoryEventType.REAFFIRMED]
+        assert [event.event_id for event in assertions] == [source_event.event_id, local_event.event_id]
+        assert all(event.metadata['lifecycle_credit'] is False for event in assertions)
+        assert store.get(record.id).dormancy_basis_event_id == events[-1].event_id

@@ -22,7 +22,9 @@ from daecore.memory.canonical.store_schema import (
 )
 from daecore.memory.records.contracts import (
     ACTIVITY_EVENT_TYPES,
+    ASSERTION_EVENT_TYPES,
     MemoryEventType,
+    assertion_credit,
 )
 from daecore.memory.records.origin_rights import recorded_time
 from daecore.memory.records.revisions import semantic_state
@@ -58,6 +60,8 @@ def replace_reference_index(
 
 
 def insert_event(conn: Any, event: MemoryEvent) -> None:
+    if event.event_type in ASSERTION_EVENT_TYPES:
+        assertion_credit(event.metadata)
     if event.event_type is MemoryEventType.SUPERSEDED:
         from daecore.memory.records.correction_occurrences import validate_occurrence_event
 
@@ -65,7 +69,7 @@ def insert_event(conn: Any, event: MemoryEvent) -> None:
     payload = event.to_dict()
     rowid = conn.execute(_EVENT_INSERT_SQL, event_row(event, payload=payload)).fetchone()[0]
     write_event_projections(conn, event, rowid, payload)
-    if event.event_type in (MemoryEventType.REAFFIRMED, MemoryEventType.REINFORCED):
+    if event.event_type in ASSERTION_EVENT_TYPES:
         # An intentional assertion is new authored work even when the body
         # and metadata stay equal. Delivery/classifier events do not do this.
         from daecore.memory.canonical._revisions import advance_record

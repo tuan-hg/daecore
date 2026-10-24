@@ -26,9 +26,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from daecore.memory.records.continuity_provenance import CONTINUITY_NATIVE_RECORDS_KEY
 from daecore.memory.records.schema import parse_time
 from daecore.transfer.contracts import (
-    CONTINUITY_NATIVE_RECORDS_KEY,
     MAX_MEMBER_BYTES,
     TransferRefusal,
     absorbed_native_event_id,
@@ -111,17 +111,15 @@ def _owned_state_event_types() -> frozenset[str]:
     """Event types an owned record carries across a continuity transfer.
 
     The split is between what the events say ABOUT THE MEMORY and what they
-    say about the machine that held it. Creation, correction, annotation and
-    citation establish the record's state, so a destination needs them to
-    answer what the store held and when. Delivery,
-    reaffirmation, reinforcement and classifier stamps are facts
-    about that installation having served or scored the body; replaying them
-    here would claim usage this machine never gave. Integrity holds are local
-    custody state, and a held row refuses the whole read anyway.
+    say about the machine that held it. Creation, correction, annotation,
+    citation and deliberate assertions establish authored state. The receiver
+    needs their history to preserve provenance and know what an undo may change.
+    Carried assertions grant no local credit. Deliveries and classifier stamps
+    stay local, as do custody holds; a held row refuses the whole read anyway.
     """
-    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
 
-    return frozenset({
+    return frozenset(event.value for event in ASSERTION_EVENT_TYPES) | frozenset({
         MemoryEventType.CREATED.value,
         MemoryEventType.SUPERSEDED.value,
         MemoryEventType.CORRECTION_REVERTED.value,
@@ -135,20 +133,19 @@ def _owned_state_event_types() -> frozenset[str]:
 
 
 def owned_event_transfers(event: Any) -> bool:
-    """Carry state, including native absorption provenance, without usage credit."""
+    """Carry authored state; refuse an event with no explicit transfer ruling."""
     from daecore.memory.records.contracts import MemoryEventType
 
     if event.event_type.value in _owned_state_event_types():
         return True
-    # This existing REINFORCED producer records an identity collapse, not a
-    # duplicate write or a delivery. Dropping it loses provenance on the next
-    # transfer even though the record still retains the accumulated count.
-    metadata = event.metadata or {}
-    native_count = metadata.get(CONTINUITY_NATIVE_RECORDS_KEY)
-    return (
-        event.event_type is MemoryEventType.REINFORCED
-        and metadata.get('lifecycle_credit') is False
-        and type(native_count) is int and native_count > 0
+    if event.event_type.value in _native_local_event_types() | {
+        MemoryEventType.RETURNED.value, MemoryEventType.TIER_MODE_CHANGED.value,
+    }:
+        return False
+    raise TransferRefusal(
+        'source_state_inconsistent',
+        f'owned record {event.record_id} carries an event with no transfer policy ({event.event_type.value})',
+        repair='daecore doctor --verbose',
     )
 
 
@@ -168,12 +165,12 @@ def owned_event_metadata(event: Any) -> dict[str, Any]:
     "not known here" — the same way ``client`` and ``model`` say it — and it
     keeps one shape for an event whichever machine is reading it.
     """
-    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
 
     carried = dict(event.metadata or {})
     for key in HOST_EVENT_ATTRIBUTION & carried.keys():
         carried[key] = None
-    if event.event_type in {MemoryEventType.CREATED, MemoryEventType.ARRIVED}:
+    if event.event_type in {MemoryEventType.CREATED, MemoryEventType.ARRIVED} | ASSERTION_EVENT_TYPES:
         # These instants describe prior installations. Preserve them for
         # history, but only this destination's new arrival anchors dormancy.
         carried['lifecycle_credit'] = False
@@ -183,10 +180,10 @@ def owned_event_metadata(event: Any) -> dict[str, Any]:
 def lifecycle_input_event_types() -> frozenset[str]:
     """The travelling events ``derive_lifecycle`` actually acts on.
 
-    Creation and receipt are state, not usage: the latest receipt bounds which
-    history is local. Every other event the derivation reads -- a credited
-    delivery, a reaffirmation -- is a fact about the sending installation and
-    stays there, which is exactly why earned auto-long does not survive the move.
+    The latest receipt bounds local history. Carried assertions explicitly grant
+    no credit, so only creation and receipt can affect this input projection.
+    Deliveries remain on their sending installation; earned auto-long does not
+    survive the move.
     """
     from daecore.memory.records.contracts import MemoryEventType
 

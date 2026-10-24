@@ -767,10 +767,9 @@ def _stage_body_members(
                 # annotation shape survives, because a note is user evidence.
                 data['metadata'] = native_event_metadata(item)
             else:
-                # An owned record's history crosses; its usage does not. What
-                # this installation served, reaffirmed or scored is a fact
-                # about this machine, and the destination anchors lifecycle on
-                # arrival instead of replaying deliveries it never made.
+                # Authored history crosses without local lifecycle credit.
+                # Deliveries and classifier work stay on their installation;
+                # the destination anchors its attention on arrival.
                 if not owned_event_transfers(item):
                     continue
                 data['metadata'] = owned_event_metadata(item)
@@ -887,23 +886,16 @@ def _published_members(
         )
         yield (MEMBER_RECORD, published)
 
-    # Minted events come first, then the staged stream; both orders are
-    # deterministic, so one request-bound snapshot reproduces exactly.
+    # A converted record's birth precedes the history of its imported source.
+    # Absorption into an existing owned record is a new assertion on receipt;
+    # it must follow the carried history so undo sees that later work.
     for target_id in sorted(natives):
-        if target_id in withheld:
-            continue
         native = natives[target_id]
+        if target_id in withheld or native.owned_canonical:
+            continue
         yield (
             MEMBER_EVENT,
-            absorbed_native_event(
-                native,
-                request_id=request.request_id,
-                occurred_at=request.created_at,
-            ) if native.owned_canonical
-            else converted_creation_event(
-                native,
-                request_id=request.request_id,
-            ),
+            converted_creation_event(native, request_id=request.request_id),
         )
 
     for group in staging.iter_groups(MEMBER_EVENT):
@@ -921,6 +913,15 @@ def _published_members(
                 if scrub_event_fields(event, erased):
                     payload = event.to_dict()
             yield (MEMBER_EVENT, payload)
+
+    for target_id in sorted(natives):
+        native = natives[target_id]
+        if target_id in withheld or not native.owned_canonical:
+            continue
+        yield (
+            MEMBER_EVENT,
+            absorbed_native_event(native, request_id=request.request_id, occurred_at=request.created_at),
+        )
 
 
 def _owned_payload(

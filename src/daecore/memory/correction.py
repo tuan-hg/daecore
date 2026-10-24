@@ -61,6 +61,7 @@ from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
     ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
+    ASSERTION_EVENT_TYPES,
     CORRECTION_REASON_MAX,
     SAC_CORRECTION_PROVENANCE_KEY,
     SAC_FIRST_RECORDED_KEY,
@@ -906,6 +907,8 @@ def _restore_winner_provenance(store, winner, before, history, assertions):
     Restoring a later snapshot verbatim could reintroduce an earlier cancellation.
     A retained earlier descriptor supplies that base; missing evidence refuses.
     """
+    from daecore.memory.records.continuity_provenance import is_native_absorption
+
     if not assertions:
         return
     canceled = canceled_assertion_ids(history) | {event.event_id for event in assertions}
@@ -925,8 +928,9 @@ def _restore_winner_provenance(store, winner, before, history, assertions):
         else:
             winner.metadata.pop(key, None)
     for event in history[boundary + 1:]:
-        if (event.event_id in canceled
-                or event.event_type not in {MemoryEventType.REAFFIRMED, MemoryEventType.REINFORCED}):
+        if event.event_id in canceled or event.event_type not in ASSERTION_EVENT_TYPES:
+            continue
+        if is_native_absorption(event):
             continue
         fields = event.metadata.get('assertion')
         if not isinstance(fields, dict) or set(fields) != {'origin', 'origin_subtype', 'workspace_id'}:

@@ -44,8 +44,8 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert erased.id not in destination['records']
     assert survivor.id in destination['records']
-    # Creations, note and retained state event, minus erased creation, plus arrivals.
-    assert destination['events'] == len(seeded['record_ids']) + 1 + len(destination['records'])
+    # Creations, reinforcement, note and state event, minus erased creation, plus arrivals.
+    assert destination['events'] == len(seeded['record_ids']) + 2 + len(destination['records'])
     annotations = [
         event for event in destination['event_list']
         if event.record_id == survivor.id and event.event_type.value == 'annotated'
@@ -57,6 +57,9 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     assert erased.id not in decision.reason and erased.id not in str(decision.metadata)
     assert '[erased-memory-reference]' in decision.reason
     assert 'decision_reference' not in decision.metadata
-    assert not any(event.event_type.value == 'reinforced' for event in destination['event_list'])
+    (assertion,) = [row for row in destination['event_list'] if row.event_type.value == 'reinforced']
+    assert assertion.metadata['lifecycle_credit'] is False
+    assert erased.id not in assertion.reason and 'peer' not in assertion.metadata
+    assert '[erased-memory-reference]' in assertion.reason
     assert not any(event.record_id == erased.id for event in destination['event_list'])
     assert erased.id not in homes.index_memory_ids(homes.destination, DESTINATION_USER)

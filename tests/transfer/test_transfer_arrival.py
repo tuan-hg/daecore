@@ -1,7 +1,7 @@
 """What a continuity transfer may claim about the machine it landed on.
 
-A memory keeps the instant it was written; everything else about it is a fact
-about an installation. These are the four places that distinction is load
+A memory keeps its authored history; usage belongs to the installation that
+observed it. These are the four places that distinction is load
 bearing: what the destination anchors lifecycle on, which events it is allowed
 to replay, what attribution survives the move, and what it does with a sender
 whose clock is wrong.
@@ -86,9 +86,11 @@ def test_what_the_old_machine_served_does_not_travel_as_usage_here(homes):
 
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert 'returned' not in _kinds(destination), 'a delivery this machine never made'
-    # What the record IS crossed; what was done with it did not.
+    # Authored history crossed without claiming local use.
     assert [event.event_type.value for event in destination['event_list']
-            if event.record_id == served] == ['created', 'arrived']
+            if event.record_id == served] == ['created', 'reinforced', 'arrived']
+    carried = next(event for event in destination['event_list'] if event.event_type.value == 'reinforced')
+    assert carried.metadata['lifecycle_credit'] is False
 
 
 def test_earned_long_retention_is_re_earned_here(homes):

@@ -1708,11 +1708,15 @@ class SqlcipherBackend:
 
     def correction_reference_events(self, target_id: str) -> Iterable[str]:
         """Retained event references and relevant assertion chains, in append order."""
+        from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES
+
+        event_types = sorted({event.value for event in ASSERTION_EVENT_TYPES}
+                             | {'annotated', 'annotation_edited', 'citations_changed'})
+        slots = ','.join('?' for _ in event_types)
         rows = self._connection().execute(
             'SELECT e.payload FROM events e WHERE EXISTS (SELECT 1 FROM durable_reference_index d '
             "WHERE d.owner_kind='event' AND d.owner_id=e.event_id AND d.target_id=?) "
-            "OR e.event_type IN ('annotated','annotation_edited','citations_changed','reaffirmed','reinforced') "
-            'OR e.reason IS NOT NULL ORDER BY e.rowid', (target_id,),
+            f'OR e.event_type IN ({slots}) OR e.reason IS NOT NULL ORDER BY e.rowid', (target_id, *event_types),
         )
         yield from (str(row[0]) for row in rows)
 
