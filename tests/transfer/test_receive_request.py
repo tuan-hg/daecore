@@ -48,7 +48,7 @@ def test_deep_receive_file_is_refused_before_approval_or_source_reads(tmp_path, 
         approve_recipient=lambda *_: pytest.fail('invalid request reached approval'),
     )
     assert not outcome.ok and outcome.refusal_code == 'receive_file_invalid'
-    assert not remove_receive_file_if_owned(path, 'a' * 64)
+    assert remove_receive_file_if_owned(path, 'a' * 64).status == 'changed'
     assert path.read_bytes() == payload
 
 
@@ -91,7 +91,7 @@ def test_receive_cleanup_keeps_parent_authority_after_verification(tmp_path, mon
         return result
 
     monkeypatch.setattr(owner, 'parse_receive_request', substitute)
-    assert owner.remove_receive_file_if_owned(target, digest)
+    assert owner.remove_receive_file_if_owned(target, digest).status == 'removed'
     assert protected.read_bytes() == b'protected original'
     assert not ((moved if moved.exists() else parent) / target.name).exists()
 

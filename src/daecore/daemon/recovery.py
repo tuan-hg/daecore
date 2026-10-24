@@ -12,14 +12,13 @@ from typing import Any
 from daecore import exception_text
 from daecore.daemon import fence
 from daecore.daemon.fence import (
-    MAINTENANCE_RELEASE_KIND,
     MaintenanceFenceError,
     OfflineMaintenanceFence,
     _daemon_lock_context,
     _request_daemon_reopen,
-    release_completed_work,
 )
 from daecore.daemon.maintenance.adjudication import adjudicate_maintenance_recovery
+from daecore.daemon.maintenance.completion import MAINTENANCE_RELEASE_KIND, release_completed_work
 from daecore.daemon.maintenance.decisions import (
     MaintenanceRecoveryDecision,
     RecoveryDecisionKind,

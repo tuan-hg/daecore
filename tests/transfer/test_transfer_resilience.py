@@ -225,7 +225,7 @@ def test_interrupted_unstamped_request_state_is_removed_as_incomplete(homes) -> 
     assert homes.receive_file.exists()
 
 
-def test_a_held_record_after_publication_is_reported_as_publication_drift(homes) -> None:
+def test_a_later_record_hold_does_not_revoke_completed_transfer_cleanup(homes) -> None:
     seeded = homes.seed_source()
     homes.prepare_destination()
     receiver = homes.start_receiver_process(crash_at='transfer-reopened-pre-consume')
@@ -235,35 +235,43 @@ def test_a_held_record_after_publication_is_reported_as_publication_drift(homes)
     homes.finish_sender(sender)
     assert receiver.returncode == CRASH_EXIT_CODE
     homes.hold_destination_record(seeded['owned_ids'][0])
+    held_store = homes.store_sha256(homes.destination)
 
     outcome, _unused = homes.receive(start_sender=False)
 
-    assert outcome.refusal_code == 'publication_mismatch', outcome.to_dict()
-    assert outcome.recovery_command == 'daecore doctor --verbose'
-    assert len(homes.pending_requests()) == 1
+    assert outcome.ok and outcome.request_consumed, outcome.to_dict()
+    assert homes.pending_requests() == []
+    assert homes.store_sha256(homes.destination) == held_store
 
 
-def test_a_store_that_drifted_after_a_recorded_publication_refuses_with_the_repair_named(homes) -> None:
+@pytest.mark.parametrize('crash_at', ['transfer-reopened-pre-receipt', 'transfer-reopened-pre-consume'])
+def test_completed_transfer_cleanup_preserves_later_accepted_writes(homes, crash_at) -> None:
     homes.seed_source()
     homes.prepare_destination()
-    receiver = homes.start_receiver_process(crash_at='transfer-reopened-pre-consume')
+    receiver = homes.start_receiver_process(crash_at=crash_at)
     homes.wait_for_receive_file()
     sender = homes.start_sender(homes.receive_file)
     receiver.communicate(timeout=300)
     homes.finish_sender(sender)
     assert receiver.returncode == CRASH_EXIT_CODE
     (request_id,) = homes.pending_requests()
-    homes.seed_destination_record('Written by the daemon after publication.')
+    later = homes.seed_destination_record('Written by the daemon after publication.')
+    before = homes.read_store(homes.destination, DESTINATION_USER)
+    before_records = {key: record.to_dict() for key, record in before['records'].items()}
+    before_events = [event.to_dict() for event in before['event_list']]
 
     outcome, _unused = homes.receive(start_sender=False)
 
-    assert outcome.refusal_code == 'publication_mismatch', outcome.to_dict()
-    assert request_id in outcome.detail
-    assert homes.pending_requests() == [request_id]
+    assert outcome.ok and outcome.request_consumed and outcome.request_id == request_id, outcome.to_dict()
+    after = homes.read_store(homes.destination, DESTINATION_USER)
+    assert later in after['records']
+    assert {key: record.to_dict() for key, record in after['records'].items()} == before_records
+    assert [event.to_dict() for event in after['event_list']] == before_events
+    assert homes.pending_requests() == []
 
 
 @pytest.mark.parametrize('surface', ['event', 'served-index'])
-def test_recorded_publication_rechecks_every_published_surface(homes, surface) -> None:
+def test_historical_completion_does_not_rewrite_later_store_or_index_changes(homes, surface) -> None:
     import json
     from pathlib import Path
 
@@ -316,10 +324,13 @@ def test_recorded_publication_rechecks_every_published_surface(homes, surface) -
             finally:
                 conn.close()
 
+    before = {path: path.read_bytes() for pattern in ('projects/**/store.enc', 'index.db.gen-*')
+              for path in homes.destination.glob(pattern) if path.is_file()}
     outcome, _unused = homes.receive(start_sender=False)
 
-    assert outcome.refusal_code == 'publication_mismatch', outcome.to_dict()
-    assert len(homes.pending_requests()) == 1
+    assert outcome.ok and outcome.request_consumed, outcome.to_dict()
+    assert homes.pending_requests() == []
+    assert {path: path.read_bytes() for path in before} == before
 
 
 def test_a_socket_that_never_handshakes_is_dropped_and_the_real_source_still_completes(homes, monkeypatch) -> None:
@@ -552,8 +563,11 @@ def test_a_failed_rollback_leaves_journaled_recovery_that_the_next_run_repairs(h
         'transfer-verified-pre-seal',
         'transfer-sealed-pre-reopen',
         'maintenance-selected-before-reopen',
+        'maintenance-completed-before-work-release',
+        'maintenance-reopened',
         'transfer-reopened-pre-receipt',
         'transfer-reopened-pre-consume',
+        'transfer-invitation-retained-pre-input-release',
     ],
 )
 def test_a_destination_that_dies_mid_publication_recovers_and_finishes_on_the_next_run(homes, crash_at) -> None:
@@ -573,7 +587,11 @@ def test_a_destination_that_dies_mid_publication_recovers_and_finishes_on_the_ne
     assert sent['ok'] is False and sent['refusal_code'] == 'network_error'
     assert len(homes.pending_requests()) == 1
     status = homes.maintenance_status()
-    if crash_at in {'transfer-received-pre-publish', 'transfer-reopened-pre-receipt', 'transfer-reopened-pre-consume'}:
+    if crash_at in {
+        'transfer-received-pre-publish', 'maintenance-completed-before-work-release', 'maintenance-reopened',
+        'transfer-reopened-pre-receipt', 'transfer-reopened-pre-consume',
+        'transfer-invitation-retained-pre-input-release',
+    }:
         assert status.active is False
     else:
         assert status.active is True and status.recovery_required is True
@@ -785,7 +803,7 @@ def test_a_receipt_that_cannot_be_written_keeps_the_request_for_the_next_run(hom
         raise OSError('disk full')
 
     with pytest.MonkeyPatch.context() as patches:
-        patches.setattr('daecore.transfer.receiver.write_receipt_file', _disk_full)
+        patches.setattr('daecore.transfer.completion.write_receipt_file', _disk_full)
         outcome, sent = homes.receive()
 
     assert outcome.refusal_code == 'receipt_unsealed', outcome.to_dict()

@@ -367,8 +367,8 @@ class _StoreRestoreRecoveryAdapter:
             ) from exc
 
     @staticmethod
-    def release_verified_work(home: Path, journal_id: str):
-        return (_RESTORE_ROLLBACK_FAMILY.release(Path(home), journal_id),)
+    def release_verified_work(home: Path, completion):
+        return (_RESTORE_ROLLBACK_FAMILY.release(Path(home), completion.operation_journal_id),)
 
 
 STORE_RESTORE_RECOVERY_ADAPTER = _StoreRestoreRecoveryAdapter()

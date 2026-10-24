@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import stat
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from daecore import exception_text, file_probe
+from daecore.daemon.maintenance.completion import MAINTENANCE_RELEASE_KIND, release_completed_work
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.daemon.maintenance.identity import capture_installation_identity
 from daecore.daemon.maintenance.intent import (
@@ -48,9 +48,7 @@ from daecore.operations.context import OperationContext, current_operation_conte
 from daecore.operations.contract import Posture
 from daecore.operations.lease import acquire_operation_admission_lease
 from daecore.operations.recovery import recovery_work_releaser
-from daecore.work import WorkArea, WorkError, WorkResult
-
-MAINTENANCE_RELEASE_KIND = 'maintenance-release'
+from daecore.work import WorkArea
 
 
 class MaintenanceFenceError(RuntimeError):
@@ -1097,37 +1095,6 @@ def enter_offline_maintenance(
         ) from exc
 
 
-def release_completed_work(home: Path, group) -> tuple[WorkResult, ...]:
-    """Use the retired manifest as proof; absence alone releases no snapshot."""
-    from daecore.operations.context import require_operation_authority
-    from daecore.operations.contract import Authority, Effect
-
-    require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
-    try:
-        info = group.payload.lstat()
-    except FileNotFoundError:
-        group.release(reason='interrupted completion created no release proof')
-        return ()
-    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
-            or getattr(info, 'st_file_attributes', 0) & 0x400 or info.st_size > 1024 * 1024):
-        raise WorkError('completed maintenance record was replaced or is unreadable')
-    manifest = read_maintenance_manifest(group.payload)
-    if (manifest is None or manifest.phase is not MaintenancePhase.REOPENING
-            or manifest.reopen_verification_sha256 is None
-            or group.path.name != f'{MAINTENANCE_RELEASE_KIND}-{manifest.operation_id}'
-            or group.reference != manifest.operation_journal_id):
-        raise WorkError('completed maintenance record does not match its work owner')
-    release = recovery_work_releaser(manifest.operation_type, manifest.operation_journal_kind)
-    if release is None:
-        return (WorkResult(group.path, 'retained', 'the completed operation needs its cleanup owner'),)
-    results = tuple(release(home, manifest.operation_journal_id))
-    if not all(isinstance(item, WorkResult) for item in results):
-        raise WorkError('operation cleanup returned an invalid result')
-    if all(item.status in {'removed', 'absent'} for item in results):
-        group.release(reason='completed maintenance has no remaining recovery copies')
-    return results
-
-
 def _finish_verified_maintenance(fence: OfflineMaintenanceFence) -> None:
     """Retire completion proof before cleanup, which cannot prevent reopening."""
     from daecore.operations.contract import Authority, Effect
@@ -1150,7 +1117,9 @@ def _finish_verified_maintenance(fence: OfflineMaintenanceFence) -> None:
         results = release_completed_work(home, group)
         for result in results:
             if result.status not in {'removed', 'absent'}:
-                logging.getLogger(__name__).warning(
+                logger = logging.getLogger(__name__)
+                report = logger.debug if result.status == 'deferred' else logger.warning
+                report(
                     'Maintenance completed; cleanup remains %s: %s (%s)',
                     result.status, result.path, result.reason,
                 )
@@ -1159,12 +1128,10 @@ def _finish_verified_maintenance(fence: OfflineMaintenanceFence) -> None:
 
 
 __all__ = [
-    "MAINTENANCE_RELEASE_KIND",
     "DaemonStopResult",
     "MaintenanceFenceError",
     "OfflineMaintenanceFence",
     "enter_offline_maintenance",
     "quiesce_and_stop_daemon",
-    "release_completed_work",
     "restart_daemon",
 ]

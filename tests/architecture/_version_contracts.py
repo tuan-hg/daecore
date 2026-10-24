@@ -605,6 +605,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/transfer/test_completion.py', rows={
+            'src/daecore/transfer/invitation_cleanup.py:SCHEMA':
+                'transfer.invitation-cleanup',
+        },
+    ),
+    **_group(
         kind='machine-output', compatibility='additive-only',
         disposition='current',
         test_owner='tests/transfer/test_transfer_round_trip.py', rows={
@@ -852,10 +859,11 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/setup/plan_file.py:reader:version=1': 1,
     }),
     **_literal_group(disposition='transfer', rows={
-        # The sealed receipt and the two maintenance-evidence documents.
-        'src/daecore/transfer/publish.py:writer:schema_version=1': 2,
+        # Publication refusal evidence, and successful normal/recovery evidence.
+        'src/daecore/transfer/publish.py:writer:schema_version=1': 1,
+        'src/daecore/transfer/completion.py:writer:schema_version=1': 2,
         # The journal-bound rollback manifest.
-        'src/daecore/transfer/recovery.py:writer:schema_version=1': 2,
+        'src/daecore/transfer/recovery.py:writer:schema_version=1': 1,
     }),
     **_literal_group(disposition='external', rows={
         "src/daecore/relay_support/transport.py:writer:version='0'": 1,

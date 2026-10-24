@@ -345,6 +345,23 @@ before that point rolls back; failed rollback leaves recovery work. A failure
 reopening maintenance after publication is reported without pretending that no
 records were committed.
 
+The encrypted request binds its typed receipt to the exact maintenance operation
+and journal. The retired maintenance manifest proves that verification and
+reopening completed. Resumed receive commands and background cleanup use that
+historical proof; later accepted writes, record holds or index changes do not
+invalidate the completed transfer or cause its old contents to be replayed.
+Missing or inconsistent completion evidence keeps the staged input protected.
+
+Before releasing the private request key and staging, the transfer owner seals
+and reads back the durable typed result, then saves a compact owned job for exact
+invitation cleanup. A locked public invitation can therefore be retried after
+the large staging input is gone. The existing work collector retries blocked
+removal; the receive result includes failures observed when work contexts close.
+A proved rollback makes the input available for a new fenced
+publication, which rechecks destination emptiness; an empty store by itself is
+never permission to replay a recorded publication. Unsupported private request
+versions refuse without conversion.
+
 ## Recovering after a process dies
 
 The [maintenance coordinator](https://github.com/tuan-hg/daecore/blob/main/src/daecore/daemon/fence.py)

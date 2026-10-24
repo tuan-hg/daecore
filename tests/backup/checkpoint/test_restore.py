@@ -686,7 +686,9 @@ def test_restore_recovery_adapter_restores_only_its_bound_snapshot(tmp_path) -> 
                 operation_context=operation,
             )
             assert rollback.exists()  # Verification must finish before release.
-            backup_core.STORE_RESTORE_RECOVERY_ADAPTER.release_verified_work(config.memory_root.parent, journal_id)
+            backup_core.STORE_RESTORE_RECOVERY_ADAPTER.release_verified_work(
+                config.memory_root.parent, SimpleNamespace(operation_journal_id=journal_id),
+            )
     finally:
         operation.close()
     assert not rollback.exists()

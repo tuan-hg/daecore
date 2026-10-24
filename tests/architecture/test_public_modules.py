@@ -75,6 +75,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.identity',
         'daecore.daemon.labeler',
         'daecore.daemon.maintenance',
+        'daecore.daemon.maintenance.completion',
         'daecore.daemon.maintenance.decisions',
         'daecore.daemon.maintenance.events',
         'daecore.daemon.maintenance.identity',

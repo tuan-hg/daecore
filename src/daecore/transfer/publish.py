@@ -22,8 +22,10 @@ from typing import Any
 from daecore import exception_text, term
 from daecore.time_utils import utc_now
 from daecore.transfer import verification
+from daecore.transfer.completion import publication_evidence
 from daecore.transfer.contracts import (
     PUBLICATION_JOURNAL_KIND,
+    PUBLICATION_OPERATION_TYPE,
     PUBLICATION_RECEIPT_SCHEMA_VERSION,
     TransferError,
     TransferManifest,
@@ -48,7 +50,6 @@ from daecore.transfer.receipt import (
     update_json_digest,
 )
 from daecore.transfer.recovery import (
-    PUBLICATION_OPERATION_TYPE,
     ROLLBACK_FAMILY,
     restore_publication_targets,
     rollback_dir_path,
@@ -57,8 +58,6 @@ from daecore.transfer.recovery import (
 from daecore.transfer.request import (
     PHASE_PUBLISHED,
     ReceiveRequestState,
-    receipt_path,
-    receipt_payload,
 )
 
 Progress = Callable[[str, str], None]
@@ -538,18 +537,7 @@ def publish_received_transfer(
                             )
                         raise
                     fence.verify_current_and_reopen(
-                        evidence={
-                            'schema_version': 1,
-                            'operation_type': PUBLICATION_OPERATION_TYPE,
-                            'journal_id': journal_id,
-                            'outcome': 'published',
-                            'request_id': state.request().request_id,
-                            'manifest_digest': digest,
-                            'publication_identity_sha256': publication_identity_sha256(
-                                receipt.publication_identity
-                            ),
-                            'record_count': receipt.counts['records'],
-                        },
+                        evidence=publication_evidence(journal_id, receipt),
                     )
     except BaseExceptionGroup as group:
         # Under CLI dispatch the parent admission is yielded for publication
@@ -712,6 +700,8 @@ def _publish_fenced(
                 state.mark_published(
                     publication_identity_sha256=publication_identity_sha256(identity),
                     receipt=document,
+                    operation_id=fence.manifest.operation_id,
+                    journal_id=journal_id,
                 )
                 crashpoint('transfer-sealed-pre-reopen')
             except BaseException as exc:
@@ -871,16 +861,6 @@ def _rebuild_index(config: Any) -> int:
     return int(result.get('chunk_count', 0) or 0)
 
 
-def write_receipt_file(home: Path, request_id: str, document: dict[str, Any]) -> None:
-    """Write (or rewrite) the plaintext receipt derived from the request state."""
-    from daecore._atomic_file import atomic_write_bytes
-
-    path = receipt_path(home, request_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not atomic_write_bytes(path, receipt_payload(document)):
-        raise TransferError('transfer receipt could not be sealed')
-
-
 __all__ = [
     'PublicationReceipt',
     'SourceClockSkewRefusal',
@@ -889,5 +869,4 @@ __all__ = [
     'publish_received_transfer',
     'validate_staged_payload',
     'workspace_refusal',
-    'write_receipt_file',
 ]

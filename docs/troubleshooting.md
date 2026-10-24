@@ -345,6 +345,20 @@ Cleanup preserves compact failure evidence and retries blocked files. Existing
 files without current ownership evidence require local review. This rule never
 expires damaged saved-memory databases.
 
+A completed transfer can finish cleaning up its staged input after the
+destination has accepted more memories. Its receipt describes the original
+verified publication. Cleanup does not restore that earlier state. If completion
+proof is missing, inconsistent or unsupported, the input stays protected; inspect
+`daecore status -v` and `daecore doctor -v`. A result that cannot be saved also
+keeps the input for retry. An ordinary later write is not a reason to empty the
+installation or start the transfer again.
+
+If the public receive file is temporarily locked, a small cleanup record keeps
+its exact identity for background retry after staging is removed. A replacement
+file at that path is preserved. Incomplete removal of staging or completion
+metadata is included in the receive result and remains inspectable through work
+observations.
+
 ## Restoring from a checkpoint
 
 Run `daecore status -v` to inspect retained recovery artifacts, their declared

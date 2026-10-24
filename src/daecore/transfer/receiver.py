@@ -10,13 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
-import json
 import shutil
 import socket
 import ssl
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -25,7 +24,8 @@ from daecore import exception_text, file_probe, term
 from daecore._exclusive_lock import lock_fault
 from daecore.memory.canonical.access_lock import shown_message
 from daecore.time_utils import format_time
-from daecore.transfer import verification
+from daecore.transfer.cleanup import receive_lock
+from daecore.transfer.completion import consume_request, publication_completion, recorded_receipt
 from daecore.transfer.contracts import (
     DISK_SAFETY_MARGIN_BYTES,
     Endpoint,
@@ -38,20 +38,17 @@ from daecore.transfer.contracts import (
     is_hex64,
     transfer_fingerprint,
 )
+from daecore.transfer.members import REPAIR_DOCTOR
 from daecore.transfer.publish import (
-    REPAIR_DOCTOR,
     SourceClockSkewRefusal,
     destination_emptiness_refusal,
     payload_schema_refusal,
     publish_received_transfer,
     validate_staged_payload,
     workspace_refusal,
-    write_receipt_file,
 )
 from daecore.transfer.receipt import (
     PublicationReceipt,
-    parse_receipt_document,
-    publication_identity_sha256,
     receipt_document,
     wire_receipt_document,
 )
@@ -65,12 +62,10 @@ from daecore.transfer.request import (
     new_receive_request,
     publish_receive_file,
     read_receive_file,
-    receipt_path,
     receive_file_bytes,
     remove_receive_file_if_owned,
     remove_request_state,
     request_dir,
-    transfer_root,
 )
 from daecore.transfer.wire import (
     FRAME_TYPES_FROM_SOURCE,
@@ -170,15 +165,7 @@ def receive_continuity(
             started=started,
         )
         session.show_time = show_time
-        from daecore.held_lock import acquire_held_lock
-
-        lock_path = transfer_root(session.home) / 'receive.lock'
-        session.receive_lock = acquire_held_lock(lock_path)
-        if session.receive_lock is None:
-            raise TransferRefusal(
-                'destination_busy',
-                'another continuity receive command is already active for this installation',
-            )
+        session.receive_lock = receive_lock(session.home)
         return _run(session, listen_host=listen_host, listen_port=listen_port, on_request_ready=on_request_ready)
     except TransferRecoveryRequired:
         raise
@@ -292,9 +279,8 @@ def _published_request_pending(config: Any, home: Path, receive_file: Path) -> b
     """A published-but-unconsumed request explains a populated destination.
 
     Publication records itself in the encrypted request state inside the
-    fence; if the run died before consuming the request, the store already
-    holds exactly the transfer and the next run must finish cleanup instead
-    of refusing the population.
+    fence. A pending publication explains a populated destination even after
+    later accepted writes; terminal proof decides whether cleanup can finish.
     """
     from daecore.security.key_material import (
         KeyMaterialUnavailableError,
@@ -311,6 +297,10 @@ def _published_request_pending(config: Any, home: Path, receive_file: Path) -> b
     for request_id in find_request_states(home):
         try:
             state = ReceiveRequestState.open(home, key, request_id, read_only=True)
+        except TransferRefusal as exc:
+            if exc.code == 'request_state_version_unsupported':
+                raise
+            continue
         except Exception:  # noqa: BLE001 - unreadable state cannot explain the population
             continue
         try:
@@ -335,7 +325,15 @@ def _resolve_request(session: _Session) -> bool:
     if not existing:
         return False
     try:
-        state = ReceiveRequestState.open(home, session.transfer_key, existing[0])
+        state = ReceiveRequestState.open(home, session.transfer_key, existing[0], read_only=True)
+        try:
+            published = state.phase == PHASE_PUBLISHED
+        except BaseException:
+            state.close()
+            raise
+        if not published:
+            state.close()
+            state = ReceiveRequestState.open(home, session.transfer_key, existing[0])
     except TransferRefusal:
         raise
     except TransferError:
@@ -862,13 +860,11 @@ def _publish_and_consume(session: _Session, *, tls: ssl.SSLSocket | None) -> Tra
         ) from exc
     crashpoint('transfer-reopened-pre-receipt')
     try:
-        _ensure_receipt_file(session, state)
+        outcome = _finish_published(session, receipt=receipt)
     except TransferRefusal as refusal:
         if tls is not None:
             _send_refusal(tls, rid, refusal)
         raise
-    crashpoint('transfer-reopened-pre-consume')
-    outcome = _consume(session, receipt)
     if tls is not None:
         try:
             wire_cleanup: list[str] = []
@@ -890,166 +886,77 @@ def _publish_and_consume(session: _Session, *, tls: ssl.SSLSocket | None) -> Tra
     return outcome
 
 
-def _finish_published(session: _Session) -> TransferOutcome:
+def _release_completion(session: _Session, group) -> tuple[str, ...]:
+    from daecore.daemon.maintenance.completion import release_completed_work
+
+    try:
+        outcomes = release_completed_work(session.home, group)
+    except Exception as exc:  # noqa: BLE001 - completed transfer stays complete; cleanup remains visible
+        session.report('cleanup', f'completed transfer cleanup will retry: {term.error_kind(exc)}')
+        return (str(group.path),)
+    return tuple(str(item.path) for item in outcomes if item.status not in {'removed', 'absent'})
+
+
+def _finish_published(session: _Session, *, receipt: PublicationReceipt | None = None) -> TransferOutcome:
+    from daecore.daemon.maintenance.completion import read_completed_work
+    from daecore.transfer.completion import completion_disposition
+
     state = session.state
-    request = session.request
-    assert state is not None and request is not None
-    # The encrypted request state is the authority for the publication and
-    # its typed result; the plaintext receipt is derived from it, so a
-    # missing or rewritten file is restored rather than trusted.
-    document, receipt = _recorded_receipt(state)
-    manifest, _digest = state.bound_manifest()
-    assert manifest is not None
-    if _destination_population_empty(session.config):
-        session.report(
-            'resumed',
-            'the recorded publication is no longer in the store; publishing the staged payload again',
+    assert state is not None and session.request is not None
+    _document, recorded = recorded_receipt(state)
+    resuming = receipt is None
+    receipt = recorded if receipt is None else receipt
+    outcome = None
+    with publication_completion(session.home, state) as (group, disposition):
+        if disposition == 'published':
+            if resuming:
+                session.report('resumed', 'publication already completed; finishing cleanup')
+            outcome = _consume(session, receipt, group)
+        else:
+            binding = state.published_operation()
+            state.close()
+            session.state = None
+            state = ReceiveRequestState.open(session.home, session.transfer_key, session.request.request_id)
+            session.state = state
+            if (state.published_operation() != binding
+                    or completion_disposition(state, read_completed_work(group)) != 'rolled_back'):
+                raise TransferRefusal('completion_missing', 'publication progress changed before rollback acknowledgement')
+            state.publication_rolled_back()
+            session.cleanup_incomplete.extend(_release_completion(session, group))
+    if group.cleanup is None or group.cleanup.status not in {'removed', 'absent'}:
+        session.cleanup_incomplete.append(str(group.path))
+    if outcome is not None:
+        outcome = replace(
+            outcome,
+            cleanup_incomplete=tuple(dict.fromkeys((*outcome.cleanup_incomplete, *session.cleanup_incomplete))),
+            timings_ms={**outcome.timings_ms, 'total': _elapsed(session.started)},
         )
-        state.mark_received()
-        return _publish_and_consume(session, tls=None)
-    try:
-        verification.verify_in_fresh_process(
-            session.home,
-            expected=receipt.publication_identity,
-            payload_bytes=manifest.total_bytes,
-        )
-    except TransferError as exc:
-        raise TransferRefusal(
-            'publication_mismatch',
-            'the store or served index no longer matches the '
-            'recorded publication, so this '
-            'request can neither finish nor retry; to transfer again, empty this '
-            f'installation, delete {request_dir(session.home, request.request_id)} '
-            'and the receive file, and start a new request',
-            repair=REPAIR_DOCTOR,
-        ) from exc
-    _ensure_receipt_file(session, state)
-    session.report('resumed', 'publication already completed; finishing cleanup')
-    return _consume(session, receipt)
+        if outcome.request_consumed:
+            session.report('consumed', 'the private request key and staging are gone'
+                           + ('; some transfer cleanup remains incomplete' if outcome.cleanup_incomplete else ''))
+        else:
+            session.report('failed', 'publication succeeded, but private request cleanup is incomplete')
+        return outcome
+    session.report('resumed', 'verified rollback preserved the staged payload; publishing it again')
+    return _publish_and_consume(session, tls=None)
 
 
-def _recorded_receipt(state: ReceiveRequestState) -> tuple[dict[str, Any], PublicationReceipt]:
-    try:
-        document = state.published_receipt()
-        if document is None:
-            raise KeyError('published_receipt')
-        request = state.request()
-        _manifest, manifest_digest = state.bound_manifest()
-        if manifest_digest is None:
-            raise KeyError('bound_manifest_digest')
-        receipt = parse_receipt_document(
-            document,
-            request_id=request.request_id,
-            manifest_digest=manifest_digest,
-        )
-    except (TransferError, TransferRefusal, ValueError, KeyError, TypeError) as exc:
-        raise TransferRefusal(
-            'receipt_missing',
-            f'the request state records a publication without a usable typed '
-            f'result: {term.error_kind(exc)}',
-            repair=REPAIR_DOCTOR,
-        ) from exc
-    if (
-        publication_identity_sha256(receipt.publication_identity)
-        != state.published_identity_sha256()
-    ):
-        raise TransferRefusal(
-            'receipt_missing',
-            'the request state records inconsistent publication identities',
-            repair=REPAIR_DOCTOR,
-        )
-    return document, receipt
-
-
-def _destination_population_empty(config: Any) -> bool:
-    """Whether the canonical store is absent or has no transfer population."""
-    from daecore.memory.canonical.errors import MemoryStoreIntegrityError
-    from daecore.memory.store import (
-        EcsRequiredButUnavailableError,
-        MemoryStore,
-        StoreNotProvisionedError,
-    )
-
-    try:
-        store = MemoryStore(config, create=False, recovery_ro=True)
-    except StoreNotProvisionedError:
-        return True
-    except EcsRequiredButUnavailableError as exc:
-        raise TransferRefusal(
-            'destination_not_ready',
-            f'the destination memory store cannot be opened: {exc}',
-            repair=REPAIR_DOCTOR,
-        ) from exc
-    try:
-        return store.backend.transfer_population_is_empty()
-    except MemoryStoreIntegrityError as exc:
-        raise TransferRefusal(
-            'destination_not_ready',
-            f'the destination memory store cannot be read completely: {exc}',
-            repair=REPAIR_DOCTOR,
-        ) from exc
-    finally:
-        store.close()
-
-
-def _ensure_receipt_file(session: _Session, state: ReceiveRequestState) -> None:
-    """Seal (or re-seal) the plaintext receipt from the request state.
-
-    The file is the durable typed result that outlives the request, so a
-    failure to write it keeps the request for the next run instead of
-    consuming a result nobody can read back.
-    """
-    request = state.request()
-    document, _receipt = _recorded_receipt(state)
-    path = receipt_path(session.home, request.request_id)
-    try:
-        on_disk = json.loads(path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        on_disk = None
-    if on_disk == document:
-        return
-    try:
-        write_receipt_file(session.home, request.request_id, document)
-    except (TransferError, OSError) as exc:
-        raise TransferRefusal(
-            'receipt_unsealed',
-            f'the typed result could not be written under {path.parent} '
-            f'({term.error_kind(exc)}); run memory receive again to finish',
-            repair=REPAIR_DOCTOR,
-        ) from exc
-    if on_disk is not None:
-        session.report('receipt', 'the sealed receipt was rewritten from the request state')
-
-
-def _consume(session: _Session, receipt: PublicationReceipt) -> TransferOutcome:
+def _consume(session: _Session, receipt: PublicationReceipt, completion_group) -> TransferOutcome:
     state = session.state
     request = session.request
     assert state is not None and request is not None
     manifest, digest = state.bound_manifest()
-    state.close()
+    consumed = consume_request(session.home, state)
     session.state = None
-    incomplete: list[str] = []
-    try:
-        remove_request_state(session.home, request.request_id)
-    except OSError:
-        incomplete.append(str(request_dir(session.home, request.request_id)))
-    request_consumed = not file_probe.path_exists(request_dir(session.home, request.request_id))
-    if request_consumed:
-        if not remove_receive_file_if_owned(session.receive_file, str(session.receive_file_sha256)):
-            incomplete.append(str(session.receive_file))
-    else:
-        incomplete.append(str(session.receive_file))
+    incomplete = list(consumed.incomplete)
+    incomplete.extend(_release_completion(session, completion_group))
+    incomplete = list(dict.fromkeys(incomplete))
+    request_consumed = consumed.consumed
+    if consumed.receipt_rewritten:
+        session.report('receipt', 'the sealed receipt was rewritten from the request state')
     timings = dict(session.timings)
     timings.update(receipt.timings_ms)
     timings['total'] = _elapsed(session.started)
-    if request_consumed:
-        session.report(
-            'consumed',
-            'the private request key and staging are gone'
-            + ('; public receive-file cleanup is incomplete' if incomplete else ''),
-        )
-    else:
-        session.report('failed', 'publication succeeded, but private request cleanup is incomplete')
     return TransferOutcome(
         ok=True,
         role='destination',
@@ -1089,10 +996,10 @@ def _abandon(session: _Session) -> None:
         session.cleanup_incomplete.append(str(request_dir(session.home, request.request_id)))
     if file_probe.path_exists(request_dir(session.home, request.request_id)):
         session.cleanup_incomplete.append(str(session.receive_file))
-    elif not remove_receive_file_if_owned(
+    elif remove_receive_file_if_owned(
         session.receive_file,
         str(session.receive_file_sha256),
-    ):
+    ).status not in {'removed', 'absent'}:
         session.cleanup_incomplete.append(str(session.receive_file))
 
 

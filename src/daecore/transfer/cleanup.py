@@ -82,14 +82,29 @@ def _write_private_file(path: Path, payload: bytes) -> None:
         os.fsync(handle.fileno())
 
 
-def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[WorkResult, ...]:
-    """Retire expired unfinished invitations without provisioning or recovery.
+def receive_lock(home: Path):
+    """Use the same producer exclusion for receiving and terminal cleanup."""
+    try:
+        return _producer_lock(transfer_root(home) / 'receive.lock')
+    except _ProducerBusy as exc:
+        raise TransferRefusal(
+            'destination_busy', 'another continuity receive command is already active for this installation',
+        ) from exc
 
-    Received/published payloads and operator-selected public files stay with
-    their existing owner. The cursor affects fairness only, never eligibility.
+
+def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[WorkResult, ...]:
+    """Retire expired input and retry invitations owned by completed transfers.
+
+    Completed-operation proof owns received/published input. Small invitation
+    jobs keep exact public-file authority after that input is gone. One cursor
+    provides fairness across both namespaces without granting deletion rights.
     """
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
+    from daecore.transfer.invitation_cleanup import (
+        collect_invitation_cleanup,
+        invitation_cleanup_ids,
+    )
 
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
     home = Path(home).resolve()
@@ -99,12 +114,16 @@ def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[Wor
         requests = find_request_states(home, on_error=lambda path, reason: results.append(
             WorkResult(path, 'failed', f'transfer inventory: {reason}'),
         ))
+        invitations = invitation_cleanup_ids(home, on_error=lambda path, reason: results.append(
+            WorkResult(path, 'retained', f'invitation cleanup inventory: {reason}'),
+        ))
     except (OSError, RuntimeError) as exc:
         return (*results, WorkResult(home / 'transfer', 'failed', f'transfer inventory: {exc}'))
-    if not requests:
+    identities = sorted(set(requests) | set(invitations))
+    if not identities:
         return tuple(results)
     try:
-        with _producer_lock(root / 'receive.lock'):
+        with receive_lock(home):
             from daecore._atomic_file import publish_bytes
             from daecore.daemon.maintenance.manifest import read_maintenance_manifest
             from daecore.security.key_material import derive_transfer_key, resolve_master
@@ -126,7 +145,7 @@ def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[Wor
             except (OSError, UnicodeError) as exc:
                 # A damaged fairness hint cannot block independent cleanup.
                 results.append(WorkResult(cursor, 'failed', str(exc)))
-            ordered = [item for item in requests if item > after] + [item for item in requests if item <= after]
+            ordered = [item for item in identities if item > after] + [item for item in identities if item <= after]
             key = None
             key_failure = None
             deadline = time.monotonic() + max(0.0, seconds)
@@ -138,6 +157,10 @@ def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[Wor
                 last = request_id
                 directory = root
                 try:
+                    if request_id in invitations:
+                        results.extend(collect_invitation_cleanup(home, request_id))
+                    if request_id not in requests:
+                        continue
                     directory = request_dir(home, request_id)
                     if key is None and key_failure is None:
                         try:
@@ -170,8 +193,8 @@ def collect_transfer_artifacts(home: Path, *, seconds: float = 2.0) -> tuple[Wor
                     publish_bytes(cursor, last.encode('ascii'), owner_home=home)
                 except OSError as exc:
                     results.append(WorkResult(cursor, 'failed', f'transfer cleanup cursor: {exc}'))
-    except _ProducerBusy:
-        results.append(WorkResult(root, 'deferred', 'a receiver is active'))
+    except TransferRefusal as exc:
+        results.append(WorkResult(root, 'deferred' if exc.code == 'destination_busy' else 'failed', str(exc)))
     except (OSError, RuntimeError) as exc:
         results.append(WorkResult(root, 'failed', f'transfer owner: {exc}'))
     return tuple(results)

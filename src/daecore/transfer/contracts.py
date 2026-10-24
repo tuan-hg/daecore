@@ -25,7 +25,7 @@ TRANSFER_WIRE_VERSION = 1
 TRANSFER_RESULT_SCHEMA_VERSION = 1
 """Public machine-result envelope for both transfer commands."""
 
-TRANSFER_STATE_SCHEMA = 1
+TRANSFER_STATE_SCHEMA = 2
 """Persisted stamp of the destination's private request state."""
 
 PUBLICATION_RECEIPT_SCHEMA_VERSION = 1
@@ -33,6 +33,9 @@ PUBLICATION_RECEIPT_SCHEMA_VERSION = 1
 
 PUBLICATION_JOURNAL_KIND = 'continuity-transfer-publication-v1'
 """Maintenance journal kind owned by destination publication recovery."""
+
+PUBLICATION_OPERATION_TYPE = 'daecore.internal.continuity.transfer.publication'
+"""The offline operation that owns transfer publication and completion."""
 
 CONVERTED_CREATION_DOMAIN = 'daecore.transfer.converted-creation.v1'
 """Domain for the one owned creation event each converted memory receives."""
@@ -507,6 +510,7 @@ __all__ = [
     'PUBLICATION_JOURNAL_KIND',
     'PUBLICATION_COUNT_KEYS',
     'PUBLICATION_RECEIPT_SCHEMA_VERSION',
+    'PUBLICATION_OPERATION_TYPE',
     'RECEIVE_REQUEST_FORMAT',
     'RECEIVE_REQUEST_VERSION',
     'REQUEST_LIFETIME',

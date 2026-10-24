@@ -41,6 +41,16 @@ class MaintenanceVerification:
     verification_sha256: str
 
 
+def verification_digest(selected_identity_sha256: str, operation_verification_sha256: str) -> str:
+    """Bind the selected installation to the domain's verification evidence."""
+    fields = {
+        "schema_version": 1,
+        "selected_identity_sha256": selected_identity_sha256,
+        "operation_verification_sha256": operation_verification_sha256,
+    }
+    return hashlib.sha256(_canonical_bytes(fields)).hexdigest()
+
+
 def verify_reopen_state(
     config: Any,
     *,
@@ -115,16 +125,11 @@ def verify_reopen_state(
                     f"it was {entry_schema or 'absent'} at entry; refusing to "
                     "present a raw byte hash as a verified reopen"
                 )
-    fields = {
-        "schema_version": 1,
-        "selected_identity_sha256": selected_sha256,
-        "operation_verification_sha256": operation_verification_sha256,
-    }
     return MaintenanceVerification(
         selected_identity=selected,
         selected_identity_sha256=selected_sha256,
         operation_verification_sha256=operation_verification_sha256,
-        verification_sha256=hashlib.sha256(_canonical_bytes(fields)).hexdigest(),
+        verification_sha256=verification_digest(selected_sha256, operation_verification_sha256),
     )
 
 
@@ -134,4 +139,5 @@ __all__ = [
     "installation_identity_sha256",
     "operation_evidence_sha256",
     "verify_reopen_state",
+    "verification_digest",
 ]

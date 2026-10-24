@@ -603,6 +603,8 @@ class ReceiveRequestState:
         *,
         publication_identity_sha256: str,
         receipt: dict[str, Any],
+        operation_id: str,
+        journal_id: str,
     ) -> None:
         """Record the publication and its typed result in one write.
 
@@ -614,7 +616,28 @@ class ReceiveRequestState:
             'phase': PHASE_PUBLISHED,
             'published_identity_sha256': publication_identity_sha256,
             'published_receipt': json.dumps(receipt, sort_keys=True),
+            'published_operation_id': operation_id,
+            'published_journal_id': journal_id,
         })
+
+    def published_operation(self) -> tuple[str, str]:
+        """The exact maintenance owner whose durable completion may retire staging."""
+        from daecore.relay_support.protocol import is_lower_hex
+
+        operation_id = self._get('published_operation_id')
+        journal_id = self._get('published_journal_id')
+        if not is_lower_hex(operation_id, 32) or not is_lower_hex(journal_id, 32):
+            raise TransferRefusal('completion_missing', 'the publication has no valid operation binding')
+        return operation_id, journal_id
+
+    def publication_rolled_back(self) -> None:
+        """Invalidate the old publication only after its owner proves rollback."""
+        with self._conn:
+            self._conn.execute("DELETE FROM transfer_meta WHERE key IN (?, ?, ?, ?)", (
+                'published_identity_sha256', 'published_receipt',
+                'published_operation_id', 'published_journal_id',
+            ))
+            self._conn.execute("UPDATE transfer_meta SET value=? WHERE key='phase'", (PHASE_RECEIVED,))
 
     def published_identity_sha256(self) -> str | None:
         return self._get('published_identity_sha256')
@@ -715,7 +738,7 @@ def find_request_states(home: Path, *, on_error=None) -> list[str]:
     return sorted(requests)
 
 
-def remove_receive_file_if_owned(path: Path, expected_sha256: str) -> bool:
+def remove_receive_file_if_owned(path: Path, expected_sha256: str) -> WorkResult:
     """Remove the receive file only when it is still the exact published file."""
     from daecore.private_files import control_descriptor, control_directory
 
@@ -725,20 +748,26 @@ def remove_receive_file_if_owned(path: Path, expected_sha256: str) -> bool:
             with control_descriptor(target) as fd:
                 before = os.fstat(fd)
                 if before.st_size > _MAX_RECEIVE_FILE_BYTES:
-                    return False
+                    return WorkResult(target, 'changed', 'the receive-file path now contains a different file')
                 with os.fdopen(fd, 'rb', closefd=False) as stream:
                     raw = stream.read(_MAX_RECEIVE_FILE_BYTES + 1)
                 parse_receive_request(raw)
                 if sha256_hex(raw) != expected_sha256:
-                    return False
+                    return WorkResult(target, 'changed', 'the receive file no longer matches this request')
             name = target if os.name == 'nt' else target.name
             current = os.stat(name, dir_fd=parent, follow_symlinks=False)
             if (current.st_dev, current.st_ino, current.st_size) != (before.st_dev, before.st_ino, len(raw)):
-                return False
+                return WorkResult(target, 'changed', 'the receive-file identity changed before removal')
             os.unlink(name, dir_fd=parent)
-    except (OSError, TransferRefusal):
-        return False
-    return True
+    except FileNotFoundError:
+        return WorkResult(target, 'absent', 'the original receive file is already absent')
+    except TransferRefusal:
+        return WorkResult(target, 'changed', 'the receive-file path no longer holds the original invitation')
+    except PermissionError as exc:
+        return WorkResult(target, 'deferred', f'the receive file is still held or inaccessible: {exc}')
+    except OSError as exc:
+        return WorkResult(target, 'failed', f'public receive-file cleanup: {exc}')
+    return WorkResult(target, 'removed', 'the exact consumed receive invitation was removed', len(raw))
 
 
 def receipt_payload(outcome_dict: dict[str, Any]) -> bytes:

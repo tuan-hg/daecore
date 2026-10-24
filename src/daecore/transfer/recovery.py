@@ -29,11 +29,10 @@ from daecore.private_files import control_directory, create_private_directory
 from daecore.transfer import verification
 from daecore.transfer.contracts import (
     PUBLICATION_JOURNAL_KIND,
+    PUBLICATION_OPERATION_TYPE,
     TransferError,
 )
 from daecore.tree_copy import copy_private_tree, remove_control_tree
-
-PUBLICATION_OPERATION_TYPE = 'daecore.internal.continuity.transfer.publication'
 
 ROLLBACK_FAMILY = RollbackSnapshotFamily(
     label='transfer',
@@ -257,11 +256,8 @@ def _publication_recorded(config: Any, home: Path, request_id: str) -> bool:
         derive_transfer_key,
         resolve_master,
     )
+    from daecore.transfer.completion import recorded_receipt
     from daecore.transfer.contracts import TransferRefusal
-    from daecore.transfer.receipt import (
-        parse_receipt_document,
-        publication_identity_sha256,
-    )
     from daecore.transfer.request import PHASE_PUBLISHED, ReceiveRequestState
 
     try:
@@ -277,19 +273,9 @@ def _publication_recorded(config: Any, home: Path, request_id: str) -> bool:
         if state.phase != PHASE_PUBLISHED:
             return False
         manifest, manifest_digest = state.bound_manifest()
-        document = state.published_receipt()
-        if manifest is None or manifest_digest is None or document is None:
+        if manifest is None or manifest_digest is None:
             return False
-        receipt = parse_receipt_document(
-            document,
-            request_id=request_id,
-            manifest_digest=manifest_digest,
-        )
-        if (
-            publication_identity_sha256(receipt.publication_identity)
-            != state.published_identity_sha256()
-        ):
-            return False
+        _document, receipt = recorded_receipt(state)
         verification.verify_in_fresh_process(
             home,
             expected=receipt.publication_identity,
@@ -390,15 +376,12 @@ class _TransferPublicationRecoveryAdapter:
             operation_evidence_sha256,
         )
         from daecore.operations.recovery_contracts import OperationRecoveryVerification
+        from daecore.transfer.completion import recovery_publication_evidence
 
         identity_sha256 = installation_identity_sha256(capture_installation_identity(config))
-        evidence = operation_evidence_sha256({
-            'schema_version': 1,
-            'journal_id': plan.request.journal_id,
-            'plan_sha256': plan.evidence_sha256,
-            'outcome': 'transfer-publication-sealed',
-            'identity_sha256': identity_sha256,
-        })
+        evidence = operation_evidence_sha256(recovery_publication_evidence(
+            plan.request.journal_id, plan.evidence_sha256, identity_sha256,
+        ))
         return OperationRecoveryVerification(identity_sha256, evidence)
 
     @staticmethod
@@ -417,8 +400,88 @@ class _TransferPublicationRecoveryAdapter:
             ) from exc
 
     @staticmethod
-    def release_verified_work(home: Path, journal_id: str):
+    def release_verified_work(home: Path, completion):
+        return _release_completed_transfer(home, completion)
+
+
+def _release_completed_transfer(home: Path, completion):
+    """Complete only the request bound to this retired maintenance proof."""
+    from daecore.security.key_material import derive_transfer_key, resolve_master
+    from daecore.transfer.cleanup import receive_lock
+    from daecore.transfer.completion import (
+        completion_disposition,
+        consume_request,
+        rollback_completed,
+    )
+    from daecore.transfer.contracts import TransferRefusal
+    from daecore.transfer.request import (
+        PHASE_PUBLISHED,
+        PHASE_RECEIVED,
+        ReceiveRequestState,
+        RequestCleanupPending,
+        find_request_states,
+        remove_request_state,
+        request_dir,
+    )
+    from daecore.work import WorkArea, WorkResult
+
+    journal_id = completion.operation_journal_id
+    snapshot = rollback_dir_path(home, journal_id)
+    try:
+        if WorkArea(home).retention(snapshot.parent) == 'ready':
+            return (ROLLBACK_FAMILY.release(home, journal_id),)
+    except FileNotFoundError:
+        pass
+    if not file_probe.path_exists(snapshot):
+        unknown = []
+        pending = find_request_states(home, on_error=lambda path, reason: unknown.append((path, reason)))
+        if pending or unknown:
+            released = (ROLLBACK_FAMILY.release(home, journal_id),) if rollback_completed(completion) else ()
+            return (*released, WorkResult(snapshot, 'retained',
+                                          'the transfer journal is missing while receive input still needs completion proof'))
         return (ROLLBACK_FAMILY.release(home, journal_id),)
+    with ROLLBACK_FAMILY.read(home, journal_id):
+        journal = load_publication_manifest(snapshot, journal_id=journal_id)
+    request_id = journal['request_id']
+    directory = request_dir(home, request_id)
+    if not file_probe.path_exists(directory):
+        return (ROLLBACK_FAMILY.release(home, journal_id),)
+    try:
+        if WorkArea(home).retention(directory.parent) == 'ready':
+            removed = remove_request_state(home, request_id, timeout=0)
+            return (removed, ROLLBACK_FAMILY.release(home, journal_id))
+        key = derive_transfer_key(bytes(resolve_master(home=home).key))
+        # A live receiver may already have acknowledged this rollback. This
+        # read does not mutate its request or acquire its producer lock again.
+        if rollback_completed(completion):
+            with ReceiveRequestState.open(home, key, request_id, read_only=True, timeout=0) as state:
+                if (state.phase == PHASE_RECEIVED or state.phase == PHASE_PUBLISHED
+                        and state.published_operation() != (completion.operation_id, journal_id)):
+                    return (ROLLBACK_FAMILY.release(home, journal_id),)
+        from daecore.operations.context import current_operation_context
+
+        operation = current_operation_context()
+        if operation is not None and operation.descriptor.operation_type == PUBLICATION_OPERATION_TYPE:
+            # Verified rollback may release a redundant preimage above. Input
+            # consumption waits until the publication owner finishes reopening.
+            return (WorkResult(directory, 'deferred', 'the publication owner is still completing reopening'),)
+        with receive_lock(home), ReceiveRequestState.open(home, key, request_id, timeout=0) as state:
+            if state.phase != PHASE_PUBLISHED:
+                raise TransferRefusal('completion_missing', 'the request has no publication matching its completion proof')
+            disposition = completion_disposition(state, completion)
+            if disposition == 'rolled_back':
+                state.publication_rolled_back()
+                return (ROLLBACK_FAMILY.release(home, journal_id),)
+            consumed = consume_request(home, state)
+            if consumed.consumed:
+                return (*consumed.outcomes, ROLLBACK_FAMILY.release(home, journal_id))
+            return consumed.outcomes
+    except RequestCleanupPending as exc:
+        return (exc.outcome,)
+    except TransferRefusal as exc:
+        return (WorkResult(directory, 'deferred' if exc.code == 'destination_busy' else 'retained', str(exc)),)
+    except Exception as exc:  # noqa: BLE001 - completion cannot discard uncertain request ownership
+        return (WorkResult(directory, 'retained', f'transfer completion cleanup: {exc}'),)
 
 
 def _home(config) -> Path:
@@ -430,7 +493,6 @@ def _home(config) -> Path:
 TRANSFER_PUBLICATION_RECOVERY_ADAPTER = _TransferPublicationRecoveryAdapter()
 
 __all__ = [
-    'PUBLICATION_OPERATION_TYPE',
     'ROLLBACK_FAMILY',
     'TRANSFER_PUBLICATION_RECOVERY_ADAPTER',
     'load_publication_manifest',
