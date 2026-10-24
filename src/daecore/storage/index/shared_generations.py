@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import file_probe
+from daecore.storage.index import pointer
 from daecore.storage.index.shared_objects import SharedObjects, catalog_witness
 
 
@@ -22,17 +23,26 @@ def database_bytes(path: Path) -> int:
     return total
 
 
-def catalog_paths(base: Path):
-    """Discover only the catalog family allocated beside this logical index."""
-    from daecore.storage.index.pointer import logical_index_base
+@contextmanager
+def protect_index_removal(base: Path, descriptor: Path):
+    """Exclude actual descriptor users while its file family is removed.
 
-    base = logical_index_base(Path(base))
-    pattern = re.compile(re.escape(base.name) + r'\.objects-[0-9a-f]{32}\.enc')
-    found = set(file_probe.path_glob(base.parent, base.name + '.objects-*.enc'))
-    found.update(path.with_name(path.name[:-6]) for path in file_probe.path_glob(base.parent, base.name + '.objects-*.enc.roots'))
-    for path in sorted(found):
-        if pattern.fullmatch(path.name) and not file_probe.path_is_symlink(path):
-            yield path
+    Snapshot paths keep their own root references. Removing one registered
+    filename never retires those other roots or their shared payloads.
+    """
+    from contextlib import ExitStack
+
+    from daecore.storage.index.key import key_for_open
+
+    with ExitStack() as held:
+        key = None
+        for path in pointer.catalog_paths(base):
+            if key is None:
+                key = key_for_open(logical_base=base, resolved_path=base)
+            catalog = held.enter_context(SharedObjects(path, key))
+            for identity in catalog.roots_protecting(descriptor):
+                held.enter_context(catalog.root(identity, exclusive=True))
+        yield
 
 
 def remove_empty_catalog(path: Path, key: bytes) -> bool:
@@ -83,31 +93,18 @@ def remove_empty_catalog(path: Path, key: bytes) -> bool:
 
 
 @contextmanager
-def protect_index_move(source: Path, target: Path, *, rejected: bool = False):
+def protect_index_move(source: Path, target: Path):
     """Keep a renamed descriptor's root before the old pathname disappears."""
     from contextlib import ExitStack
 
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, open_encrypted_db
     from daecore.storage.index.connections import open_db_readonly
-    from daecore.storage.index.key import (
-        IndexKeyUnavailable,
-        PlaintextIndexAfterEncryptionError,
-        key_for_open,
-    )
+    from daecore.storage.index.key import key_for_open
 
     with ExitStack() as lifetime:
         restore_locator = None
         if file_probe.path_is_file(source):
-            try:
-                key = key_for_open(logical_base=source, resolved_path=source)
-            except (IndexKeyUnavailable, PlaintextIndexAfterEncryptionError):
-                if not rejected:
-                    raise
-                # Rejected residue must leave the candidate namespace even
-                # when it has no readable binding. A required rollback copy
-                # has no such exemption: sealing it must retain protection.
-                yield
-                return
+            key = key_for_open(logical_base=source, resolved_path=source)
             try:
                 connection = open_db_readonly(source, encryption_key=key, allow_wal=True, metadata_only=True)
                 try:
@@ -116,10 +113,10 @@ def protect_index_move(source: Path, target: Path, *, rejected: bool = False):
                 finally:
                     connection.close()
             except (EncryptedDbUnavailable, *DB_ERRORS):
-                # A damaged unserved descriptor still needs quarantine. Its
-                # registered owners can protect the new filename without
+                # A damaged descriptor still needs its roots protected during
+                # a move. Registered owners protect the new filename without
                 # trusting the damaged header or its payload-binding table.
-                for catalog_path in catalog_paths(source):
+                for catalog_path in pointer.catalog_paths(source):
                     if not file_probe.path_is_file(catalog_path):
                         continue
                     catalog = lifetime.enter_context(SharedObjects(catalog_path, key))
@@ -214,15 +211,38 @@ def sweep_retained_root(root, descriptors: list[Path], key: bytes) -> tuple[int,
 
 
 @dataclass(frozen=True)
-class ReconciledRoots:
+class RootCollection:
     retired: int
     references_removed: int
     references_checked: int
+    roots_removed: int = 0
     failures: tuple[tuple[Path, str], ...] = ()
 
 
-def reconcile_files(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> ReconciledRoots:
-    """Retire removed/replaced descriptors, bounded and fair across busy roots.
+def _frozen_root(catalog: SharedObjects, protected_files) -> bool:
+    """Frozen descriptors hold their entire root; never open/checkpoint them.
+
+    The diagnostic owner has an exact pending-source lookup, independent of
+    inventory paging. Other registered snapshots outside the mutable numeric
+    namespace remain immutable until their file owner removes them.
+    """
+    from daecore.storage.index.diagnostics import source_blocker
+
+    match = re.fullmatch(r'(.+)\.objects-[0-9a-f]{32}\.enc', catalog.path.name)
+    base = catalog.path.with_name(match[1]) if match else None
+    for _locator, descriptor in protected_files:
+        mutable = bool(base is not None and descriptor.parent == base.parent
+                       and re.fullmatch(re.escape(base.name) + r'(?:\.gen-\d+)?', descriptor.name))
+        if mutable and source_blocker(base, descriptor):
+            return True
+        if not mutable and any(file_probe.path_exists(Path(str(descriptor) + suffix), follow_symlinks=False)
+                               for suffix in ('', '-wal', '-shm')):
+            return True
+    return False
+
+
+def collect_roots(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> RootCollection:
+    """Inspect and reclaim one fair page of all root lifecycle states.
 
     All metadata copies register a root before publication. An exclusive
     root lease proves there is no writer preparing its binding or reader
@@ -234,14 +254,29 @@ def reconcile_files(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> Re
     from daecore.storage.index.errors import SchemaMismatchError
 
     retired = 0
-    removed = checked = 0
+    removed = checked = roots_removed = 0
     failures = []
-    for identity in catalog.reconciliation_candidates(limit=limit):
+    for identity in catalog.collection_candidates(limit=limit):
         failed_path = catalog.root_path(identity)
         try:
+            state = catalog.root_retired(identity)
+            if state is None:
+                if not catalog.retire_orphan_witness(identity):
+                    continue
+                retired += 1
+                state = True
+            if state:
+                step = catalog.collect(identity)
+                if step is not None:
+                    removed += step.references_removed
+                    roots_removed += int(step.root_removed)
+                continue
             with catalog.root(identity, exclusive=True) as root:
+                protected = root.protected_files()
+                if _frozen_root(catalog, protected):
+                    continue
                 descriptors = []
-                for locator, descriptor in root.protected_files():
+                for locator, descriptor in protected:
                     failed_path = descriptor
                     try:
                         descriptor.lstat()
@@ -284,11 +319,17 @@ def reconcile_files(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> Re
                     released, inspected = sweep_retained_root(root, descriptors, key)
                     removed += released
                     checked += inspected
+            # A just-retired root can drain after its root lease closes. The
+            # same explicit identity keeps retirement and selection separate.
+            step = catalog.collect(identity)
+            if step is not None:
+                removed += step.references_removed
+                roots_removed += int(step.root_removed)
         except LockHeldError:
             continue
         except (OSError, SchemaMismatchError, EncryptedDbUnavailable, *DB_ERRORS) as exc:
             failures.append((failed_path, str(exc)))
-    return ReconciledRoots(retired, removed, checked, tuple(failures))
+    return RootCollection(retired, removed, checked, roots_removed, tuple(failures))
 
 
 def collect_shared_storage(base: Path, *, seconds: float = 2.0):
@@ -306,7 +347,7 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
 
     require_operation_authority(Authority.INDEX_GENERATION, Effect.DESTROY)
     deadline = time.monotonic() + seconds
-    for path in catalog_paths(base):
+    for path in pointer.catalog_paths(base):
         if time.monotonic() >= deadline:
             yield WorkResult(path, 'deferred', 'shared retrieval cleanup will continue on the next maintenance pass')
             return
@@ -321,13 +362,11 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
             if file_probe.path_exists(path):
                 with SharedObjects(path, key) as catalog:
                     while time.monotonic() < deadline:
-                        reconciled = reconcile_files(catalog, key)
+                        reconciled = collect_roots(catalog, key)
                         failures.update(reconciled.failures)
                         removed += reconciled.references_removed
-                        step = catalog.collect()
-                        if step is not None:
-                            removed += step.references_removed
-                        if step is None and not (reconciled.retired or reconciled.references_checked):
+                        if not (reconciled.retired or reconciled.references_checked
+                                or reconciled.references_removed or reconciled.roots_removed):
                             break
                     catalog.reclaim_space()
             removed_catalog = remove_empty_catalog(path, key)

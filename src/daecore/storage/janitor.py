@@ -30,12 +30,8 @@ SECONDS_PER_DAY: float = 86400.0
 _AUDIT_SCHEMA_VERSION = 2
 _CENSUS_SECONDS = 2.0
 _MAX_FAMILY_SETS = 4096
-_MAX_PRUNE_ACTIONS = 128
+_MAX_PRUNE_FAMILIES = 128
 _REMOVAL_SECONDS = 2.0
-
-# Rejected candidate forensics -- see module docstring, quarantined_generation.
-_QUARANTINED_GENERATION_GRACE_DAYS = 7.0
-_QUARANTINED_GENERATION_MAX_RETENTION_DAYS = 30.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -221,71 +217,15 @@ def _is_hard_excluded(path: Path) -> bool:
 
 _QUARANTINED_GENERATION_RE = re.compile(
     r'^(?P<logical>.+)\.gen-(?P<generation>\d+)'
-    r'\.quarantined-(?P<stamp>\d+)(?P<sidecar>-wal|-shm)?$'
+    r'\.quarantined-(?P<identity>[0-9a-f]+)(?P<sidecar>-wal|-shm)?$'
 )
 
-def _plan_quarantined_generation_families(
-    families: dict[tuple[Path, str], dict[int, list[tuple[Path, str | None]]]],
-    now: float,
-) -> PrunePlan:
-    actions = PrunePlan()
-    for sets in families.values():
-        complete = [
-            stamp
-            for stamp, members in sets.items()
-            if any(sidecar is None for _path, sidecar in members)
-        ]
-        newest_complete = max(complete, default=None)
-        for stamp, members in sets.items():
-            age_days = (now - stamp / 1_000_000_000) / SECONDS_PER_DAY
-            is_newest_complete = stamp == newest_complete
-            retention_days = (
-                _QUARANTINED_GENERATION_MAX_RETENTION_DAYS
-                if is_newest_complete
-                else _QUARANTINED_GENERATION_GRACE_DAYS
-            )
-            if age_days < retention_days:
-                continue
-            ordered = sorted(
-                members,
-                key=lambda item: {
-                    '-wal': 0,
-                    '-shm': 1,
-                    None: 2,
-                }[item[1]],
-            )
-            complete_set = any(sidecar is None for _path, sidecar in members)
-            if is_newest_complete:
-                reason = (
-                    f'newest rejected generation forensic set, {age_days:.0f}d '
-                    f'old (>{retention_days:.0f}d retention)'
-                )
-            elif complete_set:
-                reason = (
-                    f'rejected generation set, {age_days:.0f}d old; '
-                    'newer complete forensic set retained'
-                )
-            else:
-                reason = (
-                    f'orphaned rejected-generation sidecar, {age_days:.0f}d old'
-                )
-            for path, _sidecar in ordered:
-                try:
-                    size = path.stat().st_size
-                except FileNotFoundError:
-                    actions.outcomes.append(WorkResult(path, 'absent', 'index artifact was already removed'))
-                    continue
-                except OSError as exc:
-                    actions.outcomes.append(WorkResult(path, 'failed', f'index artifact inspection: {exc}'))
-                    continue
-                actions.append(PruneAction(
-                    path=path,
-                    kind='quarantined_generation',
-                    reason=reason,
-                    bytes=size,
-                ))
-    return actions
 
+def _diagnostic_primary(path: Path) -> Path:
+    match = _QUARANTINED_GENERATION_RE.fullmatch(path.name)
+    if match is None:
+        raise WorkError('artifact is not a diagnostic family member')
+    return path.with_name(path.name.removesuffix(match['sidecar'] or ''))
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -296,7 +236,6 @@ def _plan_owned_artifacts(
     home: Path, *, now: float | None = None, index_paths: Sequence[Path] = (),
 ) -> PrunePlan:
     home = Path(home).absolute()
-    now = time.time() if now is None else now
     actions = PrunePlan()
     bases = tuple(Path(p).absolute() for p in index_paths) or (home / 'index.db',)
     for base in dict.fromkeys(bases):
@@ -309,49 +248,54 @@ def _plan_owned_artifacts(
     return PrunePlan((action for action in actions if not _is_hard_excluded(action.path)), outcomes=actions.outcomes)
 
 
-def _plan_index_family(base: Path, now: float) -> PrunePlan:
+def _plan_index_family(base: Path, now: float | None, *, observed_records=None) -> PrunePlan:
+    from daecore.storage.index.diagnostics import (
+        Diagnostic,
+        eligible_members,
+        records,
+    )
+
     parent = base.parent
     plan = PrunePlan()
     if not file_probe.path_exists(parent):
         return plan
     if file_probe.path_is_symlink(parent) or getattr(parent.lstat(), 'st_file_attributes', 0) & 0x400:
         raise WorkError('index publication directory was replaced or linked')
-    members = {}
+    known = set()
+    for observed in records(base) if observed_records is None else observed_records:
+        if not isinstance(observed, Diagnostic):
+            plan.outcomes.append(observed)
+            continue
+        if observed.value['state'] == 'removed':
+            continue
+        known.update(path for path, _identity in observed.members)
+        try:
+            members, blocker = eligible_members(observed, now=now)
+            if blocker is not None:
+                plan.outcomes.append(WorkResult(observed.primary, 'retained', blocker))
+                continue
+            for path, size in members:
+                plan.append(PruneAction(path, 'quarantined_generation',
+                    'seven calendar days after a verified replacement; compact failure evidence retained', size))
+        except (OSError, WorkError) as exc:
+            plan.outcomes.append(WorkResult(observed.primary, 'retained', f'index diagnostic ownership: {exc}'))
+    # Filename-only artifacts have no replacement proof or deletion authority.
+    # Keep them visible for the one-time local review; never infer an old format.
+    incomplete_inventory = any(outcome.status == 'deferred' for outcome in plan.outcomes)
     deadline = time.monotonic() + _CENSUS_SECONDS
     with os.scandir(parent) as children:
-        for child in children:
-            if time.monotonic() >= deadline or len(members) >= _MAX_FAMILY_SETS:
+        for count, child in enumerate(children):
+            if count >= _MAX_FAMILY_SETS or time.monotonic() >= deadline:
                 plan.outcomes.append(WorkResult(base, 'deferred', 'index artifact inspection budget reached'))
                 break
             match = _QUARANTINED_GENERATION_RE.fullmatch(child.name)
             if match is None or match['logical'] != base.name:
                 continue
-            candidate = parent / child.name
-            try:
-                info = child.stat(follow_symlinks=False)
-            except FileNotFoundError:
-                plan.outcomes.append(WorkResult(candidate, 'absent', 'index artifact was already removed'))
-                continue
-            if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
-                continue
-            members[candidate] = (int(match['stamp']), match['sidecar'])
-    # A truncated census must never mistake a sidecar for an orphan simply
-    # because its primary file fell on the next page.
-    for candidate, (stamp, sidecar) in tuple(members.items()):
-        if sidecar is not None:
-            primary = candidate.with_name(candidate.name[:-len(sidecar)])
-            try:
-                info = primary.lstat()
-            except FileNotFoundError:
-                continue
-            if stat.S_ISREG(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400:
-                members[primary] = (stamp, None)
-    families = {}
-    for candidate, (stamp, sidecar) in members.items():
-        families.setdefault((parent, base.name), {}).setdefault(stamp, []).append((candidate, sidecar))
-    planned = _plan_quarantined_generation_families(families, now)
-    plan.extend(planned)
-    plan.outcomes.extend(planned.outcomes)
+            path = parent / child.name
+            if path not in known:
+                plan.outcomes.append(WorkResult(path, 'deferred' if incomplete_inventory else 'retained',
+                    'not inspected in this diagnostic page; retained for a later maintenance pass' if incomplete_inventory else
+                    'no current diagnostic ownership and verified replacement evidence; local review is required'))
     return plan
 
 
@@ -398,6 +342,7 @@ def _delete_owned_actions(
 ) -> tuple[WorkResult, ...]:
     """Select once per owner lease; manual approvals retain exact byte checks."""
     from daecore._exclusive_lock import LockHeldError
+    from daecore.private_files import control_directory
     from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
 
     groups = {}
@@ -411,27 +356,17 @@ def _delete_owned_actions(
     for (_home, index_base), members in groups.items():
         lease = generation_lease(index_base)
         try:
-            with lease:
-                current_plan = _plan_index_family(index_base, time.time())
-                diagnostics.extend(current_plan.outcomes)
-                current = {(candidate.path, candidate.kind) for candidate in current_plan}
+            with control_directory(index_base.parent, trusted=True), lease:
                 deadline = time.monotonic() + _REMOVAL_SECONDS
+                families = {}
                 for index, action in members:
-                    try:
-                        if time.monotonic() >= deadline:
-                            result = WorkResult(action.path, 'deferred', 'artifact removal budget reached')
-                        elif not file_probe.path_exists(action.path):
-                            result = WorkResult(action.path, 'absent', 'already removed')
-                        elif (action.path, action.kind) not in current:
-                            result = WorkResult(action.path, 'retained', 'the owner still needs this artifact')
-                        elif previewed and (action.preimage is None or _path_preimage(action.path) != action.preimage):
-                            result = WorkResult(action.path, 'changed', 'artifact changed since preview')
-                        else:
-                            action.path.unlink()
-                            result = WorkResult(action.path, 'removed', action.reason, action.bytes)
-                    except (OSError, WorkError) as exc:
-                        result = WorkResult(action.path, 'failed', str(exc))
-                    results[index] = result
+                    primary = _diagnostic_primary(action.path)
+                    families.setdefault(primary, []).append((index, action))
+                for primary, family in families.items():
+                    outcomes, extra = _delete_diagnostic_family(index_base, primary, family,
+                                                                previewed=previewed, deadline=deadline)
+                    results.update(outcomes)
+                    diagnostics.extend(extra)
         except (LockHeldError, GenerationLeaseHeldError):
             results.update((index, WorkResult(action.path, 'deferred', 'the producer or a reader is active'))
                            for index, action in members if index not in results)
@@ -439,6 +374,66 @@ def _delete_owned_actions(
             results.update((index, WorkResult(action.path, 'failed', str(exc)))
                            for index, action in members if index not in results)
     return (*[results[index] for index in range(len(actions))], *diagnostics)
+
+
+def _delete_diagnostic_family(base, primary, family, *, previewed, deadline):
+    from daecore.storage.index.diagnostics import (
+        advance_inventory,
+        eligible_members,
+        finish_removal,
+        record_for_primary,
+    )
+    from daecore.storage.index.generations import remove_generation_family
+
+    selected = {action.path: action for _index, action in family}
+    completed = {}
+    extra = []
+    status, reason = 'retained', 'the owner still needs this diagnostic family'
+
+    def authorized():
+        nonlocal status, reason
+        if time.monotonic() >= deadline:
+            status, reason = 'deferred', 'artifact removal budget reached'
+            return False
+        if previewed:
+            for action in selected.values():
+                if file_probe.path_exists(action.path) and (action.preimage is None or _path_preimage(action.path) != action.preimage):
+                    status, reason = 'changed', 'artifact changed since preview; preserve its whole family'
+                    return False
+        members, blocker = eligible_members(record_for_primary(base, primary))
+        if blocker is not None:
+            status, reason = 'retained', blocker
+            return False
+        if any(path not in selected for path, _size in members):
+            status, reason = 'retained', 'the complete diagnostic family must be selected together'
+            return False
+        return True
+
+    try:
+        if time.monotonic() < deadline:
+            advance_inventory(base, record_for_primary(base, primary).path)
+        if authorized():
+            for result in remove_generation_family(base, primary, authorize=authorized, deadline=deadline):
+                if result.status == 'removed':
+                    action = selected[result.path]
+                    completed[result.path] = dataclasses.replace(result, kind=action.kind, reason=action.reason)
+                elif result.status != 'retained':
+                    status, reason = result.status, result.reason
+            # Payload removal and receipt publication are separately retryable.
+            # A failed receipt write cannot conceal files already removed.
+            finish_removal(record_for_primary(base, primary))
+    except (OSError, WorkError) as exc:
+        status, reason = 'retained', f'diagnostic family remains protected: {exc}'
+        if completed:
+            extra.append(WorkResult(primary, 'retained', f'compact diagnostic completion will retry: {exc}'))
+    results = {}
+    for index, action in family:
+        result = completed.get(action.path)
+        if result is None:
+            result = (WorkResult(action.path, 'absent', 'already removed') if not file_probe.path_exists(action.path)
+                      else WorkResult(action.path, status, reason))
+        results[index] = result
+    return results, extra
 
 
 def _summarize(results: Sequence[WorkResult]) -> dict:
@@ -544,9 +539,9 @@ def _collect_disposable(home, index_paths, owner_collections):
     results = []
     actions = []
     try:
-        planned = _plan_owned_artifacts(home, index_paths=index_paths)
+        planned = _maintained_artifact_plan(home, index_paths)
         results.extend(planned.outcomes)
-        actions = planned[:_MAX_PRUNE_ACTIONS]
+        actions = list(planned)
         results.extend(_delete_owned_actions(actions, previewed=False))
     except Exception as exc:  # noqa: BLE001 - one owner failing is reported for retry; the rest still run
         results.append(WorkResult(home, 'failed', f'artifact owner: {exc}'))
@@ -556,6 +551,31 @@ def _collect_disposable(home, index_paths, owner_collections):
     except Exception as exc:  # noqa: BLE001 - one owner failing is reported for retry; the rest still run
         results.append(WorkResult(home / 'work', 'failed', f'work owner: {exc}'))
     return results, {action.path: action for action in actions}
+
+
+def _maintained_artifact_plan(home, index_paths):
+    """Advance and inspect the same bounded page, before exact execution checks."""
+    from daecore.private_files import control_directory
+    from daecore.storage.index.diagnostics import maintenance_page
+    from daecore.storage.index.generations import GenerationLeaseHeldError, generation_lease
+
+    plan = PrunePlan()
+    bases = tuple(Path(path).absolute() for path in index_paths) or (home / 'index.db',)
+    for base in dict.fromkeys(bases):
+        try:
+            if not file_probe.path_exists(base.parent):
+                continue
+            with control_directory(base.parent, trusted=True), generation_lease(base):
+                page = tuple(maintenance_page(base, limit=_MAX_PRUNE_FAMILIES))
+                selected = _plan_index_family(base, None, observed_records=page)
+                plan.extend(dataclasses.replace(action, owner_home=home, index_base=base) for action in selected
+                            if not _is_hard_excluded(action.path))
+                plan.outcomes.extend(selected.outcomes)
+        except GenerationLeaseHeldError:
+            plan.outcomes.append(WorkResult(base, 'deferred', 'the index producer is active'))
+        except (OSError, WorkError) as exc:
+            plan.outcomes.append(WorkResult(base, 'failed', f'index artifact inspection: {exc}'))
+    return plan
 
 
 _MAX_AUDIT_BYTES = 1024 * 1024

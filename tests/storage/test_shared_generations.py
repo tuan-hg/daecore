@@ -6,13 +6,14 @@ import subprocess
 import sys
 import time
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import key as index_key
 from daecore.storage.index.payloads import reference_batches, verify_payloads
-from daecore.storage.index.shared_generations import reconcile_files, sweep_retained_root
+from daecore.storage.index.shared_generations import collect_roots, sweep_retained_root
 from daecore.storage.index.shared_objects import SharedObjects
 from tests.storage.test_search_atoms import _put
 
@@ -54,13 +55,82 @@ def _drain(catalog):
     # Advance through live and retired roots, including a cursor wrap. These
     # small fixtures fit well within one real maintenance interval.
     for _ in range(6):
-        reconcile_files(catalog, KEY)
-        while catalog.collect() is not None:
-            pass
+        collect_roots(catalog, KEY)
 
 
 def _expected(conn):
     return {reference for batch in reference_batches(conn) for reference in batch}
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+def test_blocked_retired_root_does_not_starve_later_payload_cleanup(generation, monkeypatch):
+    from daecore.storage.index.shared_generations import collect_shared_storage
+
+    path, catalog_path, serving_root = generation
+    with SharedObjects(catalog_path, KEY) as catalog:
+        retired = []
+        for number in range(2):
+            with catalog.create_root() as root:
+                root.put([f'abandoned payload {number}'.encode()])
+                retired.append(root.identity)
+            with catalog.root(root.identity, exclusive=True) as owner:
+                owner.retire()
+        blocked, eligible = sorted(retired)
+        witness = catalog.root_path(blocked)
+        unlink = Path.unlink
+
+        def held(candidate, *args, **kwargs):
+            if candidate == witness:
+                raise PermissionError('a scanner still holds this root witness')
+            return unlink(candidate, *args, **kwargs)
+
+        with monkeypatch.context() as failure:
+            failure.setattr(Path, 'unlink', held)
+            outcomes = list(collect_shared_storage(path))
+        assert catalog._conn.execute('SELECT 1 FROM roots WHERE id=?', (blocked,)).fetchone()
+        assert catalog._conn.execute('SELECT 1 FROM roots WHERE id=?', (eligible,)).fetchone() is None
+        assert any(item.status == 'failed' and 'scanner' in item.reason for item in outcomes)
+        list(collect_shared_storage(path))
+        assert catalog._conn.execute('SELECT 1 FROM roots WHERE id=?', (blocked,)).fetchone() is None
+        assert catalog._conn.execute('SELECT 1 FROM roots WHERE id=?', (serving_root,)).fetchone()
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as current:
+        assert current.execute('SELECT count(*) FROM chunks').fetchone()[0] == 2
+        verify_payloads(current)
+
+
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_numeric_retirement_preserves_actual_readers_and_snapshot_roots(generation):
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+    from daecore.storage.index.generations import (
+        collect_generation_artifacts,
+        commit_generation,
+        prune_generations,
+    )
+    from daecore.storage.index.pointer import generation_path
+    from daecore.storage.index.shared_generations import collect_shared_storage
+
+    base, _catalog, _root = generation
+    old, previous, current = [generation_path(base, number) for number in (1, 2, 3)]
+    for target in (old, previous, current):
+        connections.snapshot_index_copy(base, target)
+    snapshot = base.parent / 'retained-snapshot.db'
+    connections.snapshot_index_copy(old, snapshot)
+    commit_generation(base, current, encryption_key=KEY)
+    with closing(connections.open_db_readonly(old, encryption_key=KEY, allow_wal=True)) as reader:
+        prune_generations(base)
+        assert old.exists(), 'native root admission must protect the descriptor itself'
+        assert reader.execute('SELECT count(*) FROM chunks').fetchone()[0] == 2
+        verify_payloads(reader)
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        results = list(collect_generation_artifacts(base))
+        assert not old.exists() and previous.exists() and current.exists()
+        assert any(result.path == old and result.status == 'removed' for result in results)
+        list(collect_shared_storage(base))
+    with closing(connections.open_db_readonly(snapshot, encryption_key=KEY, allow_wal=True)) as retained:
+        assert retained.execute('SELECT count(*) FROM chunks').fetchone()[0] == 2
+        verify_payloads(retained)
 
 
 def test_snapshot_payload_membership_uses_the_copied_database_view(generation, monkeypatch):
@@ -209,7 +279,7 @@ def test_metadata_reader_defers_collection_without_waiting_for_its_snapshot(gene
             writer.commit()
         with SharedObjects(catalog_path, KEY) as catalog:
             started = time.monotonic()
-            assert reconcile_files(catalog, KEY).references_removed == 0
+            assert collect_roots(catalog, KEY).references_removed == 0
             assert time.monotonic() - started < 2.0
             assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (withdrawn,)).fetchone()
             metadata.rollback()
@@ -347,9 +417,7 @@ def test_damaged_descriptor_does_not_pin_unrelated_roots(generation):
     with SharedObjects(catalog_path, KEY) as catalog:
         failures = []
         for _ in range(3):
-            failures.extend(reconcile_files(catalog, KEY).failures)
-            while catalog.collect() is not None:
-                pass
+            failures.extend(collect_roots(catalog, KEY).failures)
         assert failures and all(item[0].resolve() == path for item in failures)
         assert catalog._conn.execute('SELECT count(*) FROM roots').fetchone()[0] == 1
         assert catalog._conn.execute('SELECT count(*) FROM objects').fetchone()[0] > 0

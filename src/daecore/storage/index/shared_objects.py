@@ -273,17 +273,19 @@ class SharedObjects:
         except FileNotFoundError as exc:
             raise SchemaMismatchError('Shared retrieval root ownership is missing.') from exc
 
-    def collect(self, *, limit: int = _BATCH_ROWS) -> CollectionStep | None:
+    def collect(self, root: str, *, limit: int = _BATCH_ROWS) -> CollectionStep | None:
         """Release one bounded batch belonging to an explicitly retired root.
 
-        Return None when no retired root remains. The inverse index checks
+        The lifecycle selector owns fairness; this method never selects a
+        different root after a failure. Return None for a missing/live root.
+        The inverse index checks
         remaining owners; no full-catalog mark scan runs per batch. A failed
         ownership-file deletion keeps the retired row as a retry anchor.
         """
         if type(limit) is not int or not 1 <= limit <= _BATCH_ROWS:
             raise ValueError(f'collection limit must be between 1 and {_BATCH_ROWS}')
         with self._transaction() as conn:
-            row = conn.execute('SELECT id FROM roots WHERE retired=1 ORDER BY id LIMIT 1').fetchone()
+            row = conn.execute('SELECT id FROM roots WHERE id=? AND retired=1', (_root_id(root),)).fetchone()
         if row is None:
             return None
         root = row[0]
@@ -323,19 +325,18 @@ class SharedObjects:
                 conn.execute('DELETE FROM roots WHERE id=? AND retired=1', (root,))
         return CollectionStep(len(keys), removed_bytes, finished)
 
-    def reconciliation_candidates(self, *, limit: int = 8) -> list[str]:
-        """The next bounded page of live roots, after the collection cursor.
+    def collection_candidates(self, *, limit: int = 8) -> list[str]:
+        """The next bounded page of live, retired and unpublished root identities.
 
-        The cursor commits before any root is inspected, so busy roots cannot
-        starve later ones. Abandoned allocation witnesses in the page are
-        removed on the way.
+        The cursor commits before any root is inspected, so a busy or damaged
+        root cannot starve later ones. Inspection belongs to the caller.
         """
         if type(limit) is not int or not 1 <= limit <= _BATCH_ROWS:
             raise ValueError('invalid root inspection limit')
         with self._transaction() as conn:
             after = conn.execute('SELECT collection_cursor FROM catalog_identity WHERE id=1').fetchone()[0]
             roots = [r[0] for r in conn.execute(
-                'SELECT id FROM roots WHERE retired=0 AND id>? ORDER BY id LIMIT ?', (after, limit),
+                'SELECT id FROM roots WHERE id>? ORDER BY id LIMIT ?', (after, limit),
             )]
             # There is one witness per generation, never per payload. Bound
             # each pass and use the same cursor for abandoned allocations so
@@ -351,25 +352,33 @@ class SharedObjects:
             # An empty page at the end is a cursor wrap, not proof that
             # cleanup has caught up. Revisit the first bounded window now.
             wrap = not candidates and bool(after)
-            roots = []
-            for identity in candidates:
-                row = conn.execute('SELECT retired FROM roots WHERE id=?', (identity,)).fetchone()
-                if row is not None:
-                    if not row[0]:
-                        roots.append(identity)
-                    continue
-                path = self.root_path(identity)
-                if file_probe.path_is_symlink(path):
-                    raise SchemaMismatchError('Shared retrieval root ownership is unsafe.')
-                with acquire_lease(path, exclusive=True, create=False) as witness:
-                    if witness.read() != self._witness(identity):
-                        raise SchemaMismatchError('Abandoned retrieval ownership differs from its catalog.')
-                path.unlink()
             conn.execute('UPDATE catalog_identity SET collection_cursor=? WHERE id=1',
                          (candidates[-1] if candidates else '',))
         if wrap:
-            return self.reconciliation_candidates(limit=limit)
-        return roots
+            return self.collection_candidates(limit=limit)
+        return candidates
+
+    def root_retired(self, root: str) -> bool | None:
+        """Current catalog state; None identifies an unpublished/removed root."""
+        with self._lock:
+            row = self._conn.execute('SELECT retired FROM roots WHERE id=?', (_root_id(root),)).fetchone()
+        return None if row is None else bool(row[0])
+
+    def retire_orphan_witness(self, root: str) -> bool:
+        """Give an idle unpublished witness the same durable retirement path."""
+        path = self.root_path(root)
+        if not file_probe.path_exists(path, follow_symlinks=False):
+            return False
+        if file_probe.path_is_symlink(path):
+            raise SchemaMismatchError('Shared retrieval root ownership is unsafe.')
+        with acquire_lease(path, exclusive=True, create=False) as witness:
+            if witness.read() != self._witness(root):
+                raise SchemaMismatchError('Abandoned retrieval ownership differs from its catalog.')
+            with self._transaction() as conn:
+                if conn.execute('SELECT 1 FROM roots WHERE id=?', (root,)).fetchone():
+                    return False
+                conn.execute('INSERT INTO roots(id,retired) VALUES(?,1)', (root,))
+        return True
 
     def roots_protecting(self, path: Path) -> list[str]:
         """The roots that registered this descriptor path, whatever it now holds."""

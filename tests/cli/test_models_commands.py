@@ -322,8 +322,9 @@ def test_the_disk_space_cleanup_runs_the_daily_owners_under_setup(tmp_path):
 
     index = tmp_path / 'indexes' / 'corpus.db'
     index.parent.mkdir()
-    rejected = index.with_name('corpus.db.gen-0001.quarantined-1700000000000000000')
-    rejected.write_bytes(b'rejected generation')
+    from tests._helpers.index_diagnostics import write_diagnostic
+
+    rejected = write_diagnostic(index, 'rejected generation').primary
     orphan = tmp_path / 'work' / ('snapshot-' + 'a' * 32)
     orphan.mkdir(parents=True)
     diagnostics = tmp_path / 'update-errors'

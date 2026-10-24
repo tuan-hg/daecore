@@ -6,7 +6,7 @@ Installation
      last backup  none yet · daecore memory backup <path>
   automatic sync  on
          compute  NVIDIA GeForce RTX 4080 · CUDA
-        disk use  6.8 GiB allocated · measured 4 days ago (stale)
+        disk use  7.2 GiB allocated · measured 4 days ago (stale)
 
 Agents
        sessions  2 connected now
@@ -43,12 +43,13 @@ Resources
      daemon RAM  unavailable
 
 Disk use
-     total  7.8 GiB unique file bytes
+     total  8.2 GiB unique file bytes
   Runtimes  6.0 GiB
     Models  768 MiB
   Recovery  768 MiB
+   Indexes  512 MiB
     Memory  256 MiB
-  · file allocation                6.8 GiB
+  · file allocation                7.2 GiB
   · shared outside measured roots  4.0 GiB
   · Measured in /state/daecore — shared files counted once
 
@@ -98,6 +99,19 @@ Retained artifacts
                         backup for explicit offline recovery or conversion
     · next              Preserve this artifact for an explicit recovery or
                         retirement review.
+▲ index.db.gen-0001.quarantined-dddddddddddddddddddddddddddddddd:
+    quarantined index; version 1
+    supported metadata; 256 MiB unique file bytes; 256 MiB allocated
+    /state/daecore/index.db.gen-0001.quarantined-dddddddddddddddddddddddddddddddd
+    · retained because  Candidate failed verification. Failed index bytes are
+                        retained for diagnosis. Retention includes protection
+                        for a detected clock anomaly.
+    · checked           Recorded file identities; no verified replacement
+                        publication is recorded.
+    · blocked by        No verified replacement publication is recorded;
+                        diagnostic data remains protected.
+    · next              Complete a verified index rebuild before diagnostic
+                        expiry can begin.
 ▲ aaaaaaaaaaaa-60cf0232e99d-private: retained model; version
     aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     supported metadata; 256 MiB unique file bytes; 256 MiB allocated
@@ -131,6 +145,18 @@ Retained artifacts
                         checkpoint contents are unchecked.
     · next              Full verification and an explicit restore preview are
                         required before replacing live memory.
+· index.db.gen-0001.quarantined-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:
+    quarantined index; version 1
+    supported metadata; 256 MiB unique file bytes; 256 MiB allocated
+    /state/daecore/index.db.gen-0001.quarantined-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+    · retained because  Candidate failed verification. Failed index bytes are
+                        retained for diagnosis. Retention includes protection
+                        for a detected clock anomaly. Calendar retention ends
+                        2026-10-26T10:00:00+00:00.
+    · checked           Recorded file identities and verified replacement
+                        publication; index contents were not reopened.
+    · next              Maintenance will retry cleanup after the recorded
+                        calendar deadline.
   · blobs: cache
     compatibility unknown; 256 MiB unique file bytes; 256 MiB allocated
     /state/daecore/models/blobs

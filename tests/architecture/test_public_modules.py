@@ -241,6 +241,7 @@ PUBLIC_MODULES = {
         'daecore.storage.index.chunk_projection',
         'daecore.storage.index.citation_reading',
         'daecore.storage.index.connections',
+        'daecore.storage.index.diagnostics',
         'daecore.storage.index.document_state',
         'daecore.storage.index.document_writers',
         'daecore.storage.index.errors',

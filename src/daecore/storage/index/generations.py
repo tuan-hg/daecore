@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import threading
 import time
 from collections.abc import Callable
@@ -47,7 +48,7 @@ from daecore.storage.index.pointer import (
 _BUILD_PRIORITY_SCHEMA = 1
 # Current + one predecessor: the predecessor survives one build cycle as the
 # instant-rollback artifact and to keep serving any process that opened it
-# just before a flip. Everything older is reclaimable.
+# just before a flip. A pointer-relative unserved candidate is also protected.
 DEFAULT_KEEP = 2
 
 
@@ -56,8 +57,13 @@ def observe_generation_artifacts(base: Path, budget):
     import re
 
     from daecore.artifact_observation import ArtifactObservation, ArtifactVerification
+    from daecore.storage.index.diagnostics import observe, record_directory
 
     base = base.absolute()
+    diagnostic_paths = set()
+    for observation in observe(base, budget):
+        diagnostic_paths.update((observation.path, *observation.members))
+        yield observation
     selected = None
     try:
         pointer = _pointer.read_pointer(
@@ -66,7 +72,7 @@ def observe_generation_artifacts(base: Path, budget):
         selected = base if pointer is None else pointer.path.absolute()
     except (OSError, ValueError, RuntimeError) as exc:
         budget.note(f'{base}: {exc}')
-    pattern = re.compile(re.escape(base.name) + r'(?:\.gen-\d+(?:\.quarantined-\d+)?|\.objects-[0-9a-f]{32}\.enc)?$',
+    pattern = re.compile(re.escape(base.name) + r'(?:\.gen-\d+(?:\.quarantined-[0-9a-f]+)?|\.objects-[0-9a-f]{32}\.enc)?$',
                          re.IGNORECASE if os.name == 'nt' else 0)
     children = budget.children(base.parent)
     primaries = {os.path.normcase(path.name) for path in children if pattern.fullmatch(path.name)}
@@ -74,6 +80,8 @@ def observe_generation_artifacts(base: Path, budget):
                 (_pointer.POINTER_SUFFIX, _pointer.ACTIVATION_SUFFIX, '.generation.lock')}
     for path in children:
         budget.check()
+        if str(path) in diagnostic_paths or path == record_directory(base):
+            continue
         if pattern.fullmatch(path.name) is None:
             name = os.path.normcase(path.name)
             suffix = next((tail for tail in ('-wal', '-shm', '.roots') if name.endswith(tail)), None)
@@ -105,9 +113,10 @@ def observe_generation_artifacts(base: Path, budget):
             identity=str(path), compatibility_reason='Database schemas and payloads were not opened or verified.',
             verification=ArtifactVerification.metadata('Index family names and recorded generation selection only.'),
             retention_reason='Selected generation and its readers require these files.' if active else
-            'Rejected generation retained as diagnostic evidence.' if quarantined else
+            'Unowned rejected generation requires local review; filename age does not authorize deletion.' if quarantined else
             'Retained generations, readers and rollback snapshots may require these files.',
-            cleanup='protected' if active else 'retained',
+            cleanup='protected' if active or quarantined else 'retained',
+            blockers=('No current diagnostic ownership and verified replacement evidence.',) if quarantined else (),
             next_action='The index owner checks publication, readers and shared roots before retirement.',
             members=tuple(str(path) + suffix for suffix in ('-wal', '-shm', *(('.roots',) if shared else ()))),
         )
@@ -185,6 +194,14 @@ class CandidateAdoption:
     target: Path
     adopted: bool
     quarantined: tuple[Path, ...]
+
+
+@dataclass(frozen=True)
+class IndexVerification:
+    """The exact scope established by an index integrity check."""
+
+    schema_version: str | None
+    payloads_verified: bool
 
 
 def generation_lease_path(base: str | Path) -> Path:
@@ -372,15 +389,9 @@ def begin_generation(base: str | Path) -> Path:
     else:
         n = (ptr.generation if ptr is not None else 0) + 1
     target = _pointer.generation_path(base, n)
-    for stale in (target, _wal(target), _shm(target)):
-        try:
-            stale.unlink()
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            raise RuntimeError(
-                f'daecore: cannot clear orphan generation file {stale}: {e}'
-            ) from e
+    for result in remove_generation_family(base, target):
+        if result.status not in {'removed', 'absent'}:
+            raise RuntimeError(f'daecore: cannot clear orphan generation file {result.path}: {result.reason}')
     return target
 
 
@@ -390,14 +401,17 @@ class GenerationCandidateExistsError(RuntimeError):
 
 def next_generation_candidate(base: str | Path) -> Path | None:
     """Return the pointer-relative unserved candidate when one exists."""
-    base_path = Path(base)
+    candidate = _next_generation_target(Path(base))
+    return candidate if candidate is not None and file_probe.path_exists(candidate) else None
+
+
+def _next_generation_target(base_path: Path) -> Path | None:
     try:
         pointer = _pointer.read_pointer(base_path)
     except GenerationActivationError:
         return None
     generation = (pointer.generation if pointer is not None else 0) + 1
-    candidate = _pointer.generation_path(base_path, generation)
-    return candidate if file_probe.path_exists(candidate) else None
+    return _pointer.generation_path(base_path, generation)
 
 
 def refuse_next_generation_candidate(base: str | Path) -> None:
@@ -413,8 +427,10 @@ def refuse_next_generation_candidate(base: str | Path) -> None:
 
 def quarantine_next_generation_candidate(base: str | Path) -> tuple[Path, ...]:
     """Retire an older candidate before an authoritative replacement build."""
-    candidate = next_generation_candidate(base)
-    return () if candidate is None else _quarantine_generation(candidate)
+    candidate = _next_generation_target(Path(base))
+    return () if candidate is None else _quarantine_generation(
+        candidate, reason='Unserved candidate retired before an authoritative replacement build.',
+    )
 
 
 def adopt_or_begin_generation(
@@ -431,9 +447,8 @@ def adopt_or_begin_generation(
     is corrupt and must never cause deletion or quarantine.
     """
     base_path = Path(base)
-    try:
-        pointer = _pointer.read_pointer(base_path)
-    except GenerationActivationError:
+    candidate = _next_generation_target(base_path)
+    if candidate is None:
         # The recovery allocation policy in begin_generation is intentionally
         # unchanged. With an unusable served pointer there is no trustworthy
         # pointer-relative candidate to adopt.
@@ -443,61 +458,35 @@ def adopt_or_begin_generation(
             quarantined=(),
         )
 
-    generation = (pointer.generation if pointer is not None else 0) + 1
-    candidate = _pointer.generation_path(base_path, generation)
+    from daecore.storage.index.diagnostics import resume_source
+
+    resumed = resume_source(base_path, candidate)
     if not file_probe.path_exists(candidate):
         return CandidateAdoption(
             target=begin_generation(base_path),
             adopted=False,
-            quarantined=(),
+            quarantined=resumed,
         )
     if adopt_probe(candidate):
         return CandidateAdoption(
             target=candidate,
             adopted=True,
-            quarantined=(),
+            quarantined=resumed,
         )
 
     quarantined = _quarantine_generation(candidate)
     return CandidateAdoption(
         target=begin_generation(base_path),
         adopted=False,
-        quarantined=quarantined,
+        quarantined=(*resumed, *quarantined),
     )
 
 
-def _quarantine_generation(target: Path) -> tuple[Path, ...]:
+def _quarantine_generation(target: Path, *, reason: str = 'Candidate did not pass the current build adoption check.') -> tuple[Path, ...]:
     """Move a rejected candidate out of the numeric generation namespace."""
-    suffix = f'.quarantined-{time.time_ns()}'
-    quarantine = target.with_name(target.name + suffix)
-    moved: list[Path] = []
-    pairs = (
-        (_wal(target), _wal(quarantine)),
-        (_shm(target), _shm(quarantine)),
-        (target, quarantine),
-    )
-    from daecore.storage.index.shared_generations import protect_index_move
+    from daecore.storage.index.diagnostics import quarantine
 
-    with protect_index_move(target, quarantine, rejected=True):
-        for source, destination in pairs:
-            if not file_probe.path_exists(source):
-                continue
-            try:
-                _replace_with_retry(source, destination)
-            except OSError as exc:
-                # A rejected candidate must not block a fresh recovery attempt.
-                # If forensic preservation is impossible, delete only the rejected
-                # unserved member; failing both operations remains a hard stop.
-                try:
-                    source.unlink()
-                except OSError as unlink_exc:
-                    raise RuntimeError(
-                        f'daecore: cannot quarantine rejected generation file '
-                        f'{source}: {exc}; cannot remove it: {unlink_exc}'
-                    ) from unlink_exc
-            else:
-                moved.append(destination)
-    return tuple(moved)
+    return quarantine(_pointer.logical_index_base(target), target, reason=reason)
 
 
 def verify_index_file(
@@ -505,7 +494,7 @@ def verify_index_file(
     *,
     encryption_key: bytes | None = None,
     allow_wal: bool = False,
-) -> None:
+) -> IndexVerification:
     """PRAGMA quick_check gate — raise IndexIntegrityError unless 'ok'.
 
     Build success is claimed only after the artifact itself verifies: the
@@ -528,7 +517,9 @@ def verify_index_file(
         )
         try:
             row = conn.execute('PRAGMA quick_check').fetchone()
-            if metadata.get_meta(conn, 'schema_version') == str(schema.SCHEMA_VERSION):
+            version = metadata.get_meta(conn, 'schema_version')
+            payloads_verified = version == str(schema.SCHEMA_VERSION)
+            if payloads_verified:
                 from daecore.storage.index.payloads import verify_payloads
 
                 verify_payloads(conn)
@@ -549,6 +540,7 @@ def verify_index_file(
         raise IndexIntegrityError(
             f'index at {path} failed PRAGMA quick_check: {verdict}'
         )
+    return IndexVerification(version, payloads_verified)
 
 
 def commit_generation(
@@ -592,7 +584,7 @@ def commit_generation(
     if not name.startswith(prefix):
         raise ValueError(f'{built_path} is not a generation of {base}')
     generation = int(name[len(prefix):])
-    verify_index_file(built_path, encryption_key=encryption_key)
+    verification = verify_index_file(built_path, encryption_key=encryption_key)
     crashpoint('generation-verified-pre-marker')
 
     from daecore.storage.index.key import plain_sqlite_can_read
@@ -657,6 +649,16 @@ def commit_generation(
             committed=True,
         )
     created_at = time.time()
+    if verification.payloads_verified:
+        import logging
+
+        from daecore.storage.index.diagnostics import mark_replacement
+
+        try:
+            for outcome in mark_replacement(base, generation=generation, schema_version=int(verification.schema_version)):
+                logging.getLogger(__name__).warning('Index diagnostics retained: %s', outcome.reason)
+        except Exception as exc:  # noqa: BLE001 - receipt failure cannot undo an already verified publication
+            logging.getLogger(__name__).warning('Index diagnostic replacement evidence was not saved; data retained: %s', exc)
     return Pointer(generation=generation, path=built_path, created_at=created_at)
 
 
@@ -677,8 +679,8 @@ def _write_activation_marker(base: Path) -> None:
 def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     """Reclaim superseded generation files; returns the count removed.
 
-    Keeps the ``keep`` newest generations (the pointer's current one always
-    survives regardless of numbering). Once a pointer exists the direct bare
+    Keeps the ``keep`` newest generations, the selected one and its next
+    unserved candidate regardless of numbering. Once a pointer exists the direct bare
     ``index.db`` and its sidecars are retired too. Every unlink
     is best-effort: a file held open (Windows sharing violation) is skipped
     silently and reclaimed by a later prune — pruning never blocks or fails a
@@ -700,26 +702,65 @@ def prune_generations(base: str | Path, *, keep: int = DEFAULT_KEEP) -> int:
     from daecore.testing.crashpoints import crashpoint
 
     crashpoint('generation-prune-pre')
-    base = Path(base)
+    return sum(result.status == 'removed' for result in _prune_generation_results(Path(base), keep=keep))
+
+
+def _prune_state(base: Path):
     try:
-        ptr = _pointer.read_pointer(base)
+        return _pointer.read_pointer(base), False
     except GenerationActivationError:
-        gens = sorted(numeric_generations(base))
-        doomed = [path for _, path in gens[:-1]]
-        doomed.append(base)
-        return _unlink_generation_set(doomed) + _sweep_orphaned_sidecars(base)
-    if ptr is None:
-        return 0
+        return None, True
 
-    gens = numeric_generations(base)
-    survivors = {g for g, _ in sorted(gens, reverse=True)[:max(keep, 1)]}
-    survivors.add(ptr.generation)
 
-    doomed = [p for g, p in gens if g not in survivors]
-    # The direct base file and its sidecars are superseded the moment a
-    # pointer exists.
+def _prune_generation_results(base: Path, *, keep: int = DEFAULT_KEEP, deadline=None):
+    from daecore.work import WorkResult
+
+    state = _prune_state(base)
+    pointer, unusable = state
+    if pointer is None and not unusable:
+        return
+    generations = numeric_generations(base)
+    if unusable:
+        doomed = [path for _number, path in sorted(generations)[:-1]]
+    else:
+        survivors = {number for number, _path in sorted(generations, reverse=True)[:max(keep, 1)]}
+        # An irregular higher residue must not evict the next resumable target.
+        survivors.update((pointer.generation, pointer.generation + 1))
+        doomed = [path for number, path in generations if number not in survivors]
     doomed.append(base)
-    return _unlink_generation_set(doomed) + _sweep_orphaned_sidecars(base)
+    for path in doomed:
+        if deadline is not None and time.monotonic() >= deadline:
+            yield WorkResult(path, 'deferred', 'numeric generation cleanup will continue on the next maintenance pass')
+            return
+        yield from remove_generation_family(base, path, authorize=lambda: _prune_state(base) == state,
+                                             deadline=deadline)
+    primaries = {path.with_name(path.name[:-4]) for path in orphaned_generation_sidecars(base)}
+    for primary in sorted(primaries):
+        yield from remove_generation_family(
+            base, primary, authorize=lambda primary=primary: _prune_state(base) == state and not file_probe.path_exists(primary),
+            deadline=deadline,
+        )
+
+
+def collect_generation_artifacts(base: Path, *, seconds: float = 2.0):
+    """Retry numeric retirement under the same builder and reader boundaries."""
+    from daecore.operations.context import require_operation_authority
+    from daecore.operations.contract import Authority, Effect
+    from daecore.private_files import control_directory
+    from daecore.work import WorkResult
+
+    require_operation_authority(Authority.INDEX_GENERATION, Effect.DESTROY)
+    base = Path(base).absolute()
+    if not file_probe.path_exists(base.parent):
+        return
+    deadline = time.monotonic() + seconds
+    try:
+        with control_directory(base.parent, trusted=True), generation_lease(base):
+            yield from _prune_generation_results(base, deadline=deadline)
+    except GenerationLeaseHeldError:
+        yield WorkResult(base, 'deferred', 'an index builder or recovery operation still owns the generation lease')
+    except Exception as exc:  # noqa: BLE001 - one index owner must not suppress other cleanup
+        yield WorkResult(base, 'failed', f'numeric generation cleanup: {exc}')
 
 
 def numeric_generations(base: str | Path) -> list[tuple[int, Path]]:
@@ -735,27 +776,65 @@ def numeric_generations(base: str | Path) -> list[tuple[int, Path]]:
     return out
 
 
-def _unlink_generation_set(victims) -> int:
-    """Best-effort unlink of index files with their sidecars, sidecars first.
+def remove_generation_family(base: Path, victim: Path, *, authorize=None, deadline=None):
+    """Remove one exact family under root leases, keeping sidecar retry anchors."""
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.private_files import control_directory
+    from daecore.storage.index.diagnostics import source_blocker
+    from daecore.storage.index.shared_generations import protect_index_removal
+    from daecore.work import WorkResult
 
-    A failing sidecar aborts its victim so the bare file survives: rediscovery
-    recomputes sidecar paths only from bare filenames still on disk, so a bare
-    file deleted while its sidecar lingered would orphan that sidecar
-    permanently. With the bare name deleted last, every partial outcome — a
-    held handle or a crash between unlinks — leaves the victim rediscoverable
-    and the whole set is retried on the next pass.
-    """
-    removed = 0
-    for victim in victims:
-        for f in (_wal(victim), _shm(victim), victim):
-            try:
-                f.unlink()
-                removed += 1
-            except FileNotFoundError:
-                pass
-            except OSError:
-                break  # held open — the bare name survives; the next pass retries
-    return removed
+    def identity(path):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+            raise OSError(f'index family member is linked or not a regular file: {path}')
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    members = (_wal(victim), _shm(victim), victim)
+    try:
+        before = {path: identity(path) for path in members}
+        if not any(before.values()):
+            yield WorkResult(victim, 'absent', 'generation family was already removed')
+            return
+        with control_directory(victim.parent, trusted=True), protect_index_removal(base, victim):
+            for path in members:
+                if deadline is not None and time.monotonic() >= deadline:
+                    yield WorkResult(path, 'deferred', 'generation family cleanup budget reached')
+                    return
+                if authorize is not None and not authorize():
+                    yield WorkResult(path, 'retained', 'generation selection changed before removal')
+                    return
+                if victim != base and _pointer.logical_index_base(victim) == base:
+                    blocker = source_blocker(base, victim)
+                    if blocker:
+                        yield WorkResult(path, 'retained', blocker)
+                        return
+                current = identity(path)
+                if current is None:
+                    continue
+                if current != before[path]:
+                    yield WorkResult(path, 'changed', 'generation family member changed before removal')
+                    return
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    yield WorkResult(path, 'failed', f'generation family retained for retry: {exc}')
+                    return
+                yield WorkResult(path, 'removed', 'superseded generation family member removed',
+                                 bytes_removed=current[2], kind='index_generation')
+    except LockHeldError:
+        yield WorkResult(victim, 'deferred', 'an index reader still holds a shared payload root')
+    except Exception as exc:  # noqa: BLE001 - uncertainty retains this family and permits independent progress
+        yield WorkResult(victim, 'failed', f'generation family ownership could not be verified: {exc}')
+
+
+def _unlink_generation_set(victims) -> int:
+    return sum(result.status == 'removed' for victim in victims for result in remove_generation_family(_pointer.logical_index_base(victim), victim))
 
 
 def orphaned_generation_sidecars(base: str | Path) -> list[Path]:
@@ -771,22 +850,6 @@ def orphaned_generation_sidecars(base: str | Path) -> list[Path]:
                     out.append(cand)
                 break
     return out
-
-
-def _sweep_orphaned_sidecars(base: Path) -> int:
-    """Reclaim ``gen-NNNN`` sidecars whose bare generation file is gone.
-
-    Crash debris from between a victim's unlinks: rediscovery keys on bare
-    filenames, so nothing else ever revisits these.
-    """
-    removed = 0
-    for cand in orphaned_generation_sidecars(base):
-        try:
-            cand.unlink()
-            removed += 1
-        except OSError:
-            pass
-    return removed
 
 
 def observed_index_base(config=None) -> Path:

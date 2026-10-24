@@ -327,7 +327,7 @@ def _ciphertext_witnesses(
             continue
         add(generation, _INDEX_DOMAIN)
 
-    from daecore.storage.index.shared_generations import catalog_paths
+    from daecore.storage.index.pointer import catalog_paths
 
     # Payload catalogs remain ciphertext witnesses even when recovery has
     # removed a rejected descriptor before rebuilding its generation pointer.
@@ -389,7 +389,7 @@ def _content_artifacts_present(home: Path, config=None) -> bool:
 
     base = Path(index_path)
     try:
-        from daecore.storage.index.shared_generations import catalog_paths
+        from daecore.storage.index.pointer import catalog_paths
 
         return (
             file_probe.path_exists(base)

@@ -25,11 +25,22 @@ _ACTIVATION_MARKER_SCHEMA = 1
 
 def index_file_family(base: Path) -> tuple[Path, re.Pattern[str]]:
     """Recognized files beside an index, for bounded resource accounting."""
-    suffix = (r'(?:-wal|-shm|\.gen-\d+(?:\.quarantined-\d+)?(?:-wal|-shm)?'
+    suffix = (r'(?:-wal|-shm|\.gen-\d+(?:\.quarantined-[0-9a-f]+)?(?:-wal|-shm)?'
               r'|\.objects-[0-9a-f]{32}\.enc(?:-wal|-shm|\.roots)?'
-              r'|\.generation\.lock'
+              r'|\.generation\.lock|\.diagnostics'
               '|' + re.escape(POINTER_SUFFIX) + '|' + re.escape(ACTIVATION_SUFFIX) + ')?')
     return base, re.compile(re.escape(base.name) + suffix, re.IGNORECASE if os.name == 'nt' else 0)
+
+
+def catalog_paths(base: Path):
+    """Discover the payload catalogs allocated beside one logical index."""
+    base = logical_index_base(Path(base))
+    pattern = re.compile(re.escape(base.name) + r'\.objects-[0-9a-f]{32}\.enc')
+    found = set(file_probe.path_glob(base.parent, base.name + '.objects-*.enc'))
+    found.update(path.with_name(path.name[:-6]) for path in file_probe.path_glob(base.parent, base.name + '.objects-*.enc.roots'))
+    for path in sorted(found):
+        if pattern.fullmatch(path.name) and not file_probe.path_is_symlink(path):
+            yield path
 
 
 class GenerationActivationError(RuntimeError):

@@ -210,7 +210,7 @@ def test_unknown_activation_marker_schema_preserves_current_pointer_and_generati
 
 # --- prune_generations: never evict the live generation --------------------
 
-def test_prune_keeps_pointer_generation_even_when_numerically_old(tmp_path):
+def test_prune_keeps_pointer_and_next_candidate_when_numerically_old(tmp_path):
     base = tmp_path / 'index.db'
     # Point at gen 2 — numerically old (a rollback / crashed-later-build state).
     # Create the valid encrypted generation before placeholder siblings; empty
@@ -224,7 +224,8 @@ def test_prune_keeps_pointer_generation_even_when_numerically_old(tmp_path):
     survivors = _surviving_generations(base)
     assert 2 in survivors, 'the pointed-to generation must never be pruned'
     assert {4, 5} <= survivors, 'the `keep` newest generations survive'
-    assert 1 not in survivors and 3 not in survivors, 'older non-pointer gens go'
+    assert 3 in survivors, 'the pointer-relative unserved candidate remains resumable'
+    assert 1 not in survivors, 'older unreferenced generations go'
     assert resolve_index_path(base) == generation_path(base, 2)
 
 
@@ -805,6 +806,35 @@ def test_prune_sweeps_sidecars_orphaned_from_their_generation(tmp_path):
     assert not orphan_wal.exists()
     assert not orphan_shm.exists()
     assert live_wal.exists(), 'sidecars of a live generation are untouched'
+
+
+def test_scheduled_cleanup_retries_a_numeric_generation_without_another_build(tmp_path, monkeypatch):
+    from daecore.artifact_cleanup import reclaim_space
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    base = tmp_path / 'index.db'
+    old, previous, current = [_valid_db(generation_path(base, number)) for number in (1, 2, 3)]
+    sidecar = Path(str(old) + '-wal')
+    sidecar.write_bytes(b'held sidecar')
+    commit_generation(base, current)
+    unlink = Path.unlink
+
+    def held(path, *args, **kwargs):
+        if path == sidecar:
+            raise PermissionError('old generation still has a reader')
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as reader:
+        reader.setattr(Path, 'unlink', held)
+        prune_generations(base)
+    assert old.exists() and sidecar.exists()
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        result = reclaim_space(tmp_path, index_path=base)
+    assert not old.exists() and not sidecar.exists()
+    assert previous.exists() and current.exists()
+    assert any(item.path == old and item.status == 'removed' for item in result['outcomes'])
 
 
 def test_global_build_validator_runs_before_pointer_commit(tmp_path, monkeypatch):

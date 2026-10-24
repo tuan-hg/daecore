@@ -101,6 +101,21 @@ that the old pointer is still installed. The exception records that the new
 file may already be referenced, so cleanup must preserve it. A failed pointer
 readback is reported even if the replacement actually reached disk.
 
+Rejected candidates are moved as owned diagnostic file families, with progress
+recorded before the move. Quarantine protects registered payload roots without
+opening the failed database, because even a read-only database open can change
+journal coordination files. Interrupted moves resume by physical file identity;
+they never dispose of a newly reused source name as a fallback.
+
+Only current index and payload verification followed by successful pointer
+readback records a replacement for diagnostic expiry. Seven calendar days later,
+maintenance can remove the failed family under the same reader and ownership
+checks used for ordinary generations. Sidecars are removed before the database;
+a blocked member leaves the rest retryable. Compact failure records survive.
+Detected clock anomalies extend the deadline; calendar time across restarts is
+trusted. Status observes this evidence without modifying it or reopening an
+index. Missing proof and older filename-only artifacts stay protected.
+
 The previous index is retained for readers and rollback within the supported
 publication path. Cleanup keeps the selected file and a bounded retained set;
 files still held open can wait for a later cleanup pass. This is operational

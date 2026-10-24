@@ -207,6 +207,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/storage/test_index_diagnostics.py', rows={
+            'src/daecore/storage/index/diagnostics.py:SCHEMA': 'retrieval.failed-index-evidence',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/inference/test_execution_profile.py', rows={
             'src/daecore/inference/profile/state.py:_STATE_SCHEMA':
                 'inference.execution-profile-state',
@@ -858,6 +864,9 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
 
 
 NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
+    'src/daecore/storage/index/diagnostics.py:reader:schema_version=1': LiteralExclusion(
+        1, 'positive schema ordinal recorded by a past verifier, not a version-specific index reader',
+    ),
     "src/daecore/server/reads/exact.py:writer:classifier_version='classifier_version'": LiteralExclusion(
         1, 'SQL column alias, not a serialized classifier version',
     ),

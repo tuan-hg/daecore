@@ -9,10 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from daecore._exclusive_lock import LockHeldError
+from daecore._exclusive_lock import LockHeldError, acquire_lease
 from daecore.storage.database import open_encrypted_db
 from daecore.storage.index.errors import SchemaMismatchError
-from daecore.storage.index.shared_generations import reconcile_files
+from daecore.storage.index.shared_generations import collect_roots
 from daecore.storage.index.shared_objects import SharedObjects
 
 KEY = bytes(range(32))
@@ -39,12 +39,13 @@ def test_creation_lease_protects_an_unpublished_descriptor(catalog, tmp_path):
     with catalog.create_root(descriptor) as root:
         references = root.put([b'prepared before metadata'])
         with SharedObjects(catalog.path, KEY) as collector:
-            assert reconcile_files(collector, KEY).retired == 0
-            assert collector.collect() is None
+            assert collect_roots(collector, KEY).retired == 0
+            assert collector.collect(root.identity) is None
         assert root.read(references) == [b'prepared before metadata']
     # The next pass wraps its cursor and inspects the now-idle root.
-    assert reconcile_files(catalog, KEY).retired == 1
-    assert catalog.collect().payload_bytes_removed == len(b'prepared before metadata')
+    result = collect_roots(catalog, KEY)
+    assert (result.retired, result.references_removed, result.roots_removed) == (1, 1, 1)
+    assert _counts(catalog) == (0, 0, 0)
 
 
 def test_process_death_during_root_allocation_leaves_collectible_ownership(catalog):
@@ -65,8 +66,32 @@ with shared_objects.SharedObjects(Path(sys.argv[1]), bytes(range(32))) as catalo
     assert result.returncode == 73, result.stderr.decode(errors='replace')
     assert len(list(catalog._root_directory.glob('????????????????????????????????.lock'))) == 1
     assert _counts(catalog) == (0, 0, 0)
-    reconcile_files(catalog, KEY)
+    collect_roots(catalog, KEY)
     assert [path.name for path in catalog._root_directory.iterdir()] == ['catalog.lock']
+
+
+def test_busy_unpublished_witness_does_not_pin_the_selection_cursor(catalog):
+    from daecore._atomic_file import publish_bytes
+
+    # This is the exact crash state after witness publication and before the
+    # catalog row commits. Its native lease represents a still-active creator.
+    pending = '0' * 32
+    witness = catalog.root_path(pending)
+    publish_bytes(witness, catalog._witness(pending))
+    ready = _root(catalog)
+    with catalog.root(ready, exclusive=True) as root:
+        root.put([b'eligible after the busy witness'])
+        root.retire()
+
+    with acquire_lease(witness, exclusive=False, create=False):
+        assert collect_roots(catalog, KEY, limit=1).roots_removed == 0
+        assert witness.exists()
+        assert collect_roots(catalog, KEY, limit=1).roots_removed == 1
+        assert catalog._conn.execute('SELECT 1 FROM roots WHERE id=?', (ready,)).fetchone() is None
+
+    assert collect_roots(catalog, KEY, limit=1).roots_removed == 1
+    assert not witness.exists()
+    assert _counts(catalog) == (0, 0, 0)
 
 
 def test_explicit_repair_restores_bytes_for_all_retained_owners(catalog):
@@ -94,7 +119,7 @@ def test_collection_releases_physical_pages_without_rewriting_live_objects(catal
     before = catalog.path.stat().st_size
     with catalog.root(root, exclusive=True) as owner:
         owner.retire()
-    catalog.collect()
+    catalog.collect(root)
     assert catalog._conn.execute('PRAGMA auto_vacuum').fetchone()[0] == 2
     for _ in range(4):
         catalog.reclaim_space(pages=1024)
@@ -111,7 +136,7 @@ def test_exact_payload_reuse_preserves_order_and_distinct_roots(catalog):
         assert _counts(catalog) == (2, 6, 3)
     with catalog.root(current, exclusive=True) as old:
         old.retire()
-    step = catalog.collect()
+    step = catalog.collect(current)
     assert (step.references_removed, step.payload_bytes_removed, step.root_removed) == (3, 0, True)
     with catalog.root(candidate) as new:
         assert new.read(references) == [text, vector, keyword, text]
@@ -176,7 +201,7 @@ def test_collection_is_bounded_and_preserves_live_owners(catalog):
         retained.link(references[::2])
     with catalog.root(first, exclusive=True) as original:
         original.retire()
-    steps = [catalog.collect(limit=2) for _ in range(4)]
+    steps = [catalog.collect(first, limit=2) for _ in range(4)]
     assert [step.references_removed for step in steps] == [2, 2, 2, 1]
     assert sum(step.payload_bytes_removed for step in steps) == sum(len(payload) for payload in data[1::2])
     assert _counts(catalog) == (1, 4, 4)
@@ -312,9 +337,9 @@ def test_failed_witness_removal_remains_retryable(catalog, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(Path, 'unlink', held)
         with pytest.raises(PermissionError):
-            catalog.collect()
+            catalog.collect(root)
     assert _counts(catalog) == (1, 0, 0)
-    assert catalog.collect().root_removed
+    assert catalog.collect(root).root_removed
     assert _counts(catalog) == (0, 0, 0)
     assert [path.name for path in catalog._root_directory.iterdir()] == ['catalog.lock']
 
@@ -324,5 +349,5 @@ def test_interruption_after_witness_removal_finishes_retirement(catalog):
     with catalog.root(root, exclusive=True) as access:
         access.retire()
     catalog.root_path(root).unlink()
-    assert catalog.collect().root_removed
+    assert catalog.collect(root).root_removed
     assert _counts(catalog) == (0, 0, 0)

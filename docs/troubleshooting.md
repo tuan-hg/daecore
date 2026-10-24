@@ -331,6 +331,20 @@ Doctor read the saved result, show when it was measured, and disclose stale or
 incomplete coverage. Artifact details distinguish compatibility, verification,
 retention and cleanup blockers. Missing evidence remains unknown.
 
+Obsolete numbered index files are retried by routine maintenance, even without
+another rebuild. Active readers, the selected generation, its next build
+candidate and retained snapshot roots remain protected. A blocked payload root
+does not prevent independent roots from being reclaimed.
+
+Failed index files have a separate diagnostic window: seven calendar days after
+a replacement passes current index verification and its pointer publication is
+confirmed. A filename's age or the presence of a pointer cannot start that
+window. Restarts retain the deadline; a detected clock anomaly extends it.
+Forward clock changes while Daecore is stopped rely on the PC's calendar clock.
+Cleanup preserves compact failure evidence and retries blocked files. Existing
+files without current ownership evidence require local review. This rule never
+expires damaged saved-memory databases.
+
 ## Restoring from a checkpoint
 
 Run `daecore status -v` to inspect retained recovery artifacts, their declared

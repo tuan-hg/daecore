@@ -169,6 +169,51 @@ def test_unknown_index_residue_and_orphaned_sidecars_are_visible(tmp_path, monke
     assert _snapshot(home) == before
 
 
+@pytest.mark.usefixtures('generation_publication_authority')
+def test_external_index_counts_current_quarantine_and_nested_diagnostic_evidence(tmp_path, monkeypatch):
+    from daecore import resources
+    from daecore.storage.index import diagnostics, generations, pointer
+    from tests._helpers.index_diagnostics import write_diagnostic
+
+    home, config = _environment(tmp_path, monkeypatch)
+    base = tmp_path / 'external' / 'custom.db'
+    base.parent.mkdir()
+    config.index_path = base
+    source = pointer.generation_path(base, 1)
+    source.write_bytes(b'failed index bytes' * 1000)
+    Path(str(source) + '-wal').write_bytes(b'failed write log' * 1000)
+    with generations.generation_lease(base):
+        generations.quarantine_next_generation_candidate(base)
+    [produced] = list(diagnostics.records(base))
+    compact = write_diagnostic(base)
+    compact.primary.unlink()
+    value = {**compact.value, 'state': 'removed', 'closed_at': compact.value['created_at'] + 8 * 86400}
+    compact.path.write_text(json.dumps(value), encoding='utf-8')
+    compact.path.rename(compact.path.with_name(compact.path.stem + '.closed.json'))
+    unrelated = base.parent / 'unrelated.dat'
+    unrelated.write_bytes(b'not part of this index' * 1000)
+
+    collection = collect_artifacts(config, home, checkpoint_observer=observe_managed)
+    disk, measured = resources.measure_resources(
+        (('Installation', home), *collection.measurement_roots),
+        index_family=pointer.index_file_family(base),
+        artifacts=tuple(ArtifactObservation.from_dict(row) for row in collection.observation['items']),
+    )
+    physical = {}
+    for root in (home, base.parent, *(path for _category, path in collection.measurement_roots)):
+        for path in root.rglob('*'):
+            if path.is_file() and path != unrelated:
+                info = path.stat()
+                physical[info.st_dev, info.st_ino] = info.st_size
+    assert disk['unique_file_bytes'] == sum(physical.values())
+    assert disk['state'] == 'available', disk['issues']
+    [artifact] = [item for item in measured if item.path == str(produced.primary)]
+    assert artifact.size.unique == sum(path.stat().st_size for path in (
+        produced.primary, Path(str(produced.primary) + '-wal'), produced.path,
+    ))
+    assert artifact.size.complete
+
+
 @pytest.mark.parametrize('registered', [True, False])
 def test_registered_external_work_is_observed_and_measured_without_collecting(tmp_path, monkeypatch, registered):
     from daecore.work import WorkArea

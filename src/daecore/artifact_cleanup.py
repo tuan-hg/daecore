@@ -16,11 +16,13 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     from daecore.daemon.switching import collect_runtime_artifacts
     from daecore.daemon.update_transaction import collect_update_artifacts
     from daecore.package_build import collect_core_wheels
+    from daecore.storage.index.generations import collect_generation_artifacts
     from daecore.storage.index.shared_generations import collect_shared_storage
     from daecore.subprocesses import collect_failure_logs
     from daecore.transfer.cleanup import collect_transfer_artifacts
 
     return (
+        (index_path or home / 'index.db', lambda: collect_generation_artifacts(index_path or home / 'index.db')),
         (index_path or home / 'index.db', lambda: collect_shared_storage(index_path or home / 'index.db')),
         (home / 'work', lambda: collect_completed_operation_work(home)),
         (home / 'runtime', lambda: collect_runtime_artifacts(home)),

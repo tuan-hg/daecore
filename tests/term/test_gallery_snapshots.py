@@ -97,6 +97,10 @@ def test_recovery_gallery_keeps_distinct_runtimes_and_unusable_backups_in_view()
     assert len(models) == 3
     assert any('No pinned download source' in reason for item in models for reason in item['blockers'])
     assert any(item['role'] == 'cache' and 'Repair may need network' in item['next_action'] for item in models)
+    indexes = [item for item in items if item['owner'] == 'indexes']
+    assert len(indexes) == 2
+    assert any('Complete a verified index rebuild' in item['next_action'] for item in indexes)
+    assert any('protection for a detected clock anomaly' in item['retention_reason'] and item['eligible_after'] for item in indexes)
     assert all(item['verification']['state'] != 'verified' for item in items)
     # The picker may offer the authenticated manifest, never these cached declarations.
     entries = {str(entry.path) for entry in recovery.census.entries}

@@ -96,6 +96,17 @@ def _model_observations(home, budget):
         return tuple(observe_model_artifacts(budget))
 
 
+def _index_observations(home, budget):
+    from daecore.storage.index.generations import observe_generation_artifacts
+    from tests._helpers.index_diagnostics import write_diagnostic
+
+    base = home / 'index.db'
+    write_diagnostic(base, now=OBSERVED_AT.timestamp(), replacement=False, identity='d' * 32)
+    write_diagnostic(base, now=OBSERVED_AT.timestamp(), age_days=1, identity='e' * 32, clock_extended=True)
+    with patch('time.time', return_value=OBSERVED_AT.timestamp()):
+        return tuple(observe_generation_artifacts(base, budget))
+
+
 def recovery_gallery():
     """Current owner output shared by status, Doctor and restore previews."""
     gib = 1024**3
@@ -106,6 +117,7 @@ def recovery_gallery():
         budget = ObservationBudget()
         runtimes = tuple(observe_runtime_artifacts(home, budget))
         models = _model_observations(home, budget)
+        indexes = _index_observations(home, budget)
         root = home / 'recovery' / 'checkpoints'
         declared = read_managed(root, None, home=home, authenticate=False)
         authenticated = read_managed(root, MASTER_KEY, home=home)
@@ -123,17 +135,18 @@ def recovery_gallery():
                                 shared=2 * gib if runtime else 0, complete=True)
             verification = replace(item.verification, at=OBSERVED_AT.isoformat()) if item.verification.at else item.verification
             return replace(item, path=path, identity=path if item.identity == item.path else item.identity,
-                           verification=verification, size=size)
+                           verification=verification, size=size,
+                           members=tuple(str(display_path(member)) for member in item.members))
 
         observation = {
             'state': 'available', 'observed_at': OBSERVED_AT.isoformat(),
-            'items': [display(item).as_dict() for item in (*runtimes, *models, *declared.artifacts)], 'issues': [],
+            'items': [display(item).as_dict() for item in (*runtimes, *models, *indexes, *declared.artifacts)], 'issues': [],
         }
         disk = {
             'state': 'available', 'observed_at': OBSERVED_AT.isoformat(),
-            'logical_file_bytes': 39 * gib // 4, 'unique_file_bytes': 31 * gib // 4,
-            'allocated_bytes': 27 * gib // 4, 'shared_allocated_bytes': 4 * gib,
-            'categories': {'Runtimes': 6 * gib, 'Models': 3 * gib // 4, 'Recovery': 3 * gib // 4, 'Memory': gib // 4},
+            'logical_file_bytes': 41 * gib // 4, 'unique_file_bytes': 33 * gib // 4,
+            'allocated_bytes': 29 * gib // 4, 'shared_allocated_bytes': 4 * gib,
+            'categories': {'Runtimes': 6 * gib, 'Models': 3 * gib // 4, 'Recovery': 3 * gib // 4, 'Memory': gib // 4, 'Indexes': gib // 2},
             'files': 100, 'file_paths': 120, 'entries': 150, 'duration_ms': 15.0,
             'roots': [DISPLAY_HOME.as_posix()], 'issues': [],
         }
