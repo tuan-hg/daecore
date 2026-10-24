@@ -30,6 +30,7 @@ ALTERNATE_PHRASINGS_KEY = 'alternate_phrasings'
 ALTERNATE_PHRASINGS_CAP = 32
 ANNOTATION_CONTENT_MAX = 512
 ANNOTATION_CITATIONS_MAX = 32
+CORRECTION_REASON_MAX = 256
 # A note is identified by its creation event and versioned by an opaque
 # revision derived from its latest version event. ``client`` is the MCP
 # client the host declared and ``model`` the authoring model the caller
@@ -70,6 +71,17 @@ def forgotten_count(provenance: object) -> int:
     """
     value = provenance.get(CORRECTION_FORGOTTEN_KEY) if isinstance(provenance, dict) else None
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def normalize_correction_reason(value: object) -> str:
+    """Trim a required explanation without silently losing any of its text."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError('correction_reason must be a non-empty string.')
+    normalized = value.strip()
+    if len(normalized) > CORRECTION_REASON_MAX:
+        raise ValueError(f'correction_reason exceeds {CORRECTION_REASON_MAX} characters.')
+    return normalized
+
 
 # Canonical generated-memory bodies are exact once accepted. This is a hard
 # safety ceiling, not a tier-dependent truncation budget. A native-memory file

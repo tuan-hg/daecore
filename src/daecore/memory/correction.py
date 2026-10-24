@@ -61,6 +61,7 @@ from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
     ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
+    CORRECTION_REASON_MAX,
     SAC_CORRECTION_PROVENANCE_KEY,
     SAC_FIRST_RECORDED_KEY,
     MemoryEventType,
@@ -97,8 +98,6 @@ SAC_REPLACEMENT_MARKER = '_sac_corrects'
 # The corresponding birth provenance for a consolidated memory.
 SAC_MERGE_MARKER = '_sac_merges'
 
-_REASON_MAX = 256
-
 
 class CorrectionError(ValueError):
     """A supersede/revert was structurally refused — unknown/already-superseded
@@ -127,6 +126,13 @@ class CurrentReplacementRequiredError(CorrectionTargetChangedError):
     """Reopening an ancestor must explicitly replace its current successor."""
 
     code = 'current_replacement_required'
+
+
+def _required_reason(reason: str, *, operation: str) -> str:
+    reason = (reason or '').strip()
+    if not reason:
+        raise CorrectionError(f'{operation} requires a non-empty correction reason')
+    return reason[:CORRECTION_REASON_MAX]
 
 
 def _cite_winner(
@@ -756,10 +762,7 @@ def supersede_record(
     ``retire`` or ``replace`` and ``notes_left`` counts the target's active notes;
     a carrying replacement adds ``citations_carried`` and ``citations_dropped``.
     """
-    reason = (reason or '').strip()
-    if not reason:
-        raise CorrectionError('supersede requires a non-empty correction reason')
-    reason = reason[:_REASON_MAX]
+    reason = _required_reason(reason, operation='supersede')
 
     if winner is not None and winner.id == target_id:
         raise CorrectionError('a record cannot supersede itself')
@@ -823,10 +826,7 @@ def merge_records(
     with each target's active-note count in ``notes_left``. ``carry_citations``
     and ``judge_documents`` work as in :func:`supersede_record`, over every target.
     """
-    reason = (reason or '').strip()
-    if not reason:
-        raise CorrectionError('merge requires a non-empty correction reason')
-    reason = reason[:_REASON_MAX]
+    reason = _required_reason(reason, operation='merge')
     if winner is None:
         raise CorrectionError('merge requires a winner record')
     targets = sorted(dict.fromkeys(target_ids or []))  # distinct, deterministic order
@@ -950,7 +950,7 @@ def revert_correction(
     retained winner survives: reopening restores its prior retirement, while
     reuse preserves its later state. Only this operation's owned effects leave.
     """
-    reason = (reason or '').strip()[:_REASON_MAX] or None
+    reason = (reason or '').strip()[:CORRECTION_REASON_MAX] or None
     prepared = _read_correction(store, correction_id)
     retires_winner = prepared.winner_disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}
     scope = dependency_scope(store) if retires_winner else nullcontext((None, None))

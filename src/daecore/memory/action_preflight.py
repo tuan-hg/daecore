@@ -22,11 +22,10 @@ from daecore.evidence_identity import (
 from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
     MemoryEventType,
+    normalize_correction_reason,
 )
 from daecore.memory.records.schema import MemoryRecord
 from daecore.memory.reference import resolve_correction_reference, resolve_record_reference
-
-_MAX_REASON_CHARS = 256
 
 
 class MemoryActionIntent(str, Enum):
@@ -182,20 +181,10 @@ def _normalized_reason(
     action: MemoryActionIntent,
     correction_reason: str | None,
 ) -> tuple[str | None, MemoryActionRefusal | None]:
-    if not isinstance(correction_reason, str) or not correction_reason.strip():
-        return None, _refuse(
-            action,
-            "action_preflight.invalid_reason",
-            "correction_reason must be a non-empty string.",
-        )
-    normalized = correction_reason.strip()
-    if len(normalized) > _MAX_REASON_CHARS:
-        return None, _refuse(
-            action,
-            "action_preflight.invalid_reason",
-            f"correction_reason exceeds {_MAX_REASON_CHARS} characters.",
-        )
-    return normalized, None
+    try:
+        return normalize_correction_reason(correction_reason), None
+    except ValueError as exc:
+        return None, _refuse(action, "action_preflight.invalid_reason", str(exc))
 
 
 def prepare_memory_action(
