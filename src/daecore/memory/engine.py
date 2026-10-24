@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from daecore.memory.policy import may_earn_lifecycle_events
+from daecore.memory.records.authorship import reaffirm_provenance
 from daecore.memory.records.contracts import (
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEventType,
@@ -60,14 +61,6 @@ NEIGHBOR_MIN_COSINE = 0.40
 # The probe returns more than it shows: the index can still hold memories that
 # are held, retired or forgotten, which the writer leaves out.
 NEIGHBOR_CANDIDATES = 8
-
-# Soft caps so re-assertion loops cannot bloat per-record metadata: producer
-# history is durable but bounded.
-_PRODUCER_HISTORY_CAP = 32
-# Distinct workspaces that saved a record's exact text, tracked per record.
-# Capped FIFO so a record reinforced from many workspaces cannot bloat; once
-# full, the oldest origin is evicted, so the list is a bounded sample.
-_CORROBORATION_ORIGINS_CAP = 64
 
 
 class Engine:
@@ -207,46 +200,10 @@ class Engine:
         A current record earns lifecycle credit. A retry of an uncommitted
         correction winner only records attribution; it cannot activate it.
         """
-        if evidence:
-            target.evidence.update(evidence)
-        # Origins: the content-only id collapses the same insight written
-        # across workspaces onto this one record. Record each DISTINCT origin
-        # workspace (workspace_id) that has independently written it, once — a
-        # same-origin re-remember adds nothing. This is attribution; it does NOT
-        # touch facet confidence and nothing reads it for ranking. This is the
-        # canonical live-write attribution rule, so duplicate detection and
-        # new-record creation record origins identically.
-        # Origin = the workspace the writing request resolved to, threaded in
-        # from that request, so a re-remember from repo B is attributed to B
-        # while a concurrent write from repo A is attributed to A. A caller
-        # with no workspace evidence leaves the origin unattributed rather than
-        # inheriting one from elsewhere.
-        incoming_origin = workspace_id
-        if incoming_origin is not None:
-            seen_origins = list(
-                target.metadata.get('corroboration_origins') or []
-            )
-            if not seen_origins:
-                # Seed with the record's own first-write origin so a same-origin
-                # re-remember on a record that predates this tracking does not
-                # get mis-counted as a new origin.
-                first_origin = target.workspace_id
-                if first_origin is not None:
-                    seen_origins.append(first_origin)
-            if incoming_origin not in seen_origins:
-                seen_origins.append(incoming_origin)
-                if len(seen_origins) > _CORROBORATION_ORIGINS_CAP:
-                    seen_origins = seen_origins[-_CORROBORATION_ORIGINS_CAP:]
-                target.metadata['corroboration_origins'] = seen_origins
-        history = list(target.metadata.get('producer_history', []))
-        history.append({
-            'origin': origin,
-            'origin_subtype': origin_subtype,
-            'ts': created_at.isoformat(),
-        })
-        if len(history) > _PRODUCER_HISTORY_CAP:
-            history = history[-_PRODUCER_HISTORY_CAP:]
-        target.metadata['producer_history'] = history
+        reaffirm_provenance(
+            target, evidence=evidence, origin=origin, origin_subtype=origin_subtype,
+            created_at=created_at, workspace_id=workspace_id,
+        )
         if citations and not may_earn_lifecycle_events(target):
             from daecore.memory.records.citations import CitationError
 
