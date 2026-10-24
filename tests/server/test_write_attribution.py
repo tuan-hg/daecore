@@ -15,6 +15,7 @@ from daecore.server.attribution import (
 )
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.evidence_ids import stored
+from tests._helpers.memory_revisions import tool_revision_arguments
 from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -91,9 +92,10 @@ def test_an_invalid_model_declaration_refuses_before_any_write(tools, bad) -> No
     events_before = len(store.list_events())
     calls = {
         'remember': dict(content='an unrecorded write'),
-        'annotate_memory': dict(id=target.id, content='an unrecorded note'),
-        'supersede_memory': dict(id=target.id, correction_reason='unrecorded'),
-        'merge_memories': dict(ids=[target.id, second.id], new_content='x', correction_reason='y'),
+        'annotate_memory': dict(id=target.id, content='an unrecorded note', **tool_revision_arguments(target.id)),
+        'supersede_memory': dict(id=target.id, correction_reason='unrecorded', **tool_revision_arguments(target.id)),
+        'merge_memories': dict(ids=[target.id, second.id], new_content='x', correction_reason='y',
+                               **tool_revision_arguments([target.id, second.id])),
         'revert_correction': dict(correction_id='corr_' + 'f' * 64),
     }
     for name, kwargs in calls.items():
@@ -127,6 +129,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
 
     # A caller without a client and with an unknown model stores null, not a placeholder.
     noted = _packet(tools['annotate_memory'].fn(
+        **tool_revision_arguments(record_id),
         id=record_id, content='Checked on the cluster.', model=None, ctx=None,
     ))
     assert noted['ok'] and noted['id'] == record_id
@@ -138,6 +141,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
     assert 'unknown' not in json.dumps(note) and 'host-agent' not in json.dumps(note)
 
     replaced = _packet(tools['supersede_memory'].fn(
+        **tool_revision_arguments(record_id),
         id=record_id, correction_reason='the pool grew',
         new_content='the pool size is ten', model='claude-test', ctx=ctx,
     ))
@@ -193,6 +197,7 @@ def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> N
            for body in ('Pool size is eight.', 'Pool maximum is eight.')]
 
     merged = _packet(tools['merge_memories'].fn(
+        **tool_revision_arguments(ids),
         ids=ids, new_content='The pool allows eight connections.',
         correction_reason='Combine duplicate facts.', model='merger', ctx=ctx,
     ))
@@ -244,16 +249,21 @@ def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, oper
     second = store.remember('Measured capacity of that background queue.').record
     arguments = {
         'remember': {'content': 'A new limit for the queue.'},
-        'annotate_memory': {'id': first.id, 'content': 'Also applies on weekends.'},
+        'annotate_memory': {'id': first.id, 'content': 'Also applies on weekends.',
+                            **tool_revision_arguments(first.id)},
         'supersede_memory': {'id': first.id, 'correction_reason': 'Measured again.',
+                             **tool_revision_arguments(first.id),
                              'new_content': 'The queue now permits twelve jobs.'},
         'merge_memories': {'ids': [first.id, second.id], 'new_content': 'One queue constraint.',
+                           **tool_revision_arguments([first.id, second.id]),
                            'correction_reason': 'Combine supporting observations.'},
         'update_citations': {'id': first.id, 'citations_revision': citations_revision_for(first),
+                             **tool_revision_arguments(first.id),
                              'add': [{'target_id': second.id}]},
     }
     if operation == 'revert_correction':
         retired = _packet(tools['supersede_memory'].fn(
+            **tool_revision_arguments(first.id),
             id=first.id, correction_reason='Retire then restore.', model=None))
         arguments[operation] = {'correction_id': retired['correction_id']}
     kwargs = {**arguments[operation], 'model': None}

@@ -465,6 +465,155 @@ def _require_correction_winner(
     return fresh
 
 
+def _apply_correction(
+    store: Any,
+    targets: list[str],
+    *,
+    merge: bool,
+    reason: str,
+    winner: MemoryRecord | None,
+    winner_created: bool,
+    activate_winner: bool,
+    expected_revisions: dict[str, str],
+    runtime: str | None,
+    session: str | None,
+    model: str | None,
+    citations: tuple[Any, ...],
+    reason_citations: tuple[Any, ...],
+    corpus_resolver: Any | None,
+    carry_citations: bool,
+    judge_documents: Callable[[list[dict[str, Any]]], list[str | None]] | None,
+    now: datetime | None,
+) -> dict[str, Any]:
+    """Apply one validated correction shape through the same atomic writer.
+
+    Targets arrive in their public operation's order. The merge's winner-first
+    eligibility check and single correction's target-first check preserve which
+    refusal a caller receives when more than one participant has changed.
+    """
+    correction_id = new_correction_id()
+    winner_id = winner.id if winner is not None else None
+    verb = 'merge' if merge else 'supersede'
+
+    def _mutate(get_record, now):
+        reason_entries = resolve_reason_citation_entries(
+            reason_citations, correction_id=correction_id, reason=reason,
+            store=store, corpus_resolver=corpus_resolver, now=now,
+        )
+
+        def read_winner():
+            return (_require_correction_winner(
+                winner, get_record(winner_id), target_ids=set(targets), activate=activate_winner,
+            ) if winner is not None else None)
+
+        fresh_winner = read_winner() if merge else None
+        resolved: list[MemoryRecord] = []
+        for tid in targets:
+            target = get_record(tid)
+            if target is None:
+                raise CorrectionTargetChangedError(f'{verb} target {tid!r} not found')
+            if not target.is_current:
+                raise CorrectionTargetChangedError(f'{tid!r} is already retired; nothing to {verb}')
+            if is_source_anchored(target):
+                raise CorrectionError(
+                    f'{tid!r} is source-anchored ({target.origin.value}); edit the '
+                    f'source document instead — a {verb} would be undone by the next reindex'
+                )
+            resolved.append(target)
+        if not merge:
+            fresh_winner = read_winner()
+        elif len({target.workspace_id for target in resolved if target.workspace_id is not None}) > 1:
+            raise CorrectionError('merge targets have different workspace attributions')
+
+        # Every participant is read under the writer lock. Refuse before changing
+        # any of them, then capture each target's preimage before field changes.
+        snapshots = {target.id: capture_snapshot(target) for target in resolved}
+        apply_supersession_fields(resolved, fresh_winner, now=now)
+        winner_activated = False
+        if fresh_winner is not None:
+            wmeta = dict(fresh_winner.metadata or {})
+            if activate_winner and not fresh_winner.is_current and fresh_winner.pending_winner_for in targets:
+                # A pending winner opens only in the same commit that closes all
+                # targets. An already-current reused winner is never birth-marked.
+                fresh_winner.invalid_at = None
+                fresh_winner.superseded_by = None
+                fresh_winner.pending_winner_for = None
+                fresh_winner.updated_at = now
+                winner_activated = True
+            if winner_created or winner_activated:
+                # A retry can activate its earlier pending mint without creating
+                # a row. It still owns that winner, so its inverse must retire it.
+                if merge:
+                    wmeta[SAC_MERGE_MARKER] = list(targets)
+                    ancestry = {'target_ids': list(targets)}
+                else:
+                    wmeta[SAC_REPLACEMENT_MARKER] = targets[0]
+                    ancestry = {'target_id': targets[0]}
+                wmeta[SAC_CORRECTION_PROVENANCE_KEY] = {
+                    **ancestry, 'reason': reason, 'correction_id': correction_id, 'at': format_time(now),
+                }
+            wmeta[SAC_FIRST_RECORDED_KEY] = {
+                **_first_recorded_dates(wmeta),
+                correction_id: format_time(min(first_recorded_at(target) for target in resolved)),
+            }
+            fresh_winner.metadata = wmeta
+
+        carried = None
+        if carry_citations and fresh_winner is not None:
+            citation_events, *carried = _carry_to_winner(
+                fresh_winner, resolved, get_record=get_record, judge_documents=judge_documents,
+                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
+                retired=frozenset(targets),
+            )
+        else:
+            citation_events = _cite_winner(
+                fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
+                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
+                retired=frozenset(targets),
+            )
+        events: list[MemoryEvent] = []
+        for target in resolved:
+            append_author(target, build_author_entry(
+                runtime=runtime, session=session, model=model, action='superseded',
+                now=now, correction_id=correction_id,
+            ))
+            events.append(MemoryEvent(
+                record_id=target.id,
+                event_type=MemoryEventType.SUPERSEDED,
+                created_at=now,
+                reason=reason,
+                metadata={
+                    'correction_id': correction_id,
+                    'target_id': target.id,
+                    'winner_id': winner_id,
+                    **({'merge': True} if merge else {}),
+                    'replacement_created': bool(winner_id is not None and winner_created),
+                    'winner_activated': winner_activated,
+                    'snapshot': snapshots[target.id],
+                    'reason_citations': reason_entries,
+                    'client': runtime,
+                    'model': model,
+                    'session': session,
+                },
+            ))
+        result = {
+            'correction_id': correction_id,
+            **({'target_ids': list(targets)} if merge else {'target_id': targets[0]}),
+            'winner_id': winner_id,
+            'mode': 'merge' if merge else 'replace' if winner_id is not None else 'retire',
+            'notes_left': _notes_left(resolved),
+        }
+        if carried is not None:
+            result['citations_carried'], result['citations_dropped'] = carried
+        changed = [*resolved, fresh_winner] if fresh_winner is not None else resolved
+        return [*events, *citation_events], result, changed
+
+    reviewed = (*targets, *((winner.id,) if winner is not None and not winner_created else ()))
+    return _commit_correction_under_lock(
+        store, _mutate, now=now, reviewed_ids=reviewed, expected_revisions=expected_revisions,
+    )
+
+
 def supersede_record(
     store: Any,
     target_id: str,
@@ -525,132 +674,12 @@ def supersede_record(
     if citations and winner is None:
         raise CorrectionError('a retire has no replacement body to cite from')
 
-    correction_id = new_correction_id()
-    winner_id = winner.id if winner is not None else None
-
-    def _mutate(get_record, now):
-        reason_entries = resolve_reason_citation_entries(
-            reason_citations, correction_id=correction_id, reason=reason,
-            store=store, corpus_resolver=corpus_resolver, now=now,
-        )
-        # Re-read + validate the target INSIDE the commit lock so the precondition
-        # is authoritative against a concurrent supersede/forget, not stale.
-        target = get_record(target_id)
-        if target is None:
-            raise CorrectionTargetChangedError(f'supersede target {target_id!r} not found')
-        if not target.is_current:
-            raise CorrectionTargetChangedError(
-                f'{target_id!r} is already retired; '
-                'nothing to supersede'
-            )
-        if is_source_anchored(target):
-            raise CorrectionError(
-                f'{target_id!r} is source-anchored ({target.origin.value}); edit the '
-                'source document instead — a supersede would be undone by the next reindex'
-            )
-        snapshot = capture_snapshot(target)  # fresh, BEFORE mutation
-        fresh_winner = (
-            _require_correction_winner(winner, get_record(winner_id),
-                                       target_ids={target.id}, activate=activate_winner)
-            if winner is not None else None
-        )
-        apply_supersession_fields([target], fresh_winner, now=now)
-        winner_activated = False
-        if fresh_winner is not None:
-            wmeta = dict(fresh_winner.metadata or {})
-            if (
-                activate_winner
-                and not fresh_winner.is_current
-                and fresh_winner.pending_winner_for == target.id
-            ):
-                # The replacement was minted fenced by `pending_winner_for`, so a
-                # crash before this commit left it unreachable AND distinguishable
-                # from a deliberate retire. Activate it in the SAME write that
-                # hides the target — recall never sees both — and clear the fence
-                # now the correction has completed. Gated on the fence naming this
-                # target, so a pre-existing record new_content collapsed onto is
-                # never resurrected here.
-                fresh_winner.invalid_at = None
-                fresh_winner.superseded_by = None
-                fresh_winner.pending_winner_for = None
-                fresh_winner.updated_at = now
-                winner_activated = True
-            if winner_created or winner_activated:
-                # Cycle-back marker so revert retires exactly this authored
-                # replacement, never a pre-existing record new_content collapsed
-                # onto. Set on a first-try mint (winner_created) AND on a retry that
-                # re-finds the hidden pending winner and activates it
-                # (winner_activated) — the retry has winner_created=False because the
-                # record already exists, so without this the cycle-back would be lost.
-                wmeta[SAC_REPLACEMENT_MARKER] = target.id
-                # Denormalized provenance so recall surfaces "corrected mem_X:
-                # <reason>" on the winner O(1) (the reason lives only on the
-                # SUPERSEDED event otherwise). See SAC_CORRECTION_PROVENANCE_KEY.
-                wmeta[SAC_CORRECTION_PROVENANCE_KEY] = {
-                    'target_id': target.id,
-                    'reason': reason,
-                    'correction_id': correction_id,
-                    'at': format_time(now),
-                }
-            wmeta[SAC_FIRST_RECORDED_KEY] = {
-                **_first_recorded_dates(wmeta),
-                correction_id: format_time(first_recorded_at(target)),
-            }
-            fresh_winner.metadata = wmeta
-        carried = None
-        if carry_citations and fresh_winner is not None:
-            citation_events, *carried = _carry_to_winner(
-                fresh_winner, [target], get_record=get_record, judge_documents=judge_documents,
-                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
-                retired=frozenset({target.id}),
-            )
-        else:
-            citation_events = _cite_winner(
-                fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
-                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
-                retired=frozenset({target.id}),
-            )
-        append_author(target, build_author_entry(
-            runtime=runtime, session=session, model=model, action='superseded',
-            now=now, correction_id=correction_id,
-        ))
-        event = MemoryEvent(
-            record_id=target.id,
-            event_type=MemoryEventType.SUPERSEDED,
-            created_at=now,
-            reason=reason,
-            metadata={
-                'correction_id': correction_id,
-                'target_id': target.id,
-                'winner_id': winner_id,
-                'replacement_created': bool(winner_id is not None and winner_created),
-                'winner_activated': winner_activated,
-                'snapshot': snapshot,
-                'reason_citations': reason_entries,
-                'client': runtime,
-                'model': model,
-                'session': session,
-            },
-        )
-        result = {
-            'correction_id': correction_id,
-            'target_id': target.id,
-            'winner_id': winner_id,
-            'mode': 'replace' if winner_id is not None else 'retire',
-            'notes_left': _notes_left([target]),
-        }
-        if carried is not None:
-            result['citations_carried'], result['citations_dropped'] = carried
-        # A replacement carries the back-links and activation change; a pure
-        # retirement changes only its target.
-        changed = [target] if fresh_winner is None else [target, fresh_winner]
-        return [event, *citation_events], result, changed
-
-    reviewed = (target_id, *((winner.id,) if winner is not None and not winner_created else ()))
-    result = _commit_correction_under_lock(
-        store, _mutate, now=now, reviewed_ids=reviewed, expected_revisions=expected_revisions,
+    return _apply_correction(
+        store, [target_id], merge=False, reason=reason, winner=winner,
+        winner_created=winner_created, activate_winner=activate_winner, expected_revisions=expected_revisions,
+        runtime=runtime, session=session, model=model, citations=citations, reason_citations=reason_citations,
+        corpus_resolver=corpus_resolver, carry_citations=carry_citations, judge_documents=judge_documents, now=now,
     )
-    return result
 
 
 # --------------------------------------------------------------------------
@@ -713,141 +742,12 @@ def merge_records(
     if winner.id in targets:
         raise CorrectionError('a record cannot be a merge target of itself')
 
-    correction_id = new_correction_id()
-    winner_id = winner.id
-
-    def _mutate(get_record, now):
-        reason_entries = resolve_reason_citation_entries(
-            reason_citations, correction_id=correction_id, reason=reason,
-            store=store, corpus_resolver=corpus_resolver, now=now,
-        )
-        fresh_winner = _require_correction_winner(
-            winner, get_record(winner_id), target_ids=set(targets), activate=activate_winner,
-        )
-
-        # Validate EVERY target before mutating ANY — a refusal aborts the whole
-        # merge with nothing written (all-or-nothing; a torn merge never persists).
-        resolved: list[MemoryRecord] = []
-        for tid in targets:
-            target = get_record(tid)
-            if target is None:
-                raise CorrectionTargetChangedError(f'merge target {tid!r} not found')
-            if not target.is_current:
-                raise CorrectionTargetChangedError(
-                    f'{tid!r} is already retired; '
-                    'nothing to merge'
-                )
-            if is_source_anchored(target):
-                raise CorrectionError(
-                    f'{tid!r} is source-anchored ({target.origin.value}); edit the '
-                    'source document instead — a merge would be undone by the next reindex'
-                )
-            resolved.append(target)
-
-        attributed = {
-            target.workspace_id
-            for target in resolved
-            if target.workspace_id is not None
-        }
-        if len(attributed) > 1:
-            raise CorrectionError(
-                "merge targets have different workspace attributions"
-            )
-
-        # Winner side: activate the hidden mint (gated on the pending marker, so a
-        # pre-existing record new_content collapsed onto is never resurrected), then
-        # stamp the merge marker + multi-valued provenance.
-        winner_activated = False
-        wmeta = dict(fresh_winner.metadata or {})
-        if (
-            activate_winner
-            and not fresh_winner.is_current
-            and fresh_winner.pending_winner_for in targets
-        ):
-            fresh_winner.invalid_at = None
-            fresh_winner.superseded_by = None
-            fresh_winner.pending_winner_for = None
-            fresh_winner.updated_at = now
-            winner_activated = True
-        if winner_created or winner_activated:
-            # Cycle-back + mode marker for revert, and denormalized provenance so
-            # recall surfaces "merged mem_A, mem_B: <reason>" O(1). Gated on
-            # created/activated so a collapse onto a pre-existing record (no
-            # mint) is never marked — revert then leaves that bystander alone.
-            wmeta[SAC_MERGE_MARKER] = list(targets)
-            wmeta[SAC_CORRECTION_PROVENANCE_KEY] = {
-                'target_ids': list(targets),
-                'reason': reason,
-                'correction_id': correction_id,
-                'at': format_time(now),
-            }
-        wmeta[SAC_FIRST_RECORDED_KEY] = {
-            **_first_recorded_dates(wmeta),
-            correction_id: format_time(min(first_recorded_at(target) for target in resolved)),
-        }
-        fresh_winner.metadata = wmeta
-
-        # All validated — hide each target and emit its SUPERSEDED event (carrying
-        # its own pre-mutation snapshot, captured BEFORE the field mutation).
-        events: list[MemoryEvent] = []
-        for target in resolved:
-            snapshot = capture_snapshot(target)
-            append_author(target, build_author_entry(
-                runtime=runtime, session=session, model=model, action='superseded',
-                now=now, correction_id=correction_id,
-            ))
-            events.append(MemoryEvent(
-                record_id=target.id,
-                event_type=MemoryEventType.SUPERSEDED,
-                created_at=now,
-                reason=reason,
-                metadata={
-                    'correction_id': correction_id,
-                    'target_id': target.id,
-                    'winner_id': winner_id,
-                    'merge': True,
-                    'replacement_created': bool(winner_created),
-                    'winner_activated': winner_activated,
-                    'snapshot': snapshot,
-                    'reason_citations': reason_entries,
-                    'client': runtime,
-                    'model': model,
-                    'session': session,
-                },
-            ))
-        apply_supersession_fields(resolved, fresh_winner, now=now)
-        carried = None
-        if carry_citations:
-            citation_events, *carried = _carry_to_winner(
-                fresh_winner, resolved, get_record=get_record, judge_documents=judge_documents,
-                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
-                retired=frozenset(targets),
-            )
-            events.extend(citation_events)
-        else:
-            events.extend(_cite_winner(
-                fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
-                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
-                retired=frozenset(targets),
-            ))
-
-        result = {
-            'correction_id': correction_id,
-            'target_ids': list(targets),
-            'winner_id': winner_id,
-            'mode': 'merge',
-            'notes_left': _notes_left(resolved),
-        }
-        if carried is not None:
-            result['citations_carried'], result['citations_dropped'] = carried
-        changed = [*resolved, fresh_winner]
-        return events, result, changed
-
-    reviewed = (*targets, *((winner.id,) if not winner_created else ()))
-    result = _commit_correction_under_lock(
-        store, _mutate, now=now, reviewed_ids=reviewed, expected_revisions=expected_revisions,
+    return _apply_correction(
+        store, targets, merge=True, reason=reason, winner=winner,
+        winner_created=winner_created, activate_winner=activate_winner, expected_revisions=expected_revisions,
+        runtime=runtime, session=session, model=model, citations=citations, reason_citations=reason_citations,
+        corpus_resolver=corpus_resolver, carry_citations=carry_citations, judge_documents=judge_documents, now=now,
     )
-    return result
 
 
 # --------------------------------------------------------------------------

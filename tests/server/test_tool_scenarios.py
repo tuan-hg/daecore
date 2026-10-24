@@ -218,6 +218,7 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
         detail = await call('inspect', id=memory['id'])
         (edge,) = [citation['edge_id'] for citation in detail['citations']]
         recited = await call('update_citations', id=memory['id'], model=MODEL, citations_revision=saved['citations_revision'],
+                             memory_revision=detail['memory_revision'],
                              remove=[edge], add=[{'target_id': shown(GUIDE_ID),
                                                  'target_quote': 'Restores must finish within sixty minutes.'}])
         assert recited['outcome'] == 'updated' and recited['removed'] == [edge] and len(recited['added']) == 1
@@ -226,24 +227,29 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
         # A second change on the old token is refused; the stated recovery
         # (inspect for the current token, decide again) goes through.
         late = await call('update_citations', id=memory['id'], model=MODEL, citations_revision=saved['citations_revision'],
+                          memory_revision=recited['memory_revision'],
                           add=[{'target_id': shown(GUIDE_ID)}])
         assert late['code'] == 'citations_revision_stale'
-        current = (await call('inspect', id=memory['id']))['citations_revision']
-        assert current == recited['citations_revision']
-        retried = await call('update_citations', id=memory['id'], model=MODEL, citations_revision=current,
+        current = await call('inspect', id=memory['id'])
+        assert current['citations_revision'] == recited['citations_revision']
+        retried = await call('update_citations', id=memory['id'], model=MODEL,
+                             citations_revision=current['citations_revision'], memory_revision=current['memory_revision'],
                              add=[{'target_id': shown(GUIDE_ID)}])
         assert retried['outcome'] == 'updated'
 
         # Context the claim does not state goes in a note, not a rewrite.
         noted = await call('annotate_memory', id=memory['id'], model=MODEL,
+                           memory_revision=retried['memory_revision'],
                            content='The restore window includes verification, starting next release.')
         assert noted['outcome'] == 'annotated' and noted['id'] == memory['id']
         edited = await call('annotate_memory', id=memory['id'], model=MODEL, operation='edit',
+                            memory_revision=noted['memory_revision'],
                             annotation_event_id=noted['annotation_event_id'],
                             annotation_revision=noted['annotation_revision'],
                             content='The restore window includes verification, starting with release 4.')
         assert edited['outcome'] == 'edited' and edited['annotation_revision'] != noted['annotation_revision']
         stale = await call('annotate_memory', id=memory['id'], model=MODEL, operation='withdraw',
+                           memory_revision=edited['memory_revision'],
                            content=None, annotation_event_id=noted['annotation_event_id'],
                            annotation_revision=noted['annotation_revision'])
         assert stale['code'] == 'annotation_revision_stale'
@@ -253,6 +259,7 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
         (active_note,) = detail['notes']
         assert active_note['annotation_revision'] == edited['annotation_revision']
         withdrawn = await call('annotate_memory', id=memory['id'], model=MODEL, operation='withdraw',
+                               memory_revision=detail['memory_revision'],
                                content=None, annotation_event_id=active_note['annotation_event_id'],
                                annotation_revision=active_note['annotation_revision'])
         assert withdrawn['outcome'] == 'withdrawn' and 'annotation_revision' not in withdrawn
@@ -268,6 +275,7 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         second = await call('remember', content='Cache rebuilds begin at 2am every night.', model=MODEL)
 
         replaced = await call('supersede_memory', id=wrong['id'], model=MODEL,
+                              memory_revision=wrong['memory_revision'],
                               correction_reason='Restores must finish within an hour.',
                               new_content='Cache restores must finish within an hour.')
         assert replaced['outcome'] == 'replaced' and replaced['retired'] == [wrong['id']]
@@ -290,6 +298,7 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         assert 'code' in again
 
         merged = await call('merge_memories', ids=[first['id'], second['id']], model=MODEL,
+                            memory_revisions={item['id']: item['memory_revision'] for item in (first, second)},
                             new_content='Cache rebuilds start at 02:00 every night.',
                             correction_reason='Two memories stated the same start time.')
         assert merged['outcome'] == 'merged' and sorted(merged['retired']) == sorted([first['id'], second['id']])
@@ -311,6 +320,7 @@ def test_recent_activity_and_operational_state_are_read_only_views(world):
     async def scenario(call):
         saved = await call('remember', content='The cache is rebuilt weekly.', model=MODEL)
         replaced = await call('supersede_memory', id=saved['id'], model=MODEL,
+                              memory_revision=saved['memory_revision'],
                               correction_reason='The runbook requires nightly rebuilds, not weekly.',
                               new_content='We rebuild the cache nightly at 02:00; restores must finish within an hour.')
         before = len(world.store.list_events())

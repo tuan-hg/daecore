@@ -144,6 +144,7 @@ def test_forgetting_corrected_memories_leaves_the_winner_counting_them(tmp_path,
     winner keeps the reason and counts each forgotten memory, never naming it."""
     from daecore.memory.correction import merge_records, supersede_record
     from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
+    from tests._helpers.memory_revisions import reviewed_revisions
 
     config = _config(tmp_path)
     store = MemoryStore(config)
@@ -154,6 +155,7 @@ def test_forgetting_corrected_memories_leaves_the_winner_counting_them(tmp_path,
     correct = merge_records if merged else supersede_record
     correction = correct(store, [target.id for target in targets] if merged else targets[0].id,
                          reason='The schedule changed.', winner=winner,
+                         expected_revisions=reviewed_revisions(store, [target.id for target in targets]),
                          winner_created=True, activate_winner=True, now=_NOW)
     stamped = store.get(winner.id).metadata[SAC_CORRECTION_PROVENANCE_KEY]
 
