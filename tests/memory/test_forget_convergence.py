@@ -470,3 +470,46 @@ def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(t
     restored = store.get(survivor.id)
     assert restored.linked_memory_ids == []
     assert restored.metadata[ALTERNATE_PHRASINGS_KEY] == [wording, target.id]
+
+
+def test_erasure_commit_rolls_back_cleanup_and_deletion_after_sql_failure(tmp_path, monkeypatch):
+    from tests._helpers.sql_faults import fail_after_write
+
+    store = MemoryStore(_config(tmp_path))
+    try:
+        target = _remember(store, 'A memory whose erasure must be atomic.')
+        survivor = _remember(
+            store, 'A surviving memory with a reference.', linked_memory_ids=[target.id],
+            metadata={'annotations': [make_annotation(
+                'A retained note.', event_id='evt_' + 'a' * 64, at='2026-08-29T12:00:00Z',
+                citations=[_citation_of(target)],
+            )]},
+        )
+        observations = {record.id: store.observe(record.id) for record in (target, survivor)}
+        events = store.list_events()
+        targets = {target.id: target.incarnation_id}
+        with store._locked(), monkeypatch.context() as fault:
+            fail_after_write(fault, store.backend,
+                             matches=lambda sql, _params: sql.startswith('DELETE FROM records '),
+                             error=OSError('injected erasure failure after deletion'))
+            with pytest.raises(OSError, match='injected erasure failure after deletion'):
+                store.backend.commit_erasure(targets, erasure_generation=1)
+        assert {identity: store.observe(identity) for identity in observations} == observations
+        assert store.list_events() == events
+        assert store.backend.erasure_generation_floor() == 0
+        assert store.backend._connection().execute(
+            "SELECT COUNT(*) FROM projection_outbox WHERE op='delete'",
+        ).fetchone()[0] == 0
+
+        with store._locked():
+            removed = store.backend.commit_erasure(targets, erasure_generation=1)
+        assert removed.records_deleted == 1
+        assert removed.events_deleted == sum(event.record_id == target.id for event in events)
+        assert store.get(target.id) is None
+        kept = store.get(survivor.id)
+        assert kept.linked_memory_ids == []
+        assert kept.metadata['annotations'][0]['citations'] == []
+        assert kept.metadata['annotations'][0]['content'] == 'A retained note.'
+        assert store.backend.erasure_generation_floor() == 1
+    finally:
+        store.close()

@@ -1301,7 +1301,8 @@ class SqlcipherBackend:
         try:
             conn.execute('BEGIN IMMEDIATE')
             self._rebuild_reference_index_core(conn)
-            counts = _erasure.remove(conn, target_map, erasure_generation=erasure_generation)
+            prepared = _erasure.prepare(conn, target_map)
+            counts = _erasure.apply(conn, prepared, erasure_generation=erasure_generation)
             conn.commit()
             return counts
         except BaseException:

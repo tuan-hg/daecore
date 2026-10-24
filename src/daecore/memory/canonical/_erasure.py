@@ -33,6 +33,19 @@ class ErasureCommitCounts:
     events_deleted: int = 0
 
 
+@dataclass(frozen=True)
+class PreparedErasure:
+    """Exact-instance cleanup selected inside the caller's writer transaction.
+
+    Missing instances still need reference cleanup. Present instances with a
+    different incarnation are excluded entirely. This preparation must be
+    applied in the same transaction, without intervening record changes.
+    """
+
+    targets: tuple[tuple[str, str], ...]
+    present: frozenset[str]
+
+
 def scrub_references(conn, erased: set[str]):
     'Redact references to leaving identities without authoring a new memory action.'
     redact_invocation_results(conn, erased)
@@ -170,10 +183,9 @@ def scrub_references(conn, erased: set[str]):
             _rows.write_event_projections(conn, event, int(row['rowid']), payload)
 
 
-def remove(conn, target_map, *, erasure_generation):
-    'Remove exact incarnations and their references inside the canonical transaction.'
+def prepare(conn, target_map: dict[str, str]) -> PreparedErasure:
+    """Resolve approved identities before any cleanup changes the stored view."""
     ordered_targets = sorted(target_map)
-    counts = ErasureCommitCounts()
     current_incarnations: dict[str, str] = {}
     for offset in range(0, len(ordered_targets), 400):
         batch = ordered_targets[offset:offset + 400]
@@ -191,16 +203,24 @@ def remove(conn, target_map, *, erasure_generation):
     # An absent row still owns stale durable references that must be
     # scrubbed. A present row with a DIFFERENT incarnation is a later
     # deliberate re-creation; preserve both it and its references.
-    erased = {
-        record_id
-        for record_id, incarnation_id in target_map.items()
-        if current_incarnations.get(record_id) in {None, incarnation_id}
-    }
-    present = {
-        record_id
-        for record_id in erased
-        if current_incarnations.get(record_id) == target_map[record_id]
-    }
+    targets = tuple(
+        (record_id, target_map[record_id])
+        for record_id in ordered_targets
+        if current_incarnations.get(record_id) in {None, target_map[record_id]}
+    )
+    present = frozenset(
+        record_id for record_id, incarnation_id in targets
+        if current_incarnations.get(record_id) == incarnation_id
+    )
+    return PreparedErasure(targets, present)
+
+
+def apply(conn, prepared: PreparedErasure, *, erasure_generation) -> ErasureCommitCounts:
+    """Apply the prepared cleanup inside the same canonical writer transaction."""
+    target_map = dict(prepared.targets)
+    erased = set(target_map)
+    present = prepared.present
+    counts = ErasureCommitCounts()
 
     if erased - present:
         # A missing target can still have derived rows, but no remaining text
