@@ -508,6 +508,11 @@ def test_schema_cut_replaces_unrestorable_checkpoint_inside_six_hours(tmp_path) 
         encoding="ascii",
     )
 
+    retained, = engine.artifact_census().artifacts
+    assert retained.compatibility == 'incompatible'
+    assert retained.verification.state == 'metadata'
+    assert retained.cleanup == 'retained' and retained.blockers
+
     current[0] += timedelta(hours=1)
     _seed_project(home, "memory-after-schema-cut").close()
     replacement = engine.maybe_create_managed(changed=True, idle=True)

@@ -7,15 +7,18 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 
+from daecore.artifact_observation import ARTIFACT_TIMES
 from daecore.assurance.contracts import AssuranceArea
 from daecore.assurance.providers import ObservationVerdict, normalize_counts, normalize_details
 
-DOCTOR_JSON_SCHEMA_VERSION = 8
+DOCTOR_JSON_SCHEMA_VERSION = 9
 # The instants ``doctor --json`` shows in local time; observation records and scan digests keep UTC.
 DOCTOR_TIMES = (
     ('areas', '[]', 'checks', '[]', 'observed_at'), ('scan', 'started_at'), ('scan', 'ended_at'),
     ('diagnostics', 'findings', '[]', 'updated_at'), ('diagnostics', 'repairs', '[]', 'updated_at'),
     ('diagnostics', 'breaches', '[]', 'opened_at'), ('diagnostics', 'breaches', '[]', 'updated_at'),
+    ('resources', 'disk', 'observed_at'),
+    *(('resources', 'artifacts', *path) for path in ARTIFACT_TIMES),
 )
 
 class DoctorVerdict(str, Enum):
@@ -277,13 +280,12 @@ class DoctorResult:
     diagnostics: Mapping[str, object] | None = None
     # Passive indexed support, outside the sealed operational verdict.
     citations: Mapping[str, int] | None = None
+    resources: Mapping[str, object] = field(default_factory=dict)
 
     schema_version = DOCTOR_JSON_SCHEMA_VERSION
     command = "doctor"
 
     def __post_init__(self) -> None:
-        from daecore.assurance.contracts import AssuranceArea
-
         if self.duration_ms < 0:
             raise ValueError("Doctor duration cannot be negative")
         if tuple(area.name for area in self.areas) != tuple(
@@ -323,6 +325,7 @@ class DoctorResult:
         if self.diagnostics is not None:
             payload['diagnostics'] = dict(self.diagnostics)
         payload['citations'] = dict(self.citations) if self.citations is not None else None
+        payload['resources'] = dict(self.resources)
         return payload
 
 

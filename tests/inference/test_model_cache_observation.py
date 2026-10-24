@@ -16,6 +16,41 @@ from daecore.inference.model.cache import (
 from tests._helpers.model_cache import protect_runtimes
 
 
+def test_bundle_observation_discloses_leases_without_verifying_payloads(models_home, tmp_path, monkeypatch):
+    from daecore.artifact_observation import ObservationBudget
+    from daecore.inference.model.assets import BUNDLE_SENTINEL
+    from daecore.inference.model.cache import observe_model_artifacts
+
+    body = b'model bytes'
+    bundle = ManagedBundle(bundle='role', hf_repo='example/repo', revision='a' * 40,
+                           artifacts=(ArtifactFile('model.onnx', 'model.onnx', hashlib.sha256(body).hexdigest(), len(body)),))
+
+    def download(_repo, filename, *, local_dir=None, **_kwargs):
+        target = Path(local_dir) / filename
+        target.write_bytes(body)
+        return str(target)
+
+    monkeypatch.setattr('huggingface_hub.hf_hub_download', download)
+    stage_managed_bundle(bundle, quiet=True)
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir()
+    record_runtime_lease((bundle,), runtime_path=runtime)
+    damaged = bundle.dir().parent / ('b' * 40)
+    damaged.mkdir()
+    (damaged / BUNDLE_SENTINEL).write_bytes(b'invalid metadata')
+    # An unchanged sentinel cannot certify serving bytes. Observation must name
+    # metadata-only scope even if a payload was replaced after preparation.
+    (bundle.dir() / 'model.onnx').write_bytes(b'changed')
+    before = {str(path): path.read_bytes() for path in models_home.rglob('*') if path.is_file()}
+    items = {item.path: item for item in observe_model_artifacts(ObservationBudget())}
+    selected = items[str(bundle.dir())]
+    assert selected.role == 'leased_model' and selected.cleanup == 'protected'
+    assert selected.verification.state == 'metadata'
+    assert str(runtime) in selected.retention_reason
+    assert items[str(damaged)].compatibility == 'unknown'
+    assert {str(path): path.read_bytes() for path in models_home.rglob('*') if path.is_file()} == before
+
+
 @pytest.mark.parametrize('fault_kind', ['scan', 'stat'])
 def test_unreadable_model_age_keeps_an_otherwise_collectible_bundle(models_home, tmp_path, monkeypatch, fault_kind):
     body = b'model bytes'

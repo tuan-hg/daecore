@@ -9,6 +9,8 @@ malformed, or dangling pointer fails closed instead of reopening the base file.
 from __future__ import annotations
 
 import json
+import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,6 +21,15 @@ ACTIVATION_SUFFIX = '.generations-activated.json'
 _GEN_FMT = '.gen-{n:04d}'
 _POINTER_SCHEMA = 1
 _ACTIVATION_MARKER_SCHEMA = 1
+
+
+def index_file_family(base: Path) -> tuple[Path, re.Pattern[str]]:
+    """Recognized files beside an index, for bounded resource accounting."""
+    suffix = (r'(?:-wal|-shm|\.gen-\d+(?:\.quarantined-\d+)?(?:-wal|-shm)?'
+              r'|\.objects-[0-9a-f]{32}\.enc(?:-wal|-shm|\.roots)?'
+              r'|\.generation\.lock'
+              '|' + re.escape(POINTER_SUFFIX) + '|' + re.escape(ACTIVATION_SUFFIX) + ')?')
+    return base, re.compile(re.escape(base.name) + suffix, re.IGNORECASE if os.name == 'nt' else 0)
 
 
 class GenerationActivationError(RuntimeError):
@@ -46,10 +57,10 @@ def generation_activation_marker(base: str | Path) -> Path:
     return base.with_name(base.name + ACTIVATION_SUFFIX)
 
 
-def _generation_activation_enabled(base: str | Path) -> bool:
+def _generation_activation_enabled(base: str | Path, *, read_metadata=None) -> bool:
     marker = generation_activation_marker(base)
     try:
-        payload = json.loads(marker.read_text(encoding='utf-8'))
+        payload = json.loads(marker.read_text(encoding='utf-8') if read_metadata is None else read_metadata(marker))
     except FileNotFoundError:
         return False
     except (OSError, ValueError) as exc:
@@ -101,17 +112,17 @@ def logical_index_base(path: str | Path) -> Path:
     return path
 
 
-def read_pointer(base: str | Path) -> Pointer | None:
+def read_pointer(base: str | Path, *, read_metadata=None) -> Pointer | None:
     """Return the installed generation or the not-yet-activated ``None`` state.
 
     Once the activation marker exists, an unset, invalid, or dangling pointer
     raises :class:`GenerationActivationError`; base-file fallback is then
     permanently forbidden.
     """
-    activated = _generation_activation_enabled(base)
+    activated = _generation_activation_enabled(base, read_metadata=read_metadata)
     pp = pointer_path(base)
     try:
-        raw = json.loads(pp.read_text(encoding='utf-8'))
+        raw = json.loads(pp.read_text(encoding='utf-8') if read_metadata is None else read_metadata(pp))
     except FileNotFoundError:
         _invalid_pointer(base, 'missing', activated=activated)
         return None

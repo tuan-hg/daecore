@@ -14,7 +14,7 @@ def _published_status():
     return {'schema_version': snapshot.schema_version, 'ok': True, **snapshot.as_dict()}
 
 
-@pytest.mark.parametrize('schema_version', [13, 14])
+@pytest.mark.parametrize('schema_version', [13, 14, 15])
 @pytest.mark.parametrize('defect', [None, 'empty', 'boolean', 'missing', 'retained',
                                   'unavailable', 'error', 'generation', 'schema', 'old-schema', 'failed'])
 def test_only_a_positive_supported_status_count_proves_publication(defect, schema_version):
@@ -32,7 +32,7 @@ def test_only_a_positive_supported_status_count_proves_publication(defect, schem
     elif defect == 'generation':
         corpus['data']['generation'] = None
     elif defect == 'schema':
-        payload['schema_version'] = 15
+        payload['schema_version'] = 16
     elif defect == 'old-schema':
         payload['schema_version'] = 12
     elif defect == 'failed':

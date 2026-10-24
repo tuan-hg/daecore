@@ -121,11 +121,12 @@ def published_index_chunks(outcome: runner.Outcome) -> int | None:
     if not isinstance(data, dict) or type(data.get('generation')) is not int or data['generation'] <= 0:
         return None
     chunks = data.get('chunks')
-    # Update rehearsals still read the installed schema-13 predecessor.
-    # Schema 14 adds tool-failure details; this corpus-count contract is unchanged.
+    # This qualification read precedes promotion: the explicit predecessor may
+    # still emit schema 13 or 14. Their corpus-count contract matches schema 15.
+    # These are rehearsal inputs, not runtime recovery-format compatibility.
     if (
         type(payload.get("schema_version")) is int
-        and payload["schema_version"] in {13, 14}
+        and payload["schema_version"] in {13, 14, 15}
         and payload.get("ok") is True
         and type(chunks) is int
         and chunks > 0

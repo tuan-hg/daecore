@@ -129,7 +129,7 @@ def test_degraded_prepare_replaces_an_invalid_prior_lease(
 
 
 def test_prepare_marks_a_supported_degradation_as_lease_preserving(
-    models_home, monkeypatch,
+    models_home, monkeypatch, configuration_authority,
 ) -> None:
     from daecore.inference.roles.lora_reranker import RerankerProviderUnavailable
 

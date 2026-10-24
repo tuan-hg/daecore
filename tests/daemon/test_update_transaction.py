@@ -123,6 +123,8 @@ def test_a_directml_request_is_refused(installation):
 
 
 def test_empty_installation_update_checkpoints_before_selecting_and_reopens(installation):
+    from daecore.artifact_observation import ObservationBudget
+
     item = installation
     transaction._execute(item.payload, item.directory)
     state = transaction._state(item.directory)
@@ -135,6 +137,13 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
     assert not read_maintenance_status().active
     assert not transaction.active_path().exists()
     assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
+    before = {path.name: path.read_bytes() for path in item.directory.iterdir() if path.is_file()}
+    census = transaction.observe_update_artifacts(item.home, ObservationBudget())
+    artifact, = census.artifacts
+    assert artifact.role == 'completed_update' and artifact.verification.state == 'metadata'
+    assert artifact.cleanup == 'retained' and artifact.size.reclaimable is None
+    assert dict(census.runtime_roles)[str(item.old)] == 'predecessor_runtime'
+    assert before == {path.name: path.read_bytes() for path in item.directory.iterdir() if path.is_file()}
 
 
 def test_update_without_initialized_key_refuses_before_cutover(installation, monkeypatch):

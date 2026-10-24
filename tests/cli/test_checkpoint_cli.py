@@ -41,7 +41,7 @@ def _engine_stub(monkeypatch, config=None, *, render_plan=False, **members):
     monkeypatch.setattr(backup_commands, "load_config", lambda: resolved)
     members.setdefault(
         'plan_explicit_restore',
-        lambda _config, path: SimpleNamespace(path=Path(path)),
+        lambda _config, path: SimpleNamespace(path=Path(path), created_at='2026-10-14T14:00:00+00:00'),
     )
     monkeypatch.setattr(
         backup_commands,
@@ -55,19 +55,11 @@ def _engine_stub(monkeypatch, config=None, *, render_plan=False, **members):
     return resolved
 
 
-def _stub_manifest(monkeypatch):
-    """``_run_backup`` reads the written manifest back for its ``created_at``."""
-    from daecore.backup.checkpoint import verify
-
-    monkeypatch.setattr(
-        verify, "load_manifest", lambda _path: ({"created_at": "now"}, "d" * 64)
-    )
-
-
 def _checkpoint_result(path):
     return CheckpointResult(
         path=path,
         checkpoint_id="cp-test",
+        created_at="2026-10-14T14:00:00+00:00",
         manifest_digest="a" * 64,
         source_digest="b" * 64,
         meta_included=True,
@@ -105,7 +97,6 @@ def test_cmd_backup_creates_canonical_checkpoint(monkeypatch, tmp_path, capsys):
         return _checkpoint_result(path_arg)
 
     config = _engine_stub(monkeypatch, create_explicit=_create)
-    _stub_manifest(monkeypatch)
 
     assert backup_commands.cmd_backup(_backup_args(tmp_path)) == exit_codes.OK
 
@@ -123,7 +114,6 @@ def test_backup_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):
     _engine_stub(
         monkeypatch, create_explicit=lambda path_arg: _checkpoint_result(path_arg)
     )
-    _stub_manifest(monkeypatch)
 
     rc = backup_commands.cmd_backup(_backup_args(tmp_path, json=True))
 
@@ -143,25 +133,26 @@ def test_backup_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):
     assert captured.err == ""
 
 
-def test_backup_json_dates_are_local_but_the_manifest_stays_canonical(monkeypatch, tmp_path, capsys):
+def test_backup_json_dates_are_local_but_the_receipt_stays_canonical(monkeypatch, tmp_path, capsys):
+    from dataclasses import replace
     from datetime import timedelta, timezone
 
     from daecore import time_utils
-    from daecore.backup.checkpoint import verify
     from daecore.local_zone import tzinfo_zone
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
-    manifest = {'created_at': '2026-10-22T02:52:00.123456Z'}
-    _engine_stub(monkeypatch, create_explicit=_checkpoint_result)
-    monkeypatch.setattr(verify, 'load_manifest', lambda _path: (manifest, 'd' * 64))
+    result = replace(_checkpoint_result(tmp_path / 'backup'), created_at='2026-10-22T02:52:00.123456Z')
+    _engine_stub(monkeypatch, create_explicit=lambda _path: result)
 
     assert backup_commands.cmd_backup(_backup_args(tmp_path, json=True)) == exit_codes.OK
     payload = json.loads(capsys.readouterr().out)
     assert payload['created_at'] == '2026-10-21T21:52:00-05:00'
-    assert payload['schema_version'] == 2
+    assert payload['schema_version'] == 3
     assert payload['manifest_digest'] == 'a' * 64
-    assert manifest == {'created_at': '2026-10-22T02:52:00.123456Z'}
+    assert result.created_at == '2026-10-22T02:52:00.123456Z'
+    assert payload['artifact']['created_at'] == payload['created_at']
+    assert payload['artifact']['identity'] == payload['manifest_digest']
 
 
 def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path, capsys):
@@ -180,7 +171,7 @@ def test_backup_failure_has_designed_error_and_next_action(monkeypatch, tmp_path
     assert "ERROR:" not in captured.err
 
 
-@pytest.mark.parametrize("member", ["create_explicit", "plan_explicit_restore", "restore_explicit", "managed_census"])
+@pytest.mark.parametrize("member", ["create_explicit", "plan_explicit_restore", "restore_explicit", "artifact_census"])
 def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypatch, tmp_path, capsys, member):
     from datetime import UTC, datetime, timedelta, timezone
 
@@ -205,7 +196,7 @@ def test_a_failure_quoting_a_busy_store_shows_its_holder_in_local_time(monkeypat
         rc = backup_commands.cmd_backup(_backup_args(tmp_path))
     else:
         # Without a name, restore lists the checkpoints it keeps.
-        rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None if member == "managed_census" else
+        rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None if member == "artifact_census" else
                                                        str(tmp_path / "checkpoint")))
 
     err = capsys.readouterr().err
@@ -356,6 +347,28 @@ def test_restore_json_emits_one_versioned_object(monkeypatch, tmp_path, capsys):
     assert captured.err == ""
 
 
+def _census(root, entries=(), issues=()):
+    from daecore.artifact_observation import ArtifactObservation, ArtifactVerification
+    from daecore.backup.checkpoint.inventory import CheckpointCensus
+
+    artifacts = [ArtifactObservation(
+        path=str(entry.path.absolute()), owner='checkpoints', purpose='Canonical memory and history recovery',
+        role='managed_backup', identity=entry.manifest_digest, compatibility='supported',
+        compatibility_reason='Declared schemas match; complete verification remains required.',
+        verification=ArtifactVerification('metadata', 'Authenticated current manifest only.', entry.created_at.isoformat()),
+        retention_reason='Managed recovery history.', cleanup='retained',
+        next_action='Verify and preview before restoring.', created_at=entry.created_at.isoformat(),
+    ) for entry in entries]
+    for issue in issues:
+        artifacts.append(ArtifactObservation(
+            path=str((root / issue.partition(':')[0]).absolute()), owner='checkpoints', purpose='Recovery evidence',
+            role='unknown', identity=issue.partition(':')[0], compatibility_reason=issue,
+            retention_reason='Unreadable evidence is preserved.', cleanup='protected',
+            blockers=(issue,), next_action='Review this artifact before recovery.',
+        ))
+    return CheckpointCensus(tuple(entries), (), tuple(artifacts), tuple(issues))
+
+
 def _kept_checkpoints(tmp_path):
     """Two checkpoints Daecore kept by itself, newest first, as the engine lists them."""
     from datetime import UTC, datetime
@@ -376,7 +389,7 @@ def _kept_checkpoints(tmp_path):
 
 def test_restore_without_a_name_lists_kept_checkpoints_and_asks_for_one(monkeypatch, tmp_path, capsys):
     root, entries = _kept_checkpoints(tmp_path)
-    _engine_stub(monkeypatch, managed_root=root, managed_census=lambda: (entries, ()),
+    _engine_stub(monkeypatch, managed_root=root, artifact_census=lambda **_kwargs: _census(root, entries),
                  restore_explicit=lambda *_a: pytest.fail("nothing was picked"))
 
     rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None, yes=False))
@@ -394,7 +407,7 @@ def test_restore_without_a_name_restores_the_picked_checkpoint(monkeypatch, tmp_
 
     root, entries = _kept_checkpoints(tmp_path)
     restored: list[Path] = []
-    _engine_stub(monkeypatch, managed_root=root, managed_census=lambda: (entries, ()),
+    _engine_stub(monkeypatch, managed_root=root, artifact_census=lambda **_kwargs: _census(root, entries),
                  restore_explicit=lambda _c, plan: restored.append(plan.path) or _restore_result(plan.path))
     picked = entries[1].checkpoint_id
     monkeypatch.setattr(term, "choose", lambda _prompt, options: picked)
@@ -413,19 +426,19 @@ def test_restore_json_without_a_name_lists_kept_checkpoints(monkeypatch, tmp_pat
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))
     monkeypatch.setattr(time_utils, 'calendar', lambda: local)
     root, entries = _kept_checkpoints(tmp_path)
-    _engine_stub(monkeypatch, managed_root=root, managed_census=lambda: (entries, ()))
+    _engine_stub(monkeypatch, managed_root=root, artifact_census=lambda **_kwargs: _census(root, entries))
 
     rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None, json=True))
 
     payload = json.loads(capsys.readouterr().out)
     assert rc == exit_codes.USAGE
     assert payload["action"] == "list"
-    assert [item["name"] for item in payload["checkpoints"]] == [entry.checkpoint_id for entry in entries]
-    assert [item["reason"] for item in payload["checkpoints"]] == ["scheduled", "before a change"]
-    assert [item['created_at'] for item in payload['checkpoints']] == [
+    assert payload["selectable"] == [entry.checkpoint_id for entry in entries]
+    assert [item["role"] for item in payload["artifacts"]["items"]] == ["managed_backup", "managed_backup"]
+    assert [item['created_at'] for item in payload['artifacts']['items']] == [
         '2026-10-14T09:00:00-05:00', '2026-10-14T04:00:00-05:00',
     ]
-    assert payload['schema_version'] == 4
+    assert payload['schema_version'] == 5
     assert [entry.created_at.hour for entry in entries] == [14, 9]
 
 
@@ -455,7 +468,7 @@ def test_restore_preview_shows_local_capture_without_changing_the_plan(monkeypat
     assert '2026-10-21T21:52:00-05:00' in output
     if json_mode:
         payload = json.loads(output)
-        assert payload['schema_version'] == 4
+        assert payload['schema_version'] == 5
         assert payload['captured_at'] == '2026-10-21T21:52:00-05:00'
         assert payload['manifest_digest'] == 'a' * 64
     assert plan.created_at == '2026-10-22T02:52:00.123456Z'
@@ -465,7 +478,7 @@ def test_restore_preview_shows_local_capture_without_changing_the_plan(monkeypat
 def test_restore_lists_readable_checkpoints_beside_a_damaged_one(monkeypatch, tmp_path, capsys):
     root, entries = _kept_checkpoints(tmp_path)
     damaged = "cp-20261012T090000000000Z-123456abcdef-m: checkpoint manifest is invalid"
-    _engine_stub(monkeypatch, managed_root=root, managed_census=lambda: (entries[:1], (damaged,)),
+    _engine_stub(monkeypatch, managed_root=root, artifact_census=lambda **_kwargs: _census(root, entries[:1], (damaged,)),
                  restore_explicit=lambda *_a: pytest.fail("nothing was picked"))
 
     rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None, yes=False))
@@ -473,27 +486,28 @@ def test_restore_lists_readable_checkpoints_beside_a_damaged_one(monkeypatch, tm
     captured = capsys.readouterr()
     assert rc == exit_codes.USAGE
     assert entries[0].checkpoint_id in captured.out and entries[1].checkpoint_id not in captured.out
-    assert "Some checkpoints could not be read" in captured.err and damaged in captured.err
+    assert "Checkpoint observation is incomplete" in captured.err and damaged in captured.err
 
 
 @pytest.mark.parametrize("readable", [1, 0])
 def test_restore_json_names_unreadable_checkpoints(monkeypatch, tmp_path, capsys, readable):
     root, entries = _kept_checkpoints(tmp_path)
     _engine_stub(monkeypatch, managed_root=root,
-                 managed_census=lambda: (tuple(entries[:readable]), ("cp-x-m: manifest is invalid",)))
+                 artifact_census=lambda **_kwargs: _census(root, entries[:readable], ("cp-x-m: manifest is invalid",)))
 
     rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None, json=True))
 
     payload = json.loads(capsys.readouterr().out)
     assert rc == (exit_codes.USAGE if readable else exit_codes.FAILED)
-    assert (payload["action"], payload["unreadable"]) == ("list", ["cp-x-m: manifest is invalid"])
-    assert [item["name"] for item in payload["checkpoints"]] == [e.checkpoint_id for e in entries[:readable]]
+    assert (payload["action"], payload["artifacts"]["issues"]) == ("list", ["cp-x-m: manifest is invalid"])
+    assert payload["selectable"] == [e.checkpoint_id for e in entries[:readable]]
+    assert payload["artifacts"]["items"][-1]["compatibility"] == "unknown"
     # A list never carries a restore's checkpoint field, so that field stays a string.
     assert "checkpoint" not in payload
 
 
 def test_restore_json_without_a_name_refuses_as_its_list(monkeypatch, tmp_path, capsys):
-    _engine_stub(monkeypatch, managed_root=tmp_path, managed_census=lambda: pytest.fail("listed"))
+    _engine_stub(monkeypatch, managed_root=tmp_path, artifact_census=lambda **_kwargs: pytest.fail("listed"))
 
     rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None, json=True, dry_run=True))
 
@@ -517,7 +531,7 @@ def test_a_bare_checkpoint_name_restores_the_kept_checkpoint(monkeypatch, tmp_pa
 
 
 def test_restore_without_checkpoints_names_a_backup_folder(monkeypatch, tmp_path, capsys):
-    _engine_stub(monkeypatch, managed_root=tmp_path / "kept", managed_census=lambda: ((), ()))
+    _engine_stub(monkeypatch, managed_root=tmp_path / "kept", artifact_census=lambda **_kwargs: _census(tmp_path / "kept"))
 
     rc = backup_commands.cmd_restore(_restore_args(tmp_path, path=None))
 
@@ -595,32 +609,16 @@ def test_restore_checkpoint_error_is_a_designed_failure(monkeypatch, tmp_path, c
     assert "fix: daecore status" in captured.err
 
 
-def test_an_unreadable_manifest_after_publication_is_a_designed_failure(
-    monkeypatch, tmp_path, capsys
-):
-    """A checkpoint that publishes but cannot be read back is a failed backup.
-
-    Reading it back outside the failure boundary would turn that into a raw
-    traceback, and on the --json path into no object at all.
-    """
+def test_receipt_rendering_cannot_reopen_a_successful_checkpoint(monkeypatch, tmp_path, capsys):
+    """The engine owns verification; displaying its completed result performs no I/O."""
     from daecore.backup.checkpoint import verify
-    from daecore.backup.checkpoint.contracts import CheckpointError
 
-    _engine_stub(
-        monkeypatch, create_explicit=lambda path_arg: _checkpoint_result(path_arg)
-    )
-
-    def _unreadable(_path):
-        raise CheckpointError("manifest digest does not match")
-
-    monkeypatch.setattr(verify, "load_manifest", _unreadable)
-
-    rc = backup_commands.cmd_backup(_backup_args(tmp_path, json=True))
-
+    _engine_stub(monkeypatch, create_explicit=_checkpoint_result)
+    monkeypatch.setattr(verify, 'load_manifest', lambda *_: pytest.fail('post-publication manifest read'))
+    assert backup_commands.cmd_backup(_backup_args(tmp_path, json=True)) == exit_codes.OK
     payload = json.loads(capsys.readouterr().out)
-    assert rc == exit_codes.FAILED
-    assert payload["ok"] is False
-    assert "manifest digest does not match" in payload["detail"]
+    assert payload['ok'] and payload['artifact']['verification']['state'] == 'verified'
+    assert payload['artifact']['identity'] == payload['manifest_digest']
 
 
 def test_a_meta_only_checkpoint_reports_canonical_state_captured(
@@ -632,6 +630,7 @@ def test_a_meta_only_checkpoint_reports_canonical_state_captured(
     meta_only = CheckpointResult(
         path=tmp_path / "backup",
         checkpoint_id="cp-test",
+        created_at="2026-10-14T14:00:00+00:00",
         manifest_digest="a" * 64,
         source_digest="b" * 64,
         meta_included=True,
@@ -641,7 +640,6 @@ def test_a_meta_only_checkpoint_reports_canonical_state_captured(
         empty=False,
     )
     _engine_stub(monkeypatch, create_explicit=lambda _p: meta_only)
-    _stub_manifest(monkeypatch)
 
     assert backup_commands.cmd_backup(_backup_args(tmp_path)) == exit_codes.OK
 

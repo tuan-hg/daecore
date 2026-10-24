@@ -138,11 +138,13 @@ def _last_outcome(snapshot, operation_type: str, *, never: str, dot: str) -> str
 def _disk_label(disk, dot):
     if disk.get('state') not in {'available', 'partial'}:
         return 'not yet measured' if 'Not yet' in disk.get('detail', '') else 'unavailable'
-    from daecore.status.resources import REFRESH_SECONDS
+    from daecore.resources import REFRESH_SECONDS
     from daecore.time_utils import parse_time, utc_now
 
     age = max(0, int((utc_now() - parse_time(disk['observed_at'])).total_seconds()))
-    label = term.format_bytes(disk['unique_file_bytes']) + ' stored'
+    allocated = disk.get('allocated_bytes')
+    label = (term.format_bytes(allocated) + ' allocated' if allocated is not None else
+             term.format_bytes(disk['unique_file_bytes']) + ' file bytes')
     if disk['state'] == 'partial':
         label = 'at least ' + label + ' (incomplete)'
     return f'{label} {dot} measured {term.format_ago(age)}' + (' (stale)' if age > 2 * REFRESH_SECONDS else '')
@@ -233,9 +235,12 @@ def _render_resource_details(snapshot, stream):
     disk = snapshot.resources.get('disk', {})
     if disk.get('categories'):
         largest_first = sorted(disk['categories'].items(), key=lambda item: -item[1])
-        total = term.format_bytes(disk['unique_file_bytes'])
+        total = term.format_bytes(disk['unique_file_bytes']) + ' unique file bytes'
         term.panel('Disk use', [_total_row(f'at least {total} (incomplete)' if disk['state'] == 'partial' else total),
                                 *[(name, term.format_bytes(size)) for name, size in largest_first]], stream=stream)
+        if disk.get('allocated_bytes') is not None:
+            term.report([('file allocation', term.format_bytes(disk['allocated_bytes'])),
+                         ('shared outside measured roots', term.format_bytes(disk.get('shared_allocated_bytes')))], stream=stream)
         roots = _measured_roots(disk.get('roots') or (), snapshot.daecore_home)
         if roots:
             term.step('info', 'Measured in ' + ' and '.join(roots), detail='shared files counted once', stream=stream)
@@ -461,6 +466,9 @@ def render_status(snapshot, *, verbose=False, stream=None):
             ('workspace here', snapshot.workspace.name or 'not registered here'),
             ('workspace scope', (snapshot.workspace.workspace_sentinel_state or 'not applicable').replace('_', ' ')),
         ], stream=stream)
+    from daecore.resources.artifacts import render_artifacts
+
+    render_artifacts(snapshot.resources.get('artifacts', {}), verbose=verbose, stream=stream)
     if snapshot.runtime.rollback_error:
         term.step('warn', 'Rollback evidence unavailable',
                   detail=f'{snapshot.runtime.rollback_error}; model cleanup paused', stream=stream)

@@ -49,6 +49,7 @@ class CheckpointTrigger(str, Enum):
 class CheckpointResult:
     path: Path
     checkpoint_id: str
+    created_at: str
     manifest_digest: str
     source_digest: str
     meta_included: bool

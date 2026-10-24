@@ -19,12 +19,18 @@ import subprocess
 import sys
 import time
 import uuid
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from daecore import file_probe, paths
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import lock_fault
+from daecore.artifact_observation import (
+    ArtifactObservation,
+    ArtifactVerification,
+    ObservationBudget,
+    ObservationLimit,
+)
 from daecore.daemon.maintenance.events import measure_update_phases, measure_update_step
 from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
 from daecore.relay_support.environment import capture_handoffs, child_environment
@@ -1032,7 +1038,7 @@ class _UnownedUpdateReceipt(RuntimeError):
     """A receipt contains files that this collector has no authority to remove."""
 
 
-def _completed_result(home, directory, observations, *, checkpoint_only=False):
+def _completed_result(home, directory, observations, *, checkpoint_only=False, read_metadata=None):
     """Validate one terminal receipt for retention and measured update reads."""
     from daecore.work import WorkResult
 
@@ -1044,7 +1050,7 @@ def _completed_result(home, directory, observations, *, checkpoint_only=False):
             record_names.append('child-exit.json')
         for name in record_names:
             path = directory / name
-            records[name] = json.loads(path.read_bytes())
+            records[name] = json.loads(path.read_bytes() if read_metadata is None else read_metadata(path))
         request, result = records['request.json'], records['result.json']
         state = records['state.json']
         digest = state.pop('state_sha256', None)
@@ -1105,6 +1111,69 @@ def _completed_result(home, directory, observations, *, checkpoint_only=False):
         observations.append(WorkResult(directory, 'retained', 'update has no complete terminal receipt'))
     except (OSError, ValueError, TypeError, AttributeError, RuntimeError) as exc:
         observations.append(WorkResult(directory, 'failed', str(exc)))
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateArtifactCensus:
+    artifacts: tuple[ArtifactObservation, ...]
+    runtime_roles: tuple[tuple[str, str], ...]
+
+
+def observe_update_artifacts(home: Path, budget: ObservationBudget) -> UpdateArtifactCensus:
+    """Read current receipt metadata without executing recovery or hashing code."""
+    artifacts = []
+    roles: dict[str, set[str]] = {}
+    for directory in budget.children(home / 'recovery' / 'updates'):
+        if directory.name.startswith('.'):
+            continue
+        try:
+            budget.check()
+            notes = []
+            # This owner checks bounded records, request/state/result bindings,
+            # and physical identities. Its result proves recorded completion,
+            # not that today's data still equals the old publication.
+            budget.require_directory(directory)
+            completed = _completed_result(home, directory, notes, checkpoint_only=True,
+                                          read_metadata=lambda path: budget.read_bytes(path, max_bytes=131072))
+            if completed is None:
+                detail = '; '.join(item.reason for item in notes) or 'No verified terminal outcome is recorded.'
+                artifacts.append(ArtifactObservation(
+                    path=str(directory.absolute()), owner='updates', purpose='Update recovery and diagnostic evidence',
+                    role='unfinished_update', identity=directory.name,
+                    compatibility_reason='The update owner could not establish current terminal evidence.',
+                    retention_reason=detail[:4096], cleanup='protected', blockers=(detail[:4096],),
+                    next_action='Preserve until the update owner proves a terminal outcome.',
+                ))
+                continue
+            request = budget.read_json(directory / 'request.json', max_bytes=131072)
+            result = completed[3]
+            if (_sha(request) != result['request_sha256']
+                    or _update_result_identity(home, directory, checkpoint_only=True) != completed[2]):
+                raise RuntimeError('update receipt changed during observation')
+            status = result['status']
+            for key, role in (('candidate', 'failed_candidate' if status != 'committed' else 'retained_runtime'),
+                              ('old_runtime', 'predecessor_runtime')):
+                value = request.get(key)
+                if isinstance(value, str) and Path(value).is_absolute() and Path(value).parent == home / 'runtime':
+                    roles.setdefault(value, set()).add(role)
+            artifacts.append(ArtifactObservation(
+                path=str(directory.absolute()), owner='updates', purpose='Update recovery and diagnostic evidence',
+                role={'committed': 'completed_update', 'failed-restored': 'restored_update',
+                      'failed': 'failed_update'}[status], identity=directory.name,
+                version=str(PROTOCOL_VERSION), compatibility='supported',
+                compatibility_reason='Current update receipt protocol; not a historical data restore point.',
+                verification=ArtifactVerification.metadata('Bound request, state, result and process-exit records.'),
+                retention_reason=f'Recorded outcome: {status}. Receipt retention is distinct from heavy snapshot release.',
+                cleanup='retained', next_action='The update owner rechecks process use and snapshot release before cleanup.',
+            ))
+        except ObservationLimit:
+            break
+        except (OSError, ValueError, TypeError, RuntimeError) as exc:
+            budget.note(f'{directory}: {exc}')
+    return UpdateArtifactCensus(tuple(artifacts), tuple(
+        (path, next(iter(values)) if len(values) == 1 else 'retained_runtime')
+        for path, values in sorted(roles.items())
+    ))
 
 
 def _completed_results(home, *, checkpoint_only=False):

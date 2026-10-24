@@ -74,7 +74,7 @@
     },
     "daemon": {
       "owner": "daemon process and background service assembly",
-      "reason": "Serving owns startup and the HTTP runtime; scheduled services compose assurance, cleanup and status resource measurements after import.",
+      "reason": "Serving owns startup and the HTTP runtime; scheduled services compose assurance, cleanup and resource observations after import.",
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces.",
       "targets": [
         "artifact_cleanup",
@@ -84,8 +84,7 @@
         "inference",
         "reconcile",
         "server",
-        "setup",
-        "status"
+        "setup"
       ]
     },
     "doctor": {
@@ -247,22 +246,6 @@
       "owner": "HTTP runtime and feature composition",
       "reason": "Moving process assembly into daemon closes package paths through the existing server feature calls; those calls still belong to request, boot and source-sync owners.",
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces."
-    },
-    "status": {
-      "owner": "status observations and reporting",
-      "reason": "Status reads each feature through call-time interfaces. The daemon schedules the existing resource measurement writer, which completes these deferred package loops.",
-      "remove_when": "Remove each target when status no longer reads it or background resource measurements move below the daemon and status interfaces.",
-      "targets": [
-        "config",
-        "daemon",
-        "enablement",
-        "inference",
-        "memory",
-        "operations",
-        "retrieval",
-        "storage",
-        "workspace"
-      ]
     },
     "classifier_installation": {
       "owner": "managed classifier installation",

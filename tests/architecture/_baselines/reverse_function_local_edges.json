@@ -6,9 +6,6 @@
  "daemon->server": [
   "daemon/serve.py"
  ],
- "daemon->status": [
-  "daemon/services.py"
- ],
  "memory->daemon": [
   "memory/canonical/record_holds.py",
   "memory/forget.py",

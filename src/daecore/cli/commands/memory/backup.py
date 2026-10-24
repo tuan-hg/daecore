@@ -17,6 +17,11 @@ from typing import Any
 
 from daecore import exit_codes, term
 from daecore._exclusive_lock import lock_fault
+from daecore.artifact_observation import (
+    ARTIFACT_TIMES,
+    MAX_ARTIFACT_OBSERVATIONS,
+    ArtifactObservation,
+)
 from daecore.backup.checkpoint.contracts import CheckpointError
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.backup.core import resolve_encrypted_master_key
@@ -25,10 +30,10 @@ from daecore.cli.common import shown_error
 from daecore.config import load_config
 from daecore.storage.encrypted_snapshot import BackupRestoreError
 
-BACKUP_SCHEMA_VERSION = 2
+BACKUP_SCHEMA_VERSION = 3
 """Stable machine contract for `memory backup`."""
 
-RESTORE_SCHEMA_VERSION = 4
+RESTORE_SCHEMA_VERSION = 5
 """Stable machine contract for `memory restore`."""
 
 # Why Daecore kept a checkpoint, from the last part of its name.
@@ -61,6 +66,7 @@ class BackupOutcome:
     verified: bool = False
     meta_included: bool = False
     recovery_command: str | None = None
+    artifact: ArtifactObservation | None = None
 
     def to_dict(self) -> dict[str, Any]:
         from daecore.time_utils import calendar, shown_times
@@ -82,7 +88,8 @@ class BackupOutcome:
             'excluded': list(EXCLUDED_SURFACES),
             'verified': self.verified,
             'recovery_command': self.recovery_command,
-        }, (('created_at',),), calendar())
+            'artifact': None if self.artifact is None else self.artifact.as_dict(),
+        }, (('created_at',), ('artifact', 'created_at'), ('artifact', 'verification', 'at')), calendar())
 
 
 @dataclass(frozen=True)
@@ -103,10 +110,13 @@ class RestoreOutcome:
     erasure_refused_count: int = 0
     meta_restored: bool = False
     recovery_command: str | None = None
+    artifact: ArtifactObservation | None = None
     kept_aside: Path | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        from daecore.time_utils import calendar, shown_times
+
+        return shown_times({
             'schema_version': RESTORE_SCHEMA_VERSION,
             'ok': self.ok,
             'checkpoint': str(self.checkpoint),
@@ -125,7 +135,8 @@ class RestoreOutcome:
             'erasure_refused_count': self.erasure_refused_count,
             'kept_aside': str(self.kept_aside) if self.kept_aside else None,
             'recovery_command': self.recovery_command,
-        }
+            'artifact': None if self.artifact is None else self.artifact.as_dict(),
+        }, (('artifact', 'created_at'), ('artifact', 'verification', 'at')), calendar())
 
 
 def _checkpoint_engine(config) -> CanonicalCheckpointEngine:
@@ -155,14 +166,11 @@ def _checkpoint_engine(config) -> CanonicalCheckpointEngine:
 
 def _run_backup(config, destination: Path) -> BackupOutcome:
     """Create one checkpoint and describe the outcome, however it ends."""
-    from daecore.backup.checkpoint.verify import load_manifest
+    from daecore.backup.checkpoint.inventory import verified_observation
     from daecore.storage.database import StoreFsUnsafeError
 
     try:
         result = _checkpoint_engine(config).create_explicit(destination)
-        # Read back inside the same boundary: a checkpoint that published but
-        # cannot be read is a failed backup, not an undesigned crash.
-        manifest, _digest = load_manifest(result.path)
     except StoreFsUnsafeError as exc:
         return BackupOutcome(
             False, destination, str(exc),
@@ -180,7 +188,7 @@ def _run_backup(config, destination: Path) -> BackupOutcome:
         ok=True,
         destination=result.path,
         detail=f'checkpoint written to {result.path}',
-        created_at=manifest.get('created_at'),
+        created_at=result.created_at,
         checkpoint_id=result.checkpoint_id,
         manifest_digest=result.manifest_digest,
         project_count=result.project_count,
@@ -188,6 +196,8 @@ def _run_backup(config, destination: Path) -> BackupOutcome:
         key_envelope_count=result.key_envelope_count,
         meta_included=result.meta_included,
         verified=True,
+        artifact=verified_observation(result.path, result.manifest_digest, created_at=result.created_at,
+                                      scope='Checkpoint contents independently verified at creation; restore revalidates them.'),
     )
 
 
@@ -286,6 +296,7 @@ def _plan_restore(config, checkpoint: Path):
 
 
 def _run_restore(config, engine, plan) -> RestoreOutcome:
+    from daecore.backup.checkpoint.inventory import verified_observation
     from daecore.storage.database import StoreFsUnsafeError
 
     try:
@@ -320,6 +331,9 @@ def _run_restore(config, engine, plan) -> RestoreOutcome:
         index_chunk_count=result.index_chunk_count,
         erasure_refused_count=result.erasure_refused_count,
         kept_aside=result.kept_aside,
+        artifact=verified_observation(plan.path, result.manifest_digest, created_at=plan.created_at,
+                                      scope='Checkpoint verified for this completed restore; later restoration needs a new preview.',
+                                      managed=None),
     )
 
 
@@ -332,58 +346,64 @@ def _resolve_checkpoint(config, name: str) -> Path:
     return kept if kept.is_dir() else path
 
 
-def restore_listing(detail: str, *, checkpoints=(), unreadable=()) -> dict:
-    """`memory restore --json` without a name: the checkpoints Daecore keeps,
-    those it could not read, or why none could be listed. Only a restore
-    result carries `checkpoint`, always the folder it restores from."""
-    from daecore.time_utils import calendar, shown_times
+def restore_listing(detail: str, *, artifacts=(), issues=(), selectable=()) -> dict:
+    """One current artifact observation, including every unselectable entry."""
+    from daecore.time_utils import calendar, shown_times, utc_now
 
+    observation = {'state': 'partial' if issues else 'available', 'observed_at': utc_now().isoformat(),
+                   'items': [item.as_dict() for item in artifacts], 'issues': list(issues)}
     return shown_times({
         'schema_version': RESTORE_SCHEMA_VERSION, 'ok': False, 'action': 'list', 'detail': detail,
-        'checkpoints': list(checkpoints), 'unreadable': list(unreadable),
-    }, (('checkpoints', '[]', 'created_at'),), calendar())
+        'artifacts': observation, 'selectable': list(selectable),
+    }, tuple(('artifacts', *path) for path in ARTIFACT_TIMES), calendar())
 
 
 def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
-    """List the checkpoints Daecore keeps, newest first, with when and why:
-    a person picks one; without a terminal the list asks for a name. A
-    checkpoint that cannot be read is named, never offered. An int is the exit
-    code when nothing was picked."""
-    from daecore.backup.checkpoint.contracts import format_timestamp
+    """Offer authenticated current-format entries; disclose everything else."""
+    from daecore.resources.artifacts import compatibility_label
+    from daecore.time_utils import parse_time
 
     try:
         engine = _checkpoint_engine(config)
-        entries, unreadable = engine.managed_census()
+        census = engine.artifact_census(max_entries=MAX_ARTIFACT_OBSERVATIONS)
+        artifacts = census.artifacts
+        entries = {str(entry.path.absolute()): entry for entry in census.entries}
+        issues = (*census.issues, *(f'{item.path.name}: {item.reason}' for item in census.outcomes
+                                   if item.status in {'failed', 'deferred'}))
     except (BackupRestoreError, CheckpointError, OSError) as exc:
-        entries, unreadable = (), (shown_error(exc),)
-    kept = [(entry, _CHECKPOINT_REASONS.get(entry.checkpoint_id.rsplit('-', 1)[-1], 'checkpoint'))
-            for entry in entries]
-    failed = not kept and bool(unreadable)
+        artifacts, entries, issues = (), {}, (shown_error(exc),)
+    selectable = [item for item in artifacts if item.path in entries and item.compatibility == 'supported'
+                  and item.verification.state in {'metadata', 'verified'}]
+    excluded = [item for item in artifacts if item not in selectable]
+    failed = not selectable and bool(issues or excluded)
     if as_json:
         data.emit_json(restore_listing(
-            'checkpoints could not be listed' if failed else 'name a checkpoint or backup folder to restore',
-            checkpoints=[{'name': entry.checkpoint_id, 'path': str(entry.path),
-                          'created_at': format_timestamp(entry.created_at), 'reason': reason}
-                         for entry, reason in kept],
-            unreadable=unreadable,
+            'no checkpoint can be selected from this observation' if failed else
+            'name a checkpoint or backup folder to restore', artifacts=artifacts, issues=issues,
+            selectable=[Path(item.path).name for item in selectable],
         ))
         return exit_codes.FAILED if failed else exit_codes.USAGE
+    if excluded:
+        term.panel('Retained recovery artifacts', [
+            (Path(item.path).name, f'{compatibility_label(item)}: {item.compatibility_reason}')
+            for item in excluded], stream=sys.stderr)
+    if issues:
+        term.step('warn', 'Checkpoint observation is incomplete', detail='; '.join(issues), stream=sys.stderr)
     if failed:
-        term.step('fail', 'Checkpoints could not be listed', detail='; '.join(unreadable),
+        term.step('fail', 'No selectable checkpoint',
                   fix='daecore memory restore <backup folder>', stream=sys.stderr)
         return exit_codes.FAILED
-    if unreadable:
-        term.step('warn', 'Some checkpoints could not be read', detail='; '.join(unreadable),
-                  stream=sys.stderr)
-    if not kept:
+    if not selectable:
         term.step('warn', 'No checkpoints yet', path=str(engine.managed_root),
                   fix='daecore memory restore <backup folder>', stream=sys.stderr)
         return exit_codes.USAGE
-    rows = [(entry.checkpoint_id, f'{term.format_when(entry.created_at)} {term.glyph("·", sys.stdout)} {reason}')
-            for entry, reason in kept]
+    rows = [(Path(item.path).name,
+             f'{term.format_when(parse_time(item.created_at))} {term.glyph("·", sys.stdout)} '
+             f'{_CHECKPOINT_REASONS.get(Path(item.path).name.rsplit("-", 1)[-1], "checkpoint")} '
+             f'{term.glyph("·", sys.stdout)} {compatibility_label(item)}') for item in selectable]
     try:
         name = term.choose("Which checkpoint should replace this installation's memory?", rows)
-    except RuntimeError:  # no terminal to answer on
+    except RuntimeError:
         term.panel('Checkpoints', rows, stream=sys.stdout)
         term.fix_hint('daecore memory restore <name>', stream=sys.stdout)
         return exit_codes.USAGE

@@ -173,10 +173,12 @@ def start_scheduler(
 
     # Register after the synchronous startup pass: resource walks belong on
     # this existing worker, never on the daemon's readiness path.
-    from daecore.status.resources import REFRESH_SECONDS, refresh_resources
+    from daecore.backup.checkpoint.inventory import observe_managed
+    from daecore.daemon.resource_observation import refresh_resources
+    from daecore.resources import REFRESH_SECONDS
 
     scheduler.register('resource_observation', REFRESH_SECONDS,
-                       _admitted_task('daemon-scheduler', lambda: refresh_resources(config)))
+                       _admitted_task('daemon-scheduler', lambda: refresh_resources(config, checkpoint_observer=observe_managed)))
 
     _loop_cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
 

@@ -492,6 +492,9 @@ def render_human(result: DoctorResult, *, rail, verbose: bool = False, stream=No
         pending = result.citations['pending']
         term.step('warn' if count else 'info', 'Citation upkeep',
                   detail=f'{count:,} need rechecking · {pending:,} pending evaluation', persistent=True, stream=output)
+    from daecore.resources.artifacts import render_artifacts
+
+    render_artifacts(result.resources.get('artifacts', {}), verbose=verbose, stream=output)
     if verbose and result.diagnostics:
         for name in ('findings', 'repairs', 'breaches'):
             for item in result.diagnostics.get(name, ()):

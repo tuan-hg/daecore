@@ -803,9 +803,9 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/security/key_material/_records.py:reader:version=1': 2,
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,
     }),
-    **_literal_group(disposition='query-surfaces', test_owner='tests/status/test_resources.py', rows={
-        'src/daecore/status/resources.py:reader:schema=1': 1,
-        'src/daecore/status/resources.py:writer:schema=1': 1,
+    **_literal_group(disposition='query-surfaces', test_owner='tests/resources/test_resources.py', rows={
+        'src/daecore/resources/__init__.py:reader:schema=2': 1,
+        'src/daecore/resources/__init__.py:writer:schema=2': 1,
     }),
     **_literal_group(disposition='query-surfaces', test_owner='tests/observability/test_usage.py', rows={
         'src/daecore/observability/usage.py:reader:version=2': 1,

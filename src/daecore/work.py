@@ -525,7 +525,7 @@ class WorkArea:
             restrict_owned_directory(self.root)
             self._check_root()
 
-    def _publication_records(self) -> dict[str, list[int] | None]:
+    def _publication_records(self, *, read_metadata=None) -> dict[str, list[int] | None]:
         """Read the bounded directory registry, never a payload-supplied path."""
         path = self.root / _PUBLICATIONS
         try:
@@ -535,7 +535,7 @@ class WorkArea:
         if _linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 65536:
             raise WorkError('publication registry was replaced or is oversized')
         try:
-            record = json.loads(path.read_bytes())
+            record = json.loads(path.read_bytes() if read_metadata is None else read_metadata(path))
         except (ValueError, UnicodeError) as exc:
             raise WorkError('publication registry is unreadable') from exc
         if (
@@ -635,19 +635,34 @@ class WorkArea:
                 roots[name] = identity
                 coordinator._write_publications(roots)
 
-    def publication_areas(self) -> tuple[WorkArea, ...]:
+    def publication_areas(self, *, budget=None) -> tuple[WorkArea, ...]:
         """Read only the exact external boundaries registered by publishers."""
         coordinator = WorkArea(self.home)
         try:
+            if budget is not None:
+                budget.require_directory(coordinator.root)
             coordinator._check_root()
         except FileNotFoundError:
             return ()
         areas = []
-        for name, identity in coordinator._publication_records().items():
+        read_metadata = None if budget is None else lambda path: budget.read_bytes(path, max_bytes=65536)
+        for name, identity in coordinator._publication_records(read_metadata=read_metadata).items():
+            if budget is not None:
+                budget.check()
+                budget.remaining -= 1
             if identity is not None:
                 area = WorkArea(self.home, root=Path(name))
                 area._root_identity = tuple(identity)
+                if budget is not None:
+                    try:
+                        budget.require_directory(area.root)
+                        area._check_root()
+                    except (OSError, WorkError) as exc:
+                        budget.note(f'{area.root}: external work ownership unavailable ({exc})')
+                        continue
                 areas.append(area)
+            elif budget is not None:
+                budget.note(f'{name}: external work registration is incomplete; this root was not inspected.')
         return tuple(areas)
 
     def require_relocation_ready(self) -> None:
@@ -1070,7 +1085,7 @@ class WorkArea:
         ):
             raise WorkError("invalid work ownership or retention record")
 
-    def _read(self, path: Path) -> dict:
+    def _read(self, path: Path, *, read_metadata=None) -> dict:
         _directory_identity(path)
         control = path / _CONTROL
         info = control.lstat()
@@ -1082,7 +1097,7 @@ class WorkArea:
         ):
             raise WorkError("work control record is linked, replaced, or oversized")
         try:
-            record = json.loads(control.read_bytes())
+            record = json.loads(control.read_bytes() if read_metadata is None else read_metadata(control))
         except (ValueError, UnicodeError) as exc:
             raise WorkError("work control record is unreadable") from exc
         self._validate_record(path, record)
@@ -1095,6 +1110,63 @@ class WorkArea:
             raise WorkError('work group is outside this area')
         self._check_root()
         return self._read(path)['state']
+
+    def observe_artifacts(self, budget):
+        """Describe existing groups without allocating guards, leases or work."""
+        from daecore.artifact_observation import ArtifactObservation, ArtifactVerification
+
+        try:
+            self._check_root()
+        except FileNotFoundError:
+            return
+        except (OSError, WorkError) as exc:
+            budget.note(f'{self.root}: {exc}')
+            return
+        bookkeeping = {'.allocation.lock', '.publication.lock', '.cursor', _PUBLICATIONS, _PUBLICATION_OWNER}
+        for path in budget.children(self.root):
+            if not _GROUP.fullmatch(path.name):
+                if path.name in bookkeeping:
+                    continue
+                staging = bool(_ATOMIC.fullmatch(path.name) or _control_temporary(path))
+                yield ArtifactObservation(
+                    path=str(path), owner='work', identity=path.name,
+                    purpose='Publication staging' if staging else 'Unclassified work artifact',
+                    role='publication_staging' if staging else 'unknown',
+                    compatibility_reason='Recognized staging name; payload and writer lease are unchecked.' if staging else
+                    'The work owner does not recognize this artifact name.',
+                    retention_reason='Publication must finish and release its writer lease before collection.' if staging else
+                    'Ownership and recovery value are unknown.',
+                    cleanup='retained' if staging else 'protected',
+                    blockers=() if staging else ('No verified work ownership record.',),
+                    next_action='The work owner rechecks the file identity and writer lease before removal.' if staging else
+                    'Preserve for explicit ownership review before retirement.',
+                )
+                continue
+            budget.check()
+            record = None
+            failure = None
+            busy = False
+            try:
+                record = self._read(path, read_metadata=lambda control: budget.read_bytes(control, max_bytes=_MAX_CONTROL_BYTES))
+                busy = (exclusive_lock_held(path / '.lease.lock')
+                        or exclusive_lock_held(path / '.owner.lock'))
+            except (OSError, WorkError) as exc:
+                failure = str(exc)[:4096]
+            released = record is not None and record['state'] == 'ready'
+            yield ArtifactObservation(
+                path=str(path), owner='work', purpose='Temporary operation files',
+                role=record['state'] if record is not None else 'unknown', identity=path.name,
+                version=str(_WORK_SCHEMA_VERSION) if record is not None else None,
+                compatibility='supported' if record is not None else 'unknown',
+                compatibility_reason=failure or 'Current work ownership metadata; payload contents are not inspected.',
+                verification=ArtifactVerification() if record is None else ArtifactVerification.metadata(
+                    'Existing work record ownership, state and observed lease availability.'),
+                retention_reason=record['reason'][:4096] if record is not None else 'Ownership is unreadable.',
+                cleanup='protected' if failure or not released else 'deferred' if busy else 'eligible',
+                blockers=(failure,) if failure else ('A process still holds the work lease.',) if busy else (),
+                next_action='The work collector rechecks identity and obtains its exclusive lease before removal.'
+                if released else 'Keep until the owning operation releases this dependency.',
+            )
 
     @contextlib.contextmanager
     def pin(self, kind: str, work_id: str, *, reason: str, exclusive: bool = False,

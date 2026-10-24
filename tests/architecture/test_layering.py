@@ -152,7 +152,7 @@ ALLOWED: dict[str, set[str]] = {
     # Event continuity publishes its own bounded assurance provider.
     "observability": {"assurance"},
     # Read models compose persisted source state; observers never own syncing.
-    "status": {"_atomic_file", "sync", "observability"},
+    "status": {"sync", "observability"},
     # Structural atom emission: parsers hand structural units to the chunking
     # geometry that projects them into passages.
     "parsers": {"chunking"},

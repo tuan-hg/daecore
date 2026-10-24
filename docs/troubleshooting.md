@@ -319,7 +319,27 @@ ambiguous, incompatible or consent-requiring state stays blocked for the named
 command and compatible runtime. Preserve the reported files. There is no generic
 force-clear recovery command.
 
+### Understanding disk use
+
+`daecore status -v` separates file sizes from allocated disk space. Hardlinks are
+multiple names for the same file; the total counts that file once. Allocation
+shared with names outside the measured folders is reported separately. Removing
+one name may free no space, so these measurements are not cleanup savings.
+
+The daemon refreshes these bounded observations in the background. Status and
+Doctor read the saved result, show when it was measured, and disclose stale or
+incomplete coverage. Artifact details distinguish compatibility, verification,
+retention and cleanup blockers. Missing evidence remains unknown.
+
 ## Restoring from a checkpoint
+
+Run `daecore status -v` to inspect retained recovery artifacts, their declared
+versions, what was checked, and why cleanup is blocked. `status --json` includes
+the full bounded inventory; Doctor uses the same dated observations. A supported
+manifest is not proof that a checkpoint can restore today's installation. Unknown
+or incompatible artifacts remain visible and protected for review. Restore with
+no argument offers only authenticated checkpoints with supported declarations;
+the restore preview still verifies the complete checkpoint before approval.
 
 Use `daecore memory backup CHECKPOINT_DIR` to create an authenticated,
 installation-bound checkpoint. The receipt identifies its contents. It excludes

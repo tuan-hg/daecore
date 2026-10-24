@@ -25,12 +25,10 @@ from daecore.backup.checkpoint.contracts import (
     CheckpointInventoryEntry,
     CheckpointResult,
     CheckpointTrigger,
-    UnsupportedCheckpointFormat,
     canonical_json_bytes,
     digest_json,
     format_timestamp,
     manifest_authentication,
-    parse_timestamp,
     require_aware,
     retained_checkpoint_ids,
 )
@@ -50,6 +48,7 @@ from daecore.time_utils import utc_now
 from daecore.work import WorkArea, WorkError, WorkResult
 
 from . import inspection
+from . import inventory as checkpoint_inventory
 from .verify import (
     CheckpointInUse,
     _verify_checkpoint,
@@ -148,30 +147,6 @@ def _checkpoint_id(trigger: CheckpointTrigger, created_at: datetime, source_dige
         CheckpointTrigger.PRE_MUTATION: "p",
     }[trigger]
     return f"cp-{compact}-{source_digest[:12]}-{suffix}"
-
-
-def _checkpoint_declares_current_schemas(path: Path) -> bool:
-    """Whether this runtime can attempt the checkpoint's encrypted stores.
-
-    The managed interval protects ordinary checkpoint work. It must not keep
-    the only restore point on a schema the running code deliberately refuses
-    to open after an upgrade. This is a cheap manifest decision; full content
-    and restore verification remain owned by the checkpoint verifier.
-    """
-    from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
-    from daecore.storage.encrypted_meta_schema import ENCRYPTED_META_SCHEMA_VERSION
-
-    manifest, _digest = load_manifest(path)
-    canonical = manifest["canonical"]
-    meta = canonical["meta"]
-    if meta["included"] and meta["schema_version"] != str(
-        ENCRYPTED_META_SCHEMA_VERSION
-    ):
-        return False
-    return all(
-        project["schema_version"] == str(ENCRYPTED_SCHEMA_VERSION)
-        for project in canonical["projects"]
-    )
 
 
 def _refuse_existing_entry(target: Path) -> None:
@@ -277,18 +252,9 @@ class CanonicalCheckpointEngine:
             raise CheckpointError(f'checkpoint source capture failed: {exc}') from exc
 
     def _managed_boundary(self) -> tuple[tuple[int, int], ...] | None:
-        """Bind the owned ring, including parents below an implicitly chosen home."""
-        paths = (self.home / 'recovery', self.managed_root) if self._default_managed_root else (self.managed_root,)
-        identities = []
-        for path in paths:
-            try:
-                info = path.lstat()
-            except FileNotFoundError:
-                return None
-            if file_probe.path_is_symlink(path) or getattr(info, 'st_file_attributes', 0) & 0x400 or not file_probe.path_is_dir(path):
-                raise CheckpointError('managed checkpoint boundary is linked or not a directory')
-            identities.append((info.st_dev, info.st_ino))
-        return tuple(identities)
+        return checkpoint_inventory.boundary(
+            self.managed_root, home=self.home if self._default_managed_root else None,
+        )
 
     def refresh_applicability(self) -> bool:
         """Set the durable one-way latch after first restorable state appears."""
@@ -637,6 +603,7 @@ class CanonicalCheckpointEngine:
                 return CheckpointResult(
                     path=target,
                     checkpoint_id=resolved_id,
+                    created_at=_manifest['created_at'],
                     manifest_digest=manifest_digest,
                     source_digest=source.source_digest,
                     meta_included=source.meta is not None,
@@ -684,81 +651,22 @@ class CanonicalCheckpointEngine:
                 assert result is not None
                 return result
 
+    def artifact_census(self, *, seconds: float = _CLEANUP_SECONDS,
+                        max_entries: int | None = None) -> checkpoint_inventory.CheckpointCensus:
+        """One read-only inventory for operation owners and informational views."""
+        return checkpoint_inventory.read_managed(
+            self.managed_root, self.master_key,
+            home=self.home if self._default_managed_root else None,
+            seconds=seconds, max_entries=_MAX_CHECKPOINT_CENSUS if max_entries is None else max_entries,
+        )
+
     def managed_inventory(self) -> tuple[CheckpointInventoryEntry, ...]:
-        """Return every sealed checkpoint in the managed ring; ignore unknown files."""
-        entries, outcomes = self._managed_inventory()
-        incomplete = [item.reason for item in outcomes if item.status in {'failed', 'deferred'}]
+        """The complete authenticated ring required by existing operation owners."""
+        census = self.artifact_census()
+        incomplete = [item.reason for item in census.outcomes if item.status in {'failed', 'deferred'}]
         if incomplete:
             raise CheckpointError('managed checkpoint inventory is incomplete: ' + '; '.join(incomplete))
-        return entries
-
-    def managed_census(self) -> tuple[tuple[CheckpointInventoryEntry, ...], tuple[str, ...]]:
-        """The managed checkpoints that could be read, newest first, and why any
-        others could not. Each entry authenticated on its own, so a damaged
-        checkpoint never hides the rest; restore still verifies the one picked."""
-        entries, outcomes = self._managed_inventory()
-        return entries, tuple(
-            item.reason if item.path == self.managed_root else f'{item.path.name}: {item.reason}'
-            for item in outcomes if item.status in {'failed', 'deferred'})
-
-    def _managed_inventory(self) -> tuple[tuple[CheckpointInventoryEntry, ...], tuple[WorkResult, ...]]:
-        """Keep retention evidence separate from excluded or unreadable artifacts."""
-        entries: list[CheckpointInventoryEntry] = []
-        outcomes = []
-        deadline = time.monotonic() + _CLEANUP_SECONDS
-        try:
-            if self._managed_boundary() is None:
-                return (), ()
-            candidates = []
-            with os.scandir(self.managed_root) as children:
-                for count, child in enumerate(children):
-                    if count >= _MAX_CHECKPOINT_CENSUS or time.monotonic() >= deadline:
-                        outcomes.append(WorkResult(self.managed_root, 'deferred', 'checkpoint inventory budget exhausted'))
-                        break
-                    candidates.append(self.managed_root / child.name)
-        except FileNotFoundError:
-            return (), ()
-        except (OSError, CheckpointError) as exc:
-            return (), (WorkResult(self.managed_root, 'failed', str(exc)),)
-        for candidate in sorted(candidates):
-            if time.monotonic() >= deadline:
-                outcomes.append(WorkResult(self.managed_root, 'deferred', 'checkpoint inventory budget exhausted'))
-                break
-            if candidate.name.startswith('.'):
-                continue
-            try:
-                info = candidate.lstat()
-                if file_probe.path_is_symlink(candidate) or getattr(info, 'st_file_attributes', 0) & 0x400 or not file_probe.path_is_dir(candidate):
-                    continue
-                if not file_probe.path_is_file(candidate / MANIFEST_NAME):
-                    continue
-                manifest, manifest_digest = load_manifest(candidate)
-                from .verify import authenticate_manifest
-
-                authenticate_manifest(manifest, self.master_key)
-                if (manifest['trigger'] not in {CheckpointTrigger.MANAGED.value, CheckpointTrigger.PRE_MUTATION.value}
-                        or candidate.name != manifest['checkpoint_id']):
-                    outcomes.append(WorkResult(candidate, 'retained', 'checkpoint does not belong to the managed ring'))
-                    continue
-                entries.append(
-                    CheckpointInventoryEntry(
-                        checkpoint_id=str(manifest['checkpoint_id']),
-                        path=candidate,
-                        created_at=parse_timestamp(manifest['created_at'], field='created_at'),
-                        manifest_digest=manifest_digest,
-                        source_digest=str(manifest['source_digest']),
-                        expires_at=(None if manifest['expires_at'] is None else
-                                    parse_timestamp(manifest['expires_at'], field='expires_at')),
-                    )
-                )
-            except UnsupportedCheckpointFormat as exc:
-                outcomes.append(WorkResult(candidate, 'retained', str(exc)))
-            except FileNotFoundError:
-                outcomes.append(WorkResult(candidate, 'absent', 'checkpoint was already removed'))
-            except (OSError, CheckpointError, ValueError) as exc:
-                outcomes.append(WorkResult(candidate, 'failed', str(exc)))
-        return (tuple(sorted(entries, key=lambda item: (item.created_at, item.checkpoint_id), reverse=True)),
-                tuple(outcomes))
+        return census.entries
 
     def _prune_managed(self, *, now: datetime) -> tuple[WorkResult, ...]:
         """Release eligible artifacts; interrupted deletion stays retryable work."""
@@ -775,7 +683,8 @@ class CanonicalCheckpointEngine:
             boundary = self._managed_boundary()
         except (OSError, CheckpointError) as exc:
             return (WorkResult(self.managed_root, 'failed', str(exc)),)
-        inventory, outcomes = self._managed_inventory()
+        census = self.artifact_census()
+        inventory, outcomes = census.entries, census.outcomes
         # Adding checkpoints can displace a retained choice, but cannot make an
         # already excluded entry necessary. A partial census therefore permits
         # removing its excluded entries while keeping every uncertain artifact.
@@ -819,7 +728,7 @@ class CanonicalCheckpointEngine:
         inventory = self.managed_inventory()
         newest = inventory[0] if inventory else None
         if newest is None or (
-            newest.path is not None and not _checkpoint_declares_current_schemas(newest.path)
+            newest.path is not None and not checkpoint_inventory.declares_current_schemas(newest.path)
         ):
             return True
         return (
@@ -935,6 +844,7 @@ class CanonicalCheckpointEngine:
                     return CheckpointResult(
                         path=target,
                         checkpoint_id=checkpoint_id,
+                        created_at=manifest['created_at'],
                         manifest_digest=digest,
                         source_digest=str(manifest["source_digest"]),
                         meta_included=bool(manifest["canonical"]["meta"]["included"]),

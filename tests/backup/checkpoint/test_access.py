@@ -272,10 +272,11 @@ def test_census_keeps_readable_checkpoints_beside_a_damaged_manifest(tmp_path):
     write_empty_managed_checkpoint(broken, 'cp-broken', now, 'f' * 64, master_key=engine.master_key)
     (broken / 'manifest.json').write_bytes(b'not a checkpoint manifest')
 
-    entries, unreadable = engine.managed_census()
+    census = engine.artifact_census()
 
-    assert [entry.checkpoint_id for entry in entries] == ['cp-good']
-    assert len(unreadable) == 1 and unreadable[0].startswith('cp-broken: ')
+    assert [entry.checkpoint_id for entry in census.entries] == ['cp-good']
+    assert {Path(item.path).name for item in census.artifacts} == {'cp-good', 'cp-broken'}
+    assert len(census.outcomes) == 1 and census.outcomes[0].path.name == 'cp-broken'
     with pytest.raises(CheckpointError, match='incomplete'):
         engine.managed_inventory()
 

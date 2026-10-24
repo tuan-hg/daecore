@@ -47,6 +47,7 @@ MODEL_CACHE_GRACE_SECONDS = 7 * 86400.0
 _ADDRESSED_BUNDLE_RE = re.compile(r"^[0-9a-f]{12}-[0-9a-f]{12}(?:-private)?$")
 
 _CACHE_THREAD_LOCK = threading.Lock()
+_UNREAD_METADATA = object()
 
 # The selected and rollback runtimes, whose leases collection must honour.
 # Runtime custody owns that answer, so callers pass its reader in; an
@@ -296,7 +297,7 @@ def _absolute_bundle(relative: str) -> Path:
     return resolved
 
 
-def _bundle_record(path: Path) -> BundleRecord | None:
+def _bundle_record(path: Path, *, metadata=_UNREAD_METADATA) -> BundleRecord | None:
     from daecore.inference.model.assets import (
         BUNDLE_SENTINEL,
         BUNDLE_SENTINEL_SCHEMA,
@@ -312,7 +313,8 @@ def _bundle_record(path: Path) -> BundleRecord | None:
     if len(relative.parts) != 2:
         return None
     try:
-        payload = json.loads((resolved / BUNDLE_SENTINEL).read_text(encoding="utf-8"))
+        payload = (json.loads((resolved / BUNDLE_SENTINEL).read_text(encoding="utf-8"))
+                   if metadata is _UNREAD_METADATA else metadata)
     except (OSError, ValueError):
         return None
     if not isinstance(payload, dict):
@@ -435,10 +437,10 @@ def _protected_runtime_paths(runtime_targets: RuntimeTargets) -> tuple[Path, ...
 
 
 def _parse_lease(
-    path: Path,
+    path: Path, *, metadata=_UNREAD_METADATA,
 ) -> tuple[Path, tuple[tuple[Path, str], ...]] | None:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload = json.loads(path.read_text(encoding="utf-8")) if metadata is _UNREAD_METADATA else metadata
     except (OSError, ValueError):
         return None
     material = _verify_self_seal(payload)
@@ -818,6 +820,69 @@ def inspect_model_cache(
 ) -> CacheInventory:
     """Read-only cache accounting; hashes no model payloads."""
     return _inventory(time.time() if now is None else now, grace_seconds, runtime_targets)
+
+
+def observe_model_artifacts(budget):
+    """Bounded metadata evidence; no payload hashes, lock creation or collection."""
+    from daecore.artifact_observation import ArtifactObservation, ArtifactVerification
+    from daecore.inference.model.assets import BUNDLE_SENTINEL
+
+    leases: dict[Path, list[tuple[str, str]]] = {}
+    for lease_path in budget.children(models_home() / 'leases'):
+        if lease_path.suffix != '.json':
+            continue
+        try:
+            parsed = _parse_lease(lease_path, metadata=budget.read_json(lease_path))
+            if parsed is None:
+                raise ValueError('model lease metadata is invalid')
+            runtime, bundles = parsed
+            for bundle, digest in bundles:
+                leases.setdefault(bundle, []).append((str(runtime), digest))
+        except (OSError, ValueError, TypeError, RecursionError) as exc:
+            budget.note(f'{lease_path}: {exc}')
+    for bundle in budget.children(models_home() / 'managed'):
+        for path in budget.children(bundle):
+            budget.check()
+            record = None
+            error = None
+            try:
+                info = path.lstat()
+                if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                    raise ValueError('model bundle is linked or not a directory')
+                record = _bundle_record(path, metadata=budget.read_json(path / BUNDLE_SENTINEL))
+                if record is None:
+                    raise ValueError('model bundle metadata is incomplete or unsupported')
+            except (OSError, ValueError, TypeError, RecursionError) as exc:
+                error = str(exc)[:4096]
+            owners = leases.get(path.absolute(), ())
+            matches = tuple(runtime for runtime, digest in owners
+                            if record is not None and digest == record.manifest_sha256)
+            mismatch = bool(owners) and len(matches) != len(owners)
+            yield ArtifactObservation(
+                path=str(path.absolute()), owner='models', purpose='Model serving bundle',
+                role='leased_model' if matches else 'retained_model',
+                identity=record.manifest_sha256 if record is not None else str(path.absolute()),
+                version=record.revision if record is not None else None,
+                compatibility='supported' if record is not None else 'unknown',
+                compatibility_reason='Current bundle metadata is supported; model execution is not checked here.'
+                if record is not None else error,
+                verification=ArtifactVerification.metadata('Bundle manifest structure and recorded runtime lease identities.')
+                if record is not None else ArtifactVerification(),
+                retention_reason=('Recorded model leases: ' + '; '.join(matches))[:4096] if matches else
+                'The model owner must recheck runtime leases, age and active preparation before removal.',
+                cleanup='protected' if matches or error or mismatch else 'unknown',
+                blockers=(error,) if error else ('A runtime lease names different bundle bytes.',) if mismatch else (),
+                next_action='Keep while a recorded environment needs these bytes; collection revalidates all dependencies.',
+            )
+    for name, purpose in (('blobs', 'Model download and repair cache'), ('staging', 'Unfinished model preparation')):
+        path = models_home() / name
+        if file_probe.path_exists(path):
+            yield ArtifactObservation(
+                path=str(path.absolute()), owner='models', purpose=purpose, role='cache' if name == 'blobs' else 'staging',
+                identity=str(path.absolute()), compatibility_reason='Individual cached artifacts have not been verified.',
+                retention_reason='The model owner retains references and in-use preparation before collection.',
+                cleanup='retained', next_action='Model maintenance rechecks ownership before collecting optional files.',
+            )
 
 
 def _safe_tree_remove(path: Path, *, allowed_root: Path) -> int:
@@ -1246,6 +1311,7 @@ __all__ = [
     "MODEL_CACHE_GRACE_SECONDS",
     "collect_model_cache",
     "inspect_model_cache",
+    "observe_model_artifacts",
     "record_runtime_bundle",
     "record_runtime_lease",
     "release_runtime_bundle_family",

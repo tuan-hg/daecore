@@ -130,6 +130,75 @@ def lease_runtime_targets() -> tuple[Path, ...]:
     )
 
 
+def observe_runtime_artifacts(home_dir: Path, budget, *, recorded_roles=None):
+    """Describe retained directories without executing them or proving recovery."""
+    import stat
+    from email.parser import Parser
+
+    from daecore.artifact_observation import ArtifactObservation, ArtifactVerification
+
+    root = home_dir / 'runtime'
+    try:
+        budget.require_directory(root)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        budget.note(str(exc))
+        return
+    targets = {}
+    for name, role in (('current', 'active_runtime'), ('current.rollback', 'rollback_runtime')):
+        pointer = root / name
+        target = identity.read_runtime_pointer(pointer, max_bytes=4096)
+        if target is not None and target.absolute().parent == root.absolute():
+            targets.setdefault(str(target.absolute()), role)
+        elif target is not None or file_probe.path_exists(pointer):
+            budget.note(f'{pointer}: runtime selection is unreadable or outside the managed root')
+    for path in budget.children(root):
+        if not path.name.startswith('daecore-'):
+            continue
+        budget.check()
+        role = targets.get(str(path.absolute()), (recorded_roles or {}).get(str(path.absolute()), 'retained_runtime'))
+        versions = []
+        failure = None
+        try:
+            info = path.lstat()
+            if not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
+                raise ValueError('runtime directory is linked or unavailable')
+            sites = [path / 'Lib' / 'site-packages']
+            for base in ('lib', 'lib64'):
+                sites.extend(child / 'site-packages' for child in budget.children(path / base)
+                             if child.name.startswith('python'))
+            for site in sites:
+                for metadata in budget.children(site):
+                    if not (metadata.name.startswith('daecore-') and metadata.name.endswith('.dist-info')):
+                        continue
+                    metadata_info = metadata.lstat()
+                    if not stat.S_ISDIR(metadata_info.st_mode) or getattr(metadata_info, 'st_file_attributes', 0) & 0x400:
+                        raise ValueError('distribution metadata directory is linked')
+                    text = budget.read_bytes(metadata / 'METADATA').decode('utf-8')
+                    version = Parser().parsestr(text, headersonly=True).get('Version')
+                    if not version or len(version) > 256:
+                        raise ValueError('distribution version is missing or oversized')
+                    versions.append(version)
+            if len(versions) != 1:
+                raise ValueError('exactly one package version could not be established')
+        except (OSError, ValueError, UnicodeError) as exc:
+            failure = str(exc)[:4096]
+        selected = role in {'active_runtime', 'rollback_runtime'}
+        yield ArtifactObservation(
+            path=str(path.absolute()), owner='runtimes', purpose='Executable environment', role=role,
+            identity=str(path.absolute()), version=versions[0] if not failure and len(versions) == 1 else None,
+            compatibility_reason=failure or 'Package version metadata only; compatibility with current data is unverified.',
+            verification=ArtifactVerification() if failure else ArtifactVerification.metadata(
+                'Recorded selection and one declared package version; no code was executed.'),
+            retention_reason='Selected by the active runtime or transaction rollback pointer.' if selected else
+            'Retained environment; process use and recovery dependencies must be checked by the runtime owner.',
+            cleanup='protected' if selected or failure else 'retained',
+            blockers=(failure,) if failure else (),
+            next_action='Keep selected and in-use environments; the update owner revalidates retirement.',
+        )
+
+
 def is_managed_runtime(target: Path, *, runtime_root: Path | None = None) -> bool:
     """The relay's intact predicate, anchored to this installation's runtime root."""
     root = home() / "runtime" if runtime_root is None else runtime_root
@@ -431,6 +500,7 @@ __all__ = [
     "RuntimeHealth",
     "current_target",
     "pointer_target",
+    "observe_runtime_artifacts",
     "is_managed_runtime",
     "find_repair_target",
     "health",

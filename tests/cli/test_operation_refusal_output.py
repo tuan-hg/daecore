@@ -163,7 +163,7 @@ def test_busy_doctor_json_keeps_the_interrupted_scan_shape(
     payload = json.loads(captured.out)
     assert raised.value.code == 1
     assert captured.err == ""
-    assert payload["schema_version"] == 8
+    assert payload["schema_version"] == 9
     assert "tier" not in payload
     assert payload["completed"] is False
     assert payload["blocker"] == {

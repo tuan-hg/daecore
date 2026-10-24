@@ -626,7 +626,7 @@ def _forget_secret(host: str, port: int) -> None:
     _SECRET_CACHE.pop((host, port), None)
 
 
-def read_runtime_pointer(link: Path) -> Path | None:
+def read_runtime_pointer(link: Path, *, max_bytes: int | None = None) -> Path | None:
     """Read ``runtime/current``: a symlink (POSIX) or a UTF-8 text marker (Windows).
 
     A broken symlink still yields its dead target so a caller can classify the
@@ -636,10 +636,20 @@ def read_runtime_pointer(link: Path) -> Path | None:
     """
     try:
         if file_probe.path_is_symlink(link):
-            target = Path(os.readlink(link))
+            value = os.readlink(link)
+            if max_bytes is not None and len(value.encode('utf-8')) > max_bytes:
+                return None
+            target = Path(value)
             return target if target.is_absolute() else link.parent / target
         if file_probe.path_is_file(link):
-            text = link.read_text(encoding="utf-8").strip()
+            if max_bytes is None:
+                text = link.read_text(encoding="utf-8").strip()
+            else:
+                with link.open('rb') as handle:
+                    raw = handle.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    return None
+                text = raw.decode('utf-8').strip()
             target = Path(text) if text else None
             return target if target is not None and target.is_absolute() else None
     except (OSError, ValueError):

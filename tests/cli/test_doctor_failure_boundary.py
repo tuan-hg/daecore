@@ -24,7 +24,7 @@ def test_failure_keeps_the_interrupted_scan_shape(monkeypatch, capsys) -> None:
 
     assert code == exit_codes.FAILED
     assert payload["error"] == "proof failed"
-    assert payload["schema_version"] == 8
+    assert payload["schema_version"] == 9
     assert "tier" not in payload
     assert payload["completed"] is False
     assert payload["scan"] == {

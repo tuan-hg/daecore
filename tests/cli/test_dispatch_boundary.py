@@ -167,17 +167,17 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
     with lease:
         busy, payload = invoke('remember', 'never admitted')
         assert busy.returncode != 0 and payload['retryable'] is True
-        assert (payload['code'], payload['schema_version']) == ('operation.admission_busy', 3)
+        assert (payload['code'], payload['schema_version']) == ('operation.admission_busy', 4)
     # Neither refusal is allowed to reach the erasure or memory writer.
     assert not (crash_home / 'erasure.enc').exists()
     assert not (crash_home / 'projects').exists()
 
 
 @pytest.mark.parametrize(('route', 'version'), [
-    ('add', 1), ('remember', 3), ('forget', 3),
-    ('memory reclassify', 2), ('memory revert', 1), ('status', 14), ('sources', 4), ('sync', 3),
-    ('remove', 2), ('doctor', 8), ('search', 8), ('memory backup', 2),
-    ('memory restore', 4), ('relocate', 1), ('memory send', 1), ('memory receive', 1),
+    ('add', 1), ('remember', 4), ('forget', 3),
+    ('memory reclassify', 2), ('memory revert', 1), ('status', 15), ('sources', 4), ('sync', 3),
+    ('remove', 2), ('doctor', 9), ('search', 9), ('memory backup', 3),
+    ('memory restore', 5), ('relocate', 1), ('memory send', 1), ('memory receive', 1),
 ])
 @pytest.mark.parametrize('failure', [RuntimeError('preflight failed'), KeyboardInterrupt()])
 def test_every_machine_surface_keeps_its_schema_before_admission(
@@ -270,7 +270,7 @@ def test_a_custody_handler_crash_does_not_invent_no_change(crash_home, monkeypat
                           monkeypatch, command='memory')
     assert code == 1
     payload = json.loads(capsys.readouterr().out)
-    assert payload == {'schema_version': 2, 'ok': False, 'code': 'command_failed',
+    assert payload == {'schema_version': 3, 'ok': False, 'code': 'command_failed',
                        'error': 'custody outcome needs inspection', 'outcome_unknown': True}
 
 

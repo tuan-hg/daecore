@@ -6,8 +6,9 @@ from pathlib import Path
 from typing import Any
 
 from daecore import exception_text, file_probe
+from daecore.artifact_observation import ARTIFACT_TIMES
 
-STATUS_SCHEMA_VERSION = 14
+STATUS_SCHEMA_VERSION = 15
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
@@ -30,6 +31,7 @@ STATUS_TIMES = (
     ('maintenance', 'frozen_at'), ('inventory', '*', 'observed_at'),
     ('operations', 'recent', '[]', 'recorded_at'), ('operations', 'last', '*', 'recorded_at'),
     ('resources', 'disk', 'observed_at'),
+    *(('resources', 'artifacts', *path) for path in ARTIFACT_TIMES),
     ('tool_usage', 'started_at'), ('tool_usage', 'observed_at'), ('tool_usage', 'recent', 'last_call', 'at'),
     *(('live_updates', *path) for path in LIVE_UPDATE_TIMES),
 )
@@ -225,8 +227,8 @@ def build_status_snapshot(
     from daecore.enablement import status as lifecycle_status
     from daecore.observability.operation_status import read_operation_status
     from daecore.observability.usage import read_usage
+    from daecore.resources import process_memory, read_resources
     from daecore.status.inventory import read_inventory
-    from daecore.status.resources import process_memory, read_resources
     from daecore.time_utils import utc_now
 
     try:

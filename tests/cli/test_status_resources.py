@@ -153,7 +153,7 @@ def test_verbose_disk_note_names_only_folders_counted_on_their_own(roots, expect
     assert f'{expected} — shared files counted once' in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(('state', 'stored'), [('available', '2 KiB'), ('partial', 'at least 2 KiB (incomplete)')])
+@pytest.mark.parametrize(('state', 'stored'), [('available', '2 KiB unique file bytes'), ('partial', 'at least 2 KiB unique file bytes (incomplete)')])
 def test_verbose_disk_and_tool_use_each_open_with_a_bold_total(monkeypatch, state, stored):
     monkeypatch.delenv('NO_COLOR', raising=False)
     monkeypatch.setenv('FORCE_COLOR', '1')

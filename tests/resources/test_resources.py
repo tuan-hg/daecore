@@ -8,8 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore import resources
+from daecore.backup.checkpoint.inventory import observe_managed
 from daecore.config import UpdatesConfig
-from daecore.status import resources
+from daecore.daemon import resource_observation
+from daecore.storage.index.pointer import index_file_family
 from tests._helpers.scheduler import recorded_task
 
 
@@ -20,7 +23,7 @@ def test_disk_counts_hardlinks_and_overlapping_roots_once(tmp_path):
     (model / 'weights').write_bytes(b'x' * 10)
     os.link(model / 'weights', model / 'alias')
     (home / 'state').write_bytes(b'abc')
-    result = resources.measure_disk((('Models', model), ('Installation', home)))
+    result, _ = resources.measure_resources((('Models', model), ('Installation', home)))
     assert result['state'] == 'available'
     assert result['unique_file_bytes'] == 13
     assert result['categories'] == {'Models': 10, 'Logs and state': 3}
@@ -30,19 +33,18 @@ def test_disk_counts_hardlinks_and_overlapping_roots_once(tmp_path):
 def test_budget_exhaustion_is_partial_and_does_not_visit_the_remaining_tree(tmp_path, monkeypatch):
     (tmp_path / 'large').mkdir()
     (tmp_path / 'large' / 'file').write_bytes(b'abc')
-    monkeypatch.setattr(resources, '_MAX_ENTRIES', 1)
-    result = resources.measure_disk((('Models', tmp_path),))
+    result, _ = resources.measure_resources((('Models', tmp_path),), max_entries=1)
     assert result['state'] == 'partial' and result['issues'] == ['measurement budget exhausted']
     assert result['entries'] == 1
 
 
 def test_resource_read_is_bounded_and_never_refreshes(tmp_path, monkeypatch):
-    monkeypatch.setattr(resources, 'measure_disk', lambda _: (_ for _ in ()).throw(AssertionError('foreground walk')))
+    monkeypatch.setattr(resources, 'measure_resources', lambda _: (_ for _ in ()).throw(AssertionError('foreground walk')))
     assert resources.read_resources(tmp_path)['disk']['state'] == 'unavailable'
     assert not list(tmp_path.iterdir())
     path = tmp_path / resources.FILENAME
-    path.write_bytes(b'x' * 16385)
-    assert 'oversized' in resources.read_resources(tmp_path)['disk']['detail']
+    path.write_bytes(b'x' * (resources.MAX_RESOURCE_BYTES + 1))
+    assert 'byte limit' in resources.read_resources(tmp_path)['disk']['detail']
     path.write_text(json.dumps({'schema': 1, 'hardware': [], 'disk': {
         'state': 'available', 'unique_file_bytes': 100, 'categories': {'Models': 12},
     }}))
@@ -56,7 +58,10 @@ def test_malformed_but_small_cache_does_not_prevent_other_status_sections(tmp_pa
     from daecore.cli.commands.status import render_status
     from tests._helpers.status import status_snapshot
 
-    value = {'schema': 1, 'hardware': [], 'disk': resources.measure_disk(())}
+    disk, _ = resources.measure_resources(())
+    value = {'schema': 2, 'hardware': [], 'disk': disk, 'artifacts': {
+        'state': 'available', 'observed_at': disk['observed_at'], 'items': [], 'issues': [],
+    }}
     if damage == 'duration':
         value['disk']['duration_ms'] = 10**400
     elif damage == 'bytes':
@@ -88,14 +93,13 @@ def test_external_index_census_includes_sidecars_shared_payloads_and_quarantine(
     roots.mkdir()
     (roots / 'reader').write_bytes(b'abc')
     (index.parent / 'unrelated').write_bytes(b'x' * 500)
-    result = resources.measure_disk((), index_base=index)
+    result, _ = resources.measure_resources((), index_family=index_file_family(index))
     assert result['state'] == 'available' and result['unique_file_bytes'] == 103
     assert result['categories'] == {'Indexes': 103}
     (index.parent / 'custom.db.unknown').write_bytes(b'x' * 100)
-    result = resources.measure_disk((), index_base=index)
+    result, _ = resources.measure_resources((), index_family=index_file_family(index))
     assert result['state'] == 'partial' and result['unique_file_bytes'] == 103
-    monkeypatch.setattr(resources, '_MAX_ENTRIES', 2)
-    assert 'measurement budget exhausted' in resources.measure_disk((), index_base=index)['issues']
+    assert 'measurement budget exhausted' in resources.measure_resources((), index_family=index_file_family(index), max_entries=2)[0]['issues']
 
 
 def test_current_process_memory_and_recycled_pid_are_distinct():
@@ -117,7 +121,7 @@ def test_scheduler_publishes_one_small_observation_without_touching_source_files
     before = tmp_path / 'preserve'
     before.write_bytes(b'original')
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'], initiator=Initiator.SCHEDULER):
-        resources.refresh_resources(SimpleNamespace(index_path=tmp_path / 'index.db'))
+        resource_observation.refresh_resources(SimpleNamespace(index_path=tmp_path / 'index.db'), checkpoint_observer=observe_managed)
     result = resources.read_resources(tmp_path)
     assert result['hardware'] == ['System: fixture']
     assert result['disk']['state'] == 'available'
@@ -146,7 +150,7 @@ def test_resource_refresh_normalizes_external_index_paths(tmp_path, monkeypatch,
     if not absolute:
         index = index.relative_to(tmp_path)
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'], initiator=Initiator.SCHEDULER):
-        resources.refresh_resources(SimpleNamespace(index_path=index))
+        resource_observation.refresh_resources(SimpleNamespace(index_path=index), checkpoint_observer=observe_managed)
     result = resources.read_resources(owner_home)
     assert result['disk']['state'] == 'available'
     assert result['disk']['categories']['Indexes'] == 123
@@ -171,7 +175,7 @@ def test_resource_work_starts_off_the_readiness_thread_and_retries_failure(tmp_p
         threads.append(result)
         return result
 
-    def measure(_config):
+    def measure(_config, **_kwargs):
         context = current_operation_context()
         observations.append((threading.get_ident(), context.descriptor.operation_type))
         entered.set()
@@ -179,7 +183,7 @@ def test_resource_work_starts_off_the_readiness_thread_and_retries_failure(tmp_p
         raise OSError('measurement unavailable')
 
     monkeypatch.setattr(threading, 'Thread', thread)
-    monkeypatch.setattr(resources, 'refresh_resources', measure)
+    monkeypatch.setattr(resource_observation, 'refresh_resources', measure)
     start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False)), stop_event=stop)
     try:
         assert entered.wait(5)
@@ -223,7 +227,7 @@ def test_scheduler_retries_failed_state_publication_without_restart(tmp_path, mo
 
     monkeypatch.setattr(_atomic_file, 'atomic_write_bytes', publish)
     monkeypatch.setattr(threading, 'Thread', thread)
-    monkeypatch.setattr(resources, 'refresh_resources', lambda _: observed.set())
+    monkeypatch.setattr(resource_observation, 'refresh_resources', lambda _, **_kwargs: observed.set())
     start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False)), stop_event=stop, wake_sec=1)
     try:
         assert observed.wait(5)

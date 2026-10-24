@@ -418,7 +418,7 @@ def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
     monkeypatch.setattr('daecore.daemon.update.start_release_notice_refresh', lambda: None)
-    monkeypatch.setattr('daecore.status.resources.refresh_resources', lambda _: None)
+    monkeypatch.setattr('daecore.daemon.resource_observation.refresh_resources', lambda _, **_kwargs: None)
     create_thread = threading.Thread
     threads = []
 
