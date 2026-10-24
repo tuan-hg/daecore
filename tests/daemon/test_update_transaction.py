@@ -38,7 +38,7 @@ def test_worker_keeps_the_forwarded_terminal_encoding(installation, monkeypatch,
                           env=kwargs['env'], capture_output=True, check=True)
         samples.append(sample.stdout)
         return SimpleNamespace(returncode=1)  # only exercise the actual launch boundary
-    monkeypatch.setattr(transaction.subprocess, 'run', child)
+    monkeypatch.setattr(subprocess, 'run', child)
     output = io.TextIOWrapper(io.BytesIO(), encoding=encoding)
     monkeypatch.setattr(sys, 'stdout', output)
     with acquire_held_lock(update_lock_path(installation.home)) as lock:
@@ -62,6 +62,11 @@ def installation(tmp_path, monkeypatch):
     old = home / "runtime" / "daecore-0.2.0-old"
     candidate.mkdir(parents=True)
     old.mkdir()
+    from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
+
+    enroll_runtime(candidate)
+    enroll_runtime(old)
+    record_runtime_outcome(old, verified=True)
     monkeypatch.setattr("daecore.daemon.identity.installed_payload_sha256", lambda _: "a" * 64)
     monkeypatch.setattr(
         "daecore.daemon.identity.runtime_fingerprint_for_install", lambda _: "b" * 32
@@ -310,7 +315,7 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
 
     item = installation
     transaction._execute(item.payload, item.directory)
-    successful = [item.directory]
+    completed = [item.directory]
     orders = [json.loads((item.directory / 'result.json').read_bytes())['completed_order']]
     request = SimpleNamespace(**{name: item.payload[name] for name in (
         'candidate_version', 'predecessor_exe', 'requested_mode', 'requested_source',
@@ -328,21 +333,28 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
 
     with monkeypatch.context() as steady:
         steady.setattr(transaction.os, 'scandir', no_rescan)
-        for _ in range(6):
+        for index in range(6):
             journal_id = transaction.prepare_request(request, item.candidate)
             payload, directory = transaction._read_request(journal_id)
-            transaction._execute(payload, directory)
+            rollback = index % 2 == 0
+            with monkeypatch.context() as attempt:
+                if rollback:
+                    def refuse(*_args, **_kwargs):
+                        raise RuntimeError('migration refused before reopening')
+
+                    attempt.setattr(transaction, '_converge_data', refuse)
+                transaction._execute(payload, directory)
             result = json.loads((directory / 'result.json').read_bytes())
-            assert result['status'] == 'committed'
-            successful.append(directory)
+            assert result['status'] == ('failed-restored' if rollback else 'committed')
+            completed.append(directory)
             orders.append(result['completed_order'])
     assert all(before < after for before, after in zip(orders, orders[1:], strict=False))
     if unowned_receipt:
-        (successful[0] / 'unowned.txt').write_bytes(b'preserve unknown evidence')
+        (completed[0] / 'unowned.txt').write_bytes(b'preserve unknown evidence')
     assert transaction.checkpoint_retention_blockers(item.home) == ()
-    protected = {path.name: path.read_bytes() for path in successful[0].iterdir() if path.is_file()}
+    protected = {path.name: path.read_bytes() for path in completed[0].iterdir() if path.is_file()}
     kept_bytes = {directory: {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
-                  for directory in successful[-5:]}
+                  for directory in completed[-5:]}
     for index in range(4100):
         (item.directory.parent / f'unrecognized-{index}').touch()
 
@@ -352,15 +364,15 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
 
     with acquire_held_lock(update_lock_path(item.home)):
         assert [result.status for result in collect()] == ['deferred']
-        assert all(path.is_dir() for path in successful)
+        assert all(path.is_dir() for path in completed)
     results = collect()
     assert not any(result.status == 'failed' for result in results)
-    assert all(not path.exists() for path in successful[int(unowned_receipt):-5])
+    assert all(not path.exists() for path in completed[int(unowned_receipt):-5])
     if unowned_receipt:
-        assert any(result.path == successful[0] and result.status == 'retained' for result in results)
-        assert protected == {path.name: path.read_bytes() for path in successful[0].iterdir() if path.is_file()}
+        assert any(result.path == completed[0] and result.status == 'retained' for result in results)
+        assert protected == {path.name: path.read_bytes() for path in completed[0].iterdir() if path.is_file()}
     assert kept_bytes == {directory: {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
-                          for directory in successful[-5:]}
+                          for directory in completed[-5:]}
     assert len(tuple(item.directory.parent.glob('unrecognized-*'))) == 4100
 
 
@@ -485,7 +497,9 @@ def test_receipt_replacement_after_inspection_is_preserved(installation, monkeyp
     assert (preserved / 'result.json').is_file()
 
 
-def test_preimage_cleanup_failure_keeps_a_verified_update_successful_and_retries(installation, monkeypatch):
+@pytest.mark.parametrize('rollback', [False, True], ids=['forward', 'restored'])
+@pytest.mark.parametrize('diagnostic', [False, True], ids=['receipt', 'extra-diagnostic'])
+def test_preimage_cleanup_failure_keeps_a_verified_outcome_and_retries(installation, monkeypatch, rollback, diagnostic):
     import os
     import subprocess
     import sys
@@ -494,6 +508,14 @@ def test_preimage_cleanup_failure_keeps_a_verified_update_successful_and_retries
 
     item = installation
     rename = Path.rename
+    if rollback:
+        converge = transaction._converge
+
+        def fail_after_changes(*args, **kwargs):
+            converge(*args, **kwargs)
+            raise RuntimeError('candidate validation failed')
+
+        monkeypatch.setattr(transaction, '_converge', fail_after_changes)
 
     def busy(path, target):
         if path == item.directory / 'preimage':
@@ -504,11 +526,17 @@ def test_preimage_cleanup_failure_keeps_a_verified_update_successful_and_retries
         fault.setattr(Path, 'rename', busy)
         transaction._execute(item.payload, item.directory)
     result = json.loads((item.directory / 'result.json').read_bytes())
-    assert result['status'] == 'committed'
+    assert result['status'] == ('failed-restored' if rollback else 'committed')
     assert 'cleanup is pending' in result['detail']
     assert (item.directory / 'preimage').exists()
     assert not transaction.active_path().exists()
     assert not read_maintenance_status().active
+    if diagnostic:
+        (item.directory / 'diagnostic.txt').write_text('kept for inspection')
+    transaction._write(item.directory / 'child-exit.json', {
+        'id': item.payload['id'], 'request_sha256': transaction._sha(item.payload),
+        'returncode': 1 if rollback else 0,
+    })
     child = subprocess.Popen([sys.executable, '-c', '''
 import os, sys
 from pathlib import Path
@@ -536,7 +564,9 @@ with acquire_held_lock(Path(sys.argv[1]) / 'runtime-update.lock'):
     assert not any(result.status == 'failed' for result in results)
     assert not (item.directory / 'preimage').exists()
     assert json.loads((item.directory / 'result.json').read_bytes()) == result
-    assert runtime.current_target() == item.candidate
+    assert runtime.current_target() == (item.old if rollback else item.candidate)
+    if diagnostic:
+        assert (item.directory / 'diagnostic.txt').read_text() == 'kept for inspection'
 
 
 @pytest.mark.parametrize('fault', ['none', 'nonzero', 'request', 'boolean', 'extra-field', 'null'])

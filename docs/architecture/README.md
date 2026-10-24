@@ -19,6 +19,12 @@ replacement of the managed runtime. The daemon owns the actual tools and their
 serving resources; the relay does not implement a second memory store or search
 pipeline.
 
+Launchers and the application share a standard-library-only runtime admission
+module. Each enrolled managed process holds its environment through process exit, and
+launchers pass that protection into children before Python starts. Cleanup
+can retire an environment only after those users and its recovery references
+have ended. The standalone launcher copies are generated from the same owner.
+
 An application factory receives fixed agent capabilities from its caller before
 registering the public tools and checking the public inventory. The shared
 capability value lives in `agent_use`; each application owns its argument

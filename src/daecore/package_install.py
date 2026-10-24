@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
+from daecore import runtime_use
 from daecore.relay_support.environment import child_environment
 from daecore.relay_support.startup import find_executable
 from daecore.subprocesses import failure_output, no_window_kwargs
@@ -85,8 +86,9 @@ def install_packages(python_executable: str, requirements: tuple[str, ...], *,
     with private_uv_project() as project, TemporaryFile() as transcript:
         env = {**child_environment(), 'UV_PROJECT': str(project)}
         try:
-            result = subprocess.run(
+            result = runtime_use.runtime_run(
                 command, stdout=transcript, stderr=subprocess.STDOUT,
+                runtime_roots=(Path(python_executable).parent.parent,),
                 timeout=timeout, check=False, env=env, **no_window_kwargs(),
             )
         except subprocess.TimeoutExpired as exc:

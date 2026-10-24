@@ -14,7 +14,7 @@ import uuid
 from collections.abc import Callable
 from pathlib import Path
 
-from daecore import file_probe
+from daecore import file_probe, runtime_use
 from daecore.relay_support import custody, diagnostics, protocol
 
 
@@ -863,7 +863,7 @@ class RuntimeSelection:
 
 
 def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelection:
-    """Select current, the committed update target, then newest intact runtime.
+    """Select current, the committed update target, then newest verified eligible runtime.
 
     An existing current entry, a named update target, or unreadable managed
     state commits this installation to managed code. With no such evidence,
@@ -921,7 +921,7 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
         managed = True
         problems.append(f"update-state.json: unreadable or malformed ({diagnostics.exception_reason(exc)})")
     if update_target is not None:
-        problem = runtime_target_problem(update_target, root)
+        problem = runtime_target_problem(update_target, root) or runtime_use.runtime_fallback_problem(update_target)
         if problem is None:
             return RuntimeSelection(update_target.resolve(), True)
         problems.append(f"update-state.json runtime_target: {problem}")
@@ -951,11 +951,11 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
         except OSError as exc:
             problems.append(f"runtime/{path.name}: unreadable ({diagnostics.exception_reason(exc)})")
     for _mtime, _name, target in sorted(candidates):
-        problem = runtime_target_problem(target, root)
+        problem = runtime_target_problem(target, root) or runtime_use.runtime_fallback_problem(target)
         if problem is None:
             return RuntimeSelection(target.resolve(), True)
         problems.append(f"runtime/{target.name}: {problem}")
-    problems.append("runtime/daecore-*: no intact candidate")
+    problems.append("runtime/daecore-*: no verified eligible candidate")
     return RuntimeSelection(None, True, tuple(problems), _managed_evidence_mtime(home))
 
 

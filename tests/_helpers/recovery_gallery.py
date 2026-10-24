@@ -39,12 +39,17 @@ def _write_manifest(path, manifest):
     (path / 'manifest.sha256').write_text(hashlib.sha256(body).hexdigest(), encoding='ascii')
 
 
-def _populate(home):
+def _populate(home, control):
     for suffix in ('active', 'previous'):
         runtime = home / 'runtime' / f'daecore-0.2.0-{suffix}'
         metadata = runtime / 'Lib' / 'site-packages' / 'daecore-0.2.0.dist-info'
         metadata.mkdir(parents=True)
         (metadata / 'METADATA').write_text('Name: daecore\nVersion: 0.2.0\n', encoding='utf-8')
+        if suffix == 'active':
+            from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
+
+            enroll_runtime(runtime, control_pool=control)
+            record_runtime_outcome(runtime, verified=True)
         pointer = 'current' if suffix == 'active' else 'current.rollback'
         (home / 'runtime' / pointer).write_text(str(runtime), encoding='utf-8')
     root = home / 'recovery' / 'checkpoints'
@@ -68,8 +73,9 @@ def recovery_gallery():
     """Current owner output shared by status, Doctor and restore previews."""
     gib = 1024**3
     with TemporaryDirectory(prefix='daecore-gallery-') as temporary:
-        home = Path(temporary)
-        _populate(home)
+        home = Path(temporary) / 'home'
+        control = Path(temporary) / ('DaecoreControl' if os.name == 'nt' else 'daecore-control') / 'control' / 'runtime-use'
+        _populate(home, control)
         budget = ObservationBudget()
         runtimes = tuple(observe_runtime_artifacts(home, budget))
         root = home / 'recovery' / 'checkpoints'

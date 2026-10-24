@@ -41,7 +41,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from daecore import file_probe, package_build, term
+from daecore import file_probe, package_build, runtime_use, term
 from daecore._atomic_file import atomic_copy_file
 from daecore.cli import data
 from daecore.daemon.profile_setup import reconcile_assurance_intents as _reconcile_assurance_intents
@@ -143,7 +143,7 @@ def _installed_version(venv_root: Path) -> str | None:
     the freshly installed build. Best-effort: a missing/failed interpreter only
     forfeits the version line in the summary, never fails the update."""
     try:
-        proc = subprocess.run(
+        proc = runtime_use.runtime_run(
             [str(_exe(venv_root, 'python')), '-I', '-X', 'utf8', '-c',
              'import importlib.metadata as m; print(m.version("daecore"))'],
             capture_output=True, text=True, encoding='utf-8', errors='replace',
@@ -194,7 +194,7 @@ def _templates_current(daecore_exe: str) -> bool:
     Setup's host inventory is entirely user scoped. Its check and apply use
     the target runtime with no source Python overrides or temporary project.
     """
-    proc = subprocess.run(
+    proc = runtime_use.runtime_run(
         [daecore_exe, 'setup', '--check'],
         capture_output=True, text=True,
         encoding='utf-8', errors='replace',
@@ -313,7 +313,7 @@ def _remaining_reconcile_rules(
         return None
     cmd = [new_exe, '_drift-plan']
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True,
+        proc = runtime_use.runtime_run(cmd, capture_output=True, text=True,
                               encoding='utf-8', errors='replace', cwd=cwd,
                               env=_isolated_runtime_env(_update_convergence_env()),
                               timeout=_DRIFT_PLAN_TIMEOUT_SEC, **no_window_kwargs())
@@ -436,7 +436,7 @@ def _run(
         with TemporaryFile() as transcript:
             kwargs.update(no_window_kwargs())
             kwargs.update(stdout=transcript, stderr=subprocess.STDOUT)
-            proc = subprocess.run(cmd, env=merged_env, cwd=cwd, **kwargs)
+            proc = runtime_use.runtime_run(cmd, env=merged_env, cwd=cwd, **kwargs)
             if proc.returncode != 0:
                 detail = failure_output(transcript)
                 if detail:
@@ -449,7 +449,7 @@ def _run(
         # the child exits. Automatic long-running children use quiet=True and
         # leave the outer update row as the sole loader.
         with term.suspend_live_output(stream=sys.stdout):
-            proc = subprocess.run(cmd, env=merged_env, cwd=cwd, **kwargs)
+            proc = runtime_use.runtime_run(cmd, env=merged_env, cwd=cwd, **kwargs)
     if check and proc.returncode != 0:
         raise RuntimeError(f'command failed (exit {proc.returncode}): {" ".join(cmd)}')
     return proc.returncode

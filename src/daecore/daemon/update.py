@@ -31,7 +31,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from daecore import file_probe
+from daecore import file_probe, runtime_use
 from daecore.daemon import update_state
 from daecore.daemon._version_util import parse_version_tuple
 from daecore.daemon.maintenance.events import measure_update_phases
@@ -217,7 +217,7 @@ def direct_artifact_origin(dist_name: str = 'daecore') -> str | None:
 def committed_revision(source_path: str | Path) -> str | None:
     """Return a local source tree's committed Git revision, never dirty bytes."""
     try:
-        proc = subprocess.run(
+        proc = runtime_use.runtime_run(
             [executable_path('git'), '-C', str(Path(source_path)), 'rev-parse', 'HEAD'],
             env=child_environment(), capture_output=True,
             text=True,
@@ -256,7 +256,7 @@ def _newer_committed_revision(
     if latest == installed_revision:
         return None, None
     try:
-        probe = subprocess.run(
+        probe = runtime_use.runtime_run(
             [
                 executable_path('git'), '-C', str(Path(source_path)),
                 'merge-base', '--is-ancestor', installed_revision, latest,
@@ -580,6 +580,13 @@ def install_side_by_side(
         return InstallOutcome(status='error', detail=f'runtime staging stopped: {exc}')
 
     if present and _runtime_is_complete(target_dir):
+        if not is_current:
+            from daecore.daemon.runtime import prepare_runtime_candidate
+
+            try:
+                prepare_runtime_candidate(target_dir)
+            except OSError as exc:
+                return InstallOutcome(status='error', target_dir=target_dir, detail=f'runtime staging stopped: {exc}')
         validation_error = _validation_error(target_dir, validate)
         if validation_error is not None:
             return validation_error
@@ -615,6 +622,9 @@ def install_side_by_side(
     try:
         with measure_update_phases('candidate_venv') as next_phase:
             create_fn(target_dir)
+            from daecore.daemon.runtime import enroll_runtime
+
+            enroll_runtime(target_dir)
             next_phase('candidate_install')
             pip_fn(target_dir, requirement)
     except Exception as exc:  # noqa: BLE001 - every install failure is cleaned up and reported
@@ -756,7 +766,7 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
     probe_env['DAECORE_HOME'] = str(home())
     for command, label in checks:
         try:
-            proc = subprocess.run(
+            proc = runtime_use.runtime_run(
                 command(),
                 capture_output=True,
                 text=True,
@@ -884,52 +894,10 @@ def _default_pip_install(venv_dir: Path, target_version: str) -> None:
 
 
 def remove_runtime_tree(path: Path) -> bool:
-    """Remove a runtime directory completely; True when nothing remains.
+    """Retire through the shared runtime owner, preserving live or unknown use."""
+    from daecore.daemon.switching import retire_candidate_runtime
 
-    Best-effort and never raising: read-only entries are made writable and
-    retried, and on Windows a tree whose paths exceed the classic 260-character
-    limit is retried through the extended-length prefix. A provider install
-    that fails on a long path otherwise leaves exactly those files behind as
-    residue that the next attempt trips over.
-    """
-    import shutil as _shutil
-    import stat as _stat
-
-    try:
-        if not file_probe.path_exists(path, follow_symlinks=False):
-            return True
-        if file_probe.path_is_symlink(path):
-            path.unlink()
-            return not file_probe.path_exists(path, follow_symlinks=False)
-    except OSError:
-        return False
-
-    def _writable_retry(func, failed, _exc):
-        try:
-            os.chmod(failed, _stat.S_IWRITE)
-            func(failed)
-        except OSError:
-            pass
-
-    try:
-        _shutil.rmtree(path, onexc=_writable_retry)
-    except OSError:
-        pass
-    try:
-        if not file_probe.path_exists(path, follow_symlinks=False):
-            return True
-    except OSError:
-        return False
-    if os.name == 'nt' and not str(path).startswith('\\\\?\\'):
-        extended = Path('\\\\?\\' + os.path.abspath(str(path)))
-        try:
-            _shutil.rmtree(extended, onexc=_writable_retry)
-        except OSError:
-            pass
-    try:
-        return not file_probe.path_exists(path, follow_symlinks=False)
-    except OSError:
-        return False
+    return retire_candidate_runtime(path)
 
 
 __all__ = [

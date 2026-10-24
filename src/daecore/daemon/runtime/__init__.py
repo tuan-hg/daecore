@@ -51,6 +51,11 @@ from daecore.daemon.runtime._artifacts import (
     selected_relay_source,
     uninstall_hint,
 )
+from daecore.daemon.runtime._use import (
+    enroll_runtime,
+    prepare_runtime_candidate,
+    record_runtime_outcome,
+)
 from daecore.paths import home
 from daecore.relay_support import identity
 from daecore.work import replace_file, sync_parent
@@ -185,6 +190,17 @@ def observe_runtime_artifacts(home_dir: Path, budget, *, recorded_roles=None):
         except (OSError, ValueError, UnicodeError) as exc:
             failure = str(exc)[:4096]
         selected = role in {'active_runtime', 'rollback_runtime'}
+        from daecore import runtime_use
+
+        use_blocker = None
+        try:
+            record = runtime_use.runtime_use_record(path, read_bytes=lambda name: budget.read_bytes(name, max_bytes=4096))
+            if record is None:
+                use_blocker = 'Active process use is unknown; automatic cleanup is blocked.'
+            elif record['state'] == 'failed' and not selected:
+                role = 'failed_candidate'
+        except OSError as exc:
+            use_blocker = str(exc)[:4096]
         yield ArtifactObservation(
             path=str(path.absolute()), owner='runtimes', purpose='Executable environment', role=role,
             identity=str(path.absolute()), version=versions[0] if not failure and len(versions) == 1 else None,
@@ -192,10 +208,11 @@ def observe_runtime_artifacts(home_dir: Path, budget, *, recorded_roles=None):
             verification=ArtifactVerification() if failure else ArtifactVerification.metadata(
                 'Recorded selection and one declared package version; no code was executed.'),
             retention_reason='Selected by the active runtime or transaction rollback pointer.' if selected else
-            'Retained environment; process use and recovery dependencies must be checked by the runtime owner.',
-            cleanup='protected' if selected or failure else 'retained',
-            blockers=(failure,) if failure else (),
-            next_action='Keep selected and in-use environments; the update owner revalidates retirement.',
+            use_blocker or 'Retained until its processes and recovery dependencies end; automatic maintenance retries retirement.',
+            cleanup='protected' if selected or failure or use_blocker else 'retained',
+            blockers=tuple(item for item in (failure, use_blocker) if item),
+            next_action='Review this environment locally before removing it.' if use_blocker else
+            'Keep selected and in-use environments; the runtime owner revalidates retirement.',
         )
 
 
@@ -206,7 +223,7 @@ def is_managed_runtime(target: Path, *, runtime_root: Path | None = None) -> boo
 
 
 def find_repair_target() -> Path | None:
-    """Select the committed update target, then newest intact ``daecore-*/``.
+    """Select the committed update target, then newest verified eligible ``daecore-*/``.
 
     Mtime (not version-string) ordering is intentional — mtime reflects
     install-completion time; a partial install with a high version lex
@@ -498,6 +515,9 @@ def _unlink_durably(path: Path) -> None:
 __all__ = [
     "RuntimeState",
     "RuntimeHealth",
+    "enroll_runtime",
+    "prepare_runtime_candidate",
+    "record_runtime_outcome",
     "current_target",
     "pointer_target",
     "observe_runtime_artifacts",

@@ -6,8 +6,8 @@ from pathlib import Path
 from unittest import mock
 
 
-def make_runtime_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
-    """Materialise a structurally valid managed runtime target."""
+def make_runtime_target(home_dir: Path, name: str = "daecore-1.0.0", *, verified: bool = True) -> Path:
+    """Materialise a tracked runtime; ordinary fixtures represent verified installs."""
     target = home_dir / "runtime" / name
     py_dir = target / ("Scripts" if sys.platform == "win32" else "bin")
     py_dir.mkdir(parents=True)
@@ -30,6 +30,11 @@ def make_runtime_target(home_dir: Path, name: str = "daecore-1.0.0") -> Path:
     dist.mkdir()
     (dist / "METADATA").write_text("Name: daecore\nVersion: 1.0.0\n")
     (dist / "RECORD").write_text("daecore/__init__.py,,\n")
+    from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
+
+    enroll_runtime(target)
+    if verified:
+        record_runtime_outcome(target, verified=True)
     return target
 
 

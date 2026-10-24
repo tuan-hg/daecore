@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from daecore import exception_text
+from daecore import exception_text, runtime_use
 from daecore._exclusive_lock import LockFault
 from daecore.inference import hardware as _hardware
 from daecore.inference.hardware import (
@@ -179,7 +179,7 @@ def discovery_unproven(status) -> bool:
 def _onnx_providers_uncached() -> tuple[tuple[str, ...], str | None]:
     if "onnxruntime" not in sys.modules:
         try:
-            probe = subprocess.run(
+            probe = runtime_use.runtime_run(
                 python_command(
                     "import json; from daecore.inference.accelerator import available_provider_names;"
                     "print(json.dumps(available_provider_names()))",

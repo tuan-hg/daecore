@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from textwrap import indent
 
+from daecore import runtime_use
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import no_window_kwargs, python_command
 
@@ -57,7 +58,7 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
     command = [*python_command(wrapped, python=python), *arguments]
     command[0] = str(executable)  # Windows base bypass retains the selected venv.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
-        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=stdout,
+        process = runtime_use.runtime_popen(command, stdin=subprocess.DEVNULL, stdout=stdout,
                                    stderr=stderr, env=env, **no_window_kwargs())
         try:
             process.wait(timeout=PROBE_TIMEOUT_SECONDS)

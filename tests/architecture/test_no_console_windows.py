@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SOURCES = tuple(sorted((ROOT / 'src').rglob('*.py')))
 
 _STARTERS = {
+    'daecore.runtime_use': {'runtime_popen', 'runtime_run'},
     'subprocess': {'Popen', 'run', 'call', 'check_call', 'check_output'},
     'os': {
         'system', 'popen', 'startfile', 'execv', 'execve', 'execvp', 'execvpe',
@@ -38,7 +39,7 @@ _STARTERS = {
     '_winapi': {'CreateProcess'},
     'venv': {'create', 'EnvBuilder'},
 }
-_NO_WINDOW = ('no_window_kwargs', 'console_handoff_kwargs', 'CREATE_NO_WINDOW')
+_NO_WINDOW = ('no_window_kwargs', 'console_handoff_kwargs', 'CREATE_NO_WINDOW', 'runtime_child')
 _WORKER_CONTEXT = 'daecore.subprocesses.windowless_spawn_context()'
 
 
@@ -168,7 +169,7 @@ def _starts(
                 func = node.func
                 qualified = _qualified(func, self.aliases)
                 module, _, name = qualified.rpartition('.')
-                starter = name in _STARTERS.get(module, ())
+                starter = name in _STARTERS.get(module, ()) or qualified in {'runtime_popen', 'runtime_run'}
                 # Unknown Process/Pool receivers cannot silently evade the
                 # policy. psutil.Process only inspects an existing process.
                 worker = (

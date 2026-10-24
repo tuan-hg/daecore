@@ -91,6 +91,23 @@ def _receipt(home: Path, target: Path | str) -> None:
     )
 
 
+@pytest.mark.parametrize('owner', [entry, identity], ids=['stub', 'relay'])
+@pytest.mark.parametrize('state', ['staged', 'failed', 'untracked'])
+def test_fallback_skips_newer_unverified_runtime_and_release_check_hint(tmp_path, owner, state):
+    from daecore.daemon.runtime import record_runtime_outcome
+    from daecore.runtime_use import RUNTIME_USE_RECORD
+
+    verified = make_runtime_target(tmp_path, 'daecore-verified')
+    rejected = make_runtime_target(tmp_path, 'daecore-newer', verified=False)
+    if state == 'failed':
+        record_runtime_outcome(rejected, verified=False)
+    elif state == 'untracked':
+        (rejected / RUNTIME_USE_RECORD).unlink()
+    os.utime(rejected, ns=(2**60, 2**60))
+    _receipt(tmp_path, rejected)
+    assert owner.select_runtime(tmp_path).target == verified
+
+
 def _break(target: Path, fault: str) -> None:
     package = identity.installed_package_root(target)
     assert package is not None

@@ -174,16 +174,20 @@ def test_spawn_preserves_venv_custody_without_global_executable_changes(monkeypa
 def test_posix_policies_preserve_executable_and_redirected_streams(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocesses, 'os', SimpleNamespace(name='posix', fstat=os.fstat))
     configured = Mock()
-    context = Mock()
     monkeypatch.setattr(multiprocessing, 'set_executable', configured)
-    monkeypatch.setattr(multiprocessing, 'get_context', context)
-    assert subprocesses.windowless_spawn_context() is context.return_value
-    context.assert_called_once_with('spawn')
     with (tmp_path / 'output.txt').open('w') as output:
         for name in ('stdin', 'stdout', 'stderr'):
             monkeypatch.setattr(sys, name, output)
         assert subprocesses.console_handoff_kwargs() == dict(stdin=output, stdout=output, stderr=output)
     configured.assert_not_called()
+
+
+def test_worker_context_preserves_global_spawn_configuration():
+    original = multiprocessing.get_context('spawn').Process
+    context = subprocesses.windowless_spawn_context()
+    assert context.get_start_method() == 'spawn'
+    assert context.Process is not original
+    assert multiprocessing.get_context('spawn').Process is original
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Real Windows multiprocessing handoff')

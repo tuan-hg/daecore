@@ -85,6 +85,8 @@ def test_recovery_gallery_keeps_distinct_runtimes_and_unusable_backups_in_view()
     runtimes = [item for item in items if item['owner'] == 'runtimes']
     assert len(runtimes) == 2 and len({item['identity'] for item in runtimes}) == 2
     assert {item['version'] for item in runtimes} == {'0.2.0'}
+    assert sum('Active process use is unknown; automatic cleanup is blocked.' in item['blockers']
+               for item in runtimes) == 1
     checkpoints = {Path(item['path']).name: item for item in items if item['owner'] == 'checkpoints'}
     assert {name: item['compatibility'] for name, item in checkpoints.items()} == {
         'cp-recent-periodic': 'supported', 'cp-incompatible': 'incompatible', 'cp-unsupported': 'unsupported',
@@ -96,3 +98,14 @@ def test_recovery_gallery_keeps_distinct_runtimes_and_unusable_backups_in_view()
     entries = {str(entry.path) for entry in recovery.census.entries}
     assert {Path(item.path).name for item in recovery.census.artifacts
             if item.path in entries and item.compatibility == 'supported'} == {'cp-recent-periodic'}
+
+
+def test_gallery_keeps_control_storage_inside_its_disposable_fixture(tmp_path, monkeypatch):
+    from tests._helpers.recovery_gallery import recovery_gallery
+
+    outside = tmp_path / 'untouched-user-control'
+    monkeypatch.setenv('LOCALAPPDATA', str(outside))
+    monkeypatch.setenv('XDG_STATE_HOME', str(outside))
+    monkeypatch.setenv('XDG_RUNTIME_DIR', str(outside))
+    recovery_gallery()
+    assert not outside.exists()

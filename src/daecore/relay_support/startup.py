@@ -18,7 +18,7 @@ import time
 import uuid
 from pathlib import Path
 
-from daecore import file_probe
+from daecore import file_probe, runtime_use
 from daecore.relay_support import diagnostics, environment, identity, protocol
 
 
@@ -1325,7 +1325,7 @@ def tracked_daemon_popen(cmd, *, reservation_path: Path | None = None, **kwargs)
     })
     value = supplied.get(SPAWN_OUTCOME_ENV) if supplied is not None else None
     if not value:
-        return subprocess.Popen(cmd, **kwargs)
+        return runtime_use.runtime_popen(cmd, **kwargs)
     try:
         # The broker has an explicit reservation, independent of its service environment.
         home = Path(value).parent.parent if reservation_path is not None else identity.daecore_home()
@@ -1340,7 +1340,7 @@ def tracked_daemon_popen(cmd, *, reservation_path: Path | None = None, **kwargs)
         state['launching'] = True
         attempt._write(state)
         try:
-            process = subprocess.Popen(cmd, **kwargs)
+            process = runtime_use.runtime_popen(cmd, **kwargs)
         except OSError:
             state['launching'] = False
             attempt._write(state)

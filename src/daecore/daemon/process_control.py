@@ -871,7 +871,7 @@ def daemon_python_executable() -> str:
     """Resolve the interpreter the spawned daemon should run under.
 
     The shared selector chooses intact current, the update target, then the
-    newest intact managed runtime. Committed evidence without an intact target
+    newest verified eligible managed runtime. Committed evidence without an intact target
     refuses; only an installation without managed evidence uses this process's
     interpreter. Windows uses its console interpreter or base bypass, started
     with explicit no-window flags.

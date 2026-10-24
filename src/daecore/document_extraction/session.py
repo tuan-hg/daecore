@@ -10,6 +10,7 @@ import threading
 import weakref
 from contextlib import ExitStack, contextmanager
 
+from daecore import runtime_use
 from daecore.document_extraction import limits
 from daecore.document_extraction.result import DocumentExtractionError, read_result
 from daecore.file_hash import sha256_file
@@ -30,7 +31,7 @@ class _Worker:
         self.completed = 0
         self.timed_out = False
         self.reader = None
-        self.child = subprocess.Popen(
+        self.child = runtime_use.runtime_popen(
             python_module_command('daecore.document_extraction.worker', str(request)),
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             env=child_environment(),

@@ -161,7 +161,7 @@ def test_update_yields_shared_admission_to_its_candidate_owner(
             'status': 'committed', 'detail': 'verified', 'daemon_restarted': False,
         })
         return SimpleNamespace(returncode=0, stdout='', stderr='')
-    monkeypatch.setattr(transaction.subprocess, 'run', child)
+    monkeypatch.setattr(transaction.runtime_use.subprocess, 'run', child)
     lock = update.acquire_update_lock(switching.update_lock_path())
     assert lock is not None
     try:
@@ -210,7 +210,7 @@ def test_serve_dispatches_update_recovery_without_a_parent_admission_lease(
         })
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(transaction.subprocess, 'run', child)
+    monkeypatch.setattr(transaction.runtime_use.subprocess, 'run', child)
     lock = update.acquire_update_lock(switching.update_lock_path())
     assert lock is not None
     try:

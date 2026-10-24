@@ -8,6 +8,7 @@ and are asserted to import no daecore code themselves beyond the leaves in
 appear as targets in the table. Those shared leaves are ``relay_support`` (the
 stdlib-only modules the published relay copy is generated from, so home
 resolution and the time/integrity validators have one definition),
+``runtime_use`` (stdlib process admission shared with the standalone launchers),
 ``document_formats``, ``_exclusive_lock`` (the lock primitive the root lock
 modules share), ``evidence_identity`` (the reference grammar
 ``chunk_identity`` builds on), ``exit_codes`` (the exit-code vocabulary the
@@ -47,14 +48,15 @@ ROOT_LEAVES = _census.ROOT_LEAVES
 # among these leaves are named below; the import-loop guard also checks them.
 LEAF_IMPORTABLE_LEAVES = {
     "_exclusive_lock", "document_formats", "evidence_identity", "exception_text", "exit_codes", "file_probe", "file_read", "input_budget",
-    "live_output", "private_files", "relay_support",
+    "live_output", "private_files", "relay_support", "runtime_use",
 }
 
 # Strict observations are stdlib-only, below both custody and its standalone
-# relay consumers. Neither consumer may grow a dependency on the other.
+# relay consumers. Runtime admission is also stdlib-only and cannot import
+# its relay callers; its standalone control helpers are generated from them.
 LEAF_FOUNDATIONS = {
     'private_files': {'file_probe'},
-    'relay_support': {'file_probe'},
+    'relay_support': {'file_probe', 'runtime_use'},
 }
 
 # package -> non-leaf packages it may import at module level. Every entry is
@@ -69,7 +71,7 @@ ALLOWED: dict[str, set[str]] = {
     "(root):package_install": {"subprocesses"},
     # Source-wheel provenance is shared by update and the evaluation freezer.
     "(root):package_build": {"_atomic_file"},
-    # The root package exposes only lightweight version metadata.
+    # The root package exposes version metadata and holds its runtime-use pin.
     # Discovery walker + config schema feed classify_workspace/build_config_data.
     # Admission fingerprints bind the registered model realization.
     "admission": {"config", "inference"},

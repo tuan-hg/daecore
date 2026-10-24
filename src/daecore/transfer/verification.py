@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from daecore import exception_text
+from daecore import exception_text, runtime_use
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import no_window_kwargs, python_module_command
 from daecore.transfer.contracts import TransferError
@@ -35,7 +35,7 @@ def verify_in_fresh_process(
                 + max(0, int(payload_bytes)) / VERIFY_BYTES_PER_SECOND_FLOOR,
             ),
         )
-        completed = subprocess.run(
+        completed = runtime_use.runtime_run(
             python_module_command('daecore.transfer._verify'),
             input=payload.encode('utf-8'),
             capture_output=True,

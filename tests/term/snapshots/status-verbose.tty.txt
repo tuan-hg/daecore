@@ -97,6 +97,17 @@ Retained artifacts
                         backup for explicit offline recovery or conversion
     · next              Preserve this artifact for an explicit recovery or
                         retirement review.
+  ▲ daecore-0.2.0-previous: rollback runtime; version 0.2.0
+    compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0
+    GiB shared allocation
+    /state/daecore/runtime/daecore-0.2.0-previous
+    · retained because  Selected by the active runtime or transaction rollback
+                        pointer.
+    · checked           Recorded selection and one declared package version; no
+                        code was executed.
+    · blocked by        Active process use is unknown; automatic cleanup is
+                        blocked.
+    · next              Review this environment locally before removing it.
   · cp-recent-periodic: managed backup; version 2
     supported format; full restore verification required; 256 MiB unique file
     bytes; 256 MiB allocated
@@ -115,17 +126,7 @@ Retained artifacts
                         pointer.
     · checked           Recorded selection and one declared package version; no
                         code was executed.
-    · next              Keep selected and in-use environments; the update owner
-                        revalidates retirement.
-  · daecore-0.2.0-previous: rollback runtime; version 0.2.0
-    compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0
-    GiB shared allocation
-    /state/daecore/runtime/daecore-0.2.0-previous
-    · retained because  Selected by the active runtime or transaction rollback
-                        pointer.
-    · checked           Recorded selection and one declared package version; no
-                        code was executed.
-    · next              Keep selected and in-use environments; the update owner
+    · next              Keep selected and in-use environments; the runtime owner
                         revalidates retirement.
   · Workspace file updates — 2 queued · 1 in flight
 

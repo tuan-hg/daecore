@@ -8,20 +8,41 @@ import json
 
 from daecore.daemon import runtime
 from daecore.daemon import update_transaction as transaction
+from daecore.daemon.switching import collect_runtime_artifacts
+from daecore.runtime_use import RuntimeUsePin
 from tests.daemon.test_update_transaction import installation as _installation_fixture
 
 installation = _installation_fixture
 
 
-def test_committed_update_keeps_one_predecessor_and_records_the_selected_runtime(installation):
+def test_committed_update_releases_predecessors_after_their_users_exit(installation):
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
     item = installation
+
+    def collect():
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+            return collect_runtime_artifacts(item.home)
+
     historical = item.home / "runtime" / "daecore-0.1.0"
     historical.mkdir()
     (historical / "old-package").write_text("old")
-    transaction._execute(item.payload, item.directory)
-    assert runtime.current_target() == item.candidate
-    assert item.old.is_dir() and item.candidate.is_dir()
-    assert not historical.exists()
+    runtime.enroll_runtime(historical)
+    untracked = item.home / 'runtime' / 'daecore-untracked'
+    untracked.mkdir()
+    (untracked / 'keep').write_text('unknown process ownership')
+    with RuntimeUsePin(item.old):
+        transaction._execute(item.payload, item.directory)
+        assert runtime.current_target() == item.candidate
+        collect()
+        assert item.old.is_dir() and item.candidate.is_dir()
+        assert not historical.exists()
+    collect()
+    assert not item.old.exists()
+    assert item.candidate.is_dir()
+    assert (untracked / 'keep').read_text() == 'unknown process ownership'
     events = [
         json.loads(line) for line in (item.home / "daemon_events.jsonl").read_text().splitlines()
     ]

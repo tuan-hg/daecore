@@ -436,8 +436,11 @@ class RemoveRuntimeTreeTests:
     def test_read_only_entries_are_removed(self, tmp_path):
         import stat
 
-        root = tmp_path / 'daecore-0.2.0+srcabc.cuda'
+        root = tmp_path / 'runtime' / 'daecore-0.2.0+srcabc.cuda'
         (root / 'Lib').mkdir(parents=True)
+        from daecore.daemon.runtime import enroll_runtime
+
+        enroll_runtime(root)
         locked = root / 'Lib' / 'locked.pyc'
         locked.write_text('x', encoding='utf-8')
         locked.chmod(stat.S_IREAD)
@@ -450,7 +453,11 @@ class RemoveRuntimeTreeTests:
         # pip creates such files through the extended-length prefix and then
         # fails; a plain rmtree cannot see them, and the residue kept the next
         # update from reusing the directory name.
-        root = tmp_path / 'daecore-0.2.0+srcabc.cuda'
+        root = tmp_path / 'runtime' / 'daecore-0.2.0+srcabc.cuda'
+        root.mkdir(parents=True)
+        from daecore.daemon.runtime import enroll_runtime
+
+        enroll_runtime(root)
         deep = root / ('a' * 120) / ('b' * 120)
         os.makedirs('\\\\?\\' + os.path.abspath(str(deep)), exist_ok=True)
         with open('\\\\?\\' + os.path.abspath(str(deep / 'f.py')), 'w', encoding='utf-8') as h:
@@ -475,8 +482,8 @@ class RemoveRuntimeTreeTests:
         except OSError as exc:
             pytest.skip(f'directory symlinks unavailable: {exc}')
 
-        assert remove_runtime_tree(link) is True
-        assert not link.is_symlink()
+        assert remove_runtime_tree(link) is False
+        assert link.is_symlink(), 'unknown aliases do not establish runtime retirement ownership'
         assert target.exists() is present
         if present:
             assert (target / 'keep').read_bytes() == b'owned elsewhere'
@@ -505,7 +512,7 @@ class InstallPrimitiveTests:
     """
 
     @staticmethod
-    def _make_complete_runtime(target_dir):
+    def _make_complete_runtime(target_dir, *, tracked=False):
         """Populate `target_dir` so `_runtime_is_complete` sees a finished
         runtime: a daecore console script + a python interpreter."""
         import sys as _sys
@@ -515,6 +522,11 @@ class InstallPrimitiveTests:
         scripts.mkdir(parents=True, exist_ok=True)
         (scripts / f'daecore{suffix}').write_text('', encoding='utf-8')
         (scripts / f'python{suffix}').write_text('', encoding='utf-8')
+        if tracked:
+            from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
+
+            enroll_runtime(target_dir)
+            record_runtime_outcome(target_dir, verified=True)
 
     @pytest.mark.parametrize('present', [False, True])
     def test_incomplete_active_target_is_never_rebuilt(self, tmp_path, present):
@@ -745,7 +757,7 @@ class InstallPrimitiveTests:
         old = runtime_root / 'daecore-0.1.0'
         target = runtime_root / 'daecore-0.2.0'
         old.mkdir(parents=True)
-        self._make_complete_runtime(target)
+        self._make_complete_runtime(target, tracked=True)
         (runtime_root / 'current').write_text(str(old), encoding='utf-8')
 
         outcome = install_side_by_side(
@@ -760,6 +772,9 @@ class InstallPrimitiveTests:
         assert 'dependency check failed' in outcome.detail
         assert outcome.target_dir == target
         assert target.exists(), 'a reusable rollback candidate is not disposable'
+        from daecore.runtime_use import runtime_fallback_problem
+
+        assert runtime_fallback_problem(target), 'failed revalidation must revoke its previous fallback claim'
         assert (runtime_root / 'current').read_text(encoding='utf-8') == str(old)
 
     def test_existing_complete_dir_already_current_is_noop(self, tmp_path, monkeypatch):
@@ -768,7 +783,7 @@ class InstallPrimitiveTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         runtime_root = tmp_path / 'runtime'
         target = runtime_root / 'daecore-0.2.0'
-        self._make_complete_runtime(target)
+        self._make_complete_runtime(target, tracked=True)
         (runtime_root / 'current').write_text(str(target), encoding='utf-8')
         create_called = []
         outcome = install_side_by_side(
@@ -791,7 +806,7 @@ class InstallPrimitiveTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
         runtime_root = tmp_path / 'runtime'
         target = runtime_root / 'daecore-0.2.0'
-        self._make_complete_runtime(target)
+        self._make_complete_runtime(target, tracked=True)
         # `current` points at a DIFFERENT runtime (the rolled-back one).
         rolled_back = runtime_root / 'daecore-0.1.0'
         (runtime_root / 'current').write_text(str(rolled_back), encoding='utf-8')
@@ -817,6 +832,9 @@ class InstallPrimitiveTests:
         target = runtime_root / 'daecore-0.2.0'
         target.mkdir(parents=True)
         (target / 'pyvenv.cfg').write_text('skeleton', encoding='utf-8')  # exists but incomplete
+        from daecore.daemon.runtime import enroll_runtime
+
+        enroll_runtime(target)
         create_called = []
 
         def _create(p):

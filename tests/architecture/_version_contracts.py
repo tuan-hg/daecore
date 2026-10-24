@@ -49,6 +49,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/daemon/test_runtime_use.py', rows={
+            'src/daecore/runtime_use.py:RUNTIME_USE_PROTOCOL': 'runtime.process-use',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='current-with-v2-bootstrap', disposition='current',
         test_owner='tests/observability/test_usage.py', rows={
             'src/daecore/observability/usage.py:_SCHEMA_VERSION': 'observability.tool-usage',

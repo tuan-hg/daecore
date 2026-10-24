@@ -17,7 +17,7 @@ from pathlib import Path
 
 from packaging.version import InvalidVersion, Version
 
-from daecore import file_probe, paths
+from daecore import file_probe, paths, runtime_use
 from daecore.daemon.maintenance.events import emit_maintenance_event
 from daecore.operations.contract import Authority, Effect
 from daecore.relay_support.environment import child_environment
@@ -95,7 +95,7 @@ def verify_activated_daemon(exe: str, expected_profile: str | None) -> bool:
         if attempt:
             time.sleep(3.0)
         try:
-            probe = subprocess.run(
+            probe = runtime_use.runtime_run(
                 [candidate_python, "-c", probe_code],
                 capture_output=True,
                 text=True,
@@ -138,10 +138,9 @@ def gc_runtimes(runtime_root: Path, *, keep: set[Path]) -> list[str]:
     """Remove stale ``runtime/daecore-*`` dirs, keeping ``keep``.
 
     Retired directories share one leased work group, so deletion has one
-    bounded pass even when several old installations remain. Windows may refuse a rename while a
-    process still imports from that runtime; POSIX permits it, so the
-    transaction separately retains its immediate predecessor for one later
-    successful commit. Residue from a prior rename-then-crash is retried on
+    bounded pass even when several old installations remain. Process admission
+    and retirement share a gate on both platforms; unknown process ownership
+    retains the environment. Residue from a prior rename-then-crash is retried on
     every collection. Returns paths that could not be reclaimed."""
     from daecore.daemon.runtime import pointer_target
     from daecore.work import WorkError
@@ -181,7 +180,7 @@ def gc_runtimes(runtime_root: Path, *, keep: set[Path]) -> list[str]:
             runtime_root.parent, tuple(candidates), root_identity=(root_info.st_dev, root_info.st_ino),
             deadline=deadline,
         ))
-        return [str(result.path) for result in results if result.status not in {'removed', 'absent'}]
+        return [f'{result.path}: {result.reason}' for result in results if result.status not in {'removed', 'absent'}]
     except (OSError, RuntimeError) as exc:
         # Protection uncertainty prevents deletion, not the reporting of a
         # successfully committed activation. Scheduled collection retries saved
@@ -212,6 +211,9 @@ def _release_runtime_trees(home: Path, paths: tuple[Path, ...], *, root_identity
                     if (path.parent != root or not _runtime_retirement_name(path.name) or not stat.S_ISDIR(info.st_mode)
                             or getattr(info, 'st_file_attributes', 0) & 0x400):
                         results.append(WorkResult(path, 'retained', 'runtime entry is outside its physical owner boundary'))
+                        continue
+                    if runtime_use.runtime_use_record(path) is None:
+                        results.append(WorkResult(path, 'retained', 'runtime has no tracked process-use protocol; automatic retirement is blocked'))
                         continue
                     members.append([path.name, info.st_dev, info.st_ino])
                 except FileNotFoundError:
@@ -317,6 +319,8 @@ def _retire_runtime_group(home, group, *, deadline):
                 if (not stat.S_ISDIR(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400
                         or (info.st_dev, info.st_ino) != (device, inode)):
                     raise WorkError('staged runtime identity changed')
+                with runtime_use.RuntimeUsePin(destination, exclusive=True, home=home) as pin:
+                    pin.retire_gate(destination)
                 continue
             try:
                 parent = root.lstat()
@@ -339,11 +343,20 @@ def _retire_runtime_group(home, group, *, deadline):
                 remaining.append([name, device, inode])
                 results.append(WorkResult(path, 'deferred', 'runtime retirement budget reached'))
                 continue
-            path.rename(destination)
+            # The exclusive pin closes admission before the final dependency
+            # check. A pointer check or process-list snapshot alone cannot.
+            with runtime_use.RuntimeUsePin(path, exclusive=True) as pin:
+                if (_runtime_retirement_selection(root) != intent['selected']
+                        or durable_pending_target(home) is not None
+                        or file_probe.path_exists(root / 'current.rollback', follow_symlinks=False)
+                        or runtime_use.runtime_directory_identity(path) != (device, inode)):
+                    raise WorkError('runtime selection or recovery dependencies changed before retirement')
+                path.rename(destination)
+                pin.retire_gate(destination)
             crashpoint('runtime-prune-detached')
         except (OSError, WorkError) as exc:
             remaining.append([name, device, inode])
-            results.append(WorkResult(path, 'failed', str(exc)))
+            results.append(WorkResult(path, 'retained', f'runtime retirement is blocked: {exc}'))
     if remaining:
         group.retain('resumable', reason='runtime retirement is awaiting its final rename',
                      reference=json.dumps({**intent, 'members': remaining}))
@@ -397,7 +410,7 @@ def _retry_runtime_retirements(home, deadline):
 
 
 def collect_runtime_artifacts(home: Path):
-    """Retry retired runtime removal; selecting live predecessors stays in update."""
+    """Retire unselected environments once their admitted processes have exited."""
     from daecore.held_lock import acquire_held_lock
     from daecore.operations.context import require_operation_authority
     from daecore.work import WorkResult
@@ -439,8 +452,7 @@ def collect_runtime_artifacts(home: Path):
                     if count >= 4096 or time.monotonic() >= deadline:
                         results.append(WorkResult(root, 'deferred', 'runtime inventory budget exhausted'))
                         break
-                    if (child.name.startswith('daecore-') and child.name.endswith('.gc-tmp')
-                            and child.name not in pending_names):
+                    if child.name.startswith('daecore-') and child.name not in pending_names:
                         path = root / child.name
                         if selected is not None and path.resolve() == selected.resolve():
                             results.append(WorkResult(path, 'retained', 'the current pointer still selects this runtime'))
@@ -450,6 +462,21 @@ def collect_runtime_artifacts(home: Path):
             results.append(WorkResult(root, 'failed', str(exc)))
         results.extend(_release_runtime_trees(home, tuple(candidates), root_identity=(root_info.st_dev, root_info.st_ino), deadline=deadline))
         return tuple(results)
+
+
+def retire_candidate_runtime(path: Path) -> bool:
+    """Use the retirement owner even for a failed or abandoned candidate."""
+    try:
+        if not file_probe.path_exists(path, follow_symlinks=False):
+            return True
+        root = Path(path).absolute().parent
+        identity = runtime_use.runtime_directory_identity(root)
+        results = _release_runtime_trees(root.parent, (Path(path).absolute(),),
+                                         root_identity=identity, deadline=time.monotonic() + 2.0)
+        return not file_probe.path_exists(path, follow_symlinks=False) and all(
+            result.status in {'removed', 'absent'} for result in results)
+    except (OSError, RuntimeError):
+        return False
 
 
 def _emit_flip_event(
@@ -504,8 +531,8 @@ class ActivationOutcome:
 
     - ``committed`` — the new pair is active, verified, and durable; every
       transition-only artifact (the update record, the rollback marker) is
-      cleared. Ordinary collection runs afterward while retaining the
-      immediate predecessor for one later successful commit.
+      cleared. Ordinary collection retires unused predecessors once their
+      process-use and recovery dependencies have ended.
     - ``committed-incomplete`` — data is committed and admission reopened;
       startup or cleanup needs a forward retry. It cannot restore old data.
     - ``failed`` — the transition stopped before any authoritative change;
@@ -545,7 +572,7 @@ def restart_runtime_daemon(exe: str) -> bool:
     env.pop("PYTHONHOME", None)
     try:
         return (
-            subprocess.run(
+            runtime_use.runtime_run(
                 [exe, "restart"],
                 capture_output=True,
                 env=env,

@@ -17,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import exception_text, file_probe, home_activation
+from daecore import exception_text, file_probe, home_activation, runtime_use
 from daecore.daemon import relocation_state
 from daecore.daemon.relocation_state import (
     RelocationResidual,
@@ -303,7 +303,7 @@ def restart_daemon(target: Path) -> bool:
     else:
         kwargs["start_new_session"] = True
     try:
-        subprocess.Popen(cmd, **kwargs)
+        runtime_use.runtime_popen(cmd, **kwargs)
         return True
     except (OSError, subprocess.SubprocessError):
         return False

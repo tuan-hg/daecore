@@ -34,7 +34,7 @@ def _poisoned_seed(root: Path) -> Path:
     package = site / 'daecore'
     (package / 'scripts').mkdir(parents=True)
     shutil.copy2(SRC / '_daecore_entry.py', site / '_daecore_entry.py')
-    for name in ('__init__.py', '__main__.py', '_error_mode.py', '_version.py'):
+    for name in ('__init__.py', '__main__.py', '_error_mode.py', '_version.py', 'runtime_use.py'):
         shutil.copy2(SRC / 'daecore' / name, package / name)
     poison = "raise AssertionError('POISONED_SEED_PACKAGE_IMPORTED')\n"
     (package / 'cli.py').write_text(poison, encoding='utf-8')

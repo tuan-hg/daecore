@@ -126,7 +126,7 @@ class CmdUpdateFlowTests:
                   runtime_mode_error=None,
                   provider_results=((True, ''), (True, '')), run_override=None,
                   skip_models=False,
-                  current_runtime_name=None, occupied_target_name=None,
+                  current_runtime_name=None, occupied_target_name=None, occupied_target_tracked=False,
                   latest_version='9.9.9', active_version='9.9.8',
                   served_compat_contract='__active__', profile_record=True,
                   status='committed', notes=(), reused_existing=False,
@@ -161,7 +161,10 @@ class CmdUpdateFlowTests:
             promoted_target = [current_runtime]
             committed_targets: list[Path] = []
             if occupied_target_name is not None:
-                (runtime_root / occupied_target_name).mkdir(parents=True)
+                occupied = runtime_root / occupied_target_name
+                occupied.mkdir(parents=True)
+                if occupied_target_tracked:
+                    runtime.enroll_runtime(occupied)
 
             def _record(cmd, **_kw):
                 calls.append(cmd)
@@ -413,20 +416,20 @@ class CmdUpdateFlowTests:
         # classic Windows path limit.
         assert self._install_versions == ['9.9.9+vulkan.r1']
 
-    def test_stale_inactive_flavor_is_reclaimed_and_rebuilt_under_its_name(self):
-        # A directory left by an interrupted or failed attempt is removed and
-        # rebuilt under the plain name. This supersedes the fresh-sibling
-        # expectation, which accumulated abandoned copies and pushed the
-        # candidate past the Windows path limit.
+    @pytest.mark.parametrize('tracked', [True, False], ids=['owned', 'unknown-use'])
+    def test_inactive_flavor_is_reclaimed_only_with_tracked_process_use(self, tracked):
+        # An owned abandoned build is reusable after retirement. A legacy
+        # directory cannot establish safe deletion and keeps its own name.
         rc, _calls = self._run_full(
             runtime_mode='vulkan',
             provider_results=((False, 'wrong runtime version'), (True, '')),
             current_runtime_name='daecore-9.9.8',
             occupied_target_name='daecore-9.9.9+vulkan',
+            occupied_target_tracked=tracked,
         )
 
         assert rc == 0
-        assert self._install_versions == ['9.9.9+vulkan']
+        assert self._install_versions == ['9.9.9+vulkan' + ('' if tracked else '.r1')]
 
     def test_restart_and_skip_model_choices_ride_the_activation_request(self):
         # Daemon restart and model preparation are the owner's to perform;

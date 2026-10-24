@@ -27,10 +27,13 @@ def runtime(home, name):
     path = home / 'runtime' / f'daecore-{name}'
     path.mkdir(parents=True)
     (path / 'package.bin').write_bytes(name.encode())
+    from daecore.daemon.runtime import enroll_runtime
+
+    enroll_runtime(path)
     return path
 
 
-def test_process_death_after_retirement_preserves_current_and_predecessor(tmp_path, monkeypatch):
+def test_process_death_after_retirement_preserves_current_and_releases_unused_predecessor(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     current, previous, stale = [runtime(tmp_path, name) for name in ('3.0', '2.0', '1.0')]
     select_current(current)
@@ -47,7 +50,7 @@ gc_runtimes(Path(sys.argv[1]), keep={Path(sys.argv[2])})
     assert [outcome.status for outcome in WorkArea(tmp_path).collect()] == ['retained']
     assert any(outcome.status == 'removed' for outcome in collect_runtime_artifacts(tmp_path))
     assert (current / 'package.bin').read_bytes() == b'3.0'
-    assert (previous / 'package.bin').read_bytes() == b'2.0'
+    assert not previous.exists(), 'scheduled cleanup must not require another update'
     assert not list((tmp_path / 'work').glob('runtime-prune-*'))
 
 
@@ -83,9 +86,10 @@ def test_unrecognized_runtime_entries_do_not_block_owned_retirements(tmp_path, m
     unknown = runtime(tmp_path, '_unrecognized')
     stale = runtime(tmp_path, '1.0')
     select_current(current)
-    assert str(unknown) in gc_runtimes(current.parent, keep=set())
+    assert any(str(unknown) in note for note in gc_runtimes(current.parent, keep=set()))
     assert not stale.exists()
     assert (unknown / 'package.bin').read_bytes() == b'_unrecognized'
+
     assert (current / 'package.bin').read_bytes() == b'2.0'
 
 
@@ -198,7 +202,10 @@ def test_failed_rename_has_a_durable_identity_and_rechecks_later_ownership(tmp_p
         assert any(outcome.status == 'changed' for outcome in outcomes)
     else:
         assert (stale / 'package.bin').read_bytes() == b'1.0'
-    assert (current / 'package.bin').read_bytes() == b'2.0'
+    if after_failure == 'new-selection':
+        assert not current.exists(), 'the newly unselected runtime has no remaining users'
+    else:
+        assert (current / 'package.bin').read_bytes() == b'2.0'
 
 
 def test_repeated_busy_retirement_reuses_its_existing_job(tmp_path, monkeypatch):
@@ -305,10 +312,10 @@ def test_windows_reader_keeps_runtime_retirement_retryable(tmp_path, monkeypatch
     assert (current / 'package.bin').read_bytes() == b'2.0'
 
 
-def test_runtime_collection_retries_a_prior_rename_residue(tmp_path):
+def test_runtime_collection_preserves_legacy_residue_without_process_ownership(tmp_path):
     residue = tmp_path / 'runtime' / 'daecore-0.8.gc-tmp'
     residue.mkdir(parents=True)
     (residue / 'leftover').write_text('x', encoding='utf-8')
 
-    assert gc_runtimes(residue.parent, keep=set()) == []
-    assert not residue.exists()
+    assert any('no tracked process-use protocol' in note for note in gc_runtimes(residue.parent, keep=set()))
+    assert (residue / 'leftover').read_text() == 'x'

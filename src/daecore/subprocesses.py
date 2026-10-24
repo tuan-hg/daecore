@@ -10,7 +10,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from daecore import file_probe
+from daecore import file_probe, runtime_use
 from daecore.relay_support.environment import child_environment
 
 FAILURE_LOGS_KEPT = 5
@@ -254,7 +254,7 @@ def run_captured(command, *, env=None, cwd=None, timeout=None, max_output=8 * 10
     import tempfile
 
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
-        child = subprocess.Popen(command, stdout=output, stderr=errors,
+        child = runtime_use.runtime_popen(command, stdout=output, stderr=errors,
                                  stdin=subprocess.DEVNULL, env=child_environment(env), cwd=cwd,
                                  **(no_window_kwargs() if os.name == 'nt' else {'start_new_session': True}))
         try:
@@ -279,6 +279,7 @@ def console_handoff_kwargs() -> dict[str, object]:
 
         console_window = ctypes.windll.kernel32.GetConsoleWindow
         console_window.restype = ctypes.c_void_p
+        kwargs['creationflags'] = 0
         if not console_window():
             kwargs['creationflags'] = subprocess.CREATE_NO_WINDOW
     for name in ('stdin', 'stdout', 'stderr'):
@@ -293,11 +294,17 @@ def console_handoff_kwargs() -> dict[str, object]:
 
 def windowless_spawn_context():
     """Spawn background IPC workers without changing process-global settings."""
-    import multiprocessing
-
     if os.name == 'nt':
         return _WindowlessSpawnContext()
-    return multiprocessing.get_context('spawn')
+    import multiprocessing
+
+    context = multiprocessing.get_context('spawn')
+    # Copy the context instead of altering multiprocessing's cached instance.
+    import copy
+
+    context = copy.copy(context)
+    context.Process = _PinnedProcess
+    return context
 
 
 if os.name == 'nt':
@@ -329,10 +336,12 @@ if os.name == 'nt':
             command_line = ' '.join(f'"{part}"' for part in command)
             with open(write_fd, 'wb', closefd=True) as to_child:
                 try:
-                    handle, thread, pid, _tid = _winapi.CreateProcess(
-                        executable, command_line, None, None, False,
-                        subprocess.CREATE_NO_WINDOW, env, None, None,
-                    )
+                    with runtime_use.runtime_child([sys.executable]) as options:
+                        startup = options.get('startupinfo')
+                        handle, thread, pid, _tid = _winapi.CreateProcess(
+                            executable, command_line, None, None, startup is not None,
+                            subprocess.CREATE_NO_WINDOW, env, None, startup,
+                        )
                     _winapi.CloseHandle(thread)
                 except BaseException:
                     _winapi.CloseHandle(read_handle)
@@ -358,6 +367,22 @@ if os.name == 'nt':
 
     class _WindowlessSpawnContext(SpawnContext):
         Process = _WindowlessProcess
+
+else:
+    from multiprocessing import popen_spawn_posix
+    from multiprocessing.context import SpawnContext, SpawnProcess
+
+    class _PinnedPopen(popen_spawn_posix.Popen):
+        def _launch(self, process_obj):
+            with runtime_use.runtime_child([sys.executable]) as options:
+                self._fds.extend(options.get('pass_fds', ()))
+                super()._launch(process_obj)
+
+    class _PinnedProcess(SpawnProcess):
+        @staticmethod
+        def _Popen(process_obj):
+            return _PinnedPopen(process_obj)
+
 
 
 __all__ = [

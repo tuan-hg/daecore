@@ -15,14 +15,13 @@ import os
 import re
 import shutil
 import stat
-import subprocess
 import sys
 import time
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from daecore import file_probe, paths
+from daecore import file_probe, paths, runtime_use
 from daecore._atomic_file import atomic_write_bytes
 from daecore._exclusive_lock import lock_fault
 from daecore.artifact_observation import (
@@ -244,7 +243,7 @@ def verify_protocol(candidate: Path) -> None:
     from daecore.daemon.switching import candidate_exe
     from daecore.subprocesses import no_window_kwargs
 
-    probe = subprocess.run(
+    probe = runtime_use.runtime_run(
         [candidate_exe(candidate, "python"), "-I", "-X", "utf8", "-m", __name__, "--protocol"],
         env=child_environment(),
         capture_output=True,
@@ -321,10 +320,16 @@ def _refuse_unstarted(directory: Path, request: dict, summary: str, exc: BaseExc
     if summary.startswith("Daecore ") and reason.startswith("Daecore "):
         reason = "it " + reason.removeprefix("Daecore ")
     result = {"id": request["id"], "request_sha256": _sha(request), "status": "failed",
-              "detail": f"{summary}: {reason}", "daemon_restarted": False}
+              "detail": f"{summary}: {reason}", "daemon_restarted": False,
+              "completed_order": _next_completed_order(paths.home(), directory)}
     if repair is not None and fault is None:
         result["repair"] = repair
     _write(directory / "result.json", result)
+    with contextlib.suppress(OSError):
+        from daecore.daemon.runtime import record_runtime_outcome
+
+        if request['candidate'] != request['old_runtime']:
+            record_runtime_outcome(Path(request['candidate']), verified=False)
     active_path().unlink()
 
 
@@ -344,7 +349,7 @@ def dispatch(*, update_lock, journal_id: str | None = None, restart_service: boo
     # Suspension transfers the existing live row; the durable result still owns
     # success, failure and recovery, never terminal output.
     with yield_operation_admission(), term.suspend_live_output(stream=sys.stdout):
-        completed = subprocess.run(
+        completed = runtime_use.runtime_run(
             [
                 candidate_exe(Path(request["candidate"]), "python"),
                 "-I",
@@ -962,13 +967,19 @@ def _cleanup_committed(request, directory, state):
         old = Path(request["old_runtime"]) if request["old_runtime"] else None
         notes = []
         try:
+            from daecore.daemon.runtime import record_runtime_outcome
+
+            record_runtime_outcome(candidate, verified=state['decision'] == 'forward' or candidate == old)
+        except OSError as exc:
+            notes.append(f'runtime outcome could not be published: {exc}')
+        try:
             cleanup = _release_preimages(paths.home(), directory)
             notes.extend(f'{result.path}: {result.reason}' for result in cleanup
                          if result.status not in {'removed', 'absent'})
         except (OSError, WorkError, LockHeldError) as exc:
             notes.append(f'predecessor cleanup refused: {exc}')
         try:
-            notes.extend(gc_runtimes(candidate.parent, keep={p for p in (candidate, old) if p is not None}))
+            notes.extend(gc_runtimes(candidate.parent, keep=set()))
         except (OSError, RuntimeError) as exc:
             notes.append(f'runtime cleanup refused: {exc}')
         if state["decision"] == "forward" and not state.get("completion_reported"):
@@ -1060,9 +1071,9 @@ def _completed_result(home, directory, observations, *, checkpoint_only=False, r
             or type(state.get('schema')) is not int or state['schema'] != PROTOCOL_VERSION or digest != _sha(state)):
             raise RuntimeError('update receipt does not match its request and state')
         forward = result.get('status') == 'committed' and state.get('data_verified') is True and state.get('decision') == 'forward'
-        restored = (checkpoint_only and result.get('status') == 'failed-restored'
+        restored = (result.get('status') == 'failed-restored'
                     and state.get('rolled_back') is True and state.get('decision') == 'rollback')
-        unstarted = (checkpoint_only and result.get('status') == 'failed'
+        unstarted = (result.get('status') == 'failed'
                      and result.get('daemon_restarted') is False
                      and state == {'schema': PROTOCOL_VERSION, 'decision': 'forward'})
         if not unstarted and (state.get('decided') is not True or not (forward or restored)):
@@ -1070,8 +1081,9 @@ def _completed_result(home, directory, observations, *, checkpoint_only=False, r
             return None
         durations = result.get('phase_durations_ms', {})
         if (set(result) - {'id', 'request_sha256', 'status', 'detail', 'daemon_restarted', 'completed_order',
-                           'phase_durations_ms', 'model_fingerprint'}
+                           'phase_durations_ms', 'model_fingerprint', 'repair'}
                 or not isinstance(result.get('detail'), str) or type(result.get('daemon_restarted')) is not bool
+                or 'repair' in result and not isinstance(result['repair'], str)
                 or not isinstance(durations, dict)
                 or any(not isinstance(phase, str) or type(ms) not in (int, float) for phase, ms in durations.items())
                 or not re.fullmatch('[0-9a-f]{64}', str(result.get('model_fingerprint', '0' * 64)))):
@@ -1082,7 +1094,7 @@ def _completed_result(home, directory, observations, *, checkpoint_only=False, r
                     or child_exit['id'] != directory.name or child_exit['request_sha256'] != _sha(request)
                     or type(child_exit['returncode']) is not int):
                 raise RuntimeError('update child exit does not match its request')
-            if child_exit['returncode'] != 0 and not checkpoint_only:
+            if child_exit['returncode'] != 0 and forward and not checkpoint_only:
                 observations.append(WorkResult(directory, 'retained', 'the update process did not exit successfully'))
                 return None
         notes = state.get('cleanup_notes', [])
@@ -1094,17 +1106,17 @@ def _completed_result(home, directory, observations, *, checkpoint_only=False, r
             # not whether this completed update still needs a checkpoint.
             if _update_result_identity(home, directory, checkpoint_only=True) != identity:
                 raise RuntimeError('update receipt changed during inspection')
-            return 0, directory, identity, result
-        # Older protocol-v1 receipts predate explicit ordering. A new
-        # receipt with an unavailable order is deliberately unranked.
-        order = result['completed_order'] if 'completed_order' in result else (directory / 'result.json').stat().st_mtime_ns
+            return 0, directory, identity, result, request
+        # Missing ordering protects a receipt; file timestamps are not proof
+        # of completion order and never provide an old-format adapter.
+        order = result.get('completed_order')
         if order is None:
             observations.append(WorkResult(directory, 'retained', 'completion order could not be established'))
         elif type(order) is not int or not 0 <= order < 2**63 - 1:
             raise RuntimeError('update completion order is invalid')
         if _update_result_identity(home, directory) != identity:
             raise RuntimeError('update receipt changed during inspection')
-        return order, directory, identity, result
+        return order, directory, identity, result, request
     except _UnownedUpdateReceipt as exc:
         observations.append(WorkResult(directory, 'retained', str(exc)))
     except FileNotFoundError:
@@ -1177,7 +1189,7 @@ def observe_update_artifacts(home: Path, budget: ObservationBudget) -> UpdateArt
 
 
 def _completed_results(home, *, checkpoint_only=False):
-    """Inspect only this protocol's bounded, successful terminal receipts."""
+    """Inspect only this protocol's bounded, verified terminal receipts."""
     from daecore.work import WorkResult
 
     root = home / 'recovery' / 'updates'
@@ -1212,7 +1224,7 @@ def _completed_results(home, *, checkpoint_only=False):
             directory = root / child.name
             item = _completed_result(home, directory, observations, checkpoint_only=checkpoint_only)
             if item is not None:
-                completed.append(item[:3])
+                completed.append(item)
     return sorted(completed, key=lambda item: (item[0] if item[0] is not None else -1, item[1]), reverse=True), observations
 
 
@@ -1238,7 +1250,7 @@ def _last_committed_result(home):
     if not isinstance(update_id, str) or not re.fullmatch('[0-9a-f]{32}', update_id):
         return None
     item = _completed_result(home, root / update_id, [])
-    return item[3] if item is not None and item[0] == newest else None
+    return item[3] if item is not None and item[0] == newest and item[3]['status'] == 'committed' else None
 
 
 def _verified_model_fingerprint(home) -> str | None:
@@ -1337,7 +1349,7 @@ def checkpoint_retention_blockers(home: Path):
 
 
 def collect_update_artifacts(home: Path):
-    """Keep five successful results after their final process reader has left."""
+    """Release completed recovery copies; keep five compact terminal receipts."""
     from daecore._exclusive_lock import LockHeldError
     from daecore.daemon.switching import update_lock_path
     from daecore.held_lock import acquire_held_lock
@@ -1358,25 +1370,40 @@ def collect_update_artifacts(home: Path):
             locks.enter_context(lock)
         if file_probe.path_exists(home / 'runtime-update.json', follow_symlinks=False):
             return (WorkResult(root, 'retained', 'update recovery still references its evidence'),)
-        completed, results = _completed_results(home)
+        recoveries, results = _completed_results(home, checkpoint_only=True)
+        completed, receipt_notes = _completed_results(home)
+        seen = {(item.path, item.status, item.reason) for item in results}
+        results.extend(item for item in receipt_notes if (item.path, item.status, item.reason) not in seen)
         # Five later completed results in even a partial census suffice to
         # retire an older result. Excess inventory must not prevent progress.
         deadline = time.monotonic() + 2.0
-        for index, (order, directory, identity) in enumerate(completed):
+        released = set()
+        for _order, directory, identity, _result, _request in recoveries:
+            if time.monotonic() >= deadline:
+                results.append(WorkResult(root, 'deferred', 'update cleanup budget exhausted'))
+                break
+            try:
+                if _update_result_identity(home, directory, checkpoint_only=True) != identity:
+                    raise WorkError('update receipt changed after inspection')
+                cleanup = _release_preimages(home, directory, deadline=deadline)
+                results.extend(cleanup)
+                if all(item.status in {'removed', 'absent'} for item in cleanup):
+                    released.add(directory)
+            except (OSError, WorkError, LockHeldError) as exc:
+                results.append(WorkResult(directory, 'deferred', str(exc)))
+        for index, (order, directory, identity, _result, _request) in enumerate(completed):
             if time.monotonic() >= deadline:
                 results.append(WorkResult(root, 'deferred', 'update cleanup budget exhausted'))
                 break
             try:
                 if _update_result_identity(home, directory) != identity:
                     raise WorkError('update receipt changed after inspection')
-                cleanup = _release_preimages(home, directory, deadline=deadline)
-                results.extend(cleanup)
-                if any(item.status not in {'removed', 'absent'} for item in cleanup):
+                if directory not in released:
                     continue
                 if order is None or index < _COMPLETED_RESULTS_KEPT:
                     continue
                 area = WorkArea.for_publication(home, directory)
-                with area.allocate('update-result', reason='five newer successful update receipts are retained',
+                with area.allocate('update-result', reason='five newer terminal update receipts are retained',
                                    reference=directory.name, cleanup_on_exit=False, timeout=0) as work:
                     if _update_result_identity(home, directory) != identity:
                         raise WorkError('update receipt directory changed before removal')
@@ -1629,7 +1656,7 @@ def _execute(request, directory, *, restart_service: bool = True):
         if not restarted:
             service_error = "data update is complete, but Daecore did not start; retry update to restore service"
     order = None
-    if state["decision"] == "forward" and not service_error:
+    if not service_error:
         order = _next_completed_order(paths.home(), directory)
         if order is None:
             # Without an order this receipt cannot prove it is the newest, so
@@ -1661,18 +1688,16 @@ def _execute(request, directory, *, restart_service: bool = True):
         ),
         "daemon_restarted": restarted,
     }
-    if result['status'] == 'committed':
-        result['phase_durations_ms'] = timings
-        if state.get('model_fingerprint'):
-            result['model_fingerprint'] = state['model_fingerprint']
+    if result['status'] in {'committed', 'failed-restored'}:
         result['completed_order'] = order
         if order is None:
             result['detail'] += '; cleanup could not establish the result order, so this receipt is retained'
         if state.get('cleanup_notes'):
-            # Usually the bounded pass ran out of time on an old runtime tree.
-            # Maintenance retries saved removals and an update selects new ones;
-            # files whose ownership is unproven stay protected.
             result['detail'] += '; cleanup is pending; automatic maintenance or a later update can retry eligible removals'
+    if result['status'] == 'committed':
+        result['phase_durations_ms'] = timings
+        if state.get('model_fingerprint'):
+            result['model_fingerprint'] = state['model_fingerprint']
     _write(directory / "result.json", result)
     if result['status'] == 'committed':
         from daecore.daemon.labeler import report_labeling

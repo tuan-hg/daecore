@@ -26,16 +26,22 @@ _SOURCES = {
 }
 
 
-def _tree(tmp_path: Path, **overrides: str) -> Path:
+def _tree(tmp_path: Path, bundle, **overrides: str) -> Path:
     """A minimal source tree: the error-mode bootstrap and the source modules, any of them replaced."""
     package = tmp_path / 'src' / 'daecore'
     (package / 'relay_support').mkdir(parents=True)
     (package / '_error_mode.py').write_bytes(_BOOTSTRAP.encode())
     (package / 'file_probe.py').write_bytes(
         (Path(__file__).resolve().parents[2] / 'src/daecore/file_probe.py').read_bytes())
+    (package / 'runtime_use.py').write_bytes(
+        (Path(__file__).resolve().parents[2] / 'src/daecore/runtime_use.py').read_bytes())
     for name, body in {**_SOURCES, **overrides}.items():
         text = f'"""{name.title()}."""\nfrom __future__ import annotations\n\n{body}'
         (package / 'relay_support' / f'{name}.py').write_bytes(text.encode())
+    for source, names, _prefix in bundle.RUNTIME_CONTROL_SOURCES:
+        path = tmp_path / source
+        with path.open('a', encoding='utf-8', newline='\n') as stream:
+            stream.write('\n\n' + bundle._entry_definitions(bundle.ROOT, source, names) + '\n')
     return tmp_path
 
 
@@ -44,7 +50,7 @@ def test_the_committed_relay_is_what_its_sources_generate(relay_bundle):
 
 
 def test_the_sources_flatten_into_one_module_that_runs_without_daecore(relay_bundle, tmp_path):
-    text = relay_bundle.generate(_tree(tmp_path)).decode('utf-8')
+    text = relay_bundle.generate(_tree(tmp_path, relay_bundle)).decode('utf-8')
     tree = ast.parse(text)
     imported = [node for node in ast.walk(tree) if isinstance(node, ast.Import | ast.ImportFrom)]
     assert all('daecore' not in ast.dump(node) for node in imported)
@@ -87,11 +93,11 @@ def test_the_sources_flatten_into_one_module_that_runs_without_daecore(relay_bun
 ])
 def test_the_generator_refuses_what_it_cannot_flatten(relay_bundle, tmp_path, module, body, refusal):
     with pytest.raises(relay_bundle.BundleError, match=refusal):
-        relay_bundle.generate(_tree(tmp_path, **{module: body}))
+        relay_bundle.generate(_tree(tmp_path, relay_bundle, **{module: body}))
 
 
 def test_seed_environment_copy_is_checked_with_the_relay(relay_bundle, tmp_path):
-    root = _tree(tmp_path)
+    root = _tree(tmp_path, relay_bundle)
     seed = root / relay_bundle.ENTRY_ARTIFACT
     seed.write_bytes((relay_bundle.ROOT / relay_bundle.ENTRY_ARTIFACT).read_bytes())
     seed.write_bytes(relay_bundle.generate_entry(root))

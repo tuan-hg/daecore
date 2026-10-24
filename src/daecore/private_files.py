@@ -152,17 +152,43 @@ def create_private_directory(path: Path) -> None:
 
 
 def _create_windows_private_directory(path: Path) -> None:
-    import win32file
     import win32security
 
-    attributes = win32security.SECURITY_ATTRIBUTES()
-    attributes.SECURITY_DESCRIPTOR = _windows_descriptor((), directory=True)
+    _create_windows_private_directory_for_sid(path, win32security.ConvertSidToStringSid(_windows_user()))
+
+
+def _create_windows_private_directory_for_sid(path, user):
+    """The private-directory primitive also used before dependencies install."""
+    import ctypes
+    from ctypes import wintypes
+
+    class SecurityAttributes(ctypes.Structure):
+        _fields_ = [('length', wintypes.DWORD), ('descriptor', ctypes.c_void_p), ('inherit', wintypes.BOOL)]
+
+    security = ctypes.WinDLL('advapi32', use_last_error=True)
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    convert = security.ConvertStringSecurityDescriptorToSecurityDescriptorW
+    convert.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    convert.restype = wintypes.BOOL
+    kernel.CreateDirectoryW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(SecurityAttributes)]
+    kernel.CreateDirectoryW.restype = wintypes.BOOL
+    kernel.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel.LocalFree.restype = ctypes.c_void_p
+    descriptor = ctypes.c_void_p()
+    # Match _windows_descriptor((), directory=True): this user owns the
+    # protected DACL; children inherit full access for user, System and Admins.
+    sddl = f'O:{user}D:P(A;OICI;FA;;;{user})(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+    if not convert(sddl, 1, ctypes.byref(descriptor), None):
+        raise ctypes.WinError(ctypes.get_last_error())
     try:
-        win32file.CreateDirectory(str(path), attributes)
-    except Exception as exc:
-        if getattr(exc, 'winerror', None) in {80, 183}:
-            raise FileExistsError(str(path)) from exc
-        raise OSError(f'could not create a private directory: {path}: {exc}') from exc
+        attributes = SecurityAttributes(ctypes.sizeof(SecurityAttributes), descriptor, False)
+        if not kernel.CreateDirectoryW(str(path), ctypes.byref(attributes)):
+            error = ctypes.get_last_error()
+            if error in {80, 183}:
+                raise FileExistsError(str(path))
+            raise ctypes.WinError(error)
+    finally:
+        kernel.LocalFree(descriptor)
 
 
 @contextmanager

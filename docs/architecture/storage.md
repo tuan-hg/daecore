@@ -125,6 +125,38 @@ between reader lifetime, descriptor files and retained payloads. The
 [limitations page](../limitations.md#recovery-and-transfer) describes the recovery
 boundary rather than offering filesystem cleanup shortcuts.
 
+## Runtime and update recovery artifacts
+
+An update can restore its predecessor while service is still paused. Once
+verification reopens service, recovery preserves subsequent accepted writes;
+cleanup or restart failures cannot replay the earlier snapshot over them.
+
+Verified forward completion and verified restoration both release their large
+pre-update copies. Cleanup retries a blocked removal independently of the small
+diagnostic receipt, and retains the five newest terminal receipts. Unknown
+files in a receipt directory stay with their owner and do not prevent release
+of a separately owned, verified recovery copy.
+
+New managed environments enroll in a process-use protocol before their first
+installer or application child runs. A startup hook holds the environment
+through process exit, and Daecore passes protection across child creation.
+Enrollment binds the gate to a durable private control area outside the home;
+different launcher environments cannot split that ownership. Startup securely
+recreates missing gate storage. Its key combines enrollment with the directory's
+observed identity: moving a directory preserves the gate, while copying it
+creates an independent gate without changing the sealed payload.
+Retirement takes exclusive access through the same mechanism, rechecks runtime
+selection and unfinished recovery, and moves only the recorded directory
+identity into owned disposal work. Scheduled maintenance retries when users
+exit; another update is not required. Existing environments without that
+protocol remain retained for local review rather than being retroactively
+declared unused.
+
+Structural completeness is separate from fallback eligibility. Ordinary
+fallback requires a recorded verified activation; a newer staged or failed
+candidate cannot win because of its directory timestamp. Status and Doctor
+disclose retained environments whose process ownership cannot be established.
+
 ## What a checkpoint includes
 
 An explicit `daecore memory backup CHECKPOINT_DIR` creates an authenticated,

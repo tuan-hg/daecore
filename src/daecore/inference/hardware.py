@@ -377,7 +377,9 @@ def inspect_runtime_identity(python_executable: str) -> tuple[str, str]:
         "}))\n"
     )
     try:
-        completed = subprocess.run(
+        from daecore.runtime_use import runtime_run
+
+        completed = runtime_run(
             python_command(probe, python=python_executable),
             env=child_environment(), capture_output=True,
             text=True,
