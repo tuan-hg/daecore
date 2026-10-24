@@ -9,6 +9,11 @@ from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND
 _ACCELERATOR_ACTION = "Run `daecore setup --accelerator <auto|cpu|cuda|vulkan>`."
 _MODEL_REPAIR_ACTION = f"Run `{MODEL_REPAIR_COMMAND}`."
 _LOCK_REPAIR_ACTION = f"{LockFault.repair[:1].upper()}{LockFault.repair[1:]}, then rerun `daecore doctor`."
+_RECOVERY_ACTION = (
+    'Check `daecore status -v` for backup blockers. Let Daecore run idle to create or retry '
+    'an automatic checkpoint, then rerun `daecore doctor`. For a separate manual copy, '
+    'run `daecore memory backup <path>`.'
+)
 
 _REASON_ACTIONS = {
     "background_tasks_failed": "Run `daecore status` for failed tasks and their planned retries.",
@@ -81,9 +86,9 @@ _REASON_ACTIONS = {
         "Restore read access to the affected storage "
         "paths; do not delete unverified files."
     ),
-    "recovery_checkpoint_attempt_failed": "Run `daecore memory backup <path>`.",
-    "recovery_checkpoint_missing": "Run `daecore memory backup <path>`.",
-    "recovery_checkpoint_restore_failed": "Create a new checkpoint with `daecore memory backup <path>`.",
+    "recovery_checkpoint_attempt_failed": _RECOVERY_ACTION,
+    "recovery_checkpoint_missing": _RECOVERY_ACTION,
+    "recovery_checkpoint_restore_failed": _RECOVERY_ACTION,
     "repair_execution_active": "Retry `daecore doctor` after the active operation finishes.",
     "required_model_missing": _MODEL_REPAIR_ACTION,
     "reranker_provider_unavailable": _ACCELERATOR_ACTION,

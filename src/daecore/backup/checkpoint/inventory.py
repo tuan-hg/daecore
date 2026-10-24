@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from daecore import file_probe
@@ -21,6 +22,7 @@ from daecore.backup.checkpoint.contracts import (
     CheckpointTrigger,
     UnsupportedCheckpointFormat,
     parse_timestamp,
+    require_aware,
 )
 from daecore.backup.checkpoint.verify import authenticate_manifest, load_manifest
 from daecore.time_utils import utc_now
@@ -33,6 +35,27 @@ class CheckpointCensus:
     outcomes: tuple[WorkResult, ...] = ()
     artifacts: tuple[ArtifactObservation, ...] = ()
     issues: tuple[str, ...] = ()
+    scope_error: str | None = None
+    truncated: bool = False
+
+    def require_complete_scope(self) -> None:
+        """Isolated unreadable entries do not invalidate a safely bounded ring."""
+        if self.scope_error:
+            raise CheckpointError(self.scope_error)
+        if self.truncated:
+            raise CheckpointError('managed checkpoint inventory is incomplete: census budget exhausted')
+
+
+def recovery_candidates(entries: tuple[CheckpointInventoryEntry, ...], *,
+                        now: datetime | None = None) -> tuple[CheckpointInventoryEntry, ...]:
+    """Declarations eligible for verification, never proof of content integrity.
+
+    Scheduled coverage excludes expired copies. An explicit restore may still
+    select a retained copy; its preview and full verification remain mandatory.
+    """
+    current = None if now is None else require_aware(now, field='recovery inventory now')
+    return tuple(entry for entry in entries if entry.declared_compatible
+                 and (current is None or entry.expires_at is None or entry.expires_at > current))
 
 
 def boundary(root: Path, *, home: Path | None) -> tuple[tuple[int, int], ...] | None:
@@ -62,11 +85,6 @@ def schema_mismatches(manifest: dict) -> tuple[str, ...]:
         if project['schema_version'] != str(ENCRYPTED_SCHEMA_VERSION):
             differences.append(f"memory schema {project['schema_version']}; required {ENCRYPTED_SCHEMA_VERSION}")
     return tuple(dict.fromkeys(differences))
-
-
-def declares_current_schemas(path: Path) -> bool:
-    manifest, _digest = load_manifest(path)
-    return not schema_mismatches(manifest)
 
 
 def observation(path: Path, manifest: dict, digest: str, *, managed: bool,
@@ -124,18 +142,21 @@ def _unreadable(path: Path, reason: str, *, unsupported: bool = False) -> Artifa
 
 def read_managed(root: Path, master_key: bytes | None, *, home: Path | None,
                  seconds: float = 2.0, max_entries: int = 4096, authenticate: bool = True) -> CheckpointCensus:
-    """Keep cleanup outcomes unchanged while exposing all observed artifacts."""
+    """Keep ownership failures distinct from individual unreadable artifacts."""
     entries = []
     outcomes = []
     artifacts = []
     issues = []
+    truncated = False
+    scope_error = None
+    can_authenticate = authenticate and master_key is not None and len(master_key) == 32
 
     def project(path, *, manifest=None, digest=None, managed=False, reason=None, unsupported=False):
         # An informational projection cannot change the ring's creation or
         # cleanup outcomes, including on oversized or otherwise unshowable data.
         try:
             item = (_unreadable(path, reason, unsupported=unsupported) if reason is not None else
-                    observation(path, manifest, digest, managed=managed, authenticated=authenticate))
+                    observation(path, manifest, digest, managed=managed, authenticated=can_authenticate))
             artifacts.append(item)
         except (ValueError, TypeError, OverflowError) as exc:
             if len(issues) < 32:
@@ -145,11 +166,15 @@ def read_managed(root: Path, master_key: bytes | None, *, home: Path | None,
     try:
         if boundary(root, home=home) is None:
             return CheckpointCensus()
+        if authenticate and not can_authenticate:
+            scope_error = 'initialized key custody is required to inventory managed checkpoints'
+            outcomes.append(WorkResult(root, 'failed', scope_error))
         candidates = []
         with os.scandir(root) as children:
             for count, child in enumerate(children):
                 if count >= max_entries or time.monotonic() >= deadline:
                     outcomes.append(WorkResult(root, 'deferred', 'checkpoint inventory budget exhausted'))
+                    truncated = True
                     break
                 candidates.append(root / child.name)
     except FileNotFoundError:
@@ -157,10 +182,11 @@ def read_managed(root: Path, master_key: bytes | None, *, home: Path | None,
     except (OSError, CheckpointError) as exc:
         project(root, reason=str(exc))
         return CheckpointCensus(outcomes=(WorkResult(root, 'failed', str(exc)),),
-                                artifacts=tuple(artifacts), issues=tuple(issues))
+                                artifacts=tuple(artifacts), issues=tuple(issues), scope_error=str(exc))
     for candidate in sorted(candidates):
         if time.monotonic() >= deadline:
             outcomes.append(WorkResult(root, 'deferred', 'checkpoint inventory budget exhausted'))
+            truncated = True
             break
         if candidate.name.startswith('.'):
             continue
@@ -173,7 +199,7 @@ def read_managed(root: Path, master_key: bytes | None, *, home: Path | None,
                 project(candidate, reason='Checkpoint manifest is absent.')
                 continue
             manifest, digest = load_manifest(candidate)
-            if authenticate:
+            if can_authenticate:
                 authenticate_manifest(manifest, master_key)
             managed = (manifest['trigger'] in {CheckpointTrigger.MANAGED.value, CheckpointTrigger.PRE_MUTATION.value}
                        and candidate.name == manifest['checkpoint_id'])
@@ -181,7 +207,7 @@ def read_managed(root: Path, master_key: bytes | None, *, home: Path | None,
             if not managed:
                 outcomes.append(WorkResult(candidate, 'retained', 'checkpoint does not belong to the managed ring'))
                 continue
-            if not authenticate:
+            if not can_authenticate:
                 continue  # Unauthenticated observations never enter an authoritative selection.
             entries.append(CheckpointInventoryEntry(
                 checkpoint_id=str(manifest['checkpoint_id']), path=candidate,
@@ -189,6 +215,7 @@ def read_managed(root: Path, master_key: bytes | None, *, home: Path | None,
                 manifest_digest=digest, source_digest=str(manifest['source_digest']),
                 expires_at=None if manifest['expires_at'] is None else
                 parse_timestamp(manifest['expires_at'], field='expires_at'),
+                declared_compatible=not schema_mismatches(manifest),
             ))
         except UnsupportedCheckpointFormat as exc:
             outcomes.append(WorkResult(candidate, 'retained', str(exc)))
@@ -201,7 +228,8 @@ def read_managed(root: Path, master_key: bytes | None, *, home: Path | None,
     ordered = tuple(sorted(entries, key=lambda item: (item.created_at, item.checkpoint_id), reverse=True))
     order = {str(item.path.absolute()): i for i, item in enumerate(ordered)}
     artifacts.sort(key=lambda item: (order.get(item.path, len(order)), item.path))
-    return CheckpointCensus(ordered, tuple(outcomes), tuple(artifacts), tuple(issues))
+    return CheckpointCensus(ordered, tuple(outcomes), tuple(artifacts), tuple(issues),
+                            scope_error=scope_error, truncated=truncated)
 
 
 def observe_managed(home: Path, budget: ObservationBudget):

@@ -31,3 +31,22 @@
 │  Recovery · <t>
 │  ▲ Citation upkeep — Could not read indexed support
 └  ▲ 12 passed · 1 could not run · <t>
+┌  Checking Daecore
+│  Runtime & configuration · <t>
+│  Models & acceleration · <t>
+│  Storage & encryption · <t>
+│  Memory lifecycle · <t>
+│  Index & retrieval · <t>
+│  Background services · <t>
+│  Monitoring & repair · <t>
+│  Host integrations · <t>
+│  ✗ Recovery · <t> — failed
+│    ✗ Canonical-state recovery: No verified managed recovery checkpoint is
+│      available.
+│      0 verified managed checkpoints
+│      fix: Check `daecore status -v` for backup blockers. Let Daecore run idle
+│           to create or retry an automatic checkpoint, then rerun `daecore
+│           doctor`. For a separate manual copy, run `daecore memory backup
+│           <path>`.
+│  ▲ Citation upkeep — 3 need rechecking · 2 pending evaluation
+└  ✗ 12 passed · 1 failed · <t>

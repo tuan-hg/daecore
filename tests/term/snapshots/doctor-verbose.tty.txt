@@ -135,3 +135,48 @@ Retained artifacts
 │  ▲ Citation upkeep — Could not read indexed support
 │  · Retained artifact details unavailable — Not yet observed by Daecore.
 └  ▲ 12 passed · 1 could not run · <t>
+┌  Checking Daecore
+│  Runtime & configuration · <t>
+│    ✓ Runtime configuration
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Models & acceleration · <t>
+│    ✓ Hardware acceleration
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ✓ Model inference
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Storage & encryption · <t>
+│    ✓ Encrypted storage
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ✓ Storage integrity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Memory lifecycle · <t>
+│    ✓ Memory lifecycle
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Index & retrieval · <t>
+│    ✓ Index and retrieval
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Background services · <t>
+│    ✓ Tool transport continuity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ✓ Service continuity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Monitoring & repair · <t>
+│    ✓ Monitoring and repair integrity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ✓ Event integrity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Host integrations · <t>
+│    ✓ Host integration
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  ✗ Recovery · <t> — failed
+│    ✗ Canonical-state recovery: No verified managed recovery checkpoint is
+│      available.
+│      0 verified managed checkpoints
+│      fix: Check `daecore status -v` for backup blockers. Let Daecore run idle
+│           to create or retry an automatic checkpoint, then rerun `daecore
+│           doctor`. For a separate manual copy, run `daecore memory backup
+│           <path>`.
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  ▲ Citation upkeep — 3 need rechecking · 2 pending evaluation
+│  · Retained artifact details unavailable — Not yet observed by Daecore.
+└  ✗ 12 passed · 1 failed · <t>

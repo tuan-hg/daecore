@@ -28,23 +28,30 @@ from daecore.backup.checkpoint.contracts import (
     CheckpointError,
     CheckpointScratchUnavailable,
 )
-from daecore.time_utils import parse_time, utc_now
+from daecore.time_utils import utc_now
 
 
 class RecoveryCheckpointProvider:
-    """Project the one-way applicability latch and latest proof into health."""
+    """Bind recorded verification to currently retained compatible checkpoints."""
 
     provider_id = "recovery.checkpoints.provider"
-    provider_version = "1"
+    provider_version = "2"
 
     def __init__(
         self,
         ledger: AssuranceLedger,
+        engine: Any,
         *,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self._ledger = ledger
+        self._engine = engine
         self._clock = clock
+
+    def _eligible(self, now: datetime):
+        from daecore.backup.checkpoint.inventory import recovery_candidates
+
+        return recovery_candidates(self._engine.managed_inventory(), now=now)
 
     def _result(
         self,
@@ -54,6 +61,7 @@ class RecoveryCheckpointProvider:
         verified_count: int,
         failed_count: int,
         now: datetime,
+        evidence: object,
     ) -> ProviderResult:
         counts = {
             "verified_checkpoints": verified_count,
@@ -63,12 +71,11 @@ class RecoveryCheckpointProvider:
             verdict=verdict,
             reason_code=reason_code,
             counts=counts,
-            evidence_digest=digest_evidence(
-                self.provider_id,
-                verdict,
-                reason_code,
-                counts,
-            ),
+            evidence_digest=digest_identity({
+                'provider_version': self.provider_version,
+                'summary': digest_evidence(self.provider_id, verdict, reason_code, counts),
+                'proof': evidence,
+            }),
             observed_at=now,
         )
 
@@ -78,7 +85,14 @@ class RecoveryCheckpointProvider:
         now = self._clock()
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("recovery provider clock must be timezone-aware")
-        status = self._ledger.checkpoint_status()
+        candidates = self._eligible(now)
+        status = self._ledger.checkpoint_status(
+            {entry.checkpoint_id: entry.manifest_digest for entry in candidates})
+        evidence = {
+            'candidates': [(entry.checkpoint_id, entry.manifest_digest, entry.created_at.isoformat()) for entry in candidates],
+            'verified_events': [event.event_hash for event in status.verified],
+            'latest_failed': None if status.latest_failed is None else status.latest_failed.event_hash,
+        }
         if not status.applicable:
             return self._result(
                 ObservationVerdict.NOT_APPLICABLE,
@@ -86,21 +100,23 @@ class RecoveryCheckpointProvider:
                 verified_count=0,
                 failed_count=0,
                 now=now,
+                evidence=evidence,
             )
 
         latest = status.latest_verified
         if latest is None:
             return self._result(
                 ObservationVerdict.FAIL,
-                "recovery_checkpoint_missing",
+                "recovery_checkpoint_attempt_failed" if status.latest_failed is not None else "recovery_checkpoint_missing",
                 verified_count=0,
                 failed_count=status.failed_count,
                 now=now,
+                evidence=evidence,
             )
 
-        latest_time = parse_time(latest.timestamp)
-        if latest_time is None:
-            raise ValueError("verified checkpoint timestamp is invalid")
+        verified_ids = {event.payload['checkpoint_id'] for event in status.verified}
+        # Rechecking an old backup does not make its captured data newer.
+        latest_time = max(entry.created_at for entry in candidates if entry.checkpoint_id in verified_ids)
         if status.latest_failed is not None and status.latest_failed.sequence > latest.sequence:
             return self._result(
                 ObservationVerdict.FAIL,
@@ -108,6 +124,7 @@ class RecoveryCheckpointProvider:
                 verified_count=status.verified_count,
                 failed_count=status.failed_count,
                 now=now,
+                evidence=evidence,
             )
 
         age = now - latest_time
@@ -126,6 +143,7 @@ class RecoveryCheckpointProvider:
             verified_count=status.verified_count,
             failed_count=status.failed_count,
             now=now,
+            evidence=evidence,
         )
 
 
@@ -133,7 +151,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
     """Doctor-only semantic restore of the newest eligible checkpoint."""
 
     provider_id = RecoveryCheckpointProvider.provider_id
-    provider_version = "1"
+    provider_version = RecoveryCheckpointProvider.provider_version
 
     def __init__(
         self,
@@ -145,8 +163,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
         verifier: Callable[..., Any] | None = None,
         clock: Callable[[], datetime] = utc_now,
     ) -> None:
-        super().__init__(ledger, clock=clock)
-        self._engine = engine
+        super().__init__(ledger, engine, clock=clock)
         self._master_key = bytes(master_key)
         self._scratch_root = scratch_root
         if verifier is None:
@@ -154,16 +171,6 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
 
             verifier = verify_checkpoint
         self._verifier = verifier
-
-    def _eligible(self):
-        now = self._clock()
-        if now.tzinfo is None or now.utcoffset() is None:
-            raise ValueError("recovery provider clock must be timezone-aware")
-        return tuple(
-            entry
-            for entry in self._engine.managed_inventory()
-            if entry.expires_at is None or entry.expires_at > now
-        )
 
     @staticmethod
     def _entry_subject(entry) -> tuple[int, str, int]:
@@ -199,7 +206,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
             raise ValueError("recovery provider received the wrong health contract")
         self._ledger.verify_integrity()
         latched = self._ledger.recovery_policy() is not None
-        entries = self._eligible() if latched else ()
+        entries = self._eligible(self._clock()) if latched else ()
         entry = entries[0] if entries else None
         if entry is None:
             size, members_digest, member_count = 0, None, 0
@@ -256,6 +263,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
                 verified_count=0,
                 failed_count=0,
                 now=now,
+                evidence=plan.identity_digest,
             )
         if entry is None or entry.path is None:
             advance(plan.work_units)
@@ -265,6 +273,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
                 verified_count=0,
                 failed_count=0,
                 now=now,
+                evidence=plan.identity_digest,
             )
         try:
             verified = self._verifier(
@@ -283,6 +292,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
                 verified_count=0,
                 failed_count=1,
                 now=now,
+                evidence=plan.identity_digest,
             )
             return ProviderResult(
                 verdict=result.verdict,
@@ -309,6 +319,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
             verified_count=1,
             failed_count=0,
             now=now,
+            evidence=(plan.identity_digest, entry.manifest_digest, verified.evidence_digest),
         )
         return ProviderResult(
             verdict=result.verdict,
@@ -322,6 +333,7 @@ class RecoverySemanticProvider(RecoveryCheckpointProvider):
                     {
                         "checkpoint_id": entry.checkpoint_id,
                         "state": "verified",
+                        "manifest_digest": entry.manifest_digest,
                         "evidence_digest": str(verified.evidence_digest),
                     },
                     correlation_id=f"checkpoint-{entry.checkpoint_id}",

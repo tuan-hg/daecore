@@ -13,6 +13,22 @@ from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 MASTER_KEY = b'c' * 32
 
 
+def seed_governed_state(home, *, master_key=MASTER_KEY):
+    """One accepted installation decision makes canonical backup applicable."""
+    from daecore.assurance.events import AssuranceEventType
+    from daecore.storage.meta_store import open_meta_store
+
+    store = open_meta_store(home, master_key)
+    try:
+        store.assurance_ledger().append(
+            AssuranceEventType.DECISION_COMMITTED,
+            {'decision_kind': 'fixture', 'outcome': 'accepted'},
+            correlation_id='checkpoint-fixture',
+        )
+    finally:
+        store.close()
+
+
 def aged_managed_checkpoint(home, created_at):
     """Retain a real producer snapshot as historical managed-ring input.
 

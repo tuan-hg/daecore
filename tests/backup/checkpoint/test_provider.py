@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -20,6 +21,13 @@ def _append_state(ledger, event_type, payload, timestamp):
         correlation_id=f"corr-{event_type.value}",
         timestamp=timestamp.isoformat().replace("+00:00", "Z"),
     )
+
+
+def _recorded_inventory(created, digest):
+    from daecore.backup.checkpoint.contracts import CheckpointInventoryEntry
+
+    entry = CheckpointInventoryEntry('checkpoint-1', None, created, digest, 'a' * 64, None, True)
+    return SimpleNamespace(managed_inventory=lambda: (entry,))
 
 
 def test_routine_checkpoint_status_reads_only_latest_evidence(tmp_path):
@@ -55,16 +63,16 @@ def test_routine_checkpoint_status_reads_only_latest_evidence(tmp_path):
                 return original_factory(cursor, row)
 
             reader.row_factory = counted
-            provider = RecoveryCheckpointProvider(AssuranceLedger(lambda: reader), clock=lambda: now)
+            provider = RecoveryCheckpointProvider(AssuranceLedger(lambda: reader), _recorded_inventory(now, 'c' * 64), clock=lambda: now)
             failed = provider.observe(None)
             assert failed.reason_code == 'recovery_checkpoint_attempt_failed'
-            assert failed.counts == {'verified_checkpoints': 1, 'failed_attempts': 1}
+            assert failed.counts == {'verified_checkpoints': 0, 'failed_attempts': 1}
             assert len(fetched) < 20
             _append_state(writer, Event.CHECKPOINT_VERIFIED,
                           {**base, 'state': 'verified', 'evidence_digest': 'e' * 64}, now)
             verified = provider.observe(None)
             assert verified.reason_code == 'recovery_checkpoint_fresh'
-            assert verified.counts == {'verified_checkpoints': 2, 'failed_attempts': 1}
+            assert verified.counts == {'verified_checkpoints': 1, 'failed_attempts': 1}
             # Move the tip beyond the selected checkpoint, then damage that
             # checkpoint. Checking only the newest ledger row must not pass.
             _append_state(writer, Event.OBSERVATION_RECORDED, {
@@ -133,16 +141,16 @@ def test_recovery_provider_exact_freshness_boundaries(tmp_path) -> None:
         )
 
         at_30 = RecoveryCheckpointProvider(
-            ledger, clock=lambda: created + timedelta(days=30)
+            ledger, _recorded_inventory(created, 'b' * 64), clock=lambda: created + timedelta(days=30)
         ).observe(None)
         after_30 = RecoveryCheckpointProvider(
-            ledger, clock=lambda: created + timedelta(days=30, seconds=1)
+            ledger, _recorded_inventory(created, 'b' * 64), clock=lambda: created + timedelta(days=30, seconds=1)
         ).observe(None)
         at_37 = RecoveryCheckpointProvider(
-            ledger, clock=lambda: created + timedelta(days=37)
+            ledger, _recorded_inventory(created, 'b' * 64), clock=lambda: created + timedelta(days=37)
         ).observe(None)
         after_37 = RecoveryCheckpointProvider(
-            ledger, clock=lambda: created + timedelta(days=37, seconds=1)
+            ledger, _recorded_inventory(created, 'b' * 64), clock=lambda: created + timedelta(days=37, seconds=1)
         ).observe(None)
 
         assert at_30.verdict.value == "pass"
@@ -158,7 +166,7 @@ def test_never_used_empty_state_is_not_applicable(tmp_path) -> None:
 
     store = _open(tmp_path)
     try:
-        result = RecoveryCheckpointProvider(store.assurance_ledger()).observe(None)
+        result = RecoveryCheckpointProvider(store.assurance_ledger(), SimpleNamespace(managed_inventory=lambda: ())).observe(None)
         assert result.verdict.value == "not_applicable"
         assert result.reason_code == "recovery_not_yet_applicable"
     finally:
@@ -182,6 +190,7 @@ def test_semantic_recovery_provider_plans_space_and_defers_verified_receipt(tmp_
         manifest_digest="a" * 64,
         source_digest="b" * 64,
         expires_at=None,
+        declared_compatible=True,
     )
 
     class Ledger:
@@ -220,6 +229,7 @@ def test_semantic_recovery_provider_plans_space_and_defers_verified_receipt(tmp_
     assert progress == [plan.work_units]
     assert result.verdict.value == "pass"
     assert result.deferred_events[0].payload["evidence_digest"] == "c" * 64
+    assert result.deferred_events[0].payload['manifest_digest'] == entry.manifest_digest
 
 
 @pytest.mark.parametrize("failure", ["scratch", "checkpoint"])
@@ -240,7 +250,7 @@ def test_semantic_recovery_provider_separates_missing_scratch_from_a_failed_chec
     now = datetime(2026, 8, 14, tzinfo=UTC)
     entry = CheckpointInventoryEntry(
         checkpoint_id="checkpoint-1", path=checkpoint, created_at=now,
-        manifest_digest="a" * 64, source_digest="b" * 64, expires_at=None,
+        manifest_digest="a" * 64, source_digest="b" * 64, expires_at=None, declared_compatible=True,
     )
 
     def verifier(*_args, **_kwargs):

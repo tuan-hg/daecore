@@ -661,11 +661,9 @@ class CanonicalCheckpointEngine:
         )
 
     def managed_inventory(self) -> tuple[CheckpointInventoryEntry, ...]:
-        """The complete authenticated ring required by existing operation owners."""
+        """Authenticated entries from a safe census; isolated damage is disclosed separately."""
         census = self.artifact_census()
-        incomplete = [item.reason for item in census.outcomes if item.status in {'failed', 'deferred'}]
-        if incomplete:
-            raise CheckpointError('managed checkpoint inventory is incomplete: ' + '; '.join(incomplete))
+        census.require_complete_scope()
         return census.entries
 
     def _prune_managed(self, *, now: datetime) -> tuple[WorkResult, ...]:
@@ -725,11 +723,18 @@ class CanonicalCheckpointEngine:
         return tuple(results)
 
     def _managed_due(self, now: datetime, source_digest: str | None = None) -> bool:
-        inventory = self.managed_inventory()
-        newest = inventory[0] if inventory else None
-        if newest is None or (
-            newest.path is not None and not checkpoint_inventory.declares_current_schemas(newest.path)
-        ):
+        inventory = checkpoint_inventory.recovery_candidates(self.managed_inventory(), now=now)
+        if not inventory:
+            return True
+        store = open_meta_store(self.home, self.master_key, allow_provision=False, read_only=True)
+        try:
+            proof = store.assurance_ledger().checkpoint_status(
+                {entry.checkpoint_id: entry.manifest_digest for entry in inventory})
+        finally:
+            store.close()
+        verified_ids = {event.payload['checkpoint_id'] for event in proof.verified}
+        newest = next((entry for entry in inventory if entry.checkpoint_id in verified_ids), None)
+        if newest is None:
             return True
         return (
             now - newest.created_at >= MANAGED_MIN_INTERVAL

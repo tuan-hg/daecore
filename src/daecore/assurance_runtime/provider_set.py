@@ -263,7 +263,7 @@ def build_assurance_provider_set(
     host = HostIntegrationsProvider()
     add(host, estimate=host.campaign_estimate, action="Checking host integrations . . .")
     if ledger is not None and checkpoint_engine is not None and master_key is not None:
-        providers.append(RecoveryCheckpointProvider(ledger))
+        providers.append(RecoveryCheckpointProvider(ledger, checkpoint_engine))
         adapters.append(RecoverySemanticProvider(
             ledger, checkpoint_engine, master_key=master_key, scratch_root=scratch_root))
     else:

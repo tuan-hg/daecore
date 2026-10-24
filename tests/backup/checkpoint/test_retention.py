@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 
-def test_retention_is_hard_five_with_recent_weekly_monthly_overlap() -> None:
+def test_retention_selects_two_recent_and_weekly_monthly_anchors() -> None:
     from daecore.backup.checkpoint.contracts import (
         CheckpointInventoryEntry,
         retained_checkpoint_ids,
@@ -20,16 +20,14 @@ def test_retention_is_hard_five_with_recent_weekly_monthly_overlap() -> None:
             manifest_digest=f"{index:064x}",
             source_digest=f"{index + 20:064x}",
             expires_at=None,
+            declared_compatible=True,
         )
         for index, days in enumerate((0, 1, 2, 8, 15, 40, 70))
     )
 
     kept = retained_checkpoint_ids(entries, now=now)
 
-    assert len(kept) <= 5
-    assert {"cp-0", "cp-1", "cp-2"}.issubset(kept)
-    assert "cp-3" in kept
-    assert "cp-5" in kept
+    assert kept == {'cp-0', 'cp-1', 'cp-2', 'cp-3'}
 
 
 def test_privacy_expiry_overrides_retention_anchor() -> None:
@@ -46,6 +44,7 @@ def test_privacy_expiry_overrides_retention_anchor() -> None:
         manifest_digest="a" * 64,
         source_digest="b" * 64,
         expires_at=now,
+        declared_compatible=True,
     )
     current = CheckpointInventoryEntry(
         checkpoint_id="cp-current",
@@ -54,12 +53,13 @@ def test_privacy_expiry_overrides_retention_anchor() -> None:
         manifest_digest="c" * 64,
         source_digest="d" * 64,
         expires_at=None,
+        declared_compatible=True,
     )
 
     assert retained_checkpoint_ids((expired, current), now=now) == {"cp-current"}
 
 
-def test_repeated_pruning_preserves_candidates_until_anchors_mature() -> None:
+def test_repeated_pruning_rotates_anchors_across_weeks_and_months() -> None:
     from daecore.backup.checkpoint.contracts import (
         CheckpointInventoryEntry,
         retained_checkpoint_ids,
@@ -67,7 +67,7 @@ def test_repeated_pruning_preserves_candidates_until_anchors_mature() -> None:
 
     started_at = datetime(2026, 1, 1, tzinfo=UTC)
     inventory: tuple[CheckpointInventoryEntry, ...] = ()
-    for index in range(40 * 4 + 1):
+    for index in range(120 * 4 + 1):
         now = started_at + timedelta(hours=6 * index)
         entry = CheckpointInventoryEntry(
             checkpoint_id=f"cp-{index:04d}",
@@ -76,16 +76,55 @@ def test_repeated_pruning_preserves_candidates_until_anchors_mature() -> None:
             manifest_digest=f"{index:064x}",
             source_digest=f"{index + 1000:064x}",
             expires_at=None,
+            declared_compatible=True,
         )
         candidates = (entry, *inventory)
         kept = retained_checkpoint_ids(candidates, now=now)
         inventory = tuple(item for item in candidates if item.checkpoint_id in kept)
+        day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        starts = (day - timedelta(days=day.weekday()), day.replace(day=1))
+        expected = {f'cp-{tick:04d}' for tick in (index, max(0, index - 1))}
+        expected.update(f'cp-{int((max(started_at, start) - started_at).total_seconds() // 21600):04d}'
+                        for start in starts)
+        assert kept == expected
+        assert len(inventory) <= 4
+    assert {item.created_at for item in inventory} == {
+        now, now - timedelta(hours=6), datetime(2026, 4, 27, tzinfo=UTC),
+    }
 
-    ages = sorted(now - item.created_at for item in inventory)
-    assert len(inventory) == 5
-    assert ages[:3] == [timedelta(0), timedelta(hours=6), timedelta(hours=12)]
-    assert any(age >= timedelta(days=7) for age in ages)
-    assert any(age >= timedelta(days=30) for age in ages)
+
+def test_idle_time_alone_does_not_rotate_anchors():
+    from daecore.backup.checkpoint.contracts import (
+        CheckpointInventoryEntry,
+        retained_checkpoint_ids,
+    )
+
+    captured = datetime(2026, 1, 31, tzinfo=UTC)
+    entries = tuple(CheckpointInventoryEntry(f'cp-{age}', None, captured - timedelta(days=age),
+                                             'a' * 64, 'b' * 64, None, True) for age in (0, 1, 3, 30))
+    assert retained_checkpoint_ids(entries, now=captured) == {'cp-0', 'cp-1', 'cp-3', 'cp-30'}
+    assert retained_checkpoint_ids(entries, now=captured + timedelta(days=40)) == {'cp-0', 'cp-1', 'cp-3', 'cp-30'}
+
+
+def test_period_boundaries_use_utc_capture_dates():
+    from datetime import timezone
+
+    from daecore.backup.checkpoint.contracts import (
+        CheckpointInventoryEntry,
+        retained_checkpoint_ids,
+    )
+
+    times = (
+        ('new', datetime(2026, 1, 31, 20, tzinfo=timezone(timedelta(hours=-8)))),
+        ('recent', datetime(2026, 1, 31, 3, tzinfo=UTC)),
+        ('week', datetime(2026, 1, 26, tzinfo=UTC)),
+        ('old-month', datetime(2026, 1, 1, tzinfo=UTC)),
+    )
+    entries = tuple(CheckpointInventoryEntry(f'cp-{name}', None, at, 'a' * 64, 'b' * 64, None, True)
+                    for name, at in times)
+    assert retained_checkpoint_ids(entries, now=datetime(2026, 2, 1, 5, tzinfo=UTC)) == {
+        'cp-new', 'cp-recent', 'cp-week',
+    }
 
 
 def test_an_inventory_extension_cannot_rescue_an_excluded_checkpoint() -> None:
@@ -100,7 +139,7 @@ def test_an_inventory_extension_cannot_rescue_an_excluded_checkpoint() -> None:
     now = datetime(2026, 9, 14, tzinfo=UTC)
     entries = tuple(CheckpointInventoryEntry(
         checkpoint_id=f'cp-{index}', path=None, created_at=now - timedelta(days=age),
-        manifest_digest=f'{index:064x}', source_digest=f'{index + 20:064x}', expires_at=None,
+        manifest_digest=f'{index:064x}', source_digest=f'{index + 20:064x}', expires_at=None, declared_compatible=True,
     ) for index, age in enumerate((0, 1, 2, 3, 6, 7, 8, 14, 29, 30, 31, 60)))
     for size in range(1, len(entries)):
         for known in combinations(entries, size):
@@ -119,7 +158,7 @@ def test_automatic_snapshots_share_retention_only_after_update_recovery_releases
     from tests._helpers.checkpoints import aged_managed_checkpoint
 
     home = tmp_path / 'home'
-    now = datetime.now(UTC)
+    now = datetime(2026, 8, 14, tzinfo=UTC)
     # A real pre-mutation producer must keep its earlier snapshots while the
     # update handoff exists, even before its checkpoint reference is sealed.
     home.mkdir()
@@ -151,6 +190,7 @@ def test_automatic_snapshots_share_retention_only_after_update_recovery_releases
         assert snapshots[0].path.is_dir()
     engine._prune_managed(now=now)
     retained = engine.managed_inventory()
-    assert {item.path for item in retained} == {s.path for s in snapshots[1:]}
-    assert all((p / 'manifest.sha256').read_bytes() == before[p] for p in [*(s.path for s in snapshots[1:]), explicit.path])
-    assert not managed.exists() and not snapshots[0].path.exists()
+    selected = [snapshots[index].path for index in (2, 4, 5)] + [managed]
+    assert {item.path for item in retained} == set(selected)
+    assert all((p / 'manifest.sha256').read_bytes() == before[p] for p in [*selected, explicit.path])
+    assert all(not snapshots[index].path.exists() for index in (0, 1, 3))

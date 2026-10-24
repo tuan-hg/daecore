@@ -120,8 +120,14 @@ def doctor(*, verbose=False):
         for check in checks)
     upkeep = {'needs_rechecking': 3, 'gone': 1, 'changed': 2, 'moved': 0,
               'pending': 2, 'current': 12, 'checked': 15}
+    missing_recovery = tuple(
+        replace(check, verdict=DoctorVerdict.FAILED, reason_code='recovery_checkpoint_missing',
+                counts={'verified_checkpoints': 0, 'failed_attempts': 0},
+                action=action_for_reason('recovery_checkpoint_missing'))
+        if check.check_id == 'recovery.checkpoints.health' else check for check in checks)
     for result in (replace(doctor_result(), citations=upkeep, resources=recovery_gallery().resources),
-                   doctor_result(checks=unavailable)):
+                   doctor_result(checks=unavailable),
+                   replace(doctor_result(checks=missing_recovery), citations=upkeep)):
         with term.lifecycle(TITLE, stream=sys.stdout) as rail:
             render_human(result, rail=rail, stream=sys.stdout, seconds=seconds, verbose=verbose)
 

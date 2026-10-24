@@ -88,10 +88,10 @@ _COUNT_DETAILS: dict[str, tuple[tuple[str, str, str, bool], ...]] = {
     ),
     "recovery_checkpoint_attempt_failed": (
         ("failed_attempts", "failed attempt", "failed attempts", False),
-        ("verified_checkpoints", "verified checkpoint", "verified checkpoints", False),
+        ("verified_checkpoints", "verified managed checkpoint", "verified managed checkpoints", False),
     ),
     "recovery_checkpoint_missing": (
-        ("verified_checkpoints", "verified checkpoint", "verified checkpoints", True),
+        ("verified_checkpoints", "verified managed checkpoint", "verified managed checkpoints", True),
         ("failed_attempts", "failed attempt", "failed attempts", False),
     ),
     "runtime_artifacts_stale": (
@@ -220,7 +220,7 @@ _REASON_MESSAGES = {
     "provider_planning_failed": "The complete health proof could not be planned.",
     "provider_timed_out": "The complete health proof exceeded its time limit.",
     "recovery_checkpoint_attempt_failed": "The latest recovery checkpoint attempt failed.",
-    "recovery_checkpoint_missing": "No verified recovery checkpoint is available.",
+    "recovery_checkpoint_missing": "No verified managed recovery checkpoint is available.",
     "recovery_checkpoint_restore_failed": "The recovery checkpoint failed its restore test.",
     "recovery_not_yet_applicable": "There is no canonical state to checkpoint yet.",
     "repair_execution_active": "A repair is already changing the diagnostic subject.",

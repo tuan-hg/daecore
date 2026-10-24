@@ -6,13 +6,14 @@ import pytest
 from daecore.backup.checkpoint import engine, inspection, verify
 from daecore.backup.checkpoint.contracts import CheckpointError
 from daecore.storage import database
-from tests.backup.checkpoint.test_engine import MASTER_KEY, _seed_governed_state, _seed_project
+from tests._helpers.checkpoints import MASTER_KEY, seed_governed_state
+from tests.backup.checkpoint.test_engine import _seed_project
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
 def _prepared(home):
-    _seed_governed_state(home)
+    seed_governed_state(home)
     _seed_project(home).close()
     owner = engine.CanonicalCheckpointEngine(home, MASTER_KEY)
     assert owner.refresh_applicability()
@@ -130,7 +131,7 @@ def test_meta_changed_after_inspection_refuses_the_checkpoint(tmp_path, monkeypa
 
     def change_after_inspection(source, *args, **kwargs):
         if Path(source).name == 'meta.enc':
-            _seed_governed_state(home)
+            seed_governed_state(home)
             changed.append(True)
         return backup(source, *args, **kwargs)
 

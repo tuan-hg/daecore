@@ -382,7 +382,7 @@ def _kept_checkpoints(tmp_path):
         (root / name).mkdir(parents=True)
         entries.append(CheckpointInventoryEntry(
             checkpoint_id=name, path=root / name, created_at=datetime(2026, 10, 14, hour, tzinfo=UTC),
-            manifest_digest="a" * 64, source_digest="b" * 64, expires_at=None,
+            manifest_digest="a" * 64, source_digest="b" * 64, expires_at=None, declared_compatible=True,
         ))
     return root, entries
 

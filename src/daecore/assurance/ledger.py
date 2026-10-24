@@ -5,7 +5,7 @@ import hashlib
 import json
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -59,10 +59,17 @@ class HeartbeatReceipt:
 @dataclass(frozen=True, slots=True)
 class CheckpointStatus:
     applicable: bool
-    verified_count: int = 0
+    verified: tuple[AssuranceLedgerEvent, ...] = ()
     failed_count: int = 0
-    latest_verified: AssuranceLedgerEvent | None = None
     latest_failed: AssuranceLedgerEvent | None = None
+
+    @property
+    def verified_count(self) -> int:
+        return len(self.verified)
+
+    @property
+    def latest_verified(self) -> AssuranceLedgerEvent | None:
+        return self.verified[0] if self.verified else None
 
 
 def _canonical_json(value: Any) -> str:
@@ -606,29 +613,83 @@ class AssuranceLedger:
             self._verify_heartbeat_journal_conn(conn, ledger_head=head)
             return head
 
-    def checkpoint_status(self) -> CheckpointStatus:
-        """Read recovery counts and latest evidence without decoding all history.
+    def checkpoint_status(self, candidates: Mapping[str, str]) -> CheckpointStatus:
+        """Match retained candidate manifests to their current recorded proof.
 
-        Routine status verifies the current chain tip and the two selected
-        events. Full chain and projection verification remain separate checks.
-        Counts use the event-type index; only the latest rows are hydrated.
+        Candidate IDs come from an authenticated inventory, not historical event
+        counts. Verify each selected projection against its hash-bound event;
+        full chain replay and checkpoint-content verification remain separate.
         """
+        for checkpoint_id, digest in candidates.items():
+            validate_opaque_ref(checkpoint_id, field='checkpoint_id')
+            if not _is_sha256(digest):
+                raise ValueError('checkpoint candidate manifest digest is invalid')
         with self._lock, read_snapshot(self._connection()) as conn:
             head = self._require_current_tip(conn)
             self._verify_heartbeat_journal_conn(conn, ledger_head=head)
             if self.recovery_policy() is None:
                 return CheckpointStatus(False)
-            counts, latest = [], []
-            for kind in (AssuranceEventType.CHECKPOINT_VERIFIED, AssuranceEventType.CHECKPOINT_FAILED):
-                counts.append(int(conn.execute(
-                    'SELECT COUNT(*) FROM assurance_ledger WHERE event_type=?', (kind.value,),
-                ).fetchone()[0]))
-                row = conn.execute(
-                    'SELECT * FROM assurance_ledger WHERE event_type=? ORDER BY sequence DESC LIMIT 1',
-                    (kind.value,),
-                ).fetchone()
-                latest.append(None if row is None else _event_from_row(row))
-            return CheckpointStatus(True, *counts, *latest)
+            verified = []
+            ids = tuple(candidates)
+            kinds = tuple(kind.value for kind in (
+                AssuranceEventType.CHECKPOINT_CREATED, AssuranceEventType.CHECKPOINT_VERIFIED,
+                AssuranceEventType.CHECKPOINT_FAILED,
+            ))
+            # Keep below SQLite parameter limits, including a ring enlarged by pins.
+            for offset in range(0, len(ids), 250):
+                batch = ids[offset:offset + 250]
+                placeholders = ','.join('?' for _ in batch)
+                rows = conn.execute(
+                    'SELECT l.*, r.checkpoint_id AS projected_id, r.state AS projected_state, '
+                    'r.scope_ref AS projected_scope, r.manifest_digest AS projected_digest, '
+                    'r.verified_at AS projected_time FROM assurance_recovery_state r '
+                    'LEFT JOIN assurance_ledger l ON l.sequence=r.last_event_sequence '
+                    f'WHERE r.checkpoint_id IN ({placeholders})', batch,
+                ).fetchall()
+                projected = []
+                for row in rows:
+                    event = _event_from_row(row)
+                    expected_time = event.timestamp if event.event_type is AssuranceEventType.CHECKPOINT_VERIFIED else None
+                    if (event_family(event.event_type) is not AssuranceEventFamily.CHECKPOINT
+                            or row['projected_id'] != event.payload['checkpoint_id']
+                            or row['projected_state'] != event.payload['state']
+                            or row['projected_scope'] != event.scope_ref
+                            or row['projected_digest'] != event.payload.get('manifest_digest')
+                            or row['projected_time'] != expected_time):
+                        raise LedgerIntegrityError('checkpoint projection differs from its ledger event')
+                    projected.append(event)
+                if not projected:
+                    continue
+                # First authenticate the projection's event. Its sequence then
+                # bounds the only history that can supersede that proof. The
+                # event-type index also carries the sequence primary key, so
+                # retired history before this window need not be decoded.
+                minimum = min(event.sequence for event in projected)
+                later = conn.execute(
+                    "SELECT json_extract(payload,'$.checkpoint_id') AS checkpoint_id, MAX(sequence) AS sequence "
+                    'FROM assurance_ledger WHERE event_type IN (?,?,?) AND sequence>? '
+                    f"AND json_extract(payload,'$.checkpoint_id') IN ({placeholders}) "
+                    "GROUP BY json_extract(payload,'$.checkpoint_id')", (*kinds, minimum, *batch),
+                ).fetchall()
+                latest = {row['checkpoint_id']: row['sequence'] for row in later}
+                for event in projected:
+                    checkpoint_id = event.payload['checkpoint_id']
+                    if latest.get(checkpoint_id, event.sequence) != event.sequence:
+                        raise LedgerIntegrityError('checkpoint projection differs from its latest ledger event')
+                    if (event.event_type is AssuranceEventType.CHECKPOINT_VERIFIED
+                            and event.payload['state'] == 'verified'
+                            and event.payload.get('manifest_digest') == candidates[checkpoint_id]):
+                        verified.append(event)
+            kind = AssuranceEventType.CHECKPOINT_FAILED.value
+            failures = int(conn.execute(
+                'SELECT COUNT(*) FROM assurance_ledger WHERE event_type=?', (kind,),
+            ).fetchone()[0])
+            row = conn.execute(
+                'SELECT * FROM assurance_ledger WHERE event_type=? ORDER BY sequence DESC LIMIT 1', (kind,),
+            ).fetchone()
+            latest_failed = None if row is None else _event_from_row(row)
+            return CheckpointStatus(True, tuple(sorted(verified, key=lambda event: event.sequence, reverse=True)),
+                                    failures, latest_failed)
 
     def heartbeat_journal_size(self) -> int:
         with self._lock:

@@ -337,9 +337,27 @@ Run `daecore status -v` to inspect retained recovery artifacts, their declared
 versions, what was checked, and why cleanup is blocked. `status --json` includes
 the full bounded inventory; Doctor uses the same dated observations. A supported
 manifest is not proof that a checkpoint can restore today's installation. Unknown
-or incompatible artifacts remain visible and protected for review. Restore with
+artifacts remain protected for review; incompatibility is disclosed and does not
+itself authorize deletion. Restore with
 no argument offers only authenticated checkpoints with supported declarations;
 the restore preview still verifies the complete checkpoint before approval.
+
+Automatic history selects two recent checkpoints, one weekly anchor and one
+monthly anchor: at most four ordinary selected copies. Anchors use the earliest
+available capture in the latest capture's UTC week and month; a new period rotates
+them only once it has a new backup. A copy can serve more than one role, and an
+anchor can be younger than seven or thirty days. Explicit backups, active recovery
+and reader pins, and unresolved artifacts can retain additional physical copies;
+four is not a peak disk-space limit. An unreadable historical artifact is
+preserved and disclosed without preventing a valid new backup. An unsafe backup
+directory, missing key custody or incomplete census still prevents creation.
+
+Routine recovery health counts only retained compatible managed checkpoints with matching
+recorded verification. Repeated checks of one checkpoint count once, and checking
+an old backup again does not make its captured data newer. Doctor independently
+verifies recovery contents; metadata observations alone do not establish recovery.
+Manual backups remain available by their explicit paths and do not count toward
+this automatic managed-history coverage.
 
 Use `daecore memory backup CHECKPOINT_DIR` to create an authenticated,
 installation-bound checkpoint. The receipt identifies its contents. It excludes

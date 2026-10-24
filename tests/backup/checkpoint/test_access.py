@@ -277,8 +277,7 @@ def test_census_keeps_readable_checkpoints_beside_a_damaged_manifest(tmp_path):
     assert [entry.checkpoint_id for entry in census.entries] == ['cp-good']
     assert {Path(item.path).name for item in census.artifacts} == {'cp-good', 'cp-broken'}
     assert len(census.outcomes) == 1 and census.outcomes[0].path.name == 'cp-broken'
-    with pytest.raises(CheckpointError, match='incomplete'):
-        engine.managed_inventory()
+    assert [entry.checkpoint_id for entry in engine.managed_inventory()] == ['cp-good']
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='native POSIX owner and mode checks')

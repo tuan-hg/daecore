@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from tests._helpers.checkpoints import write_empty_managed_checkpoint
+from tests._helpers.checkpoints import seed_governed_state, write_empty_managed_checkpoint
 from tests._helpers.memory_store import store_config
 
 pytestmark = pytest.mark.usefixtures("canonical_store_authority")
@@ -82,21 +82,6 @@ def _seed_project(home, record_id: str = "memory-1"):
     return backend
 
 
-def _seed_governed_state(home) -> None:
-    from daecore.assurance.events import AssuranceEventType
-    from daecore.storage.meta_store import open_meta_store
-
-    store = open_meta_store(home, MASTER_KEY)
-    try:
-        store.assurance_ledger().append(
-            AssuranceEventType.DECISION_COMMITTED,
-            {"decision_kind": "fixture", "outcome": "accepted"},
-            correlation_id="checkpoint-fixture",
-        )
-    finally:
-        store.close()
-
-
 @pytest.mark.parametrize('phase', ['applicability', 'copy', 'source', 'stage', 'verification'])
 def test_checkpoint_verification_does_not_block_a_memory_write(tmp_path, monkeypatch, phase):
     from concurrent.futures import ThreadPoolExecutor
@@ -166,7 +151,7 @@ def test_competing_managed_checkpoints_publish_only_one_snapshot(tmp_path, monke
     from daecore.backup.checkpoint import verify as checkpoint_verify
 
     home = tmp_path / 'home'
-    _seed_governed_state(home)
+    seed_governed_state(home)
     _seed_project(home).close()
     now = datetime(2026, 10, 5, tzinfo=UTC)
     first = checkpoint_engine.CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: now)
@@ -207,7 +192,7 @@ def test_failed_private_verification_cleans_up_without_publication(tmp_path, mon
     from daecore.storage.meta_store import open_meta_store
 
     home, target = tmp_path / 'home', tmp_path / 'checkpoint'
-    _seed_governed_state(home)
+    seed_governed_state(home)
     _seed_project(home).close()
     engine = checkpoint_engine.CanonicalCheckpointEngine(home, MASTER_KEY)
 
@@ -337,7 +322,7 @@ def test_first_governed_state_without_memory_sets_latch_and_managed_checkpoint(
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
-    _seed_governed_state(home)
+    seed_governed_state(home)
     engine = CanonicalCheckpointEngine(home, MASTER_KEY)
 
     assert engine.refresh_applicability() is True
@@ -356,7 +341,7 @@ def test_checkpoint_captures_only_canonical_encrypted_state_and_key_envelopes(
 
     home = tmp_path / "home"
     home.mkdir()
-    _seed_governed_state(home)
+    seed_governed_state(home)
     backend = _seed_project(home)
     backend.close()
     keystore = home / ".keystore"
@@ -409,7 +394,7 @@ def test_recovery_applicability_latches_after_first_restorable_state(tmp_path) -
     from daecore.storage.meta_store import open_meta_store
 
     home = tmp_path / "home"
-    _seed_governed_state(home)
+    seed_governed_state(home)
     backend = _seed_project(home)
     engine = CanonicalCheckpointEngine(home, MASTER_KEY)
 
@@ -437,7 +422,7 @@ def test_latched_recovery_applicability_avoids_full_store_inspection(
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
-    _seed_governed_state(home)
+    seed_governed_state(home)
     _seed_project(home).close()
     engine = CanonicalCheckpointEngine(home, MASTER_KEY)
     assert engine.refresh_applicability() is True
@@ -457,7 +442,7 @@ def test_managed_checkpoint_requires_change_idle_and_six_hour_boundary(tmp_path)
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
-    _seed_governed_state(home)
+    seed_governed_state(home)
     backend = _seed_project(home)
     backend.close()
     current = [datetime(2026, 1, 1, tzinfo=UTC)]
@@ -483,7 +468,7 @@ def test_schema_cut_replaces_unrestorable_checkpoint_inside_six_hours(tmp_path) 
     from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 
     home = tmp_path / "home"
-    _seed_governed_state(home)
+    seed_governed_state(home)
     _seed_project(home).close()
     current = [datetime(2026, 1, 1, tzinfo=UTC)]
     engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
@@ -537,7 +522,7 @@ def test_heartbeat_anchor_does_not_force_an_unchanged_full_checkpoint(
     from daecore.storage.meta_store import open_meta_store
 
     home = tmp_path / "home"
-    _seed_governed_state(home)
+    seed_governed_state(home)
     _seed_project(home).close()
     observation = {
         "health_id": "runtime.configuration.health",
@@ -592,7 +577,7 @@ def test_checkpoint_creation_survives_a_ledger_heartbeat_anchor(
     from daecore.storage.meta_store import open_meta_store
 
     home = tmp_path / "home"
-    _seed_governed_state(home)
+    seed_governed_state(home)
     _seed_project(home).close()
     observation = {
         "health_id": "runtime.configuration.health",
@@ -639,7 +624,7 @@ def test_managed_checkpoint_identity_is_minted_exactly_once(tmp_path) -> None:
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
-    _seed_governed_state(home)
+    seed_governed_state(home)
     _seed_project(home).close()
     base = datetime(2026, 1, 1, tzinfo=UTC)
     ticks = iter(range(10_000))
@@ -671,7 +656,7 @@ def test_failed_source_snapshot_never_rotates_verified_managed_checkpoint(
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
-    _seed_governed_state(home)
+    seed_governed_state(home)
     backend = _seed_project(home)
     backend.close()
     current = [datetime(2026, 1, 1, tzinfo=UTC)]
@@ -701,7 +686,7 @@ def test_pre_mutation_checkpoint_keeps_expiry(
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 
     home = tmp_path / "home"
-    _seed_governed_state(home)
+    seed_governed_state(home)
     backend = _seed_project(home)
     backend.close()
     current = datetime(2026, 1, 1, tzinfo=UTC)
@@ -766,9 +751,9 @@ def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
         outcomes = engine._prune_managed(now=now)
     assert outcomes and {item.status for item in outcomes} == {'failed'}
     retained = engine.managed_inventory()
-    assert 3 <= len(retained) <= 5
+    assert len(retained) == 4
     assert all(item.manifest_digest == before[item.checkpoint_id] for item in retained)
-    assert {item.checkpoint_id for item in retained} >= {'cp-0', 'cp-1', 'cp-2'}
+    assert {item.checkpoint_id for item in retained} == {'cp-0', 'cp-1', 'cp-2', 'cp-3'}
     assert all(item.path.exists() for item in outcomes)
     removed = WorkArea(engine.home).collect()
     assert {item.status for item in removed} == {'removed'}
@@ -824,8 +809,9 @@ assert verify.verify_checkpoint(sys.argv[1], master_key=b'c' * 32).scratch_remov
     try:
         assert child.stdout.readline().strip() == 'reading'
         outcomes = engine._prune_managed(now=now)
-        assert [outcome.status for outcome in outcomes] == ['deferred']
-        assert all(path.exists() for path in before)
+        assert [outcome.status for outcome in outcomes] == ['removed', 'deferred']
+        assert not (engine.managed_root / 'cp-4').exists()
+        assert all(path.exists() for path in before if path.name != 'cp-4')
         out, err = child.communicate('\n', timeout=20)
         assert child.returncode == 0, out + err
     finally:
@@ -852,5 +838,6 @@ def test_a_nested_reader_cannot_upgrade_to_checkpoint_removal(tmp_path):
     candidate = engine.managed_root / 'cp-5'
     with checkpoint_access(candidate):
         results = engine._prune_managed(now=now)
-        assert [item.status for item in results] == ['deferred']
+        assert [item.status for item in results] == ['removed', 'deferred']
+        assert not (engine.managed_root / 'cp-4').exists()
         assert candidate.exists()

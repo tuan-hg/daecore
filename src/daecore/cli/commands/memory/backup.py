@@ -360,6 +360,7 @@ def restore_listing(detail: str, *, artifacts=(), issues=(), selectable=()) -> d
 
 def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
     """Offer authenticated current-format entries; disclose everything else."""
+    from daecore.backup.checkpoint.inventory import recovery_candidates
     from daecore.resources.artifacts import compatibility_label
     from daecore.time_utils import parse_time
 
@@ -367,13 +368,12 @@ def _pick_checkpoint(config, *, as_json: bool) -> Path | int:
         engine = _checkpoint_engine(config)
         census = engine.artifact_census(max_entries=MAX_ARTIFACT_OBSERVATIONS)
         artifacts = census.artifacts
-        entries = {str(entry.path.absolute()): entry for entry in census.entries}
+        entries = {str(entry.path.absolute()): entry for entry in recovery_candidates(census.entries)}
         issues = (*census.issues, *(f'{item.path.name}: {item.reason}' for item in census.outcomes
                                    if item.status in {'failed', 'deferred'}))
     except (BackupRestoreError, CheckpointError, OSError) as exc:
         artifacts, entries, issues = (), {}, (shown_error(exc),)
-    selectable = [item for item in artifacts if item.path in entries and item.compatibility == 'supported'
-                  and item.verification.state in {'metadata', 'verified'}]
+    selectable = [item for item in artifacts if item.path in entries]
     excluded = [item for item in artifacts if item not in selectable]
     failed = not selectable and bool(issues or excluded)
     if as_json:

@@ -18,7 +18,7 @@ MANIFEST_DIGEST_NAME = "manifest.sha256"
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 MAX_ENVELOPE_BYTES = 4 * 1024 * 1024
 MANAGED_CHECKPOINT_DIRNAME = "checkpoints"
-MAX_MANAGED_CHECKPOINTS = 5
+MAX_MANAGED_CHECKPOINTS = 4
 MANAGED_MIN_INTERVAL = timedelta(hours=6)
 RECOVERY_PASS_AGE = timedelta(days=30)
 RECOVERY_GRACE_AGE = timedelta(days=37)
@@ -123,6 +123,7 @@ class CheckpointInventoryEntry:
     manifest_digest: str
     source_digest: str
     expires_at: datetime | None
+    declared_compatible: bool
 
     def __post_init__(self) -> None:
         validate_checkpoint_id(self.checkpoint_id)
@@ -131,6 +132,8 @@ class CheckpointInventoryEntry:
         require_aware(self.created_at, field="created_at")
         if self.expires_at is not None:
             require_aware(self.expires_at, field="expires_at")
+        if type(self.declared_compatible) is not bool:
+            raise ValueError('checkpoint declaration compatibility must be boolean')
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,7 +150,10 @@ class ScratchVerification:
 def require_aware(value: datetime, *, field: str) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{field} must be timezone-aware")
-    return value.astimezone(UTC)
+    try:
+        return value.astimezone(UTC)
+    except OverflowError as exc:
+        raise ValueError(f'{field} cannot be represented in UTC') from exc
 
 
 def parse_timestamp(value: Any, *, field: str) -> datetime:
@@ -160,7 +166,10 @@ def parse_timestamp(value: Any, *, field: str) -> datetime:
         raise CheckpointError(f"checkpoint {field} is malformed") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
         raise CheckpointError(f"checkpoint {field} must include a timezone")
-    return parsed.astimezone(UTC)
+    try:
+        return require_aware(parsed, field=f'checkpoint {field}')
+    except ValueError as exc:
+        raise CheckpointError(str(exc)) from exc
 
 
 def format_timestamp(value: datetime) -> str:
@@ -210,7 +219,12 @@ def retained_checkpoint_ids(
     *,
     now: datetime,
 ) -> set[str]:
-    """Select newest three plus one seven-day and one thirty-day anchor."""
+    """Select two recent captures and rotating UTC week/month anchors.
+
+    The earliest available capture in each period stays until a newer capture
+    reaches the next period. Roles may share a copy; idle time alone never
+    rotates anchors away from the latest available protection.
+    """
     current = require_aware(now, field="retention now")
     eligible = sorted(
         (
@@ -223,26 +237,11 @@ def retained_checkpoint_ids(
     )
     if not eligible:
         return set()
-    selected = list(eligible[:3])
-    remaining = [item for item in eligible if item not in selected]
-    for minimum_age in (timedelta(days=7), timedelta(days=30)):
-        anchor = next(
-            (
-                item
-                for item in remaining
-                if current - item.created_at >= minimum_age
-            ),
-            None,
-        )
-        if anchor is None and remaining:
-            # Keep the oldest available candidate so an installation that
-            # prunes after every checkpoint can eventually grow weekly and
-            # monthly anchors instead of perpetually retaining only recent
-            # entries.
-            anchor = remaining[-1]
-        if anchor is not None:
-            selected.append(anchor)
-            remaining.remove(anchor)
+    selected = list(eligible[:2])
+    captured = require_aware(eligible[0].created_at, field='latest checkpoint capture')
+    day = captured.replace(hour=0, minute=0, second=0, microsecond=0)
+    for start in (day - timedelta(days=day.weekday()), day.replace(day=1)):
+        selected.append(next(item for item in reversed(eligible) if item.created_at >= start))
     return {item.checkpoint_id for item in selected[:MAX_MANAGED_CHECKPOINTS]}
 
 

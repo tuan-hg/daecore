@@ -3,7 +3,13 @@ import hashlib
 import json
 from datetime import UTC, datetime
 
-from daecore.backup.checkpoint.contracts import canonical_json_bytes, manifest_authentication
+import pytest
+
+from daecore.backup.checkpoint.contracts import (
+    CheckpointError,
+    canonical_json_bytes,
+    manifest_authentication,
+)
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.backup.checkpoint.inventory import read_managed
 from tests._helpers.checkpoints import MASTER_KEY, write_empty_managed_checkpoint
@@ -45,3 +51,20 @@ def test_unauthenticated_declarations_never_enter_authoritative_inventory(tmp_pa
     assert 'authenticity' in observed.artifacts[0].verification.scope
     verified = read_managed(root, MASTER_KEY, home=tmp_path)
     assert verified.entries == () and verified.artifacts[0].compatibility == 'unknown'
+
+
+def test_missing_key_blocks_authority_without_hiding_readable_declarations(tmp_path):
+    root = tmp_path / 'recovery' / 'checkpoints'
+    path = root / 'cp-kept'
+    write_empty_managed_checkpoint(path, path.name, datetime.now(UTC), 'a' * 64)
+    before = (path / 'manifest.json').read_bytes()
+
+    census = read_managed(root, None, home=tmp_path)
+
+    assert census.entries == ()
+    item, = census.artifacts
+    assert item.path == str(path) and item.compatibility == 'supported'
+    assert item.verification.state == 'metadata' and 'authenticity' in item.verification.scope
+    with pytest.raises(CheckpointError, match='initialized key custody'):
+        census.require_complete_scope()
+    assert (path / 'manifest.json').read_bytes() == before
