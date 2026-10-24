@@ -11,6 +11,7 @@ from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
 from daecore.server import attachments as server_attachments
 from daecore.server import maintenance as server_maintenance
 from daecore.server.http import builder as server_http
+from tests._helpers.memory_revisions import ABSENT_REVISION
 
 _TOKEN = 'retrieval-route-token'
 
@@ -240,7 +241,7 @@ def test_route_returns_a_versioned_usage_refusal(monkeypatch, registry) -> None:
     status, payload = _drive(app, {'schema_version': 999, 'mode': 'search'})
 
     assert status == 400
-    assert payload['schema_version'] == 7
+    assert payload['schema_version'] == 8
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 
@@ -822,6 +823,7 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
             block()
         item = {
             'reference': 'mem_' + 'a' * 64, 'kind': 'owned_memory', 'channel': 'memory',
+            'memory_revision': ABSENT_REVISION,
             'rank': 1, 'score': .9, 'score_kind': 'reranker', 'excerpt': 'evidence',
             'source': None, 'source_path': None, 'section_path': None, 'origin': 'authored',
             'lifecycle': {'attention': 'active'}, 'annotations': [], 'evidence': {},

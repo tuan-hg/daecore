@@ -124,6 +124,7 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
     assert reaffirmed == {
         'client': 'codex', 'model': 'gpt-test', 'session': creation['session'],
         'model_attribution': {'source': 'caller_declared', 'declared_model': 'gpt-test'},
+        'assertion': {'origin': 'authored', 'origin_subtype': 'codex', 'workspace_id': None},
     }
     assert _events(store, record_id, 'created')[-1].metadata['model'] == 'claude-test'
 

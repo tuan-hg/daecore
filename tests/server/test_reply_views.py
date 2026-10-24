@@ -237,6 +237,38 @@ def test_inspect_shows_the_citation_times_retained_events_keep_in_the_request_ca
     assert noted['metadata']['citations'][0]['at'] == corrected['metadata']['reason_citations'][0]['at'] == noon
 
 
+def test_inspect_localizes_correction_prior_states_without_rewriting_the_source_packet():
+    from copy import deepcopy
+    from datetime import timedelta, timezone
+
+    from daecore.local_zone import tzinfo_zone
+    from daecore.time_utils import LocalCalendar
+
+    packet = memory_packet()
+    instant = '2026-01-02T00:00:00Z'
+    snapshot = {'invalid_at': instant, 'authors': [{'at': instant}],
+                'first_recorded': {'created_at': instant, 'carried': {'operation': instant}},
+                'provenance': {'producer_history': [{'ts': instant}]}}
+    metadata = {'snapshot': deepcopy(snapshot), 'operation': {'winner_before': deepcopy(snapshot)},
+                'state_after': {'invalid_at': instant}}
+    packet['inspection']['events']['rows'] = [
+        {'event_id': evt_ref('reopened'), 'event_type': 'superseded', 'created_at': instant, 'metadata': metadata},
+    ]
+    before = deepcopy(packet)
+
+    view = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras(),
+                           calendar=LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5)))))
+
+    shown = view['events']['rows'][0]['metadata']
+    expected = '2026-01-01T19:00:00-05:00'
+    assert shown['state_after']['invalid_at'] == expected
+    for state in (shown['snapshot'], shown['operation']['winner_before']):
+        assert state['invalid_at'] == state['authors'][0]['at'] == expected
+        assert state['first_recorded']['created_at'] == state['first_recorded']['carried']['operation'] == expected
+        assert state['provenance']['producer_history'][0]['ts'] == expected
+    assert packet == before
+
+
 @pytest.mark.parametrize('factory', [memory_packet, passage_packet])
 def test_all_omitted_section_counts_match_the_rendered_section(factory):
     packet = factory()

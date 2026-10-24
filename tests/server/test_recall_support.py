@@ -44,10 +44,9 @@ def _write(base, text):
 
 
 @pytest.fixture
-def served(monkeypatch):
+def served(monkeypatch, manual_memory_projection):
     """The registered recall over a real store and a real serving index holding the guide."""
     from daecore.memory.store import MemoryStore
-    from daecore.storage.index import generations as gens
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.execution_profile import stamp_embedding_execution
 
@@ -66,8 +65,7 @@ def served(monkeypatch):
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [1., 0., 0.])])
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)
     functions = {entry.name: entry.fn for entry in server.mcp._tool_manager.list_tools()}
-    with gens.generation_lease(base):
-        yield functions, base, serving_context().memory_store(prepare=False)
+    yield functions, base, serving_context().memory_store(prepare=False)
 
 
 def _remember(store, base, content, *citations):

@@ -16,7 +16,6 @@ from daecore.memory.action_preflight import (
     prepare_memory_action,
 )
 from daecore.memory.correction import (
-    CorrectionError,
     annotate_record,
     merge_records,
     supersede_record,
@@ -320,12 +319,12 @@ def test_remember_preparation_rejects_malformed_trusted_provenance(
     assert omitted_producer.code == "action_preflight.invalid_provenance"
 
 
-def test_merge_refuses_cross_workspace_targets_before_winner_mint(tmp_path: Path) -> None:
+def test_merge_preparation_allows_different_origins_without_changing_targets(tmp_path: Path) -> None:
     store = MemoryStore(store_config(tmp_path))
     first = store.remember("fragment one", workspace_id="ws-aaaa").record
     second = store.remember("fragment two", workspace_id="ws-bbbb").record
 
-    result = _refusal(
+    result = _prepared(
         prepare_memory_action(
             MemoryActionIntent.MERGE,
             store=store,
@@ -335,15 +334,18 @@ def test_merge_refuses_cross_workspace_targets_before_winner_mint(tmp_path: Path
         )
     )
 
-    assert result.code == "action_preflight.workspace_mismatch"
-    # A refused merge leaves both records exactly as they were.
+    assert set(result.target_memory_ids) == {first.id, second.id}
+    # Preparation does not create the winner or rewrite either original.
+    assert len(store.list_records()) == 2
+    assert (store.get(first.id).workspace_id, store.get(second.id).workspace_id) == ('ws-aaaa', 'ws-bbbb')
     assert store.get(first.id).attention_state() is Attention.ACTIVE
     assert store.get(second.id).attention_state() is Attention.ACTIVE
     assert store.get(first.id).is_current
     assert store.get(second.id).is_current
 
 
-def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path) -> None:
+def test_merge_still_requires_review_of_changed_workspace_attribution(tmp_path: Path) -> None:
+    from daecore.memory.records.revisions import MemoryRevisionError
     from daecore.operations.contract import Authority, Effect
     from daecore.operations.registry import INTERNAL_OPERATION_TYPES
     from daecore.operations.runtime import domain_authority_scope
@@ -360,19 +362,20 @@ def test_merge_rechecks_workspace_attribution_inside_commit_lock(tmp_path: Path)
             correction_reason="these are fragments",
         )
     )
+    winner = store.remember(prepared.content or "").record
+    reviewed = reviewed_revisions(store, prepared.target_memory_ids, winner=winner)
     second.workspace_id = "ws-bbbb"
     set_exact_record_state(store, [second])
-    winner = store.remember(prepared.content or "").record
 
     with domain_authority_scope(
         internal_operation_type=INTERNAL_OPERATION_TYPES["canonical-store-mutation"],
         authority=Authority.CANONICAL_STORE,
         effect=Effect.MUTATE,
-    ), pytest.raises(CorrectionError, match="different workspace"):
+    ), pytest.raises(MemoryRevisionError, match='changed'):
         merge_records(
             store,
             list(prepared.target_memory_ids),
-            expected_revisions=reviewed_revisions(store, prepared.target_memory_ids, winner=winner),
+            expected_revisions=reviewed,
             reason=prepared.correction_reason or "",
             winner=winner,
         )

@@ -43,6 +43,11 @@ _SHOWN_TIMES = (
     ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'reason_citations', '[]', 'at'),
+    ('events', 'rows', '[]', 'metadata', 'state_after', 'invalid_at'),
+    *((('events', 'rows', '[]', 'metadata', *base, *field))
+      for base in (('snapshot',), ('operation', 'winner_before'))
+      for field in (('invalid_at',), ('authors', '[]', 'at'), ('first_recorded', 'created_at'),
+                    ('first_recorded', 'carried', '*'), ('provenance', 'producer_history', '[]', 'ts'))),
     ('lifecycle', 'dormant_at'), ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'),
     ('lifecycle', 'last_credited_at'), ('lineage', 'correction', 'at'), ('lineage', 'authors', '[]', 'at'),
     ('lineage', 'predecessors', '[]', 'invalid_at'), ('lineage', 'archived_notes', '[]', 'at'),

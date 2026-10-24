@@ -389,17 +389,6 @@ def prepare_memory_action(
             )
         normalized_content = content.strip()
     if intent is MemoryActionIntent.MERGE:
-        attributed = {
-            target.workspace_id
-            for target in targets
-            if target.workspace_id is not None
-        }
-        if len(attributed) > 1:
-            return _refuse(
-                intent,
-                "action_preflight.workspace_mismatch",
-                "merge targets have different workspace attributions.",
-            )
         if normalized_content is None:
             return _refuse(
                 intent,

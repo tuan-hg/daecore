@@ -1156,6 +1156,9 @@ independent decisions separate so each stays correctable on its own. Use
 this rather than several `supersede_memory` calls: a merge is one
 correction with one id, so one `revert_correction` undoes it whole and no
 half-merged state can remain. Only owned `mem_` memory.
+Targets may have different workspace origins; those remain attribution.
+Exact older wording reopens the retained memory with its original context.
+Its effective current replacement must be included among the targets.
 
 Every target is retired from recall, retained on disk and linked to the
 replacement. Null `citations` carry the union of the targets' citations
@@ -1169,7 +1172,7 @@ replacement: `notes_left` counts them per target, so fold what still
 holds into `new_content` or add it as a note.
 
 Returns `outcome` `merged`, `correction_id` (what `revert_correction`
-needs), the new memory's short `id` and `citations_revision`, and the
+needs), the replacement's short `id` and `citations_revision`, and the
 `retired` targets. `referrers` shows up to five current citations or mentions
 of those targets, with a paging route. An
 identical retry within an hour replays the committed result
@@ -1233,7 +1236,7 @@ fix.
       "type": "string"
     },
     "ids": {
-      "description": "Two or more distinct current owned `mem_` memories (short forms or unique prefixes of at least 8 characters). Attributed targets must share one workspace; unattributed ones may join it.",
+      "description": "Two or more distinct current owned `mem_` memories (short forms or unique prefixes of at least 8 characters). Workspace origins remain attribution and may differ.",
       "items": {
         "type": "string"
       },
@@ -1258,7 +1261,7 @@ fix.
       "description": "Required: the exact ID of the model making this change. Check current-request or session model metadata first; pass null only when that evidence is missing or ambiguous, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
     },
     "new_content": {
-      "description": "The one consolidated body that replaces them all; a merge always authors a replacement.",
+      "description": "The one consolidated body that replaces them all; exact retained wording reuses that memory.",
       "type": "string"
     },
     "reason_citations": {
@@ -1656,15 +1659,19 @@ Description:
 ```text
 Undo a mistaken supersede or merge, restoring what it retired.
 
-Use when a correction itself was wrong, rather than writing the old
-content again. The targets return from their snapshot at correction time;
-a replacement the correction authored is retired, and reverting a merge
-restores every target. It cannot undo erasure or remove a note. A
-replacement that coincided with an existing memory survives; only the
-citations that correction alone introduced are removed, and a citation
-history that no longer replays refuses the revert rather than guessing.
-A revert that later corrections depend on is refused as
-`correction_has_dependents`, naming them in an order that is safe to revert.
+Use for an accidental correction. A genuine later policy change, including
+returning to old wording, needs a new supersede. Undo restores every target
+of a merge. A created replacement is retired; a reopened older replacement
+returns to its prior retirement; a reused current replacement stays current.
+Only the selected correction's citations, provenance and attention effects
+are undone. Independent later work and actual delivery history are preserved.
+
+Later corrections, authored edits, citations or written references that rely
+on a replacement being retired block undo as `correction_has_dependents`.
+Read or delivery alone does not. A complete check covers retained memory,
+note history and indexed sources; incomplete or busy evidence refuses with
+`correction_isolation_unavailable` and a repair or retry action. There is no
+expiry time. It cannot undo erasure, remove a note, or undo another undo.
 
 Returns `outcome` `reverted`, the `restored` targets, the `retired`
 replacement if there was one, `citations_removed`, and bounded `referrers`
@@ -1743,6 +1750,9 @@ replacement and any past its room. `[]`
 carries none; an existing memory reused as the replacement keeps its own.
 Nothing is erased: the target stays retained for inspection
 and history. Every correction is audited with a correction id.
+Returning to exactly an older memory's wording reuses its ID and dated
+context, recording a new decision. If it has a current replacement, target
+that replacement; `current_replacement_required` identifies it otherwise.
 The target's notes stay with it and never move to a replacement:
 `notes_left` counts them, so fold what still holds into
 `new_content` or add it as a note.

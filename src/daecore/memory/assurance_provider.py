@@ -156,25 +156,13 @@ def inspect_memory_connection(
 
     correction_faults = 0
     corrections: dict[str, list[Any]] = {}
-    reverted: set[str] = set()
     note_events: dict[str, list[Any]] = {}
     citation_events: dict[str, list[Any]] = {}
     for _rowid, event in parsed_events:
         metadata = event.metadata or {}
         correction_id = metadata.get("correction_id")
-        if event.event_type is MemoryEventType.SUPERSEDED and correction_id:
-            if (
-                not isinstance(correction_id, str)
-                or metadata.get("target_id") != event.record_id
-                or not isinstance(metadata.get("snapshot"), dict)
-            ):
-                correction_faults += 1
-            else:
-                corrections.setdefault(correction_id, []).append(event)
-        elif event.event_type is MemoryEventType.CORRECTION_REVERTED and isinstance(
-            correction_id, str
-        ):
-            reverted.add(correction_id)
+        if event.event_type is MemoryEventType.SUPERSEDED and isinstance(correction_id, str):
+            corrections.setdefault(correction_id, []).append(event)
         elif event.event_type in (
             MemoryEventType.ANNOTATED,
             MemoryEventType.ANNOTATION_EDITED,
@@ -184,21 +172,9 @@ def inspect_memory_connection(
             note_events.setdefault(event.record_id, []).append(event)
         elif event.event_type is MemoryEventType.CITATIONS_CHANGED:
             citation_events.setdefault(event.record_id, []).append(event)
-    for correction_id, events in corrections.items():
-        if correction_id in reverted:
-            continue
-        for event in events:
-            metadata = event.metadata or {}
-            target = records.get(event.record_id)
-            winner_id = metadata.get("winner_id")
-            if (
-                target is None
-                or target.is_current
-                or target.invalid_at != event.created_at
-                or target.superseded_by != winner_id
-                or (winner_id is not None and winner_id not in record_ids)
-            ):
-                correction_faults += 1
+    from daecore.memory.correction_state import correction_state_conflicts
+
+    correction_faults += len(correction_state_conflicts(records, [event for _rowid, event in parsed_events]))
     from daecore.memory.records.annotations import annotations_at, annotations_match, note_versions
     from daecore.memory.records.citations import (
         citations_match,

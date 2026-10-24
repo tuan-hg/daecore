@@ -197,6 +197,9 @@ def derive_lifecycle(
     migrated revision with sparse history still derives a defined state.
     """
 
+    from daecore.memory.records.correction_effects import canceled_assertion_ids
+
+    canceled = canceled_assertion_ids(events, at=now)
     receipt_index = latest_arrival_index(events, at=now)
     receipt = events[receipt_index] if receipt_index is not None else None
     local_events = events[receipt_index:] if receipt_index is not None else events
@@ -209,7 +212,7 @@ def derive_lifecycle(
         (
             event
             for event in local_events
-            if event.created_at is not None and event.created_at <= now
+            if event.created_at is not None and event.created_at <= now and event.event_id not in canceled
         ),
         key=lambda event: (event.created_at, event.event_type.value),
     )

@@ -810,56 +810,68 @@ def _replay_ordered(ordered: list[Any]) -> list[dict[str, Any]]:
     return list(entries.values())
 
 
-def correction_exclusive_citations(record: Any, events: list[Any], *, correction_id: str) -> list[str]:
-    """The active citations of ``record`` that only ``correction_id`` ever asserted.
+def correction_citation_inverse(record: Any, events: list[Any], *, effect_ids: frozenset[str]) -> tuple[list, list[str]]:
+    """Undo owned additions and locator refreshes while preserving later assertions.
 
-    Ownership follows the retained history in chain order: an addition
-    makes its event's correction, or an independent write, the owner; a
-    later independent reassertion takes an edge away from the correction,
-    while the correction re-supplying an edge that already existed never
-    takes it; a removal clears ownership. The materialized set must be
-    exactly what the history replays to before removing any citation. A
-    correction that introduced no still-active edge has nothing to undo here.
+    The full retained chain proves the current materialized set. Cancellation
+    changes assertion ownership, not historical event bytes or revision tokens.
+    Its materialized inverse is appended as another checked citation delta.
     """
+    if not effect_ids:
+        return [], []
+    from daecore.memory.records.correction_effects import canceled_citation_ids
 
-    current = [entry['edge_id'] for entry in record.citations]
-    introduced: set[str] = set()
-    for event in events:
-        metadata = event.metadata or {}
-        if event.event_type is MemoryEventType.CITATIONS_CHANGED and metadata.get('correction_id') == correction_id:
-            reasserted = set(metadata.get('reasserted') or [])
-            introduced.update(entry['edge_id'] for entry in metadata.get('added') or []
-                              if entry['edge_id'] not in reasserted)
-    if not introduced.intersection(current):
-        return []
-    ordered, revision, consistent = _chained_citation_events(
-        events, incarnation_id=str(record.incarnation_id),
-    )
-    replayed = _replay_ordered(ordered)
-    if (
-        not consistent
-        or not citations_match(replayed, record.citations)
-        or revision != citations_revision_for(record)
-    ):
+    ordered, revision, consistent = _chained_citation_events(events, incarnation_id=str(record.incarnation_id))
+    if not consistent or not effect_ids <= {event.event_id for event in ordered}:
         raise CitationRevertConflict(
-            f'the citation history of {record.id} does not replay to its current set, '
-            f'so the changes correction {correction_id} made cannot be undone safely',
+            f'the citation history of {record.id} does not replay to its current set; '
+            'the correction cannot be undone safely',
         )
-    owner: dict[str, str | None] = {}
+    canceled = canceled_citation_ids(events)
+    touched = set()
+    material = False
     for event in ordered:
-        metadata = event.metadata or {}
-        asserting = metadata.get('correction_id')
-        for edge_id in metadata.get('removed') or []:
-            owner.pop(str(edge_id), None)
-        for entry in metadata.get('added') or []:
-            if isinstance(entry, dict) and isinstance(entry.get('edge_id'), str):
-                # A locator refresh does not make a pre-existing edge the
-                # correction's property; reassertions govern later ownership.
-                owner.setdefault(entry['edge_id'], asserting)
-        for edge_id in metadata.get('reasserted') or []:
-            if owner.get(str(edge_id)) == correction_id and asserting != correction_id:
-                owner[str(edge_id)] = asserting
-    return [edge_id for edge_id in current if owner.get(edge_id) == correction_id]
+        if event.event_id in effect_ids:
+            touched.update(entry['edge_id'] for entry in event.metadata['added'])
+            touched.update(event.metadata['removed'])
+            touched.update(event.metadata['reasserted'])
+            material |= bool(event.metadata['added'] or event.metadata['removed'])
+    if not material and not any(
+        event.event_id in canceled and touched & ({entry['edge_id'] for entry in event.metadata['added']}
+                                                 | set(event.metadata['removed'])) for event in ordered
+    ):
+        # A pure reassertion with no canceled predecessor to uncover changes
+        # ownership only. Unrelated materialized divergence is not repaired here.
+        return [], []
+    if revision != citations_revision_for(record) or not citations_match(_replay_ordered(ordered), record.citations):
+        raise CitationRevertConflict(f'the citation history of {record.id} does not replay to its current set; '
+                                   'the correction cannot be undone safely')
+    canceled_operations = {event.metadata['correction_id'] for event in events
+                           if event.event_type is MemoryEventType.CORRECTION_REVERTED
+                           and 'canceled_citations' in event.metadata}
+    canceled = canceled | effect_ids
+    actual, desired = {}, {}
+    for event in ordered:
+        metadata = event.metadata
+        added = {entry['edge_id']: entry for entry in metadata['added']}
+        for edge in metadata['removed']:
+            actual.pop(edge, None)
+        actual.update(added)
+        if (event.event_id in canceled or metadata['operation'] == 'revert'
+                and metadata.get('correction_id') in canceled_operations):
+            continue
+        for edge in metadata['removed']:
+            desired.pop(edge, None)
+        desired.update(added)
+        for edge in metadata['reasserted']:
+            if edge not in actual:
+                raise CitationRevertConflict('an independent citation assertion has no retained binding')
+            # Independent reassertion preserves the binding it actually observed,
+            # even if a now-canceled operation introduced or refreshed that edge.
+            desired[edge] = actual[edge]
+    restore = [desired[edge] for edge in sorted(touched) if edge in desired and desired[edge] != actual.get(edge)]
+    remove = sorted(edge for edge in touched if edge in actual and edge not in desired)
+    return restore, remove
 
 
 def citation_deltas_from(events: list[Any], *, previous_revision: str) -> list[Any]:
@@ -930,7 +942,7 @@ __all__ = [
     'citations_match',
     'citations_revision_for',
     'cites_document',
-    'correction_exclusive_citations',
+    'correction_citation_inverse',
     'edge_identity',
     'initial_citations_revision',
     'next_citations_revision',

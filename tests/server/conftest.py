@@ -3,6 +3,18 @@
 import pytest
 
 
+@pytest.fixture
+def manual_memory_projection(monkeypatch):
+    """Let a fixture publish explicitly without occupying the publication lease.
+
+    Disabling wake notifications does not stop the periodic poll. Prevent
+    worker startup so real correction and source coordination remains usable.
+    """
+    from daecore.memory.projection_outbox import OutboxDrainer
+
+    monkeypatch.setattr(OutboxDrainer, 'start', lambda _worker: None)
+
+
 @pytest.fixture(autouse=True)
 def _isolated_search_cache(monkeypatch):
     """Warm-up binds a budget to the process-global dense cache and starts a

@@ -44,7 +44,7 @@ from daecore.time_utils import (
 # Independent payload-validator revision for record-hold revalidation. Schema
 # and validator semantics move separately: a validator-only fix must still
 # cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 11
+MEMORY_RECORD_VALIDATOR_REVISION = 12
 
 
 def _require_current_payload_schema(
@@ -173,6 +173,9 @@ class MemoryRecord:
     superseded_by: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     invalid_at: datetime | None = None
+    # The exact correction currently closing this record. Dates and repeated
+    # content IDs cannot distinguish successive occurrences of one change.
+    closed_by: str | None = None
     # Set while a correction's winner is minted but not yet committed.
     # A crash leaves the row unreachable rather than indistinguishable
     # from a deliberate retire, which `invalid_at` alone could not say.
@@ -299,6 +302,7 @@ class MemoryRecord:
             'superseded_by': self.superseded_by,
             'metadata': dict(self.metadata),
             'invalid_at': format_time(self.invalid_at) if self.invalid_at else None,
+            'closed_by': self.closed_by,
             'pending_winner_for': self.pending_winner_for,
             'workspace_id': self.workspace_id,
             'correction_revision_identity': self.correction_revision_identity,
@@ -322,6 +326,11 @@ class MemoryRecord:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> MemoryRecord:
         schema_version = _require_current_payload_schema(data, kind='record')
+        if 'closed_by' not in data:
+            raise ValueError('memory record payload is missing closed_by')
+        closed_by = data['closed_by']
+        if closed_by is not None and not data.get('invalid_at'):
+            raise ValueError('a closed_by correction requires its recorded retirement time')
         record = cls(
             id=data['id'],
             incarnation_id=data['incarnation_id'],
@@ -335,6 +344,7 @@ class MemoryRecord:
             superseded_by=data.get('superseded_by'),
             metadata=dict(data.get('metadata') or {}),
             invalid_at=parse_time(data.get('invalid_at')) if data.get('invalid_at') else None,
+            closed_by=closed_by,
             pending_winner_for=data.get('pending_winner_for'),
             workspace_id=data.get('workspace_id'),
             correction_revision_identity=data.get('correction_revision_identity'),
@@ -423,10 +433,13 @@ class MemoryEvent:
             from daecore.memory.records.citations import validate_citations_event_metadata
 
             validate_citations_event_metadata(self.metadata, record_id=self.record_id)
-        elif self.event_type is MemoryEventType.SUPERSEDED and 'reason_citations' in self.metadata:
+        elif self.event_type is MemoryEventType.SUPERSEDED:
             from daecore.memory.records.citations import validate_citation_entries
+            from daecore.memory.records.correction_occurrences import validate_occurrence_event
 
-            validate_citation_entries(self.metadata['reason_citations'], record_id=None)
+            if 'reason_citations' in self.metadata:
+                validate_citation_entries(self.metadata['reason_citations'], record_id=None)
+            validate_occurrence_event(self.metadata, subject=self.record_id, event_id=self.event_id)
         elif self.event_type is MemoryEventType.ARRIVED:
             if set(self.metadata) != {'lifecycle_credit', 'current', 'tier_mode', 'active_annotation_ids'}:
                 raise ValueError('arrived event must contain its received state and lifecycle credit')

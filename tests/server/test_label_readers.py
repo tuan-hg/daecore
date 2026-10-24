@@ -22,6 +22,7 @@ from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.time_utils import format_time, sortable_time
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.labels import CONTRACT, OLD_CONTRACT, label
+from tests._helpers.memory_revisions import observation_fixture
 from tests._helpers.records import make_record
 
 
@@ -119,6 +120,12 @@ def rows(monkeypatch, tmp_path):
 
         def label_revision(self):
             return 2
+
+        def observe_record(self, identity):
+            from daecore.memory.records.schema import MemoryRecord
+
+            row = conn.execute('SELECT payload FROM records WHERE id=?', (identity,)).fetchone()
+            return observation_fixture(MemoryRecord.from_dict(json.loads(row[0]))) if row else None
 
         def attach_query_snapshot(self, connection, *, include_metadata=False, include_labels=False):
             assert connection is conn and include_metadata and include_labels
@@ -251,6 +258,7 @@ def test_unavailable_label_store_refuses_instead_of_returning_empty(rows, monkey
 
 def inspection_store(record, lookup):
     return SimpleNamespace(get=lambda reference: record if reference == record.id else None,
+                           observe=lambda reference: observation_fixture(record) if reference == record.id else None,
                            subject_events_for_record=lambda _: [], predecessors_of=lambda _: [],
                            facet_labels=lookup)
 
@@ -291,7 +299,7 @@ def test_corpus_inspection_reads_labels_without_reading_a_memory_record(rows, re
     for index in (0, 1):
         payload = inspect_evidence(rows.passages[index], index_conn=rows.conn, store=store, classifier_installed=True)
         occurrence = payload['occurrence']
-        assert payload['schema_version'] == 9
+        assert payload['schema_version'] == 10
         assert occurrence['content'] == rows.records[index].content
         assert occurrence['content_types'] == (['decision'] if readable and index == 0 else None)
         assert occurrence['classification'] == (('complete' if index == 0 else 'pending') if readable else None)

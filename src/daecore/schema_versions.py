@@ -20,6 +20,8 @@
 # SHA-256 identities are stored as 32 bytes and read as hex through virtual
 # columns. Noncurrent layouts are refused; preparation happens outside the runtime.
 #
+# Memory schema 16 records which exact correction currently closes a memory.
+# Successive decisions can reuse the same body IDs without sharing operation identity.
 # Memory schema 15 drops every classifier label and declared type from records:
 # a record keeps only the fingerprint of the text the classifier reads, and labels
 # live in the store's own label table.
@@ -36,6 +38,6 @@
 # is decoded.
 
 INDEX_SCHEMA_VERSION = 29
-MEMORY_SCHEMA_VERSION = 15
+MEMORY_SCHEMA_VERSION = 16
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

@@ -14,7 +14,6 @@ from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, parse_lookup
 from daecore.memory.policy import record_is_consented
-from daecore.memory.records.authorship import standing_correction_id
 from daecore.memory.records.citations import record_citations
 from daecore.storage.index.citation_reading import CitationReading, IndexCitationView
 from daecore.storage.index.document_state import IndexLinkView
@@ -63,7 +62,7 @@ def _entries(store, candidates, consent, history):
                 subject = record(candidate.subject_id)
                 stands = event is not None and subject is not None and (
                     event.record_id == candidate.subject_id
-                    and standing_correction_id(subject.metadata or {}) == event.metadata.get('correction_id')
+                    and subject.closed_by == event.metadata.get('correction_id')
                     and (event.metadata.get('winner_id') or event.record_id) == holder.id
                 )
                 entries[owner_key] = {str(entry['edge_id']): ('correction', entry)

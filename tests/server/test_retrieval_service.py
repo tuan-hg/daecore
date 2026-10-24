@@ -8,6 +8,7 @@ from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
 from daecore.retrieval.contracts import RetrievalRequest
 from daecore.server.lifecycle import get_context
 from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.memory_store import store_config
 
 
@@ -225,7 +226,8 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     monkeypatch.setattr(service, 'search_channels', lambda *_a, **_kw: (results, [], {}))
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
     monkeypatch.setattr('daecore.retrieval.context_composer.prepare_memory_context', lambda *_a, **_kw: {
-        'items': [], 'pending': [{'memory_id': mem_ref('pending-cli'), 'text': pending}],
+        'items': [], 'pending': [{'memory_id': mem_ref('pending-cli'), 'text': pending,
+                                 'memory_revision': ABSENT_REVISION}],
         'attempted': True, 'ranking_pipeline': 'memory_hybrid', 'degraded': False, 'degradation_reason': None,
     })
     request = RetrievalRequest.search('query')

@@ -583,6 +583,83 @@ def read_document_text(conn, doc_id: str) -> str | None:
         return read_text_payloads(conn, [bytes(row[0])])[0] if row is not None and row[0] is not None else None
 
 
+def _record_document_texts(conn, document: StoredDocument) -> Iterator[tuple[str, str, str]]:
+    """Exact retained parser units for a record file, including overflow parents.
+
+    Return identity, text digest and text. Child passages cannot prove that a
+    written reference did not cross a split boundary. Missing parents or partial
+    passage groups therefore refuse this complete read instead of skipping text.
+    The caller may hold a larger snapshot; payload protection spans iteration.
+    """
+    from daecore.storage.index.payloads import read_text_payloads
+
+    if document.format != 'records':
+        raise ValueError('record text requires a records document')
+    with _one_snapshot(conn, protect_payloads=True):
+        rows = conn.execute(
+            'SELECT parent_id, passage_count, passage_ordinal, parent_content_hash_bytes, '
+            'passage_content_hash_bytes, content_ref_bytes FROM chunks '
+            'WHERE memory_id IS NULL AND workspace_id = ? AND source_path = ? '
+            'ORDER BY parent_id, passage_ordinal', (document.workspace_id, document.source_path),
+        )
+        found = False
+        for identity, grouped in groupby(rows, key=lambda row: row[0]):
+            found = True
+            children = list(grouped)
+            first, count = children[0], children[0][1]
+            if (len(children) != count or [row[2] for row in children] != list(range(count))
+                    or any(row[1] != count or row[3] != first[3] for row in children)):
+                raise ValueError('a retained record has incomplete passage geometry')
+            if count == 1:
+                if first[3] != first[4]:
+                    raise ValueError('a retained record does not contain its whole parser unit')
+                reference = bytes(first[5])
+            else:
+                parent = conn.execute(
+                    'SELECT content_ref_bytes, passage_content_hash_bytes FROM chunk_parents '
+                    'WHERE id = ? AND workspace_id = ? AND source_path = ? AND memory_id IS NULL',
+                    (identity, document.workspace_id, document.source_path),
+                ).fetchone()
+                if parent is None or parent[1] != first[3]:
+                    raise ValueError('a split record has no matching retained parent')
+                reference = bytes(parent[0])
+            yield str(identity), reference.hex(), read_text_payloads(conn, [reference])[0]
+        if not found:
+            raise ValueError('a record document has no retained passages')
+
+
+def retained_document_texts(conn) -> Iterator[tuple[str, str, StoredFormat, str, str]]:
+    """Complete retained source units: unit ID, document ID, format, digest, text.
+
+    A passage without its document cannot be silently excluded. One SQL
+    snapshot and shared-payload lease cover the entire traversal, including
+    text documents whose exact body is stored independently of their passages.
+    """
+    with _one_snapshot(conn, protect_payloads=True):
+        if conn.execute(
+            'SELECT 1 FROM chunks c WHERE c.memory_id IS NULL AND NOT EXISTS ('
+            'SELECT 1 FROM documents d WHERE d.workspace_id=c.workspace_id '
+            'AND d.source_path=c.source_path) LIMIT 1',
+        ).fetchone():
+            raise ValueError('a retained source passage has no document')
+        if conn.execute(
+            'SELECT 1 FROM chunk_parents p WHERE p.memory_id IS NULL AND ('
+            'NOT EXISTS (SELECT 1 FROM documents d WHERE d.workspace_id=p.workspace_id '
+            'AND d.source_path=p.source_path) OR NOT EXISTS ('
+            'SELECT 1 FROM chunks c WHERE c.parent_id=p.id AND c.memory_id IS NULL '
+            'AND c.workspace_id=p.workspace_id AND c.source_path=p.source_path)) LIMIT 1',
+        ).fetchone():
+            raise ValueError('a retained source parent has no document or child group')
+        for (identity,) in conn.execute('SELECT id FROM documents ORDER BY id'):
+            document = read_document_by_id(conn, identity, include_text=True, include_navigation=False)
+            if document is None or document.format != 'records' and document.text is None:
+                raise ValueError('a retained source could not be read completely')
+            units = (_record_document_texts(conn, document) if document.format == 'records'
+                     else [(document.id, document.text_sha256, document.text)])
+            for unit, digest, text in units:
+                yield unit, document.id, document.format, digest, text
+
+
 def read_document(
     conn, workspace_id: str, source_path: str, *, include_text: bool = False,
 ) -> StoredDocument | None:

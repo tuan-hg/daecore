@@ -65,11 +65,9 @@ def _write(base, text, *, path=PATH, state='live'):
 
 
 @pytest.fixture
-def world(monkeypatch):
+def world(monkeypatch, manual_memory_projection):
     """The registered server over a real store and a real serving index holding one guide."""
-    from daecore.memory.projection_outbox import OutboxDrainer
     from daecore.memory.store import MemoryStore
-    from daecore.storage.index import generations as gens
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.chunks import make_chunk, project_chunks
     from tests._helpers.execution_profile import stamp_embedding_execution
@@ -93,11 +91,7 @@ def world(monkeypatch):
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
     monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [1., 0., 0.])])
     monkeypatch.setattr('daecore.observability.query_log.append_recall', lambda **_kwargs: None)
-    # The scenario publishes its own writes. Disabling wake notifications does
-    # not stop the periodic poll, so prevent worker startup instead.
-    monkeypatch.setattr(OutboxDrainer, 'start', lambda _drainer: None)
-    with gens.generation_lease(base):
-        yield SimpleNamespace(base=base, store=serving_context().memory_store(prepare=False))
+    yield SimpleNamespace(base=base, store=serving_context().memory_store(prepare=False))
 
 
 def _project(world, reference: str) -> None:

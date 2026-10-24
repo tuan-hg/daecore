@@ -144,7 +144,8 @@ def test_a_self_referring_argument_type_fails_construction():
     ('fetch_stats', {'group_by': ['creator']}, 'group_by.0: Input should be '),
     ('remember', {'content': 'A note.', 'model': None, 'citations': [{'target_id': 'mem_1', 'note': 'x'}]},
      'citations.0.note: Extra inputs are not permitted'),
-    ('annotate_memory', {'id': 'mem_1', 'content': None, 'model': None, 'operation': 'remove'},
+    ('annotate_memory', {'id': 'mem_1', 'content': None, 'model': None, 'operation': 'remove',
+                         'memory_revision': 'mrv1_' + '0' * 64},
      "operation: Input should be 'add', 'edit' or 'withdraw'"),
 ])
 def test_a_closed_value_or_object_is_refused_at_the_boundary(monkeypatch, tmp_path,

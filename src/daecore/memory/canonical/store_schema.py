@@ -33,15 +33,15 @@ from daecore.operations.contract import Authority, Effect
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.sqlite_identity import sql_contract_tokens
 
-# Store 19 adds local edit revisions and a publication epoch. Neither is part
-# of an exported memory body or its content identity. It requires payload 15,
-# whose records carry no classifier labels: each
+# Store 20 adds exact effective correction ownership. It requires payload 16.
+# Local edit revisions and the publication epoch remain separate from exported
+# memory bodies and their content identity. Records carry no classifier labels: each
 # record keeps only the fingerprint of the text the classifier reads, and labels
 # live in their own tables. It keeps store 16's exact-text owned identity and
 # revision rules. Unused predecessor tables are absent. Intermediate development
 # layouts are not supported store formats; one-time preparation is external to
 # the runtime.
-ENCRYPTED_SCHEMA_VERSION = 19
+ENCRYPTED_SCHEMA_VERSION = 20
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -62,6 +62,7 @@ RECORD_COLUMNS = (
     "correction_revision_identity",
     "classifier_input_digest",
     "invalid_at",
+    "closed_by",
     "pending_winner_for",
     "tier_mode",
     "dormant_at",
@@ -87,6 +88,7 @@ def records_ddl(table: str = "records", *, if_not_exists: bool = True) -> str:
     _ID_CHECK = sql_reference_check("id", (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
     _SUPERSEDED_CHECK = sql_reference_check("superseded_by", EvidenceKind.MEMORY)
     _PENDING_CHECK = sql_reference_check("pending_winner_for", EvidenceKind.MEMORY)
+    _CLOSED_BY_CHECK = sql_reference_check("closed_by", EvidenceKind.CORRECTION)
     return f"""
 CREATE TABLE {existence}{table} (
     id                           TEXT PRIMARY KEY CHECK (
@@ -117,6 +119,9 @@ CREATE TABLE {existence}{table} (
         typeof(classifier_input_digest) = 'blob' AND length(classifier_input_digest) = 32
     ),
     invalid_at                   TEXT,
+    closed_by                    TEXT CHECK (
+        closed_by IS NULL OR ({_CLOSED_BY_CHECK})
+    ),
     pending_winner_for           TEXT CHECK (
         pending_winner_for IS NULL OR ({_PENDING_CHECK})
     ),
@@ -153,7 +158,8 @@ CREATE TABLE {existence}{table} (
             AND auto_long_until IS NULL
         )
     ),
-    CHECK (pending_winner_for IS NULL OR (invalid_at IS NULL AND superseded_by IS NULL))
+    CHECK (pending_winner_for IS NULL OR (invalid_at IS NULL AND superseded_by IS NULL)),
+    CHECK (closed_by IS NULL OR (origin = 'authored' AND invalid_at IS NOT NULL AND pending_winner_for IS NULL))
 )
 """
 

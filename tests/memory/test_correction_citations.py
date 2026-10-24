@@ -526,7 +526,7 @@ def test_revert_without_introduced_citations_ignores_unrelated_citation_divergen
     assert winner.citations_revision == unrelated.citations_revision
 
 
-def test_a_cycled_back_replacement_keeps_its_citations(store) -> None:
+def test_canceling_a_created_replacement_removes_its_owned_citation_effects(store) -> None:
     b = _remember(store, 'evidence b')
     target = _remember(store, 'the pool size is eight')
     winner = _hidden_winner(store, 'the pool size is ten', target.id)
@@ -536,12 +536,13 @@ def test_a_cycled_back_replacement_keeps_its_citations(store) -> None:
         expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
     )
 
+    edge = store.get(winner.id).citations[0]['edge_id']
     reverted = revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=2))
 
     retired = store.get(winner.id)
-    assert reverted['replacement_retired'] is True and reverted['citations_removed'] == []
-    assert not retired.is_current and _targets(retired) == [b.id]
-    assert [e.metadata['operation'] for e in _citation_events(store, winner.id)] == ['correction']
+    assert reverted['replacement_retired'] is True and reverted['citations_removed'] == [edge]
+    assert not retired.is_current and _targets(retired) == []
+    assert [e.metadata['operation'] for e in _citation_events(store, winner.id)] == ['correction', 'revert']
 
 
 def test_a_merge_cites_its_winner_and_its_reason_and_revert_spares_a_bystander(store) -> None:

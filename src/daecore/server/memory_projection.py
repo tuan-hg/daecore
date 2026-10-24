@@ -104,7 +104,7 @@ class MemoryProjection:
 
     def remove(self, memory_id: str) -> None:
         """Drop a record's index row — the active reaper for SAC supersession (and the
-        cycle-back winner on revert). Mirror of ``_project_record_into_index``: a short
+        replacement retired by undo). Mirror of ``_project_record_into_index``: a short
         write connection, no embedder (removal is
         content-free). Raising is fine — the store is the source of truth and the next
         full reindex reconciles."""

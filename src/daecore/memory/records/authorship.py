@@ -1,23 +1,32 @@
 """Authorship and provenance carried by a memory's deliberate assertions."""
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryRecord
 
-# Authorship chain lives in metadata: no current reader filters on it.
-# — revert keys off `correction_id`, authority is trivial — so a first-class
-# column would be blast-radius with no consumer. Promote to a column if a future
-# reader needs to query by author.
+# The bounded display history is separate from effective retirement ownership
+# and the complete correction occurrences used to prove an inverse.
 AUTHORS_KEY = 'authors'
+AUTHORS_CAP = 32
 
 # Repeated assertions keep bounded producer history and a bounded sample of
 # distinct workspace origins. Neither supplies truth or ranking authority.
 _PRODUCER_HISTORY_CAP = 32
 _CORROBORATION_ORIGINS_CAP = 64
+
+
+def assertion_provenance(*, origin: str, origin_subtype: str | None, workspace_id: str | None) -> dict[str, Any]:
+    """The assertion inputs needed to replay bounded provenance without its body."""
+    from daecore.memory.records.coordinates import normalize_origin_subtype
+
+    if origin != 'authored' or normalize_origin_subtype(origin, origin_subtype, allow_reserved=True) != origin_subtype:
+        raise ValueError('an owned assertion requires its canonical authored origin and subtype')
+    if workspace_id is not None and (not isinstance(workspace_id, str) or not workspace_id.strip()):
+        raise ValueError('an assertion workspace must be non-empty text or null')
+    return {'origin': origin, 'origin_subtype': origin_subtype, 'workspace_id': workspace_id}
 
 
 def reaffirm_provenance(
@@ -69,12 +78,4 @@ def author_chain(record: MemoryRecord) -> list[dict[str, Any]]:
     return list((record.metadata or {}).get(AUTHORS_KEY) or [])
 
 
-def standing_correction_id(metadata: Mapping[str, Any]) -> str | None:
-    """The last correction still retiring a record; a later revert clears it."""
-    for entry in reversed(metadata.get(AUTHORS_KEY) or ()):
-        if entry.get('action') in ('superseded', 'reverted'):
-            return entry.get('correction_id') if entry['action'] == 'superseded' else None
-    return None
-
-
-__all__ = ['AUTHORS_KEY', 'author_chain', 'reaffirm_provenance', 'standing_correction_id']
+__all__ = ['AUTHORS_CAP', 'AUTHORS_KEY', 'assertion_provenance', 'author_chain', 'reaffirm_provenance']

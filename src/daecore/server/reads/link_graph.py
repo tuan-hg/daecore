@@ -35,7 +35,6 @@ from daecore.documents.resolution import LinkSource, VisibleDocument, resolve_fr
 from daecore.memory.citation_lookup import incoming_citations, reason_citation_page
 from daecore.memory.index_projection import current_memory_link_page, link_revisions
 from daecore.memory.policy import record_is_consented
-from daecore.memory.records.authorship import standing_correction_id
 from daecore.memory.records.citations import cites_document, record_citations
 from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.memory.records.schema import MemoryRecord
@@ -557,7 +556,7 @@ class IndexGraph:
             return Step(position)
         subject = self._record(retired)
         label = self._store.backend.replacement_kind(
-            retired, winner, standing_correction_id(subject.metadata or {}),
+            retired, winner, subject.closed_by,
         )
         return Step(position, (Link('replaced_by', retired, winner, {'correction': label}),), reaches)
 

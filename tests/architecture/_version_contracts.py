@@ -42,6 +42,13 @@ def _group(
 
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
+        kind='persisted-schema', compatibility='exact-with-explicit-legacy-facts', disposition='current',
+        test_owner='tests/memory/test_correction_effects.py', rows={
+            'src/daecore/memory/records/correction_occurrences.py:CORRECTION_OCCURRENCE_SCHEMA_VERSION':
+                'memory.correction-occurrence',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='current-with-v2-bootstrap', disposition='current',
         test_owner='tests/observability/test_usage.py', rows={
             'src/daecore/observability/usage.py:_SCHEMA_VERSION': 'observability.tool-usage',

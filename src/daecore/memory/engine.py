@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from daecore.memory.policy import may_earn_lifecycle_events
-from daecore.memory.records.authorship import reaffirm_provenance
+from daecore.memory.records.authorship import assertion_provenance, reaffirm_provenance
 from daecore.memory.records.contracts import (
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEventType,
@@ -204,6 +204,10 @@ class Engine:
             target, evidence=evidence, origin=origin, origin_subtype=origin_subtype,
             created_at=created_at, workspace_id=workspace_id,
         )
+        attribution = {
+            'client': client, 'model': model, 'session': session,
+            'assertion': assertion_provenance(origin=origin, origin_subtype=origin_subtype, workspace_id=workspace_id),
+        }
         if citations and not may_earn_lifecycle_events(target):
             from daecore.memory.records.citations import CitationError
 
@@ -219,7 +223,7 @@ class Engine:
                 event_type=MemoryEventType.REAFFIRMED,
                 created_at=created_at,
                 reason='duplicate remember reaffirmed existing memory',
-                metadata={'client': client, 'model': model, 'session': session},
+                metadata=attribution,
             )
             extra: list[MemoryEvent] = []
             if citations:
@@ -242,7 +246,7 @@ class Engine:
             event_type=MemoryEventType.REINFORCED,
             created_at=created_at,
             reason='pending correction creation retried',
-            metadata={'lifecycle_credit': False, 'client': client, 'model': model, 'session': session},
+            metadata={'lifecycle_credit': False, **attribution},
         )
         target.updated_at = created_at
         revisions = self._b.commit_record_events([target], [event], revision_ids=(target.id,))

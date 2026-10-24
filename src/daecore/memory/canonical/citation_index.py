@@ -129,7 +129,7 @@ def _page(conn, clause, parameters, *, after, limit, selection) -> list[Citation
         'FROM canonical_citations c JOIN record_queries r ON r.id = c.holder_id '
         'JOIN record_queries subject ON subject.id = c.subject_id '
         f'WHERE {clause} AND {eligible} '
-        "AND (c.owner_kind = 'record' OR (c.correction_id = subject.standing_correction_id "
+        "AND (c.owner_kind = 'record' OR (c.correction_id = subject.closed_by "
         'AND NOT EXISTS (SELECT 1 FROM record_holds h WHERE h.record_id = c.subject_id))) '
         + ('AND (c.holder_id, c.edge_id) > (?, ?) ' if after is not None else '')
         + 'GROUP BY c.holder_id, c.edge_id ORDER BY c.holder_id, c.edge_id LIMIT ?) '

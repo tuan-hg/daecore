@@ -29,6 +29,7 @@ from daecore.retrieval.selection import ChunkSelection
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection  # noqa: E402
 from tests._helpers.evidence_ids import shown
+from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.query_log import read_query_entries
 from tests._helpers.replies import internal_packet, shown_packet
 from tests._helpers.search_membership import membership_connection, memory_store_stub
@@ -712,6 +713,7 @@ def test_corpus_confidence_does_not_depend_on_memory_coverage(fused_recall, monk
 def test_recall_delivers_both_channels_from_the_one_pass(fused_recall, monkeypatch):
     srv, reranker = fused_recall()
     memory_item = {
+        'memory_revision': ABSENT_REVISION,
         'memory_id': _memory_ref(0),
         'kind': 'owned_memory',
         'text': 'memory note 0',

@@ -11,6 +11,7 @@ from pydantic import Field
 
 from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
 from daecore.memory.correction import CorrectionTargetChangedError
+from daecore.memory.correction_dependencies import CorrectionIsolationError
 from daecore.memory.records.revisions import MemoryRevisionError
 
 # mcp is bound before tools is imported
@@ -22,7 +23,11 @@ from daecore.server.attribution import (
     memory_producer_id,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.mutations import MEMORY_STORE_ACQUISITION_ERRORS, reviewed_targets
+from daecore.server.mutations import (
+    MEMORY_STORE_ACQUISITION_ERRORS,
+    mutation_workspace,
+    reviewed_targets,
+)
 from daecore.server.packets import (
     AnnotationPacket,
     CorrectionPacket,
@@ -73,6 +78,9 @@ def _failed_from(factory, exc, **fields):
     retryable = bool(getattr(exc, 'retryable', False))
     if isinstance(exc, CorrectionTargetChangedError):
         fields['action'] = 'Read the target and replacement again before choosing a correction.'
+    if isinstance(exc, CorrectionIsolationError):
+        return _failed(factory, exc.code, str(exc), refused=False, retryable=retryable,
+                       action=str(exc), by='agent' if retryable else 'operator', **fields)
     return _failed(factory, exc.code, failure_text(exc, process_calendar()),
                    refused=exception_outcome(exc) == 'refused', retryable=retryable, **fields)
 
@@ -148,6 +156,31 @@ def _check_replacement(factory, store, *, citations, source, reason_citations, r
     return None
 
 
+def _prepare_replacement(store, content, prospective_winner, targets, *, runtime, client, model, session,
+                         workspace_id, now):
+    """Retain an existing winner's preimage; stage only a genuinely new body.
+
+    The correction writer owns every change to a retained winner. Calling ordinary
+    remember first would change its provenance and lifecycle before the snapshot.
+    The invocation's absence precondition still refuses a concurrent exact insert.
+    """
+    from daecore.memory.correction import build_author_entry
+    from daecore.memory.records.authorship import AUTHORS_CAP, AUTHORS_KEY, author_chain
+    from daecore.memory.records.remember import RememberDisposition
+
+    if prospective_winner is not None:
+        return prospective_winner, False
+    remembered = store.remember(
+        content, producer_id=memory_producer_id(runtime), client=client, model=model, session=session,
+        linked_memory_ids=[target.id for target in targets],
+        metadata={AUTHORS_KEY: [*author_chain(targets[0]), build_author_entry(
+            runtime=client, session=session, model=model, action='authored', now=now,
+        )][-AUTHORS_CAP:]},
+        _pending_winner_for=targets[0].id, workspace_id=workspace_id,
+    )
+    return remembered.record, remembered.disposition is RememberDisposition.CREATED
+
+
 @mcp_tool_guard('supersede_memory')
 def supersede_memory(
     id: Annotated[str, Field(description=(
@@ -190,6 +223,9 @@ def supersede_memory(
     carries none; an existing memory reused as the replacement keeps its own.
     Nothing is erased: the target stays retained for inspection
     and history. Every correction is audited with a correction id.
+    Returning to exactly an older memory's wording reuses its ID and dated
+    context, recording a new decision. If it has a current replacement, target
+    that replacement; `current_replacement_required` identifies it otherwise.
     The target's notes stay with it and never move to a replacement:
     `notes_left` counts them, so fold what still holds into
     `new_content` or add it as a note.
@@ -211,11 +247,9 @@ def supersede_memory(
     )
     from daecore.memory.correction import (
         CorrectionError,
-        build_author_entry,
         is_source_anchored,
         supersede_record,
     )
-    from daecore.memory.records.authorship import AUTHORS_KEY, author_chain
     from daecore.memory.records.citations import CitationError
 
     packet = functools.partial(correction_packet, 'supersede_memory')
@@ -284,7 +318,7 @@ def supersede_memory(
     if new_content is not None and new_content.strip():
         # Mirror remember's content-addressed id to detect (a) new_content identical
         # to the target and (b) fresh mint vs collapse onto an existing record.
-        # winner_created drives the cycle-back marker, so it must be true ONLY for a
+        # winner_created binds ownership, so it must be true ONLY for a
         # genuinely new record — never a collapse, or revert would retire a bystander.
         # Mirror remember's exact-content validation and identity before minting
         # the pending winner. Both paths share one global safety ceiling.
@@ -310,59 +344,12 @@ def supersede_memory(
         if refusal is not None:
             return refusal
         prospective_winner = store.get(prospective_id)
-        if (
-            prospective_winner is not None
-            and not prospective_winner.is_current
-            # ...unless it is THIS correction's own hidden pending winner from an
-            # interrupted attempt (fence == target): that record is meant to be
-            # re-found and activated by the retry, not refused.
-            and prospective_winner.pending_winner_for != target_memory_id
-        ):
-            # new_content content-addresses onto an already-retired record. remember
-            # would reinforce-and-return it WITHOUT activating it (activate() blocks
-            # terminal states) and WITHOUT the pending marker (reinforce ignores it),
-            # so the supersede would point the target at a hidden winner — both vanish
-            # from recall. Refuse rather than silently hide the corrected content.
-            if prospective_winner.pending_winner_for is not None:
-                return _failed(packet, 'pending_correction_collision', (
-                    f"new_content matches unfinished replacement `{prospective_id}` for another correction; "
-                    "finish that correction or use different content."
-                ))
-            return _failed(packet, 'retired_collision', (
-                f"new_content matches an existing retired memory `{prospective_id}`; "
-                f"superseding `{target_memory_id}` "
-                "onto a retired record would hide both. Revert that record's correction "
-                "first, or use different content."
-            ))
         expected = reviewed_targets(store, [target.id], {target.id: memory_revision},
                                     replacement_id=prospective_id, replacement_revision=replacement_revision)
-        replacement_meta = {
-            AUTHORS_KEY: [
-                *author_chain(target),
-                build_author_entry(
-                    runtime=client, session=agent_session, model=model,
-                    action='authored', now=now,
-                ),
-            ],
-        }
-        # The pending marker identifies this correction's staged ownership,
-        # distinct from a deliberate retirement. The invocation coordinator
-        # keeps this mint, activation, target retirement and result in one
-        # private transaction. A failure rolls them back together; neither
-        # readers nor classification workers can observe a partial replacement.
-        from daecore.memory.records.remember import RememberDisposition
-
         try:
-            remembered = store.remember(
-                new_content,
-                producer_id=memory_producer_id(agent_runtime),
-                client=client,
-                model=model,
-                session=agent_session,
-                linked_memory_ids=[target.id],
-                metadata=replacement_meta,
-                _pending_winner_for=target_memory_id,
-                workspace_id=target.workspace_id,
+            winner, winner_created = _prepare_replacement(
+                store, accepted_content, prospective_winner, [target], runtime=agent_runtime,
+                client=client, model=model, session=agent_session, workspace_id=mutation_workspace(ctx), now=now,
             )
         except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
             return _failed_from(packet, exc)
@@ -370,13 +357,6 @@ def supersede_memory(
             raise
         except (MemoryStoreWriteError, OSError, ValueError) as exc:
             return _failed(packet, 'correction_failed', str(exc), refused=False)
-        winner = remembered.record
-        # The canonical writer decides creation under its lock. A pre-lock get
-        # cannot distinguish a fresh mint from a concurrent exact insert.
-        winner_created = (
-            remembered.disposition is RememberDisposition.CREATED
-            and winner.id == prospective_id
-        )
 
     if expected is None:
         expected = reviewed_targets(store, [target.id], {target.id: memory_revision},
@@ -393,13 +373,15 @@ def supersede_memory(
             runtime=client,
             session=agent_session,
             model=model,
+            producer_id=memory_producer_id(agent_runtime),
+            workspace_id=mutation_workspace(ctx),
             citations=citations,
             reason_citations=reason_citations,
             corpus_resolver=corpus_citation_resolver((*citations, *reason_citations)),
             carry_citations=carry,
             judge_documents=judge_document_citations,
         )
-    except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
+    except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError) as exc:
         return _failed_from(packet, exc)
     except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
@@ -421,10 +403,10 @@ def supersede_memory(
 def merge_memories(
     ids: Annotated[list[str], Field(description=(
         'Two or more distinct current owned `mem_` memories (short forms or unique prefixes of at least 8 '
-        'characters). Attributed targets must share one workspace; unattributed ones may join it.'
+        'characters). Workspace origins remain attribution and may differ.'
     ))],
     new_content: Annotated[str, Field(description=(
-        'The one consolidated body that replaces them all; a merge always authors a replacement.'
+        'The one consolidated body that replaces them all; exact retained wording reuses that memory.'
     ))],
     correction_reason: Annotated[str, Field(description=(
         'Why, in at most 256 characters: what is being consolidated, into what.'
@@ -451,6 +433,9 @@ def merge_memories(
     this rather than several `supersede_memory` calls: a merge is one
     correction with one id, so one `revert_correction` undoes it whole and no
     half-merged state can remain. Only owned `mem_` memory.
+    Targets may have different workspace origins; those remain attribution.
+    Exact older wording reopens the retained memory with its original context.
+    Its effective current replacement must be included among the targets.
 
     Every target is retired from recall, retained on disk and linked to the
     replacement. Null `citations` carry the union of the targets' citations
@@ -464,7 +449,7 @@ def merge_memories(
     holds into `new_content` or add it as a note.
 
     Returns `outcome` `merged`, `correction_id` (what `revert_correction`
-    needs), the new memory's short `id` and `citations_revision`, and the
+    needs), the replacement's short `id` and `citations_revision`, and the
     `retired` targets. `referrers` shows up to five current citations or mentions
     of those targets, with a paging route. An
     identical retry within an hour replays the committed result
@@ -479,11 +464,9 @@ def merge_memories(
     )
     from daecore.memory.correction import (
         CorrectionError,
-        build_author_entry,
         is_source_anchored,
         merge_records,
     )
-    from daecore.memory.records.authorship import AUTHORS_KEY, author_chain
     from daecore.memory.records.citations import CitationError
 
     packet = functools.partial(correction_packet, 'merge_memories')
@@ -532,8 +515,7 @@ def merge_memories(
     correction_reason = prepared.correction_reason
 
     # Pre-mint validation of EVERY target (cheap deterministic guards before any
-    # mint): exists, generated, not already retired, one shared workspace
-    # attribution. The core
+    # mint): exists, owned, and not already retired. The core
     # re-checks under the commit lock; this rejects the common refusals before a
     # replacement is minted, so a refused merge never leaves an orphan replacement.
     targets = []
@@ -554,25 +536,13 @@ def merge_memories(
             ))
         targets.append(t)
 
-    # A merge folds cross-record provenance into ONE winner; targets attributed
-    # to DIFFERENT workspaces would fold one workspace's provenance under
-    # another's attribution — incoherent. Refuse. Unattributed targets merge
-    # with anything (no identity to contradict).
-    attributed = {t.workspace_id for t in targets if t.workspace_id is not None}
-    if len(attributed) > 1:
-        return _failed(packet, 'workspace_mismatch', (
-            "merge targets are attributed to different workspaces; "
-            "cannot merge across workspace attributions."
-        ))
-    winner_workspace_id = next(iter(attributed), None)
-
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     client = declared_client(agent_runtime)
     now = utc_now()
 
     # Mirror supersede_memory's content-addressed id derivation to detect (a)
     # new_content collapsing onto one of the targets and (b) fresh mint vs collapse
-    # onto a pre-existing record. winner_created drives the cycle-back/merge marker,
+    # onto a pre-existing record. winner_created binds replacement ownership,
     # so it must be true ONLY for a genuinely new record — never a collapse, or a
     # revert would retire a bystander. Both paths share the exact-content
     # validation and identity contract.
@@ -598,56 +568,12 @@ def merge_memories(
     if refusal is not None:
         return refusal
     prospective_winner = store.get(prospective_id)
-    if (
-        prospective_winner is not None
-        and not prospective_winner.is_current
-        # ...unless it is THIS merge's own hidden pending winner from an interrupted
-        # attempt (its fence names one of these targets): the retry re-finds + activates it.
-        and prospective_winner.pending_winner_for not in distinct
-    ):
-        # new_content content-addresses onto an already-retired record; remember would
-        # reinforce-and-return it still terminal + marker-less, so the merge would
-        # consolidate into a hidden winner — the consolidated content would never
-        # surface. Refuse (same hazard as the supersede replace path).
-        if prospective_winner.pending_winner_for is not None:
-            return _failed(packet, 'pending_correction_collision', (
-                f"new_content matches unfinished replacement `{prospective_id}` for another correction; "
-                "finish that correction or use different content."
-            ))
-        return _failed(packet, 'retired_collision', (
-            f"new_content matches an existing retired memory `{prospective_id}`; "
-            "merging onto a retired record "
-            "would hide it. Revert that record's correction first, or use different content."
-        ))
     expected = reviewed_targets(store, distinct, memory_revisions,
                                 replacement_id=prospective_id, replacement_revision=replacement_revision)
-    replacement_meta = {
-        AUTHORS_KEY: [
-            # Inherit the primary (first sorted) target's lineage + a fresh authored
-            # entry, mirroring supersede. The full union would be unbounded; the
-            # merged target ids are recorded on the winner's provenance + events.
-            *author_chain(targets[0]),
-            build_author_entry(
-                runtime=client, session=agent_session, model=model,
-                action='authored', now=now,
-            ),
-        ],
-    }
-    # The marker binds staged ownership to a target. The invocation transaction
-    # commits this mint, activation, all retirements and the result together.
-    from daecore.memory.records.remember import RememberDisposition
-
     try:
-        remembered = store.remember(
-            new_content,
-            producer_id=memory_producer_id(agent_runtime),
-            client=client,
-            model=model,
-            session=agent_session,
-            linked_memory_ids=list(distinct),
-            metadata=replacement_meta,
-            _pending_winner_for=distinct[0],
-            workspace_id=winner_workspace_id,
+        winner, winner_created = _prepare_replacement(
+            store, accepted_content, prospective_winner, targets, runtime=agent_runtime,
+            client=client, model=model, session=agent_session, workspace_id=mutation_workspace(ctx), now=now,
         )
     except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
         return _failed_from(packet, exc)
@@ -655,11 +581,6 @@ def merge_memories(
         raise
     except (MemoryStoreWriteError, OSError, ValueError) as exc:
         return _failed(packet, 'correction_failed', str(exc), refused=False)
-    winner = remembered.record
-    winner_created = (
-        remembered.disposition is RememberDisposition.CREATED
-        and winner.id == prospective_id
-    )
 
     try:
         result = merge_records(
@@ -673,13 +594,15 @@ def merge_memories(
             runtime=client,
             session=agent_session,
             model=model,
+            producer_id=memory_producer_id(agent_runtime),
+            workspace_id=mutation_workspace(ctx),
             citations=citations,
             reason_citations=reason_citations,
             corpus_resolver=corpus_citation_resolver((*citations, *reason_citations)),
             carry_citations=carry,
             judge_documents=judge_document_citations,
         )
-    except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
+    except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError) as exc:
         return _failed_from(packet, exc)
     except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
@@ -709,15 +632,19 @@ def revert_correction(
 ) -> CorrectionPacket:
     """Undo a mistaken supersede or merge, restoring what it retired.
 
-    Use when a correction itself was wrong, rather than writing the old
-    content again. The targets return from their snapshot at correction time;
-    a replacement the correction authored is retired, and reverting a merge
-    restores every target. It cannot undo erasure or remove a note. A
-    replacement that coincided with an existing memory survives; only the
-    citations that correction alone introduced are removed, and a citation
-    history that no longer replays refuses the revert rather than guessing.
-    A revert that later corrections depend on is refused as
-    `correction_has_dependents`, naming them in an order that is safe to revert.
+    Use for an accidental correction. A genuine later policy change, including
+    returning to old wording, needs a new supersede. Undo restores every target
+    of a merge. A created replacement is retired; a reopened older replacement
+    returns to its prior retirement; a reused current replacement stays current.
+    Only the selected correction's citations, provenance and attention effects
+    are undone. Independent later work and actual delivery history are preserved.
+
+    Later corrections, authored edits, citations or written references that rely
+    on a replacement being retired block undo as `correction_has_dependents`.
+    Read or delivery alone does not. A complete check covers retained memory,
+    note history and indexed sources; incomplete or busy evidence refuses with
+    `correction_isolation_unavailable` and a repair or retry action. There is no
+    expiry time. It cannot undo erasure, remove a note, or undo another undo.
 
     Returns `outcome` `reverted`, the `restored` targets, the `retired`
     replacement if there was one, `citations_removed`, and bounded `referrers`
@@ -772,7 +699,7 @@ def revert_correction(
         )
     except CorrectionDependencyError as exc:
         return _failed(packet, exc.code, str(exc), refused=True)
-    except (CitationError, MemoryWriteTimeError) as exc:
+    except (CitationError, MemoryWriteTimeError, CorrectionIsolationError) as exc:
         return _failed_from(packet, exc)
     except MEMORY_STORE_ACQUISITION_ERRORS:
         raise

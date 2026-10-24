@@ -122,11 +122,10 @@ def harness():
 
 
 @pytest.fixture
-def projected_memory_index(harness, monkeypatch):
+def projected_memory_index(harness, monkeypatch, manual_memory_projection):
     from contextlib import closing
 
     from daecore.storage.index import chunk_projection, connections, model_policy
-    from daecore.storage.index import generations as gens
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.execution_profile import stamp_embedding_execution
 
@@ -138,10 +137,9 @@ def projected_memory_index(harness, monkeypatch):
         conn.commit()
     monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'off')
-    # A real publication lease defers the projector while canonical writes
-    # continue, leaving stale rows for the two independent read guards.
-    with gens.generation_lease(base):
-        yield serving_context().searcher(allow_build=False)
+    # Only explicit fixture writes publish; both stale-index read guards and
+    # the correction's real publication lease are exercised independently.
+    yield serving_context().searcher(allow_build=False)
 
 
 # --------------------------------------------------------------------------- #
@@ -757,10 +755,11 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
 
 
 @pytest.mark.usefixtures('canonical_store_authority')
-@pytest.mark.parametrize('operation', ['retire', 'replace', 'merge'])
+@pytest.mark.parametrize(('operation', 'later_note'), [('retire', False), ('replace', False), ('merge', False),
+                                                     ('replace', True), ('merge', True)])
 @pytest.mark.parametrize('candidate_guard', [True, False], ids=['native-guard', 'hydration-guard'])
 def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them(
-    harness, projected_memory_index, monkeypatch, operation, candidate_guard,
+    harness, projected_memory_index, monkeypatch, operation, later_note, candidate_guard,
 ):
     from daecore.memory import policy
     from daecore.memory.index_projection import record_to_chunk
@@ -808,6 +807,7 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
     winner = store.get(stored(store, changed['id'])) if operation != 'retire' else None
     if winner is not None:
         project(winner)
+    if later_note:
         note = 'Applies from the next deployment.\nKeep the rollback setting until then.'
         annotated = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-test',
             id=winner.id, content=note,
@@ -836,19 +836,24 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
         presented = next(item for item in packet['items'] if item['id'] == shown(winner.id))
         from daecore.time_utils import calendar, parse_time
 
-        (written,) = store.get(winner.id).metadata['annotations']
-        dated = {'content': note, 'at': calendar().show(parse_time(written['at']))}
-        assert presented['annotations'] == {'total': 1, 'items': [dated]}
+        if later_note:
+            (written,) = store.get(winner.id).metadata['annotations']
+            dated = {'content': note, 'at': calendar().show(parse_time(written['at']))}
+            assert presented['annotations'] == {'total': 1, 'items': [dated]}
         assert presented['correction'] == {'replaces': sorted(shown(record.id) for record in originals), 'reason': reason}
         assert 'replace earlier memories' in packet['inspection_hint']
     assert logged[-1]['inspection_hint_reasons'] == (['correction_lineage'] if winner else [])
 
     reverted = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test',
         correction_id=changed['correction_id']), tool='revert_correction')
-    assert reverted['ok']
+    assert reverted['ok'] is not later_note, reverted
+    if later_note:
+        assert reverted['code'] == 'correction_has_dependents'
+        assert store.get(winner.id).metadata['annotations'][0]['content'] == note
     restored = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
-    assert {item['id'] for item in restored['items']} == {shown(record.id) for record in [*originals, healthy]}
-    if winner is not None:
+    expected = [healthy, winner] if later_note else [*originals, healthy]
+    assert {item['id'] for item in restored['items']} == {shown(record.id) for record in expected}
+    if winner is not None and not later_note:
         assert replacement not in json.dumps(restored)
 
 

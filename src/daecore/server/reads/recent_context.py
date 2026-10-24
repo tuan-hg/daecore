@@ -187,7 +187,7 @@ def _memory_activity(reader, consent, after):
             "AND e.activity_kind='corrected' AND e.activity_record_id IS NULL "
             f"AND {padded_time_sql('r.invalid_at')}=e.activity_at "
             "AND e.rowid=(SELECT retained.rowid FROM events retained "
-            "WHERE json_extract(retained.payload, '$.metadata.correction_id')=r.standing_correction_id "
+            "WHERE json_extract(retained.payload, '$.metadata.correction_id')=r.closed_by "
             "AND retained.event_type='superseded' AND retained.record_id=r.id "
             "ORDER BY retained.rowid DESC LIMIT 1) "
             f"{resume}ORDER BY e.activity_at DESC, e.source_record_id DESC, e.rowid DESC LIMIT ?",

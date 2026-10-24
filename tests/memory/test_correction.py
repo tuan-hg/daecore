@@ -125,6 +125,10 @@ def test_supersede_event_carries_only_current_revert_fields(store) -> None:
     assert event.metadata["snapshot"] == {
         "superseded_by": None,
         "invalid_at": None,
+        "closed_by": None,
+        "incarnation_id": target.incarnation_id,
+        "authors": [],
+        "first_recorded": {"created_at": '2026-06-24T00:00:00Z', "carried": {}},
     }
 
 
@@ -159,7 +163,7 @@ def test_replacement_activation_and_revert_are_atomic_as_one_correction(store) -
     assert reverted["replacement_retired"] is True
     assert store.get(target.id).is_current
     assert not store.get(winner.id).is_current
-    assert store.get(winner.id).superseded_by == target.id
+    assert store.get(winner.id).superseded_by is None
 
 
 def test_revert_is_idempotently_refused(store) -> None:
@@ -566,7 +570,7 @@ def test_revert_does_not_partially_restore_a_merge_with_a_held_target(store, hel
     # all of its targets and refuse rather than restoring only that participant.
     assert resolve_correction_reference(store, correction_id[:21], operation='revert') == correction_id
     before = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], store.backend.event_count()
-    with pytest.raises(CorrectionError, match='not found'):
+    with pytest.raises(CorrectionError, match='no longer owns every target'):
         revert_correction(store, correction_id, now=NOW + timedelta(seconds=1))
     after = [tuple(row) for row in conn.execute('SELECT id, payload FROM records ORDER BY id')], store.backend.event_count()
     assert after == before

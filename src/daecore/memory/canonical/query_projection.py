@@ -14,7 +14,7 @@ from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL, CITATION
 
 RECORD_QUERY_COLUMNS = (
     'timeline_at', 'content_sha256', 'source_consent_key', 'source_id', 'source_path',
-    'origin', 'invalid_at', 'superseded_by', 'pending_winner_for', 'standing_correction_id',
+    'origin', 'invalid_at', 'superseded_by', 'pending_winner_for', 'closed_by',
 )
 
 def padded_time_sql(column: str) -> str:
@@ -35,7 +35,6 @@ def padded_time_sql(column: str) -> str:
 
 def record_query_values(values: Mapping) -> tuple:
     """Derive indexed fields from the same values written to the canonical row."""
-    from daecore.memory.records.authorship import standing_correction_id
     from daecore.memory.records.origin_rights import recorded_time
     from daecore.time_utils import sortable_time
 
@@ -51,12 +50,13 @@ def record_query_values(values: Mapping) -> tuple:
         source_id if isinstance(source_id, str) else None,
         path if isinstance(path, str) else None,
         values['origin'], values.get('invalid_at'), values.get('superseded_by'),
-        values.get('pending_winner_for'), standing_correction_id(metadata),
+        values.get('pending_winner_for'), values.get('closed_by'),
     )
 
 
 def event_query_values(values: Mapping) -> tuple:
     from daecore.memory.records.contracts import ACTIVITY_EVENT_TYPES
+    from daecore.memory.records.correction_occurrences import correction_mode
     from daecore.time_utils import sortable_time
 
     if values['event_type'] not in {event.value for event in ACTIVITY_EVENT_TYPES}:
@@ -67,7 +67,7 @@ def event_query_values(values: Mapping) -> tuple:
     if kind == 'superseded':
         subject = metadata.get('winner_id')
         subject = subject if isinstance(subject, str) else None
-        kind = 'merged' if metadata.get('merge') == 1 else 'corrected'
+        kind = 'merged' if correction_mode(metadata) == 'merge' else 'corrected'
     return sortable_time(values['created_at']), subject, kind, values['record_id']
 
 
@@ -106,8 +106,8 @@ RECORD_QUERIES_DDL = f"""CREATE TABLE IF NOT EXISTS record_queries (
     invalid_at TEXT,
     superseded_by TEXT,
     pending_winner_for TEXT,
-    standing_correction_id TEXT CHECK (standing_correction_id IS NULL OR (
-        {sql_reference_check('standing_correction_id', EvidenceKind.CORRECTION)}
+    closed_by TEXT CHECK (closed_by IS NULL OR (
+        {sql_reference_check('closed_by', EvidenceKind.CORRECTION)}
     ))
 )"""
 
@@ -138,12 +138,13 @@ QUERY_TRIGGERS = (
             INSERT INTO records_fts(rowid, content) VALUES (NEW.rowid, NEW.content);
         END""",
     """CREATE TRIGGER IF NOT EXISTS records_query_state_update
-        AFTER UPDATE OF origin, invalid_at, superseded_by, pending_winner_for ON records
+        AFTER UPDATE OF origin, invalid_at, superseded_by, pending_winner_for, closed_by ON records
         WHEN OLD.origin IS NOT NEW.origin OR OLD.invalid_at IS NOT NEW.invalid_at
             OR OLD.superseded_by IS NOT NEW.superseded_by
             OR OLD.pending_winner_for IS NOT NEW.pending_winner_for
+            OR OLD.closed_by IS NOT NEW.closed_by
         BEGIN UPDATE record_queries SET origin=NEW.origin, invalid_at=NEW.invalid_at,
-            superseded_by=NEW.superseded_by, pending_winner_for=NEW.pending_winner_for
+            superseded_by=NEW.superseded_by, pending_winner_for=NEW.pending_winner_for, closed_by=NEW.closed_by
             WHERE rowid=NEW.rowid; END""",
     """CREATE TRIGGER IF NOT EXISTS events_activity_delete AFTER DELETE ON events
         BEGIN

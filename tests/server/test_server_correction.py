@@ -32,7 +32,7 @@ class _CorrectionToolCase:
     """
 
     @pytest.fixture(autouse=True)
-    def _serving_home(self, canonical_store_authority):
+    def _serving_home(self, canonical_store_authority, manual_memory_projection):
         """Direct store and index writes reach guarded writers that refuse
         without an admitted operation."""
         self._root = Path.home() / 'correction-tools'
@@ -248,7 +248,9 @@ class CitationCarryOverTests(_CorrectionToolCase):
             new_content='Releases ship on Friday.',
             **tool_revision_arguments(target.id, 'Releases ship on Friday.'),
         )))
-        server_tools_correction.revert_correction(model='claude-test', correction_id=reply['correction_id'])
+        reverted = json.loads(_text(server_tools_correction.revert_correction(
+            model='claude-test', correction_id=reply['correction_id'])))
+        assert reverted['outcome'] == 'reverted', reverted
         restored = self._fresh_store().get(target.id)
         assert restored.is_current and [entry['target_id'] for entry in restored.citations] == [evidence.id]
 
@@ -974,10 +976,9 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         assert winners == []
         assert recs[target.id].is_current
 
-    def test_replace_marks_winner_activated_in_event(self):
-        # The SUPERSEDED event records that the hidden replacement was flipped to
-        # current in the same commit (winner_activated), distinguishing a
-        # replace-with-mint from a pure retire or a collapse-onto-existing.
+    def test_replace_records_created_winner_ownership(self):
+        # The occurrence distinguishes its created winner from a retained one,
+        # and binds the exact instance a later inverse is permitted to retire.
         store = self._fresh_store()
         target = store.remember('Port is 3001.').record
 
@@ -993,7 +994,11 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             and (e.metadata or {}).get('target_id') == target.id
         ]
         assert len(events) == 1
-        assert events[0].metadata.get('winner_activated')
+        operation = events[0].metadata['operation']
+        assert operation['winner_disposition'] == 'created'
+        replacement = self._fresh_store().get(events[0].metadata['winner_id'])
+        assert replacement.is_current
+        assert operation['winner_incarnation_id'] == replacement.incarnation_id
 
 
 class MergeToolTests(_CorrectionToolCase):
@@ -1151,14 +1156,10 @@ class MergeToolTests(_CorrectionToolCase):
         assert self._fresh_store().get(a.id).is_current  # untouched
 
 
-class TerminalCollapseGuardTests(_CorrectionToolCase):
-    """A correction cannot collapse onto an inactive revision.
+class ReopenedWinnerTests(_CorrectionToolCase):
+    """A deliberate return opens its retained winner instead of hiding both sides."""
 
-    The correction would otherwise point its target at a hidden winner and make
-    both revisions disappear from current recall.
-    """
-
-    def test_supersede_refuses_collapse_onto_inactive_revision(self):
+    def test_supersede_reopens_retained_wording(self):
         from daecore.memory.correction import supersede_record
         store = self._fresh_store()
         inactive = store.remember('The cache backend is memcached.').record
@@ -1171,11 +1172,14 @@ class TerminalCollapseGuardTests(_CorrectionToolCase):
             **tool_revision_arguments(target.id, 'The cache backend is memcached.'),
         ))
 
-        assert 'retired memory' in result
-        assert 'hide both' in result
-        assert self._fresh_store().get(target.id).is_current
+        assert json.loads(result)['outcome'] == 'replaced'
+        after = self._fresh_store()
+        assert not after.get(target.id).is_current
+        assert after.get(target.id).superseded_by == inactive.id
+        assert after.get(inactive.id).is_current
+        assert after.get(inactive.id).incarnation_id == inactive.incarnation_id
 
-    def test_merge_refuses_collapse_onto_inactive_revision(self):
+    def test_merge_reopens_retained_wording(self):
         from daecore.memory.correction import supersede_record
         store = self._fresh_store()
         inactive = store.remember('Consolidated fact about rails.').record
@@ -1190,10 +1194,12 @@ class TerminalCollapseGuardTests(_CorrectionToolCase):
             **tool_revision_arguments([a.id, b.id], 'Consolidated fact about rails.'),
         ))
 
-        assert 'retired memory' in result
+        assert json.loads(result)['outcome'] == 'merged'
         after = self._fresh_store()
-        assert after.get(a.id).is_current
-        assert after.get(b.id).is_current
+        assert not after.get(a.id).is_current and not after.get(b.id).is_current
+        assert after.get(a.id).superseded_by == after.get(b.id).superseded_by == inactive.id
+        assert after.get(inactive.id).is_current
+        assert after.get(inactive.id).incarnation_id == inactive.incarnation_id
 
     def test_merge_retry_after_failure_self_heals(self):
         # The collapse guard must NOT refuse the op's OWN pending hidden winner: a

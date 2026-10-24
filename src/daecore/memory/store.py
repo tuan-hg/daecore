@@ -212,6 +212,9 @@ class MemoryStore:
         self._lock_handle = None
         # Home for the installation-wide access lease (see access_lock).
         self._access_home = location.home
+        # Correction isolation also covers the installation's retained source
+        # snapshot. Minimal memory-only configs still check the fixed location.
+        self.correction_index_path = Path(getattr(config, 'index_path', location.home / 'index.db'))
         self.lock_timeout_seconds = max(
             0.0,
             float(getattr(

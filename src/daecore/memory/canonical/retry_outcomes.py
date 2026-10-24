@@ -291,6 +291,17 @@ class MutationInvocation:
         self._expected_revisions.update(revisions)
         self._expected_absent |= absent
 
+    def retain_before_write(self, resource):
+        """Keep an earlier lock-order resource until this invocation finishes.
+
+        A domain operation may return before its receipt commits. Its index
+        publication lease must outlive that return and close after the canonical
+        writer lock, so no source write can invalidate its dependency proof.
+        """
+        if self.started or self.finished or self.failed or self.replay is not None:
+            raise RuntimeError('mutation coordination must precede the canonical write')
+        return self._resources.enter_context(resource)
+
     def _check_revisions(self, expected):
         from daecore.memory.canonical._revisions import require_revisions
         from daecore.memory.records.revisions import MemoryRevisionError

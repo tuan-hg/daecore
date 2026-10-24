@@ -15,6 +15,7 @@ from daecore.server.reads.attribution import read_creators
 from daecore.server.reads.inspection import read_inspection_extras
 from daecore.server.reply_views import InspectionExtras
 from tests._helpers.evidence_ids import corp_ref, imp_ref, mem_ref
+from tests._helpers.memory_revisions import observation_fixture
 from tests._helpers.records import make_record
 
 
@@ -48,6 +49,7 @@ def test_shared_creator_read_selects_first_creation_and_preserves_unknown():
 def test_memory_enrichment_uses_the_shared_read_and_refuses_changed_evidence(changed):
     record = make_record('creator evidence', created_at=datetime(2026, 1, 1, tzinfo=UTC))
     payload = inspect_evidence(record.id, store=SimpleNamespace(
+        observe=lambda _id: observation_fixture(record),
         get=lambda _id: record, subject_events_for_record=lambda _id: [],
         facet_labels=lambda digests, *, contract: {},
         predecessors_of=lambda _id: [],

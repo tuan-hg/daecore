@@ -59,6 +59,7 @@ REVISION_TOKEN_WIDTH = 32
 # and that the memory was forgotten.
 SAC_CORRECTION_PROVENANCE_KEY = '_sac_correction'
 CORRECTION_FORGOTTEN_KEY = 'forgotten_targets'
+SAC_FIRST_RECORDED_KEY = '_sac_first_recorded'
 
 
 def forgotten_count(provenance: object) -> int:
@@ -93,13 +94,11 @@ class MemoryEventType(str, Enum):
     # an identical native body during transfer. Retained reinforcement history
     # carries no lifecycle credit either.
     REINFORCED = 'reinforced'
-    # Store format 16 still names this type, so its events table accepts it.
-    # Nothing writes it since manual tier pins were removed (2026-10-13), and
-    # lifecycle derivation ignores it; the next store format drops it.
+    # Retained history can name this type. Nothing writes it since manual tier
+    # pins were removed (2026-10-13), and lifecycle derivation ignores it.
     TIER_MODE_CHANGED = 'tier_mode_changed'
-    # Emitted by the content migration when an original record is replaced
-    # by its rewritten successor(s) — the original survives with
-    # a closed validity interval and a parent link; never deleted.
+    # One retained target of a correction or merge. Its occurrence identifies
+    # the decision separately from the target's effective retirement state.
     SUPERSEDED = 'superseded'
     # Emitted when a record's routing facets are re-derived from its
     # existing content (classifier re-stamp); declared types are preserved
@@ -109,11 +108,9 @@ class MemoryEventType(str, Enum):
     # stamp after the canonical commit. Classifier-owned fields only; the
     # body's updated time, authorship, citations, and lifecycle are untouched.
     CLASSIFIED = 'classified'
-    # Emitted by the SAC revert primitive when a supersession is undone — the
-    # target is restored from its pre-supersession
-    # snapshot and any authored replacement is cycled back. Carries the
-    # `correction_id` so a revert is matched to exactly one prior SUPERSEDED
-    # event and is idempotent (a second revert is refused).
+    # Cancels one correction occurrence and restores only its owned effects.
+    # The winner disposition and complete proof determine its restored state.
+    # Repeating a completed undo is a replay/refusal, never a redo.
     CORRECTION_REVERTED = 'correction_reverted'
     # Emitted by the annotate verb — one additive note about an otherwise
     # coherent memory. The note is denormalised onto the record's metadata for

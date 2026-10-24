@@ -54,6 +54,7 @@ def _minimal_record_dict(
         'metadata': {},
         'content_type': 'observation',
         'invalid_at': None,
+        'closed_by': None,
     }
 
 

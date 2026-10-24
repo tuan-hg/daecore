@@ -1669,6 +1669,53 @@ class SqlcipherBackend:
         )
         return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
 
+    def subject_events_after_correction(
+        self, record_id: str, correction_id: str, *, applied_only: bool = False,
+    ) -> list[MemoryEvent]:
+        """Later work in append order, including equal-clock writes."""
+        phase = " AND event_type='superseded'" if applied_only else ''
+        rows = self._connection().execute(
+            'SELECT payload FROM events WHERE record_id=? AND rowid > '
+            "(SELECT MAX(rowid) FROM events WHERE json_extract(payload,'$.metadata.correction_id')=?"
+            + phase + ') ORDER BY rowid',
+            (record_id, correction_id),
+        )
+        return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
+
+    def carried_correction_dates(self) -> list[tuple[str, dict]]:
+        """Only correction-date metadata, without decoding unrelated memory bodies."""
+        from daecore.memory.records.contracts import SAC_FIRST_RECORDED_KEY
+
+        path = '$.metadata.' + SAC_FIRST_RECORDED_KEY
+        return [(str(row[0]), json.loads(row[1])) for row in self._connection().execute(
+            "SELECT id,json_extract(payload,?) FROM records WHERE json_type(payload,?)='object' ORDER BY id",
+            (path, path),
+        )]
+
+    def has_held_records(self) -> bool:
+        """Whether unreadable retained rows prevent a complete reference proof."""
+        return self._connection().execute('SELECT 1 FROM record_holds LIMIT 1').fetchone() is not None
+
+    def correction_reference_records(self) -> Iterable[str]:
+        """Every retained body and note, including retired and unprojected rows.
+
+        A raw substring predicate cannot cover the written-link parser's URL
+        escapes and HTML entities. Only parsing every retained body can prove
+        absence without a separately qualified link index.
+        """
+        rows = self._connection().execute('SELECT payload FROM records ORDER BY id')
+        yield from (str(row[0]) for row in rows)
+
+    def correction_reference_events(self, target_id: str) -> Iterable[str]:
+        """Retained event references and relevant assertion chains, in append order."""
+        rows = self._connection().execute(
+            'SELECT e.payload FROM events e WHERE EXISTS (SELECT 1 FROM durable_reference_index d '
+            "WHERE d.owner_kind='event' AND d.owner_id=e.event_id AND d.target_id=?) "
+            "OR e.event_type IN ('annotated','annotation_edited','citations_changed','reaffirmed','reinforced') "
+            'OR e.reason IS NOT NULL ORDER BY e.rowid', (target_id,),
+        )
+        yield from (str(row[0]) for row in rows)
+
     def latest_correction_for_record(self, record_id: str, *, after: int = 0) -> tuple[int, MemoryEvent] | None:
         """The last correction touching a target or winner, after an append position.
 
@@ -1747,8 +1794,10 @@ class SqlcipherBackend:
 
     def replacement_kind(self, retired_id: str, winner_id: str, correction_id: str | None) -> str:
         """The specific standing correction's label, even for a reused winner."""
+        from daecore.memory.records.correction_occurrences import correction_mode
+
         row = self._connection().execute(
-            "SELECT json_extract(payload, '$.metadata.merge') FROM events "
+            "SELECT json_extract(payload, '$.metadata') FROM events "
             "WHERE record_id=? AND event_type='superseded' "
             "AND json_extract(payload, '$.metadata.correction_id')=? "
             "AND json_extract(payload, '$.metadata.winner_id')=? LIMIT 1",
@@ -1756,7 +1805,7 @@ class SqlcipherBackend:
         ).fetchone()
         if row is None:
             raise MemoryStoreIntegrityError('the standing replacement has no matching correction event')
-        return 'merge' if row[0] else 'replace'
+        return correction_mode(json.loads(row[0]))
 
     def predecessor_ids(self, record_id: str, *, after: str, limit: int, consent: dict) -> list[str]:
         """One visible page of a replacement's predecessors, before hydration."""

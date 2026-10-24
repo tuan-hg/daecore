@@ -81,6 +81,13 @@ def validate_record(record: MemoryRecord) -> None:
                                operation='pending correction winner')
         if origin is not Origin.AUTHORED or record.pending_winner_for == record.id:
             raise RecordValidationError('a pending winner must be owned and name another memory')
+    if record.closed_by is not None:
+        try:
+            require_canonical_kind(record.closed_by, EvidenceKind.CORRECTION, operation='effective correction ownership')
+        except EvidenceIdentityError as exc:
+            raise RecordValidationError(str(exc)) from exc
+        if origin is not Origin.AUTHORED or record.invalid_at is None or record.pending_winner_for is not None:
+            raise RecordValidationError('only a retired owned record can have a closing correction')
     if re.fullmatch(r'[0-9a-f]{64}', str(record.correction_revision_identity or '')) is None:
         raise RecordValidationError(
             'correction_revision_identity must be a SHA-256 hex digest'

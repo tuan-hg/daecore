@@ -67,14 +67,19 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
             await call('explore_link', root=saved['id'], workspaces='all')
             detail = await call('inspect', id=saved['id'])
             await call('inspect', id='mem_' + '0' * 16)
-            await call('update_citations', id=saved['id'], model=MODEL,
+            updated = await call('update_citations', id=saved['id'], model=MODEL,
+                       memory_revision=detail['memory_revision'],
                        citations_revision=detail['citations_revision'],
                        add=[{'target_id': shown(GUIDE_ID)}])
-            await call('annotate_memory', id=saved['id'], model=MODEL, content=SECRET)
+            await call('annotate_memory', id=saved['id'], model=MODEL, content=SECRET,
+                       memory_revision=updated['memory_revision'])
             replaced = await call('supersede_memory', id=other['id'], model=MODEL,
+                                  memory_revision=other['memory_revision'],
                                   correction_reason=SECRET, new_content='The cache rebuild starts at 03:00.')
-            await call('revert_correction', correction_id=replaced['correction_id'], model=MODEL)
+            reverted = await call('revert_correction', correction_id=replaced['correction_id'], model=MODEL)
             await call('merge_memories', ids=[other['id'], twin['id']], model=MODEL,
+                       memory_revisions={other['id']: reverted['memory_revisions'][other['id']],
+                                         twin['id']: twin['memory_revision']},
                        new_content='Cache rebuilds start at 02:00.', correction_reason='Same start time.')
             await call('health')
 

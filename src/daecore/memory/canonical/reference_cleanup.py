@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from hashlib import sha256
 from typing import Any
 
 from daecore.memory.records.contracts import (
@@ -49,6 +50,21 @@ class _ExactBody:
         self.value = value
 
 
+class _WrittenBody(_ExactBody):
+    """A protected authored body that the link parser must also inspect.
+
+    Attribution, citation excerpts and saved target bindings are protected data,
+    but are not independent bodies. This distinction keeps erasure protection
+    and complete written-body enumeration on the same field map.
+    """
+
+    __slots__ = ('kind', 'identity')
+
+    def __init__(self, value: Any, *, kind: str = 'body', identity: str = '') -> None:
+        super().__init__(value)
+        self.kind, self.identity = kind, identity
+
+
 def _restore_exact_bodies(value: Any) -> Any:
     if isinstance(value, _ExactBody):
         return value.value
@@ -70,11 +86,14 @@ def _protected_record_metadata(metadata: Any, *, carried: bool = False) -> Any:
     if not isinstance(metadata, dict):
         return metadata
     protected = dict(metadata)
+    for key in ('producer_history', 'corroboration_origins'):
+        if key in protected:
+            protected[key] = _ExactBody(protected[key])
     authors = protected.get('authors')
     if isinstance(authors, list):
         protected['authors'] = [_protected_author_fields(author) for author in authors]
     if ALTERNATE_PHRASINGS_KEY in protected:
-        protected[ALTERNATE_PHRASINGS_KEY] = _ExactBody(
+        protected[ALTERNATE_PHRASINGS_KEY] = _WrittenBody(
             protected[ALTERNATE_PHRASINGS_KEY]
         )
     for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
@@ -85,7 +104,8 @@ def _protected_record_metadata(metadata: Any, *, carried: bool = False) -> Any:
         for entry in entries:
             if isinstance(entry, dict) and 'content' in entry:
                 item = _protected_author_fields(entry)
-                item['content'] = _ExactBody(item['content'])
+                item['content'] = _WrittenBody(item['content'], kind='note',
+                                               identity=f"{entry.get('event_id', '')}:{entry.get('revision', '')}")
                 if 'citations' in item:
                     item['citations'] = _protected_citation_entries(item['citations'], carried=carried)
                 copied.append(item)
@@ -139,20 +159,40 @@ def _protected_event_metadata(event_type: object, metadata: Any, *, carried: boo
     if not isinstance(metadata, dict):
         return metadata
     metadata = _protected_author_fields(metadata)
+    if str(kind) in {'reaffirmed', 'reinforced'} and 'assertion' in metadata:
+        # Assertion origin is attribution, even if a workspace's opaque name
+        # happens to have the spelling of a memory reference.
+        metadata['assertion'] = _ExactBody(metadata['assertion'])
     if str(kind) == 'citations_changed':
         protected = dict(metadata)
         protected['added'] = _protected_citation_entries(protected.get('added'), carried=carried)
         return protected
-    if str(kind) == 'superseded' and 'reason_citations' in metadata:
+    if str(kind) == 'superseded':
         protected = dict(metadata)
-        protected['reason_citations'] = _protected_citation_entries(
-            protected['reason_citations'], carried=carried,
-        )
+        if 'reason_citations' in protected:
+            protected['reason_citations'] = _protected_citation_entries(protected['reason_citations'], carried=carried)
+
+        def snapshot(value):
+            if not isinstance(value, dict):
+                return value
+            result = dict(value)
+            if isinstance(result.get('authors'), list):
+                result['authors'] = [_protected_author_fields(author) for author in result['authors']]
+            if 'provenance' in result:
+                result['provenance'] = _ExactBody(result['provenance'])
+            return result
+
+        if 'snapshot' in protected:
+            protected['snapshot'] = snapshot(protected['snapshot'])
+        if isinstance(protected.get('operation'), dict):
+            operation = dict(protected['operation'])
+            operation['winner_before'] = snapshot(operation.get('winner_before'))
+            protected['operation'] = operation
         return protected
     if str(kind) not in {'annotated', 'annotation_edited'} or 'content' not in metadata:
         return metadata
     protected = dict(metadata)
-    protected['content'] = _ExactBody(protected['content'])
+    protected['content'] = _WrittenBody(protected['content'], kind='event')
     if 'citations' in protected:
         protected['citations'] = _protected_citation_entries(protected['citations'], carried=carried)
     return protected
@@ -424,6 +464,12 @@ def scrub_event_fields(event: Any, erased: set[str]) -> bool:
         event.metadata,
         _scrub_metadata,
     )
+    kind = str(getattr(event.event_type, 'value', event.event_type))
+    if kind in {'superseded', 'correction_reverted'} and 'operation_head' in event.metadata:
+        from daecore.memory.records.correction_occurrences import erased_occurrence_metadata
+
+        metadata = erased_occurrence_metadata(event.metadata, metadata, erased, kind=kind)
+        metadata_changed = metadata_changed or metadata != event.metadata
     if metadata_changed:
         event.metadata = metadata
         changed = True
@@ -436,6 +482,8 @@ def _structural_payload(payload: dict[str, Any]) -> dict[str, Any]:
     structural = dict(payload)
     for field in RECORD_BODY_FIELDS:
         structural.pop(field, None)
+    if 'content' in payload:
+        structural['content'] = _WrittenBody(payload['content'])
     if 'metadata' in structural:
         structural['metadata'] = _protected_record_metadata(
             structural['metadata']
@@ -467,6 +515,35 @@ def owned_event_references(payload: dict[str, Any]) -> set[str]:
     """Collect structural event references without treating a note as a link."""
 
     return owned_references(_structural_event_payload(payload))
+
+
+def written_body_parts(payload: dict[str, Any], *, event: bool = False):
+    """Every canonical, alternate and note body, with stable assertion identity.
+
+    Uses the same protected-field map as privacy scrubbing. A body added by
+    transfer cannot disappear from dependency checks just because it is not
+    searchable. Hashes distinguish retained wordings without array-position
+    identities; note versions and historical events keep their own handles.
+    """
+    protected = _structural_event_payload(payload) if event else _structural_payload(payload)
+
+    def visit(value):
+        if isinstance(value, _WrittenBody):
+            texts = value.value if isinstance(value.value, list) else [value.value]
+            for text in texts:
+                if not isinstance(text, str):
+                    raise ValueError('a retained written body is not text')
+                identity = (payload['event_id'] if event else value.identity if value.kind == 'note'
+                            else payload['incarnation_id'] + ':' + sha256(text.encode('utf-8')).hexdigest())
+                yield value.kind, identity, text
+        elif isinstance(value, dict):
+            for child in value.values():
+                yield from visit(child)
+        elif isinstance(value, (tuple, list)):
+            for child in value:
+                yield from visit(child)
+
+    yield from visit(protected)
 
 
 _EVENT_CITATIONS = {
@@ -556,6 +633,31 @@ def durable_event_references(payload: dict[str, Any]) -> set[str]:
     return {target for _owner, target in event_reference_rows(payload)}
 
 
+def structural_reference_signatures(payload: dict[str, Any], target_id: str, *, event: bool = False) -> set[str]:
+    """Fingerprint only structural fields that reference one memory.
+
+    Exact bodies and attribution remain protected by the same owner as erasure.
+    Array positions are not identities: inserting an unrelated sibling does not
+    make an untouched reference new. Written body/note links are checked separately.
+    """
+    structural = _structural_event_payload(payload) if event else _structural_payload(payload)
+    found: set[str] = set()
+
+    def visit(value, path):
+        if isinstance(value, str):
+            if target_id in _memory_targets(value):
+                found.add(sha256(('\0'.join(path) + '\0' + value).encode('utf-8')).hexdigest())
+        elif isinstance(value, dict):
+            for key, child in value.items():
+                visit(child, (*path, str(key)))
+        elif isinstance(value, (tuple, list)):
+            for child in value:
+                visit(child, (*path, '[]'))
+
+    visit(structural, ())
+    return found
+
+
 def scrub_record_references(
     payload: dict[str, Any],
     erased: set[str],
@@ -604,6 +706,8 @@ __all__ = [
     'RECORD_BODY_FIELDS',
     'durable_event_references',
     'durable_record_references',
+    'structural_reference_signatures',
+    'written_body_parts',
     'event_reference_rows',
     'record_reference_rows',
     'owned_record_references',
