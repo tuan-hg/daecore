@@ -9,6 +9,11 @@
 │  Host integrations · <t>
 │  Recovery · <t>
 │  ▲ Citation upkeep — 3 need rechecking · 2 pending evaluation
+│  · 2 runtime environments recorded
+│    Declared versions: 0.2.0. Observed 20 Oct 10:00 (stale); see daecore
+│    status -v.
+│  ▲ 2 retained artifacts recorded for review
+│    Observed 20 Oct 10:00 (stale); see daecore status -v.
 └  ✓ 13 passed · <t>
 ┌  Checking Daecore
 │  Runtime & configuration · <t>

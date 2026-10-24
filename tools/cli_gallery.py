@@ -4,7 +4,8 @@ Run from a source checkout with PYTHONPATH=src. Captures remain plain; use a
 terminal for color, live rails and the wordmark. ``live`` holds live rows for a
 few seconds so their width and in-place repaint can be checked in a real
 terminal. This previews appearance, not installation health. No command
-handler, model or diagnostic campaign runs.
+handler, model or diagnostic campaign runs. Recovery examples read tiny
+temporary metadata through the production owners, never an installed home.
 """
 from __future__ import annotations
 
@@ -60,9 +61,10 @@ def sources():
                     'complete': True, 'needs_action': True})
 
 
-def status():
+def status(*, verbose=False):
     from daecore.cli.commands.status import render_status
     from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
+    from tests._helpers.recovery_gallery import recovery_gallery
     from tests._helpers.status import status_snapshot
 
     snapshot = status_snapshot()
@@ -89,20 +91,24 @@ def status():
     roles = tuple({'role': role, 'model_id': model_id, 'state': 'ready'} for role, model_id in (
         ('embedder', EMBEDDER_MODEL_ID), ('reranker', RERANKER_MODEL_ID),
         ('classifier', 'Daecore/gliclass-knowledge-classifier-v2')))
+    recovery = recovery_gallery()
     render_status(replace(snapshot, version='0.2.0', tool_usage=usage, operations=operations,
+                          resources=recovery.resources, daecore_home=recovery.home.as_posix(),
                           daemon=replace(snapshot.daemon, execution_profile={'mode': 'cuda'}, device='NVIDIA GeForce RTX 4080',
                                          attachments={'attachments': {'conversation': 2, 'operation': 0}}),
                           models=replace(snapshot.models, posture='ready', roles=roles),
-                          live_updates={'corpus': {'state': 'active', 'queue_depth': 2, 'inflight': 1}}))
+                          live_updates={'corpus': {'state': 'active', 'queue_depth': 2, 'inflight': 1}}),
+                  verbose=verbose)
 
 
-def doctor():
+def doctor(*, verbose=False):
     from dataclasses import replace
 
     from daecore.doctor.contracts import DoctorVerdict
     from daecore.doctor.guidance import action_for_reason
     from daecore.doctor.render import TITLE, render_human
     from tests._helpers.doctor import doctor_result
+    from tests._helpers.recovery_gallery import recovery_gallery
 
     checks = tuple(check for area in doctor_result().areas for check in area.checks)
     seconds = {check.check_id: 0.4 for check in checks}
@@ -114,9 +120,26 @@ def doctor():
         for check in checks)
     upkeep = {'needs_rechecking': 3, 'gone': 1, 'changed': 2, 'moved': 0,
               'pending': 2, 'current': 12, 'checked': 15}
-    for result in (replace(doctor_result(), citations=upkeep), doctor_result(checks=unavailable)):
+    for result in (replace(doctor_result(), citations=upkeep, resources=recovery_gallery().resources),
+                   doctor_result(checks=unavailable)):
         with term.lifecycle(TITLE, stream=sys.stdout) as rail:
-            render_human(result, rail=rail, stream=sys.stdout, seconds=seconds)
+            render_human(result, rail=rail, stream=sys.stdout, seconds=seconds, verbose=verbose)
+
+
+def restore():
+    """The real non-interactive picker: retained exclusions and selectable metadata."""
+    import io
+    from unittest import mock
+
+    from daecore.cli.commands.memory import backup
+    from tests._helpers.recovery_gallery import recovery_gallery
+
+    recovery = recovery_gallery()
+    engine = SimpleNamespace(managed_root=recovery.home / 'recovery' / 'checkpoints',
+                             artifact_census=lambda **_kwargs: recovery.census)
+    # Only input acquisition is replaced. The picker and all rendering stay real.
+    with mock.patch.object(backup, '_checkpoint_engine', return_value=engine), mock.patch.object(sys, 'stdin', io.StringIO()):
+        backup._pick_checkpoint(None, as_json=False)
 
 
 def preview():
@@ -329,7 +352,8 @@ def live():
 
 SCREENS = {'front': render_front_door,
            'help': lambda: build_parser().print_help(), 'search': search,
-           'sources': sources, 'status': status, 'doctor': doctor,
+           'sources': sources, 'status': status, 'status-verbose': lambda: status(verbose=True),
+           'doctor': doctor, 'doctor-verbose': lambda: doctor(verbose=True), 'restore': restore,
            'preview': preview, 'forget': forget, 'sync': sync, 'errors': errors, 'prompts': prompts,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
            'refused': refused, 'progress': progress, 'setup': setup}

@@ -1,0 +1,103 @@
+Daecore · 0.2.0                                                /state/daecore
+
+Installation
+           state  online · recall ready
+     last update  succeeded
+     last backup  none yet · daecore memory backup <path>
+  automatic sync  on
+         compute  NVIDIA GeForce RTX 4080 · CUDA
+        disk use  6.0 GiB allocated · measured 4 days ago (stale)
+
+Agents
+       sessions  2 connected now
+      last call  2 min ago · recall
+  last 24 hours  75 recorded MCP calls · 8 of 13 tools
+
+Local models
+       Embedding  daecore/embeddinggemma-300m-memory-ft-v2 · ready · placement unavailable
+       Reranking  daecore/ettin-150m-memory-reranker-ft-v1 · ready · placement unavailable
+  Classification  Daecore/gliclass-knowledge-classifier-v2 · ready · placement unavailable
+
+Memory
+     saved  982 · 24 long-term · 958 short-term
+  imported  266 · Claude Code 200 · Codex 66
+
+Retained storage
+      saved revisions  982
+     active / dormant  800 / 182
+  changes in 24 hours  0 saved · 0 corrected · 0 annotated
+   imported revisions  266
+     withheld imports  0
+      other revisions  0
+         held records  0
+        database file  0 B
+          Claude Code  200 usable · 200 retained
+                Codex  66 usable · 66 retained
+
+Resources
+       hardware  not yet measured
+  daemon uptime  unavailable
+     daemon RAM  unavailable
+
+Disk use
+     total  7.0 GiB unique file bytes
+  Runtimes  6.0 GiB
+  Recovery  768 MiB
+    Memory  256 MiB
+  · file allocation                6.0 GiB
+  · shared outside measured roots  4.0 GiB
+  · Measured in /state/daecore — shared files counted once
+
+MCP tool use · all time
+  total  75 calls since 27 Sep 2025 19:06
+
+Outcomes
+
+Agent apps
+  · Recorded MCP calls only — times exclude network delivery
+
+Serving
+             daemon  running
+            runtime  up
+              scope  enabled
+               bind  127.0.0.1:7424
+        accelerator  CPU
+             models  ready
+  execution profile  unknown
+   index generation  7
+      index rebuild  pending
+     workspace here  repo
+    workspace scope  enabled
+
+Retained artifacts
+  · Dated metadata observations — Observed 20 Oct 10:00 (stale); these records do not authorize restore or deletion.
+  ▲ cp-incompatible: managed backup; version 2 — incompatible with this runtime; 256 MiB unique file bytes; 256 MiB allocated
+    /state/daecore/recovery/checkpoints/cp-incompatible
+    · retained because  Managed recovery history; readers and operations may also retain this copy.
+    · checked           Manifest structure and digest only; authenticity and checkpoint contents are unchecked.
+    · blocked by        This runtime cannot restore the declared storage schemas.
+    · next              Review this retained backup before choosing a recovery procedure.
+  ▲ cp-unsupported: unknown — unsupported format; 256 MiB unique file bytes; 256 MiB allocated
+    /state/daecore/recovery/checkpoints/cp-unsupported
+    · retained because  Ownership or recovery compatibility is not established.
+    · checked           Content and recovery eligibility have not been verified.
+    · blocked by        checkpoint schema version is unsupported; preserve this backup for explicit offline recovery or conversion
+    · next              Preserve this artifact for an explicit recovery or retirement review.
+  · cp-recent-periodic: managed backup; version 2 — supported format; full restore verification required; 256 MiB unique file bytes; 256 MiB allocated
+    /state/daecore/recovery/checkpoints/cp-recent-periodic
+    · retained because  Managed recovery history; readers and operations may also retain this copy.
+    · checked           Manifest structure and digest only; authenticity and checkpoint contents are unchecked.
+    · next              Full verification and an explicit restore preview are required before replacing live memory.
+  · daecore-0.2.0-active: active runtime; version 0.2.0 — compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0 GiB shared allocation
+    /state/daecore/runtime/daecore-0.2.0-active
+    · retained because  Selected by the active runtime or transaction rollback pointer.
+    · checked           Recorded selection and one declared package version; no code was executed.
+    · next              Keep selected and in-use environments; the update owner revalidates retirement.
+  · daecore-0.2.0-previous: rollback runtime; version 0.2.0 — compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0 GiB shared allocation
+    /state/daecore/runtime/daecore-0.2.0-previous
+    · retained because  Selected by the active runtime or transaction rollback pointer.
+    · checked           Recorded selection and one declared package version; no code was executed.
+    · next              Keep selected and in-use environments; the update owner revalidates retirement.
+  · Workspace file updates — 2 queued · 1 in flight
+
+✓ 0 workspaces · 1,248 usable memories · <t>

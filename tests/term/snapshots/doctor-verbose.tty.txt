@@ -1,0 +1,137 @@
+┌  Checking Daecore
+│  Runtime & configuration · <t>
+│    ✓ Runtime configuration
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Models & acceleration · <t>
+│    ✓ Hardware acceleration
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ✓ Model inference
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Storage & encryption · <t>
+│    ✓ Encrypted storage
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ✓ Storage integrity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Memory lifecycle · <t>
+│    ✓ Memory lifecycle
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Index & retrieval · <t>
+│    ✓ Index and retrieval
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Background services · <t>
+│    ✓ Tool transport continuity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ✓ Service continuity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Monitoring & repair · <t>
+│    ✓ Monitoring and repair integrity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ✓ Event integrity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Host integrations · <t>
+│    ✓ Host integration
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Recovery · <t>
+│    ✓ Canonical-state recovery
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  ▲ Citation upkeep — 3 need rechecking · 2 pending evaluation
+
+Retained artifacts
+│  · Dated metadata observations
+│    Observed 20 Oct 10:00 (stale); these records do not authorize restore or
+│    deletion.
+│  ▲ cp-incompatible: managed backup; version 2
+│    incompatible with this runtime; 256 MiB unique file bytes; 256 MiB
+│    allocated
+│    /state/daecore/recovery/checkpoints/cp-incompatible
+│    · retained because  Managed recovery history; readers and operations may
+│                        also retain this copy.
+│    · checked           Manifest structure and digest only; authenticity and
+│                        checkpoint contents are unchecked.
+│    · blocked by        This runtime cannot restore the declared storage
+│                        schemas.
+│    · next              Review this retained backup before choosing a recovery
+│                        procedure.
+│  ▲ cp-unsupported: unknown
+│    unsupported format; 256 MiB unique file bytes; 256 MiB allocated
+│    /state/daecore/recovery/checkpoints/cp-unsupported
+│    · retained because  Ownership or recovery compatibility is not established.
+│    · checked           Content and recovery eligibility have not been
+│                        verified.
+│    · blocked by        checkpoint schema version is unsupported; preserve this
+│                        backup for explicit offline recovery or conversion
+│    · next              Preserve this artifact for an explicit recovery or
+│                        retirement review.
+│  · cp-recent-periodic: managed backup; version 2
+│    supported format; full restore verification required; 256 MiB unique file
+│    bytes; 256 MiB allocated
+│    /state/daecore/recovery/checkpoints/cp-recent-periodic
+│    · retained because  Managed recovery history; readers and operations may
+│                        also retain this copy.
+│    · checked           Manifest structure and digest only; authenticity and
+│                        checkpoint contents are unchecked.
+│    · next              Full verification and an explicit restore preview are
+│                        required before replacing live memory.
+│  · daecore-0.2.0-active: active runtime; version 0.2.0
+│    compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0
+│    GiB shared allocation
+│    /state/daecore/runtime/daecore-0.2.0-active
+│    · retained because  Selected by the active runtime or transaction rollback
+│                        pointer.
+│    · checked           Recorded selection and one declared package version; no
+│                        code was executed.
+│    · next              Keep selected and in-use environments; the update owner
+│                        revalidates retirement.
+│  · daecore-0.2.0-previous: rollback runtime; version 0.2.0
+│    compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0
+│    GiB shared allocation
+│    /state/daecore/runtime/daecore-0.2.0-previous
+│    · retained because  Selected by the active runtime or transaction rollback
+│                        pointer.
+│    · checked           Recorded selection and one declared package version; no
+│                        code was executed.
+│    · next              Keep selected and in-use environments; the update owner
+│                        revalidates retirement.
+└  ✓ 13 passed · <t>
+┌  Checking Daecore
+│  Runtime & configuration · <t>
+│    ✓ Runtime configuration
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  ▲ Models & acceleration · <t> — could not run
+│    ✓ Hardware acceleration
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ▲ Model inference: Model verification could not finish while accelerator
+│      resources were unavailable.
+│      fix: Wait for GPU work or memory pressure to clear, then rerun `daecore
+│           doctor`.
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Storage & encryption · <t>
+│    ✓ Encrypted storage
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ✓ Storage integrity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Memory lifecycle · <t>
+│    ✓ Memory lifecycle
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Index & retrieval · <t>
+│    ✓ Index and retrieval
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Background services · <t>
+│    ✓ Tool transport continuity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ✓ Service continuity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Monitoring & repair · <t>
+│    ✓ Monitoring and repair integrity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│    ✓ Event integrity
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Host integrations · <t>
+│    ✓ Host integration
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Recovery · <t>
+│    ✓ Canonical-state recovery
+│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  ▲ Citation upkeep — Could not read indexed support
+│  · Retained artifact details unavailable — Not yet observed by Daecore.
+└  ▲ 12 passed · 1 could not run · <t>

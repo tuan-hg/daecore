@@ -51,7 +51,7 @@ def render_artifacts(value: dict, *, verbose: bool = False, stream) -> None:
     if value.get('state') == 'unavailable' or not value:
         if verbose:
             term.step('info', 'Retained artifact details unavailable',
-                      detail=value.get('detail', 'Not yet observed by Daecore.'), stream=stream)
+                      detail=value.get('detail', 'Not yet observed by Daecore.'), persistent=True, stream=stream)
         return
     artifacts = tuple(ArtifactObservation.from_dict(row) for row in value['items'])
     attention = sum(needs_attention(item) for item in artifacts)
@@ -65,16 +65,16 @@ def render_artifacts(value: dict, *, verbose: bool = False, stream) -> None:
             versions = sorted({item.version or 'unknown' for item in runtimes})
             declared = ', '.join(versions[:3]) + (f'; {len(versions) - 3} more' if len(versions) > 3 else '')
             term.step('info', f'{len(runtimes)} runtime environments recorded',
-                      detail=f'Declared versions: {declared}. Observed {when}; see daecore status -v.', stream=stream)
+                      detail=f'Declared versions: {declared}. Observed {when}; see daecore status -v.', persistent=True, stream=stream)
         if attention:
             term.step('warn', f'{term.count(attention, "retained artifact")} recorded for review',
-                      detail=f'Observed {when}; see daecore status -v.', stream=stream)
+                      detail=f'Observed {when}; see daecore status -v.', persistent=True, stream=stream)
         elif value.get('issues'):
-            term.step('info', 'Retained artifact observation is partial', detail='See daecore status -v.', stream=stream)
+            term.step('info', 'Retained artifact observation is partial', detail='See daecore status -v.', persistent=True, stream=stream)
         return
     term.section('Retained artifacts', stream=stream)
     term.step('info', 'Dated metadata observations', detail=(
-        f'Observed {when}; these records do not authorize restore or deletion.'), stream=stream)
+        f'Observed {when}; these records do not authorize restore or deletion.'), persistent=True, stream=stream)
     ordered = sorted(artifacts, key=lambda item: (not needs_attention(item), item.owner, item.path))
     for item in ordered[:_DETAIL_LIMIT]:
         size = item.size
@@ -87,16 +87,16 @@ def render_artifacts(value: dict, *, verbose: bool = False, stream) -> None:
         version = f'; version {item.version}' if item.version else ''
         term.step('warn' if needs_attention(item) else 'info',
                   f'{Path(item.path).name}: {item.role.replace("_", " ")}{version}',
-                  detail=f'{compatibility_label(item)}; {measured}', path=item.path, stream=stream)
+                  detail=f'{compatibility_label(item)}; {measured}', path=item.path, persistent=True, stream=stream)
         rows = [('retained because', item.retention_reason), ('checked', item.verification.scope)]
         if item.blockers:
             rows.append(('blocked by', '; '.join(item.blockers)))
         rows.append(('next', item.next_action))
         term.report([('info', label, detail) for label, detail in rows], indent=4, stream=stream)
     if len(ordered) > _DETAIL_LIMIT:
-        term.step('info', f'{len(ordered) - _DETAIL_LIMIT} additional artifacts in status --json', stream=stream)
+        term.step('info', f'{len(ordered) - _DETAIL_LIMIT} additional artifacts in status --json', persistent=True, stream=stream)
     if value.get('issues'):
-        term.step('warn', 'Artifact coverage incomplete', detail='; '.join(value['issues']), stream=stream)
+        term.step('warn', 'Artifact coverage incomplete', detail='; '.join(value['issues']), persistent=True, stream=stream)
 
 
 __all__ = ['compatibility_label', 'needs_attention',

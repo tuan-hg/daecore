@@ -12,6 +12,7 @@ import importlib.util
 import os
 import re
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -34,11 +35,25 @@ def _load_gallery():
 GALLERY = _load_gallery()
 
 
+@pytest.fixture(autouse=True)
+def _gallery_clock(monkeypatch):
+    from daecore import resources, time_utils
+    from daecore.resources import artifacts
+
+    # Keep dated evidence stale and its year stable as the real clock advances.
+    instant = datetime(2026, 10, 24, 14, tzinfo=UTC)
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: instant)
+    monkeypatch.setattr(resources, 'utc_now', lambda: instant)
+    monkeypatch.setattr(artifacts, 'utc_now', lambda: instant)
+
+
 def _render(name: str, stream) -> str:
     # One destination keeps errors and screens in order, as in a terminal.
     with redirect_stdout(stream), redirect_stderr(stream):
         GALLERY.SCREENS[name]()
-    return stream.getvalue()
+    # Normalize only this fixture's drive/separators; retain every path component.
+    return re.sub(r'(?:C:|/_)[\\/]state[\\/]daecore(?:[\\/][\w.-]+)*',
+                  lambda match: match[0].replace('\\', '/')[2:], stream.getvalue())
 
 
 @pytest.mark.parametrize('form', ['tty', 'captured'])
@@ -60,3 +75,24 @@ def test_gallery_screen_matches_its_snapshot(name, form, monkeypatch):
         path.write_bytes(text.encode('utf-8'))
     assert path.exists(), f'missing snapshot {path.name}: run with DAECORE_UPDATE_SNAPSHOTS=1'
     assert text == path.read_text(encoding='utf-8'), f'{path.name} changed: review the diff, then regenerate'
+
+
+def test_recovery_gallery_keeps_distinct_runtimes_and_unusable_backups_in_view():
+    from tests._helpers.recovery_gallery import recovery_gallery
+
+    recovery = recovery_gallery()
+    items = recovery.resources['artifacts']['items']
+    runtimes = [item for item in items if item['owner'] == 'runtimes']
+    assert len(runtimes) == 2 and len({item['identity'] for item in runtimes}) == 2
+    assert {item['version'] for item in runtimes} == {'0.2.0'}
+    checkpoints = {Path(item['path']).name: item for item in items if item['owner'] == 'checkpoints'}
+    assert {name: item['compatibility'] for name, item in checkpoints.items()} == {
+        'cp-recent-periodic': 'supported', 'cp-incompatible': 'incompatible', 'cp-unsupported': 'unsupported',
+    }
+    assert checkpoints['cp-unsupported']['cleanup'] == 'protected'
+    assert checkpoints['cp-incompatible']['blockers']
+    assert all(item['verification']['state'] != 'verified' for item in items)
+    # The picker may offer the authenticated manifest, never these cached declarations.
+    entries = {str(entry.path) for entry in recovery.census.entries}
+    assert {Path(item.path).name for item in recovery.census.artifacts
+            if item.path in entries and item.compatibility == 'supported'} == {'cp-recent-periodic'}

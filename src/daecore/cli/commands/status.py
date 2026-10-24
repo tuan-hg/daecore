@@ -239,8 +239,8 @@ def _render_resource_details(snapshot, stream):
         term.panel('Disk use', [_total_row(f'at least {total} (incomplete)' if disk['state'] == 'partial' else total),
                                 *[(name, term.format_bytes(size)) for name, size in largest_first]], stream=stream)
         if disk.get('allocated_bytes') is not None:
-            term.report([('file allocation', term.format_bytes(disk['allocated_bytes'])),
-                         ('shared outside measured roots', term.format_bytes(disk.get('shared_allocated_bytes')))], stream=stream)
+            term.report([('info', 'file allocation', term.format_bytes(disk['allocated_bytes'])),
+                         ('info', 'shared outside measured roots', term.format_bytes(disk.get('shared_allocated_bytes')))], stream=stream)
         roots = _measured_roots(disk.get('roots') or (), snapshot.daecore_home)
         if roots:
             term.step('info', 'Measured in ' + ' and '.join(roots), detail='shared files counted once', stream=stream)

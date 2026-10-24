@@ -1,0 +1,11 @@
+Retained recovery artifacts
+  cp-incompatible  incompatible with this runtime: assurance schema 4; required
+                   5
+   cp-unsupported  unsupported format: checkpoint schema version is unsupported;
+                   preserve this backup for explicit offline recovery or
+                   conversion
+
+Checkpoints
+  cp-recent-periodic  20 Oct 10:00 · checkpoint · supported format; full restore
+                      verification required
+    fix: daecore memory restore <name>

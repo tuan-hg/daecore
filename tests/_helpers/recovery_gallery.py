@@ -1,0 +1,112 @@
+"""One recovery scenario, projected by the production metadata readers.
+
+The files are tiny scratch metadata, never an installed home or a usable backup.
+Byte counts are illustrative inputs; compatibility, retention and verification
+wording come from the domain owners. No renderer is replaced here.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from daecore.artifact_observation import ArtifactSize, ObservationBudget
+from daecore.backup.checkpoint.contracts import (
+    CHECKPOINT_SCHEMA_VERSION,
+    canonical_json_bytes,
+    manifest_authentication,
+)
+from daecore.backup.checkpoint.inventory import read_managed
+from daecore.daemon.runtime import observe_runtime_artifacts
+from daecore.resources import encode_resources
+from daecore.storage.encrypted_meta_schema import ENCRYPTED_META_SCHEMA_VERSION
+from tests._helpers.checkpoints import MASTER_KEY, write_empty_managed_checkpoint
+
+OBSERVED_AT = datetime(2026, 10, 20, 10, tzinfo=UTC)
+# Equally wide prefixes keep wrapping identical before snapshots normalize them.
+DISPLAY_HOME = Path('C:/state/daecore') if os.name == 'nt' else Path('/_/state/daecore')
+
+
+def _write_manifest(path, manifest):
+    manifest['authentication'] = manifest_authentication(manifest, MASTER_KEY)
+    body = canonical_json_bytes(manifest)
+    (path / 'manifest.json').write_bytes(body)
+    (path / 'manifest.sha256').write_text(hashlib.sha256(body).hexdigest(), encoding='ascii')
+
+
+def _populate(home):
+    for suffix in ('active', 'previous'):
+        runtime = home / 'runtime' / f'daecore-0.2.0-{suffix}'
+        metadata = runtime / 'Lib' / 'site-packages' / 'daecore-0.2.0.dist-info'
+        metadata.mkdir(parents=True)
+        (metadata / 'METADATA').write_text('Name: daecore\nVersion: 0.2.0\n', encoding='utf-8')
+        pointer = 'current' if suffix == 'active' else 'current.rollback'
+        (home / 'runtime' / pointer).write_text(str(runtime), encoding='utf-8')
+    root = home / 'recovery' / 'checkpoints'
+    for name in ('cp-recent-periodic', 'cp-incompatible', 'cp-unsupported'):
+        path = root / name
+        write_empty_managed_checkpoint(path, name, OBSERVED_AT, 'a' * 64)
+        manifest = json.loads((path / 'manifest.json').read_bytes())
+        if name == 'cp-incompatible':
+            manifest['canonical']['meta'] = {
+                'included': True, 'schema_version': str(ENCRYPTED_META_SCHEMA_VERSION - 1),
+                'path': 'canonical/meta.enc', 'ciphertext_sha256': 'b' * 64, 'size_bytes': 1,
+                'semantic_sha256': 'c' * 64, 'governed_row_count': 0, 'ledger_sequence': 0,
+                'ledger_event_hash': 'd' * 64, 'projection_digest': 'e' * 64,
+            }
+        elif name == 'cp-unsupported':
+            manifest['schema_version'] = CHECKPOINT_SCHEMA_VERSION + 1
+        _write_manifest(path, manifest)
+
+
+def recovery_gallery():
+    """Current owner output shared by status, Doctor and restore previews."""
+    gib = 1024**3
+    with TemporaryDirectory(prefix='daecore-gallery-') as temporary:
+        home = Path(temporary)
+        _populate(home)
+        budget = ObservationBudget()
+        runtimes = tuple(observe_runtime_artifacts(home, budget))
+        root = home / 'recovery' / 'checkpoints'
+        declared = read_managed(root, None, home=home, authenticate=False)
+        authenticated = read_managed(root, MASTER_KEY, home=home)
+        assert not budget.issues and not declared.issues and not authenticated.issues
+
+        def display_path(path):
+            return DISPLAY_HOME / Path(path).relative_to(home)
+
+        def display(item):
+            path = str(display_path(item.path))
+            runtime = item.owner == 'runtimes'
+            size = ArtifactSize(logical=4 * gib if runtime else gib // 4,
+                                unique=3 * gib if runtime else gib // 4,
+                                allocated=5 * gib // 2 if runtime else gib // 4,
+                                shared=2 * gib if runtime else 0, complete=True)
+            verification = replace(item.verification, at=OBSERVED_AT.isoformat()) if item.verification.at else item.verification
+            return replace(item, path=path, identity=path if item.identity == item.path else item.identity,
+                           verification=verification, size=size)
+
+        observation = {
+            'state': 'available', 'observed_at': OBSERVED_AT.isoformat(),
+            'items': [display(item).as_dict() for item in (*runtimes, *declared.artifacts)], 'issues': [],
+        }
+        disk = {
+            'state': 'available', 'observed_at': OBSERVED_AT.isoformat(),
+            'logical_file_bytes': 9 * gib, 'unique_file_bytes': 7 * gib,
+            'allocated_bytes': 6 * gib, 'shared_allocated_bytes': 4 * gib,
+            'categories': {'Runtimes': 6 * gib, 'Recovery': 3 * gib // 4, 'Memory': gib // 4},
+            'files': 100, 'file_paths': 120, 'entries': 150, 'duration_ms': 15.0,
+            'roots': [DISPLAY_HOME.as_posix()], 'issues': [],
+        }
+        # Validate the same current contract the cache publisher enforces.
+        resources = json.loads(encode_resources(disk=disk, hardware=[], artifacts=observation))
+        census = replace(authenticated,
+                         entries=tuple(replace(entry, path=display_path(entry.path)) for entry in authenticated.entries),
+                         artifacts=tuple(display(item) for item in authenticated.artifacts),
+                         outcomes=tuple(replace(item, path=display_path(item.path)) for item in authenticated.outcomes))
+        return SimpleNamespace(resources=resources, census=census, home=DISPLAY_HOME)
