@@ -15,7 +15,14 @@ from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL, CITATION
 RECORD_QUERY_COLUMNS = (
     'timeline_at', 'content_sha256', 'source_consent_key', 'source_id', 'source_path',
     'origin', 'invalid_at', 'superseded_by', 'pending_winner_for', 'closed_by',
+    'incarnation_id', 'successor_incarnation_id', 'successor_unavailable',
 )
+
+
+def succession_join_sql(predecessor: str, successor: str) -> str:
+    """The same exact-instance relation for every indexed forward/reverse walk."""
+    return (f'{predecessor}.superseded_by={successor}.id '
+            f'AND {predecessor}.successor_incarnation_id={successor}.incarnation_id')
 
 def padded_time_sql(column: str) -> str:
     """One stored time as a fixed-precision SQL expression.
@@ -43,6 +50,7 @@ def record_query_values(values: Mapping) -> tuple:
     consent = metadata.get('_daecore_source_consent_key')
     source_id = metadata.get('_daecore_source_id')
     path = metadata.get('_daecore_source_path')
+    succession = values.get('succession') or {}
     return (
         sortable_time(recorded_time(values['origin'], values.get('created_at'), metadata)[0]),
         hashlib.sha256(values['content'].encode('utf-8')).hexdigest(),
@@ -51,6 +59,8 @@ def record_query_values(values: Mapping) -> tuple:
         path if isinstance(path, str) else None,
         values['origin'], values.get('invalid_at'), values.get('superseded_by'),
         values.get('pending_winner_for'), values.get('closed_by'),
+        values['incarnation_id'], succession.get('target_incarnation_id'),
+        int(succession.get('state') == 'unavailable'),
     )
 
 
@@ -108,7 +118,10 @@ RECORD_QUERIES_DDL = f"""CREATE TABLE IF NOT EXISTS record_queries (
     pending_winner_for TEXT,
     closed_by TEXT CHECK (closed_by IS NULL OR (
         {sql_reference_check('closed_by', EvidenceKind.CORRECTION)}
-    ))
+    )),
+    incarnation_id TEXT NOT NULL,
+    successor_incarnation_id TEXT,
+    successor_unavailable INTEGER NOT NULL CHECK (successor_unavailable IN (0,1))
 )"""
 
 
@@ -138,13 +151,20 @@ QUERY_TRIGGERS = (
             INSERT INTO records_fts(rowid, content) VALUES (NEW.rowid, NEW.content);
         END""",
     """CREATE TRIGGER IF NOT EXISTS records_query_state_update
-        AFTER UPDATE OF origin, invalid_at, superseded_by, pending_winner_for, closed_by ON records
+        AFTER UPDATE OF origin, invalid_at, superseded_by, pending_winner_for, closed_by, incarnation_id ON records
         WHEN OLD.origin IS NOT NEW.origin OR OLD.invalid_at IS NOT NEW.invalid_at
             OR OLD.superseded_by IS NOT NEW.superseded_by
             OR OLD.pending_winner_for IS NOT NEW.pending_winner_for
             OR OLD.closed_by IS NOT NEW.closed_by
+            OR OLD.incarnation_id IS NOT NEW.incarnation_id
         BEGIN UPDATE record_queries SET origin=NEW.origin, invalid_at=NEW.invalid_at,
-            superseded_by=NEW.superseded_by, pending_winner_for=NEW.pending_winner_for, closed_by=NEW.closed_by
+            superseded_by=NEW.superseded_by, pending_winner_for=NEW.pending_winner_for, closed_by=NEW.closed_by,
+            incarnation_id=NEW.incarnation_id,
+            successor_incarnation_id=CASE WHEN json_valid(NEW.payload) THEN
+                CASE WHEN json_extract(NEW.payload, '$.succession.target_id')=NEW.superseded_by
+                THEN json_extract(NEW.payload, '$.succession.target_incarnation_id') END END,
+            successor_unavailable=CASE WHEN json_valid(NEW.payload) THEN
+                CASE WHEN json_extract(NEW.payload, '$.succession.state')='unavailable' THEN 1 ELSE 0 END ELSE 0 END
             WHERE rowid=NEW.rowid; END""",
     """CREATE TRIGGER IF NOT EXISTS events_activity_delete AFTER DELETE ON events
         BEGIN
@@ -159,6 +179,7 @@ QUERY_INDEX_DDL = (
     *CITATION_INDEXES,
     'CREATE INDEX IF NOT EXISTS idx_records_timeline ON record_queries(timeline_at, id)',
     'CREATE INDEX IF NOT EXISTS idx_records_consent ON record_queries(origin, source_consent_key, id)',
+    'CREATE INDEX IF NOT EXISTS idx_records_successor_instance ON record_queries(superseded_by, successor_incarnation_id, id)',
     'CREATE INDEX IF NOT EXISTS idx_events_activity ON event_activity(activity_at DESC, activity_record_id DESC, rowid DESC)',
     'CREATE INDEX IF NOT EXISTS idx_events_activity_record ON event_activity(activity_record_id, activity_at DESC, rowid DESC)',
     # Match one imported file without walking its provider's entire population.

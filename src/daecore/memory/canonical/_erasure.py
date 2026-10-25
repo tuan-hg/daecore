@@ -14,7 +14,7 @@ from daecore.memory.canonical.errors import (
     MemoryStoreIntegrityError,
 )
 from daecore.memory.canonical.reference_cleanup import (
-    record_reference_rows,
+    indexed_reference_rows,
     scrub_event_fields,
     scrub_record_fields,
     scrub_record_references,
@@ -23,6 +23,17 @@ from daecore.memory.canonical.retry_outcome_schema import redact_invocation_resu
 from daecore.memory.records.schema import (
     MemoryEvent,
 )
+from daecore.memory.records.succession import (
+    SUCCESSION_KEY,
+    SuccessionEndpoint,
+    SuccessionNode,
+    annotate_erasure_succession,
+    prepare_surviving_successors,
+    publishable_successions,
+    reconcile_successions,
+    succession_instances,
+)
+from daecore.time_utils import format_time
 
 
 @dataclass
@@ -44,13 +55,29 @@ class PreparedErasure:
 
     targets: tuple[tuple[str, str], ...]
     present: frozenset[str]
+    successions: tuple[tuple[str, SuccessionEndpoint], ...]
+    referenced_instances: tuple[tuple[str, str], ...]
+    admitted_successions: tuple[tuple[tuple[str, str], SuccessionEndpoint], ...] | None = None
 
 
-def scrub_references(conn, erased: set[str]):
+def scrub_references(
+    conn, erased: set[str], *, successions: dict[tuple[str, str], SuccessionEndpoint] | None = None,
+):
     'Redact references to leaving identities without authoring a new memory action.'
     redact_invocation_results(conn, erased)
     affected_records: set[str] = set()
     affected_events: set[str] = set()
+    excluded = successions or {}
+    ordered_instances = sorted(excluded)
+    for offset in range(0, len(ordered_instances), 400):
+        batch = ordered_instances[offset:offset + 400]
+        values = ','.join('(?,?)' for _ in batch)
+        for row in conn.execute(
+            "SELECT owner_kind,owner_id FROM durable_reference_index WHERE owner='succession' "
+            f'AND (target_id,target_incarnation_id) IN (VALUES {values})',
+            [part for instance in batch for part in instance],
+        ):
+            (affected_records if row['owner_kind'] == 'record' else affected_events).add(str(row['owner_id']))
     ordered_erased = sorted(erased)
     for offset in range(0, len(ordered_erased), 400):
         batch = ordered_erased[offset:offset + 400]
@@ -84,6 +111,7 @@ def scrub_references(conn, erased: set[str]):
         )
     from daecore.memory.canonical.record_holds import decode_record, payload_sha256
 
+    closing_routes: dict[str, SuccessionNode] = {}
     for survivor_id in sorted(affected_records - erased):
         row = conn.execute(
             'SELECT payload, created_at, superseded_by, pending_winner_for, invalid_at FROM records WHERE id = ?',
@@ -109,7 +137,8 @@ def scrub_references(conn, erased: set[str]):
             if pending_erased:
                 scrub_input = {**payload, 'created_at': row['created_at'],
                                'pending_winner_for': pending_target}
-            rewritten, changed = scrub_record_references(scrub_input, erased)
+            bound_erased = bool(succession_instances(payload) & excluded.keys())
+            rewritten, changed = scrub_record_references(scrub_input, erased, excluded_instances=excluded)
             if scrub_input is not payload:
                 if 'created_at' in payload:
                     rewritten['created_at'] = payload['created_at']
@@ -120,8 +149,13 @@ def scrub_references(conn, erased: set[str]):
             # copy a field into its typed column when this scrub changed it.
             state = [rewritten.get(key) if rewritten.get(key) != payload.get(key) else row[key]
                      for key in ('superseded_by', 'pending_winner_for', 'invalid_at')]
-            if row['superseded_by'] in erased:
+            if row['superseded_by'] in erased or bound_erased:
+                # A held payload cannot prove which structural copy is true.
+                # Preserve an explicit gap rather than publishing an inferred link.
                 state[0] = None
+                rewritten['superseded_by'] = None
+                rewritten[SUCCESSION_KEY] = {'state': 'unavailable'}
+                raw = json.dumps(rewritten, sort_keys=True)
             if pending_erased:
                 state[1:] = [None, row['created_at']]
             if not changed and state == [row[key] for key in ('superseded_by', 'pending_winner_for', 'invalid_at')]:
@@ -143,7 +177,7 @@ def scrub_references(conn, erased: set[str]):
                 conn,
                 owner_kind='record',
                 owner_id=survivor_id,
-                references=record_reference_rows(rewritten),
+                references=indexed_reference_rows(rewritten),
             )
             conn.execute(
                 "DELETE FROM canonical_citations WHERE owner_kind='record' AND owner_id=? "
@@ -157,10 +191,21 @@ def scrub_references(conn, erased: set[str]):
                 f'reference-indexed survivor {survivor_id!r} cannot '
                 'be decoded for erasure convergence'
             )
-        if scrub_record_fields(record, erased):
+        route_changed = record.superseded_by in erased or bool(succession_instances(record.to_dict()) & excluded.keys())
+        if scrub_record_fields(record, erased, successions=successions):
             # Erasure redacts retained evidence; it does not author a new
             # memory action or advance its recorded-action timestamp.
             _rows.upsert_record(conn, record, force_projection=True)
+            if route_changed and record.closed_by is not None:
+                closing = conn.execute(
+                    "SELECT event_id FROM events WHERE record_id=? AND event_type='superseded' "
+                    "AND json_extract(payload, '$.metadata.correction_id')=? AND created_at=? ORDER BY rowid DESC LIMIT 1",
+                    (record.id, record.closed_by, format_time(record.invalid_at)),
+                ).fetchone()
+                if closing is not None:
+                    event_id = str(closing['event_id'])
+                    affected_events.add(event_id)
+                    closing_routes[event_id] = SuccessionNode.from_record(record)
 
     for event_id in sorted(affected_events):
         row = conn.execute(
@@ -176,14 +221,32 @@ def scrub_references(conn, erased: set[str]):
                 f'reference-indexed event {event_id!r} cannot be '
                 'decoded for erasure convergence'
             ) from exc
-        if scrub_event_fields(event, erased):
+        changed = scrub_event_fields(event, erased, excluded_instances=excluded)
+        if event_id in closing_routes:
+            changed = annotate_erasure_succession(event, closing_routes[event_id]) or changed
+        if changed:
             payload = event.to_dict()
             conn.execute('UPDATE events SET reason=?, payload=? WHERE event_id=?',
                          (event.reason, json.dumps(payload, sort_keys=True), event_id))
             _rows.write_event_projections(conn, event, int(row['rowid']), payload)
 
 
-def prepare(conn, target_map: dict[str, str]) -> PreparedErasure:
+def _read_available_record(conn, identity):
+    from daecore.memory.canonical.record_holds import decode_record
+
+    row = conn.execute(
+        'SELECT r.payload FROM records r LEFT JOIN record_holds h ON h.record_id=r.id '
+        'WHERE r.id=? AND h.record_id IS NULL', (identity,),
+    ).fetchone()
+    if row is None:
+        return None
+    record, failure = decode_record(identity, row['payload'])
+    return record if failure is None else None
+
+
+def prepare(
+    conn, target_map: dict[str, str], *, retained_successions: dict[str, SuccessionEndpoint] | None = None,
+) -> PreparedErasure:
     """Resolve approved identities before any cleanup changes the stored view."""
     ordered_targets = sorted(target_map)
     current_incarnations: dict[str, str] = {}
@@ -212,7 +275,14 @@ def prepare(conn, target_map: dict[str, str]) -> PreparedErasure:
         record_id for record_id, incarnation_id in targets
         if current_incarnations.get(record_id) == incarnation_id
     )
-    return PreparedErasure(targets, present)
+    successions = prepare_surviving_successors(
+        dict(targets), lambda identity: _read_available_record(conn, identity), retained=retained_successions,
+    )
+    successions = reconcile_successions(successions, retained_successions or {})
+    references = tuple((str(row[0]), str(row[1])) for row in conn.execute(
+        "SELECT DISTINCT target_id,target_incarnation_id FROM durable_reference_index WHERE owner='succession'",
+    ))
+    return PreparedErasure(targets, present, tuple(successions.items()), references)
 
 
 def apply(conn, prepared: PreparedErasure, *, erasure_generation) -> ErasureCommitCounts:
@@ -221,13 +291,29 @@ def apply(conn, prepared: PreparedErasure, *, erasure_generation) -> ErasureComm
     erased = set(target_map)
     present = prepared.present
     counts = ErasureCommitCounts()
+    if prepared.admitted_successions is None:
+        raise MemoryStoreIntegrityError('erasure routes were not prepared for application')
+    routes = dict(prepared.admitted_successions)
+    referenced_ids = sorted({identity for identity, _incarnation in routes})
+    existing = set()
+    for offset in range(0, len(referenced_ids), 400):
+        batch = referenced_ids[offset:offset + 400]
+        placeholders = ','.join('?' for _ in batch)
+        existing.update(str(row[0]) for row in conn.execute(f'SELECT id FROM records WHERE id IN ({placeholders})', batch))
+    # An absent excluded instance has no body to withhold, but its bare stale
+    # references still need redaction. A new same-content body stays separate.
+    erased.update(set(referenced_ids) - existing)
 
     if erased - present:
         # A missing target can still have derived rows, but no remaining text
         # proves their keys. Rebuild derived labels after the erasure instead.
         _facet_labels.purge(conn)
 
-    scrub_references(conn, erased)
+    published_routes = publishable_successions(
+        routes,
+        lambda identity: None if identity in erased else _read_available_record(conn, identity),
+    )
+    scrub_references(conn, erased, successions=published_routes)
     ordered_erased = sorted(erased)
     _rows.advance_links_revision(conn, ordered_erased)
 

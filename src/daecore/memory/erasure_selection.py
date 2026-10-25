@@ -9,6 +9,7 @@ from types import MappingProxyType
 from typing import Any
 
 from daecore.memory.canonical.erasure_ledger import ErasureTarget
+from daecore.memory.canonical.query_projection import succession_join_sql
 from daecore.memory.filtering import (
     ACTIONS,
     EVENT_TYPE_ACTION,
@@ -318,8 +319,10 @@ def capture_forget_plan(connection, *, reference, workspace, filters, at, deadli
     if not direct:
         raise ForgetError('no owned memory matches the requested scope')
     rows = connection.execute(
-        "WITH RECURSIVE selected(id) AS (SELECT value FROM json_each(?) UNION "
-        "SELECT r.id FROM records r JOIN selected s ON r.superseded_by=s.id WHERE substr(r.id,1,4)='mem_') "
+        'WITH RECURSIVE selected(id,incarnation_id) AS ('
+        'SELECT id,incarnation_id FROM records WHERE id IN (SELECT value FROM json_each(?)) UNION '
+        'SELECT r.id,r.incarnation_id FROM records r JOIN record_queries p ON p.id=r.id '
+        f'JOIN selected s ON {succession_join_sql("p", "s")} WHERE substr(r.id,1,4)=\'mem_\') '
         'SELECT r.id,r.incarnation_id,r.payload,h.record_id AS held FROM selected s JOIN records r ON r.id=s.id '
         'LEFT JOIN record_holds h ON h.record_id=r.id ORDER BY r.created_at,r.id', (json.dumps(direct),))
     targets = {}

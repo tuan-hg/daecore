@@ -51,6 +51,7 @@ def _minimal_record_dict(
         'linked_memory_ids': [],
         'evidence': {},
         'superseded_by': None,
+        'succession': None,
         'metadata': {},
         'content_type': 'observation',
         'invalid_at': None,

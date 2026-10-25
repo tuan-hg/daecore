@@ -17,7 +17,7 @@ memory leaving the store.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from hashlib import sha256
 from typing import Any
 
@@ -29,6 +29,13 @@ from daecore.memory.records.contracts import (
     CORRECTION_FORGOTTEN_KEY,
     SAC_CORRECTION_PROVENANCE_KEY,
     forgotten_count,
+)
+from daecore.memory.records.succession import (
+    SUCCESSION_KEY,
+    UNAVAILABLE_SUCCESSION,
+    SuccessionEndpoint,
+    scrub_historical_succession,
+    succession_instances,
 )
 
 OWNED_REFERENCE_TOKEN = re.compile(
@@ -386,20 +393,29 @@ def scrub_record_metadata(metadata: Any, erased: set[str]) -> tuple[Any, bool]:
     return _restore_exact_bodies(rewritten), changed or notes_changed or counted
 
 
-def _scrub_supersession(superseded_by: Any, erased: set[str]) -> tuple[Any, bool]:
-    """Drop a supersession edge whose winner was erased.
+def _scrub_supersession(
+    superseded_by: Any, erased: set[str], successions: dict[tuple[str, str], SuccessionEndpoint] | None,
+    *, owner_id: str, prior: SuccessionEndpoint | None, excluded_instances: Collection[tuple[str, str]],
+) -> tuple[Any, SuccessionEndpoint | None]:
+    """Keep the proved surviving route when an intermediate winner is erased.
 
     The interval the edge closed stays closed: `invalid_at` records when this
     revision stopped being current, which remains true whether or not the
     record that replaced it still exists.
     """
 
-    if isinstance(superseded_by, str) and superseded_by in erased:
-        return None, True
-    return superseded_by, False
+    instance = (prior.target_id, prior.target_incarnation_id) if prior is not None else None
+    if instance in excluded_instances or isinstance(superseded_by, str) and superseded_by in erased:
+        endpoint = (successions or {}).get(instance, UNAVAILABLE_SUCCESSION)
+        if endpoint.target_id == owner_id or endpoint.target_id in erased:
+            endpoint = UNAVAILABLE_SUCCESSION
+        return endpoint.target_id, endpoint
+    return superseded_by, None
 
 
-def scrub_record_fields(record: Any, erased: set[str]) -> bool:
+def scrub_record_fields(
+    record: Any, erased: set[str], *, successions: dict[tuple[str, str], SuccessionEndpoint] | None = None,
+) -> bool:
     """Scrub one decoded record in place; its bodies are never touched.
 
     This is the one rule for a live ``MemoryRecord``: erasure convergence in
@@ -413,10 +429,15 @@ def scrub_record_fields(record: Any, erased: set[str]) -> bool:
         # Preserve the body as a closed, zero-length revision after unlinking.
         record.pending_winner_for = None
         record.invalid_at = record.created_at
+        record.succession = UNAVAILABLE_SUCCESSION
         changed = True
-    superseded_by, supersession_changed = _scrub_supersession(record.superseded_by, erased)
-    if supersession_changed:
+    superseded_by, endpoint = _scrub_supersession(
+        record.superseded_by, erased, successions, owner_id=record.id,
+        prior=record.succession, excluded_instances=successions or (),
+    )
+    if endpoint is not None:
         record.superseded_by = superseded_by
+        record.succession = endpoint
         changed = True
     for field_name in ('linked_memory_ids', 'evidence'):
         value, field_changed = scrub_owned_references(getattr(record, field_name), erased)
@@ -434,7 +455,7 @@ def scrub_record_fields(record: Any, erased: set[str]) -> bool:
     return changed
 
 
-def scrub_event_fields(event: Any, erased: set[str]) -> bool:
+def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Collection[tuple[str, str]] = ()) -> bool:
     """Scrub one decoded event in place: its reason text and its metadata.
 
     Erasure convergence in the store, admission on a transfer destination, and
@@ -466,10 +487,14 @@ def scrub_event_fields(event: Any, erased: set[str]) -> bool:
         _scrub_metadata,
     )
     kind = str(getattr(event.event_type, 'value', event.event_type))
-    if kind in {'superseded', 'correction_reverted'} and 'operation_head' in event.metadata:
+    if kind in {'superseded', 'correction_reverted', 'reaffirmed'}:
         from daecore.memory.records.correction_occurrences import erased_occurrence_metadata
 
-        metadata = erased_occurrence_metadata(event.metadata, metadata, erased, kind=kind)
+        metadata = erased_occurrence_metadata(event.metadata, metadata, erased, kind=kind,
+                                              excluded_instances=excluded_instances)
+        metadata_changed = metadata_changed or metadata != event.metadata
+    if isinstance(metadata, dict):
+        scrub_historical_succession(event.metadata, metadata, erased, excluded_instances=excluded_instances)
         metadata_changed = metadata_changed or metadata != event.metadata
     if metadata_changed:
         event.metadata = metadata
@@ -628,6 +653,14 @@ def durable_record_references(payload: dict[str, Any]) -> set[str]:
     return {target for _owner, target in record_reference_rows(payload)}
 
 
+def indexed_reference_rows(payload: dict[str, Any], *, event: bool = False) -> set[tuple[str, str, str]]:
+    """One reverse index owns both bare references and exact succession bindings."""
+    references = event_reference_rows(payload) if event else record_reference_rows(payload)
+    return {(owner, target, '') for owner, target in references} | {
+        ('succession', identity, incarnation) for identity, incarnation in succession_instances(payload, event=event)
+    }
+
+
 def durable_event_references(payload: dict[str, Any]) -> set[str]:
     """Every memory an event's structure names."""
 
@@ -662,6 +695,7 @@ def structural_reference_signatures(payload: dict[str, Any], target_id: str, *, 
 def scrub_record_references(
     payload: dict[str, Any],
     erased: set[str],
+    *, excluded_instances: Collection[tuple[str, str]] = (),
 ) -> tuple[dict[str, Any], bool]:
     """Scrub structural and annotation refs while preserving every body."""
 
@@ -682,14 +716,23 @@ def scrub_record_references(
         kept, dropped = scrub_citation_entries(citations, erased)
         rewritten['citations'] = kept
         changed = changed or dropped
-    superseded_by, pair_changed = _scrub_supersession(payload.get('superseded_by'), erased)
-    if pair_changed:
+    try:
+        prior = SuccessionEndpoint.from_dict(payload[SUCCESSION_KEY]) if payload.get(SUCCESSION_KEY) is not None else None
+    except (TypeError, ValueError):
+        prior = None
+    superseded_by, endpoint = _scrub_supersession(
+        payload.get('superseded_by'), erased, None, owner_id=payload.get('id'),
+        prior=prior, excluded_instances=excluded_instances,
+    )
+    if endpoint is not None:
         rewritten['superseded_by'] = superseded_by
+        rewritten[SUCCESSION_KEY] = endpoint.to_dict()
         changed = True
     pending_target = payload.get('pending_winner_for')
     if isinstance(pending_target, str) and pending_target in erased:
         rewritten['pending_winner_for'] = None
         rewritten['invalid_at'] = payload['created_at']
+        rewritten[SUCCESSION_KEY] = UNAVAILABLE_SUCCESSION.to_dict()
         changed = True
     if has_metadata:
         scrubbed, metadata_changed = scrub_record_metadata(metadata, erased)
@@ -710,6 +753,7 @@ __all__ = [
     'structural_reference_signatures',
     'written_body_parts',
     'event_reference_rows',
+    'indexed_reference_rows',
     'record_reference_rows',
     'owned_record_references',
     'owned_event_references',

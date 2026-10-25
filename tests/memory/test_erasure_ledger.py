@@ -27,6 +27,24 @@ _MASTER = b'k' * 32
 _NOW = datetime(2026, 8, 29, 12, tzinfo=UTC)
 
 
+def test_completion_clock_rollback_cannot_corrupt_the_durable_request(tmp_path):
+    target = _target('clock rollback', 'a')
+    request_id = 'fg_' + 'f' * 32
+    due = _NOW + timedelta(hours=24)
+    request = ErasureRequest(request_id, 'all', None, 1, 1, 0, 0, 0, 'pending', _NOW, due)
+    home = tmp_path / 'home'
+    with _write_authority():
+        with ErasureAuthority.open(home, master_key=_MASTER, create=True) as authority:
+            authority.create_request(request, [target])
+            authority.begin_execution(request_id, at=due)
+            with pytest.raises(ErasureAuthorityError, match='completion precedes execution'):
+                authority.complete_request(request_id, at=due - timedelta(seconds=1))
+            assert authority.request(request_id).status == 'executing'
+            assert authority.targets(request_id) == (target,)
+        with ErasureAuthority.open(home, master_key=_MASTER) as reopened:
+            assert reopened.complete_request(request_id, at=due + timedelta(seconds=1)).status == 'completed'
+
+
 @contextmanager
 def _write_authority():
     from daecore.operations.contract import Initiator
@@ -56,7 +74,7 @@ def _mark(home, *targets: ErasureTarget) -> int:
 
 
 def test_absent_ledger_is_empty_only_at_generation_zero(tmp_path):
-    assert ERASURE_LEDGER_SCHEMA_VERSION == 4
+    assert ERASURE_LEDGER_SCHEMA_VERSION == 5
     home = tmp_path / 'home'
     home.mkdir()
     snapshot = erasure_admission(home, generation_floor=0, master_key=_MASTER)
@@ -395,3 +413,21 @@ def test_erasure_also_seals_the_identity_once_and_only_transfer_conversion_asks(
     assert again.is_identity_refused(first.record_id)
     with ErasureAuthority.open(home, master_key=_MASTER) as authority:
         assert authority.marker_count() == 3
+
+
+def test_recovered_routing_is_composed_before_comparing_it_with_permanent_authority(tmp_path):
+    from daecore.memory.records.succession import SuccessionEndpoint
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    b, c, d = [_target(name, digit) for name, digit in (('B', '1'), ('C', '2'), ('D', '3'))]
+    to_c = SuccessionEndpoint('successor', c.record_id, c.incarnation_id)
+    to_d = SuccessionEndpoint('successor', d.record_id, d.incarnation_id)
+    with _write_authority(), ErasureAuthority.open(home, master_key=_MASTER, create=True) as authority:
+        seal_erasure(authority, [c], request_id='fg_' + '1' * 32, at=_NOW,
+                     successions={c.record_id: to_d})
+        seal_erasure(authority, [b], request_id='fg_' + '2' * 32, at=_NOW,
+                     successions={b.record_id: to_c})
+        assert authority.successions_for([b]) == {b.record_id: to_d}
+        permission = authority.permission_for([b], {b.record_id: to_c})
+        assert dict(permission.successions) == {b.record_id: to_d}

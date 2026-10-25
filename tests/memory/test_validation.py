@@ -178,9 +178,12 @@ def test_corpus_origins_never_enter_the_canonical_memory_store() -> None:
 
 
 def test_payload_dates_alone_do_not_reject_a_transferred_retirement() -> None:
+    from daecore.memory.records.succession import TERMINAL_SUCCESSION
+
     rec = _base()
     rec.created_at = datetime(2026, 5, 1, tzinfo=UTC)
     rec.invalid_at = datetime(2026, 4, 1, tzinfo=UTC)
+    rec.succession = TERMINAL_SUCCESSION
     # Receipt can precede a preserved foreign creation date. The real local
     # write fence is exercised in test_write_chronology; a payload has no
     # event history from which to infer an installation's clock boundary.
@@ -188,10 +191,13 @@ def test_payload_dates_alone_do_not_reject_a_transferred_retirement() -> None:
 
 
 def test_invalid_at_equal_to_created_at_is_valid() -> None:
+    from daecore.memory.records.succession import TERMINAL_SUCCESSION
+
     # A revision closed at the instant it opened is an empty but legal
     # interval: [t, t) contains no instant, so nothing ever reads it as live.
     rec = _base()
     rec.invalid_at = rec.created_at
+    rec.succession = TERMINAL_SUCCESSION
     validate_record(rec)  # no raise
 
 

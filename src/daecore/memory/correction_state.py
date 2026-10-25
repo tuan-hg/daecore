@@ -8,12 +8,19 @@ owns their interpretation, shared with correction eligibility checks.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from daecore.memory.records.authorship import author_chain
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord
+from daecore.memory.records.succession import (
+    TERMINAL_SUCCESSION,
+    UNAVAILABLE_SUCCESSION,
+    SuccessionEndpoint,
+    erasure_succession,
+    successor_matches,
+)
 from daecore.time_utils import format_time
 
 
@@ -51,6 +58,11 @@ def resolve_successor(
     current = record
     hops = 0
     while True:
+        route = current.succession
+        if not current.is_current and not current.pending_winner_for and route is None:
+            return SuccessorResolution('unavailable', current)
+        if route == UNAVAILABLE_SUCCESSION:
+            return SuccessorResolution('unavailable', current)
         successor = current.superseded_by
         if not successor:
             return SuccessorResolution(_retained_state(current), current)
@@ -60,6 +72,8 @@ def resolve_successor(
             return SuccessorResolution('limit_reached', current)
         replacement = read_record(successor)
         if replacement is None:
+            return SuccessorResolution('unavailable', current)
+        if not successor_matches(current, replacement):
             return SuccessorResolution('unavailable', current)
         seen.add(successor)
         current = replacement
@@ -72,11 +86,15 @@ def matches_correction_revision(
     winner_id: str | None,
 ) -> bool:
     """Whether the record is still closed by this exact correction event."""
+    return owns_retirement(record, event) and record.superseded_by == winner_id
+
+
+def owns_retirement(record: MemoryRecord, event: MemoryEvent) -> bool:
+    """Keep the original closing decision separate from a surviving route."""
     return (
         not record.is_current
         and record.closed_by == event.metadata.get('correction_id')
         and record.invalid_at == event.created_at
-        and record.superseded_by == winner_id
     )
 
 
@@ -126,6 +144,25 @@ def current_memory_state(
     return state
 
 
+@dataclass(frozen=True)
+class _Retirement:
+    invalid_at: str | None
+    superseded_by: str | None
+    closed_by: str | None
+    succession: SuccessionEndpoint | None
+    route_known: bool = True
+
+    def agrees(self, other, *, partial: bool = False) -> bool:
+        if other is None or (self.invalid_at, self.closed_by) != (other.invalid_at, other.closed_by):
+            return False
+        if partial and (not self.route_known or not other.route_known
+                        or self.succession == UNAVAILABLE_SUCCESSION or other.succession == UNAVAILABLE_SUCCESSION):
+            # Erasure can remove a historical relationship. It cannot remove
+            # the distinction between an open and a closed validity period.
+            return True
+        return (self.superseded_by, self.succession) == (other.superseded_by, other.succession)
+
+
 def correction_state_conflicts(records: dict[str, MemoryRecord], events: list[MemoryEvent]) -> set[str]:
     """Replay effective transitions without treating every old edge as current.
 
@@ -138,6 +175,7 @@ def correction_state_conflicts(records: dict[str, MemoryRecord], events: list[Me
         canceled_operation_effects,
         owned_winner_effects,
         read_occurrence,
+        reopening_instance,
         retirement_state,
     )
 
@@ -172,81 +210,111 @@ def correction_state_conflicts(records: dict[str, MemoryRecord], events: list[Me
             faults.add(identity)
 
     expected, instances, opened = {}, {}, set()
-    current = {'invalid_at': None, 'superseded_by': None, 'closed_by': None}
+    current = _Retirement(None, None, None, None)
 
     def state(snapshot):
         if not isinstance(snapshot, dict) or not {'invalid_at', 'superseded_by'} <= snapshot.keys():
             raise ValueError('missing retirement snapshot')
-        return {key: snapshot.get(key) for key in current}
+        value = snapshot.get('succession')
+        return _Retirement(snapshot['invalid_at'], snapshot['superseded_by'], snapshot.get('closed_by'),
+                           SuccessionEndpoint.from_dict(value) if value is not None else None,
+                           'succession' in snapshot or snapshot['invalid_at'] is None)
+
+    def closed_state(event, occurrence):
+        winner, incarnation = occurrence.winner_id, occurrence.winner_incarnation_id
+        known = winner is None or incarnation is not None
+        redacted = event.metadata.get('winner_erased') or erasure_succession(event.metadata) is not None
+        route = (UNAVAILABLE_SUCCESSION if redacted else TERMINAL_SUCCESSION
+                 if winner is None else SuccessionEndpoint('successor', winner, incarnation) if known else None)
+        return _Retirement(format_time(event.created_at), None if redacted else winner,
+                           occurrence.correction_id, route, known)
+
+    # Administrative routing is a current-state overlay. Applying it while
+    # replaying earlier decisions would rewrite their historical preimages.
+    surviving_routes = {
+        (event.record_id, event.metadata.get('correction_id'), format_time(event.created_at)): route
+        for event in events if event.event_type is MemoryEventType.SUPERSEDED
+        and (route := erasure_succession(event.metadata)) is not None
+    }
 
     for event in events:
         identity = event.metadata.get('correction_id')
         occurrence = occurrences.get(identity) if isinstance(identity, str) else None
-        if occurrence is None:
-            continue
-        winner = occurrence.winner_id
         try:
+            opened_instance = reopening_instance(event)
+            if opened_instance is not None:
+                if occurrence is None and event.metadata.get('operation_head_erased') is not True:
+                    faults.add(event.event_id)
+                else:
+                    expected[event.record_id] = current
+                    instances[event.record_id] = opened_instance
+            if occurrence is None:
+                continue
+            winner = occurrence.winner_id
             if event.event_type is MemoryEventType.SUPERSEDED:
                 before = state(event.metadata['snapshot'])
-                if before != current or event.record_id in expected and expected[event.record_id] != before:
+                if not before.agrees(current) or event.record_id in expected and not expected[event.record_id].agrees(before):
                     faults.add(identity)
-                expected[event.record_id] = {'invalid_at': format_time(event.created_at),
-                                              'superseded_by': winner, 'closed_by': identity}
+                expected[event.record_id] = closed_state(event, occurrence)
                 instances[event.record_id] = event.metadata['snapshot'].get('incarnation_id')
                 if identity not in opened and winner is not None:
                     opened.add(identity)
                     disposition = occurrence.winner_disposition
                     if occurrence.winner_before is not None and winner in expected:
-                        if expected[winner] != state(occurrence.winner_before):
+                        if not expected[winner].agrees(state(occurrence.winner_before), partial=True):
                             faults.add(identity)
                     if disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}:
-                        expected[winner] = dict(current)
+                        expected[winner] = current
                         instances[winner] = occurrence.winner_incarnation_id
-                    elif disposition is WinnerDisposition.REUSED_CURRENT and winner in expected and expected[winner] != current:
+                    elif disposition is WinnerDisposition.REUSED_CURRENT and winner in expected and not expected[winner].agrees(current):
                         faults.add(identity)
             elif event.event_type is MemoryEventType.CORRECTION_REVERTED:
                 if event.metadata.get('role') == 'winner':
                     after = state(event.metadata.get('state_after'))
                     if occurrence.winner_disposition is WinnerDisposition.REUSED_CURRENT:
-                        if winner in expected and expected[winner] != after:
+                        if winner in expected and not expected[winner].agrees(after, partial=True):
                             faults.add(identity)
                     else:
                         if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED and occurrence.winner_before is not None:
-                            if after != state(occurrence.winner_before):
+                            if not after.agrees(state(occurrence.winner_before), partial=True):
                                 faults.add(identity)
-                        elif occurrence.winner_disposition is WinnerDisposition.CREATED and after != {
-                            'invalid_at': format_time(event.created_at), 'superseded_by': None, 'closed_by': None,
-                        }:
+                        elif occurrence.winner_disposition is WinnerDisposition.CREATED and not after.agrees(
+                            _Retirement(format_time(event.created_at), None, None, TERMINAL_SUCCESSION),
+                            partial=occurrence.legacy,
+                        ):
                             faults.add(identity)
                         expected[winner] = after
                 else:
                     source = next(item for item in occurrence.targets if item.record_id == event.record_id)
                     after = state(source.metadata['snapshot'])
-                    if not occurrence.legacy and state(event.metadata.get('state_after')) != after:
+                    if not occurrence.legacy and not state(event.metadata.get('state_after')).agrees(after, partial=True):
                         faults.add(identity)
-                    if expected.get(event.record_id) != {
-                        'invalid_at': format_time(source.created_at), 'superseded_by': winner, 'closed_by': identity,
-                    }:
+                    if not closed_state(source, occurrence).agrees(expected.get(event.record_id), partial=True):
                         faults.add(identity)
                     expected[event.record_id] = after
                     # Earlier producers retained a created winner and could give
                     # it a reverse pointer. Preserve that historical evidence.
                     if (occurrence.legacy and occurrence.winner_disposition is WinnerDisposition.CREATED
-                            and winner is not None and expected.get(winner) == current):
-                        expected[winner] = {'invalid_at': format_time(event.created_at), 'closed_by': None,
-                                            'superseded_by': event.record_id if occurrence.mode == 'replace' else None}
+                            and winner is not None and current.agrees(expected.get(winner))):
+                        expected[winner] = _Retirement(format_time(event.created_at),
+                            event.record_id if occurrence.mode == 'replace' else None, None, None, False)
         except (ValueError, TypeError, KeyError, StopIteration):
             faults.add(identity)
     for identity, desired in expected.items():
         record = records.get(identity)
-        if (record is None or retirement_state(record) != desired
+        route = surviving_routes.get((identity, desired.closed_by, desired.invalid_at))
+        if route is not None and (desired.succession == UNAVAILABLE_SUCCESSION or not desired.route_known):
+            desired = replace(desired, superseded_by=route.target_id, succession=route, route_known=True)
+        if (record is None or not desired.agrees(state(retirement_state(record)), partial=not desired.route_known)
                 or instances.get(identity) is not None and record.incarnation_id != instances[identity]):
             faults.add(identity)
     for record in records.values():
         if record.closed_by is not None:
             occurrence = occurrences.get(record.closed_by)
             if occurrence is None or not any(
-                event.record_id == record.id and matches_correction_revision(record, event, occurrence.winner_id)
+                event.record_id == record.id and owns_retirement(record, event)
+                and (erasure_succession(event.metadata) is None
+                     or erasure_succession(event.metadata) == record.succession)
                 for event in occurrence.targets
             ):
                 faults.add(record.id)

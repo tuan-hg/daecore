@@ -311,7 +311,7 @@ def test_bodies_are_disclosed_without_loading_them_and_empty_sections_stay_empty
 @pytest.mark.parametrize('successor_exists', [False, True])
 def test_body_count_uses_the_producers_resolved_lineage(expanded, successor_exists):
     successor = make_record('successor exact text')
-    record = make_record('retired exact text', superseded_by=successor.id, invalid_at=_AT)
+    record = make_record('retired exact text', successor=successor, invalid_at=_AT)
     present = {record.id: record, **({successor.id: successor} if successor_exists else {})}
     store = SimpleNamespace(subject_events_for_record=lambda _: [],
                             observe=lambda reference: observation_fixture(present[reference]) if reference in present else None,

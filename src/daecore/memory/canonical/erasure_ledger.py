@@ -31,6 +31,12 @@ from typing import TYPE_CHECKING, Any
 from daecore import exception_text, file_probe
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.memory.records.schema import format_time
+from daecore.memory.records.succession import (
+    UNAVAILABLE_SUCCESSION,
+    SuccessionEndpoint,
+    compose_successions,
+    reconcile_successions,
+)
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as default_home
@@ -40,7 +46,7 @@ from daecore.time_utils import parse_time
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryRecord
 
-ERASURE_LEDGER_SCHEMA_VERSION = 4
+ERASURE_LEDGER_SCHEMA_VERSION = 5
 ERASURE_LEDGER_FILENAME = 'erasure.enc'
 ERASURE_GENERATION_FLOOR_META_KEY = 'erasure_generation_floor'
 ERASURE_REQUEST_ID_PATTERN = re.compile(r'fg_[0-9a-f]{32}')
@@ -152,6 +158,18 @@ CREATE TABLE erasure_markers (
 )
 """
 
+_SUCCESSIONS_DDL = """
+CREATE TABLE erasure_successions (
+    fingerprint TEXT PRIMARY KEY REFERENCES erasure_markers(fingerprint),
+    state TEXT NOT NULL CHECK (state IN ('successor', 'terminal', 'unavailable')),
+    target_id TEXT,
+    target_incarnation_id TEXT,
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    CHECK ((state = 'successor' AND target_id IS NOT NULL AND target_incarnation_id IS NOT NULL)
+        OR (state != 'successor' AND target_id IS NULL AND target_incarnation_id IS NULL))
+)
+"""
+
 _INDEX_DDL = (
     'CREATE INDEX idx_erasure_requests_due '
     'ON erasure_requests(status, execute_after, request_id)',
@@ -163,6 +181,8 @@ _INDEX_DDL = (
     'ON erasure_request_items(record_id, incarnation_id, request_id)',
     'CREATE INDEX idx_erasure_markers_generation '
     'ON erasure_markers(generation, marker_kind, fingerprint)',
+    'CREATE INDEX idx_erasure_successions_target '
+    'ON erasure_successions(target_id, target_incarnation_id)',
 )
 
 _TABLE_DDL = {
@@ -170,6 +190,7 @@ _TABLE_DDL = {
     'erasure_requests': _REQUESTS_DDL,
     'erasure_request_items': _ITEMS_DDL,
     'erasure_markers': _MARKERS_DDL,
+    'erasure_successions': _SUCCESSIONS_DDL,
 }
 _INDEX_NAMES = frozenset(
     statement.split(' ON ', 1)[0].rsplit(' ', 1)[-1]
@@ -183,6 +204,22 @@ class ErasureAuthorityError(RuntimeError):
 
 class ErasureRequestCollisionError(ErasureAuthorityError):
     """A freshly minted request id already exists."""
+
+
+@dataclass(frozen=True)
+class ErasurePermission:
+    """Durable authority admitted while the canonical writer still holds its view."""
+
+    generation: int
+    successions: tuple[tuple[str, SuccessionEndpoint], ...]
+    excluded_successions: tuple[tuple[tuple[str, str], SuccessionEndpoint], ...] = ()
+
+    def routes_for(self, targets: Iterable[tuple[str, str]]) -> dict[tuple[str, str], SuccessionEndpoint]:
+        """Bind body cleanup and reference-only exclusions without conflating them."""
+        routes = dict(self.excluded_successions)
+        observed = dict(self.successions)
+        routes.update({instance: observed[instance[0]] for instance in targets})
+        return routes
 
 
 @dataclass(frozen=True)
@@ -571,7 +608,8 @@ class ErasureAuthority:
                 'sealed high-water values'
             )
         max_marker_generation = conn.execute(
-            'SELECT COALESCE(MAX(generation), 0) FROM erasure_markers'
+            'SELECT MAX(value) FROM (SELECT COALESCE(MAX(generation), 0) AS value FROM erasure_markers '
+            'UNION ALL SELECT COALESCE(MAX(generation), 0) FROM erasure_successions)'
         ).fetchone()[0]
         if int(max_marker_generation) != generation:
             raise ErasureAuthorityError(
@@ -655,6 +693,19 @@ class ErasureAuthority:
                     f'non-executing forget request {request.request_id} owns '
                     'permanent markers'
                 )
+        routes = conn.execute(
+            'SELECT r.state, r.target_id, r.target_incarnation_id, r.generation, m.marker_kind, m.generation '
+            'FROM erasure_successions r LEFT JOIN erasure_markers m ON m.fingerprint=r.fingerprint',
+        ).fetchall()
+        if len(routes) != declared_incarnations:
+            raise ErasureAuthorityError('permanent erasure is missing its surviving succession proof')
+        for state, target_id, incarnation, route_generation, kind, marker_generation in routes:
+            try:
+                SuccessionEndpoint(state, target_id, incarnation)
+            except (TypeError, ValueError) as exc:
+                raise ErasureAuthorityError('a permanent succession proof is invalid') from exc
+            if kind != _MARKER_INCARNATION or not marker_generation <= route_generation <= generation:
+                raise ErasureAuthorityError('a surviving succession proof has invalid authority ownership')
         for row in conn.execute(
             'SELECT committed_at FROM erasure_markers'
         ):
@@ -713,6 +764,106 @@ class ErasureAuthority:
                 'SELECT fingerprint, generation FROM erasure_markers'
             )
         }
+
+    def _read_successions(self) -> dict[str, SuccessionEndpoint]:
+        if self._conn is None:
+            return {}
+        return {
+            str(row[0]): SuccessionEndpoint(row[1], row[2], row[3])
+            for row in self._conn.execute(
+                'SELECT fingerprint, state, target_id, target_incarnation_id FROM erasure_successions',
+            )
+        }
+
+    def succession_routes(self) -> dict[str, SuccessionEndpoint]:
+        routes = self._read_successions()
+        if routes != compose_successions(routes, lambda identity, incarnation: marker_fingerprint(
+            self._master_key, identity, incarnation,
+        )):
+            raise ErasureAuthorityError('surviving succession still references an excluded instance')
+        return routes
+
+    def successions_for(self, targets: Iterable[ErasureTarget]) -> dict[str, SuccessionEndpoint]:
+        routes = self.succession_routes()
+        return {target.record_id: routes[key] for target in targets
+                if (key := marker_fingerprint(self._master_key, target.record_id, target.incarnation_id)) in routes}
+
+    def _write_successions(self, targets, successions, *, generation):
+        for target in targets:
+            endpoint = successions.get(target.record_id, UNAVAILABLE_SUCCESSION).as_proof()
+            self._conn.execute(
+                'INSERT INTO erasure_successions(fingerprint,state,target_id,target_incarnation_id,generation) '
+                'VALUES (?,?,?,?,?)',
+                (marker_fingerprint(self._master_key, target.record_id, target.incarnation_id),
+                 endpoint.state, endpoint.target_id, endpoint.target_incarnation_id, generation),
+            )
+        self._compose_successions(generation=generation)
+
+    def _compose_successions(self, *, generation):
+        routes = self._read_successions()
+        composed = compose_successions(routes, lambda identity, incarnation: marker_fingerprint(
+            self._master_key, identity, incarnation,
+        ))
+        for fingerprint, endpoint in composed.items():
+            if endpoint != routes[fingerprint]:
+                self._conn.execute(
+                    'UPDATE erasure_successions SET state=?,target_id=?,target_incarnation_id=?,generation=? '
+                    'WHERE fingerprint=?',
+                    (endpoint.state, endpoint.target_id, endpoint.target_incarnation_id, generation, fingerprint),
+                )
+
+    def permission_for(
+        self, targets: Iterable[ErasureTarget], observed: dict[str, SuccessionEndpoint],
+        *, referenced_instances: Iterable[tuple[str, str]] = (),
+    ) -> ErasurePermission:
+        """Seal recovered routing and its generation in one authority transaction."""
+        require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
+        targets = tuple(targets)
+        referenced_instances = tuple(referenced_instances)
+
+        def permission(generation, merged):
+            proofs = self.succession_routes()
+            excluded = tuple((instance, proofs[key]) for instance in referenced_instances
+                             if (key := marker_fingerprint(self._master_key, *instance)) in proofs)
+            return ErasurePermission(generation, tuple(merged.items()), excluded)
+
+        self._conn.execute('BEGIN IMMEDIATE')
+        try:
+            # An older view may still point through another excluded instance.
+            # Resolve that endpoint before treating it as a competing route.
+            routes = self.succession_routes()
+            inputs = {f'observed:{identity}': endpoint for identity, endpoint in observed.items()}
+            composed = compose_successions({**routes, **inputs}, lambda identity, incarnation: marker_fingerprint(
+                self._master_key, identity, incarnation,
+            ))
+            observed = {identity: composed[f'observed:{identity}'] for identity in observed}
+            retained = self.successions_for(targets)
+            merged = reconcile_successions(observed, retained)
+            changes = {marker_fingerprint(self._master_key, target.record_id, target.incarnation_id): merged[target.record_id]
+                       for target in targets if target.record_id in merged and target.record_id in retained
+                       and retained[target.record_id].state == 'terminal'
+                       and merged[target.record_id].state == 'successor'}
+            generation = self.generation()
+            if not changes:
+                admitted = permission(generation, merged)
+                self._conn.rollback()
+                return admitted
+            generation += 1
+            for fingerprint, endpoint in changes.items():
+                self._conn.execute(
+                    'UPDATE erasure_successions SET state=?,target_id=?,target_incarnation_id=?,generation=? '
+                    'WHERE fingerprint=?',
+                    (endpoint.state, endpoint.target_id, endpoint.target_incarnation_id, generation, fingerprint),
+                )
+            self._compose_successions(generation=generation)
+            self._conn.execute("UPDATE erasure_meta SET value=? WHERE key='generation'", (str(generation),))
+            merged = reconcile_successions(observed, self.successions_for(targets))
+            admitted = permission(generation, merged)
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
+        return admitted
 
     def requests(self, *, include_closed: bool = False) -> list[ErasureRequest]:
         if self._conn is None:
@@ -882,6 +1033,7 @@ class ErasureAuthority:
         request_id: str,
         *,
         at: datetime,
+        successions: dict[str, SuccessionEndpoint] | None = None,
     ) -> tuple[ErasureRequest, tuple[ErasureTarget, ...]]:
         """Atomically cross the irreversible boundary for one request."""
 
@@ -959,6 +1111,7 @@ class ErasureAuthority:
                     f'forget request {request_id} could not seal one permanent '
                     'marker per approved target'
                 )
+            self._write_successions(targets, successions or {}, generation=generation)
             self._conn.execute(
                 "UPDATE erasure_meta SET value = ? WHERE key = 'generation'",
                 (str(generation),),
@@ -988,6 +1141,12 @@ class ErasureAuthority:
         require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
         self._conn.execute('BEGIN IMMEDIATE')
         try:
+            existing = self.request(request_id)
+            if existing.status == 'completed':
+                self._conn.rollback()
+                return existing
+            if existing.started_at is not None and at < existing.started_at:
+                raise ErasureAuthorityError('forget request completion precedes execution')
             cursor = self._conn.execute(
                 "UPDATE erasure_requests SET status = 'completed', "
                 "completed_at = ?, last_error = NULL "
@@ -995,10 +1154,6 @@ class ErasureAuthority:
                 (format_time(at), request_id),
             )
             if cursor.rowcount != 1:
-                existing = self.request(request_id)
-                if existing.status == 'completed':
-                    self._conn.rollback()
-                    return existing
                 raise ErasureAuthorityError(
                     f'forget request {request_id} is not executing'
                 )
@@ -1073,10 +1228,16 @@ class ErasureAdmissionSnapshot:
         markers: set[str],
         master_key: bytes,
         generation: int,
+        successions: dict[str, SuccessionEndpoint] | None = None,
     ) -> None:
         self._markers = markers
         self._master_key = master_key
         self.generation = generation
+        self._successions = dict(successions or {})
+
+    def successions_for(self, targets: dict[str, str]) -> dict[str, SuccessionEndpoint]:
+        return {identity: self._successions[key] for identity, incarnation in targets.items()
+                if (key := marker_fingerprint(self._master_key, identity, incarnation)) in self._successions}
 
     @property
     def marker_count(self) -> int:
@@ -1164,6 +1325,7 @@ def erasure_admission(
                 markers=set(authority.markers()),
                 master_key=authority._master_key,
                 generation=generation,
+                successions=authority.succession_routes(),
             )
 
 

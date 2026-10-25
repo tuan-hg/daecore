@@ -45,9 +45,9 @@ def _record(content: str, attention: Attention, *, current: bool = True) -> Memo
     # `is_current` is derived (invalid_at is None and superseded_by is None),
     # so a retired revision is built by giving it a successor.
     extra = {} if current else {
-        'superseded_by': memory_id(f'{content} successor'),
+        'successor': make_record(f'{content} successor'),
     }
-    return MemoryRecord(
+    return make_record(
         id=memory_id(content),
         content=content,
         created_at=TEST_NOW - timedelta(days=1),

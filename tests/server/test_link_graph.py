@@ -287,6 +287,35 @@ def test_history_labels_each_correction_even_when_the_winner_already_existed(wor
         assert outgoing[winner.id].links == incoming[predecessor].links
 
 
+def test_history_walk_preserves_an_erased_intermediates_route_without_inventing_a_correction(world, store):
+    conn, _memories = world
+    a, b, c = [store.remember(text).record for text in ('Route starts here.', 'Removed intermediate.', 'Surviving successor.')]
+    for prior, winner in ((a, b), (b, c)):
+        supersede_record(store, prior.id, winner=winner, reason='Configuration changed.',
+                         expected_revisions=reviewed_revisions(store, prior.id, winner=winner))
+    store.backend.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0)
+    for root, direction, reached in ((a.id, 'outgoing', c.id), (c.id, 'incoming', a.id)):
+        items = _items(_walk(conn, store, root, direction=direction, history=True))
+        assert set(items) == {a.id, c.id}
+        link = items[reached].links[0]
+        assert (link.source, link.target, link.detail) == (a.id, c.id, {'erasure': True})
+
+
+def test_an_unavailable_successor_hint_never_links_a_later_save_with_identical_wording(world, store):
+    from daecore.memory.records.succession import SuccessionEndpoint
+    from tests._helpers.records import commit_test_records
+
+    conn, _memories = world
+    old = make_record('Wording saved in another incarnation.')
+    now = store.remember(old.content).record
+    a = make_record('A retained historical route.', successor=old)
+    a.succession = SuccessionEndpoint('unavailable', old.id, old.incarnation_id)
+    commit_test_records(store.backend, [a])
+    assert store.predecessors_of(now.id) == []
+    for root, direction in ((a.id, 'outgoing'), (now.id, 'incoming')):
+        assert set(_items(_walk(conn, store, root, direction=direction, history=True))) == {root}
+
+
 def test_archived_document_items_are_labeled_whatever_route_reaches_them(world, store):
     conn, _memories = world
     path = 'docs/deploy.md'

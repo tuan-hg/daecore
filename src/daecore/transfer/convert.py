@@ -529,6 +529,8 @@ def build_converted_record(
             metadata[key] = value
 
     assert target.first_seen is not None and target.last_seen is not None
+    from daecore.memory.records.succession import TERMINAL_SUCCESSION
+
     record = MemoryRecord(
         id=target.target_id,
         incarnation_id=str(winner['incarnation_id']),
@@ -541,6 +543,7 @@ def build_converted_record(
         linked_memory_ids=_combined_links(contributors),
         evidence={},
         superseded_by=None,
+        succession=None if target.any_current else TERMINAL_SUCCESSION,
         metadata=metadata,
         workspace_id=None,
         correction_revision_identity=None,

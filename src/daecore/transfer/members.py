@@ -341,6 +341,26 @@ def iter_member_lines(chunks: Iterable[bytes]) -> Iterator[bytes]:
                 yield line + b'\n'
 
 
+def _required_references(kind, data):
+    """Unavailable successor hints travel without pretending their body exists."""
+    from daecore.memory.canonical.reference_cleanup import (
+        owned_event_references,
+        owned_record_references,
+    )
+    from daecore.memory.records.succession import ERASURE_SUCCESSION_KEY, SUCCESSION_KEY
+
+    if kind == MEMBER_RECORD:
+        route = data.get(SUCCESSION_KEY)
+        if isinstance(route, dict) and route.get('state') == 'unavailable':
+            data = {key: value for key, value in data.items() if key not in {SUCCESSION_KEY, 'superseded_by'}}
+        return owned_record_references(data)
+    metadata = data.get('metadata') or {}
+    route = metadata.get(ERASURE_SUCCESSION_KEY)
+    if isinstance(route, dict) and route.get('state') == 'unavailable':
+        data = {**data, 'metadata': {key: value for key, value in metadata.items() if key != ERASURE_SUCCESSION_KEY}}
+    return owned_event_references(data)
+
+
 class MemberValidator:
     """Streaming validation of one member sequence with closure checks.
 
@@ -354,6 +374,8 @@ class MemberValidator:
         self.record_ids: set[str] = set()
         self.incarnations: dict[str, str] = {}
         self.record_latest_at: dict[str, datetime] = {}
+        self.succession_nodes: dict[str, Any] = {}
+        self.succession_references: set[tuple[str, str]] = set()
         self.incarnation_ids: set[str] = set()
         self.record_count = 0
         self.converted_count = 0
@@ -381,6 +403,8 @@ class MemberValidator:
     # -- observation ---------------------------------------------------------
 
     def observe(self, kind: str, data: dict[str, Any]) -> Any:
+        from daecore.memory.records.succession import succession_instances
+
         stage = MEMBER_ORDER.index(kind)
         if stage < self._stage:
             raise TransferRefusal('payload_invalid', 'members are not in the canonical order')
@@ -392,16 +416,17 @@ class MemberValidator:
                 record.invalid_at or record.created_at,
             )
             self._add_facts()
-            return record
-        event = self._observe_event(data)
-        self.record_latest_at[event.record_id] = max(
-            self.record_latest_at[event.record_id], event.created_at,
-        )
-        return event
+            item = record
+        else:
+            item = self._observe_event(data)
+            self.record_latest_at[item.record_id] = max(self.record_latest_at[item.record_id], item.created_at)
+        references = succession_instances(data, event=kind == MEMBER_EVENT) - self.succession_references
+        self._add_facts(len(references))
+        self.succession_references.update(references)
+        return item
 
     def _observe_record(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
-        from daecore.memory.canonical.reference_cleanup import owned_record_references
         from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
         from daecore.memory.records.contracts import (
             ANNOTATIONS_KEY,
@@ -409,6 +434,7 @@ class MemberValidator:
         )
         from daecore.memory.records.coordinates import Origin
         from daecore.memory.records.schema import MemoryRecord
+        from daecore.memory.records.succession import SuccessionNode
 
         try:
             record = MemoryRecord.from_dict(data)
@@ -442,16 +468,17 @@ class MemberValidator:
         self.record_ids.add(record.id)
         self.incarnation_ids.add(record.incarnation_id)
         self.incarnations[record.id] = record.incarnation_id
-        self._add_facts(2)
+        self.succession_nodes[record.id] = SuccessionNode.from_record(record)
+        self._add_facts(3)
         self.record_count += 1
         if record.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE:
             self.converted_count += 1
             self.converted_record_ids.add(record.id)
-        refs = owned_record_references(data) - {record.id}
+        refs = _required_references(MEMBER_RECORD, data) - {record.id}
         if refs:
             self._pending_owned_refs[record.id] = refs
             self._add_facts(len(refs))
-        if record.superseded_by:
+        if record.superseded_by and record.succession.state != 'unavailable':
             self._pending_typed_refs.append((record.id, 'record', record.superseded_by))
             self._add_facts()
         for linked in record.linked_memory_ids:
@@ -470,7 +497,6 @@ class MemberValidator:
 
     def _observe_event(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
-        from daecore.memory.canonical.reference_cleanup import owned_event_references
         from daecore.memory.records.schema import MemoryEvent
 
         try:
@@ -504,7 +530,7 @@ class MemberValidator:
         self._observe_request_conversion_event(event)
         # Owned memory must travel with what names it. A citation of mirrored
         # memory names the note file it was written against, which stays behind.
-        refs = owned_event_references(data)
+        refs = _required_references(MEMBER_EVENT, data)
         for target in refs:
             self._pending_event_refs.append((event.event_id, 'record', target))
             self._add_facts()
@@ -569,6 +595,15 @@ class MemberValidator:
     # -- closure -------------------------------------------------------------
 
     def finish(self) -> None:
+        for owner, node in self.succession_nodes.items():
+            route = node.succession
+            if (route is not None and route.state == 'successor'
+                    and self.incarnations.get(route.target_id) != route.target_incarnation_id):
+                raise TransferRefusal(
+                    'source_state_inconsistent',
+                    f'record {owner} has a replacement from a different saved instance',
+                    repair=REPAIR_DOCTOR,
+                )
         for owner, refs in self._pending_owned_refs.items():
             missing = refs - self.record_ids
             if missing:

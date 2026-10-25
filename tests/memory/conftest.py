@@ -46,3 +46,9 @@ def frozen_forget_clock(request, monkeypatch):
             return frozen if tz is not None else frozen.replace(tzinfo=None)
 
     monkeypatch.setattr('daecore.memory.forget.datetime', FrozenDateTime)
+
+    def set_time(value):
+        nonlocal now
+        now = value
+
+    return set_time

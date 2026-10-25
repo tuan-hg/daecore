@@ -97,7 +97,7 @@ def test_erasure_warning_matches_direct_and_expanded_revisions(cli, capsys, sele
     from tests._helpers.records import commit_test_records, make_record
 
     newer = make_record('corrected wording', created_at=_NOW, updated_at=_NOW)
-    older = make_record('previous wording', superseded_by=newer.id, invalid_at=_NOW)
+    older = make_record('previous wording', successor=newer, invalid_at=_NOW)
     commit_test_records(cli.store.backend, [older, newer])
     plan = plan_forget(cli.config, all_records=selection == 'all',
                       reference={'all': None, 'older': older.id, 'newer': newer.id}[selection])

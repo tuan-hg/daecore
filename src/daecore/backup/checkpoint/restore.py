@@ -610,7 +610,11 @@ def _enforce_erasure_authority(
     rolls back to the predecessor state. A deliberately re-created record has
     a new incarnation and is preserved without relying on wall-clock order.
     """
-    from daecore.memory.canonical.erasure_ledger import erasure_admission
+    from daecore.memory.canonical.erasure_ledger import (
+        ErasureAuthority,
+        ErasureTarget,
+        erasure_admission,
+    )
     from daecore.memory.store import MemoryStore, StoreNotProvisionedError
     from daecore.security.key_material import derive_memory_key
     if master_key is None:
@@ -644,9 +648,13 @@ def _enforce_erasure_authority(
         # from the ledger even when nothing is refused — otherwise deleting
         # the ledger afterwards would read as a genuinely fresh installation
         # and disarm the rollback detector.
-        counts = store.backend.commit_erasure(
-            refused, erasure_generation=snapshot.generation,
-        )
+        targets = tuple(ErasureTarget(identity, incarnation) for identity, incarnation in refused.items())
+        with ErasureAuthority.open(home, master_key=master_key) as authority:
+            counts = store.backend.commit_erasure(
+                refused, retained_successions=snapshot.successions_for(refused),
+                admit=lambda prepared: authority.permission_for(targets, dict(prepared.successions),
+                                                                referenced_instances=prepared.referenced_instances),
+            )
         return counts.records_deleted
     finally:
         store.close()

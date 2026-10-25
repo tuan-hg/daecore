@@ -15,12 +15,19 @@ from daecore.evidence_identity import EvidenceKind, require_canonical_kind
 from daecore.memory.records.authorship import author_chain
 from daecore.memory.records.contracts import SAC_FIRST_RECORDED_KEY, MemoryEventType
 from daecore.memory.records.correction_effects import CorrectionHistoryError
+from daecore.memory.records.succession import (
+    ERASURE_SUCCESSION_KEY,
+    SUCCESSION_KEY,
+    SuccessionEndpoint,
+    scrub_historical_succession,
+)
 from daecore.time_utils import format_time, parse_time
 
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 
-CORRECTION_OCCURRENCE_SCHEMA_VERSION = 1
+CORRECTION_OCCURRENCE_SCHEMA_VERSION = 2
+REOPENED_INCARNATION_KEY = 'reopened_incarnation_id'
 _PROVENANCE_FIELDS = ('producer_history', 'corroboration_origins')
 
 
@@ -36,6 +43,25 @@ def _instance(value: object) -> None:
         raise CorrectionHistoryError('a correction participant needs its exact saved instance')
 
 
+def reopening_instance(event: MemoryEvent) -> str | None:
+    """A retained winner owns its opening even if the correction targets leave."""
+    if REOPENED_INCARNATION_KEY not in event.metadata:
+        return None
+    metadata = event.metadata
+    if event.event_type is not MemoryEventType.REAFFIRMED:
+        raise CorrectionHistoryError('only a correction assertion can reopen retained memory')
+    require_canonical_kind(event.record_id, EvidenceKind.MEMORY, operation='reopened memory')
+    _instance(metadata[REOPENED_INCARNATION_KEY])
+    require_canonical_kind(metadata.get('correction_id'), EvidenceKind.CORRECTION, operation='reopening decision')
+    require_canonical_kind(metadata.get('operation_head'), EvidenceKind.EVENT, operation='reopening header')
+    if metadata.get('operation_head_erased') is True:
+        if metadata.get('operation_head_target') is not None:
+            raise CorrectionHistoryError('an erased reopening header cannot retain its subject')
+    else:
+        require_canonical_kind(metadata.get('operation_head_target'), EvidenceKind.MEMORY, operation='reopening target')
+    return metadata[REOPENED_INCARNATION_KEY]
+
+
 def _references(value: object, kind: EvidenceKind | tuple[EvidenceKind, ...], name: str, *, unique: bool = True) -> None:
     if (not isinstance(value, list) or any(not isinstance(item, str) for item in value)
             or unique and len(set(value)) != len(value)):
@@ -46,7 +72,7 @@ def _references(value: object, kind: EvidenceKind | tuple[EvidenceKind, ...], na
 
 def validate_snapshot(value: object, *, winner: bool = False) -> None:
     """Validate a selective preimage, including explicitly erased references."""
-    required = {'incarnation_id', 'superseded_by', 'invalid_at', 'closed_by', 'authors', 'first_recorded'}
+    required = {'incarnation_id', 'superseded_by', 'invalid_at', 'closed_by', 'authors', 'first_recorded', SUCCESSION_KEY}
     if winner:
         required |= {'linked_memory_ids', 'provenance'}
     if not isinstance(value, dict) or set(value) - {'erased_references'} != required:
@@ -60,6 +86,12 @@ def validate_snapshot(value: object, *, winner: bool = False) -> None:
         raise CorrectionHistoryError('the prior retirement time is not canonical')
     if at is None and (value['closed_by'] is not None or value['superseded_by'] is not None):
         raise CorrectionHistoryError('a current prior state cannot own a retirement edge')
+    if value[SUCCESSION_KEY] is not None:
+        route = SuccessionEndpoint.from_dict(value[SUCCESSION_KEY])
+        if at is None or route.target_id != value['superseded_by']:
+            raise CorrectionHistoryError('the prior surviving succession disagrees with its retirement')
+    elif at is not None:
+        raise CorrectionHistoryError('a prior closed state requires its surviving succession')
     if not isinstance(value['authors'], list) or any(not isinstance(entry, dict) for entry in value['authors']):
         raise CorrectionHistoryError('the prior authorship must be a list of recorded entries')
     dates = value['first_recorded']
@@ -85,9 +117,11 @@ def validate_snapshot(value: object, *, winner: bool = False) -> None:
 
 def validate_occurrence_event(metadata: dict, *, subject: str, event_id: str) -> None:
     """Validate the current supersession producer while retaining legacy facts."""
+    if ERASURE_SUCCESSION_KEY in metadata:
+        SuccessionEndpoint.from_dict(metadata[ERASURE_SUCCESSION_KEY])
     if not ({'operation_head', 'operation', 'mode'} & metadata.keys()):
         return
-    required = {'correction_id', 'target_id', 'winner_id', 'winner_disposition', 'mode', 'snapshot',
+    required = {'correction_id', 'target_id', 'winner_id', 'winner_incarnation_id', 'winner_disposition', 'mode', 'snapshot',
                 'operation_head', 'operation_head_target'}
     if not required <= metadata.keys():
         raise CorrectionHistoryError('the correction participant is missing its operation binding')
@@ -102,10 +136,13 @@ def validate_occurrence_event(metadata: dict, *, subject: str, event_id: str) ->
     mode = correction_mode(metadata)
     if metadata['winner_id'] is not None:
         require_canonical_kind(metadata['winner_id'], EvidenceKind.MEMORY, operation='correction winner')
+        _instance(metadata['winner_incarnation_id'])
         if mode == 'retire' or metadata['winner_id'] == subject:
             raise CorrectionHistoryError('the correction winner contradicts its mode or target')
     elif mode != 'retire' and metadata.get('winner_erased') is not True:
         raise CorrectionHistoryError('a replacement has no winner or erasure fact')
+    elif metadata['winner_incarnation_id'] is not None:
+        raise CorrectionHistoryError('an absent winner cannot retain an instance')
     validate_snapshot(metadata['snapshot'])
     if metadata['snapshot']['invalid_at'] is not None:
         raise CorrectionHistoryError('a supersession target must have been current before the operation')
@@ -135,6 +172,8 @@ def validate_occurrence_event(metadata: dict, *, subject: str, event_id: str) ->
         raise CorrectionHistoryError('the correction mode disagrees with its target count')
     if disposition is not WinnerDisposition(operation['winner_disposition']):
         raise CorrectionHistoryError('the participant and header disagree about the winner disposition')
+    if metadata['winner_incarnation_id'] != operation['winner_incarnation_id']:
+        raise CorrectionHistoryError('the participant and header disagree about the winner instance')
     if disposition is WinnerDisposition.REOPENED_RETIRED:
         if not isinstance(operation['incoming_before'], list):
             raise CorrectionHistoryError('a reopening must retain its prior dependency evidence')
@@ -163,7 +202,8 @@ def retirement_state(record: MemoryRecord) -> dict[str, Any]:
     """The effective validity fields, separate from a retained history occurrence."""
     return {'superseded_by': record.superseded_by,
             'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
-            'closed_by': record.closed_by}
+            'closed_by': record.closed_by,
+            SUCCESSION_KEY: record.succession.to_dict() if record.succession is not None else None}
 
 
 def retirement_snapshot(record: MemoryRecord) -> dict[str, Any]:
@@ -217,7 +257,8 @@ def correction_mode(metadata: dict) -> str:
         return 'merge'
     # Legacy erasure removed a winner key entirely; that does not prove that
     # the original action was a pure retirement.
-    return 'retire' if 'winner_id' in metadata and metadata['winner_id'] is None else 'replace'
+    return ('retire' if 'winner_id' in metadata and metadata['winner_id'] is None
+            and metadata.get('winner_erased') is not True else 'replace')
 
 
 def legacy_retirement_owner(record: MemoryRecord, events: list[MemoryEvent]) -> str | None:
@@ -298,6 +339,9 @@ def read_occurrence(events: list[MemoryEvent]) -> CorrectionOccurrence:
         raise CorrectionHistoryError('the correction mixes current and legacy participant formats')
     for event in targets:
         validate_occurrence_event(event.metadata, subject=event.record_id, event_id=event.event_id)
+    winner_instances = {event.metadata['winner_incarnation_id'] for event in targets}
+    if len(winner_instances) != 1:
+        raise CorrectionHistoryError('the correction participants name different winner instances')
     head_ids = {event.metadata['operation_head'] for event in targets}
     if len(head_ids) != 1:
         raise CorrectionHistoryError('the correction participants name different headers')
@@ -307,7 +351,7 @@ def read_occurrence(events: list[MemoryEvent]) -> CorrectionOccurrence:
     if not headers:
         if not all(event.metadata.get('operation_head_erased') is True for event in targets):
             raise CorrectionHistoryError('the correction header is unavailable without an erasure fact')
-        return CorrectionOccurrence(correction_id, mode, targets, winner_id, None,
+        return CorrectionOccurrence(correction_id, mode, targets, winner_id, next(iter(winner_instances)),
                                     WinnerDisposition(targets[0].metadata['winner_disposition']),
                                     None, (), None, legacy=False, complete=False, canceled=canceled)
     header = headers[0]
@@ -338,9 +382,13 @@ def read_occurrence(events: list[MemoryEvent]) -> CorrectionOccurrence:
         raise CorrectionHistoryError('the correction header repeats an owned effect')
     for identity in owned:
         require_canonical_kind(identity, EvidenceKind.EVENT, operation='correction-owned effect')
+    prior_states = [event.metadata['snapshot'] for event in targets]
+    if before is not None:
+        prior_states.append(before)
     complete = (not operation.get('forgotten_targets') and not header.metadata.get('winner_erased')
-                and not (before or {}).get('erased_references')
-                and not any(event.metadata['snapshot'].get('erased_references') for event in targets))
+                and all(ERASURE_SUCCESSION_KEY not in event.metadata for event in targets)
+                and all(not value.get('erased_references') and value.get(SUCCESSION_KEY) != {'state': 'unavailable'}
+                        for value in prior_states))
     if canceled:
         inverse = [event for event in events if event.event_type is MemoryEventType.CORRECTION_REVERTED]
         restorations = [event for event in inverse if event.metadata.get('role') != 'winner']
@@ -362,16 +410,26 @@ def read_occurrence(events: list[MemoryEvent]) -> CorrectionOccurrence:
                                 tuple(owned), header, legacy=False, complete=complete, canceled=canceled)
 
 
-def erased_occurrence_metadata(original: dict, rewritten: dict, erased: set[str], *, kind='superseded') -> dict:
+def erased_occurrence_metadata(
+    original: dict, rewritten: dict, erased: set[str], *, kind='superseded', excluded_instances=(),
+) -> dict:
     """Keep typed absence facts after the shared reference scrubber removes IDs."""
     result = deepcopy(rewritten)
-    if original.get('winner_id') in erased:
+    if (original.get('winner_id') in erased
+            or (original.get('winner_id'), original.get('winner_incarnation_id')) in excluded_instances):
         result.update(winner_id=None, winner_erased=True)
+        if 'winner_incarnation_id' in original:
+            result['winner_incarnation_id'] = None
     if original.get('operation_head_target') in erased:
         result.update(operation_head_target=None, operation_head_erased=True)
+    if kind == 'reaffirmed':
+        return result
     if kind == 'correction_reverted':
-        if isinstance(original.get('state_after'), dict) and original['state_after'].get('superseded_by') in erased:
-            result['state_after']['superseded_by'] = None
+        if isinstance(original.get('state_after'), dict):
+            lost = scrub_historical_succession(original['state_after'], result['state_after'], erased,
+                                               field=SUCCESSION_KEY, excluded_instances=excluded_instances)
+            if lost or original['state_after'].get('superseded_by') in erased:
+                result['state_after']['superseded_by'] = None
         if result.get('winner_erased'):
             result.pop('winner_after', None)
             if 'inverse_effect_ids' in result:
@@ -381,11 +439,15 @@ def erased_occurrence_metadata(original: dict, rewritten: dict, erased: set[str]
     def snapshot(before, after):
         if not isinstance(before, dict) or not isinstance(after, dict):
             return after
-        if before.get('superseded_by') in erased:
+        lost = scrub_historical_succession(before, after, erased, field=SUCCESSION_KEY,
+                                           excluded_instances=excluded_instances)
+        if lost or before.get('superseded_by') in erased:
             after['superseded_by'] = None
             after['erased_references'] = sorted(set(after.get('erased_references', [])) | {'superseded_by'})
         return after
 
+    if not isinstance(original.get('snapshot'), dict):
+        return result
     result['snapshot'] = snapshot(original['snapshot'], result['snapshot'])
     if 'operation' in result:
         operation, prior = result['operation'], original['operation']
@@ -416,6 +478,11 @@ def owned_winner_effects(occurrence: CorrectionOccurrence, history: list[MemoryE
         if (event.event_type is MemoryEventType.REAFFIRMED
                 and event.metadata.get('operation_head') != occurrence.header.event_id):
             raise CorrectionHistoryError('the correction does not own this retained assertion')
+        if event.event_type is MemoryEventType.REAFFIRMED:
+            expected = (occurrence.winner_incarnation_id
+                        if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED else None)
+            if reopening_instance(event) != expected:
+                raise CorrectionHistoryError('the assertion disagrees with the winner opening')
         if event.event_type is MemoryEventType.CITATIONS_CHANGED and event.metadata.get('operation') != 'correction':
             raise CorrectionHistoryError('the correction does not own this independent citation edit')
         effects.append(event)
@@ -452,6 +519,7 @@ def canceled_operation_effects(occurrence: CorrectionOccurrence, operation_event
 
 
 __all__ = ['CORRECTION_OCCURRENCE_SCHEMA_VERSION', 'CorrectionHistoryError', 'CorrectionOccurrence',
+           'REOPENED_INCARNATION_KEY', 'reopening_instance',
            'WinnerDisposition', 'correction_mode', 'read_occurrence', 'retirement_state', 'retirement_snapshot', 'winner_snapshot',
            'legacy_retirement_owner',
            'validate_occurrence_event', 'validate_snapshot',

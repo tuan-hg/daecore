@@ -310,7 +310,10 @@ def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer
     assert backend.query_revision() == revision
 
     # These same admitted APIs must not leave a retired record searchable.
+    from daecore.memory.records.succession import TERMINAL_SUCCESSION
+
     record.invalid_at = record.updated_at
+    record.succession = TERMINAL_SUCCESSION
     commit('withdrawn')
     pending = backend.pending_projection()
     assert [(item.record_id, item.op) for item in pending] == [(record.id, 'upsert')]
@@ -321,6 +324,29 @@ def test_retrieval_changes_cannot_bypass_projection_obligations(tmp_path, writer
     # A later neutral write preserves the worker's acknowledgement token.
     commit('unchanged')
     assert backend.pending_projection() == pending
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_successor_instance_changes_invalidate_query_and_link_views(tmp_path):
+    from daecore.memory.records.succession import SuccessionEndpoint
+    from tests._helpers.records import commit_test_records
+
+    backend = _backend(tmp_path)
+    prior, winner = _record('Previous wording.'), _record('Chosen wording.')
+    prior.invalid_at = prior.created_at
+    prior.superseded_by = winner.id
+    prior.succession = SuccessionEndpoint('unavailable', winner.id, '0' * 64)
+    commit_test_records(backend, [prior, winner])
+    query_revision, links_revision = backend.query_revision(), backend.links_revision(())
+    assert backend.predecessors_of(winner.id) == []
+
+    # The content ID is unchanged, but this bound relation reaches a different
+    # saved instance. Readers must restart even if a writer suppresses projection.
+    prior.succession = SuccessionEndpoint('successor', winner.id, winner.incarnation_id)
+    backend.commit_correction([prior], [], enqueue_projection=False)
+    assert [record.id for record in backend.predecessors_of(winner.id)] == [prior.id]
+    assert backend.query_revision() == query_revision + 1
+    assert backend.links_revision(()) == links_revision + 1
 
 
 def test_acknowledged_remember_survives_abrupt_process_exit(tmp_path) -> None:

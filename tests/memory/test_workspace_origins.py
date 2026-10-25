@@ -14,7 +14,6 @@ import pytest
 
 from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.schema import (
-    MemoryRecord,
     workspace_origins,
 )
 from daecore.memory.search import MemorySearchHit
@@ -24,7 +23,7 @@ from tests._helpers.memory_state import (
     append_historical_events,
     set_exact_record_state,
 )
-from tests._helpers.records import lifecycle_events_for
+from tests._helpers.records import lifecycle_events_for, make_record
 
 _CREATED = datetime(2026, 5, 1, 12, 0, 0, tzinfo=UTC)
 _HEAD_CONTENT = 'kappa converged head'
@@ -45,7 +44,7 @@ def _record(
     if corroborations is not None:
         metadata['corroboration_origins'] = list(corroborations)
     created = created_at or _CREATED
-    return MemoryRecord(
+    return make_record(
         id=memory_id(content),
         content=content,
         workspace_id=workspace_id,

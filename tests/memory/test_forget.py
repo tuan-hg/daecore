@@ -157,18 +157,20 @@ def test_retry_cannot_delete_a_new_incarnation_with_the_same_content(
 def test_keyboard_interrupt_propagates_and_leaves_a_retryable_request(
     tmp_path, monkeypatch,
 ):
+    from tests._helpers.sql_faults import fail_after_write
+
     config = _config(tmp_path)
     store = MemoryStore(config)
     request, _record = _schedule(config, store, 'interrupt me')
 
-    def _interrupt(*_args, **_kwargs):
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(store.backend, 'commit_erasure', _interrupt)
+    fail_after_write(monkeypatch, store.backend,
+                     matches=lambda sql, _params: sql.startswith('DELETE FROM records '),
+                     error=KeyboardInterrupt())
     with pytest.raises(KeyboardInterrupt):
         execute_due_forgets(config, now=_DUE, store=store)
 
     assert find_request(config, request.request_id).status == 'executing'
+    assert store.get(_record.id) is not None
 
 
 def test_plan_is_revalidated_after_approval(tmp_path):

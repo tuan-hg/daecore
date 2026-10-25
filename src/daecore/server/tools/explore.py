@@ -64,8 +64,8 @@ def explore_link(
         'Also follow resolvable file paths written in inline code and section references.'
     ))] = False,
     history: Annotated[bool, Field(description=(
-        'Also reach retired memories and archived documents, and follow corrections (`replaced_by`, labeled '
-        'replace or merge).'
+        'Also reach noncurrent memories and archived documents, and follow replacement links '
+        '(`replaced_by`). Each replacement link states how it was formed.'
     ))] = False,
     structure: Annotated[bool, Field(description=(
         'Also follow child headings (`contains`), the enclosing heading or file (`part_of`) and adjacent '

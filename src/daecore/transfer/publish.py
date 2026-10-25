@@ -384,18 +384,27 @@ def _admitted_members(
     refused: set[str],
     published: _Published,
     arrival: _Arrival,
+    *,
+    successions: dict[tuple[str, str], Any],
+    erased_references: set[str],
 ) -> Iterator[tuple[str, Any]]:
     from daecore.memory.canonical.reference_cleanup import scrub_event_fields, scrub_record_fields
     from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
     from daecore.memory.records.schema import MemoryEvent, MemoryRecord
+    from daecore.memory.records.succession import SuccessionNode, annotate_erasure_succession
 
+    closing_routes = {}
     for kind, data in _staged_members(state):
         if kind == MEMBER_RECORD:
             record = MemoryRecord.from_dict(data)
             if record.id in refused:
                 continue
-            if refused:
-                scrub_record_fields(record, refused)
+            if erased_references or successions:
+                prior_route = record.succession
+                scrub_record_fields(record, erased_references, successions=successions)
+                route_changed = record.succession != prior_route
+                if route_changed and record.closed_by is not None:
+                    closing_routes[record.id] = SuccessionNode.from_record(record)
             _anchor_here(record, arrival)
             published.record_ids.append(record.id)
             if record.is_current:
@@ -408,8 +417,10 @@ def _admitted_members(
             event = MemoryEvent.from_dict(data)
             if event.record_id in refused:
                 continue
-            if refused:
-                scrub_event_fields(event, refused)
+            if erased_references or successions:
+                scrub_event_fields(event, erased_references, excluded_instances=successions)
+                if event.record_id in closing_routes:
+                    annotate_erasure_succession(event, closing_routes[event.record_id])
             published.observe('event', event.to_dict())
             yield ('event', event)
     # Receipt follows the carried history. Re-read only the record prefix,
@@ -425,8 +436,8 @@ def _admitted_members(
             if data['id'] in refused:
                 continue
             record = MemoryRecord.from_dict(data)
-            if refused:
-                scrub_record_fields(record, refused)
+            if erased_references or successions:
+                scrub_record_fields(record, erased_references, successions=successions)
             if arrival_is_due(record.origin):
                 event = _arrival_event(record, arrival)
                 published.observe('event', event.to_dict())
@@ -620,6 +631,7 @@ def _publish_fenced(
             arrival = _plan_arrival(
                 validator, refused, now=utc_now(), request_id=state.request().request_id,
             )
+            erased_instances = {identity: validator.incarnations[identity] for identity in refused}
             snapshot_publication_targets(
                 config, home, rollback_dir,
                 journal_id=journal_id,
@@ -631,10 +643,15 @@ def _publish_fenced(
                 fence.operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
                 fence.operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
 
+                permission = _admit_successions(
+                    validator, erasure, erased_instances, home=home, master_key=master_key,
+                )
+
                 publish_started = time.perf_counter()
                 published = _publish_store(
                     config, state=state, master_key=master_key,
-                    erasure=erasure, refused=refused, arrival=arrival,
+                    permission=permission, refused=refused, arrival=arrival,
+                    erased_instances=erased_instances, present_ids=validator.record_ids,
                 )
                 withheld = len(refused)
                 timings['publish'] = _elapsed(publish_started)
@@ -760,14 +777,49 @@ def _destination_erasure(config: Any, *, home: Path, master_key: bytes) -> Any:
         ) from exc
 
 
+def _admit_successions(validator, erasure, targets, *, home, master_key):
+    """Retain proved routes before publication withholds already-forgotten rows."""
+    from daecore.memory.canonical.erasure_ledger import (
+        ErasureAuthority,
+        ErasurePermission,
+        ErasureTarget,
+    )
+    from daecore.memory.records.succession import (
+        prepare_surviving_successors,
+        publishable_successions,
+    )
+
+    if erasure.marker_count == 0 or not (targets or validator.succession_references):
+        return ErasurePermission(erasure.generation, ())
+    observed = prepare_surviving_successors(
+        targets, validator.succession_nodes.get, retained=erasure.successions_for(targets),
+    )
+    with ErasureAuthority.open(home, master_key=master_key) as authority:
+        permission = authority.permission_for(
+            (ErasureTarget(identity, incarnation) for identity, incarnation in targets.items()), observed,
+            referenced_instances=validator.succession_references,
+        )
+    routes = publishable_successions(
+        dict(permission.successions),
+        lambda identity: None if identity in targets else validator.succession_nodes.get(identity),
+    )
+    references = publishable_successions(
+        dict(permission.excluded_successions),
+        lambda identity: None if identity in targets else validator.succession_nodes.get(identity),
+    )
+    return ErasurePermission(permission.generation, tuple(routes.items()), tuple(references.items()))
+
+
 def _publish_store(
     config: Any,
     *,
     state: ReceiveRequestState,
     master_key: bytes,
-    erasure: Any,
+    permission: Any,
     refused: set[str],
     arrival: _Arrival,
+    erased_instances: dict[str, str],
+    present_ids: set[str],
 ) -> _Published:
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.memory.canonical.location import resolve_memory_store_location
@@ -777,9 +829,12 @@ def _publish_store(
     backend = SqlcipherBackend(location.store_dir, derive_memory_key(master_key), repo_root=location.repo_root)
     try:
         published = _Published(record_ids=[], current_ids=[], counts={})
+        routes = permission.routes_for(erased_instances.items())
+        erased_references = refused | {identity for identity, _incarnation in routes if identity not in present_ids}
         counts = backend.publish_transfer(
-            _admitted_members(state, refused, published, arrival),
-            erasure_generation=erasure.generation,
+            _admitted_members(state, refused, published, arrival,
+                              successions=routes, erased_references=erased_references),
+            erasure_generation=permission.generation,
         )
         if counts['records'] != len(published.record_ids):
             raise TransferError('published record count does not match the admitted members')

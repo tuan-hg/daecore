@@ -25,6 +25,7 @@ from daecore.memory.canonical.erasure_ledger import (
     ErasureAuthorityError,
     ErasureRequest,
     ErasureRequestCollisionError,
+    ErasureTarget,
     daecore_home_for,
     erasure_admission,
     erasure_ledger_path,
@@ -400,26 +401,25 @@ def execute_due_forgets(
             with _open_authority(config) as authority:
                 for request in authority.due_requests(at=at):
                     try:
-                        executing, targets = authority.begin_execution(
-                            request.request_id, at=at,
-                        )
-                        if executing.generation is None:
-                            raise ForgetError(
-                                f'{request.request_id} has no erasure generation'
+                        targets = authority.targets(request.request_id)
+
+                        def admit(prepared, request_id=request.request_id, targets=targets):
+                            observed = dict(prepared.successions)
+                            executing, _targets = authority.begin_execution(
+                                request_id, at=at, successions=observed,
                             )
-                    except Exception as exc:  # noqa: BLE001 - the sweep raises its first failure after the rest run
-                        _record_request_error(authority, request.request_id, exc)
-                        _invalidate_watermark(config)
-                        if first_error is None:
-                            first_error = exc
-                        continue
-                    try:
+                            if executing.generation is None:
+                                raise ForgetError(f'{request_id} has no erasure generation')
+                            return authority.permission_for(targets, observed,
+                                                            referenced_instances=prepared.referenced_instances)
+
                         counts = store.backend.commit_erasure(
                             {
                                 target.record_id: target.incarnation_id
                                 for target in targets
                             },
-                            erasure_generation=executing.generation,
+                            retained_successions=authority.successions_for(targets),
+                            admit=admit,
                         )
                     except Exception as exc:  # noqa: BLE001 - the sweep raises its first failure after the rest run
                         _record_request_error(authority, request.request_id, exc)
@@ -490,10 +490,13 @@ def reconcile_erasure_publication(
                 in store.backend.record_erasure_target_rows()
                 if snapshot.is_refused(record_id, incarnation_id)
             }
-            counts = store.backend.commit_erasure(
-                refused,
-                erasure_generation=snapshot.generation,
-            )
+            targets = tuple(ErasureTarget(identity, incarnation) for identity, incarnation in refused.items())
+            with _open_authority(config) as authority:
+                counts = store.backend.commit_erasure(
+                    refused, retained_successions=snapshot.successions_for(refused),
+                    admit=lambda prepared: authority.permission_for(targets, dict(prepared.successions),
+                                                                    referenced_instances=prepared.referenced_instances),
+                )
             return counts.records_deleted
     finally:
         if owned_store:

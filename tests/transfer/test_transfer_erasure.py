@@ -63,3 +63,119 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     assert '[erased-memory-reference]' in assertion.reason
     assert not any(event.record_id == erased.id for event in destination['event_list'])
     assert erased.id not in homes.index_memory_ids(homes.destination, DESTINATION_USER)
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_withholding_an_intermediate_keeps_the_surviving_chain_and_its_recovery_proof(homes):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from daecore.config import load_config
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.correction_state import correction_state_conflicts
+    from daecore.memory.records.succession import (
+        ERASURE_SUCCESSION_KEY,
+        TERMINAL_SUCCESSION,
+        SuccessionEndpoint,
+    )
+    from daecore.memory.store import MemoryStore
+    from daecore.time_utils import utc_now
+    from tests._helpers.memory_revisions import reviewed_revisions
+
+    homes.seed_source()
+    homes.prepare_destination()
+    at = utc_now() - timedelta(minutes=5)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        a, b, c = [store.remember(text, now=at).record for text in ('Route A.', 'Route B.', 'Route C.')]
+        first = supersede_record(store, a.id, winner=b, reason='First change.', now=at + timedelta(minutes=1),
+                                 expected_revisions=reviewed_revisions(store, a.id, winner=b))
+        supersede_record(store, b.id, winner=c, reason='Second change.', now=at + timedelta(minutes=2),
+                         expected_revisions=reviewed_revisions(store, b.id, winner=c))
+    homes.seal_destination_erasure(b.id, b.incarnation_id, succession=TERMINAL_SUCCESSION)
+
+    outcome, _sent = homes.receive()
+    assert outcome.ok is True, outcome.to_dict()
+    received = homes.read_store(homes.destination, DESTINATION_USER)
+    assert b.id not in received['records']
+    after = received['records'][a.id]
+    assert after.superseded_by == c.id and not after.is_current
+    assert after.closed_by == first['correction_id']
+    assert after.invalid_at == at + timedelta(minutes=1)
+    endpoint = SuccessionEndpoint('successor', c.id, c.incarnation_id)
+    assert after.succession == endpoint
+    event = next(event for event in received['event_list']
+                 if event.metadata.get('correction_id') == first['correction_id'])
+    assert event.reason == 'First change.' and event.metadata['winner_erased'] is True
+    assert event.metadata[ERASURE_SUCCESSION_KEY] == endpoint.to_dict()
+    assert correction_state_conflicts(received['records'], received['event_list']) == set()
+    with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(),
+                                                     read_only=True) as authority:
+        assert authority.successions_for([ErasureTarget(b.id, b.incarnation_id)]) == {b.id: endpoint}
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+@pytest.mark.parametrize('historical_only', [False, True])
+@pytest.mark.parametrize('new_incarnation_present', [False, True])
+def test_receiver_exclusions_clean_absent_hints_without_withholding_a_new_same_content_save(
+    homes, historical_only, new_incarnation_present,
+):
+    from contextlib import closing
+    from datetime import timedelta
+
+    from daecore.config import load_config
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
+    from daecore.memory.records.succession import (
+        ERASURE_SUCCESSION_KEY,
+        TERMINAL_SUCCESSION,
+        UNAVAILABLE_SUCCESSION,
+        SuccessionEndpoint,
+    )
+    from daecore.memory.store import MemoryStore
+    from daecore.time_utils import utc_now
+    from tests._helpers.memory_revisions import reviewed_revisions
+    from tests._helpers.records import make_record
+
+    homes.seed_source()
+    homes.prepare_destination()
+    at = utc_now() - timedelta(minutes=5)
+    old = make_record('Unavailable wording later saved deliberately.', created_at=at, updated_at=at)
+    hint = SuccessionEndpoint('unavailable', old.id, old.incarnation_id)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        a = store.remember('The surviving owner of the unavailable hint.', now=at).record
+        if historical_only:
+            # Generic retained retirement events predate operation snapshots;
+            # their historical hints do not establish current-state authority.
+            event = MemoryEvent(record_id=a.id, event_type=MemoryEventType.SUPERSEDED, created_at=at,
+                                metadata={ERASURE_SUCCESSION_KEY: hint.to_dict()})
+            store.backend.commit_record_events([a], [event])
+        else:
+            b = store.remember('Intermediate absent from the transferred source.', now=at).record
+            supersede_record(store, a.id, winner=b, reason='First correction.', now=at + timedelta(minutes=1),
+                             expected_revisions=reviewed_revisions(store, a.id, winner=b))
+            store.backend.commit_erasure({b.id: b.incarnation_id}, erasure_generation=0,
+                                        retained_successions={b.id: hint.as_proof()})
+            assert store.get(a.id).succession == hint
+        new = store.remember(old.content, now=at + timedelta(minutes=2)).record if new_incarnation_present else None
+    homes.seal_destination_erasure(old.id, old.incarnation_id, succession=TERMINAL_SUCCESSION)
+
+    outcome, sent = homes.receive()
+    assert outcome.ok and sent['ok'], outcome.to_dict()
+    assert outcome.erasure_withheld == sent['erasure_withheld'] == 0
+    received = homes.read_store(homes.destination, DESTINATION_USER)
+    if historical_only:
+        after = next(item for item in received['event_list'] if item.event_id == event.event_id)
+        assert after.metadata[ERASURE_SUCCESSION_KEY] == UNAVAILABLE_SUCCESSION.to_dict()
+        assert received['records'][a.id].is_current
+    else:
+        assert received['records'][a.id].succession == TERMINAL_SUCCESSION
+        assert not received['records'][a.id].is_current
+    if new is None:
+        assert old.id not in received['records']
+    else:
+        assert new.incarnation_id != old.incarnation_id
+        assert received['records'][new.id].incarnation_id == new.incarnation_id
+        assert received['records'][new.id].is_current
+    assert homes.destination_memory_faults()['consistency_faults'] == 0

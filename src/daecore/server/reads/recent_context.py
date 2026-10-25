@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from daecore import file_probe
 from daecore.documents.excerpts import bounded_prefix, unframed_text
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
-from daecore.memory.canonical.query_projection import padded_time_sql
+from daecore.memory.canonical.query_projection import padded_time_sql, succession_join_sql
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
 from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.retrieval import candidate_cache
@@ -136,7 +136,8 @@ def _memory_activity(reader, consent, after):
             # when the instant lands on a whole second.
             return (
                 f"({alias}.activity_kind NOT IN ('corrected','merged') OR EXISTS ("
-                "SELECT 1 FROM record_queries prior "
+                "SELECT 1 FROM record_queries prior JOIN record_queries successor "
+                f"ON {succession_join_sql('prior', 'successor')} "
                 f"WHERE prior.id={alias}.source_record_id "
                 f"AND prior.superseded_by={alias}.activity_record_id "
                 f"AND {padded_time_sql('prior.invalid_at')}={alias}.activity_at))"

@@ -17,7 +17,7 @@ def test_counts_match_recall_eligibility_and_keep_history_separate(tmp_path, can
     records = [
         winner,
         make_record('dormant but searchable', dormant_at=now - timedelta(days=1)),
-        make_record('older wording', invalid_at=now, superseded_by=winner.id),
+        make_record('older wording', invalid_at=now, successor=winner),
         make_record('pending correction', pending_winner_for=winner.id),
         make_record('connected import', origin='imported', origin_subtype='codex'),
         make_record('wrong source identity', origin='imported', origin_subtype='codex',

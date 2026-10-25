@@ -74,6 +74,7 @@ from daecore.memory.records.contracts import annotation_revision as annotation_r
 from daecore.memory.records.correction_effects import canceled_assertion_ids
 from daecore.memory.records.correction_occurrences import (
     CORRECTION_OCCURRENCE_SCHEMA_VERSION,
+    REOPENED_INCARNATION_KEY,
     CorrectionHistoryError,
     WinnerDisposition,
     owned_winner_effects,
@@ -356,7 +357,11 @@ def append_author(record: MemoryRecord, entry: dict[str, Any]) -> None:
 # --------------------------------------------------------------------------
 
 def _restore_snapshot(record: MemoryRecord, snapshot: dict[str, Any], *, now: datetime) -> None:
+    from daecore.memory.records.succession import SuccessionEndpoint
+
     record.superseded_by = snapshot.get('superseded_by')
+    record.succession = (SuccessionEndpoint.from_dict(snapshot['succession'])
+                         if snapshot['succession'] is not None else None)
     record.invalid_at = (
         parse_time(snapshot['invalid_at']) if snapshot.get('invalid_at') else None
     )
@@ -385,10 +390,15 @@ def apply_supersession_fields(
     ``winner=None`` is a pure retire: the interval closes without claiming a
     successor. A replacement sets both successor fields.
     """
+    from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
+
+    endpoint = (SuccessionEndpoint('successor', winner.id, winner.incarnation_id)
+                if winner is not None else TERMINAL_SUCCESSION)
     for target in targets:
         target.invalid_at = now
         target.closed_by = closed_by
         target.superseded_by = winner.id if winner is not None else None
+        target.succession = endpoint
         target.updated_at = now
     if winner is not None:
         winner.linked_memory_ids = sorted(set(winner.linked_memory_ids).union(target.id for target in targets))
@@ -588,6 +598,7 @@ def _apply_correction(
         # closes the explicit targets. Historical occurrences retain that edge.
         if disposition is WinnerDisposition.REOPENED_RETIRED:
             fresh_winner.invalid_at = fresh_winner.superseded_by = fresh_winner.closed_by = None
+            fresh_winner.succession = None
         apply_supersession_fields(resolved, fresh_winner, now=now, closed_by=correction_id)
         assertion_events: list[MemoryEvent] = []
         if fresh_winner is not None:
@@ -597,6 +608,7 @@ def _apply_correction(
                 # targets. An already-current reused winner is never birth-marked.
                 fresh_winner.invalid_at = None
                 fresh_winner.superseded_by = None
+                fresh_winner.succession = None
                 fresh_winner.closed_by = None
                 fresh_winner.pending_winner_for = None
                 fresh_winner.updated_at = now
@@ -661,6 +673,9 @@ def _apply_correction(
         }
         for assertion in assertion_events:
             assertion.metadata['operation_head'] = head_id
+            assertion.metadata['operation_head_target'] = targets[0]
+            if disposition is WinnerDisposition.REOPENED_RETIRED:
+                assertion.metadata[REOPENED_INCARNATION_KEY] = fresh_winner.incarnation_id
         events: list[MemoryEvent] = []
         for target in resolved:
             append_author(target, build_author_entry(
@@ -678,6 +693,7 @@ def _apply_correction(
                     'mode': 'merge' if merge else 'replace' if winner_id is not None else 'retire',
                     'target_id': target.id,
                     'winner_id': winner_id,
+                    'winner_incarnation_id': fresh_winner.incarnation_id if fresh_winner is not None else None,
                     'winner_disposition': disposition.value,
                     'operation_head': head_id,
                     'operation_head_target': targets[0],

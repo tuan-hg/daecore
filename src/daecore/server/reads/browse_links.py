@@ -19,6 +19,7 @@ from collections.abc import Collection, Mapping, Sequence
 from contextlib import closing
 from typing import Any
 
+from daecore.memory.canonical.query_projection import succession_join_sql
 from daecore.memory.filtering import CITATION_STATUSES
 from daecore.storage.index.document_state import (
     current_link_owner_sql,
@@ -139,10 +140,10 @@ def links_sql(links: Mapping[str, Any], *, consent: dict, scopes: Collection[str
     if kind in ('replaced_by', 'any'):
         eligible, eligible_params = canonical_selection_sql(consent, alias='w', database='canonical_memory')
         if out:
-            parts.append(f'EXISTS (SELECT 1 FROM canonical_memory.record_queries w WHERE w.id = rec.superseded_by AND {eligible})')
+            parts.append(f'EXISTS (SELECT 1 FROM canonical_memory.record_queries w WHERE {succession_join_sql("r", "w")} AND {eligible})')
             params.extend(eligible_params)
         if into:
-            parts.append(f'EXISTS (SELECT 1 FROM canonical_memory.record_queries w WHERE w.superseded_by = rec.id AND {eligible})')
+            parts.append(f'EXISTS (SELECT 1 FROM canonical_memory.record_queries w WHERE {succession_join_sql("w", "r")} AND {eligible})')
             params.extend(eligible_params)
     matched = '(' + ' OR '.join(parts) + ')'
     return (f'NOT {matched}' if links.get('absent') else matched), params

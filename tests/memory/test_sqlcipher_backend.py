@@ -93,12 +93,13 @@ class SqlcipherBackendTests:
 
         from daecore.memory.canonical.errors import MAX_PROJECTION_ATTEMPTS
         from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
+        from daecore.memory.records.succession import TERMINAL_SUCCESSION
 
         backend = self._backend()
         try:
             active, dormant, retired = [_make_record(i) for i in range(3)]
             dormant = replace(dormant, dormant_at=dormant.updated_at)
-            retired = replace(retired, invalid_at=retired.updated_at)
+            retired = replace(retired, invalid_at=retired.updated_at, succession=TERMINAL_SUCCESSION)
             commit_test_records(backend, [active, dormant, retired])
             conn = backend._connection()
             conn.execute("UPDATE records SET payload = '{' WHERE id = ?", (active.id,))

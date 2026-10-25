@@ -9,6 +9,7 @@ from daecore.memory.canonical.erasure_ledger import (
     ErasureRequest,
     ErasureTarget,
 )
+from daecore.memory.records.succession import SuccessionEndpoint
 
 
 def seal_erasure(
@@ -17,6 +18,7 @@ def seal_erasure(
     *,
     request_id: str,
     at: datetime,
+    successions: dict[str, SuccessionEndpoint] | None = None,
 ) -> int:
     """Create, commit, and close one request through the real authority."""
 
@@ -35,7 +37,7 @@ def seal_erasure(
         execute_after=at,
     )
     authority.create_request(request, ordered)
-    executing, committed_targets = authority.begin_execution(request_id, at=at)
+    executing, committed_targets = authority.begin_execution(request_id, at=at, successions=successions)
     assert committed_targets == ordered
     authority.complete_request(request_id, at=at)
     assert executing.generation is not None

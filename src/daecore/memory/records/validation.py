@@ -37,6 +37,7 @@ from daecore.memory.records.metadata import (
     validate_annotation_collections,
 )
 from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
+from daecore.memory.records.succession import SuccessionEndpoint
 
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryRecord
@@ -88,6 +89,14 @@ def validate_record(record: MemoryRecord) -> None:
             raise RecordValidationError(str(exc)) from exc
         if origin is not Origin.AUTHORED or record.invalid_at is None or record.pending_winner_for is not None:
             raise RecordValidationError('only a retired owned record can have a closing correction')
+    if record.is_owned and record.invalid_at is not None and record.succession is None:
+        raise RecordValidationError('a closed owned memory requires its surviving succession state')
+    if record.succession is not None:
+        route = record.succession
+        if (not isinstance(route, SuccessionEndpoint) or not record.is_owned or record.invalid_at is None
+                or record.pending_winner_for is not None or route.target_id != record.superseded_by
+                or route.target_id == record.id):
+            raise RecordValidationError('the surviving succession disagrees with the retained retirement')
     if re.fullmatch(r'[0-9a-f]{64}', str(record.correction_revision_identity or '')) is None:
         raise RecordValidationError(
             'correction_revision_identity must be a SHA-256 hex digest'

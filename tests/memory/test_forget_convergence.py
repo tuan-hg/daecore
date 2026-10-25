@@ -408,14 +408,11 @@ def test_one_failed_request_does_not_starve_a_later_due_request(
     second = _remember(store, 'second request')
     first_request = _schedule(config, first)
     second_request = _schedule(config, second)
-    original = store.backend.commit_erasure
-    def _fail_first(*args, **kwargs):
-        targets = args[0]
-        if first.id in targets:
-            raise OSError('first request failed')
-        return original(*args, **kwargs)
+    from tests._helpers.sql_faults import fail_after_write
 
-    monkeypatch.setattr(store.backend, 'commit_erasure', _fail_first)
+    fail_after_write(monkeypatch, store.backend,
+                     matches=lambda sql, params: sql.startswith('DELETE FROM records ') and first.id in params,
+                     error=OSError('first request failed'))
     with pytest.raises(ForgetSweepPartialError):
         execute_due_forgets(config, now=_DUE, store=store)
 

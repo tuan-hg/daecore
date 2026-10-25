@@ -554,11 +554,15 @@ class IndexGraph:
         correction combined several memories; hidden ends are left out."""
         if self._memory(reaches) is None:
             return Step(position)
+        from daecore.memory.records.succession import successor_matches
+
         subject = self._record(retired)
-        label = self._store.backend.replacement_kind(
+        if not successor_matches(subject, self._record(winner)):
+            return Step(position)
+        detail = self._store.backend.replacement_details(
             retired, winner, subject.closed_by,
         )
-        return Step(position, (Link('replaced_by', retired, winner, {'correction': label}),), reaches)
+        return Step(position, (Link('replaced_by', retired, winner, detail),), reaches)
 
     def _contains(self, document: _Document, start: int, examine: int) -> Expanded:
         parent = document.entry.ordinal if document.entry is not None else 0

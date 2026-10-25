@@ -157,9 +157,9 @@ def test_a_stored_pin_event_is_an_integrity_failure_of_that_record(population):
 def test_revision_selection_adds_predecessors_but_never_successors(population):
     config, store = population
     latest = make_record('newest correction', created_at=_NOW)
-    middle = make_record('middle correction', superseded_by=latest.id, invalid_at=_NOW)
-    first = make_record('oldest wording', superseded_by=middle.id, invalid_at=_NOW)
-    branch = make_record('merged wording', superseded_by=middle.id, invalid_at=_NOW)
+    middle = make_record('middle correction', successor=latest, invalid_at=_NOW)
+    first = make_record('oldest wording', successor=middle, invalid_at=_NOW)
+    branch = make_record('merged wording', successor=middle, invalid_at=_NOW)
     pending = make_record('unpublished correction', pending_winner_for=latest.id)
     commit_test_records(store.backend, [latest, middle, first, branch, pending])
     plan = plan_forget(config, filters={'contains': 'correction'}, now=_NOW)
@@ -181,7 +181,7 @@ def test_predecessor_closure_uses_one_query_for_a_long_chain(population, monkeyp
     config, store = population
     records = [make_record('last revision')]
     for index in range(49):
-        records.append(make_record(f'older revision {index}', superseded_by=records[-1].id, invalid_at=_NOW))
+        records.append(make_record(f'older revision {index}', successor=records[-1], invalid_at=_NOW))
     commit_test_records(store.backend, records)
     actual_snapshot = SqlcipherBackend.metadata_snapshot
     statements = []
@@ -341,7 +341,7 @@ def test_workspace_excluded_hold_count_uses_final_predecessor_closure(population
     config, store = population
     origin = 'ws-' + 'a' * 26
     winner = make_record('workspace winner', created_at=_NOW, workspace_id=origin)
-    predecessor = make_record('old wording', created_at=_NOW, superseded_by=winner.id, invalid_at=_NOW)
+    predecessor = make_record('old wording', created_at=_NOW, successor=winner, invalid_at=_NOW)
     unrelated = make_record('unrelated held memory', created_at=_NOW)
     commit_test_records(store.backend, [winner, predecessor, unrelated])
     conn = store.backend._connection()

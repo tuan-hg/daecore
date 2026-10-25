@@ -124,6 +124,7 @@ def test_supersede_event_carries_only_current_revert_fields(store) -> None:
 
     assert event.metadata["snapshot"] == {
         "superseded_by": None,
+        "succession": None,
         "invalid_at": None,
         "closed_by": None,
         "incarnation_id": target.incarnation_id,

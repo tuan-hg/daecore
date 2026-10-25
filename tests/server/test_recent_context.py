@@ -6,6 +6,7 @@ import pytest
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
+from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
 from daecore.retrieval import candidate_cache
 from daecore.server.reads import recent_context as activity
 from daecore.server.scoping import CorpusWorkspaceSelection
@@ -152,6 +153,7 @@ def test_merge_into_existing_head_uses_transition_time_once(recent):
     events = []
     for loser in losers:
         loser.superseded_by = head.id
+        loser.succession = SuccessionEndpoint('successor', head.id, head.incarnation_id)
         loser.invalid_at = at
         events.append(MemoryEvent(record_id=loser.id, event_type=MemoryEventType.SUPERSEDED,
                                   created_at=at, metadata={'winner_id': head.id, 'merge': True}))
@@ -276,6 +278,7 @@ def test_imported_file_is_one_activity_and_disabled_or_retired_records_disappear
     assert len([item for item in result['items'] if item.get('source_path') == 'notes/MEMORY.md']) == 1
     assert len([item for item in result['items'] if item['reference'] == owned.id]) == 1
     owned.invalid_at = BASE + timedelta(days=1)
+    owned.succession = TERMINAL_SUCCESSION
     backend.commit_correction([owned], [])
     policy['consent'] = {'imported:codex': {'enabled': False}}
     searcher.conn.execute('DELETE FROM chunks WHERE rowid=?', (rowid,))
@@ -543,6 +546,7 @@ def test_a_representative_dropped_after_hydration_never_leaves_the_feed_silent(r
         'SELECT payload FROM records WHERE id=?', (retired.id,),
     ).fetchone()[0])
     payload['invalid_at'] = (BASE + timedelta(hours=1)).isoformat().replace('+00:00', 'Z')
+    payload['succession'] = TERMINAL_SUCCESSION.to_dict()
     # Updating the payload alone leaves `record_queries` stale on purpose:
     # `records_query_state_update` fires only for the state columns, so the
     # eligibility predicate still admits a row hydration then rejects.

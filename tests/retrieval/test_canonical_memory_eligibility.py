@@ -5,6 +5,7 @@ import pytest
 
 from daecore.memory.canonical.backend import SqlcipherBackend
 from daecore.memory.index_projection import record_to_chunk
+from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.index import chunk_projection, connections, metadata, vector_encoding
 from daecore.time_utils import utc_now
@@ -76,6 +77,7 @@ def test_unknown_memory_revision_recomputes_both_lanes(native_text_searcher, bac
     first_reads = len(reads)
     assert first_reads >= 2 and {row['text'] for row in first} == {record.content, 'anchor corpus'}
     record.invalid_at = utc_now() + timedelta(seconds=1)
+    record.succession = TERMINAL_SUCCESSION
     commit_test_records(backend, [record])
     second = native_text_searcher.hybrid_search('anchor', [1., 0., 0.], memory_backend=backend, rerank=False)
     assert len(reads) > first_reads, 'neither lane may reuse an eligibility mask without its canonical revision'
@@ -91,8 +93,10 @@ def test_retired_projection_rows_cannot_fill_the_memory_candidate_window(native_
         _project(native_text_searcher, record)
         if retirement == 'invalidated':
             record.invalid_at = utc_now() + timedelta(seconds=1)
+            record.succession = TERMINAL_SUCCESSION
         else:
             record.superseded_by = wanted.id
+            record.succession = SuccessionEndpoint('successor', wanted.id, wanted.incarnation_id)
             record.invalid_at = utc_now() + timedelta(seconds=1)
     _project(native_text_searcher, wanted, vector=(0.5, 0.5, 0.0))
     commit_test_records(backend, [*records, wanted])
@@ -158,6 +162,7 @@ def test_memory_change_during_scoring_invalidates_the_whole_candidate_order(nati
             calls.append(list(passages))
             if len(calls) == 1:
                 record.invalid_at = utc_now() + timedelta(seconds=1)
+                record.succession = TERMINAL_SUCCESSION
                 commit_test_records(backend, [record])
             return [1.0] * len(passages)
 
@@ -206,6 +211,7 @@ def test_query_cannot_observe_or_roll_back_an_uncommitted_writer(native_text_sea
     writer.execute('BEGIN IMMEDIATE')
     try:
         record.invalid_at = utc_now() + timedelta(seconds=1)
+        record.succession = TERMINAL_SUCCESSION
         import json
 
         from daecore.memory.canonical.query_projection import write_record_query
@@ -290,6 +296,7 @@ def test_repeated_queries_reuse_independent_validated_read_handles(
             def rerank(self, _query, passages):
                 if record.invalid_at is None:
                     record.invalid_at = utc_now()
+                    record.succession = TERMINAL_SUCCESSION
                     commit_test_records(backend, [record])
                 return [1.] * len(passages)
 
@@ -361,6 +368,7 @@ def test_canonical_change_before_attachment_retries_before_reranking(native_text
         attachments.append(connection)
         if len(attachments) == 1:
             record.invalid_at = utc_now()
+            record.succession = TERMINAL_SUCCESSION
             commit_test_records(backend, [record])
         return attach(owner, connection)
 

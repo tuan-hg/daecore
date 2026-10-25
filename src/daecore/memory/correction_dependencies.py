@@ -158,6 +158,7 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
                            restored_targets=frozenset(), deadline):
     """Read every retained reference candidate, under the canonical writer lock."""
     from daecore.memory.records.schema import MemoryEvent, MemoryRecord
+    from daecore.memory.records.succession import clear_succession_fields
     from daecore.memory.records.validation import validate_record
 
     if store.backend.has_held_records():
@@ -177,7 +178,7 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
             continue
         payload = record.to_dict()
         if record.id in restored_targets:
-            payload['superseded_by'] = None  # Only the verified operation-owned pointer.
+            clear_succession_fields(payload)  # Only the verified operation-owned relationship.
         signatures = structural_reference_signatures(payload, target_id)
         found.update(_entries('record', record.id, record.id, signatures))
         asserted_references[record.id] = set(signatures)

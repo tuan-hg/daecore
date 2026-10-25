@@ -94,7 +94,10 @@ def test_retirement_publication_passes_inspection_and_removes_the_index_row(tmp_
         index.commit()
         assert index.execute('SELECT COUNT(*) FROM chunks WHERE memory_id=?', (record.id,)).fetchone()[0] == 1
 
-        retired = replace(record, invalid_at=now + timedelta(seconds=1), updated_at=now + timedelta(seconds=1))
+        from daecore.memory.records.succession import TERMINAL_SUCCESSION
+
+        retired = replace(record, invalid_at=now + timedelta(seconds=1), updated_at=now + timedelta(seconds=1),
+                          succession=TERMINAL_SUCCESSION)
         backend.commit_correction([retired], [MemoryEvent(record_id=record.id,
                                   event_type=MemoryEventType.SUPERSEDED, created_at=retired.updated_at)])
         pending, = backend.pending_projection()

@@ -41,7 +41,7 @@ from daecore.sqlite_identity import sql_contract_tokens
 # revision rules. Unused predecessor tables are absent. Intermediate development
 # layouts are not supported store formats; one-time preparation is external to
 # the runtime.
-ENCRYPTED_SCHEMA_VERSION = 21
+ENCRYPTED_SCHEMA_VERSION = 22
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -390,12 +390,18 @@ CREATE TABLE {existence}{table} (
     owner_kind TEXT NOT NULL CHECK (owner_kind IN ('record', 'event')),
     owner_id   TEXT NOT NULL,
     owner      TEXT NOT NULL CHECK (
-        owner IN ('body', 'note', 'correction', 'structure')
+        owner IN ('body', 'note', 'correction', 'structure', 'succession')
     ),
     target_id  TEXT NOT NULL CHECK (
         {sql_reference_check("target_id", _MEMORY_KINDS)}
     ),
-    PRIMARY KEY (owner_kind, owner_id, owner, target_id),
+    target_incarnation_id TEXT NOT NULL DEFAULT '' CHECK (
+        (owner='succession' AND length(target_incarnation_id)=64
+         AND target_incarnation_id NOT GLOB '*[^0-9a-f]*')
+        OR (owner!='succession' AND target_incarnation_id='')
+    ),
+    PRIMARY KEY (owner_kind, owner_id, owner, target_id, target_incarnation_id),
+    CHECK (owner!='succession' OR ({sql_reference_check('target_id', EvidenceKind.MEMORY)})),
     CHECK (
         (owner_kind = 'record' AND (
             {sql_reference_check("owner_id", _MEMORY_KINDS)}
@@ -488,6 +494,8 @@ INDEX_DDL = (
     "ON query_result_links(memory_id)",
     "CREATE INDEX IF NOT EXISTS idx_durable_reference_target "
     "ON durable_reference_index(target_id, owner_kind, owner_id)",
+    "CREATE INDEX IF NOT EXISTS idx_durable_succession_instance "
+    "ON durable_reference_index(target_id, target_incarnation_id, owner_kind, owner_id) WHERE owner='succession'",
 )
 
 EXPECTED_ENCRYPTED_TABLES = frozenset(

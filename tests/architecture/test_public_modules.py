@@ -191,6 +191,7 @@ PUBLIC_MODULES = {
         'daecore.memory.records.remember',
         'daecore.memory.records.revisions',
         'daecore.memory.records.schema',
+        'daecore.memory.records.succession',
         'daecore.memory.records.validation',
         'daecore.memory.reference',
         'daecore.memory.search',

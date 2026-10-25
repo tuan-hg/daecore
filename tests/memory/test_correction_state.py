@@ -9,6 +9,7 @@ import pytest
 
 from daecore.memory.correction_state import current_memory_state, resolve_successor
 from daecore.memory.records.coordinates import Origin
+from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
 from tests._helpers.memory_revisions import ABSENT_REVISION, observation_fixture
 from tests._helpers.records import make_record
 
@@ -20,6 +21,7 @@ def _chain(length):
     for prior, successor in pairwise(records):
         prior.invalid_at = _AT
         prior.superseded_by = successor.id
+        prior.succession = SuccessionEndpoint('successor', successor.id, successor.incarnation_id)
     return records
 
 
@@ -48,6 +50,7 @@ def test_successor_resolution_does_not_invent_a_current_endpoint(ending):
     records = {record.id: record for record in (first, middle, last)}
     if ending == 'retired':
         last.invalid_at = _AT
+        last.succession = TERMINAL_SUCCESSION
     elif ending == 'pending':
         last.pending_winner_for = first.id
     elif ending == 'unavailable':
@@ -55,6 +58,7 @@ def test_successor_resolution_does_not_invent_a_current_endpoint(ending):
     elif ending == 'cycle':
         last.invalid_at = _AT
         last.superseded_by = middle.id
+        last.succession = SuccessionEndpoint('successor', middle.id, middle.incarnation_id)
     before = {key: record.to_dict() for key, record in records.items()}
 
     resolution = resolve_successor(first, records.get)

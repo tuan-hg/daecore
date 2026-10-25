@@ -15,6 +15,7 @@ from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
 )
+from daecore.memory.records.succession import TERMINAL_SUCCESSION, SuccessionEndpoint
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import imp_ref
 
@@ -30,6 +31,8 @@ def source_id_fixture(consent_key: str = 'imported:codex') -> str:
 
 def make_record(
     content: str = "a durable observation",
+    *,
+    successor: MemoryRecord | None = None,
     **overrides: Any,
 ) -> MemoryRecord:
     """Build one valid current-schema record; ``overrides`` set any field.
@@ -40,6 +43,9 @@ def make_record(
     the past.
     """
 
+    if successor is not None:
+        overrides['superseded_by'] = successor.id
+        overrides['succession'] = SuccessionEndpoint('successor', successor.id, successor.incarnation_id)
     origin = overrides.get('origin')
     imported = getattr(origin, 'value', origin) == 'imported'
     if imported:
@@ -67,6 +73,8 @@ def make_record(
         if imported
         else memory_id(content)
     )
+    if not imported and overrides.get('invalid_at') is not None and overrides.get('superseded_by') is None:
+        overrides.setdefault('succession', TERMINAL_SUCCESSION)
     return MemoryRecord(
         id=overrides.pop("id", default_id),
         content=content,

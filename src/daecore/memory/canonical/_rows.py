@@ -14,8 +14,7 @@ from daecore.memory.canonical.query_projection import (
     write_record_query,
 )
 from daecore.memory.canonical.reference_cleanup import (
-    event_reference_rows,
-    record_reference_rows,
+    indexed_reference_rows,
 )
 from daecore.memory.canonical.store_schema import (
     RECORD_COLUMNS,
@@ -41,7 +40,7 @@ def replace_reference_index(
     *,
     owner_kind: str,
     owner_id: str,
-    references: set[tuple[str, str]],
+    references: set[tuple[str, str, str]],
 ) -> None:
     conn.execute(
         'DELETE FROM durable_reference_index '
@@ -51,15 +50,18 @@ def replace_reference_index(
     if references:
         conn.executemany(
             'INSERT INTO durable_reference_index('
-            'owner_kind, owner_id, owner, target_id) VALUES (?, ?, ?, ?)',
+            'owner_kind, owner_id, owner, target_id, target_incarnation_id) VALUES (?, ?, ?, ?, ?)',
             [
-                (owner_kind, owner_id, owner, target_id)
-                for owner, target_id in sorted(references)
+                (owner_kind, owner_id, owner, target_id, incarnation)
+                for owner, target_id, incarnation in sorted(references)
             ],
         )
 
 
 def insert_event(conn: Any, event: MemoryEvent) -> None:
+    from daecore.memory.records.correction_occurrences import reopening_instance
+
+    reopening_instance(event)
     if event.event_type in ASSERTION_EVENT_TYPES:
         assertion_credit(event.metadata)
     if event.event_type is MemoryEventType.SUPERSEDED:
@@ -94,7 +96,7 @@ def write_event_projections(conn: Any, event: MemoryEvent, rowid: int, payload: 
         conn,
         owner_kind='event',
         owner_id=event.event_id,
-        references=event_reference_rows(payload),
+        references=indexed_reference_rows(payload, event=True),
     )
     if event.event_type in (
         MemoryEventType.SUPERSEDED, MemoryEventType.HOLD_CREATED, MemoryEventType.HOLD_RELEASED,
@@ -148,7 +150,7 @@ def upsert_record(
         conn,
         owner_kind='record',
         owner_id=record.id,
-        references=record_reference_rows(payload),
+        references=indexed_reference_rows(payload),
     )
     advance_record_revision(conn, query_changed=query_changed)
     # Callers may request a fresh publication, but cannot suppress an
@@ -174,7 +176,7 @@ def query_state(payload):
         tuple(payload.get(field) for field in (
             'id', 'incarnation_id', 'content', 'origin', 'origin_subtype',
             'created_at', 'invalid_at', 'closed_by',
-            'superseded_by', 'pending_winner_for', 'correction_revision_identity',
+            'superseded_by', 'succession', 'pending_winner_for', 'correction_revision_identity',
         )),
         (payload.get('metadata') or {}).get('_daecore_source_consent_key'),
         (payload.get('metadata') or {}).get('_daecore_source_id'),

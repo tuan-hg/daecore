@@ -1028,30 +1028,11 @@ class TransferHomes:
 
         ``consistency_faults`` totals every fault, the reference-index ones included.
         """
-        from types import SimpleNamespace
+        from tests._helpers.assurance import memory_faults
 
-        from daecore.assurance_runtime.builtin import build_builtin_catalog
-        from daecore.assurance_runtime.provider_set import build_assurance_provider_set
-        from daecore.config import ResourcesConfig
+        return memory_faults(self.destination, self.destination_master())
 
-        catalog = build_builtin_catalog()
-        providers = build_assurance_provider_set(
-            home=self.destination,
-            config=SimpleNamespace(index_path=self.destination / 'index.db', resources=ResourcesConfig()),
-            master=SimpleNamespace(key=self.destination_master()),
-            ledger=SimpleNamespace(),
-            catalog=catalog,
-            checkpoint_engine=SimpleNamespace(),
-            integrity_owner=SimpleNamespace(),
-            workspace_count=0,
-        )
-        provider = providers.campaign.require('memory.lifecycle.provider')
-        health = catalog.health_contracts['memory.lifecycle.health']
-        result = provider.observe_campaign(health, provider.plan(health), lambda _done, action=None: None)
-        assert result.reason_code != 'memory_not_initialized', 'the destination holds no memory store'
-        return {name: count for name, count in result.counts.items() if name.endswith('_faults')}
-
-    def seal_destination_erasure(self, record_id: str, incarnation_id: str) -> int:
+    def seal_destination_erasure(self, record_id: str, incarnation_id: str, *, succession=None) -> int:
         """Record a completed permanent erasure of one identity on the destination."""
         from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
         from daecore.operations.contract import Initiator
@@ -1068,6 +1049,7 @@ class TransferHomes:
                     [ErasureTarget(record_id, incarnation_id)],
                     request_id='fg_' + hashlib.sha256(record_id.encode()).hexdigest()[:32],
                     at=datetime.now(tz=UTC),
+                    successions={record_id: succession} if succession is not None else None,
                 )
 
     def schedule_source_forget(self, record_id: str) -> str:

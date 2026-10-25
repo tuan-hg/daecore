@@ -457,8 +457,10 @@ def _inspect_store_record(
                     revisions[prior.id] = observed.memory_revision
             successor_id = record.superseded_by
             if successor_id:
+                from daecore.memory.records.succession import successor_matches
+
                 successor = store.observe(successor_id)
-                if successor is not None:
+                if successor is not None and successor_matches(record, successor.record):
                     bodies[successor.record.id] = successor.record.content
                     revisions[successor.record.id] = successor.memory_revision
             payload['expanded_bodies'] = dict(sorted(bodies.items()))

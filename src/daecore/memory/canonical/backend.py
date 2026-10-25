@@ -34,9 +34,9 @@ from __future__ import annotations
 import hmac
 import json
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
@@ -55,7 +55,10 @@ from daecore.memory.canonical import (
 from daecore.memory.canonical._erasure import ErasureCommitCounts
 from daecore.memory.canonical._facet_labels import StoredLabel
 from daecore.memory.canonical.citation_index import write_event_citations, write_record_citations
-from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
+from daecore.memory.canonical.erasure_ledger import (
+    ERASURE_GENERATION_FLOOR_META_KEY,
+    ErasurePermission,
+)
 from daecore.memory.canonical.errors import (
     MAX_PROJECTION_ATTEMPTS,
     MemoryStoreIntegrityError,
@@ -64,11 +67,11 @@ from daecore.memory.canonical.errors import (
 )
 from daecore.memory.canonical.query_projection import (
     padded_time_sql,
+    succession_join_sql,
     write_record_query,
 )
 from daecore.memory.canonical.reference_cleanup import (
-    event_reference_rows,
-    record_reference_rows,
+    indexed_reference_rows,
 )
 from daecore.memory.canonical.retry_outcomes import (
     current_invocation,
@@ -94,7 +97,7 @@ from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
 
 _DIRECT_STORE_MUTATION = INTERNAL_OPERATION_TYPES["canonical-store-mutation"]
-DURABLE_REFERENCE_INDEX_REVISION = 7
+DURABLE_REFERENCE_INDEX_REVISION = 8
 """Semantic revision of the reconstructible durable-reference projection."""
 _REFERENCE_INDEX_STATE_KEY = 'durable_reference_index_revision'
 _OBSERVED_RECORDS_SQL = (
@@ -421,7 +424,7 @@ class SqlcipherBackend:
             try:
                 payload = json.loads(row['payload'])
                 references = (
-                    record_reference_rows(payload)
+                    indexed_reference_rows(payload)
                     if isinstance(payload, dict)
                     else set()
                 )
@@ -443,7 +446,7 @@ class SqlcipherBackend:
             try:
                 payload = json.loads(row['payload'])
                 references = (
-                    event_reference_rows(payload)
+                    indexed_reference_rows(payload, event=True)
                     if isinstance(payload, dict)
                     else set()
                 )
@@ -1053,8 +1056,9 @@ class SqlcipherBackend:
         """
         conn = self._connection()
         rows = conn.execute(
-            'SELECT id, payload FROM records WHERE superseded_by = ? '
-            'AND id NOT IN (SELECT record_id FROM record_holds)',
+            'SELECT r.id, r.payload FROM records r JOIN record_queries p ON p.id=r.id '
+            f'JOIN record_queries w ON {succession_join_sql("p", "w")} WHERE w.id=? '
+            'AND r.id NOT IN (SELECT record_id FROM record_holds)',
             (record_id,),
         ).fetchall()
         decoded = [self._decode_or_hold(row) for row in rows]
@@ -1285,6 +1289,8 @@ class SqlcipherBackend:
         targets: dict[str, str],
         *,
         erasure_generation: int | None = None,
+        retained_successions=None,
+        admit: Callable[[_erasure.PreparedErasure], ErasurePermission] | None = None,
     ) -> ErasureCommitCounts:
         """Delete exact historical incarnations and indexed surviving refs.
 
@@ -1301,7 +1307,13 @@ class SqlcipherBackend:
         try:
             conn.execute('BEGIN IMMEDIATE')
             self._rebuild_reference_index_core(conn)
-            prepared = _erasure.prepare(conn, target_map)
+            prepared = _erasure.prepare(conn, target_map, retained_successions=retained_successions)
+            if admit is not None:
+                permission = admit(prepared)
+                erasure_generation = permission.generation
+            else:
+                permission = ErasurePermission(erasure_generation or 0, prepared.successions)
+            prepared = replace(prepared, admitted_successions=tuple(permission.routes_for(prepared.targets).items()))
             counts = _erasure.apply(conn, prepared, erasure_generation=erasure_generation)
             conn.commit()
             return counts
@@ -1656,7 +1668,7 @@ class SqlcipherBackend:
         timestamps. Unrelated history and already reverted operations stay out.
         """
         rows = self._connection().execute(
-            'SELECT e.payload FROM durable_reference_index r JOIN events e ON e.event_id=r.owner_id '
+            'SELECT DISTINCT e.payload FROM durable_reference_index r JOIN events e ON e.event_id=r.owner_id '
             "WHERE r.target_id=? AND r.owner_kind='event' AND e.event_type=? "
             "AND (e.record_id=? OR json_extract(e.payload, '$.metadata.winner_id')=?) "
             'AND e.rowid > (SELECT MAX(rowid) FROM events '
@@ -1797,29 +1809,36 @@ class SqlcipherBackend:
         except (KeyError, TypeError, ValueError, RecursionError) as exc:
             raise MemoryStoreIntegrityError(f'citation event {event_id!r} is unreadable') from exc
 
-    def replacement_kind(self, retired_id: str, winner_id: str, correction_id: str | None) -> str:
-        """The specific standing correction's label, even for a reused winner."""
+    def replacement_details(self, retired_id: str, winner_id: str, correction_id: str | None) -> dict:
+        """Distinguish a direct correction from a route preserved by erasure."""
         from daecore.memory.records.correction_occurrences import correction_mode
+        from daecore.memory.records.succession import erasure_succession
 
         row = self._connection().execute(
             "SELECT json_extract(payload, '$.metadata') FROM events "
             "WHERE record_id=? AND event_type='superseded' "
             "AND json_extract(payload, '$.metadata.correction_id')=? "
-            "AND json_extract(payload, '$.metadata.winner_id')=? LIMIT 1",
-            (retired_id, correction_id, winner_id),
+            'LIMIT 1',
+            (retired_id, correction_id),
         ).fetchone()
         if row is None:
             raise MemoryStoreIntegrityError('the standing replacement has no matching correction event')
-        return correction_mode(json.loads(row[0]))
+        metadata = json.loads(row[0])
+        route = erasure_succession(metadata)
+        if route is not None and route.target_id == winner_id:
+            return {'erasure': True}
+        if metadata.get('winner_id') != winner_id:
+            raise MemoryStoreIntegrityError('the standing replacement disagrees with its history')
+        return {'correction': correction_mode(metadata)}
 
     def predecessor_ids(self, record_id: str, *, after: str, limit: int, consent: dict) -> list[str]:
         """One visible page of a replacement's predecessors, before hydration."""
         from daecore.memory.policy import canonical_selection_sql
 
-        eligible, parameters = canonical_selection_sql(consent)
+        eligible, parameters = canonical_selection_sql(consent, alias='p')
         rows = self._connection().execute(
-            'SELECT p.id FROM records p JOIN record_queries r ON r.id=p.id '
-            f'WHERE p.superseded_by=? AND p.id>? AND {eligible} ORDER BY p.id LIMIT ?',
+            f'SELECT p.id FROM record_queries p JOIN record_queries w ON {succession_join_sql("p", "w")} '
+            f'WHERE w.id=? AND p.id>? AND {eligible} ORDER BY p.id LIMIT ?',
             (record_id, after, *parameters, limit),
         ).fetchall()
         return [str(row[0]) for row in rows]

@@ -6,7 +6,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from daecore.memory.records.contracts import memory_id
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
@@ -363,7 +362,7 @@ class ContextComposerTests:
 
         dead = make_record(
             "superseded",
-            superseded_by=memory_id("current replacement"),
+            successor=make_record("current replacement"),
         )
         hit = MemorySearchHit(record=dead, score=0.9, reasons=["stale"], memory_revision=ABSENT_REVISION)
         context = prepare_memory_context(types.SimpleNamespace(), "query", hits=[hit])

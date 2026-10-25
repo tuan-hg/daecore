@@ -579,7 +579,7 @@ a retry may help, and for a root or cursor an `action` saying what to do.
     },
     "history": {
       "default": false,
-      "description": "Also reach retired memories and archived documents, and follow corrections (`replaced_by`, labeled replace or merge).",
+      "description": "Also reach noncurrent memories and archived documents, and follow replacement links (`replaced_by`). Each replacement link states how it was formed.",
       "type": "boolean"
     },
     "mentions": {

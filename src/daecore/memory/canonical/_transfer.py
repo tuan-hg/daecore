@@ -15,7 +15,7 @@ from daecore.memory.canonical.query_projection import (
     padded_time_sql,
 )
 from daecore.memory.canonical.reference_cleanup import (
-    record_reference_rows,
+    indexed_reference_rows,
 )
 from daecore.memory.records.schema import (
     MemoryEvent,
@@ -126,7 +126,7 @@ def publish(conn, members, *, erasure_generation):
                 conn,
                 owner_kind='record',
                 owner_id=item.id,
-                references=record_reference_rows(payload),
+                references=indexed_reference_rows(payload),
             )
             _rows.enqueue_projection(
                 conn, item.id, 'upsert' if item.is_current else 'delete',

@@ -37,6 +37,7 @@ from daecore.memory.records.metadata import (
     validate_annotation_change_metadata,
     validate_annotation_event_metadata,
 )
+from daecore.memory.records.succession import SuccessionEndpoint
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
 from daecore.time_utils import (
     format_time,
@@ -46,7 +47,7 @@ from daecore.time_utils import (
 # Independent payload-validator revision for record-hold revalidation. Schema
 # and validator semantics move separately: a validator-only fix must still
 # cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 13
+MEMORY_RECORD_VALIDATOR_REVISION = 14
 
 
 def _require_current_payload_schema(
@@ -173,6 +174,7 @@ class MemoryRecord:
     linked_memory_ids: list[str] = field(default_factory=list)
     evidence: dict[str, Any] = field(default_factory=dict)
     superseded_by: str | None = None
+    succession: SuccessionEndpoint | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
     invalid_at: datetime | None = None
     # The exact correction currently closing this record. Dates and repeated
@@ -302,6 +304,7 @@ class MemoryRecord:
             'linked_memory_ids': list(self.linked_memory_ids),
             'evidence': dict(self.evidence),
             'superseded_by': self.superseded_by,
+            'succession': self.succession.to_dict() if self.succession is not None else None,
             'metadata': dict(self.metadata),
             'invalid_at': format_time(self.invalid_at) if self.invalid_at else None,
             'closed_by': self.closed_by,
@@ -330,6 +333,8 @@ class MemoryRecord:
         schema_version = _require_current_payload_schema(data, kind='record')
         if 'closed_by' not in data:
             raise ValueError('memory record payload is missing closed_by')
+        if 'succession' not in data:
+            raise ValueError('memory record payload is missing succession')
         closed_by = data['closed_by']
         if closed_by is not None and not data.get('invalid_at'):
             raise ValueError('a closed_by correction requires its recorded retirement time')
@@ -344,6 +349,8 @@ class MemoryRecord:
             linked_memory_ids=list(data.get('linked_memory_ids') or []),
             evidence=dict(data.get('evidence') or {}),
             superseded_by=data.get('superseded_by'),
+            succession=(SuccessionEndpoint.from_dict(data['succession'])
+                        if data['succession'] is not None else None),
             metadata=dict(data.get('metadata') or {}),
             invalid_at=parse_time(data.get('invalid_at')) if data.get('invalid_at') else None,
             closed_by=closed_by,
@@ -400,6 +407,9 @@ class MemoryEvent:
             kind='event',
         )
         self.event_type = MemoryEventType(self.event_type)
+        from daecore.memory.records.correction_occurrences import reopening_instance
+
+        reopening_instance(self)
         if self.event_type in ASSERTION_EVENT_TYPES:
             assertion_credit(self.metadata)
         require_canonical_kind(

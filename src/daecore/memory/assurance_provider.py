@@ -38,6 +38,15 @@ class MemoryInspection:
     reference_index_faults: int = 0
 
 
+def _missing_superseders(connection) -> int:
+    from daecore.memory.canonical.query_projection import succession_join_sql
+
+    return int(connection.execute(
+        f'SELECT COUNT(*) FROM record_queries r LEFT JOIN record_queries successor ON {succession_join_sql("r", "successor")} '
+        'WHERE r.superseded_by IS NOT NULL AND r.successor_unavailable=0 AND successor.id IS NULL',
+    ).fetchone()[0])
+
+
 def inspect_memory_connection(
     connection: Any,
     *,
@@ -260,32 +269,25 @@ def inspect_memory_connection(
             "WHERE d.response_id IS NULL"
         ).fetchone()[0]
     )
-    missing_superseders = int(
-        connection.execute(
-            "SELECT COUNT(*) FROM records r "
-            "LEFT JOIN records successor ON successor.id=r.superseded_by "
-            "WHERE r.superseded_by IS NOT NULL AND successor.id IS NULL"
-        ).fetchone()[0]
-    )
+    missing_superseders = _missing_superseders(connection)
     from daecore.memory.canonical.reference_cleanup import (
-        event_reference_rows,
-        record_reference_rows,
+        indexed_reference_rows,
     )
 
     expected_reference_rows = {
-        ('record', record.id, owner, target_id)
+        ('record', record.id, owner, target_id, incarnation)
         for record in records.values()
-        for owner, target_id in record_reference_rows(record.to_dict())
+        for owner, target_id, incarnation in indexed_reference_rows(record.to_dict())
     }
     expected_reference_rows.update({
-        ('event', event.event_id, owner, target_id)
+        ('event', event.event_id, owner, target_id, incarnation)
         for _rowid, event in parsed_events
-        for owner, target_id in event_reference_rows(event.to_dict())
+        for owner, target_id, incarnation in indexed_reference_rows(event.to_dict(), event=True)
     })
     actual_reference_rows = {
-        (str(row['owner_kind']), str(row['owner_id']), str(row['owner']), str(row['target_id']))
+        (str(row['owner_kind']), str(row['owner_id']), str(row['owner']), str(row['target_id']), str(row['target_incarnation_id']))
         for row in connection.execute(
-            'SELECT owner_kind, owner_id, owner, target_id '
+            'SELECT owner_kind, owner_id, owner, target_id, target_incarnation_id '
             'FROM durable_reference_index'
         )
     }
@@ -352,13 +354,7 @@ def inspect_memory_lifecycle(home: Path, master_key: bytes) -> MemoryInspection:
     from daecore.security.key_material import derive_memory_key
 
     with open_store_snapshot(store_dir / 'store.enc', derive_memory_key(bytes(master_key))) as connection:
-        missing_superseders = int(
-            connection.execute(
-                "SELECT COUNT(*) FROM records r "
-                "LEFT JOIN records successor ON successor.id=r.superseded_by "
-                "WHERE r.superseded_by IS NOT NULL AND successor.id IS NULL"
-            ).fetchone()[0]
-        )
+        missing_superseders = _missing_superseders(connection)
         return MemoryInspection(
             present=True,
             record_count=int(connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]),

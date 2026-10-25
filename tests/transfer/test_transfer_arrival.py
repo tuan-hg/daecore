@@ -208,6 +208,7 @@ def test_clock_admission_ignores_memory_already_refused_by_destination_erasure(h
 @pytest.mark.parametrize('ahead,refused', [(timedelta(hours=2), False), (timedelta(days=30), True)])
 def test_transfer_clock_admission_includes_a_retained_retirement_date(homes, ahead, refused):
     from daecore.config import load_config
+    from daecore.memory.records.succession import TERMINAL_SUCCESSION
     from daecore.memory.store import MemoryStore
     from tests._helpers.memory_state import set_exact_record_state
 
@@ -215,6 +216,7 @@ def test_transfer_clock_admission_includes_a_retained_retirement_date(homes, ahe
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         record = store.get(seeded['owned_ids'][0])
         record.invalid_at = utc_now() + ahead
+        record.succession = TERMINAL_SUCCESSION
         set_exact_record_state(store, [record])
     payload = record.to_dict()
     homes.prepare_destination()
