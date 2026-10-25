@@ -8,6 +8,21 @@ from daecore.private_files import create_private_directory
 from daecore.tree_copy import copy_private_file, copy_private_tree, remove_control_tree
 
 
+def test_copy_tree_exclusions_match_exact_relative_paths_at_each_depth(tmp_path):
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    (source / 'nested/cache').mkdir(parents=True)
+    (source / 'control').write_bytes(b'root control')
+    (source / 'nested/control').write_bytes(b'nested data with the same name')
+    (source / 'nested/cache/bytecode').write_bytes(b'disposable')
+    create_private_directory(target)
+    (target / 'control').write_bytes(b'destination control')
+    copy_private_tree(source, target, excluded=frozenset({'control', 'nested/cache'}))
+    assert (target / 'control').read_bytes() == b'destination control'
+    assert (target / 'nested/control').read_bytes() == b'nested data with the same name'
+    assert not (target / 'nested/cache').exists()
+    assert (source / 'nested/cache/bytecode').read_bytes() == b'disposable'
+
+
 def _alias(path, target):
     if os.name == 'nt':
         import _winapi

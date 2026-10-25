@@ -12,6 +12,38 @@ class SnapshotError(RuntimeError):
     pass
 
 
+def test_verified_copy_binds_original_and_destination_file_identities(tmp_path):
+    from daecore.operations.rollback_snapshot import verify_tree_copy
+    from daecore.tree_copy import copy_private_tree
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    target.mkdir()
+    (source / 'record').write_bytes(b'original bytes')
+    copy_private_tree(source, target)
+    proof = verify_tree_copy(source, target)
+    before = (source / 'record').stat()
+    expected = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+    after = (target / 'record').stat()
+    assert proof.copied_identity('record', expected) == (
+        after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+    (target / 'record').write_bytes(b'changed bytes')
+    with pytest.raises(RuntimeError, match='changed after verification'):
+        proof.copied_identity('record', expected)
+
+
+def test_copy_proof_refuses_equal_sized_changed_content(tmp_path):
+    from daecore.operations.rollback_snapshot import verify_tree_copy
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    target.mkdir()
+    (source / 'record').write_bytes(b'original')
+    (target / 'record').write_bytes(b'changed!')
+    with pytest.raises(RuntimeError, match='does not match'):
+        verify_tree_copy(source, target)
+
+
 def test_release_preserves_an_active_reader_and_finishes_after_it_drains(tmp_path):
     family = RollbackSnapshotFamily('restore', 'test-restore', SnapshotError)
     journal_id = 'a' * 32

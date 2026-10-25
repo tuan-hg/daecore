@@ -518,6 +518,7 @@ class OfflineMaintenanceFence:
     def prepare_completion(self, *, timeout_sec: float = 10.0) -> None:
         """Reserve the completion record before any operation mutation."""
         from daecore.assurance.access import resolve_assurance_home
+        from daecore.operations.recovery import recovery_work_home
 
         if self._completion is not None:
             return
@@ -525,6 +526,7 @@ class OfflineMaintenanceFence:
         if recovery_work_releaser(manifest.operation_type, manifest.operation_journal_kind) is None:
             return
         home = resolve_assurance_home(config_override=self.config)
+        home = recovery_work_home(manifest.operation_type, manifest.operation_journal_kind, home)
         area = WorkArea.for_publication(home, maintenance_manifest_path())
         path = area.root / f'{MAINTENANCE_RELEASE_KIND}-{manifest.operation_id}'
         context = (area.open(path, timeout=timeout_sec) if file_probe.path_exists(path, follow_symlinks=False) else area.allocate(

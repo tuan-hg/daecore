@@ -45,6 +45,7 @@ DYNAMIC_IMPORT_SITES: dict[tuple[str, str], str | None] = {
     ('daecore.operations.recovery', '_adapter_for'): 'recovery_adapters',
     ('daecore.operations.recovery', 'operation_recovery_config'): 'recovery_adapters',
     ('daecore.operations.recovery', 'recovery_work_releaser'): 'recovery_adapters',
+    ('daecore.operations.recovery', 'recovery_work_home'): 'recovery_adapters',
     ('daecore.cli.handlers', 'LazyHandler.__call__'): 'cli_lazy_handlers',
     ('daecore.setup.render', 'source_tree_project_location'): None,
 }

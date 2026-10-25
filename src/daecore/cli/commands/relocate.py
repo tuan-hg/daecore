@@ -115,8 +115,8 @@ def cmd_relocate_home(args) -> int:
             term.fix_hint("daecore status", stream=sys.stderr)
             term.step(
                 "info",
-                "If recovery refuses the interrupted relocation, restore the "
-                "pre-move backup (<home>.backup-<timestamp>) and rerun",
+                "If recovery is blocked, preserve both homes and their "
+                "recovery evidence; the original home is the retained recovery copy",
                 stream=sys.stderr,
             )
         return exit_codes.OK if result.successful else exit_codes.FAILED

@@ -50,6 +50,7 @@ LAYERS = {
             'daecore.daemon.version_policy',
         ),
         'custody': (
+            'daecore.daemon.relocation_copy',
             'daecore.daemon.maintenance',
             'daecore.daemon.runtime',
             'daecore.daemon.uninstall_transaction',

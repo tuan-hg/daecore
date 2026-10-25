@@ -17,10 +17,8 @@ from daecore.operations.recovery_contracts import (
 # The mapping selects domain-owned adapters without importing their heavy modules
 # until an interrupted operation actually needs recovery. Snapshot-owning
 # operations bind a bespoke rollback adapter.
-# `home-relocation-v1` freezes identity under a synthetic relocation config, so
-# Automatic recovery reconstructs that config from the still-unmoved
-# DAECORE_HOME before adjudicating; the adapter restores the journal-bound
-# pre-move backup (`<home>.backup-<ts>` with its retired marker).
+# Home relocation freezes identity under a synthetic config. Its external
+# operation record locates the unchanged source before recovery adjudicates.
 _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
     (
         'daecore.internal.runtime.update',
@@ -32,7 +30,7 @@ _ADAPTER_SPECS: dict[tuple[str, str], tuple[str, str]] = {
     ): ("daecore.backup.core", "STORE_RESTORE_RECOVERY_ADAPTER"),
     (
         "daecore.cli.store.relocate.apply",
-        "home-relocation-v1",
+        "home-relocation-v2",
     ): ("daecore.daemon.relocation_recovery", "HOME_RELOCATION_RECOVERY_ADAPTER"),
     (
         "daecore.internal.continuity.transfer.publication",
@@ -139,6 +137,16 @@ def recovery_work_releaser(operation_type: str, journal_kind: str):
     return getattr(adapter, 'release_verified_work', None)
 
 
+def recovery_work_home(operation_type: str, journal_kind: str, home):
+    """Let a movable-home owner keep completion proof outside that home."""
+    spec = _ADAPTER_SPECS.get((operation_type, journal_kind))
+    if spec is None:
+        return home
+    adapter = getattr(importlib.import_module(spec[0]), spec[1])
+    owner = getattr(adapter, 'completion_work_home', None)
+    return owner() if owner is not None else home
+
+
 def _reinspect_exact_plan(
     config: Any,
     plan: OperationRecoveryPlan,
@@ -219,5 +227,6 @@ __all__ = [
     "operation_recovery_config",
     "operation_requires_journal_recovery",
     "recovery_work_releaser",
+    "recovery_work_home",
     "verify_operation_recovery",
 ]

@@ -6,19 +6,24 @@ then verifies the destination, activates it, reopens and restores service.
 """
 from __future__ import annotations
 
-import json
 import os
-import subprocess
-import sys
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import exception_text, file_probe, home_activation, runtime_use
+from daecore import exception_text, file_probe, home_activation
 from daecore.daemon import relocation_state
+from daecore.daemon.relocation_copy import (
+    apply_copy_changes,
+    bind_copy_changes,
+    bind_target_directory,
+    read_source_backup,
+    record_relocation_phase,
+    reserve_source_backup,
+    seal_source_backup,
+)
 from daecore.daemon.relocation_state import (
     RelocationResidual,
     RelocationStateError,
@@ -39,12 +44,11 @@ from daecore.home_activation import (
 )
 from daecore.paths import home as daecore_home
 from daecore.private_files import control_directory, create_private_directory
-from daecore.relay_support.environment import child_environment
 from daecore.storage import database
 from daecore.storage.database import invalidate_path
-from daecore.tree_copy import copy_private_tree, remove_control_tree
+from daecore.tree_copy import CopiedPathChange
 
-RELOCATE_SCHEMA_VERSION = 1
+RELOCATE_SCHEMA_VERSION = 2
 """Stable machine contract for `relocate`.
 
 Bumped only when an existing field changes meaning, name, type, or
@@ -170,6 +174,11 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             ),
         )
     try:
+        if read_source_backup(source) is not None:
+            return RelocatePlan(
+                source, target, False, 'source home is an inert relocation backup',
+                'Allow its recorded relocation recovery or cleanup to finish before using this path.',
+            )
         source_marker = read_relocation_marker(source)
     except RelocationStateError as exc:
         return RelocatePlan(
@@ -196,6 +205,16 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
     except (OSError, WorkError) as exc:
         return _work_refusal(source, target, exc)
     try:
+        from daecore.daemon.runtime import runtime_relocation_changes
+        from daecore.lifecycle_gate import lifecycle_state_dir
+        from daecore.relay_support.startup import validate_external_control_dir
+
+        validate_external_control_dir(lifecycle_state_dir(), (source, target))
+        runtime_relocation_changes(source, target)
+    except (OSError, RuntimeError, ValueError) as exc:
+        return RelocatePlan(source, target, False, f'relocation prerequisites are unavailable: {exc}',
+                            'Repair the named runtime or choose a target outside lifecycle control storage.')
+    try:
         residual = classify_relocation_residual(source, target)
     except RelocationStateError as exc:
         return RelocatePlan(
@@ -221,7 +240,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
                 f"--to {target}` with the corrected path."
             ),
         )
-    activation = home_activation.plan_activation(target)
+    activation = home_activation.plan_relocation_activation(source, target)
     if activation.blocked:
         return RelocatePlan(
             source=source,
@@ -264,125 +283,12 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
 
 
 def restart_daemon(target: Path) -> bool:
-    """Spawn a detached MCP launcher with DAECORE_HOME pinned to ``target``.
+    """Use the shared selected-runtime spawn and readiness owner."""
+    from daecore.daemon.fence import restart_daemon as restart_current
 
-    Best-effort: returns True when spawn succeeded, False otherwise.
-    Tests monkeypatch this to avoid spawning a real process.
-    """
-    target = normalize_relocation_path(target)
-    from daecore.daemon.spawn_guard import (
-        daemon_spawn_refusal,
-        render_daemon_spawn_refusal,
-    )
-
-    refusal = daemon_spawn_refusal()
-    if refusal is not None:
-        render_daemon_spawn_refusal(refusal)
+    if not relocation_paths_equal(target, daecore_home()):
         return False
-
-    env = child_environment()
-    env["DAECORE_HOME"] = str(target)
-    from daecore.subprocesses import python_module_command
-
-    cmd = python_module_command('daecore.scripts.mcp_launcher')
-    kwargs: dict = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-        "close_fds": True,
-        "env": env,
-    }
-    if os.name == "nt":
-        # Console redirector failures go to stderr, never a GUI error dialog.
-        if Path(sys.executable).name.lower() == 'pythonw.exe':
-            cmd[0] = str(Path(sys.executable).with_name('python.exe'))
-        kwargs["creationflags"] = (
-            subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
-            | subprocess.CREATE_NEW_PROCESS_GROUP
-        )
-    else:
-        kwargs["start_new_session"] = True
-    try:
-        runtime_use.runtime_popen(cmd, **kwargs)
-        return True
-    except (OSError, subprocess.SubprocessError):
-        return False
-
-
-def _backup_path(source: Path) -> Path:
-    """Return ``<source>.backup-<ts>`` next to ``source``."""
-    ts = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
-    return source.parent / f"{source.name}.backup-{ts}"
-
-
-def _same_filesystem(source: Path, target_parent: Path) -> bool:
-    """Return whether a directory rename can stay on one filesystem."""
-    try:
-        return source.stat().st_dev == target_parent.stat().st_dev
-    except OSError:
-        return False
-
-
-def _atomic_write_text(path: Path, text: str) -> None:
-    """Write ``text`` to ``path`` via temp-file + fsync + os.replace.
-
-    A crash mid-write leaves only the (unreferenced) temp file behind —
-    ``path`` itself is either absent or the fully-written content, never
-    a torn partial write.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-    try:
-        with tmp.open("w", encoding="utf-8") as fh:
-            fh.write(text)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def _write_retired_marker(
-    backup: Path,
-    source: Path,
-    *,
-    journal_id: str | None = None,
-    target: Path | None = None,
-    activation: ActivationPlan | None = None,
-) -> Path:
-    """Publish the inert-backup marker.
-
-    Called against a freshly-created, still-empty ``backup`` directory —
-    the marker is published atomically (temp file + fsync + os.replace)
-    so a crash at any point during this write leaves ``backup`` either
-    absent or already carrying a fully-formed marker. Combined with the
-    retire-then-copy ordering in ``relocate_home``, the backup can never
-    be observed as an active-looking duplicate store missing its marker.
-
-    A fenced relocation records its maintenance journal id and target so
-    a crashed move's backup is bindable to the exact operation that made
-    it — the anchor for restoring the source home.
-    """
-    marker = backup / "daecore.retired.json"
-    payload = {
-        "retired": True,
-        "reason": "relocate-backup",
-        "source": str(normalize_relocation_path(source)),
-        "retired_at": datetime.utcnow().isoformat(timespec="seconds") + "Z",
-    }
-    if journal_id is not None:
-        payload["journal_id"] = journal_id
-    if target is not None:
-        payload["target"] = str(normalize_relocation_path(target))
-    if activation is not None:
-        payload['activation'] = home_activation.activation_plan_payload(activation)
-    encoded = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-    if len(encoded.encode('utf-8')) > relocation_state.RELOCATION_BACKUP_METADATA_MAX_BYTES:
-        raise RelocationStateError('relocation activation backup exceeds its metadata budget; source and profiles are unchanged')
-    with control_directory(backup, private=True):
-        _atomic_write_text(marker, encoded)
-    invalidate_path(backup)
-    return marker
+    return restart_current()
 
 
 def move_home_payload(
@@ -449,31 +355,22 @@ def move_home_payload(
             source, target, False, False, refusal.reason, plan=refusal,
         )
 
-    with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
-        # Step 2: backup source. The backup dir is made inert from its FIRST
-        # byte — create it and publish the retired marker BEFORE any source
-        # content is copied in, so a crash mid-copy always leaves a
-        # marker-present (inert) backup rather than an active-looking
-        # duplicate store. Private, exclusive creation refuses collisions before
-        # publication. Payload entries are copied without following destination
-        # aliases; the rollback copy survives failure.
-        backup: Path | None = None
-        if plan.activation is not None or (file_probe.path_exists(source) and any(source.iterdir())):
-            backup = _backup_path(source)
-            create_private_directory(backup)
-            _write_retired_marker(
-                backup,
-                source,
-                journal_id=journal_id,
-                target=plan.target,
-                activation=plan.activation,
-            )
-            copy_private_tree(source, backup)
+    from daecore.daemon.runtime import (
+        relocation_runtimes,
+        runtime_copy_exclusions,
+        runtime_relocation_changes,
+    )
+    from daecore.inference.model.cache import apply_runtime_lease_copies, plan_runtime_lease_copies
+    from daecore.operations.rollback_snapshot import verify_tree_copy
+    from daecore.storage.index.diagnostics import copied_diagnostic_changes
 
-        # Step 3: enter the mutation boundary, then discard only a residual whose
-        # exact sealed marker still matches the plan. Planning itself is read-only.
+    move_journal_id = journal_id or uuid.uuid4().hex
+    runtimes = relocation_runtimes(source)
+    with control_directory(source.parent, trusted=True), control_directory(target.parent, create=True, trusted=True):
+        reserve_source_backup(source, target, journal_id=move_journal_id, activation=plan.activation)
         if before_move is not None:
             before_move()
+        seal_source_backup(source, journal_id=move_journal_id)
         target.parent.mkdir(parents=True, exist_ok=True)
         if plan.residual is not None:
             relocation_state.remove_relocation_residual(
@@ -486,36 +383,30 @@ def move_home_payload(
             # the verified staging directory can be renamed atomically into place.
             target.rmdir()
 
-        move_journal_id = journal_id or uuid.uuid4().hex
         staging = relocation_staging_path(target)
-        same_filesystem = _same_filesystem(source, target.parent)
-        if same_filesystem:
-            publish_relocation_marker(
-                source,
-                source=source,
-                target=target,
-                journal_id=move_journal_id,
-                state="copying",
-                payload_sha256=None,
-                reason="relocate-staging",
-            )
-            os.replace(source, staging)
-            staged_payload_sha256 = payload_tree_sha256(staging)
-        else:
-            create_private_directory(staging)
-            publish_relocation_marker(
-                staging,
-                source=source,
-                target=target,
-                journal_id=move_journal_id,
-                state="copying",
-                payload_sha256=None,
-            )
-            source_payload_sha256 = payload_tree_sha256(source)
-            relocation_state.copy_relocation_payload(source, staging)
-            staged_payload_sha256 = payload_tree_sha256(staging)
-            if staged_payload_sha256 != source_payload_sha256:
-                raise RelocationStateError("relocation staging payload does not match the source")
+        create_private_directory(staging)
+        bind_target_directory(source, staging)
+        publish_relocation_marker(
+            staging, source=source, target=target, journal_id=move_journal_id,
+            state='copying', payload_sha256=None,
+        )
+        excluded = runtime_copy_exclusions(source)
+        relocation_state.copy_relocation_payload(source, staging, excluded=excluded)
+        copied = verify_tree_copy(source, staging, excluded=(
+            relocation_state.RELOCATION_CONTROL_PATHS | excluded | runtime_copy_exclusions(source)))
+        leases = plan_runtime_lease_copies(copied, target, runtimes)
+        changes = list(runtime_relocation_changes(source, target))
+        external = []
+        for lease in leases:
+            path = Path(lease['path'])
+            if path.is_relative_to(source):
+                changes.append(CopiedPathChange(path.relative_to(source).as_posix(), contents=lease['body'].encode('utf-8')))
+            else:
+                external.append(lease)
+        changes.extend(copied_diagnostic_changes(source / 'index.db', copied))
+        bind_copy_changes(source, changes, external_leases=external)
+        apply_copy_changes(copied, changes)
+        staged_payload_sha256 = payload_tree_sha256(staging)
         publish_relocation_marker(
             staging,
             source=source,
@@ -526,10 +417,8 @@ def move_home_payload(
         )
         os.replace(staging, target)
 
-        # The promoted target remains inert while the source is removed. Only the
-        # sealed receipt plus final marker removal activates the new home.
-        if file_probe.path_exists(source):
-            remove_control_tree(source)
+        # Existing interpreters keep the unchanged source files through exit.
+        # The target becomes usable only after its own sealed publication.
         receipt = publish_final_receipt(
             target,
             source=source,
@@ -543,18 +432,21 @@ def move_home_payload(
         marker = target / "relocation.json"
         if not file_probe.path_is_file(marker) or receipt != read_final_receipt(target):
             raise RelocationStateError("relocation receipt was not durably activated")
+        if external:
+            apply_runtime_lease_copies(external, target=target)
+        record_relocation_phase(source, journal_id=move_journal_id, phase='copied')
 
         # Persisting the home authority belongs to the fenced coordinator, after
         # the relocated identity verifies. This low-level primitive only records
         # the intent in the receipt.
-        detail = f"moved {source} → {target}; backup at {backup}; DAECORE_HOME={target}"
+        detail = f"copied and verified {target}; source retained as the recovery copy at {source}"
         return RelocateResult(
             source=source,
             target=target,
             moved=True,
             dry_run=False,
             detail=detail,
-            backup=backup,
+            backup=source,
             marker=marker,
             plan=plan,
         )
@@ -597,7 +489,7 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
         fence = enter_offline_maintenance(
             _relocation_identity_config(source),
             operation_context=operation,
-            operation_journal_kind="home-relocation-v1",
+            operation_journal_kind="home-relocation-v2",
             operation_journal_id=journal_id,
         )
         with fence:
@@ -612,6 +504,7 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                     (Authority.CONFIGURATION, Effect.REPLACE),
                     (Authority.CANONICAL_STORE, Effect.REPLACE),
                     (Authority.INDEX_GENERATION, Effect.REPLACE),
+                    (Authority.RUNTIME, Effect.MUTATE),
                     (Authority.HOST_INTEGRATION, Effect.MUTATE),
                     (Authority.RECOVERY_ARTIFACT, Effect.MUTATE),
                 ):
@@ -653,8 +546,18 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
             # Rebind this coordinator before verification or event emission.
             # Otherwise a post-move log write recreates the retired source home.
             os.environ["DAECORE_HOME"] = str(target)
+            if result.plan is not None and result.plan.activation is not None:
+                home_activation.bind_process_home(result.plan.activation)
             fence.daemon_was_running = False
             fence.config = _relocation_identity_config(target)
+            from daecore.daemon.update import validate_runtime_candidate
+            from daecore.relay_support.identity import select_runtime
+
+            selected = select_runtime(target)
+            if selected.target is not None:
+                validate_runtime_candidate(selected.target)
+            elif selected.managed:
+                raise RelocationStateError(f'the copied runtime cannot be selected: {selected.refusal()}')
             # Activation is the second half of the same approved plan. It
             # revalidates its own predecessor immediately before writing, so an
             # authority someone else changed after approval refuses instead of
@@ -667,7 +570,7 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                 "operation_type": operation_type,
                 "journal_id": journal_id,
                 "outcome": "home-relocated",
-                "backup_created": result.backup is not None,
+                "source_preimage_retained": result.backup is not None,
                 "superseded_relocation_journal_id": result.superseded_journal_id,
                 "activation_target": str(target),
             }
@@ -702,6 +605,7 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
                             "closed until the sealed relocation recovery runs."
                         ),
                     )
+            record_relocation_phase(source, journal_id=journal_id, phase='activated')
             try:
                 fence.reopen()
             except BaseException as exc:

@@ -15,8 +15,10 @@ import contextlib
 import hashlib
 import json
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from daecore import file_probe
@@ -32,6 +34,68 @@ class TreeSnapshotEntry:
     symlink_target: str | None = None
 
 
+@dataclass(frozen=True)
+class VerifiedTreeCopy:
+    """Equal tree contents plus the physical files observed during verification."""
+
+    source: Path
+    destination: Path
+    source_stamps: MappingProxyType
+    destination_stamps: MappingProxyType
+
+    def copied_identity(self, relative_path: str, expected: tuple[int, ...] | None = None) -> tuple[int, int, int, int]:
+        before = self.source_stamps.get(relative_path)
+        after = self.destination_stamps.get(relative_path)
+        if before is None or after is None or (expected is not None and before != expected):
+            raise RuntimeError(f'copied ownership does not match the verified source: {relative_path}')
+        for root, observed in ((self.source, before), (self.destination, after)):
+            info = (root / relative_path).lstat()
+            current = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+            if current != observed or not stat.S_ISREG(info.st_mode):
+                raise RuntimeError(f'copied file changed after verification: {relative_path}')
+        return after
+
+
+def _copy_stamps(root: Path, excluded: frozenset[str]) -> dict[str, tuple[int, int, int, int]]:
+    if file_probe.path_is_symlink(root) or file_probe.path_is_junction(root) or not file_probe.path_is_dir(root):
+        raise RuntimeError('copied tree root is not a physical directory')
+    result = {}
+
+    def walk(directory: Path) -> None:
+        with os.scandir(directory) as children:
+            for child in children:
+                path = Path(child.path)
+                relative = path.relative_to(root).as_posix()
+                if relative in excluded:
+                    continue
+                info = path.lstat()
+                if stat.S_ISDIR(info.st_mode):
+                    if getattr(info, 'st_file_attributes', 0) & 0x400:
+                        raise RuntimeError(f'copied tree contains a directory junction: {relative}')
+                    walk(path)
+                elif stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                    result[relative] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+                else:
+                    raise RuntimeError(f'copied tree contains an unsupported path: {relative}')
+
+    walk(root)
+    return result
+
+
+def verify_tree_copy(source: Path, destination: Path, *, excluded: frozenset[str] = frozenset()) -> VerifiedTreeCopy:
+    """Verify independent copy contents before any owner rebinds file identity."""
+    source, destination = Path(source), Path(destination)
+    before = _copy_stamps(source, excluded)
+    copied = _copy_stamps(destination, excluded)
+    original_entries = tree_snapshot_entries(source, label='copy source', excluded_relative_paths=excluded, allow_empty=True)
+    copied_entries = tree_snapshot_entries(destination, label='copied payload', excluded_relative_paths=excluded, allow_empty=True)
+    if original_entries != copied_entries:
+        raise RuntimeError('copied payload does not match its source')
+    if before != _copy_stamps(source, excluded) or copied != _copy_stamps(destination, excluded):
+        raise RuntimeError('copied payload changed during verification')
+    return VerifiedTreeCopy(source, destination, MappingProxyType(before), MappingProxyType(copied))
+
+
 def tree_snapshot_entries(
     snapshot_root: Path,
     *,
@@ -42,7 +106,7 @@ def tree_snapshot_entries(
 ) -> tuple[TreeSnapshotEntry, ...]:
     """Describe a complete tree without following symlinks."""
     root = Path(snapshot_root)
-    if file_probe.path_is_symlink(root) or not file_probe.path_is_dir(root):
+    if file_probe.path_is_symlink(root) or file_probe.path_is_junction(root) or not file_probe.path_is_dir(root):
         raise error(f"{label} root is not a real directory")
 
     excluded: set[str] = set()
@@ -83,6 +147,8 @@ def tree_snapshot_entries(
                     raise error(f"{label} contains an unreadable symlink") from exc
                 entries.append(TreeSnapshotEntry(relative, "symlink", symlink_target=target))
             elif is_directory:
+                if getattr(child.stat(follow_symlinks=False), 'st_file_attributes', 0) & 0x400:
+                    raise error(f'{label} contains a directory junction: {relative}')
                 entries.append(TreeSnapshotEntry(relative, "directory"))
                 walk(path, relative_path)
             elif is_file:

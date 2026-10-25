@@ -155,16 +155,17 @@ class CacheCollectionReport:
         }
 
 
-def _cache_lock_path() -> Path:
-    return models_home() / ".model-cache.lock"
+def cache_lock_path(*, root: Path | None = None) -> Path:
+    """The mutable coordination record, distinct from model payload authority."""
+    return (models_home() if root is None else root) / '.model-cache.lock'
 
 
 @contextlib.contextmanager
 def _cache_guard(*, timeout: float | None = None):
     wait = _CACHE_LOCK_TIMEOUT if timeout is None else max(0.0, float(timeout))
-    timeout_message = f"model cache lock timed out: {_cache_lock_path()}"
+    timeout_message = f"model cache lock timed out: {cache_lock_path()}"
     with retry_exclusive(
-        _cache_lock_path(),
+        cache_lock_path(),
         _CACHE_THREAD_LOCK,
         timeout=wait,
         poll=_CACHE_LOCK_POLL,
@@ -610,6 +611,84 @@ def _publish_runtime_lease(subject: Path, rows: list[dict[str, str]]) -> Path:
     if not atomic_write_bytes(target, _canonical_bytes(payload)):
         raise RuntimeError(f'could not publish model runtime lease: {target}')
     return target
+
+
+def plan_runtime_lease_copies(copy, target: Path, runtimes: Iterable[Path]) -> tuple[dict, ...]:
+    """Describe new leases for copied runtimes without dropping their old users.
+
+    The relocation journal binds these exact new files before publication.
+    No existing destination lease is overwritten, including another owner's
+    record for a path that happens to be unused at this moment.
+    """
+    from daecore import runtime_use
+    from daecore.file_read import read_bounded_regular
+
+    source = copy.source
+    if not file_probe.path_exists(models_home() / 'leases'):
+        return ()
+    result = []
+    with _cache_guard():
+        for runtime in runtimes:
+            original = _lease_path(runtime)
+            if not file_probe.path_exists(original):
+                continue  # Missing ownership remains missing; relocation invents no readiness.
+            raw = read_bounded_regular(original, max_bytes=1024 * 1024)
+            parsed = _parse_lease(original, metadata=json.loads(raw))
+            if parsed is None or parsed[0] != runtime.resolve():
+                raise ModelCacheScanError(f'runtime model ownership is unreadable: {original}')
+            destination_runtime = target / runtime.relative_to(source)
+            staged = copy.destination / runtime.relative_to(source)
+            copy.copied_identity((runtime.relative_to(source) / runtime_use.RUNTIME_USE_RECORD).as_posix())
+            enrollment = runtime_use.runtime_use_record(staged)
+            destination = _lease_path(destination_runtime)
+            if file_probe.path_exists(destination, follow_symlinks=False):
+                raise ModelCacheScanError(f'the relocated runtime already has model ownership: {destination}')
+            material = _verify_self_seal(json.loads(raw))
+            body = _canonical_bytes(_self_seal({**material, 'runtime_path': str(destination_runtime.resolve())}))
+            result.append({'runtime': str(destination_runtime), 'path': str(destination),
+                           'body': body.decode('utf-8'), 'runtime_id': enrollment['id'],
+                           'runtime_identity': list(runtime_use.runtime_directory_identity(staged))})
+    return tuple(result)
+
+
+def apply_runtime_lease_copies(records: Iterable[dict], *, target: Path) -> None:
+    """Publish journal-bound external leases for exact copied runtime owners.
+
+    Rollback preserves these leases while the retained runtimes may be in use.
+    The runtime retirement owner eventually releases them under exclusive use.
+    """
+    from daecore import runtime_use
+    from daecore._atomic_file import publish_bytes
+    from daecore.file_read import read_bounded_regular
+
+    with _cache_guard():
+        planned = []
+        for record in records:
+            if not isinstance(record, dict) or set(record) != {'runtime', 'path', 'body', 'runtime_id', 'runtime_identity'}:
+                raise ModelCacheScanError('relocation model ownership record is invalid')
+            runtime, path = Path(record['runtime']), Path(record['path'])
+            if (runtime.parent != target / 'runtime' or not runtime.name.startswith('daecore-')
+                    or path != _lease_path(runtime)):
+                raise ModelCacheScanError('relocation model ownership is outside its exact owner')
+            enrollment = runtime_use.runtime_use_record(runtime)
+            if (list(runtime_use.runtime_directory_identity(runtime)) != record['runtime_identity']
+                    or enrollment is None or enrollment['id'] != record['runtime_id']):
+                raise ModelCacheScanError('the relocated runtime was replaced before model ownership publication')
+            raw = record['body'].encode('utf-8')
+            parsed = _parse_lease(path, metadata=json.loads(raw))
+            if parsed is None or parsed[0] != runtime.resolve():
+                raise ModelCacheScanError('relocation model ownership payload is invalid')
+            try:
+                current = read_bounded_regular(path, max_bytes=1024 * 1024)
+            except FileNotFoundError:
+                planned.append((path, raw))
+            else:
+                if current != raw:
+                    raise ModelCacheScanError(f'relocated model ownership changed: {path}')
+        for path, raw in planned:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not publish_bytes(path, raw, overwrite=False):
+                raise ModelCacheScanError(f'relocated model ownership was not published: {path}') from None
 
 
 def release_runtime_bundle_family(bundle: str, *, runtime_path: Path | str | None = None) -> bool:
@@ -1427,6 +1506,9 @@ def collect_model_cache(
 
 
 __all__ = [
+    "cache_lock_path",
+    "plan_runtime_lease_copies",
+    "apply_runtime_lease_copies",
     "CacheCollectionReport",
     "CacheInventory",
     "MODEL_CACHE_GRACE_SECONDS",

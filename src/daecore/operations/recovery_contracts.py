@@ -65,8 +65,22 @@ class OperationRecoveryPlan:
     artifact_sha256: str
     reason: str
     verification_mode: str = "preselected"
+    # Only home relocation may recover from the byte-identical runtime copy
+    # that it made. The adapter proves the copy; maintenance independently
+    # requires every other frozen identity field to remain exactly unchanged.
+    runtime_copy_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
+        if self.runtime_copy_fingerprint is not None:
+            fingerprint = self.runtime_copy_fingerprint
+            if (
+                (self.request.operation_type, self.request.journal_kind)
+                != ('daecore.cli.store.relocate.apply', 'home-relocation-v2')
+                or self.disposition != 'roll_back' or self.verification_mode != 'preselected'
+                or not isinstance(fingerprint, str) or len(fingerprint) != 32
+                or any(character not in '0123456789abcdef' for character in fingerprint)
+            ):
+                raise OperationRecoveryError('runtime-copy recovery is invalid or belongs to another operation')
         if self.disposition not in {"roll_forward", "roll_back"}:
             raise OperationRecoveryError("operation recovery disposition is invalid")
         expected_phase = (
@@ -122,6 +136,7 @@ class OperationRecoveryPlan:
             "artifact_sha256": self.artifact_sha256,
             "reason": self.reason,
             "verification_mode": self.verification_mode,
+            "runtime_copy_fingerprint": self.runtime_copy_fingerprint,
         }
 
     @property

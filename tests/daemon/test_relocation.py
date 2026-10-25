@@ -272,7 +272,8 @@ def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
     assert result.dry_run is False
 
     # Files relocated.
-    assert not source.exists()
+    assert source.is_dir()
+    assert (source / 'daecore.retired.json').is_file()
     assert (target / "memory" / "records.jsonl").exists()
 
     # Marker written.
@@ -289,19 +290,19 @@ def test_payload_move_preserves_files_backup_and_sealed_receipt(tmp_path):
 
     assert not relocation_staging_path(target).exists()
 
-    # Backup created next to original source.
+    # The original remains the independent backup, at its original path.
     assert result.backup is not None
     assert result.backup.exists()
-    assert result.backup.name.startswith("source-home.backup-")
+    assert result.backup == source
     assert (result.backup / "memory" / "records.jsonl").exists()
     retired = json.loads((result.backup / "daecore.retired.json").read_text(encoding="utf-8"))
     assert retired["retired"] is True
     assert retired["reason"] == "relocate-backup"
     assert retired["source"] == str(source)
-    assert retired["retired_at"].endswith("Z")
+    assert len(retired['journal_id']) == 32
 
 
-def test_same_filesystem_relocation_renames_source_into_staging(
+def test_relocation_keeps_both_physical_copies_independent(
     monkeypatch,
     tmp_path,
 ):
@@ -311,24 +312,25 @@ def test_same_filesystem_relocation_renames_source_into_staging(
     source.mkdir()
     (source / "records.jsonl").write_text('{"id":"m1"}\n', encoding="utf-8")
     target = tmp_path / "target-home"
-    monkeypatch.setattr(
-        relocation_state,
-        "copy_relocation_payload",
-        lambda *_args: pytest.fail("same-filesystem relocation must not copy staging"),
-    )
+    original_identity = (source / 'records.jsonl').stat().st_ino
+    original_body = (source / 'records.jsonl').read_bytes()
 
     result = relocation.move_home_payload(
         relocation.plan_relocate_home(source, target),
     )
 
     assert result.moved is True
-    assert not source.exists()
+    assert source.is_dir()
     assert (target / "records.jsonl").read_text(encoding="utf-8") == '{"id":"m1"}\n'
     assert result.backup is not None
     assert (result.backup / "records.jsonl").is_file()
+    assert (source / 'records.jsonl').stat().st_ino == original_identity
+    assert (target / 'records.jsonl').stat().st_ino != original_identity
+    (target / 'records.jsonl').write_bytes(b'new data')
+    assert (source / 'records.jsonl').read_bytes() == original_body
 
 
-def test_cross_filesystem_relocation_keeps_the_sealed_copy_path(
+def test_relocation_uses_one_verified_staging_copy(
     monkeypatch,
     tmp_path,
 ):
@@ -340,11 +342,9 @@ def test_cross_filesystem_relocation_keeps_the_sealed_copy_path(
     target = tmp_path / "target-home"
     copied: list[tuple[Path, Path]] = []
     real_copy = relocation_state.copy_relocation_payload
-    monkeypatch.setattr(relocation, "_same_filesystem", lambda *_args: False)
-
-    def observe_copy(copy_source: Path, staging: Path) -> None:
+    def observe_copy(copy_source: Path, staging: Path, **kwargs) -> None:
         copied.append((copy_source, staging))
-        real_copy(copy_source, staging)
+        real_copy(copy_source, staging, **kwargs)
 
     monkeypatch.setattr(relocation_state, "copy_relocation_payload", observe_copy)
 
@@ -358,7 +358,7 @@ def test_cross_filesystem_relocation_keeps_the_sealed_copy_path(
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX runtime executable permissions')
-def test_cross_filesystem_move_and_backup_keep_private_executables(tmp_path, monkeypatch):
+def test_move_keeps_original_modes_and_creates_private_executable_copies(tmp_path, monkeypatch):
     import stat
 
     from daecore.daemon import relocation
@@ -369,11 +369,10 @@ def test_cross_filesystem_move_and_backup_keep_private_executables(tmp_path, mon
     for name, mode in [('python', 0o755), ('settings', 0o644)]:
         (runtime / name).write_bytes(b'runtime payload')
         (runtime / name).chmod(mode)
-    monkeypatch.setattr(relocation, '_same_filesystem', lambda *_args: False)
     result = relocation.move_home_payload(relocation.plan_relocate_home(source, target))
     assert result.moved and result.backup is not None
-    for root in (target, result.backup):
-        for name, mode in [('python', 0o700), ('settings', 0o600)]:
+    for root, modes in ((target, (0o700, 0o600)), (source, (0o755, 0o644))):
+        for name, mode in zip(('python', 'settings'), modes, strict=True):
             path = root / 'runtime/bin' / name
             assert stat.S_IMODE(path.stat().st_mode) == mode
             assert path.read_bytes() == b'runtime payload'
@@ -592,6 +591,7 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     from daecore.relay_support import identity
     from daecore.storage.database import FsSafetyVerdict
 
+    real_probe = database.probe_path_safety
     source = tmp_path / "source-home"
     source.mkdir()
     (source / "operator-note.txt").write_text("preserve\n", encoding="utf-8")
@@ -623,7 +623,9 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     assert result.moved is True
     assert result.daemon_stopped is False
     assert result.daemon_restarted is False
-    assert not source.exists()
+    assert real_probe(source).rule == 'retired-marker'
+    assert result.backup == source
+    assert (source / 'operator-note.txt').read_text(encoding='utf-8') == 'preserve\n'
     assert (target / "operator-note.txt").read_text(encoding="utf-8") == "preserve\n"
     assert result.backup is not None
     assert result.backup.exists()
@@ -658,6 +660,7 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
         'apply_activation',
         lambda _plan: (_ for _ in ()).throw(ActivationError('profile refused')),
     )
+    original_body = (source / 'operator-note.txt').read_bytes()
 
     result = relocation.relocate_home(relocation.plan_relocate_home(source, target))
 
@@ -665,7 +668,8 @@ def test_activation_failure_keeps_the_physical_move_truth_and_arms_recovery(
     assert result.activated is False
     assert result.recovery_required is True
     assert result.successful is False
-    assert not source.exists()
+    assert (source / 'operator-note.txt').read_bytes() == original_body
+    assert (source / 'daecore.retired.json').is_file()
     assert (target / 'operator-note.txt').is_file()
     assert read_maintenance_intent() is not None
     assert read_maintenance_manifest() is not None
@@ -773,7 +777,8 @@ def test_reopen_failure_restores_activation_and_keeps_recovery_closed(
     with pytest.raises(RuntimeError, match='reopen failed after activation'):
         relocation.relocate_home(relocation.plan_relocate_home(source, target))
 
-    assert not source.exists()
+    assert database.probe_path_safety(source).rule == 'retired-marker'
+    assert (source / 'operator-note').read_bytes() == b'preserve'
     assert (target / 'operator-note').read_bytes() == b'preserve'
     assert [profile.read_bytes() for profile in profiles] == before
     assert home_activation.read_activation() is None
@@ -785,7 +790,8 @@ def test_reopen_failure_restores_activation_and_keeps_recovery_closed(
     recovered = attempt_automatic_maintenance_recovery(restart_daemon=False)
     assert recovered.recovered, recovered.reason
     assert os.environ['DAECORE_HOME'] == str(source)
-    assert not target.exists()
+    assert database.probe_path_safety(target).rule == 'retired-marker'
+    assert database.probe_path_safety(source).status == 'safe'
     assert (source / 'operator-note').read_bytes() == b'preserve'
     assert [profile.read_bytes() for profile in profiles] == before
     assert read_maintenance_manifest() is None
@@ -967,16 +973,15 @@ def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path)
     def crashing_copytree(_src, _dst, **_kwargs):
         raise OSError("simulated crash mid-copy")
 
-    monkeypatch.setattr(relocation, "copy_private_tree", crashing_copytree)
+    monkeypatch.setattr(relocation_state, "copy_relocation_payload", crashing_copytree)
+    original_body = (source / 'records.jsonl').read_bytes()
 
     with pytest.raises(OSError, match="simulated crash"):
         relocation.move_home_payload(
             relocation.plan_relocate_home(source, target),
         )
 
-    backups = list(tmp_path.glob("source-home.backup-*"))
-    assert len(backups) == 1
-    backup = backups[0]
+    backup = source
 
     # Marker is complete despite the content copy never finishing.
     marker = json.loads((backup / "daecore.retired.json").read_text(encoding="utf-8"))
@@ -987,9 +992,11 @@ def test_relocate_backup_survives_crash_mid_copy_as_inert(monkeypatch, tmp_path)
     assert verdict.status == "unsafe"
     assert verdict.rule == "retired-marker"
 
-    # The payload itself never made it in — proving the marker really was
-    # written BEFORE, not after, the (crashed) content copy.
-    assert not (backup / "records.jsonl").exists()
+    # The original is the backup and was never moved or recopied.
+    assert (backup / "records.jsonl").read_bytes() == original_body
+    staging = relocation_state.relocation_staging_path(target)
+    assert (staging / 'daecore.retired.json').is_file()
+    assert not (staging / 'records.jsonl').exists()
 
     # Source is untouched — the crash happened before the move step.
     assert source.exists()
@@ -1019,24 +1026,19 @@ def test_relocate_backup_with_corrupted_marker_refused_for_active_use(tmp_path):
         database.ensure_active_store_fs(backup)
 
 
-@pytest.mark.skipif(os.name != "nt", reason="console windows exist only on Windows")
-def test_relocation_restart_starts_its_launcher_without_a_window(monkeypatch, tmp_path):
-    import subprocess
-    import sys
+@pytest.mark.parametrize('ready', [False, True])
+def test_relocation_restart_uses_shared_spawn_and_readiness(monkeypatch, tmp_path, ready):
+    from daecore.daemon import process_control, relocation
+    from daecore.relay_support import identity
 
-    from daecore.daemon import relocation
-
-    launched: list[tuple[list[str], int]] = []
+    target = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(target))
     monkeypatch.setattr("daecore.daemon.spawn_guard.daemon_spawn_refusal", lambda: None)
-    monkeypatch.setattr(
-        subprocess,
-        "Popen",
-        lambda cmd, **kwargs: launched.append((cmd, kwargs.get("creationflags", 0))),
-    )
-
-    assert relocation.restart_daemon(tmp_path / "home") is True
-
-    [(cmd, flags)] = launched
-    assert flags & subprocess.CREATE_NO_WINDOW
-    assert not flags & subprocess.DETACHED_PROCESS
-    assert cmd[0] == str(Path(sys.executable).with_name('python.exe'))
+    monkeypatch.setattr(process_control, 'daemon_trusted', lambda *_a, **_kw: False)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_a: False)
+    launched = []
+    monkeypatch.setattr(process_control, 'spawn_and_wait', lambda *args: launched.append(args) or ready)
+    assert relocation.restart_daemon(target) is ready
+    assert len(launched) == 1
+    assert relocation.restart_daemon(tmp_path / 'another-home') is False
+    assert len(launched) == 1

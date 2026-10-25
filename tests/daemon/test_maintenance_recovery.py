@@ -50,6 +50,7 @@ from daecore.lifecycle_gate import (
 )
 from daecore.memory.canonical.store_schema import ENCRYPTED_SCHEMA_VERSION
 from daecore.operations.recovery_contracts import (
+    OperationRecoveryError,
     OperationRecoveryPlan,
     OperationRecoveryRequest,
 )
@@ -101,16 +102,17 @@ def _verification(seed: str = "b") -> MaintenanceVerification:
     )
 
 
-def _crashed_fence(*, phase: MaintenancePhase = MaintenancePhase.FENCED):
-    lease = _lease()
+def _crashed_fence(*, phase: MaintenancePhase = MaintenancePhase.FENCED,
+                   operation: str = _RESTORE_OPERATION, journal_kind: str = 'store-restore-v1'):
+    lease = _lease(operation)
     intent = begin_maintenance_intent(lease=lease)
     manifest = begin_maintenance_manifest(
         lease=lease,
         intent=intent,
-        operation_journal_kind="store-restore-v1",
+        operation_journal_kind=journal_kind,
         operation_journal_id=_RESTORE_JOURNAL,
         daemon_was_running=True,
-        operation_binding=policy_binding_for(_RESTORE_OPERATION),
+        operation_binding=policy_binding_for(operation),
     )
     manifest = transition_maintenance_manifest(
         lease=lease,
@@ -133,6 +135,46 @@ def _crashed_fence(*, phase: MaintenancePhase = MaintenancePhase.FENCED):
         )
     lease.release()
     return intent, manifest
+
+
+@pytest.mark.parametrize('changed', [None, 'store', 'projection', 'index', 'config'])
+def test_relocation_runtime_copy_can_change_only_execution_identity(isolated_control, monkeypatch, changed):
+    intent, manifest = _crashed_fence(phase=MaintenancePhase.CUTOVER,
+        operation='daecore.cli.store.relocate.apply', journal_kind='home-relocation-v2')
+    differences = {
+        None: {}, 'store': {'store_semantic_sha256': 'b' * 64},
+        'projection': {'projection_outbox_count': 3}, 'index': {'index_generation': 8},
+        'config': {'config_index_signature': 'b' * 16},
+    }[changed]
+    current = replace(manifest.frozen_identity, runtime_fingerprint='c' * 32, **differences)
+    monkeypatch.setattr(adjudication_module, 'capture_installation_identity', lambda _: current)
+
+    def inspect(_config, request):
+        return OperationRecoveryPlan(request=request, disposition='roll_back', resume_phase='rollback',
+            expected_identity_sha256=installation_identity_sha256(current), artifact_sha256='9' * 64,
+            reason='the relocation owner proved a byte-identical copied runtime', runtime_copy_fingerprint='c' * 32)
+
+    monkeypatch.setattr(adjudication_module, 'inspect_operation_recovery', inspect)
+    decision = adjudicate_maintenance_recovery(SimpleNamespace(), intent=intent)
+    if changed is None:
+        validate_recovery_decision(decision, intent=intent, manifest=manifest)
+    else:
+        with pytest.raises(MaintenanceRecoveryAdjudicationError, match='frozen identity'):
+            validate_recovery_decision(decision, intent=intent, manifest=manifest)
+
+
+def test_another_operation_cannot_claim_relocation_runtime_equivalence(isolated_control):
+    _intent, manifest = _crashed_fence(phase=MaintenancePhase.CUTOVER)
+    request = OperationRecoveryRequest(
+        operation_type=manifest.operation_type, journal_kind=manifest.operation_journal_kind,
+        journal_id=manifest.operation_journal_id, manifest_hash=manifest.manifest_hash,
+        manifest_phase=manifest.phase.value,
+        frozen_identity_sha256=installation_identity_sha256(manifest.frozen_identity),
+    )
+    with pytest.raises(OperationRecoveryError, match='another operation'):
+        OperationRecoveryPlan(request=request, disposition='roll_back', resume_phase='rollback',
+            expected_identity_sha256='b' * 64, artifact_sha256='9' * 64, reason='unsupported identity change',
+            runtime_copy_fingerprint='c' * 32)
 
 
 def _isolate_recovery_io(monkeypatch: pytest.MonkeyPatch) -> list[str]:

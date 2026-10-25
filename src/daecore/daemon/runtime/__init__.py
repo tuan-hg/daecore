@@ -51,6 +51,12 @@ from daecore.daemon.runtime._artifacts import (
     selected_relay_source,
     uninstall_hint,
 )
+from daecore.daemon.runtime._relocation import (
+    relocation_runtimes,
+    require_relocation_execution,
+    runtime_copy_exclusions,
+    runtime_relocation_changes,
+)
 from daecore.daemon.runtime._use import (
     enroll_runtime,
     prepare_runtime_candidate,
@@ -513,6 +519,10 @@ def _unlink_durably(path: Path) -> None:
 
 
 __all__ = [
+    "require_relocation_execution",
+    "relocation_runtimes",
+    "runtime_relocation_changes",
+    "runtime_copy_exclusions",
     "RuntimeState",
     "RuntimeHealth",
     "enroll_runtime",

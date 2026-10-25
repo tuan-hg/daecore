@@ -5,10 +5,38 @@ import os
 import shutil
 import stat
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.file_read import open_checked_regular
 from daecore.private_files import control_directory, create_private_directory, open_private
+
+
+@dataclass(frozen=True, slots=True)
+class CopiedPathChange:
+    """One owner's replacement inside a verified, unpublished tree copy.
+
+    No contents and no link means removal. The relocation coordinator binds
+    and publishes changes; producers only describe their own metadata.
+    """
+
+    relative_path: str
+    contents: bytes | None = None
+    symlink_target: str | None = None
+
+    def __post_init__(self) -> None:
+        path = Path(self.relative_path)
+        if (not self.relative_path or path.is_absolute() or path.drive
+                or path.as_posix() != self.relative_path or '..' in path.parts
+                or self.relative_path in {'.', '..'}):
+            raise ValueError('copied path change must name one normalized relative path')
+        if self.contents is not None and not isinstance(self.contents, bytes):
+            raise TypeError('copied file contents must be bytes')
+        if self.symlink_target is not None and (
+            self.contents is not None or not isinstance(self.symlink_target, str)
+            or not self.symlink_target or '\x00' in self.symlink_target
+        ):
+            raise ValueError('copied symlink change is invalid')
 
 
 @contextmanager
@@ -100,17 +128,20 @@ def copy_private_file(source: Path, target: Path) -> None:
 def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = frozenset()) -> None:
     """Populate an existing private root; every payload entry must be new.
 
-    The only existing entries permitted are explicitly excluded root metadata.
+    Exclusions name exact source-relative paths, including root metadata.
     Symlinks are copied as links; directory reparse points are refused. POSIX
     operations use held directory descriptors, Windows holds each physical
     parent against rename. A partial copy remains private for owner recovery.
     """
-    def walk(src: Path, dst: Path, src_fd: int | None, dst_fd: int | None, *, root: bool = False) -> None:
+    source, target = Path(source), Path(target)
+    excluded = frozenset(CopiedPathChange(value).relative_path for value in excluded)
+
+    def walk(src: Path, dst: Path, src_fd: int | None, dst_fd: int | None) -> None:
         with os.scandir(src_fd if src_fd is not None else src) as entries:
             for entry in entries:
-                if root and entry.name in excluded:
-                    continue
                 source_path, target_path = src / entry.name, dst / entry.name
+                if source_path.relative_to(source).as_posix() in excluded:
+                    continue
                 info = entry.stat(follow_symlinks=False)
                 if stat.S_ISLNK(info.st_mode):
                     link = os.readlink(source_path if src_fd is None else entry.name, dir_fd=src_fd)
@@ -131,7 +162,7 @@ def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = 
                     raise OSError(f'recovery tree contains an unsupported file: {source_path}')
 
     with control_directory(source) as source_fd, control_directory(target, private=True) as target_fd:
-        walk(source, target, source_fd, target_fd, root=True)
+        walk(source, target, source_fd, target_fd)
 
 
 def remove_control_tree(path: Path) -> None:

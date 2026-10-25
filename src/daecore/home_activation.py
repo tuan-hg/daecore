@@ -23,12 +23,16 @@ import base64
 import hashlib
 import os
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
+from os import environ
+from os.path import expandvars
 from pathlib import Path
 
 from daecore import file_probe
 
 ENV_VAR = 'DAECORE_HOME'
+MODELS_ENV_VAR = 'DAECORE_MODELS_HOME'
+ACTIVATION_SCHEMA_VERSION = 2
 
 _BLOCK_BEGIN = '# >>> daecore home >>>'
 _BLOCK_END = '# <<< daecore home <<<'
@@ -51,6 +55,16 @@ class ActivationPreimage:
 
 
 @dataclass(frozen=True)
+class ModelHomeActivation:
+    """An explicit model directory that moves with its containing home."""
+
+    predecessor: str | None
+    predecessor_kind: int | None
+    process_predecessor: str | None
+    intended: str
+
+
+@dataclass(frozen=True)
 class ActivationPlan:
     """What relocation intends to do to the persistent home authority."""
 
@@ -62,6 +76,7 @@ class ActivationPlan:
     detail: str
     preimages: tuple[ActivationPreimage, ...] = field(default=(), repr=False)
     predecessor_kind: int | None = None
+    model_home: ModelHomeActivation | None = None
 
     @property
     def blocked(self) -> bool:
@@ -73,11 +88,12 @@ def activation_plan_payload(plan: ActivationPlan) -> dict:
     if plan.blocked:
         raise ActivationError('a blocked activation plan cannot authorize recovery')
     return {
-        'version': 1,
+        'version': ACTIVATION_SCHEMA_VERSION,
         'platform': os.name,
         'predecessor': plan.predecessor,
         'predecessor_kind': plan.predecessor_kind,
         'intended': plan.intended,
+        'model_home': asdict(plan.model_home) if plan.model_home is not None else None,
         'profiles': [
             {
                 'path': str(item.path), 'existed': item.existed,
@@ -91,10 +107,10 @@ def activation_plan_payload(plan: ActivationPlan) -> dict:
 
 def activation_plan_from_payload(value: object, *, target: Path) -> ActivationPlan:
     """Read captured settings, confined to this user's actual activation paths."""
-    fields = {'version', 'platform', 'predecessor', 'predecessor_kind', 'intended', 'profiles'}
+    fields = {'version', 'platform', 'predecessor', 'predecessor_kind', 'intended', 'profiles', 'model_home'}
     if (
         not isinstance(value, dict) or set(value) != fields
-        or type(value['version']) is not int or value['version'] != 1
+        or type(value['version']) is not int or value['version'] != ACTIVATION_SCHEMA_VERSION
         or value['platform'] != os.name or value['intended'] != str(target)
         or not (value['predecessor'] is None or isinstance(value['predecessor'], str))
         or not isinstance(value['profiles'], list)
@@ -134,10 +150,29 @@ def activation_plan_from_payload(value: object, *, target: Path) -> ActivationPl
                 raise ActivationError('shell-profile activation preimage does not match its digest')
             captured.append(ActivationPreimage(Path(path), item['existed'], expected, body))
         preimages = tuple(captured)
+    model = value['model_home']
+    if model is not None:
+        if (not isinstance(model, dict)
+                or set(model) != {'predecessor', 'predecessor_kind', 'process_predecessor', 'intended'}
+                or any(model[key] is not None and not isinstance(model[key], str)
+                       for key in ('predecessor', 'process_predecessor'))
+                or not isinstance(model['intended'], str)
+                or not Path(model['intended']).is_absolute()
+                or not Path(model['intended']).is_relative_to(target)):
+            raise ActivationError('relocated model-home evidence is invalid')
+        kind = model['predecessor_kind']
+        if os.name == 'nt':
+            valid = kind is None if model['predecessor'] is None else type(kind) is int and kind in {winreg.REG_SZ, winreg.REG_EXPAND_SZ}
+        else:
+            valid = kind is None
+        if not valid:
+            raise ActivationError('relocated model-home setting type is invalid')
+        model = ModelHomeActivation(**model)
     return ActivationPlan(
         True, True, value['predecessor'], str(target), targets,
         'restore the relocation-owned original settings', preimages,
         predecessor_kind=value['predecessor_kind'],
+        model_home=model,
     )
 
 
@@ -150,37 +185,43 @@ def _windows_key():
     )
 
 
-def _owned_block_value(body: str, *, profile: Path) -> str | None:
+def _owned_block_values(body: str, *, profile: Path) -> dict[str, str]:
     lines = body.splitlines()
     begins = [index for index, line in enumerate(lines) if line.strip() == _BLOCK_BEGIN]
     ends = [index for index, line in enumerate(lines) if line.strip() == _BLOCK_END]
     if not begins and not ends:
-        return None
+        return {}
     if len(begins) != 1 or len(ends) != 1 or begins[0] >= ends[0]:
         raise ActivationError(
             f'the Daecore-owned home block in {profile} is malformed'
         )
     block = [line.strip() for line in lines[begins[0] + 1:ends[0]] if line.strip()]
-    if len(block) != 1:
+    if not 1 <= len(block) <= 2:
         raise ActivationError(
             f'the Daecore-owned home block in {profile} has unexpected content'
         )
-    try:
-        tokens = shlex.split(block[0], posix=True)
-    except ValueError as exc:
-        raise ActivationError(
-            f'the Daecore-owned home block in {profile} is not valid shell syntax'
-        ) from exc
-    prefix = f'{ENV_VAR}='
-    if len(tokens) != 2 or tokens[0] != 'export' or not tokens[1].startswith(prefix):
-        raise ActivationError(
-            f'the Daecore-owned home block in {profile} is not authoritative'
-        )
-    value = tokens[1][len(prefix):]
-    return value or None
+    values = {}
+    for line in block:
+        try:
+            tokens = shlex.split(line, posix=True)
+        except ValueError as exc:
+            raise ActivationError(f'the Daecore-owned home block in {profile} is not valid shell syntax') from exc
+        if len(tokens) != 2 or tokens[0] != 'export' or '=' not in tokens[1]:
+            raise ActivationError(f'the Daecore-owned home block in {profile} is not authoritative')
+        variable, value = tokens[1].split('=', 1)
+        if variable not in {ENV_VAR, MODELS_ENV_VAR} or variable in values:
+            raise ActivationError(f'the Daecore-owned home block in {profile} has unexpected content')
+        values[variable] = value
+    if ENV_VAR not in values:
+        raise ActivationError(f'the Daecore-owned home block in {profile} lacks its home')
+    return values
 
 
-def _read_posix_activation(profile_home: Path) -> str | None:
+def _owned_block_value(body: str, *, profile: Path) -> str | None:
+    return _owned_block_values(body, profile=profile).get(ENV_VAR) or None
+
+
+def _read_posix_activation(profile_home: Path, variable: str = ENV_VAR) -> str | None:
     values: set[str] = set()
     for name in _POSIX_PROFILES:
         profile = profile_home / name
@@ -190,32 +231,32 @@ def _read_posix_activation(profile_home: Path) -> str | None:
             continue
         except (OSError, UnicodeError) as exc:
             raise ActivationError(f'cannot read shell profile {profile} ({exc})') from exc
-        value = _owned_block_value(body, profile=profile)
+        value = _owned_block_values(body, profile=profile).get(variable) or None
         if value is not None:
             values.add(value)
     if len(values) > 1:
         raise ActivationError(
-            f'the Daecore-owned {ENV_VAR} blocks disagree across shell profiles'
+            f'the Daecore-owned {variable} blocks disagree across shell profiles'
         )
     return next(iter(values), None)
 
 
-def _read_windows_activation() -> tuple[str | None, int | None]:
+def _read_windows_activation(variable: str = ENV_VAR) -> tuple[str | None, int | None]:
     import winreg  # type: ignore
 
     try:
         with winreg.OpenKey(
             winreg.HKEY_CURRENT_USER, 'Environment', 0, winreg.KEY_READ,
         ) as key:
-            value, kind = winreg.QueryValueEx(key, ENV_VAR)
+            value, kind = winreg.QueryValueEx(key, variable)
     except FileNotFoundError:
         return None, None
     except OSError as exc:
         raise ActivationError(
-            f'cannot read the persistent {ENV_VAR} setting ({exc})'
+            f'cannot read the persistent {variable} setting ({exc})'
         ) from exc
     if not isinstance(value, str) or kind not in {winreg.REG_SZ, winreg.REG_EXPAND_SZ}:
-        raise ActivationError(f'the persistent {ENV_VAR} setting is not a string value')
+        raise ActivationError(f'the persistent {variable} setting is not a string value')
     return value, kind
 
 
@@ -302,18 +343,63 @@ def plan_activation(target: Path) -> ActivationPlan:
     )
 
 
+def plan_relocation_activation(source: Path, target: Path) -> ActivationPlan:
+    """Plan home activation and any explicit model directory contained in it."""
+    plan = plan_activation(target)
+    if plan.blocked:
+        return plan
+    try:
+        if os.name == 'nt':
+            previous, kind = _read_windows_activation(MODELS_ENV_VAR)
+        else:
+            previous, kind = _read_posix_activation(Path.home(), MODELS_ENV_VAR), None
+        process = environ.get(MODELS_ENV_VAR)
+        durable = expandvars(previous) if previous and os.name == 'nt' and kind == 2 else previous
+        paths = [Path(value.strip()).expanduser().resolve() for value in (process, durable) if value and value.strip()]
+        inside = [path for path in paths if path.is_relative_to(source)]
+        if not inside:
+            return plan
+        effective = Path(process.strip()).expanduser().resolve() if process and process.strip() else (source / 'models').resolve()
+        if any(path != effective for path in paths):
+            raise ActivationError('process and persistent model-home settings disagree; select one model directory before relocation')
+        moved = str(target / inside[0].relative_to(source))
+        return replace(plan, model_home=ModelHomeActivation(previous, kind, process, moved),
+                       detail=plan.detail + f'; rebind {MODELS_ENV_VAR} to {moved}')
+    except (OSError, ValueError, ActivationError) as exc:
+        return replace(plan, writable=False, detail=str(exc))
+
+
+def bind_process_home(plan: ActivationPlan, *, restore: bool = False, source: Path | None = None) -> None:
+    """Use the same model-home mapping for verification, children and recovery."""
+    if restore and source is None:
+        raise ActivationError('restoring the process home requires the recorded source')
+    environ[ENV_VAR] = str(source) if restore else plan.intended
+    model = plan.model_home
+    if model is not None:
+        value = model.process_predecessor
+        if not restore and value is not None and value.strip():
+            value = model.intended
+        if value is None:
+            environ.pop(MODELS_ENV_VAR, None)
+        else:
+            environ[MODELS_ENV_VAR] = value
+
+
 def _shell_literal(value: str) -> str:
     """One POSIX single-quoted literal with embedded quotes escaped."""
     return "'" + value.replace("'", "'\"'\"'") + "'"
 
 
-def _rewrite_posix_block(body: str, intended: str) -> str:
+def _rewrite_posix_block(body: str, intended: str, model_home: ModelHomeActivation | None = None) -> str:
     """Replace the Daecore-owned block, preserving every other line.
 
     Only the owned block is changed. A user's unowned export is left exactly as
     written; the owned block is appended later and therefore wins in the shell.
     """
-    _owned_block_value(body, profile=Path('<profile>'))
+    settings = _owned_block_values(body, profile=Path('<profile>'))
+    settings[ENV_VAR] = intended
+    if model_home is not None:
+        settings[MODELS_ENV_VAR] = model_home.intended
     lines = body.splitlines()
     kept: list[str] = []
     inside = False
@@ -333,7 +419,7 @@ def _rewrite_posix_block(body: str, intended: str) -> str:
     kept.extend([
         '',
         _BLOCK_BEGIN,
-        f'export {ENV_VAR}={_shell_literal(intended)}',
+        *(f'export {key}={_shell_literal(value)}' for key, value in settings.items()),
         _BLOCK_END,
     ])
     return '\n'.join(kept) + '\n'
@@ -361,6 +447,7 @@ def _restore_posix_preimages(
     preimages: tuple[ActivationPreimage, ...],
     *,
     intended: str,
+    model_home: ModelHomeActivation | None = None,
 ) -> None:
     from daecore._atomic_file import atomic_write_bytes
 
@@ -370,7 +457,7 @@ def _restore_posix_preimages(
             if _preimage_matches(preimage):
                 continue
             expected = _rewrite_posix_block(
-                preimage.body.decode('utf-8'), intended,
+                preimage.body.decode('utf-8'), intended, model_home,
             ).encode('utf-8')
             if file_probe.path_is_symlink(preimage.path) or preimage.path.read_bytes() != expected:
                 failures.append(f'{preimage.path} (changed since activation)')
@@ -401,7 +488,7 @@ def _apply_posix_activation(plan: ActivationPlan) -> None:
             'a shell profile changed after the relocation plan was approved'
         )
     postimages = tuple(
-        _rewrite_posix_block(item.body.decode('utf-8'), plan.intended).encode('utf-8')
+        _rewrite_posix_block(item.body.decode('utf-8'), plan.intended, plan.model_home).encode('utf-8')
         for item in plan.preimages
     )
     attempted: list[ActivationPreimage] = []
@@ -416,13 +503,21 @@ def _apply_posix_activation(plan: ActivationPlan) -> None:
                 raise ActivationError(f'cannot update shell profile {preimage.path}')
     except BaseException as exc:
         try:
-            _restore_posix_preimages(tuple(attempted), intended=plan.intended)
+            _restore_posix_preimages(tuple(attempted), intended=plan.intended, model_home=plan.model_home)
         except ActivationError as rollback_exc:
             exc.add_note(f'activation rollback also failed: {rollback_exc}')
             raise exc from rollback_exc
         if isinstance(exc, ActivationError):
             raise ActivationError(f'{exc}; earlier profiles were restored exactly') from exc
         raise
+
+
+def _windows_settings(plan: ActivationPlan) -> tuple:
+    settings = [(ENV_VAR, plan.predecessor, plan.predecessor_kind, plan.intended)]
+    if plan.model_home is not None:
+        model = plan.model_home
+        settings.append((MODELS_ENV_VAR, model.predecessor, model.predecessor_kind, model.intended))
+    return tuple(settings)
 
 
 def apply_activation(plan: ActivationPlan) -> None:
@@ -434,23 +529,24 @@ def apply_activation(plan: ActivationPlan) -> None:
     if plan.blocked:
         raise ActivationError(plan.detail)
     if os.name == 'nt':
-        current, kind = _read_windows_activation()
-        unchanged = (current, kind) == (plan.predecessor, plan.predecessor_kind)
+        settings = _windows_settings(plan)
+        for variable, previous, kind, _intended in settings:
+            if _read_windows_activation(variable) != (previous, kind):
+                raise ActivationError(f'the persistent {variable} setting changed after the plan was approved')
     else:
         current = read_activation()
-        unchanged = current == plan.predecessor
-    if not unchanged:
-        raise ActivationError(
-            f'the persistent {ENV_VAR} setting changed after the plan was '
-            f'approved (expected {plan.predecessor!r}, found {current!r})'
-        )
+        if current != plan.predecessor:
+            raise ActivationError(f'the persistent {ENV_VAR} setting changed after the plan was approved')
 
     if os.name == 'nt':
         import winreg  # type: ignore
 
         try:
             with _windows_key() as key:
-                winreg.SetValueEx(key, ENV_VAR, 0, winreg.REG_SZ, plan.intended)
+                for variable, previous, kind, intended in settings:
+                    if _read_windows_activation(variable) != (previous, kind):
+                        raise ActivationError(f'the persistent {variable} setting changed after the plan was approved')
+                    winreg.SetValueEx(key, variable, 0, winreg.REG_SZ, intended)
         except OSError as exc:
             raise ActivationError(
                 f'cannot write the persistent {ENV_VAR} setting ({exc})'
@@ -466,22 +562,27 @@ def restore_activation(plan: ActivationPlan) -> None:
     if os.name == 'nt':
         import winreg  # type: ignore
 
-        current = _read_windows_activation()
-        if current == (plan.predecessor, plan.predecessor_kind):
-            return
-        if current != (plan.intended, winreg.REG_SZ):
-            raise ActivationError(f'the persistent {ENV_VAR} setting changed since activation')
+        settings = _windows_settings(plan)
+        # Inspect all values before restoring any; a later owner is never lost.
+        for variable, previous, kind, intended in settings:
+            current = _read_windows_activation(variable)
+            if current not in {(previous, kind), (intended, winreg.REG_SZ)}:
+                raise ActivationError(f'the persistent {variable} setting changed since activation')
         try:
             with _windows_key() as key:
-                if plan.predecessor is None:
-                    try:
-                        winreg.DeleteValue(key, ENV_VAR)
-                    except FileNotFoundError:
-                        pass
-                else:
-                    winreg.SetValueEx(
-                        key, ENV_VAR, 0, plan.predecessor_kind, plan.predecessor,
-                    )
+                for variable, previous, kind, intended in settings:
+                    current = _read_windows_activation(variable)
+                    if current == (previous, kind):
+                        continue
+                    if current != (intended, winreg.REG_SZ):
+                        raise ActivationError(f'the persistent {variable} setting changed since activation')
+                    if previous is None:
+                        try:
+                            winreg.DeleteValue(key, variable)
+                        except FileNotFoundError:
+                            pass
+                    else:
+                        winreg.SetValueEx(key, variable, 0, kind, previous)
         except OSError as exc:
             raise ActivationError(
                 f'cannot restore the persistent {ENV_VAR} setting ({exc})'
@@ -489,7 +590,7 @@ def restore_activation(plan: ActivationPlan) -> None:
         _broadcast_environment_change()
         return
 
-    _restore_posix_preimages(plan.preimages, intended=plan.intended)
+    _restore_posix_preimages(plan.preimages, intended=plan.intended, model_home=plan.model_home)
 
 
 def _broadcast_environment_change() -> None:
@@ -510,13 +611,17 @@ def _broadcast_environment_change() -> None:
 
 __all__ = [
     'ENV_VAR',
+    'MODELS_ENV_VAR',
     'ActivationError',
     'ActivationPlan',
     'ActivationPreimage',
+    'ModelHomeActivation',
     'apply_activation',
     'activation_plan_payload',
     'activation_plan_from_payload',
     'plan_activation',
+    'plan_relocation_activation',
+    'bind_process_home',
     'read_activation',
     'restore_activation',
 ]

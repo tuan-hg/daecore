@@ -73,15 +73,13 @@ def test_relocation_rechecks_work_after_planning_before_creating_a_backup(
     assert not list(tmp_path.glob('source.backup-*'))
 
 
-@pytest.mark.parametrize('copy', [False, True])
-def test_empty_work_bookkeeping_survives_a_home_move(tmp_path, monkeypatch, safe_local_target, copy):
+def test_empty_work_bookkeeping_survives_a_home_move(tmp_path, monkeypatch, safe_local_target):
     source, target = tmp_path / 'source', tmp_path / 'target'
     monkeypatch.setenv('DAECORE_HOME', str(source))
     area = WorkArea(source, root=tmp_path / 'export' / WorkArea._publication_name(source))
     with area.allocate('snapshot', reason='completed export') as group:
         group.payload.write_bytes(b'disposable')
     assert WorkArea(source).publication_areas() == ()
-    monkeypatch.setattr(relocation, '_same_filesystem', lambda *_: not copy)
     result = relocation.move_home_payload(
         relocation.plan_relocate_home(source, target),
     )
@@ -92,4 +90,5 @@ def test_empty_work_bookkeeping_survives_a_home_move(tmp_path, monkeypatch, safe
     with moved.allocate('snapshot', reason='work in the new home') as group:
         group.payload.write_bytes(b'new')
     assert group.cleanup.status == 'removed'
-    assert not source.exists()
+    assert source.is_dir()
+    assert (source / 'daecore.retired.json').is_file()

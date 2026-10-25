@@ -29,6 +29,12 @@ _THREAD_LOCKS_GUARD = threading.Lock()
 _LOCK_DEPTH = threading.local()
 
 
+def lock_path_for(path: Path) -> Path:
+    """The persistent coordination file for one serialized data path."""
+    path = Path(path)
+    return path.with_name(f'.{path.name}.lock')
+
+
 @contextmanager
 def serialized_path(
     path: Path,
@@ -61,7 +67,7 @@ def serialized_path(
         if depth:
             yield
             return
-        lock_path = path.with_name(f'.{path.name}.lock')
+        lock_path = lock_path_for(path)
         if not file_probe.path_is_dir(lock_path.parent):
             # The first lock may create the Daecore home itself; control
             # custody keeps other accounts' inherited write access out of it.
@@ -158,4 +164,5 @@ def _lock_is_busy(exc: OSError) -> bool:
 __all__ = [
     'DEFAULT_LOCK_TIMEOUT_SECONDS',
     'serialized_path',
+    'lock_path_for',
 ]

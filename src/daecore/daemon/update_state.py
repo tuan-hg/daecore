@@ -5,7 +5,7 @@ Its paths, serialization, pending and restore helpers, and provenance comparison
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from daecore._atomic_file import atomic_write_bytes
@@ -79,6 +79,35 @@ def pending_update_state_path(home: Path | None = None) -> Path:
 
         home = daecore_home()
     return home / 'pending-update-state.json'
+
+
+def relocation_state_change(source: Path, target: Path, runtimes: tuple[Path, ...]):
+    """Rebind live runtime/source paths, preserving historical artifact evidence."""
+    from daecore import file_probe
+    from daecore.tree_copy import CopiedPathChange
+
+    if file_probe.path_exists(pending_update_state_path(source), follow_symlinks=False):
+        raise UpdateStateError('an unfinished update must finish before home relocation')
+    state = read_update_state(update_state_path(source))
+    if state is None:
+        return None
+    changes = {}
+    runtime = Path(state.runtime_target)
+    if runtime.is_relative_to(source):
+        if runtime not in runtimes:
+            raise UpdateStateError('update provenance names a runtime outside the verified relocation set')
+        changes['runtime_target'] = str(target / runtime.relative_to(source))
+    # Local origins are also the input to future updates and version polling.
+    # Artifact origins are historical evidence and are never followed that way.
+    if state.source_kind == 'local':
+        local_source = Path(state.source_path)
+        if local_source.is_relative_to(source):
+            changes['source_path'] = str(target / local_source.relative_to(source))
+    if not changes:
+        return None
+    moved = replace(state, **changes)
+    return CopiedPathChange('update-state.json', contents=(
+        json.dumps(update_state_payload(moved), sort_keys=True, indent=2) + '\n').encode('utf-8'))
 
 
 def _optional_string(value: object, *, field: str) -> str | None:

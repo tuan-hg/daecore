@@ -86,6 +86,14 @@ variable does not move existing files. For an existing installation, use the
 reported relocation action, `daecore relocate --to PATH`, with your chosen
 local destination.
 
+Relocation copies and verifies the destination, rebinds its managed runtime and
+any internal model-directory setting, then activates the new home. The original
+home stays inert at its existing path while recovery or running processes may
+still need it. If activation is interrupted, the journal restores that original
+home and preserves the destination in place. Keep both copies when recovery
+reports a blocker. An older runtime without a relocatable layout must first be
+replaced through `daecore update`.
+
 `--force-virtualized-fs` on full setup accepts only the folder-name advisory.
 It does not override a network, cloud-tagged or unverifiable filesystem, and
 Doctor continues to show that the advisory was acknowledged.

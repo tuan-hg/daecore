@@ -25,15 +25,15 @@ def test_probe_checks_server_before_dependencies(tmp_path, monkeypatch) -> None:
     update.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert len(calls) == 3
-    assert all(command[1:4] == ['-I', '-X', 'utf8'] for command, _ in calls[:2])
-    assert calls[0][0][4] == '-c'
-    assert 'validate_runtime_state_compatibility' in calls[0][0][5]
-    assert 'validate_runtime_state_compatibility(load_daemon_config())' in calls[0][0][5]
-    assert 'import daecore.server' not in calls[0][0][5]
-    assert 'from daecore.server.application import create_application' in calls[1][0][5]
-    assert 'for installed in (False, True):' in calls[1][0][5]
-    assert 'server = create_application(AgentFeatures(classifier_installed=installed))' in calls[1][0][5]
-    assert 'mcp.server.mcpserver' in calls[1][0][5]
+    assert all(command[1:5] == ['-I', '-B', '-X', 'utf8'] for command, _ in calls[:2])
+    assert calls[0][0][5] == '-c'
+    assert 'validate_runtime_state_compatibility' in calls[0][0][6]
+    assert 'validate_runtime_state_compatibility(load_daemon_config())' in calls[0][0][6]
+    assert 'import daecore.server' not in calls[0][0][6]
+    assert 'from daecore.server.application import create_application' in calls[1][0][6]
+    assert 'for installed in (False, True):' in calls[1][0][6]
+    assert 'server = create_application(AgentFeatures(classifier_installed=installed))' in calls[1][0][6]
+    assert 'mcp.server.mcpserver' in calls[1][0][6]
     # The runtime carries no pip; the uv it ships checks its dependencies.
     assert calls[2][0] == ['/tools/uv', 'pip', 'check', '--no-config', '--python', calls[0][0][0]]
 
@@ -175,7 +175,7 @@ def test_probe_reports_live_state_incompatibility_before_dependency_check(
         update.validate_runtime_candidate(tmp_path / 'candidate')
 
     assert len(calls) == 1
-    assert calls[0][1:5] == ['-I', '-X', 'utf8', '-c']
+    assert calls[0][1:6] == ['-I', '-B', '-X', 'utf8', '-c']
 
 
 def test_state_compatibility_skips_key_resolution_when_state_is_absent(
@@ -257,7 +257,7 @@ def test_candidate_interpreter_executes_the_state_compatibility_probe(
         # The development interpreter intentionally has no Daecore install.
         # Bind this one test import explicitly to the exact source candidate;
         # retain -I and the real probe's environment and compatibility checks.
-        assert command[1:5] == ['-I', '-X', 'utf8', '-c']
+        assert command[1:6] == ['-I', '-B', '-X', 'utf8', '-c']
         command = [*command[:-1], f'import sys\nsys.path.insert(0, {str(ROOT / "src")!r})\n' + command[-1]]
         return real_run(command, **kwargs)
 

@@ -26,6 +26,11 @@ _DRIVER = textwrap.dedent('''
     target = source.parent / 'target'
     profiles = source.parent / 'profiles'
     action = sys.argv[2]
+    if action == 'lose-evidence':
+        from daecore.daemon.relocation_copy import relocation_record_path
+
+        locator = json.loads((source / 'daecore.retired.json').read_bytes())
+        (relocation_record_path(locator['journal_id']) / 'payload').unlink()
     os.environ['DAECORE_ENCRYPT_AT_REST_ALLOW_WEAK'] = '1'
     key_material.provisioning_order = tuple
     identity.tcp_alive = lambda *_a, **_k: False
@@ -137,7 +142,8 @@ def test_crash_after_activation_restores_home_and_exact_profiles(tmp_path, recov
         (profiles / name).write_bytes(before)
 
     assert_crashed(run_driver(_DRIVER, source, 'move'), 'home activated before reopen')
-    assert not source.exists()
+    assert (source / 'operator-note').read_bytes() == b'preserved content'
+    assert (source / 'daecore.retired.json').is_file()
     assert (tmp_path / 'target' / 'operator-note').read_bytes() == b'preserved content'
     assert all((profiles / name).read_bytes() != before for name in ('.bashrc', '.zshrc'))
 
@@ -213,9 +219,7 @@ def test_activated_relocation_with_missing_backup_evidence_stays_closed(tmp_path
     (source / 'operator-note').write_bytes(b'keep')
     (tmp_path / 'profiles').mkdir()
     assert_crashed(run_driver(_DRIVER, source, 'move'), 'activated before reopen')
-    backup, = tmp_path.glob('source.backup-*')
-    (backup / 'daecore.retired.json').unlink()
-    recovered = result(run_driver(_DRIVER, source, 'recover'))
+    recovered = result(run_driver(_DRIVER, source, 'lose-evidence'))
     assert recovered['recovered'] is False
     assert recovered['barrier'] is True
     assert recovered['activation'] == str(tmp_path / 'target')

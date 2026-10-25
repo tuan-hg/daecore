@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from heapq import nsmallest
 from pathlib import Path
 
+from daecore import file_probe
 from daecore._atomic_file import publish_bytes
 from daecore.file_read import read_bounded_regular
 from daecore.private_files import control_directory
@@ -240,6 +241,44 @@ def read_record(base: Path, path: Path) -> Diagnostic:
     observed = _read_replacement(base, record.value['replacement_epoch'])
     retention, _digest = _read_enrollment(base)
     return Diagnostic(path, record.value, record.digest, observed[0] if observed else None, retention)
+
+
+def copied_diagnostic_changes(base: Path, copy) -> tuple:
+    """Rebind verified copies without changing qualification or expiry evidence."""
+    from daecore.tree_copy import CopiedPathChange
+
+    directory = record_directory(base)
+    if not file_probe.path_exists(directory):
+        return ()
+    changes = []
+    # Relocation already copies and verifies the complete tree. Its ownership
+    # census must be complete too; the short background inventory page is not
+    # an authority to leave later records bound to the old physical files.
+    with control_directory(directory, trusted=True):
+        names = sorted(path.name for path in directory.iterdir())
+    for name in names:
+        if name in {_CURSOR_NAME, _ENROLLMENT_NAME, _REPLACEMENTS_NAME} or name.endswith('.closed.json'):
+            continue
+        record = read_record(base, directory / name)
+        copy.copied_identity(record.path.relative_to(copy.source).as_posix())
+        if record.value['state'] == 'removed':
+            continue
+        members = []
+        for item in record.value['members']:
+            expected = tuple(item['identity'])
+            suffix = item['suffix']
+            candidates = [Path(str(record.primary) + suffix)]
+            if record.value['state'] == 'moving':
+                candidates.append(base.parent / (record.value['source'] + suffix))
+            original = next((path for path in candidates if file_identity(path) == expected), None)
+            if original is None:
+                raise WorkError('diagnostic source ownership changed before relocation')
+            identity = copy.copied_identity(original.relative_to(copy.source).as_posix(), expected)
+            members.append({**item, 'identity': list(identity)})
+        value = {**record.value, 'members': members}
+        raw = json.dumps(value, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
+        changes.append(CopiedPathChange(record.path.relative_to(copy.source).as_posix(), contents=raw))
+    return tuple(changes)
 
 
 def records(base: Path, *, include_closed: bool = False, deadline: float | None = None, limit: int | None = None):

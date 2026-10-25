@@ -552,6 +552,18 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/daemon/test_relocation_recovery.py', rows={
+            'src/daecore/daemon/relocation_copy.py:_BACKUP_SCHEMA': 'backup.relocation-copy',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/core/test_home_activation.py', rows={
+            'src/daecore/home_activation.py:ACTIVATION_SCHEMA_VERSION': 'backup.home-activation',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='exact',
         disposition='current',
         test_owner='tests/daemon/test_uninstall_transaction.py', rows={
@@ -808,16 +820,11 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/storage/assurance_provider.py:default:provider_version='2'": 2,
     }),
     **_literal_group(disposition='backup-custody', rows={
-        'src/daecore/home_activation.py:reader:version=1': 1,
-        'src/daecore/home_activation.py:writer:version=1': 1,
         'src/daecore/backup/checkpoint/inspection.py:reader:version=1': 1,
         'src/daecore/backup/checkpoint/restore.py:writer:schema_version=1': 2,
         'src/daecore/backup/checkpoint/verify.py:reader:version=1': 1,
         'src/daecore/backup/core.py:writer:schema_version=1': 1,
         'src/daecore/daemon/relocation.py:writer:schema_version=1': 3,
-        'src/daecore/daemon/relocation_recovery.py:reader:schema_version=1': 2,
-        'src/daecore/daemon/relocation_recovery.py:writer:schema_version=1': 1,
-        'src/daecore/daemon/relocation_state.py:reader:schema_version=1': 2,
         'src/daecore/operations/rollback_snapshot.py:reader:schema_version=1': 1,
         'src/daecore/security/key_material/_records.py:reader:version=1': 2,
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,

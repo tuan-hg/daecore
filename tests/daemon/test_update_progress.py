@@ -31,7 +31,7 @@ def test_consoleless_nul_dispatch_cannot_allocate_a_console(tmp_path, monkeypatc
     monkeypatch.setattr(term, 'suspend_live_output', lambda **kwargs: contextlib.nullcontext())
     monkeypatch.setattr(ctypes.windll.kernel32, 'GetConsoleWindow', Mock(return_value=0))
     run = Mock(return_value=SimpleNamespace(returncode=0))
-    monkeypatch.setattr(tx.subprocess, 'run', run)
+    monkeypatch.setattr(subprocess, 'run', run)
     with open(os.devnull, 'w') as output, monkeypatch.context() as child:
         assert output.isatty()
         child.setattr(sys, 'stdout', output)
@@ -80,7 +80,7 @@ with patch.object(tx, '_read_request', return_value=(request, directory)), \
      patch('daecore.daemon.switching.update_lock_path', return_value=directory/'update.lock'), \
      patch('daecore.daemon.switching.candidate_exe', return_value=sys.executable), \
      patch('daecore.operations.runtime.yield_operation_admission', contextlib.nullcontext), \
-     patch.object(tx.subprocess, 'run', worker):
+     patch.object(subprocess, 'run', worker):
     result = tx.dispatch(update_lock=SimpleNamespace(is_held=True, path=directory/'update.lock'))
     assert result.status == 'committed', result
 print('parent-receipt-verified', flush=True)
@@ -171,7 +171,7 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
         calls.append(kwargs)
         return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(tx.subprocess, 'run', execute)
+    monkeypatch.setattr(subprocess, 'run', execute)
     with TemporaryFile() as output, monkeypatch.context() as child:
         child.setattr(sys, 'stdout', output)
         child.setattr(sys, 'stderr', output)
@@ -181,5 +181,10 @@ def test_successful_exit_without_receipt_cannot_become_success(tmp_path, monkeyp
             assert calls[0]['creationflags'] == subprocess.CREATE_NO_WINDOW
             assert calls[0]['stdout'] is output and calls[0]['stderr'] is output
         else:
-            assert 'creationflags' not in calls[0], 'CREATE_NO_WINDOW hides Windows console output'
+            if os.name == 'nt':
+                # The shared subprocess owner defaults to a hidden console;
+                # a visible caller must override that policy explicitly.
+                assert calls[0]['creationflags'] == 0
+            else:
+                assert 'creationflags' not in calls[0]
             assert calls[0]['stdout'] is output and calls[0]['stderr'] is output

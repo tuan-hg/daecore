@@ -14,6 +14,79 @@ from daecore import package_install
 from daecore.inference import accelerator
 
 
+def test_managed_runtime_requires_ownership_before_creating_files(tmp_path):
+    target = tmp_path / 'runtime/daecore-test'
+    with pytest.raises(ValueError, match='ownership initializer'):
+        package_install.create_runtime(target)
+    assert not target.exists()
+
+
+def test_managed_creation_is_enrolled_and_pinned_during_uv(tmp_path, monkeypatch):
+    from daecore import runtime_use
+    from daecore.daemon.runtime import enroll_runtime
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('UV_OFFLINE', '1')
+    target = tmp_path / 'runtime/daecore-test'
+    run = subprocess.run
+    observed = []
+
+    def inspect(command, **kwargs):
+        if command[1] == 'venv':
+            observed.append(runtime_use.runtime_use_record(target)['state'])
+            with pytest.raises(OSError):
+                runtime_use.RuntimeUsePin(target, exclusive=True)
+        return run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, 'run', inspect)
+    package_install.create_runtime(target, initialize=enroll_runtime)
+    assert observed == ['staged']
+    assert package_install.runtime_executable(target, 'python').is_file()
+    with runtime_use.RuntimeUsePin(target, exclusive=True):
+        pass
+
+
+@pytest.mark.parametrize('unknown_neighbor', [False, True])
+def test_failed_uv_creation_is_retired_and_same_target_can_retry(tmp_path, monkeypatch, unknown_neighbor):
+    from daecore import runtime_use
+    from daecore.daemon.update import install_side_by_side
+
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    monkeypatch.setenv('UV_OFFLINE', '1')
+    config = tmp_path / 'uv.toml'
+    config.write_text('invalid = [', encoding='utf-8')
+    monkeypatch.setenv('UV_CONFIG_FILE', str(config))
+    target = home / 'runtime/daecore-retry'
+    unknown = home / 'runtime/daecore-untracked'
+    if unknown_neighbor:
+        unknown.mkdir(parents=True)
+        (unknown / 'operator-note').write_bytes(b'preserve unknown ownership')
+    installed = []
+
+    def install(runtime, requirement):
+        # Package installation is outside this creation/retirement test. The
+        # real venv and its process-use enrollment must already exist here.
+        installed.append((runtime, requirement))
+        assert package_install.runtime_executable(runtime, 'python').is_file()
+        assert runtime_use.runtime_use_record(runtime)['state'] == 'staged'
+
+    failed = install_side_by_side(target_version='retry', runtime_root=target.parent, pip_install=install)
+    assert failed.status == 'error' and 'Failed to parse' in failed.detail
+    assert installed == []
+    assert not target.exists()
+    if not unknown_neighbor:
+        from daecore.daemon.runtime import relocation_runtimes
+
+        assert relocation_runtimes(home) == ()
+    monkeypatch.delenv('UV_CONFIG_FILE')
+    retried = install_side_by_side(target_version='retry', runtime_root=target.parent, pip_install=install)
+    assert retried.status == 'staged', retried.detail
+    assert installed == [(target, 'retry')]
+    if unknown_neighbor:
+        assert (unknown / 'operator-note').read_bytes() == b'preserve unknown ownership'
+
+
 def _policy_wheel(directory):
     name = 'daecore-policy-proof-' + hashlib.sha256(str(directory).encode()).hexdigest()[:8]
     stem = name.replace('-', '_') + '-0.0.0'
@@ -24,6 +97,48 @@ def _policy_wheel(directory):
         writer.writestr(f'{stem}.dist-info/WHEEL', 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
         writer.writestr(f'{stem}.dist-info/RECORD', '')
     return name, wheel
+
+
+def test_runtime_copy_keeps_python_and_installed_console_scripts_usable(tmp_path, monkeypatch):
+    from daecore.private_files import create_private_directory
+    from daecore.subprocesses import no_window_kwargs
+    from daecore.tree_copy import copy_private_tree
+
+    monkeypatch.setenv('UV_CACHE_DIR', str(tmp_path / 'cache'))
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    package_install.create_runtime(source)
+    wheel = tmp_path / 'portable_probe-1.0-py3-none-any.whl'
+    files = {
+        'portable_probe.py': 'import sys\ndef main():\n print(sys.prefix)\n',
+        'portable_probe-1.0.dist-info/METADATA': 'Metadata-Version: 2.1\nName: portable-probe\nVersion: 1.0\n',
+        'portable_probe-1.0.dist-info/WHEEL': 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
+        'portable_probe-1.0.dist-info/entry_points.txt': '[console_scripts]\nportable-probe = portable_probe:main\n',
+    }
+    files['portable_probe-1.0.dist-info/RECORD'] = ''.join(
+        f'{name},,\n' for name in [*files, 'portable_probe-1.0.dist-info/RECORD'])
+    with zipfile.ZipFile(wheel, 'w') as archive:
+        for name, value in files.items():
+            archive.writestr(name, value)
+    package_install.install_packages(str(package_install.runtime_executable(source, 'python')), (str(wheel),))
+    create_private_directory(target)
+    copy_private_tree(source, target)
+    for name, args in (
+        ('portable-probe', []), ('python', ['-I', '-c', 'import sys; print(sys.prefix)']),
+    ):
+        completed = subprocess.run([str(package_install.runtime_executable(target, name)), *args],
+                                   capture_output=True, text=True, check=True, **no_window_kwargs())
+        assert Path(completed.stdout.strip()).resolve() == target.resolve(), completed.stdout
+
+
+def test_runtime_creation_preserves_an_occupied_directory(tmp_path):
+    root = tmp_path / 'runtime'
+    root.mkdir()
+    owned = root / 'operator-data'
+    owned.write_bytes(b'preserve')
+    with pytest.raises(FileExistsError):
+        package_install.create_runtime(root)
+    assert owned.read_bytes() == b'preserve'
+    assert list(root.iterdir()) == [owned]
 
 
 @pytest.mark.parametrize('location', ['path', 'target', 'current', 'both', 'missing'])
@@ -86,12 +201,12 @@ def test_published_updates_use_the_shared_installer(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(package_install, 'install_packages', lambda *args, **kwargs: calls.append((args, kwargs)))
     result = install_side_by_side(
-        target_version="0.2.0", runtime_root=tmp_path,
+        target_version="0.2.0", runtime_root=tmp_path / 'runtime',
         create_venv=lambda path: path.mkdir(), validate=lambda path: None,
     )
     assert result.status == "staged"
     (python, requirements), options = calls[0]
-    assert Path(python).parent.parent == tmp_path / "daecore-0.2.0"
+    assert Path(python).parent.parent == tmp_path / 'runtime' / "daecore-0.2.0"
     assert requirements == ('daecore==0.2.0',)
     assert options == {'compile': True}, 'published installs use the installer source installs use'
 

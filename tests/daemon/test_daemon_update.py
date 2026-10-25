@@ -24,24 +24,38 @@ from daecore.daemon.update_state import UpdateState, UpdateStateError
 pytestmark = pytest.mark.usefixtures("runtime_replacement_authority")
 
 
-def test_default_runtime_venv_carries_no_pip_and_starts_no_process(tmp_path, monkeypatch):
-    import venv
+def test_default_runtime_venv_is_portable_and_carries_no_pip(tmp_path, monkeypatch):
+    from daecore.package_install import runtime_executable
+    from daecore.subprocesses import no_window_kwargs
 
     created = []
+    run = subprocess.run
+    monkeypatch.setenv('UV_OFFLINE', '1')
 
-    def create(target, **kwargs):
-        created.append(kwargs)
-        target.mkdir()
+    def create(command, **kwargs):
+        created.append((command, kwargs))
+        return run(command, **kwargs)
 
-    monkeypatch.setattr(venv, 'create', create)
-    monkeypatch.setattr(subprocess, 'run', lambda *_a, **_k: pytest.fail('creating a runtime started a process'))
+    monkeypatch.setattr(subprocess, 'run', create)
     outcome = install_side_by_side(
         target_version='1.0', runtime_root=tmp_path / 'runtime',
         pip_install=lambda *_a: None, validate=lambda _p: None,
     )
     assert outcome.status == 'staged', outcome.detail
-    # uv installs into and checks the runtime, so no pip is bootstrapped.
-    assert created == [{'with_pip': False, 'clear': False, 'upgrade_deps': False}]
+    command, options = created[0]
+    assert len(created) == 1 and command[1] == 'venv'
+    assert '--relocatable' in command and '--no-python-downloads' in command
+    if os.name == 'nt':
+        assert options['creationflags'] == subprocess.CREATE_NO_WINDOW
+    root = tmp_path / 'runtime/daecore-1.0'
+    assert 'relocatable = true' in (root / 'pyvenv.cfg').read_text()
+    # Probe the real environment: uv owns package installation, with no pip
+    # bootstrap or dependence on packages from the creating interpreter.
+    pip = run([str(runtime_executable(root, 'python')), '-I', '-c',
+               'import importlib.util; print(importlib.util.find_spec("pip"))'],
+              capture_output=True, text=True, **no_window_kwargs())
+    assert pip.returncode == 0, pip.stderr
+    assert pip.stdout.strip() == 'None'
 
 
 class _FakeResp(io.BytesIO):

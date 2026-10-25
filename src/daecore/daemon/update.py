@@ -614,17 +614,21 @@ def install_side_by_side(
         )
     root.mkdir(parents=True, exist_ok=True)
 
-    create_fn = create_venv if create_venv is not None else _default_create_venv
+    from daecore.package_install import create_runtime
+
     pip_fn = pip_install if pip_install is not None else _default_pip_install
     requirement = (
         requirement_version if requirement_version is not None else target_version
     )
     try:
         with measure_update_phases('candidate_venv') as next_phase:
-            create_fn(target_dir)
             from daecore.daemon.runtime import enroll_runtime
 
-            enroll_runtime(target_dir)
+            if create_venv is None:
+                create_runtime(target_dir, initialize=enroll_runtime)
+            else:
+                create_venv(target_dir)
+                enroll_runtime(target_dir)
             next_phase('candidate_install')
             pip_fn(target_dir, requirement)
     except Exception as exc:  # noqa: BLE001 - every install failure is cleaned up and reported
@@ -747,8 +751,8 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
     # Each command is built when its turn comes, so a missing uv is reported
     # as the dependency check, after the state and import refusals.
     checks = (
-        (lambda: [str(python), '-I', '-X', 'utf8', '-c', state_probe], 'stored-state compatibility'),
-        (lambda: [str(python), '-I', '-X', 'utf8', '-c', server_probe], 'server import'),
+        (lambda: [str(python), '-I', '-B', '-X', 'utf8', '-c', state_probe], 'stored-state compatibility'),
+        (lambda: [str(python), '-I', '-B', '-X', 'utf8', '-c', server_probe], 'server import'),
         (
             lambda: [require_uv(str(python)), 'pip', 'check', '--no-config', '--python', str(python)],
             'dependency check',
@@ -876,13 +880,6 @@ def update_convergence_environment() -> dict[str, str]:
     if (seed := recorded_seed_venv()) is not None:
         env['DAECORE_SEED_VENV'] = str(seed)
     return env
-
-
-def _default_create_venv(target_dir: Path) -> None:
-    """Create an empty venv; the uv installer Daecore ships fills and checks it."""
-    import venv as _venv
-
-    _venv.create(target_dir, with_pip=False, clear=False, upgrade_deps=False)
 
 
 def _default_pip_install(venv_dir: Path, target_version: str) -> None:

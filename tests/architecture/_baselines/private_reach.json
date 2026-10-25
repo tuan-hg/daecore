@@ -89,11 +89,6 @@
  "daecore.daemon.refresh_recovery": [
   "_verified_served_generation"
  ],
- "daecore.daemon.relocation": [
-  "_relocation_identity_config",
-  "_same_filesystem",
-  "_write_retired_marker"
- ],
  "daecore.daemon.serve": [
   "_check_singleton",
   "_daemon_listener_owned",

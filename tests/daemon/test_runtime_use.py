@@ -5,14 +5,13 @@ import stat
 import subprocess
 import sys
 import time
-import venv
 from pathlib import Path
 
 import pytest
 
 from daecore import runtime_use
 from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
-from daecore.package_install import runtime_executable
+from daecore.package_install import create_runtime, runtime_executable
 from daecore.subprocesses import no_window_kwargs
 
 
@@ -24,8 +23,7 @@ def managed_runtime(tmp_path, monkeypatch):
 
 def make_managed_runtime(home):
     root = home / 'runtime' / 'daecore-test'
-    venv.create(root, with_pip=False)
-    enroll_runtime(root)
+    create_runtime(root, initialize=enroll_runtime)
     return root
 
 
@@ -291,28 +289,24 @@ def test_runtime_is_pinned_before_base_or_venv_python_bootstraps(managed_runtime
 
 
 @pytest.mark.usefixtures('isolated_home_profiles')
-@pytest.mark.parametrize('copy', [False, True], ids=['same-volume', 'copy-path'])
-def test_relocated_runtime_starts_and_keeps_its_process_gate_identity(tmp_path, monkeypatch, copy):
+def test_relocated_runtime_starts_with_an_independent_process_gate(tmp_path, monkeypatch):
     from daecore.daemon import relocation
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     monkeypatch.setenv('DAECORE_HOME', str(source))
     root = make_managed_runtime(source)
     record_runtime_outcome(root, verified=True)
-    monkeypatch.setattr(relocation, '_same_filesystem', lambda *_: not copy)
     plan = relocation.plan_relocate_home(source, target)
     assert plan.allowed, plan.reason
     with runtime_use.RuntimeUsePin(root) as previous:
         result = relocation.move_home_payload(plan)
-        assert result.moved and not source.exists()
+        assert result.moved and source.is_dir()
         moved = target / 'runtime' / root.name
         assert runtime_use.runtime_fallback_problem(moved) is None
-        if copy:
-            with runtime_use.RuntimeUsePin(moved, exclusive=True) as current:
-                assert current.gate != previous.gate
-        else:
-            with pytest.raises(OSError):
-                runtime_use.RuntimeUsePin(moved, exclusive=True)
+        with runtime_use.RuntimeUsePin(moved, exclusive=True) as current:
+            assert current.gate != previous.gate
+        with pytest.raises(OSError):
+            runtime_use.RuntimeUsePin(root, exclusive=True)
         child = subprocess.run([str(runtime_executable(moved, 'python')), '-I', '-c',
                                 'import sys; print(getattr(sys,"_daecore_runtime_pin",None) is not None)'],
                                capture_output=True, text=True, timeout=15, **no_window_kwargs())
@@ -363,13 +357,16 @@ def test_startup_recreates_missing_bound_control_storage(managed_runtime, tmp_pa
     root = managed_runtime
     pool = Path(runtime_use.runtime_use_record(root)['control'])
     assert pool.resolve().is_relative_to(tmp_path.parent.resolve())
-    assert list(pool.iterdir()) == []
-    if remove_namespace:
-        preserved = pool.parent.with_name('preserved-control')
-        assert preserved.resolve().is_relative_to(tmp_path.parent.resolve())
-        pool.parent.rename(preserved)
-    else:
-        pool.rmdir()
+    # Venv creation itself now uses the enrolled gate. Prove it has no users
+    # before simulating loss of this fixture's control storage.
+    with runtime_use.RuntimeUsePin(root, exclusive=True) as pin:
+        gate = pin.gate
+    assert list(pool.iterdir()) == [gate]
+    missing = pool.parent if remove_namespace else pool
+    preserved = missing.with_name(f'preserved-{missing.name}')
+    assert missing.resolve().is_relative_to(tmp_path.parent.resolve())
+    assert preserved.resolve().is_relative_to(tmp_path.parent.resolve())
+    missing.rename(preserved)
     result = subprocess.run([str(runtime_executable(root, 'python')), '-I', '-c',
                              'import sys; print(sys._daecore_runtime_pin.gate.parent)'],
                             capture_output=True, text=True, timeout=15, **no_window_kwargs())

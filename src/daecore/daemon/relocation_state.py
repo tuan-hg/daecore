@@ -13,7 +13,6 @@ from daecore import file_probe
 from daecore._atomic_file import atomic_write_bytes
 from daecore.file_read import read_bounded_regular
 from daecore.operations.rollback_snapshot import tree_snapshot_sha256
-from daecore.private_files import control_directory, read_control_bytes
 from daecore.relay_support.protocol import (
     canonical_json_bytes,
     is_lower_hex,
@@ -22,7 +21,7 @@ from daecore.relay_support.protocol import (
 from daecore.time_utils import format_time, parse_time, utc_now
 from daecore.tree_copy import copy_private_tree, remove_control_tree
 
-RELOCATION_STATE_SCHEMA_VERSION: Final[int] = 1
+RELOCATION_STATE_SCHEMA_VERSION: Final[int] = 2
 RELOCATION_MARKER_NAME: Final[str] = "daecore.retired.json"
 RELOCATION_RECEIPT_NAME: Final[str] = "relocation.json"
 RELOCATION_METADATA_MAX_BYTES: Final[int] = 1024 * 1024
@@ -58,7 +57,7 @@ _RECEIPT_KEYS = frozenset(
         "receipt_hash",
     }
 )
-_MARKER_STATES = frozenset({"copying", "verified", "residual"})
+_MARKER_STATES = frozenset({"copying", "verified", "residual", "preserved"})
 _MARKER_REASONS = frozenset({"relocate-staging", "relocate-residual"})
 
 
@@ -160,18 +159,6 @@ def read_relocation_metadata(path: Path, *, label: str) -> dict[str, Any] | None
     return _metadata_object(raw, label)
 
 
-def read_relocation_backup_marker(backup: Path) -> dict[str, Any] | None:
-    """Read recovery authority from its private, owned backup namespace."""
-    try:
-        with control_directory(backup, private=True):
-            raw = read_control_bytes(backup / RELOCATION_MARKER_NAME, max_bytes=RELOCATION_BACKUP_METADATA_MAX_BYTES)
-    except FileNotFoundError:
-        return None
-    except OSError as exc:
-        raise RelocationStateError(f'cannot read relocation backup marker: {exc}') from exc
-    return _metadata_object(raw, 'relocation backup marker')
-
-
 def _metadata_object(raw: bytes, label: str) -> dict[str, Any]:
     try:
         value = json.loads(raw.decode("utf-8"))
@@ -202,20 +189,20 @@ def payload_tree_sha256(root: Path) -> str:
     )
 
 
-def copy_relocation_payload(source: Path, staging: Path) -> None:
+def copy_relocation_payload(source: Path, staging: Path, *, excluded: frozenset[str] = frozenset()) -> None:
     """Copy a home payload into pre-marked staging without control files."""
     source = Path(source)
     staging = Path(staging)
     _require_real_directory(source, label="relocation source")
     _require_real_directory(staging, label="relocation staging")
 
-    copy_private_tree(source, staging, excluded=RELOCATION_CONTROL_PATHS)
+    copy_private_tree(source, staging, excluded=RELOCATION_CONTROL_PATHS | excluded)
 
 
 def _marker_from_dict(value: dict[str, Any]) -> RelocationMarker:
     if set(value) != _MARKER_KEYS:
         raise RelocationStateError("relocation marker fields do not match the schema")
-    if type(value["schema_version"]) is not int or value["schema_version"] != 1:
+    if type(value["schema_version"]) is not int or value["schema_version"] != RELOCATION_STATE_SCHEMA_VERSION:
         raise RelocationStateError("unsupported relocation marker schema")
     if value["retired"] is not True:
         raise RelocationStateError("relocation marker is not inert")
@@ -235,6 +222,8 @@ def _marker_from_dict(value: dict[str, Any]) -> RelocationMarker:
     if value["state"] == "copying":
         if payload_sha256 is not None:
             raise RelocationStateError("copying relocation marker has a payload hash")
+    elif value['state'] == 'preserved' and payload_sha256 is None:
+        pass
     elif not is_lower_hex(payload_sha256, 64):
         raise RelocationStateError("relocation marker payload hash is invalid")
     if not is_lower_hex(value["marker_hash"], 64):
@@ -259,10 +248,12 @@ def publish_relocation_marker(
     source: Path,
     target: Path,
     journal_id: str,
-    state: Literal["copying", "verified", "residual"],
+    state: Literal["copying", "verified", "residual", "preserved"],
     payload_sha256: str | None,
     reason: Literal["relocate-staging", "relocate-residual"] | None = None,
 ) -> RelocationMarker:
+    from daecore.storage.database import invalidate_path
+
     root = Path(root)
     _require_real_directory(root, label="relocation marker")
     marker_reason = reason or (
@@ -289,13 +280,14 @@ def publish_relocation_marker(
     reread = read_relocation_marker(root)
     if reread != record:
         raise RelocationStateError("published relocation marker did not read back")
+    invalidate_path(root)
     return record
 
 
 def _receipt_from_dict(value: dict[str, Any]) -> RelocationReceipt:
     if set(value) != _RECEIPT_KEYS:
         raise RelocationStateError("relocation receipt fields do not match the schema")
-    if type(value["schema_version"]) is not int or value["schema_version"] != 1:
+    if type(value["schema_version"]) is not int or value["schema_version"] != RELOCATION_STATE_SCHEMA_VERSION:
         raise RelocationStateError("unsupported relocation receipt schema")
     for key in ("source", "target"):
         text = value[key]

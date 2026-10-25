@@ -127,6 +127,7 @@ ALLOWED: dict[str, set[str]] = {
     # bind admitted operation contexts and policy descriptors. Daemon health
     # is projected through assurance using observability evidence.
     "daemon": {
+        "package_install",  # Runtime custody resolves portable executable layouts through the installer owner.
         "classifier_installation",  # One managed choice owns install/remove and worker fencing.
         "(root)",  # Serving publishes the package's public version metadata.
         "_atomic_file",

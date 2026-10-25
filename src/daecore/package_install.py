@@ -5,12 +5,13 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 
-from daecore import runtime_use
+from daecore import file_probe, runtime_use
+from daecore.private_files import control_directory, create_private_directory
 from daecore.relay_support.environment import child_environment
 from daecore.relay_support.startup import find_executable
 from daecore.subprocesses import failure_output, no_window_kwargs
@@ -65,6 +66,40 @@ def private_uv_project() -> Iterator[Path]:
             encoding='utf-8',
         )
         yield project
+
+
+def create_runtime(target: Path, *, initialize: Callable[[Path], None] | None = None) -> None:
+    """Create a private portable environment with ownership before its first child.
+
+    Managed environments require their runtime owner's initializer, called
+    under directory custody before uv can fail or start populating the tree.
+    The child then holds the enrolled runtime's process pin through exit.
+    """
+    target = Path(target).absolute()
+    if runtime_use.is_managed_runtime_location(target) and initialize is None:
+        raise ValueError('managed runtime creation requires its ownership initializer')
+    with control_directory(target.parent, create=True, trusted=True):
+        if file_probe.path_exists(target, follow_symlinks=False):
+            raise FileExistsError(f'runtime creation requires a new directory: {target}')
+        create_private_directory(target)
+        with control_directory(target, private=True):
+            if initialize is not None:
+                initialize(target)
+            with private_uv_project() as project, TemporaryFile() as transcript:
+                command = [
+                    require_uv(sys.executable), 'venv', '--relocatable', '--allow-existing',
+                    '--no-python-downloads', '--python', sys.executable, str(target),
+                ]
+                result = runtime_use.runtime_run(
+                    command, stdout=transcript, stderr=subprocess.STDOUT, check=False,
+                    runtime_roots=(target,),
+                    env={**child_environment(), 'UV_PROJECT': str(project), 'UV_VENV_CLEAR': 'false'},
+                    **no_window_kwargs(),
+                )
+                if result.returncode:
+                    detail = failure_output(transcript)
+                    raise RuntimeError(f'runtime creation failed (exit {result.returncode})' +
+                                       (f'\n{detail}' if detail else ''))
 
 
 def install_packages(python_executable: str, requirements: tuple[str, ...], *,

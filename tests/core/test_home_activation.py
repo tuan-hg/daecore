@@ -10,6 +10,124 @@ import pytest
 from daecore.home_activation import apply_activation, restore_activation
 
 
+@pytest.mark.parametrize('internal', [False, True])
+def test_posix_relocation_moves_only_internal_model_setting(tmp_path, monkeypatch, isolated_home_profiles, internal):
+    import os
+
+    from daecore import home_activation
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    model = source / 'custom-models' if internal else tmp_path / 'shared-models'
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    monkeypatch.setenv('DAECORE_MODELS_HOME', str(model))
+    before = b'# original profile\r\nexport KEEP=unchanged\r\n'
+    for name in ('.bashrc', '.zshrc'):
+        (isolated_home_profiles / name).write_bytes(before)
+    plan = home_activation.plan_relocation_activation(source, target)
+    assert not plan.blocked
+    plan = home_activation.activation_plan_from_payload(home_activation.activation_plan_payload(plan), target=target)
+    apply_activation(plan)
+    home_activation.bind_process_home(plan)
+    expected = target / 'custom-models' if internal else model
+    assert os.environ['DAECORE_MODELS_HOME'] == str(expected)
+    assert (plan.model_home is not None) is internal
+    if internal:
+        assert str(expected) in (isolated_home_profiles / '.bashrc').read_text(encoding='utf-8')
+        next_plan = home_activation.plan_relocation_activation(target, tmp_path / 'third')
+        assert next_plan.model_home.predecessor == str(expected)
+    restore_activation(plan)
+    home_activation.bind_process_home(plan, restore=True, source=source)
+    assert os.environ['DAECORE_MODELS_HOME'] == str(model)
+    assert os.environ['DAECORE_HOME'] == str(source)
+    assert all((isolated_home_profiles / name).read_bytes() == before for name in ('.bashrc', '.zshrc'))
+
+
+@pytest.mark.parametrize('failure', [None, 'before-model', 'after-model'])
+def test_windows_relocation_restores_both_settings_after_partial_activation(tmp_path, windows_home, monkeypatch, failure):
+    import winreg
+
+    from daecore import home_activation
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    model = source / 'custom-models'
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    monkeypatch.setenv('DAECORE_MODELS_HOME', str(model))
+    windows_home.update(value=(str(source), 2), model_value=(str(model), 2))
+    before = dict(windows_home)
+    plan = home_activation.plan_relocation_activation(source, target)
+    assert not plan.blocked
+    captured = home_activation.activation_plan_from_payload(home_activation.activation_plan_payload(plan), target=target)
+    write = winreg.SetValueEx
+
+    def interrupted(key, name, *args):
+        if name == 'DAECORE_MODELS_HOME' and failure == 'before-model':
+            raise OSError('interrupted')
+        write(key, name, *args)
+        if name == 'DAECORE_MODELS_HOME' and failure == 'after-model':
+            raise OSError('interrupted')
+
+    monkeypatch.setattr(winreg, 'SetValueEx', interrupted)
+    if failure:
+        with pytest.raises(home_activation.ActivationError, match='interrupted'):
+            apply_activation(captured)
+    else:
+        apply_activation(captured)
+        assert windows_home['model_value'] == (str(target / 'custom-models'), 1)
+    monkeypatch.setattr(winreg, 'SetValueEx', write)
+    restore_activation(captured)
+    assert windows_home == before
+
+
+def test_relocation_refuses_conflicting_model_locations_before_changes(tmp_path, windows_home, monkeypatch):
+    from daecore import home_activation
+
+    source = tmp_path / 'source'
+    windows_home['model_value'] = (str(source / 'one'), 1)
+    monkeypatch.setenv('DAECORE_MODELS_HOME', str(source / 'two'))
+    before = dict(windows_home)
+    plan = home_activation.plan_relocation_activation(source, tmp_path / 'target')
+    assert plan.blocked and 'disagree' in plan.detail
+    assert windows_home == before
+
+
+@pytest.mark.parametrize('process_value', [None, '', '   '])
+@pytest.mark.parametrize('persistent_directory', ['models', 'custom-models'])
+def test_implicit_process_model_home_is_distinct_from_persistent_authority(
+    tmp_path, windows_home, monkeypatch, process_value, persistent_directory,
+):
+    import os
+
+    from daecore import home_activation
+    from daecore.paths import models_home
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    if process_value is None:
+        monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
+    else:
+        monkeypatch.setenv('DAECORE_MODELS_HOME', process_value)
+    windows_home['model_value'] = (str(source / persistent_directory), 1)
+    before = dict(windows_home)
+    assert models_home() == source / 'models'
+    plan = home_activation.plan_relocation_activation(source, target)
+    if persistent_directory != 'models':
+        assert plan.blocked and 'disagree' in plan.detail
+        assert windows_home == before
+        assert os.environ.get('DAECORE_MODELS_HOME') == process_value
+        return
+    assert not plan.blocked
+    plan = home_activation.activation_plan_from_payload(home_activation.activation_plan_payload(plan), target=target)
+    apply_activation(plan)
+    home_activation.bind_process_home(plan)
+    assert models_home() == target / 'models'
+    assert os.environ.get('DAECORE_MODELS_HOME') == process_value
+    restore_activation(plan)
+    home_activation.bind_process_home(plan, restore=True, source=source)
+    assert models_home() == source / 'models'
+    assert os.environ.get('DAECORE_MODELS_HOME') == process_value
+    assert windows_home == before
+
+
 def _preimage(path):
     from daecore.home_activation import ActivationPreimage
 
@@ -153,20 +271,22 @@ def windows_home(monkeypatch):
             return False
 
     def query(_key, name):
-        assert name == 'DAECORE_HOME'
-        if 'value' not in state:
+        assert name in {'DAECORE_HOME', 'DAECORE_MODELS_HOME'}
+        item = 'value' if name == 'DAECORE_HOME' else 'model_value'
+        if item not in state:
             raise FileNotFoundError(name)
-        return state['value']
+        return state[item]
 
     def write(_key, name, reserved, kind, value):
-        assert name == 'DAECORE_HOME' and reserved == 0
-        state['value'] = (value, kind)
+        assert name in {'DAECORE_HOME', 'DAECORE_MODELS_HOME'} and reserved == 0
+        state['value' if name == 'DAECORE_HOME' else 'model_value'] = (value, kind)
 
     def delete(_key, name):
-        assert name == 'DAECORE_HOME'
-        if 'value' not in state:
+        assert name in {'DAECORE_HOME', 'DAECORE_MODELS_HOME'}
+        item = 'value' if name == 'DAECORE_HOME' else 'model_value'
+        if item not in state:
             raise FileNotFoundError(name)
-        del state['value']
+        del state[item]
 
     monkeypatch.setitem(sys.modules, 'winreg', SimpleNamespace(
         OpenKey=lambda *args: Key(), QueryValueEx=query, SetValueEx=write,

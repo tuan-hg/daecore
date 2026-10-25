@@ -5,7 +5,7 @@ import hashlib
 import hmac
 import json
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from daecore.daemon.maintenance.intent import MaintenanceIntent
@@ -402,15 +402,18 @@ def _validate_durable_recovery_decision(
             raise MaintenanceRecoveryAdjudicationError(
                 "operation-journal recovery has an invalid disposition or evidence"
             )
-        if (
-            decision.disposition is RecoveryDisposition.ROLL_BACK
-            and manifest.frozen_identity is not None
-            and decision.expected_identity_sha256
-            != installation_identity_sha256(manifest.frozen_identity)
-        ):
-            raise MaintenanceRecoveryAdjudicationError(
-                "operation-journal rollback does not select the frozen identity"
-            )
+        if decision.disposition is RecoveryDisposition.ROLL_BACK and manifest.frozen_identity is not None:
+            frozen = manifest.frozen_identity
+            plan = decision.operation_plan
+            if plan is not None and plan.runtime_copy_fingerprint is not None:
+                # The registered relocation owner proves the copied runtime.
+                # Code location may differ; data, config, schemas and every
+                # other frozen field must still select the exact original.
+                frozen = replace(frozen, runtime_fingerprint=plan.runtime_copy_fingerprint)
+            if decision.expected_identity_sha256 != installation_identity_sha256(frozen):
+                raise MaintenanceRecoveryAdjudicationError(
+                    "operation-journal rollback does not select the frozen identity"
+                )
         # The carried plan is validated against the sealed decision and the
         # CURRENT durable manifest — no disk re-derivation here. The snapshot
         # itself is re-inspected from disk at both mutation boundaries
