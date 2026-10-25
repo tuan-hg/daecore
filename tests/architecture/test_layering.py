@@ -48,7 +48,7 @@ ROOT_LEAVES = _census.ROOT_LEAVES
 # among these leaves are named below; the import-loop guard also checks them.
 LEAF_IMPORTABLE_LEAVES = {
     "_exclusive_lock", "disk_capacity", "document_formats", "evidence_identity", "exception_text", "exit_codes", "file_probe", "file_read", "input_budget",
-    "live_output", "private_files", "relay_support", "runtime_use",
+    "live_output", "private_files", "relay_support", "runtime_use", "sqlite_identity", "sqlite_space",
 }
 
 # Strict observations are stdlib-only, below both custody and its standalone
@@ -58,6 +58,7 @@ LEAF_FOUNDATIONS = {
     'input_budget': {'disk_capacity'},
     'private_files': {'file_probe'},
     'relay_support': {'file_probe', 'runtime_use'},
+    'sqlite_space': {'sqlite_identity'},
 }
 
 # package -> non-leaf packages it may import at module level. Every entry is

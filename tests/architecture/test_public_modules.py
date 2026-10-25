@@ -68,6 +68,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.attachments',
         'daecore.daemon.automatic_recovery',
         'daecore.daemon.convergence',
+        'daecore.daemon.database_observation',
         'daecore.daemon.drain',
         'daecore.daemon.disable',
         'daecore.daemon.drift_state',

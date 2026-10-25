@@ -110,7 +110,7 @@ def test_index_observers_bound_open_and_recover(tmp_path, monkeypatch, isolated_
         assert time.monotonic() - started < 1.0
 
 
-def test_read_deadline_survives_open_and_does_not_apply_to_writers(tmp_path):
+def test_sql_deadline_survives_open_and_default_writers_keep_their_policy(tmp_path):
     from daecore.storage.database import EncryptedDbUnavailable, open_encrypted_db
 
     path = tmp_path / 'data.enc'
@@ -121,9 +121,54 @@ def test_read_deadline_survives_open_and_does_not_apply_to_writers(tmp_path):
             reader.execute('WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n) SELECT SUM(v) FROM n').fetchone()
     with pytest.raises(EncryptedDbUnavailable, match='key|corrupt'):
         open_encrypted_db(path, b'e' * 32, mode='recovery-ro', deadline=time.monotonic() + 1)
-    with pytest.raises(ValueError, match='read-only'):
-        open_encrypted_db(path, KEY, deadline=time.monotonic() + 1)
+    with closing(open_encrypted_db(path, KEY, deadline=time.monotonic() + .1)) as maintenance:
+        assert maintenance.execute('PRAGMA busy_timeout').fetchone()[0] == 0
+        assert maintenance.execute('PRAGMA wal_autocheckpoint').fetchone()[0] == 0
+        with pytest.raises(DB_OPERATIONAL_ERRORS, match='interrupted'):
+            maintenance.execute('WITH RECURSIVE n(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM n) SELECT SUM(v) FROM n').fetchone()
     with closing(open_encrypted_db(path, KEY)) as writer:
         assert writer.execute('PRAGMA busy_timeout').fetchone()[0] == 5000
         writer.execute('INSERT INTO evidence VALUES (1)')
         writer.commit()
+
+
+def test_maintenance_writer_bounds_the_first_locked_page(tmp_path):
+    from daecore.storage.database import open_encrypted_db
+
+    path = tmp_path / 'locked.enc'
+    with closing(open_encrypted_db(path, KEY)) as writer:
+        writer.execute('CREATE TABLE evidence (id INTEGER)')
+    with exclusive_database(path, KEY):
+        started = time.monotonic()
+        with pytest.raises(DB_OPERATIONAL_ERRORS, match='locked|busy'):
+            open_encrypted_db(path, KEY, deadline=started + .1)
+        assert time.monotonic() - started < 1
+def test_index_key_deadline_does_not_wait_for_another_provider_call(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from daecore.security import key_material
+    from daecore.storage.index.key import clear_index_key_cache, resolve_index_key
+
+    entered, release = threading.Event(), threading.Event()
+
+    def provider(**_kwargs):
+        entered.set()
+        assert release.wait(3)
+        return SimpleNamespace(key=bytes(range(32)))
+
+    clear_index_key_cache()
+    monkeypatch.setattr(key_material, 'resolve_master', provider)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(resolve_index_key, home_dir=tmp_path, index_path=tmp_path / 'index.db')
+        assert entered.wait(3)
+        started = time.monotonic()
+        try:
+            with pytest.raises(TimeoutError, match='another key provider'):
+                resolve_index_key(home_dir=tmp_path, index_path=tmp_path / 'index.db', deadline=started + .02)
+            assert time.monotonic() - started < .5
+        finally:
+            release.set()
+        assert len(first.result(timeout=3)) == 32
+    clear_index_key_cache()

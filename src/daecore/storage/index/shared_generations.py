@@ -3,24 +3,22 @@ from __future__ import annotations
 
 import re
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import file_probe
 from daecore.storage.index import pointer
-from daecore.storage.index.shared_objects import SharedObjects, catalog_witness
+from daecore.storage.index.shared_objects import CollectionDeferred, SharedObjects, catalog_witness
+
+_ROOT_WINDOW = 8
 
 
-def database_bytes(path: Path) -> int:
-    """Observe the whole SQLite file family, including its current write log."""
-    total = 0
-    for suffix in ('', '-wal', '-shm'):
-        try:
-            total += Path(str(path) + suffix).stat().st_size
-        except FileNotFoundError:
-            continue
-    return total
+def _collection_deferred(exc: BaseException) -> bool:
+    from daecore._exclusive_lock import LockHeldError
+    from daecore.storage.database import is_database_interruption
+
+    return isinstance(exc, (TimeoutError, LockHeldError, CollectionDeferred)) or is_database_interruption(exc)
 
 
 @contextmanager
@@ -45,7 +43,7 @@ def protect_index_removal(base: Path, descriptor: Path):
         yield
 
 
-def remove_empty_catalog(path: Path, key: bytes) -> bool:
+def remove_empty_catalog(path: Path, key: bytes, *, deadline: float | None = None) -> bool:
     """Remove an empty catalog only after every open handle has drained.
 
     The lifetime control survives until database deletion finishes, including
@@ -71,7 +69,7 @@ def remove_empty_catalog(path: Path, key: bytes) -> bool:
             if held.read() != catalog_witness(path):
                 raise SchemaMismatchError('Shared retrieval catalog ownership differs from its location.')
             if file_probe.path_exists(path):
-                with closing(open_encrypted_db(path, key, mode='recovery-ro')) as conn:
+                with closing(open_encrypted_db(path, key, mode='recovery-ro', deadline=deadline)) as conn:
                     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                     if tables:
                         if not {'roots', 'objects', 'root_files'} <= tables:
@@ -159,55 +157,99 @@ def protect_index_move(source: Path, target: Path):
                     connection.close()
 
 
-def sweep_retained_root(root, descriptors: list[Path], key: bytes) -> tuple[int, int]:
+def sweep_retained_root(root, descriptors: list[Path], key: bytes, *, deadline: float | None = None) -> RootCollection:
     """Release one small batch, while readers and writers are excluded.
 
     Settle the descriptor WAL before clearing catalog work: a power loss must
     not undo metadata after reclamation. Catalog changes precede withdrawal
     acknowledgements, making every interruption safe to retry.
     """
-    from contextlib import ExitStack, closing
+    from contextlib import ExitStack
 
     from daecore._exclusive_lock import LockHeldError
+    from daecore.sqlite_space import settle_wal
     from daecore.storage.database import open_encrypted_db
     from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.payloads import BATCH_ROWS, unreferenced_payloads
 
-    with ExitStack() as lifetime:
-        connections = []
-        withdrawn = {}
-        for path in descriptors:
-            conn = lifetime.enter_context(closing(open_encrypted_db(path, key, durability='full')))
-            conn.execute('PRAGMA busy_timeout=0')
-            checkpoint = conn.execute('PRAGMA wal_checkpoint(FULL)').fetchone()
-            if checkpoint[0]:
-                raise LockHeldError('shared payload cleanup waits for a settled metadata snapshot')
-            conn.execute('BEGIN')
-            binding = conn.execute('SELECT root FROM shared_payloads WHERE id=1').fetchone()
-            if binding is None or binding[0] != root.identity:
-                raise SchemaMismatchError('Generation payload ownership changed during cleanup.')
-            rows = [row[0] for row in conn.execute(
-                'SELECT reference FROM payload_withdrawals ORDER BY reference LIMIT ?', (BATCH_ROWS,),
-            )]
-            withdrawn[conn] = rows
-            connections.append(conn)
-        # Withdrawals take priority over initial-reference verification. A
-        # large new index must not delay reclamation of subsequent deletions.
-        keys = list(dict.fromkeys(bytes.fromhex(value) for values in withdrawn.values() for value in values))[:BATCH_ROWS]
-        if not keys:
-            keys = root.pending()
-        if not keys:
-            return 0, 0
-        unused = set(keys)
-        for conn in connections:
-            unused.intersection_update(unreferenced_payloads(conn, keys))
-        removed = root.settle(keys, retained=set(keys) - unused)
-        acknowledged = {key.hex() for key in keys}
-        for conn, values in withdrawn.items():
-            conn.executemany('DELETE FROM payload_withdrawals WHERE reference=?',
-                             ((value,) for value in values if value in acknowledged))
-            conn.commit()
-        return removed, len(keys)
+    if not descriptors:
+        raise ValueError('retained-root settlement requires a registered descriptor')
+    removed = checked = 0
+    failed_path = descriptors[0]
+    failures, deferrals = [], []
+
+    def record_failure(path, exc):
+        (deferrals if _collection_deferred(exc) else failures).append((path, str(exc)))
+
+    def close_descriptor(path, connection):
+        try:
+            connection.close()
+        except Exception as exc:  # noqa: BLE001 - teardown failures join the outcome without replacing committed facts
+            record_failure(path, exc)
+
+    try:
+        with ExitStack() as lifetime:
+            def open_descriptor(path, mode):
+                connection = open_encrypted_db(path, key, mode=mode, durability='full', deadline=deadline)
+                lifetime.callback(close_descriptor, path, connection)
+                return connection
+
+            connections = []
+            withdrawn = {}
+            after = root.collection_after()
+            for path in descriptors:
+                failed_path = path
+                # A read-only handle outlives the writer, preventing an implicit
+                # unbudgeted checkpoint when the maintenance connection closes.
+                open_descriptor(path, 'recovery-ro')
+                conn = open_descriptor(path, 'active')
+                conn.execute('PRAGMA busy_timeout=0')
+                if reason := settle_wal(conn, int(conn.execute('PRAGMA page_size').fetchone()[0]), deadline=deadline):
+                    raise LockHeldError(f'shared payload cleanup waits for a settled metadata snapshot: {reason}')
+                conn.execute('BEGIN')
+                binding = conn.execute('SELECT root FROM shared_payloads WHERE id=1').fetchone()
+                if binding is None or binding[0] != root.identity:
+                    raise SchemaMismatchError('Generation payload ownership changed during cleanup.')
+                rows = []
+                for relation in ('>', '<='):
+                    rows.extend(row[0] for row in conn.execute(
+                        f'SELECT reference FROM payload_withdrawals WHERE reference{relation}? ORDER BY reference LIMIT ?',
+                        (after.hex(), BATCH_ROWS - len(rows)),
+                    ))
+                withdrawn[conn] = rows
+                connections.append(conn)
+            # Withdrawals take priority, but a wholly deferred page cannot
+            # permanently hide the independent pending-reference queue.
+            keys = sorted({bytes.fromhex(value) for values in withdrawn.values() for value in values},
+                          key=lambda key: (key <= after, key))[:BATCH_ROWS]
+            deferred = None
+            for withdrawals in (True, False):
+                if not withdrawals:
+                    keys = root.pending()
+                if not keys:
+                    continue
+                unused = set(keys)
+                for conn in connections:
+                    unused.intersection_update(unreferenced_payloads(conn, keys))
+                try:
+                    removed, settled = root.settle(keys, retained=set(keys) - unused, withdrawals=withdrawals)
+                except CollectionDeferred as exc:
+                    deferred = exc
+                    continue
+                checked = len(settled)  # Catalog progress is committed, whatever teardown does next.
+                acknowledged = {key.hex() for key in settled}
+                for descriptor, conn in zip(descriptors, connections, strict=True):
+                    failed_path = descriptor
+                    conn.executemany('DELETE FROM payload_withdrawals WHERE reference=?',
+                                     ((value,) for value in withdrawn[conn] if value in acknowledged))
+                    conn.commit()
+                break
+            else:
+                if deferred is not None:
+                    raise deferred
+    except Exception as exc:  # noqa: BLE001 - report the whole opened-resource lifetime with its known progress
+        record_failure(failed_path, exc)
+    return RootCollection(0, removed, checked, failures=tuple(failures), deferred=tuple(deferrals))
 
 
 @dataclass(frozen=True)
@@ -217,6 +259,7 @@ class RootCollection:
     references_checked: int
     roots_removed: int = 0
     failures: tuple[tuple[Path, str], ...] = ()
+    deferred: tuple[tuple[Path, str], ...] = ()
 
 
 def _frozen_root(catalog: SharedObjects, protected_files) -> bool:
@@ -241,7 +284,8 @@ def _frozen_root(catalog: SharedObjects, protected_files) -> bool:
     return False
 
 
-def collect_roots(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> RootCollection:
+def collect_roots(catalog: SharedObjects, key: bytes, *, limit: int = _ROOT_WINDOW,
+                  deadline: float | None = None) -> RootCollection:
     """Inspect and reclaim one fair page of all root lifecycle states.
 
     All metadata copies register a root before publication. An exclusive
@@ -249,14 +293,26 @@ def collect_roots(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> Root
     still using it. Unreadable descriptors retain their protection and
     report the failure; they are never inferred to be empty.
     """
-    from daecore._exclusive_lock import LockHeldError
-    from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable, open_encrypted_db
+    from daecore.storage.database import open_encrypted_db
     from daecore.storage.index.errors import SchemaMismatchError
 
     retired = 0
     removed = checked = roots_removed = 0
     failures = []
+    deferred = []
+
+    def collect(identity):
+        nonlocal removed, roots_removed
+        step = catalog.collect(identity)
+        if step is not None:
+            removed += step.references_removed
+            roots_removed += int(step.root_removed)
+            if step.error is not None:
+                raise step.error
+
     for identity in catalog.collection_candidates(limit=limit):
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         failed_path = catalog.root_path(identity)
         try:
             state = catalog.root_retired(identity)
@@ -266,10 +322,7 @@ def collect_roots(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> Root
                 retired += 1
                 state = True
             if state:
-                step = catalog.collect(identity)
-                if step is not None:
-                    removed += step.references_removed
-                    roots_removed += int(step.root_removed)
+                collect(identity)
                 continue
             with catalog.root(identity, exclusive=True) as root:
                 protected = root.protected_files()
@@ -285,7 +338,7 @@ def collect_roots(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> Root
                     else:
                         if file_probe.path_is_symlink(descriptor):
                             raise SchemaMismatchError('Shared retrieval descriptor is a symbolic link.')
-                        connection = open_encrypted_db(descriptor, key, mode='recovery-ro')
+                        connection = open_encrypted_db(descriptor, key, mode='recovery-ro', deadline=deadline)
                         try:
                             table = connection.execute("SELECT 1 FROM sqlite_master WHERE name='shared_payloads'").fetchone()
                             binding = connection.execute('SELECT catalog_identity,root FROM shared_payloads WHERE id=1').fetchone() if table else None
@@ -302,7 +355,7 @@ def collect_roots(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> Root
 
                                 # A damaged binding is not proof that a
                                 # different, valid owner replaced this root.
-                                with IndexPayloads(connection, descriptor, key, readonly=True):
+                                with IndexPayloads(connection, descriptor, key, readonly=True, deadline=deadline):
                                     pass
                         finally:
                             connection.close()
@@ -315,21 +368,20 @@ def collect_roots(catalog: SharedObjects, key: bytes, *, limit: int = 8) -> Root
                 if not root.protected_files():
                     root.retire()
                     retired += 1
+                    state = True
                 else:
-                    released, inspected = sweep_retained_root(root, descriptors, key)
-                    removed += released
-                    checked += inspected
+                    swept = sweep_retained_root(root, descriptors, key, deadline=deadline)
+                    removed += swept.references_removed
+                    checked += swept.references_checked
+                    failures.extend(swept.failures)
+                    deferred.extend(swept.deferred)
             # A just-retired root can drain after its root lease closes. The
             # same explicit identity keeps retirement and selection separate.
-            step = catalog.collect(identity)
-            if step is not None:
-                removed += step.references_removed
-                roots_removed += int(step.root_removed)
-        except LockHeldError:
-            continue
-        except (OSError, SchemaMismatchError, EncryptedDbUnavailable, *DB_ERRORS) as exc:
-            failures.append((failed_path, str(exc)))
-    return RootCollection(retired, removed, checked, roots_removed, tuple(failures))
+            if state:
+                collect(identity)
+        except Exception as exc:  # noqa: BLE001 - one root failure must retain its committed facts and not hide other roots
+            (deferred if _collection_deferred(exc) else failures).append((failed_path, str(exc)))
+    return RootCollection(retired, removed, checked, roots_removed, tuple(failures), tuple(deferred))
 
 
 def collect_shared_storage(base: Path, *, seconds: float = 2.0):
@@ -337,11 +389,16 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
 
     Each step examines a few descriptor roots or releases at most 512 object
     references. Interrupted deletion resumes from the catalog's retained state.
-    Bytes reported here are filesystem bytes actually released, not logical
-    payload lengths or an estimate of future vacuum savings.
+    Report observed file-family reduction separately from deleted payload
+    lengths. Physical allocation is measured by resource observations.
     """
+    from daecore.disk_capacity import logical_file_bytes
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
+    from daecore.storage.database import (
+        database_family_paths,
+        open_encrypted_db,
+    )
     from daecore.storage.index.key import key_for_open
     from daecore.work import WorkResult
 
@@ -351,31 +408,58 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
         if time.monotonic() >= deadline:
             yield WorkResult(path, 'deferred', 'shared retrieval cleanup will continue on the next maintenance pass')
             return
+        before = removed = 0
+        family = database_family_paths(path)
         try:
-            before = database_bytes(path)
-            key = key_for_open(logical_base=base, resolved_path=base)
-            removed = 0
+            before = logical_file_bytes(family)
+            key = key_for_open(logical_base=base, resolved_path=base, deadline=deadline)
             failures = {}
-            if remove_empty_catalog(path, key):
+            deferrals = {}
+            if remove_empty_catalog(path, key, deadline=deadline):
                 yield WorkResult(path, 'removed', 'unused shared catalog removed', bytes_removed=before)
                 continue
             if file_probe.path_exists(path):
-                with SharedObjects(path, key) as catalog:
-                    while time.monotonic() < deadline:
-                        reconciled = collect_roots(catalog, key)
-                        failures.update(reconciled.failures)
-                        removed += reconciled.references_removed
-                        if not (reconciled.retired or reconciled.references_checked
-                                or reconciled.references_removed or reconciled.roots_removed):
+                with (closing(open_encrypted_db(path, key, mode='recovery-ro', deadline=deadline)),
+                      SharedObjects(path, key, deadline=deadline) as catalog):
+                    # Settle the previous round before creating another WAL
+                    # batch; a short pass must not accumulate its own work
+                    # beyond checkpoint admission and then defer forever.
+                    reclamation = catalog.reclaim_space(deadline=deadline)
+                    # A pass releases one payload batch, then returns the
+                    # writer slot. Reacquiring it for the entire time budget
+                    # can starve foreground writers despite zero busy waiting.
+                    for _ in range(_ROOT_WINDOW):
+                        if reclamation.status == 'deferred' or time.monotonic() >= deadline:
                             break
-                    catalog.reclaim_space()
-            removed_catalog = remove_empty_catalog(path, key)
-            released = max(0, before - database_bytes(path))
+                        reconciled = collect_roots(catalog, key, limit=1, deadline=deadline)
+                        failures.update(reconciled.failures)
+                        deferrals.update(reconciled.deferred)
+                        removed += reconciled.references_removed
+                        progress = (reconciled.retired or reconciled.references_checked
+                                    or reconciled.references_removed or reconciled.roots_removed)
+                        if progress:
+                            break
+            else:
+                reclamation = None
+            removed_catalog = remove_empty_catalog(path, key, deadline=deadline)
+            released = max(0, before - logical_file_bytes(family))
             for failed_path, detail in failures.items():
                 yield WorkResult(failed_path, 'failed', f'shared retrieval cleanup retained damaged ownership: {detail}')
-            yield WorkResult(path, 'changed' if removed or released or removed_catalog else 'retained',
+            for held_path, detail in deferrals.items():
+                yield WorkResult(held_path, 'deferred', f'shared retrieval cleanup deferred: {detail}')
+            pending = reclamation is not None and reclamation.status in {'pending', 'deferred'}
+            yield WorkResult(path, 'deferred' if pending and not removed_catalog else
+                             'changed' if removed or released or removed_catalog else 'retained',
                              'unused shared catalog removed' if removed_catalog else
+                             reclamation.reason if pending else
+                             'unused payload references removed; remaining ownership is checked on later passes' if removed else
                              'shared retrieval payloads remain protected by retained generations and active readers',
                              bytes_removed=released, entries_removed=removed)
         except Exception as exc:  # noqa: BLE001 - reported for bounded retry
-            yield WorkResult(path, 'failed', f'shared retrieval cleanup: {exc}')
+            deferred = time.monotonic() >= deadline or _collection_deferred(exc)
+            try:
+                released = max(0, before - logical_file_bytes(family))
+            except OSError:
+                released = 0
+            yield WorkResult(path, 'deferred' if deferred else 'failed', f'shared retrieval cleanup: {exc}',
+                             bytes_removed=released, entries_removed=removed)

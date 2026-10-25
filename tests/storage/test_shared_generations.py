@@ -13,7 +13,11 @@ import pytest
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import key as index_key
 from daecore.storage.index.payloads import reference_batches, verify_payloads
-from daecore.storage.index.shared_generations import collect_roots, sweep_retained_root
+from daecore.storage.index.shared_generations import (
+    RootCollection,
+    collect_roots,
+    sweep_retained_root,
+)
 from daecore.storage.index.shared_objects import SharedObjects
 from tests.storage.test_search_atoms import _put
 
@@ -62,12 +66,155 @@ def _expected(conn):
     return {reference for batch in reference_batches(conn) for reference in batch}
 
 
+def test_byte_bounded_withdrawal_acknowledges_only_the_settled_keys(generation):
+    from daecore.storage.database import open_encrypted_db
+
+    path, catalog_path, identity = generation
+    with SharedObjects(catalog_path, KEY) as catalog:
+        _drain(catalog)
+        catalog._remove_cursor(identity)  # Start this exact-order acknowledgement scenario at the first key.
+        with catalog.root(identity, exclusive=True) as root:
+            references = root.put([bytes([i]) * (1 << 20) for i in range(16)])
+        with closing(open_encrypted_db(path, KEY)) as metadata:
+            assert metadata.execute('SELECT count(*) FROM payload_withdrawals').fetchone()[0] == 0
+            metadata.executemany('INSERT INTO payload_withdrawals VALUES(?)', ((key.hex(),) for key in references))
+            metadata.commit()
+        with catalog.root(identity, exclusive=True) as root:
+            assert sweep_retained_root(root, [path], KEY) == RootCollection(0, 8, 8)
+            with closing(open_encrypted_db(path, KEY, mode='recovery-ro')) as metadata:
+                remaining = {row[0] for row in metadata.execute('SELECT reference FROM payload_withdrawals')}
+                assert remaining == {key.hex() for key in sorted(references)[8:]}
+            assert sweep_retained_root(root, [path], KEY) == RootCollection(0, 8, 8)
+        with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as metadata:
+            assert metadata.execute('SELECT count(*) FROM payload_withdrawals').fetchone()[0] == 0
+            verify_payloads(metadata)  # Raises if any surviving payload is missing or corrupt.
+
+
+def test_rebound_descriptor_validation_keeps_the_collection_deadline(generation):
+    from daecore.storage.database import open_encrypted_db
+    from daecore.storage.index.shared_objects import path_locator
+
+    path, old_path, _identity = generation
+    new_path = path.with_name(path.name + '.objects-' + 'f' * 32 + '.enc')
+    with SharedObjects(old_path, KEY) as old, SharedObjects(new_path, KEY, create=True) as new:
+        with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
+            refs = sorted(_expected(conn))
+            bodies = conn.payloads.root.read(refs)
+        with new.create_root(path) as root:
+            replacement = root.identity
+            assert root.put(bodies) == refs
+        with closing(open_encrypted_db(path, KEY)) as conn:
+            conn.execute('UPDATE shared_payloads SET catalog=?,catalog_identity=?,root=? WHERE id=1',
+                         (path_locator(new_path, path.parent), new.identity, replacement))
+            conn.commit()
+        with new.root(replacement, exclusive=True):
+            started = time.monotonic()
+            result = collect_roots(old, KEY, limit=1, deadline=started + .1)
+            assert time.monotonic() - started < .5
+            assert result.deferred and not result.failures and result.retired == 0
+        # A later pass can verify the replacement and retire the old root.
+        result = collect_roots(old, KEY, limit=1, deadline=time.monotonic() + 1)
+        assert result.retired == 1 and not result.failures
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
+        verify_payloads(conn)
+
+
+@pytest.mark.parametrize('queue', ['retired', 'pending', 'withdrawals', 'both'])
+def test_a_full_deferred_prefix_cannot_hide_later_work_after_reopening(generation, monkeypatch, queue):
+    from itertools import islice
+
+    from daecore.storage.database import open_encrypted_db
+    from daecore.storage.index import shared_objects
+
+    path, catalog_path, identity = generation
+    small = max((bytes([i]) for i in range(256)), key=lambda body: hashlib.sha256(body).digest())
+    small_key = hashlib.sha256(small).digest()
+    count = 1024 if queue == 'both' else 512
+    large = sorted(islice((i.to_bytes(2, 'big') for i in range(65536)
+                          if hashlib.sha256(i.to_bytes(2, 'big')).digest() < small_key), count),
+                   key=lambda body: hashlib.sha256(body).digest())
+    with SharedObjects(catalog_path, KEY) as catalog:
+        _drain(catalog)
+        catalog._remove_cursor(identity)  # Force the first inspection to encounter the whole deferred prefix.
+        if queue == 'retired':
+            with catalog.create_root() as root:
+                identity = root.identity
+        with catalog.root(identity, exclusive=True) as root:
+            references = [key for start in range(0, count, 512) for key in root.put(large[start:start + 512])]
+            references.extend(root.put([small]))
+            if queue == 'both':
+                root.settle(references[:512], retained=set(references[:512]))
+            if queue == 'retired':
+                root.retire()
+        catalog._remove_cursor(identity)
+        withdrawals = references[:512] if queue == 'both' else references
+        if queue in {'withdrawals', 'both'}:
+            with closing(open_encrypted_db(path, KEY)) as metadata:
+                metadata.executemany('INSERT INTO payload_withdrawals VALUES(?)', ((key.hex(),) for key in withdrawals))
+                metadata.commit()
+        # Scale the body limit only: real storage, the 512-row window and all
+        # ownership/SQL behavior remain. A full-size fixture would exceed 16 GiB.
+        monkeypatch.setattr(shared_objects, '_MAX_COLLECTION_OBJECT_BYTES', 1)
+        if queue == 'retired':
+            with pytest.raises(shared_objects.CollectionDeferred):
+                catalog.collect(identity)
+        else:
+            with catalog.root(identity, exclusive=True) as root:
+                deferred = sweep_retained_root(root, [path], KEY)
+                assert deferred.references_removed == 0 and deferred.deferred and not deferred.failures
+        assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (small_key,)).fetchone()
+    with SharedObjects(catalog_path, KEY) as catalog:
+        if queue == 'retired':
+            assert catalog.collect(identity).references_removed == 1
+        else:
+            with catalog.root(identity, exclusive=True) as root:
+                assert sweep_retained_root(root, [path], KEY) == RootCollection(0, 1, 1)
+        assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (small_key,)).fetchone() is None
+        assert catalog._conn.execute('SELECT count(*) FROM objects WHERE length(data)=2').fetchone()[0] == count
+    with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as metadata:
+        if queue in {'withdrawals', 'both'}:
+            remaining = {row[0] for row in metadata.execute('SELECT reference FROM payload_withdrawals')}
+            assert remaining == {key.hex() for key in withdrawals if key != small_key}
+        verify_payloads(metadata)
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+def test_maintenance_returns_the_writer_slot_after_one_payload_batch(generation):
+    from daecore.storage.database import open_encrypted_db
+    from daecore.storage.index.shared_generations import collect_shared_storage
+
+    base, path, serving = generation
+    with SharedObjects(path, KEY) as catalog, catalog.root(serving):
+        with catalog.create_root() as root:
+            identity = root.identity
+            root.put([bytes([index]) * (1 << 20) for index in range(16)])
+        with catalog.root(identity, exclusive=True) as root:
+            root.retire()
+        results = list(collect_shared_storage(base))
+        assert sum(item.entries_removed for item in results) == 8
+        assert not any(item.status == 'failed' for item in results)
+        with closing(open_encrypted_db(path, KEY, mode='recovery-ro')) as reader:
+            reader.execute('BEGIN')
+            reader.execute('SELECT count(*) FROM root_objects').fetchone()
+            blocked = list(collect_shared_storage(base))
+            assert sum(item.entries_removed for item in blocked) == 0
+            assert any(item.status == 'deferred' and 'write log' in item.reason for item in blocked)
+            reader.rollback()
+        results = list(collect_shared_storage(base))
+        assert sum(item.entries_removed for item in results) == 8
+        assert not any(item.status == 'failed' for item in results)
+        assert catalog.root_retired(identity) is None
+    with closing(connections.open_db_readonly(base, encryption_key=KEY, allow_wal=True)) as conn:
+        verify_payloads(conn)
+
+
 @pytest.mark.usefixtures('artifact_prune_authority')
 def test_blocked_retired_root_does_not_starve_later_payload_cleanup(generation, monkeypatch):
     from daecore.storage.index.shared_generations import collect_shared_storage
 
     path, catalog_path, serving_root = generation
     with SharedObjects(catalog_path, KEY) as catalog:
+        _drain(catalog)
         retired = []
         for number in range(2):
             with catalog.create_root() as root:
@@ -86,11 +233,15 @@ def test_blocked_retired_root_does_not_starve_later_payload_cleanup(generation, 
 
         with monkeypatch.context() as failure:
             failure.setattr(Path, 'unlink', held)
-            outcomes = list(collect_shared_storage(path))
+            outcomes = []
+            for _ in range(3):  # One mutation round per pass; the persisted cursor visits all three roots.
+                outcomes.extend(collect_shared_storage(path))
         assert catalog._conn.execute('SELECT 1 FROM roots WHERE id=?', (blocked,)).fetchone()
         assert catalog._conn.execute('SELECT 1 FROM roots WHERE id=?', (eligible,)).fetchone() is None
         assert any(item.status == 'failed' and 'scanner' in item.reason for item in outcomes)
-        list(collect_shared_storage(path))
+        assert sum(item.entries_removed for item in outcomes) == 2
+        for _ in range(3):
+            list(collect_shared_storage(path))
         assert catalog._conn.execute('SELECT 1 FROM roots WHERE id=?', (blocked,)).fetchone() is None
         assert catalog._conn.execute('SELECT 1 FROM roots WHERE id=?', (serving_root,)).fetchone()
     with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as current:
@@ -287,16 +438,19 @@ def test_metadata_reader_defers_collection_without_waiting_for_its_snapshot(gene
             assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (withdrawn,)).fetchone() is None
 
 
-def test_reclamation_retries_after_metadata_acknowledgement_fails(generation, monkeypatch):
+@pytest.mark.parametrize('failure', ['acknowledgement', 'close'])
+def test_reclamation_reports_committed_progress_through_metadata_failure(generation, monkeypatch, failure):
     from daecore.storage import database
 
     path, catalog_path, identity = generation
+    with SharedObjects(catalog_path, KEY) as catalog:
+        _drain(catalog)
     with closing(connections.open_db(path, encryption_key=KEY)) as conn:
         conn.execute("DELETE FROM chunks WHERE source_path='docs/remove.md'")
         conn.commit()
     opener = database.open_encrypted_db
 
-    class FailedAcknowledgement:
+    class FailedMetadata:
         def __init__(self, connection):
             self.connection = connection
 
@@ -304,17 +458,36 @@ def test_reclamation_retries_after_metadata_acknowledgement_fails(generation, mo
             return getattr(self.connection, name)
 
         def commit(self):
-            raise OSError('interrupted after catalog collection')
+            if failure == 'acknowledgement':
+                raise OSError('interrupted after catalog collection')
+            return self.connection.commit()
+
+        def close(self):
+            self.connection.close()
+            if failure == 'close':
+                raise OSError('close failed after catalog collection')
+
+    def failing_open(*args, **kwargs):
+        connection = opener(*args, **kwargs)
+        # Fail the mutation handle's teardown, after settlement. A failure
+        # closing the earlier read-only validation would correctly do no work.
+        return FailedMetadata(connection) if kwargs.get('mode', 'active') == 'active' else connection
 
     with SharedObjects(catalog_path, KEY) as catalog:
-        with catalog.root(identity, exclusive=True) as root:
-            with monkeypatch.context() as patch:
-                patch.setattr(database, 'open_encrypted_db', lambda *a, **kw: FailedAcknowledgement(opener(*a, **kw)))
-                with pytest.raises(OSError, match='after catalog'):
-                    sweep_retained_root(root, [path], KEY)
-            # An acknowledgement failure must not require the removed bytes
-            # to exist on retry, or turn the safe interruption into a wedge.
-            sweep_retained_root(root, [path], KEY)
+        before = catalog._conn.execute('SELECT count(*) FROM root_objects WHERE root=?', (identity,)).fetchone()[0]
+        with monkeypatch.context() as patch:
+            patch.setattr(database, 'open_encrypted_db', failing_open)
+            result = collect_roots(catalog, KEY, limit=1)
+        after = catalog._conn.execute('SELECT count(*) FROM root_objects WHERE root=?', (identity,)).fetchone()[0]
+        assert result.references_removed == before - after > 0
+        assert result.failures and 'after catalog' in result.failures[0][1]
+        with closing(opener(path, KEY, mode='recovery-ro')) as metadata:
+            pending = metadata.execute('SELECT count(*) FROM payload_withdrawals').fetchone()[0]
+            assert (pending > 0) is (failure == 'acknowledgement')
+        # Retry acknowledges already removed bytes; committed progress is
+        # reported once, and the remaining metadata stays a durable retry.
+        retry = collect_roots(catalog, KEY, limit=1)
+        assert retry.references_removed == 0 and not retry.failures
         _drain(catalog)
     with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
         assert conn.execute('SELECT count(*) FROM payload_withdrawals').fetchone()[0] == 0

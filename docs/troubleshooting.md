@@ -366,6 +366,16 @@ more space. Input capture retains its bounded storage budget and ongoing disk
 reserve. A later shortage fails that stage while its recovery material remains
 protected; a successful preflight does not reserve space against other programs.
 
+Database files can retain free pages for later writes. `daecore status -v` and
+verbose Doctor output show dated page counts and separate main, WAL and SHM
+sizes; reusable pages are not necessarily allocated bytes that can be freed.
+Only shared payload catalogs and supported admission caches shrink automatically,
+in small maintenance steps with reusable headroom. Readers, writers, an unusually
+large write log or an oversized payload can defer those steps; housekeeping logs
+record the reason. Saved-memory and assurance databases are not automatically
+rewritten, and old saved observations become unavailable until the next refresh
+when their format changes.
+
 Obsolete numbered index files are retried by routine maintenance, even without
 another rebuild. Active readers, the selected generation, its next build
 candidate and retained snapshot roots remain protected. A blocked payload root

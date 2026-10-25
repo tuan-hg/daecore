@@ -15,7 +15,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
+from daecore.disk_capacity import free_bytes, logical_file_bytes
 from daecore.paths import home
+from daecore.sqlite_space import database_family_paths, observe_pages, reclaim_pages
 
 _SCHEMA = "daecore.admission-decision-cache.v2"
 _TABLE = "decisions_v2"
@@ -26,6 +28,8 @@ MAX_CACHE_BYTES = 512 * 1024 * 1024
 MAX_IDLE_SECONDS = 90 * 86400
 _MAX_PAYLOAD_BYTES = 16 * 1024
 _MAINTENANCE_SECONDS = 15.0
+_COLLECTION_SECONDS = .25
+_COLLECTION_ROWS = 512
 _USAGE_INTERVAL_SECONDS = 3600
 MAX_PROTOTYPE_FILES = 64
 MAX_PROTOTYPE_BYTES = 256 * 1024 * 1024
@@ -127,8 +131,11 @@ class AdmissionDecisionCache:
 
     @contextmanager
     def _connect(self, *, create: bool = True, deadline: float | None = None) -> Iterator[sqlite3.Connection]:
+        bounded = deadline is not None
         if deadline is None:
             deadline = time.monotonic() + _MAINTENANCE_SECONDS
+        if time.monotonic() >= deadline:
+            raise TimeoutError('admission cache connection budget exhausted')
         if create:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         parent = self.path.parent.lstat()
@@ -143,11 +150,15 @@ class AdmissionDecisionCache:
         else:
             if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or getattr(before, 'st_file_attributes', 0) & 0x400:
                 raise OSError('admission cache file was replaced or linked')
-        if create:
-            conn = sqlite3.connect(self.path, timeout=2.0)
-        else:
-            conn = sqlite3.connect(self.path.absolute().as_uri() + '?mode=rw', uri=True, timeout=2.0)
-        try:
+        with ExitStack() as lifetime:
+            if bounded and before is not None:
+                anchor = sqlite3.connect(self.path.absolute().as_uri() + '?mode=ro', uri=True, timeout=0)
+                lifetime.callback(anchor.close)
+                anchor.execute('PRAGMA page_count').fetchone()
+            timeout = 0 if bounded else 2.0
+            conn = (sqlite3.connect(self.path, timeout=timeout) if create else
+                    sqlite3.connect(self.path.absolute().as_uri() + '?mode=rw', uri=True, timeout=timeout))
+            lifetime.callback(conn.close)
             current = self.path.lstat()
             if (not stat.S_ISREG(current.st_mode) or current.st_nlink != 1
                     or getattr(current, 'st_file_attributes', 0) & 0x400
@@ -155,7 +166,9 @@ class AdmissionDecisionCache:
                 raise OSError('admission cache changed while opening')
             conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 2000)
             conn.row_factory = sqlite3.Row
-            conn.execute('PRAGMA busy_timeout=2000')
+            conn.execute(f'PRAGMA busy_timeout={0 if bounded else 2000}')
+            if bounded:
+                conn.execute('PRAGMA wal_autocheckpoint=0')
             version = int(conn.execute('PRAGMA schema_version').fetchone()[0])
             token = (current.st_dev, current.st_ino, version)
             if token != self._schema_token:
@@ -166,21 +179,24 @@ class AdmissionDecisionCache:
             conn.execute(f'PRAGMA max_page_count={max(16, MAX_CACHE_BYTES // page_size)}')
             with conn:
                 yield conn
-        finally:
-            conn.close()
 
     @staticmethod
-    def _trim(conn: sqlite3.Connection, now: float) -> int:
+    def _trim(conn: sqlite3.Connection, now: float, *, limit: int | None = None) -> int:
         if not math.isfinite(now):
             raise ValueError('admission cache clock is invalid')
         before = conn.total_changes
-        conn.execute('DELETE FROM decisions_v2 WHERE last_used < ?', (now - MAX_IDLE_SECONDS,))
+        conn.execute('DELETE FROM decisions_v2 WHERE cache_key IN '
+                     '(SELECT cache_key FROM decisions_v2 WHERE last_used < ? ORDER BY last_used, cache_key LIMIT ?)',
+                     (now - MAX_IDLE_SECONDS, -1 if limit is None else limit))
+        removed = conn.total_changes - before
+        if limit is not None and removed >= limit:
+            return removed
         count = int(conn.execute('SELECT COUNT(*) FROM decisions_v2').fetchone()[0])
         excess = max(0, count - MAX_CACHE_ENTRIES)
-        page_size = int(conn.execute('PRAGMA page_size').fetchone()[0])
-        used_pages = int(conn.execute('PRAGMA page_count').fetchone()[0]) - int(conn.execute('PRAGMA freelist_count').fetchone()[0])
-        if used_pages * page_size > MAX_CACHE_BYTES * 0.9:
+        if observe_pages(conn).live_bytes > MAX_CACHE_BYTES * 0.9:
             excess = max(excess, max(1, count // 5))
+        if limit is not None:
+            excess = min(excess, limit - removed)
         if excess:
             conn.execute('DELETE FROM decisions_v2 WHERE cache_key IN (SELECT cache_key FROM decisions_v2 ORDER BY last_used, cache_key LIMIT ?)', (excess,))
         return conn.total_changes - before
@@ -192,21 +208,32 @@ class AdmissionDecisionCache:
         if not self.path.exists():
             return WorkResult(self.path, 'absent', 'admission cache is absent')
         started = time.monotonic()
+        deadline = started + _COLLECTION_SECONDS
         removed = 0
         try:
-            before = self.path.stat().st_size
-            with self._connect(create=False, deadline=started + _MAINTENANCE_SECONDS) as conn:
-                conn.execute('BEGIN IMMEDIATE')
-                pending_removals = self._trim(conn, self._clock())
-                conn.commit()
-                removed = pending_removals
-                conn.execute('PRAGMA incremental_vacuum(4096)').fetchall()
-            released = max(0, before - self.path.stat().st_size)
-            return WorkResult(self.path, 'removed' if removed or released else 'retained',
-                              f'{removed} unused admission decisions removed', released,
+            family = database_family_paths(self.path)
+            before = logical_file_bytes(family)
+            try:
+                available = free_bytes(self.path.parent)
+            except OSError:
+                available = None
+            with self._connect(create=False, deadline=deadline) as conn:
+                while time.monotonic() < deadline:
+                    conn.execute('BEGIN IMMEDIATE')
+                    pending_removals = self._trim(conn, self._clock(), limit=_COLLECTION_ROWS)
+                    conn.commit()
+                    removed += pending_removals
+                    if pending_removals < _COLLECTION_ROWS:
+                        break
+                reclamation = reclaim_pages(conn, deadline=deadline, available_bytes=available, max_pages=1024)
+            released = max(0, before - logical_file_bytes(family))
+            pending = reclamation.status in {'pending', 'deferred'}
+            return WorkResult(self.path, 'deferred' if pending else 'removed' if removed or released else 'retained',
+                              f'{removed} unused admission decisions removed; {reclamation.reason}', released,
                               kind='cache_entries', entries_removed=removed)
-        except sqlite3.OperationalError as exc:
-            if time.monotonic() - started >= _MAINTENANCE_SECONDS or 'locked' in str(exc).lower():
+        except (sqlite3.OperationalError, TimeoutError) as exc:
+            code = (getattr(exc, 'sqlite_errorcode', 0) or 0) & 0xff
+            if time.monotonic() >= deadline or code in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_INTERRUPT}:
                 return WorkResult(self.path, 'deferred', 'admission cache is busy or its cleanup budget was reached',
                                   kind='cache_entries', entries_removed=removed)
             return WorkResult(self.path, 'failed', f'{removed} admission decisions removed; cleanup failed: {exc}',
@@ -347,9 +374,7 @@ class AdmissionDecisionCache:
                 now = float(self._clock())
                 # Make room before a write only near the physical ceiling. The
                 # normal path enforces retention once, after inserting the batch.
-                page_size = int(conn.execute('PRAGMA page_size').fetchone()[0])
-                used_pages = int(conn.execute('PRAGMA page_count').fetchone()[0]) - int(conn.execute('PRAGMA freelist_count').fetchone()[0])
-                if used_pages * page_size > MAX_CACHE_BYTES * 0.9:
+                if observe_pages(conn).live_bytes > MAX_CACHE_BYTES * 0.9:
                     self._trim(conn, now)
                 conn.executemany(
                     """

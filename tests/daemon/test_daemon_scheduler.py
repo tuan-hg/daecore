@@ -437,6 +437,51 @@ def test_scheduler_stop_interrupts_its_idle_wait(monkeypatch, tmp_path):
     assert not threads[0].is_alive()
 
 
+def test_quick_maintenance_runs_real_database_owners_when_daily_cleanup_is_not_due(tmp_path, monkeypatch):
+    import time
+
+    from daecore.admission.cache import (
+        MAX_IDLE_SECONDS,
+        AdmissionCachedDecision,
+        AdmissionDecisionCache,
+    )
+    from daecore.daemon.services import start_scheduler
+    from daecore.security.key_material import derive_index_key, resolve_master
+    from daecore.sqlite_space import database_family_paths
+    from daecore.storage.index import chunk_projection, connections
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
+    cache = AdmissionDecisionCache(tmp_path / 'admission' / 'decisions.sqlite3',
+                                   clock=lambda: time.time() - MAX_IDLE_SECONDS - 1)
+    assert cache.store('a' * 64, 'b' * 64, AdmissionCachedDecision('admit', 'stage3', 'expired', .8, False))
+    key = derive_index_key(resolve_master(home=tmp_path).key)
+    from contextlib import closing
+
+    base = tmp_path / 'index.db'
+    with closing(connections.open_db(base, encryption_key=key)) as index:
+        chunk_projection.init_schema(index, embed_dim=3)
+        index.commit()
+        path = index.payloads.catalog.path
+    for member in database_family_paths(base):
+        member.unlink(missing_ok=True)  # The retained root must reconcile a vanished descriptor.
+    state = tmp_path / 'scheduler_state.json'
+    prior = Scheduler(state)
+    prior.register('artifact_prune', 86400, lambda: None)
+    assert prior.replay_overdue() == ['artifact_prune']
+    daily = recorded_task(state, 'artifact_prune')
+    stop = threading.Event()
+    stop.set()
+    start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False), index_path=tmp_path / 'index.db'),
+                    stop_event=stop)
+    assert recorded_task(state, 'artifact_prune') == daily
+    assert recorded_task(state, 'released_work_prune') is not None
+    assert not path.exists()
+    assert AdmissionDecisionCache(cache.path).lookup('a' * 64, 'b' * 64) is None
+    receipts = [json.loads(line) for line in (tmp_path / 'prune_audit.jsonl').read_text().splitlines()]
+    assert any(row['kind'] == 'cache_entries' and '1 unused admission decisions removed' in row['reason'] for row in receipts)
+
+
 class DefaultStatePathTests:
     def test_default_state_path_uses_daecore_home_env_when_set(self, tmp_path, monkeypatch):
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))

@@ -12,6 +12,7 @@ from daecore.time_utils import utc_now
 
 FILENAME = 'resource-usage.json'
 MAX_RESOURCE_BYTES = 512 * 1024
+RESOURCE_SCHEMA_VERSION = 3
 
 
 def measure_resources(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pattern[str]] | None = None,
@@ -25,7 +26,7 @@ def measure_resources(roots: tuple[tuple[str, Path], ...], *, index_family: tupl
 
 def encode_resources(*, disk: dict, hardware: list[str], artifacts: dict) -> bytes:
     """Serialize the current bounded contract, without publishing or repairing."""
-    value = {'schema': 2, 'disk': disk, 'hardware': hardware, 'artifacts': artifacts}
+    value = {'schema': RESOURCE_SCHEMA_VERSION, 'disk': disk, 'hardware': hardware, 'artifacts': artifacts}
     _validate_record(value)
     encoded = json.dumps(value).encode('utf-8')
     if len(encoded) > MAX_RESOURCE_BYTES:
@@ -71,7 +72,7 @@ def _validate_record(value: dict) -> None:
     from daecore.resources.artifacts import validate_observation
 
     if (not isinstance(value, dict) or set(value) != {'schema', 'disk', 'hardware', 'artifacts'}
-            or type(value['schema']) is not int or value['schema'] != 2
+            or type(value['schema']) is not int or value['schema'] != RESOURCE_SCHEMA_VERSION
             or not isinstance(value['hardware'], list)
             or any(not isinstance(row, str) or ': ' not in row for row in value['hardware'])):
         raise ValueError('invalid resource observation')

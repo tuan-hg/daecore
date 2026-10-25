@@ -358,6 +358,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/resources/test_resources.py', rows={
+            'src/daecore/resources/__init__.py:RESOURCE_SCHEMA_VERSION': 'resources.observation',
+        },
+    ),
+    **_group(
         kind='semantic-identity', compatibility='golden-vector', disposition='current',
         test_owner='tests/indexing/build/test_contract.py', rows={
             'src/daecore/inference/model/registry.py:EMBEDDING_CONTRACT_VERSION':
@@ -828,10 +834,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/operations/rollback_snapshot.py:reader:schema_version=1': 1,
         'src/daecore/security/key_material/_records.py:reader:version=1': 2,
         'src/daecore/security/key_material/_records.py:writer:version=1': 2,
-    }),
-    **_literal_group(disposition='query-surfaces', test_owner='tests/resources/test_resources.py', rows={
-        'src/daecore/resources/__init__.py:reader:schema=2': 1,
-        'src/daecore/resources/__init__.py:writer:schema=2': 1,
     }),
     **_literal_group(disposition='query-surfaces', test_owner='tests/observability/test_usage.py', rows={
         'src/daecore/observability/usage.py:reader:version=2': 1,

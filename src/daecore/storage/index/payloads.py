@@ -127,7 +127,8 @@ def shared_catalog_path(index: Path) -> Path:
 class IndexPayloads:
     """One generation connection's payload owner; no global data or cache."""
 
-    def __init__(self, conn, path: Path, key: bytes, *, initialize: bool = False, readonly: bool = False):
+    def __init__(self, conn, path: Path, key: bytes, *, initialize: bool = False, readonly: bool = False,
+                 deadline: float | None = None):
         self._lifetime = ExitStack()
         self._root_lifetime = ExitStack()
         self._root = None
@@ -144,7 +145,7 @@ class IndexPayloads:
                 if not initialize or readonly:
                     raise SchemaMismatchError('Index has no shared-payload binding; rebuild the search index.')
                 catalog_path = shared_catalog_path(self.path)
-                self.catalog = self._lifetime.enter_context(SharedObjects(catalog_path, key, create=True))
+                self.catalog = self._lifetime.enter_context(SharedObjects(catalog_path, key, create=True, deadline=deadline))
                 self._lifetime.callback(self._root_lifetime.close)
                 self._root = self._root_lifetime.enter_context(self.catalog.create_root(self.path))
                 conn.execute(BINDING_DDL)
@@ -162,7 +163,7 @@ class IndexPayloads:
                 if not isinstance(locator, str) or not locator:
                     raise SchemaMismatchError('Index shared-payload location is invalid.')
                 catalog_path = (self.path.parent / locator).resolve()
-                self.catalog = self._lifetime.enter_context(SharedObjects(catalog_path, key, readonly=readonly))
+                self.catalog = self._lifetime.enter_context(SharedObjects(catalog_path, key, readonly=readonly, deadline=deadline))
                 self._lifetime.callback(self._root_lifetime.close)
                 if self.catalog.identity != identity:
                     raise SchemaMismatchError('Index refers to a different shared retrieval catalog.')

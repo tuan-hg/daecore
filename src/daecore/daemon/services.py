@@ -35,6 +35,8 @@ def start_scheduler(
                                     after starting its worker thread.
       ``artifact_prune``          — daily bounded cleanup of ordinary recovery
                                     artifacts and managed-model cache data.
+      ``released_work_prune``     — five-minute retries and incremental database
+                                    reclamation using the same cleanup owners.
       ``resource_observation``    — dated hardware and disk evidence for status.
 
     ``DAECORE_ARTIFACT_PRUNE_DISABLED`` is the emergency stop for
@@ -90,29 +92,7 @@ def start_scheduler(
 
 
     if _prune_enabled:
-        def _released_work_task():
-            from daecore.artifact_cleanup import completed_operation_cleanup_owners
-            from daecore.paths import home
-            from daecore.storage.janitor import collect_released_work
-
-            index_path = getattr(config, 'index_path', None)
-            report = collect_released_work(
-                home(), index_paths=(Path(index_path),) if index_path else (),
-                owner_collections=completed_operation_cleanup_owners(home()),
-            )
-            if report['errors']:
-                raise RuntimeError('; '.join(report['errors']))
-
-        scheduler.register(
-            'released_work_prune', 300.0,
-            _admitted_task('artifact-prune', _released_work_task),
-        )
-
-        def _prune_task():
-            from daecore.artifact_cleanup import reclaim_space
-            from daecore.paths import home
-            index_path = getattr(config, 'index_path', None)
-            report = reclaim_space(home(), index_path=Path(index_path) if index_path else None)
+        def _report_cleanup(report):
             for outcome in report.get('outcomes', ()):
                 if outcome.status in {'retained', 'deferred'}:
                     _log.info(
@@ -128,6 +108,28 @@ def start_scheduler(
                 )
             if report['errors']:
                 raise RuntimeError('; '.join(report['errors']))
+
+        def _released_work_task():
+            from daecore.artifact_cleanup import incremental_cleanup_owners
+            from daecore.paths import home
+            from daecore.storage.janitor import collect_released_work
+
+            index_path = getattr(config, 'index_path', None)
+            _report_cleanup(collect_released_work(
+                home(), index_paths=(Path(index_path),) if index_path else (),
+                owner_collections=incremental_cleanup_owners(home(), index_path=Path(index_path) if index_path else None),
+            ))
+
+        scheduler.register(
+            'released_work_prune', 300.0,
+            _admitted_task('artifact-prune', _released_work_task),
+        )
+
+        def _prune_task():
+            from daecore.artifact_cleanup import reclaim_space
+            from daecore.paths import home
+            index_path = getattr(config, 'index_path', None)
+            _report_cleanup(reclaim_space(home(), index_path=Path(index_path) if index_path else None))
 
         scheduler.register(
             'artifact_prune',

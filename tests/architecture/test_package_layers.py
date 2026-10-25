@@ -86,6 +86,7 @@ LAYERS = {
             'daecore.daemon.attachments',
             'daecore.daemon.convergence',
             'daecore.daemon.drift_state',
+            'daecore.daemon.database_observation',
             'daecore.daemon.scheduler',
             'daecore.daemon.resource_observation',
             'daecore.daemon.serve',

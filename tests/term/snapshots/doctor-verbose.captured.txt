@@ -79,6 +79,16 @@ Retained artifacts
 │    · retained because  Managed recovery history; readers and operations may also retain this copy.
 │    · checked           Manifest structure and digest only; authenticity and checkpoint contents are unchecked.
 │    · next              Full verification and an explicit restore preview are required before replacing live memory.
+│  · decisions.sqlite3: admission cache — compatibility unknown; 16 KiB unique file bytes; 16 KiB allocated
+│    /state/daecore/admission/decisions.sqlite3
+│    · retained because  Recomputable decisions remain subject to their cache policy.
+│    · checked           Content and recovery eligibility have not been verified.
+│    · database pages    0 free pages · 0 B reusable inside the database · 4 pages at 4 KiB
+│    · reclamation       incremental vacuum; Incremental cleanup retains reusable headroom and waits for readers and writers.
+│    · database main     16 KiB file bytes; 16 KiB allocated
+│    · database WAL      0 B file bytes; 0 B allocated
+│    · database SHM      0 B file bytes; 0 B allocated
+│    · next              The owning collector checks eligibility before incremental work.
 │  · index.db.gen-0001.quarantined-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee: quarantined index; version 1 — supported metadata; 256 MiB unique file bytes; 256 MiB allocated
 │    /state/daecore/index.db.gen-0001.quarantined-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 │    · retained because  Candidate failed verification. Failed index bytes are retained for diagnosis. Retention includes protection for a detected clock anomaly. Calendar retention ends 2026-10-26T10:00:00+00:00.

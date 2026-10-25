@@ -196,8 +196,8 @@ _REGISTRY: dict[str, EnvVar] = {
     ),
     'DAECORE_ARTIFACT_PRUNE_DISABLED': EnvVar(
         'DAECORE_ARTIFACT_PRUNE_DISABLED', bool, False,
-        'Emergency override that disables the daily artifact-hygiene task, '
-        'which otherwise always runs',
+        'Emergency override that disables scheduled artifact hygiene, '
+        'released-work retries and incremental database cleanup',
         OwnerCategory.DAEMON,
     ),
 

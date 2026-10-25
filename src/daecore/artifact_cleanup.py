@@ -73,15 +73,21 @@ def prepare_model_capacity(config, *, initial=None):
     )
 
 
-def completed_operation_cleanup_owners(home: Path):
-    """Completed-operation retries shared by quick and full cleanup passes."""
+def incremental_cleanup_owners(home: Path, *, index_path: Path | None = None):
+    """Released work and small database steps shared by quick and full passes."""
+    from daecore.admission.cache import AdmissionDecisionCache
     from daecore.daemon.recovery import collect_completed_operation_work
     from daecore.daemon.relocation_copy import relocation_work_home
     from daecore.daemon.relocation_retirement import collect_relocation_artifacts
+    from daecore.storage.index.shared_generations import collect_shared_storage
 
     return (
         (home / 'work', lambda: collect_completed_operation_work(home)),
         (relocation_work_home(), collect_relocation_artifacts),
+        (index_path or home / 'index.db', lambda: collect_shared_storage(index_path or home / 'index.db')),
+        (home / 'admission' / 'decisions.sqlite3', lambda: (
+            AdmissionDecisionCache(home / 'admission' / 'decisions.sqlite3').collect(),
+        )),
     )
 
 
@@ -91,7 +97,7 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     This composition owns registration; each domain owns its deletion
     rules, and the janitor owns execution and durable audit delivery.
     """
-    from daecore.admission.cache import AdmissionDecisionCache, PrototypeCache
+    from daecore.admission.cache import PrototypeCache
     from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
     from daecore.daemon.runtime import lease_runtime_targets
     from daecore.daemon.switching import collect_runtime_artifacts
@@ -100,23 +106,18 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     from daecore.package_build import collect_core_wheels
     from daecore.paths import models_home
     from daecore.storage.index.generations import collect_generation_artifacts
-    from daecore.storage.index.shared_generations import collect_shared_storage
     from daecore.subprocesses import collect_failure_logs
     from daecore.transfer.cleanup import collect_transfer_artifacts
 
     return (
         (index_path or home / 'index.db', lambda: collect_generation_artifacts(index_path or home / 'index.db')),
-        (index_path or home / 'index.db', lambda: collect_shared_storage(index_path or home / 'index.db')),
-        *completed_operation_cleanup_owners(home),
+        *incremental_cleanup_owners(home, index_path=index_path),
         (home / 'runtime', lambda: collect_runtime_artifacts(home)),
         (home / 'recovery' / 'updates', lambda: collect_update_artifacts(home)),
         (home / 'update-errors', lambda: collect_failure_logs(home)),
         (home / 'recovery', lambda: collect_checkpoint_artifacts(home)),
         (home / 'transfer', lambda: collect_transfer_artifacts(home)),
         (home / 'core-wheels', lambda: collect_core_wheels(home)),
-        (home / 'admission' / 'decisions.sqlite3', lambda: (
-            AdmissionDecisionCache(home / 'admission' / 'decisions.sqlite3').collect(),
-        )),
         (home / 'admission' / 'prototype_cache', lambda: (
             PrototypeCache(owner_home=home).collect()
         )),

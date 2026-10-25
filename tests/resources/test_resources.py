@@ -59,7 +59,7 @@ def test_malformed_but_small_cache_does_not_prevent_other_status_sections(tmp_pa
     from tests._helpers.status import status_snapshot
 
     disk, _ = resources.measure_resources(())
-    value = {'schema': 2, 'hardware': [], 'disk': disk, 'artifacts': {
+    value = {'schema': resources.RESOURCE_SCHEMA_VERSION, 'hardware': [], 'disk': disk, 'artifacts': {
         'state': 'available', 'observed_at': disk['observed_at'], 'items': [], 'issues': [],
     }}
     if damage == 'duration':

@@ -1,11 +1,11 @@
 """The SQLCipher database layer: opening an encrypted database with its key, the filesystem checks
 that guard where one may live, and the pool of read connections."""
+from daecore.sqlite_space import database_family_paths
 from daecore.storage.database.encrypted import (
     DB_DATABASE_ERRORS,
     DB_ERRORS,
     DB_OPERATIONAL_ERRORS,
     EncryptedDbUnavailable,
-    database_family_paths,
     format_key_pragma,
     is_database_interruption,
     open_encrypted_db,

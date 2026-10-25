@@ -59,11 +59,6 @@ DB_DATABASE_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
-def database_family_paths(path: Path) -> list[Path]:
-    """The database and WAL coordination files in the supported storage layout."""
-    return [path, path.with_name(path.name + '-wal'), path.with_name(path.name + '-shm')]
-
-
 class EncryptedDbUnavailable(RuntimeError):
     """Raised when an encrypted database cannot be opened or verified.
 
@@ -121,6 +116,7 @@ def _apply_pragma_chain(
     writable: bool = True,
     durability: str = 'normal',
     before_write: Callable[[Any], None] | None = None,
+    checkpoint_pages: int = 1000,
 ) -> None:
     """Apply the standard PRAGMA chain to an open connection.
 
@@ -149,7 +145,7 @@ def _apply_pragma_chain(
                 if durability == 'full'
                 else 'PRAGMA synchronous=NORMAL'
             )
-            conn.execute('PRAGMA wal_autocheckpoint=1000')
+            conn.execute(f'PRAGMA wal_autocheckpoint={checkpoint_pages}')
         else:
             conn.execute('PRAGMA query_only=ON')
     except _sqlcipher.DatabaseError as exc:
@@ -221,10 +217,12 @@ def open_encrypted_db(
     classes and returns the connection class to open with, for a caller that
     extends the connection without reaching the driver itself.
 
-    ``deadline`` is an absolute monotonic read deadline, installed before any
-    page access and retained for subsequent queries. Contention waits at most
-    100 ms or the remaining budget. It does not preempt filesystem/key-provider
-    calls. Writers retain their existing transaction and cleanup policies.
+    ``deadline`` is an absolute monotonic SQL deadline, installed before any
+    page access and retained for subsequent queries. Readers wait at most
+    100 ms or the remaining budget; bounded writers never wait on SQL locks
+    and leave checkpoints to their maintenance owner. It does not preempt
+    filesystem/key-provider calls or close-time checkpoints. An owner needing
+    bounded close keeps a read-only handle open until its writer has closed.
 
     Raises :class:`EncryptedDbUnavailable` when the driver is missing,
     the parent directory is unwritable, the key has the wrong length, or
@@ -248,14 +246,12 @@ def open_encrypted_db(
         )
 
     writable = mode == 'active'
-    if writable and deadline is not None:
-        raise ValueError('deadline requires a read-only database opener')
     if before_write is not None and not writable:
         raise ValueError('before_write requires an active database opener')
     if writable and before_write is not None and file_probe.path_exists(path):
         from daecore.sqlite_identity import read_snapshot
 
-        preview = open_encrypted_db(path, key, mode='recovery-ro')
+        preview = open_encrypted_db(path, key, mode='recovery-ro', deadline=deadline)
         try:
             with read_snapshot(preview):
                 before_write(preview)
@@ -284,8 +280,8 @@ def open_encrypted_db(
     if deadline is not None:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError('encrypted database read deadline expired')
-        connect_kwargs['timeout'] = min(.1, remaining)
+            raise TimeoutError('encrypted database deadline expired')
+        connect_kwargs['timeout'] = 0 if writable else min(.1, remaining)
     try:
         conn = _sqlcipher.connect(connect_target, **connect_kwargs)
     except _sqlcipher.OperationalError as exc:
@@ -301,10 +297,11 @@ def open_encrypted_db(
         _apply_pragma_chain(
             conn, key, writable=writable, durability=durability,
             before_write=before_write,
+            checkpoint_pages=0 if deadline is not None else 1000,
         )
         _verify_key_works(conn)
         if deadline is not None and time.monotonic() >= deadline:
-            raise TimeoutError('encrypted database read deadline expired')
+            raise TimeoutError('encrypted database deadline expired')
     except BaseException:
         conn.close()
         raise

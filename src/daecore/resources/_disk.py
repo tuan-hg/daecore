@@ -11,6 +11,7 @@ from pathlib import Path
 from re import Pattern
 
 from daecore.artifact_observation import ArtifactObservation, ArtifactSize
+from daecore.sqlite_space import database_family_paths
 from daecore.time_utils import utc_now
 
 _HOME_CATEGORIES = {'runtime': 'Runtimes', 'recovery': 'Recovery', 'projects': 'Memory',
@@ -186,23 +187,34 @@ def measure(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pa
     for row in records.values():
         for owner in row['owners']:
             owned_records[owner].append(row)
-    sizes = []
-    for i, artifact in enumerate(artifacts):
-        owned = owned_records[i]
-        allocated = all(row['allocated'] is not None for row in owned)
-        measured = bool(owned) or (not issues and any(Path(artifact.path).is_relative_to(root) for _, root in roots))
-        size = ArtifactSize(
-            logical=sum(row['size'] * row['owners'][i] for row in owned) if measured else None,
-            unique=sum(row['size'] for row in owned) if measured else None,
-            allocated=sum(row['allocated'] for row in owned) if measured and allocated else None,
-            shared=sum(row['allocated'] for row in owned if row['links'] > row['owners'][i])
+    def evidence(selected, *, measured):
+        allocated = all(row['allocated'] is not None for row, _count in selected)
+        return ArtifactSize(
+            logical=sum(row['size'] * count for row, count in selected) if measured else None,
+            unique=sum(row['size'] for row, _count in selected) if measured else None,
+            allocated=sum(row['allocated'] for row, _count in selected) if measured and allocated else None,
+            shared=sum(row['allocated'] for row, count in selected if row['links'] > count)
             if measured and allocated else None,
             # Release authority and open handles are deliberately not inferred
             # from a filesystem walk, even for an apparently unshared file.
             reclaimable=None,
             complete=measured and not issues,
         )
-        sizes.append(replace(artifact, size=size))
+    by_path = {path: row for row in records.values() for path in row['paths']}
+    sizes = []
+    for i, artifact in enumerate(artifacts):
+        owned = owned_records[i]
+        measured = bool(owned) or (not issues and any(Path(artifact.path).is_relative_to(root) for _, root in roots))
+        size = evidence([(row, row['owners'][i]) for row in owned], measured=measured)
+        database = artifact.database
+        if database is not None:
+            family = {}
+            for name, path in zip(('main', 'wal', 'shm'), database_family_paths(Path(artifact.path)), strict=True):
+                row = by_path.get(os.path.normcase(os.path.abspath(path)))
+                family[name] = evidence([(row, 1)] if row is not None else [],
+                                        measured=row is not None or measured and not issues)
+            database = replace(database, **family)
+        sizes.append(replace(artifact, size=size, database=database))
     disk = {'state': 'partial' if issues else 'available', 'observed_at': utc_now().isoformat(),
             'logical_file_bytes': logical, 'unique_file_bytes': sum(categories.values()),
             'allocated_bytes': total_allocated, 'shared_allocated_bytes': shared,

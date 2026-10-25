@@ -110,7 +110,7 @@ def test_current_schema_creates_generation_report_tables(tmp_path):
         assert metadata.get_meta(conn, "schema_version") == str(schema.SCHEMA_VERSION)
         # Pinned so a schema move forces this test to be re-read rather than
         # carried forward on whatever the code declares.
-        assert schema.SCHEMA_VERSION == 28
+        assert schema.SCHEMA_VERSION == 29
         assert 'extraction_json' in {row[1] for row in conn.execute('PRAGMA table_info(documents)')}
     finally:
         conn.close()

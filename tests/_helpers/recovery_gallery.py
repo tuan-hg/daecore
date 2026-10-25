@@ -1,8 +1,8 @@
 """One recovery scenario, projected by the production metadata readers.
 
 The files are tiny scratch metadata, never an installed home or a usable backup.
-Byte counts are illustrative inputs; compatibility, retention and verification
-wording come from the domain owners. No renderer is replaced here.
+Most byte counts are illustrative inputs; page counts and database file sizes
+come from a real tiny decision cache. Domain owners supply every disclosure.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from daecore.artifact_observation import ArtifactSize, ObservationBudget
+from daecore.artifact_observation import ArtifactObservation, ArtifactSize, ObservationBudget
 from daecore.backup.checkpoint.contracts import (
     CHECKPOINT_SCHEMA_VERSION,
     canonical_json_bytes,
@@ -123,6 +123,22 @@ def _relocation_observations(home, budget):
     return tuple(item for item in observed if item.owner == 'relocation')
 
 
+def _database_observations(home):
+    from daecore.admission.cache import AdmissionCachedDecision, AdmissionDecisionCache
+    from daecore.daemon.database_observation import observe_databases
+    from daecore.resources import measure_resources
+    from daecore.resources.artifacts import build_observation
+
+    cache = AdmissionDecisionCache(home / 'admission' / 'decisions.sqlite3')
+    assert cache.store('a' * 64, 'b' * 64, AdmissionCachedDecision('admit', 'stage3', 'example', .8, False))
+    empty = build_observation((), budget=ObservationBudget())
+    observed = observe_databases(SimpleNamespace(index_path=home / 'index.db'), home, empty)
+    assert observed['state'] == 'available', observed['issues']
+    _, items = measure_resources((('Decisions', cache.path.parent),), artifacts=tuple(
+        ArtifactObservation.from_dict(item) for item in observed['items']))
+    return items
+
+
 def recovery_gallery():
     """Current owner output shared by status, Doctor and restore previews."""
     gib = 1024**3
@@ -135,6 +151,7 @@ def recovery_gallery():
         models = _model_observations(home, budget)
         indexes = _index_observations(home, budget)
         relocations = _relocation_observations(home, budget)
+        databases = _database_observations(home)
         root = home / 'recovery' / 'checkpoints'
         declared = read_managed(root, None, home=home, authenticate=False)
         authenticated = read_managed(root, MASTER_KEY, home=home)
@@ -155,12 +172,12 @@ def recovery_gallery():
                                 shared=2 * gib if runtime else 0, complete=True)
             verification = replace(item.verification, at=OBSERVED_AT.isoformat()) if item.verification.at else item.verification
             return replace(item, path=path, identity=path if item.identity == item.path else item.identity,
-                           verification=verification, size=size,
+                           verification=verification, size=item.size if item.database else size,
                            members=tuple(str(display_path(member)) for member in item.members))
 
         observation = {
             'state': 'available', 'observed_at': OBSERVED_AT.isoformat(),
-            'items': [display(item).as_dict() for item in (*runtimes, *models, *indexes, *relocations, *declared.artifacts)], 'issues': [],
+            'items': [display(item).as_dict() for item in (*runtimes, *models, *indexes, *relocations, *databases, *declared.artifacts)], 'issues': [],
         }
         disk = {
             'state': 'available', 'observed_at': OBSERVED_AT.isoformat(),

@@ -105,6 +105,9 @@ def test_recovery_gallery_keeps_distinct_runtimes_and_unusable_backups_in_view()
     assert Path(relocation['path']).name == 'daecore-previous'
     assert relocation['cleanup'] == 'deferred' and relocation['blockers']
     assert 'Relocation copies' in recovery.resources['disk']['categories']
+    database, = [item['database'] for item in items if item['database'] is not None]
+    assert database['reclamation'] == 'incremental'
+    assert database['main']['logical'] == database['usage']['page_count'] * database['usage']['page_size']
     assert all(item['verification']['state'] != 'verified' for item in items)
     # The picker may offer the authenticated manifest, never these cached declarations.
     entries = {str(entry.path) for entry in recovery.census.entries}

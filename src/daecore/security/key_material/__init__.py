@@ -413,7 +413,7 @@ def _key_for_witness(candidate: bytes, domain: str) -> bytes:
     return derive_project_key(candidate, domain)
 
 
-def _proves_ciphertext(home: Path, candidate: bytes, config=None) -> bool:
+def _proves_ciphertext(home: Path, candidate: bytes, config=None, *, deadline: float | None = None) -> bool:
     """Whether ``candidate`` is consistent with this home's existing ciphertext.
 
     A provider handing back 32 bytes proves nothing: SQLCipher accepts a
@@ -455,11 +455,14 @@ def _proves_ciphertext(home: Path, candidate: bytes, config=None) -> bool:
         if fingerprint in _proved:
             return True
     from daecore._exclusive_lock import LockHeldError
-    from daecore.storage.database import open_encrypted_db
+    from daecore.storage.database import is_database_interruption, open_encrypted_db
     from daecore.work import WorkArea, WorkError
 
     unavailable = None
     for path, domain in witnesses:
+        if deadline is not None and time.monotonic() >= deadline:
+            unavailable = TimeoutError('key witness observation budget exhausted')
+            break
         key = _key_for_witness(candidate, domain)
         lease = nullcontext()
         if domain == _TRANSFER_DOMAIN:
@@ -468,8 +471,10 @@ def _proves_ciphertext(home: Path, candidate: bytes, config=None) -> bool:
         try:
             with lease:
                 try:
-                    connection = open_encrypted_db(path, key, mode='recovery-ro')
-                except Exception:  # noqa: BLE001 — a torn witness may open for nobody
+                    connection = open_encrypted_db(path, key, mode='recovery-ro', deadline=deadline)
+                except Exception as exc:  # noqa: BLE001 — a torn witness may open for nobody
+                    if isinstance(exc, TimeoutError) or is_database_interruption(exc):
+                        unavailable = exc
                     continue
                 proved = True
                 try:
@@ -525,7 +530,7 @@ def development_key_enabled() -> bool:
     return _machine.override_enabled()
 
 
-def _from_machine_override(home: Path, config=None) -> MasterKey | None:
+def _from_machine_override(home: Path, config=None, *, deadline: float | None = None) -> MasterKey | None:
     """The development key, only when an admitted test explicitly enabled it."""
     import daecore.security.key_material._machine as _machine
 
@@ -537,16 +542,19 @@ def _from_machine_override(home: Path, config=None) -> MasterKey | None:
         if config is None
         else encrypted_artifacts_present_for_config(config, home=home)
     )
-    if existing and not _proves_ciphertext(home, candidate, config):
+    if existing and not _proves_ciphertext(home, candidate, config, deadline=deadline):
         return None
     return MasterKey(candidate, ProviderId.MACHINE_DERIVED)
 
 
-def resolve_master(*, config=None, home: Path | None = None) -> MasterKey:
+def resolve_master(*, config=None, home: Path | None = None, deadline: float | None = None) -> MasterKey:
     """Resolve this installation's master without ever creating one.
 
     Raises :class:`KeyMaterialUnavailableError` when the home has no key
     material, or when the provider that owns it cannot deliver usable bytes.
+    An optional deadline bounds SQL witness verification; OS key-provider
+    and filesystem calls are not preempted. Selection and proof rules stay
+    the same, and contention is unavailable evidence, never a rejected key.
     """
     root = _home_root(home)
     recorded = _recorded_provider(root)
@@ -568,7 +576,7 @@ def resolve_master(*, config=None, home: Path | None = None) -> MasterKey:
                 "home's key. Check that provider, then run `daecore doctor`."
             )
         candidate = bytes(key)
-        if not _proves_ciphertext(root, candidate, config):
+        if not _proves_ciphertext(root, candidate, config, deadline=deadline):
             raise KeyMaterialUnavailableError(
                 f'the {provider.value} provider returned key material that '
                 'does not open this home\'s encrypted state. Daecore will not '
@@ -585,7 +593,7 @@ def resolve_master(*, config=None, home: Path | None = None) -> MasterKey:
     # for resolution to create and nothing a record could name. It is reachable
     # only behind the explicit override, and only when it actually opens
     # whatever ciphertext the home already holds.
-    override = _from_machine_override(root, config)
+    override = _from_machine_override(root, config, deadline=deadline)
     if override is not None:
         return override
 

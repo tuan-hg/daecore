@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from daecore.file_read import read_bounded_regular
+from daecore.sqlite_space import PageUsage
 
 MAX_ARTIFACT_OBSERVATIONS = 256
 REFRESH_SECONDS = 3600.0
@@ -88,6 +89,46 @@ class ArtifactVerification:
         return cls('metadata', scope, datetime.now(UTC).isoformat())
 
 
+def _from_fields(kind, value, name):
+    if not isinstance(value, dict) or set(value) != {item.name for item in fields(kind)}:
+        raise ValueError(f'invalid artifact {name} fields')
+    return kind(**value)
+
+
+@dataclass(frozen=True, slots=True)
+class DatabaseObservation:
+    """Internal reusable pages and independently measured database file sizes."""
+
+    usage: PageUsage | None
+    reclamation: str
+    detail: str
+    main: ArtifactSize = field(default_factory=ArtifactSize)
+    wal: ArtifactSize = field(default_factory=ArtifactSize)
+    shm: ArtifactSize = field(default_factory=ArtifactSize)
+
+    def __post_init__(self):
+        if self.usage is not None and not isinstance(self.usage, PageUsage):
+            raise ValueError('invalid database page evidence')
+        if (self.reclamation not in {'incremental', 'reuse-only', 'unknown'}
+                or self.usage is None and self.reclamation != 'unknown'
+                or self.reclamation == 'incremental' and self.usage.auto_vacuum != 2):
+            raise ValueError('invalid database reclamation evidence')
+        _text(self.detail)
+        if any(not isinstance(value, ArtifactSize) for value in (self.main, self.wal, self.shm)):
+            raise ValueError('invalid database file-size evidence')
+
+    @classmethod
+    def from_dict(cls, value):
+        if not isinstance(value, dict) or set(value) != {item.name for item in fields(cls)}:
+            raise ValueError('invalid database observation fields')
+        value = dict(value)
+        if value['usage'] is not None:
+            value['usage'] = _from_fields(PageUsage, value['usage'], 'database pages')
+        for key in ('main', 'wal', 'shm'):
+            value[key] = _from_fields(ArtifactSize, value[key], key)
+        return cls(**value)
+
+
 @dataclass(frozen=True, slots=True)
 class ArtifactObservation:
     path: str
@@ -107,6 +148,7 @@ class ArtifactObservation:
     eligible_after: str | None = None
     members: tuple[str, ...] = ()
     size: ArtifactSize = field(default_factory=ArtifactSize)
+    database: DatabaseObservation | None = None
 
     def __post_init__(self) -> None:
         _text(self.path, limit=32768)
@@ -120,6 +162,8 @@ class ArtifactObservation:
             raise ValueError('unknown artifact compatibility or cleanup state')
         if not isinstance(self.verification, ArtifactVerification) or not isinstance(self.size, ArtifactSize):
             raise ValueError('artifact evidence has an invalid shape')
+        if self.database is not None and not isinstance(self.database, DatabaseObservation):
+            raise ValueError('artifact database evidence has an invalid shape')
         if not isinstance(self.blockers, tuple) or len(self.blockers) > 16:
             raise ValueError('artifact blocker evidence exceeds its bound')
         for blocker in self.blockers:
@@ -147,10 +191,9 @@ class ArtifactObservation:
             raise ValueError('invalid artifact observation fields')
         value = dict(value)
         for key, kind in (('verification', ArtifactVerification), ('size', ArtifactSize)):
-            nested = value[key]
-            if not isinstance(nested, dict) or set(nested) != {item.name for item in fields(kind)}:
-                raise ValueError(f'invalid artifact {key} fields')
-            value[key] = kind(**nested)
+            value[key] = _from_fields(kind, value[key], key)
+        if value['database'] is not None:
+            value['database'] = DatabaseObservation.from_dict(value['database'])
         for key in ('blockers', 'members'):
             if not isinstance(value[key], list):
                 raise ValueError(f'artifact {key} must be a list')
@@ -222,6 +265,6 @@ class ObservationBudget:
 
 
 __all__ = [
-    'ArtifactObservation', 'ArtifactSize', 'ArtifactVerification',
+    'ArtifactObservation', 'ArtifactSize', 'ArtifactVerification', 'DatabaseObservation',
     'ARTIFACT_TIMES', 'MAX_ARTIFACT_OBSERVATIONS', 'REFRESH_SECONDS', 'ObservationBudget', 'ObservationLimit',
 ]

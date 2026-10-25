@@ -60,6 +60,44 @@ log rather than ignoring it. Read deadlines bound database waiting and query
 work, but do not preempt every filesystem or key-provider call. These distinctions
 matter when a diagnostic is slow: contention is not proof of corruption.
 
+Maintenance writers explicitly request a connection deadline, zero lock waiting
+and no automatic checkpoint. Ordinary writers keep their normal settings. A
+read-only handle outlives each maintenance writer to avoid an implicit final-close
+checkpoint escaping its work budget.
+
+## Reusable database space
+
+Shared payload catalogs and the admission decision cache use incremental vacuum
+where their existing layout supports it. The same budgeting rule retains 16–64 MiB
+of reusable pages for ordinary churn; measured volume free space below 512 MiB
+reduces that allowance to 1 MiB. A vacuum statement covers at most 256 pages, and
+a quantum covers at most 4,096. Catalog deletion also limits payload bytes per
+transaction and returns the writer slot after one payload batch per catalog.
+Each root keeps a small progress file for reference and withdrawal queues;
+deferred entries cannot permanently hide later work, including after restart.
+These positions are inspection hints, and disappear with the retired root.
+The existing five-minute maintenance pass resumes unfinished work;
+daily and space-pressure cleanup use the same owners.
+
+Cleanup waits for active readers, writers and recovery ownership. Checkpointing
+is a write operation: maintenance inspects outstanding work before attempting it,
+and defers an observed write-log backlog above 64 MiB to the normal writer. A
+short-lived cancellation guard interrupts native checkpoint work at its deadline,
+including when another writer grows the log after that observation; the guard
+joins before the connection is reused or closed. A single deletable payload
+above 32 MiB also remains retained with a reason; shared bodies do not block
+reference release. These limits bound automatic work, not operating-system
+synchronization latency; they do not promise every
+database will shrink while idle. Neither condition grants deletion authority.
+
+Background observations record page size/count, reusable free pages, vacuum mode
+and separate main/WAL/SHM file sizes through the existing resource cache. Status
+and Doctor only read that saved evidence. Internal reusable bytes are not disk
+space returned to the volume. Observation opens no immutable checkpoints and
+performs no checkpoint, schema conversion or compaction. Saved-memory, assurance
+and erasure databases retain their free pages for reuse; automatic upkeep does
+not rewrite their populated files. Unsupported layouts remain explicit.
+
 ## Durability and concurrent readers
 
 Saved-memory writers request full database synchronization; the rebuildable

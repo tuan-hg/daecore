@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -118,7 +119,7 @@ def plain_sqlite_can_read(path: str | Path) -> bool:
 
 
 def resolve_index_key(
-    *, index_path: Path | None = None, home_dir: Path | None = None,
+    *, index_path: Path | None = None, home_dir: Path | None = None, deadline: float | None = None,
 ) -> bytes:
     """Resolve and cache the domain-separated global index key, get-only."""
     from daecore.paths import home
@@ -129,7 +130,9 @@ def resolve_index_key(
         str(resolved_home.resolve(strict=False)),
         '' if resolved_index is None else str(resolved_index.resolve(strict=False)),
     ))
-    with _cache_lock:
+    if not _cache_lock.acquire(timeout=-1 if deadline is None else max(0, deadline - time.monotonic())):
+        raise TimeoutError('index key observation waits for another key provider call')
+    try:
         cached = _key_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -145,7 +148,7 @@ def resolve_index_key(
                 else SimpleNamespace(index_path=resolved_index)
             )
             derived = derive_index_key(
-                    resolve_master(config=key_config, home=resolved_home).key
+                    resolve_master(config=key_config, home=resolved_home, deadline=deadline).key
             )
         except IndexKeyUnavailable:
             raise
@@ -156,9 +159,11 @@ def resolve_index_key(
             ) from exc
         _key_cache[cache_key] = derived
         return derived
+    finally:
+        _cache_lock.release()
 
 
-def key_for_open(*, logical_base: Path, resolved_path: Path) -> bytes:
+def key_for_open(*, logical_base: Path, resolved_path: Path, deadline: float | None = None) -> bytes:
     """Return the mandatory key and refuse any plaintext index artifact."""
     if file_probe.path_exists(resolved_path):
         try:
@@ -175,7 +180,7 @@ def key_for_open(*, logical_base: Path, resolved_path: Path) -> bytes:
                 f'{resolved_path} has a plaintext SQLite header; '
                 'the current runtime accepts encrypted generations only'
             )
-    return resolve_index_key(index_path=logical_base)
+    return resolve_index_key(index_path=logical_base, deadline=deadline)
 
 
 def clear_index_key_cache() -> None:

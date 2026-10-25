@@ -1,19 +1,16 @@
 """Scheduled resource evidence assembled from read-only domain observations."""
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from daecore.artifact_observation import (
-    MAX_ARTIFACT_OBSERVATIONS,
     ArtifactObservation,
     ObservationBudget,
     ObservationLimit,
 )
-from daecore.time_utils import utc_now
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,11 +37,12 @@ def refresh_resources(config, *, checkpoint_observer) -> None:
     if seed is not None:
         roots.append(('Launcher', seed))
     from daecore._atomic_file import atomic_write_bytes
+    from daecore.daemon.database_observation import observe_databases
     from daecore.resources import FILENAME, encode_resources, measure_resources
     from daecore.storage.index.pointer import index_file_family
 
     collection = collect_artifacts(config, owner_home, checkpoint_observer=checkpoint_observer)
-    artifacts = collection.observation
+    artifacts = observe_databases(config, owner_home, collection.observation)
     disk, measured = measure_resources(
         (*roots, *collection.measurement_roots),
         index_family=index_file_family(index) if not index.is_relative_to(owner_home) else None,
@@ -80,12 +78,11 @@ def collect_artifacts(config, home: Path, *,
     from daecore.daemon.runtime import observe_runtime_artifacts
     from daecore.daemon.update_transaction import observe_update_artifacts
     from daecore.inference.model.cache import observe_model_artifacts
+    from daecore.resources.artifacts import build_observation
     from daecore.storage.index.generations import observe_generation_artifacts
     from daecore.work import WorkArea
 
     budget = budget or ObservationBudget()
-    items = []
-    encoded_bytes = 0
     runtime_roles = {}
     measurement_roots = []
 
@@ -119,24 +116,15 @@ def collect_artifacts(config, home: Path, *,
         ('relocation', relocations),
         ('recovery', lambda: _other_recovery(home, budget)),
     )
-    for owner, reader in readers:
-        try:
-            budget.check()
-            for item in reader():
-                if len(items) >= MAX_ARTIFACT_OBSERVATIONS:
-                    budget.note('Artifact entry limit reached; additional artifacts are not listed.')
-                    raise ObservationLimit('artifact entry limit reached')
-                row = item.as_dict()
-                encoded_bytes += len(json.dumps(row).encode('utf-8'))
-                if encoded_bytes > 384 * 1024:
-                    budget.note('Artifact details exceed the observation byte budget; coverage is partial.')
-                    raise ObservationLimit('artifact byte budget exhausted')
-                items.append(row)
-        except ObservationLimit:
-            budget.note(f'{owner}: observation is incomplete because its budget was exhausted.')
-        except Exception as exc:  # noqa: BLE001 - independent diagnostic owners must not hide each other
-            budget.note(f'{owner}: observation unavailable ({exc})')
-    return ArtifactCollection(
-        {'state': 'partial' if budget.issues else 'available', 'observed_at': utc_now().isoformat(),
-         'items': items, 'issues': budget.issues}, tuple(measurement_roots),
-    )
+    def observed():
+        for owner, reader in readers:
+            try:
+                budget.check()
+                yield from reader()
+            except ObservationLimit:
+                budget.note(f'{owner}: observation is incomplete because its budget was exhausted.')
+            except Exception as exc:  # noqa: BLE001 - independent diagnostic owners must not hide each other
+                budget.note(f'{owner}: observation unavailable ({exc})')
+
+    observation = build_observation(observed(), budget=budget)
+    return ArtifactCollection(observation, tuple(measurement_roots))

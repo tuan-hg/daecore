@@ -112,9 +112,12 @@ def test_explicit_repair_restores_bytes_for_all_retained_owners(catalog):
 
 
 def test_collection_releases_physical_pages_without_rewriting_live_objects(catalog):
+    live_id = _root(catalog)
+    with catalog.root(live_id) as live:
+        references = live.put([b'live payload'])
     root = _root(catalog)
     with catalog.root(root) as owner:
-        owner.put([bytes(range(256)) * 8192])
+        owner.put([bytes(range(256)) * 131072])
     catalog._conn.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
     before = catalog.path.stat().st_size
     with catalog.root(root, exclusive=True) as owner:
@@ -122,8 +125,74 @@ def test_collection_releases_physical_pages_without_rewriting_live_objects(catal
     catalog.collect(root)
     assert catalog._conn.execute('PRAGMA auto_vacuum').fetchone()[0] == 2
     for _ in range(4):
-        catalog.reclaim_space(pages=1024)
+        result = catalog.reclaim_space()
+        if result.status == 'complete':
+            break
+    assert result.status == 'complete'
     assert catalog.path.stat().st_size < before // 2
+    with catalog.root(live_id) as live:
+        assert live.read(references) == [b'live payload']
+
+
+def test_retired_root_collection_limits_payload_bytes_and_resumes(catalog):
+    root_id = _root(catalog)
+    with catalog.root(root_id) as root:
+        root.put([bytes([i]) * (1 << 20) for i in range(16)])
+    with catalog.root(root_id, exclusive=True) as root:
+        root.retire()
+    first = catalog.collect(root_id)
+    assert first.references_removed == 8 and first.payload_bytes_removed == 8 << 20
+    assert not first.root_removed
+    second = catalog.collect(root_id)
+    assert second.references_removed == 8 and second.root_removed
+    assert _counts(catalog) == (0, 0, 0)
+
+
+def test_oversized_object_defers_without_removing_its_protective_reference(catalog):
+    from daecore.storage.index.shared_objects import CollectionDeferred
+
+    root_id = _root(catalog)
+    with catalog.root(root_id) as root:
+        root.put([b'x' * ((32 << 20) + 1)])
+    with catalog.root(root_id, exclusive=True) as root:
+        root.retire()
+    before = _counts(catalog)
+    with pytest.raises(CollectionDeferred, match='bounded automatic collection size'):
+        catalog.collect(root_id)
+    assert _counts(catalog) == before
+    cursor = catalog.root_path(root_id).with_suffix('.cursor')
+    assert len(cursor.read_bytes()) == 16
+    cursor.write_bytes(b'invalid')
+    with pytest.raises(SchemaMismatchError, match='cursor'):
+        catalog.collect(root_id)
+    assert _counts(catalog) == before
+    cursor.unlink()  # Lost progress repeats inspection; it cannot grant deletion.
+    with pytest.raises(CollectionDeferred):
+        catalog.collect(root_id)
+    assert _counts(catalog) == before
+
+
+@pytest.mark.parametrize('shared', [False, True])
+def test_oversized_payload_does_not_block_small_cleanup_or_shared_reference_release(catalog, shared):
+    large = b'x' * ((32 << 20) + 1)
+    large_key = hashlib.sha256(large).digest()
+    small = next(bytes([i]) for i in range(256) if hashlib.sha256(bytes([i])).digest() > large_key)
+    retired, live = _root(catalog), _root(catalog)
+    with catalog.root(retired) as root:
+        refs = root.put([large, small])
+    if shared:
+        with catalog.root(live) as root:
+            root.link(refs[:1])
+    with catalog.root(retired, exclusive=True) as root:
+        root.retire()
+    step = catalog.collect(retired)
+    assert step.references_removed == (2 if shared else 1) and step.payload_bytes_removed == 1
+    assert step.root_removed is shared
+    assert catalog._conn.execute('SELECT 1 FROM objects WHERE digest=?', (refs[1],)).fetchone() is None
+    assert catalog._conn.execute('SELECT length(data) FROM objects WHERE digest=?', (refs[0],)).fetchone()[0] == len(large)
+    if shared:
+        with catalog.root(live) as root:
+            assert root.read(refs[:1]) == [large]
 
 
 def test_exact_payload_reuse_preserves_order_and_distinct_roots(catalog):
@@ -319,8 +388,12 @@ def test_text_allocation_cannot_outlive_its_root_lease(catalog):
     assert _counts(catalog) == (1, 1, 1)
 
 
-def test_failed_witness_removal_remains_retryable(catalog, monkeypatch):
+@pytest.mark.parametrize('failure', ['unlink', 'lease_close'])
+def test_failed_witness_removal_remains_retryable(catalog, monkeypatch, failure):
+    from contextlib import contextmanager
     from pathlib import Path
+
+    from daecore.storage.index import shared_objects
 
     root = _root(catalog)
     with catalog.root(root) as access:
@@ -335,9 +408,21 @@ def test_failed_witness_removal_remains_retryable(catalog, monkeypatch):
         return unlink(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, 'unlink', held)
-        with pytest.raises(PermissionError):
-            catalog.collect(root)
+        if failure == 'unlink':
+            patch.setattr(Path, 'unlink', held)
+        else:
+            acquire = shared_objects.acquire_lease
+
+            @contextmanager
+            def failed_close(path, **kwargs):
+                with acquire(path, **kwargs) as lease:
+                    yield lease
+                raise PermissionError('root lease close failed after collection')
+
+            patch.setattr(shared_objects, 'acquire_lease', failed_close)
+        step = catalog.collect(root)
+        assert isinstance(step.error, PermissionError) and not step.root_removed
+        assert step.references_removed == 1 and step.payload_bytes_removed == len(b'will be retired')
     assert _counts(catalog) == (1, 0, 0)
     assert catalog.collect(root).root_removed
     assert _counts(catalog) == (0, 0, 0)

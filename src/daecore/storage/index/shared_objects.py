@@ -23,10 +23,13 @@ from pathlib import Path
 from daecore import file_probe
 from daecore._atomic_file import publish_bytes
 from daecore._exclusive_lock import LockHeldError, acquire_lease
+from daecore.file_read import read_bounded_regular
 from daecore.storage.database import open_encrypted_db
 from daecore.storage.index.errors import SchemaMismatchError
 
 _BATCH_ROWS = 512
+_COLLECTION_BYTES = 8 << 20
+_MAX_COLLECTION_OBJECT_BYTES = 32 << 20
 _DDL = (
     'CREATE TABLE catalog_identity (id INTEGER PRIMARY KEY CHECK(id=1), '
     "identity TEXT NOT NULL, collection_cursor TEXT NOT NULL DEFAULT '')",
@@ -60,6 +63,34 @@ class CollectionStep:
     references_removed: int
     payload_bytes_removed: int
     root_removed: bool
+    error: Exception | None = None
+
+
+class CollectionDeferred(RuntimeError):
+    """A payload cannot be retired inside the automatic work budget."""
+
+
+def _collection_batch(connection, root, keys, *, retained=()):
+    """Budget bodies actually eligible for deletion; retained references are cheap."""
+    selected = []
+    size = 0
+    oversized = False
+    for key in keys:
+        row = None if key in retained else connection.execute(
+            'SELECT length(data) FROM objects WHERE digest=? AND NOT EXISTS '
+            '(SELECT 1 FROM root_objects WHERE digest=objects.digest AND root<>?)', (key, root),
+        ).fetchone()
+        length = int(row[0]) if row is not None else 0
+        if length > _MAX_COLLECTION_OBJECT_BYTES:
+            oversized = True
+            continue
+        if selected and size + length > _COLLECTION_BYTES:
+            break
+        selected.append(key)
+        size += length
+    if not selected and oversized:
+        raise CollectionDeferred('a shared payload exceeds the bounded automatic collection size')
+    return selected
 
 
 def catalog_witness(path: Path) -> bytes:
@@ -95,7 +126,8 @@ class SharedObjects:
     There is no new decrypted payload cache or background worker here.
     """
 
-    def __init__(self, path: Path, key: bytes, *, create: bool = False, readonly: bool = False):
+    def __init__(self, path: Path, key: bytes, *, create: bool = False, readonly: bool = False,
+                 deadline: float | None = None):
         if create and readonly:
             raise ValueError('a read-only catalog cannot initialize shared storage')
         self.path = Path(path).resolve()
@@ -103,6 +135,7 @@ class SharedObjects:
         self._closed = False
         self._leases = 0
         self._readonly = readonly
+        self._deadline = deadline
         self._root_directory = self.path.with_name(self.path.name + '.roots')
         self._lifetime = ExitStack()
         existed = file_probe.path_is_file(self.path)
@@ -123,13 +156,13 @@ class SharedObjects:
             if held.read() != catalog_witness(self.path) or (existed and not file_probe.path_is_file(self.path)):
                 raise SchemaMismatchError('Shared retrieval catalog ownership changed; reopen the current generation.')
             self._conn = open_encrypted_db(self.path, key, durability='full',
-                                           mode='recovery-ro' if readonly else 'active')
+                                           mode='recovery-ro' if readonly else 'active', deadline=deadline)
             self._lifetime.callback(self._conn.close)
             from daecore.storage.database import PAYLOAD_PAGE_CACHE_KIB
 
             self._conn.execute(f'PRAGMA cache_size=-{PAYLOAD_PAGE_CACHE_KIB}')
             self._conn.create_function('daecore_payload_hash', 1, lambda value: hashlib.sha256(value).digest(), deterministic=True)
-            self._conn.execute('PRAGMA busy_timeout=5000')
+            self._conn.execute(f'PRAGMA busy_timeout={0 if deadline is not None else 5000}')
             self._conn.execute('PRAGMA foreign_keys=ON')
             empty = self._conn.execute("SELECT 1 FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").fetchone() is None
             if empty and create:
@@ -245,8 +278,10 @@ class SharedObjects:
             raise SchemaMismatchError('Shared retrieval root ownership is unsafe.')
         try:
             with ExitStack() as lease:
-                deadline = time.monotonic() + 5.0
+                deadline = time.monotonic() + 5.0 if self._deadline is None else self._deadline
                 while True:
+                    if time.monotonic() >= deadline:
+                        raise LockHeldError('shared retrieval root acquisition budget exhausted')
                     try:
                         witness = lease.enter_context(acquire_lease(path, exclusive=exclusive, create=False))
                         break
@@ -298,32 +333,90 @@ class SharedObjects:
             with self._transaction() as conn:
                 if conn.execute('SELECT 1 FROM root_objects WHERE root=? LIMIT 1', (root,)).fetchone():
                     raise SchemaMismatchError('Shared retrieval root ownership is missing.')
+                self._remove_cursor(root)
                 conn.execute('DELETE FROM roots WHERE id=? AND retired=1', (root,))
             return CollectionStep(0, 0, True)
         removed_bytes = 0
-        with acquire_lease(path, exclusive=True, create=False) as witness:
-            if witness.read() != self._witness(root):
-                raise SchemaMismatchError('Shared retrieval root ownership differs from its catalog.')
-            with self._transaction() as conn:
-                keys = [r[0] for r in conn.execute(
-                    'SELECT digest FROM root_objects WHERE root=? ORDER BY digest LIMIT ?', (root, limit),
-                )]
-                conn.executemany('DELETE FROM root_objects WHERE root=? AND digest=?', ((root, key) for key in keys))
-                for key in keys:
-                    if conn.execute('SELECT 1 FROM root_objects WHERE digest=? LIMIT 1', (key,)).fetchone() is None:
-                        payload = conn.execute('SELECT length(data) FROM objects WHERE digest=?', (key,)).fetchone()
-                        if payload is None:
-                            raise SchemaMismatchError('Shared retrieval reference points to missing data.')
-                        removed_bytes += payload[0]
-                        conn.execute('DELETE FROM objects WHERE digest=?', (key,))
-                finished = conn.execute('SELECT 1 FROM root_objects WHERE root=? LIMIT 1', (root,)).fetchone() is None
-        if finished:
-            # The retired state rejects new users even after the exclusive
-            # handle closes. Keep the row until unlink really succeeds.
-            path.unlink(missing_ok=True)
-            with self._transaction() as conn:
-                conn.execute('DELETE FROM roots WHERE id=? AND retired=1', (root,))
+        committed = False
+        try:
+            with acquire_lease(path, exclusive=True, create=False) as witness:
+                if witness.read() != self._witness(root):
+                    raise SchemaMismatchError('Shared retrieval root ownership differs from its catalog.')
+                with self._lock:
+                    keys = self._reference_window(root, limit=limit)
+                    if keys:
+                        self._cursor(root, keys[-1])
+                with self._transaction() as conn:
+                    keys = _collection_batch(conn, root, keys)
+                    conn.executemany('DELETE FROM root_objects WHERE root=? AND digest=?', ((root, key) for key in keys))
+                    for key in keys:
+                        if conn.execute('SELECT 1 FROM root_objects WHERE digest=? LIMIT 1', (key,)).fetchone() is None:
+                            payload = conn.execute('SELECT length(data) FROM objects WHERE digest=?', (key,)).fetchone()
+                            if payload is None:
+                                raise SchemaMismatchError('Shared retrieval reference points to missing data.')
+                            removed_bytes += payload[0]
+                            conn.execute('DELETE FROM objects WHERE digest=?', (key,))
+                    finished = conn.execute('SELECT 1 FROM root_objects WHERE root=? LIMIT 1', (root,)).fetchone() is None
+                committed = True
+            if finished:
+                # The retired state rejects new users after the lease closes.
+                # Keep the retry row until witness and cursor removal succeed.
+                path.unlink(missing_ok=True)
+                self._remove_cursor(root)
+                with self._transaction() as conn:
+                    conn.execute('DELETE FROM roots WHERE id=? AND retired=1', (root,))
+        except Exception as exc:  # noqa: BLE001 - late resource failures must retain confirmed committed progress
+            if not committed:
+                raise
+            return CollectionStep(len(keys), removed_bytes, False, exc)
         return CollectionStep(len(keys), removed_bytes, finished)
+
+    def _cursor(self, root: str, value: bytes | None = None, *, withdrawals: bool = False) -> bytes:
+        """Store two queue positions, never plaintext content fingerprints.
+
+        Deleting/reusing that object can repeat or reorder inspection. The
+        hint grants no deletion authority; each visit rechecks actual owners.
+        """
+        with self._lock:
+            path = self.root_path(root).with_suffix('.cursor')
+            try:
+                stored = read_bounded_regular(path, max_bytes=16)
+                positions = [int.from_bytes(stored[start:start + 8], 'big') for start in (0, 8)]
+                if len(stored) != 16 or any(position > 2**63 - 1 for position in positions):
+                    raise ValueError('invalid object position')
+                row = self._conn.execute('SELECT digest FROM objects WHERE object_id=?', (positions[int(withdrawals)],)).fetchone()
+                previous = row[0] if row is not None else b''
+            except FileNotFoundError:
+                positions = [0, 0]
+                previous = b''
+            except (OSError, ValueError) as exc:
+                raise SchemaMismatchError('Shared retrieval collection cursor is unreadable or malformed.') from exc
+            if value is not None:
+                if not isinstance(value, bytes) or len(value) != 32:
+                    raise ValueError('collection cursor must be a payload digest')
+                row = self._conn.execute('SELECT object_id FROM objects WHERE digest=?', (value,)).fetchone()
+                positions[int(withdrawals)] = row[0] if row is not None else 0
+                if not any(positions):
+                    path.unlink(missing_ok=True)
+                else:
+                    publish_bytes(path, b''.join(int(position).to_bytes(8, 'big') for position in positions),
+                                  overwrite=True, owner_home=self.path.parent)
+            return previous
+
+    def _remove_cursor(self, root: str) -> None:
+        self._cursor(root)  # Unknown or linked bookkeeping is retained for review.
+        self.root_path(root).with_suffix('.cursor').unlink(missing_ok=True)
+
+    def _reference_window(self, root: str, *, limit: int = _BATCH_ROWS, pending: bool = False) -> list[bytes]:
+        after = self._cursor(root)
+        keys = []
+        for relation in ('>', '<='):
+            keys.extend(row[0] for row in self._conn.execute(
+                f'SELECT digest FROM root_objects WHERE root=? AND digest{relation}? '
+                + ('AND pending=1 ' if pending else '') + 'ORDER BY digest LIMIT ?',
+                (root, after, limit - len(keys)),
+            ))
+        return keys
 
     def collection_candidates(self, *, limit: int = 8) -> list[str]:
         """The next bounded page of live, retired and unpublished root identities.
@@ -387,15 +480,35 @@ class SharedObjects:
                 'SELECT root FROM root_files WHERE path=?', (path_locator(Path(path), self.path.parent),),
             )]
 
-    def reclaim_space(self, *, pages: int = 256) -> None:
-        """Return freed pages to the filesystem without copying the catalog."""
-        if type(pages) is not int or not 1 <= pages <= 4096:
-            raise ValueError('invalid shared-storage vacuum budget')
-        with self._lock:
+    def reclaim_space(self, *, deadline: float | None = None):
+        """Yield to active users; reclaim excess free pages in bounded SQL steps."""
+        from daecore.disk_capacity import free_bytes
+        from daecore.sqlite_space import reclaim_pages
+
+        if not self._lock.acquire(blocking=False):
+            raise LockHeldError('shared retrieval connection is in use')
+        try:
             if self._closed or self._readonly:
                 raise RuntimeError('shared retrieval catalog is not writable')
-            self._conn.execute(f'PRAGMA incremental_vacuum({pages})').fetchall()
-            self._conn.execute('PRAGMA wal_checkpoint(PASSIVE)').fetchone()
+            if self._leases:
+                raise LockHeldError('shared retrieval connection has active root users')
+            try:
+                available = free_bytes(self.path.parent)
+            except OSError:
+                available = None
+            timeout = int(self._conn.execute('PRAGMA busy_timeout').fetchone()[0])
+            checkpoint = int(self._conn.execute('PRAGMA wal_autocheckpoint').fetchone()[0])
+            self._conn.execute('PRAGMA busy_timeout=0')
+            self._conn.execute('PRAGMA wal_autocheckpoint=0')
+            try:
+                return reclaim_pages(self._conn, deadline=min(deadline, time.monotonic() + .1)
+                                     if deadline is not None else time.monotonic() + .1,
+                                     available_bytes=available)
+            finally:
+                self._conn.execute(f'PRAGMA busy_timeout={timeout}')
+                self._conn.execute(f'PRAGMA wal_autocheckpoint={checkpoint}')
+        finally:
+            self._lock.release()
 
     def close(self) -> None:
         with self._lock:
@@ -534,21 +647,31 @@ class Root:
         """New protective references that may have outlived an interrupted write."""
         self._check()
         with self._catalog._lock:
-            return [row[0] for row in self._catalog._conn.execute(
-                'SELECT digest FROM root_objects WHERE root=? AND pending=1 ORDER BY digest LIMIT ?',
-                (self.identity, _BATCH_ROWS),
-            )]
+            return self._catalog._reference_window(self.identity, pending=True)
 
-    def settle(self, references: Iterable[bytes], *, retained: set[bytes]) -> int:
-        """Resolve a batch proved against durable, exclusively leased metadata."""
+    def collection_after(self) -> bytes:
+        """Descriptor withdrawals share one circular order, separate from pending refs."""
+        self._check()
+        return self._catalog._cursor(self.identity, withdrawals=True)
+
+    def settle(self, references: Iterable[bytes], *, retained: set[bytes],
+               withdrawals: bool = False) -> tuple[int, list[bytes]]:
+        """Budget, settle and return the exact keys safe to acknowledge.
+
+        Selection shares the mutation transaction: another root cannot drop
+        its reference between a cheap shared-body check and our deletion.
+        """
         self._check()
         if not self._exclusive:
             raise RuntimeError('payload reclamation requires exclusive root ownership')
         keys = _window(references)
         if not retained.issubset(keys):
             raise ValueError('retained payloads must belong to the inspected batch')
+        if keys:
+            self._catalog._cursor(self.identity, keys[-1], withdrawals=withdrawals)
         removed = 0
         with self._catalog._transaction() as conn:
+            keys = _collection_batch(conn, self.identity, keys, retained=retained)
             for key in keys:
                 if key in retained:
                     if conn.execute('UPDATE root_objects SET pending=0 WHERE root=? AND digest=?', (self.identity, key)).rowcount != 1:
@@ -557,7 +680,7 @@ class Root:
                     removed += conn.execute('DELETE FROM root_objects WHERE root=? AND digest=?', (self.identity, key)).rowcount
                     if conn.execute('SELECT 1 FROM root_objects WHERE digest=? LIMIT 1', (key,)).fetchone() is None:
                         conn.execute('DELETE FROM objects WHERE digest=?', (key,))
-        return removed
+        return removed, keys
 
     def protected_files(self) -> list[tuple[str, Path]]:
         """Each registered descriptor's stored locator and the path it names."""

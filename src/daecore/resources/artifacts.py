@@ -1,16 +1,40 @@
 """Shared artifact validation and vocabulary; rendering never scans storage."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from daecore.artifact_observation import (
     MAX_ARTIFACT_OBSERVATIONS,
     REFRESH_SECONDS,
     ArtifactObservation,
+    ObservationBudget,
 )
 from daecore.time_utils import parse_time, utc_now
 
 _DETAIL_LIMIT = 20
+MAX_ARTIFACT_BYTES = 384 * 1024
+
+
+def artifact_bytes(item: ArtifactObservation) -> int:
+    return len(json.dumps(item.as_dict()).encode('utf-8'))
+
+
+def build_observation(items, *, budget: ObservationBudget) -> dict:
+    """One record/byte limit for metadata and its optional page evidence."""
+    rows = []
+    encoded_bytes = 0
+    for item in items:
+        if len(rows) >= MAX_ARTIFACT_OBSERVATIONS:
+            budget.note('Artifact entry limit reached; additional artifacts are not listed.')
+            break
+        encoded_bytes += artifact_bytes(item)
+        if encoded_bytes > MAX_ARTIFACT_BYTES:
+            budget.note('Artifact details exceed the observation byte budget; coverage is partial.')
+            break
+        rows.append(item.as_dict())
+    return {'state': 'partial' if budget.issues else 'available', 'observed_at': utc_now().isoformat(),
+            'items': rows, 'issues': budget.issues}
 
 
 def validate_observation(value: dict) -> None:
@@ -89,6 +113,25 @@ def render_artifacts(value: dict, *, verbose: bool = False, stream) -> None:
                   f'{Path(item.path).name}: {item.role.replace("_", " ")}{version}',
                   detail=f'{compatibility_label(item)}; {measured}', path=item.path, persistent=True, stream=stream)
         rows = [('retained because', item.retention_reason), ('checked', item.verification.scope)]
+        if item.database is not None:
+            database = item.database
+            if database.usage is not None:
+                usage = database.usage
+                mode = {0: 'reuse without automatic shrink', 1: 'automatic vacuum', 2: 'incremental vacuum'}[usage.auto_vacuum]
+                rows.extend([
+                    ('database pages', f'{term.count(usage.free_pages, "free page")} · '
+                     f'{term.format_bytes(usage.reusable_bytes)} reusable inside the database · '
+                     f'{term.count(usage.page_count, "page")} at {term.format_bytes(usage.page_size)}'),
+                    ('reclamation', f'{mode}; {database.detail}'),
+                ])
+            else:
+                rows.append(('database pages', database.detail))
+            for name in ('main', 'wal', 'shm'):
+                part = getattr(database, name)
+                allocation = 'allocation unknown' if part.allocated is None else f'{term.format_bytes(part.allocated)} allocated'
+                detail = (f'{term.format_bytes(part.logical)} file bytes; {allocation}'
+                          if part.logical is not None else 'not measured')
+                rows.append((f'database {name.upper() if name != "main" else name}', detail))
         if item.blockers:
             rows.append(('blocked by', '; '.join(item.blockers)))
         rows.append(('next', item.next_action))
@@ -99,5 +142,5 @@ def render_artifacts(value: dict, *, verbose: bool = False, stream) -> None:
         term.step('warn', 'Artifact coverage incomplete', detail='; '.join(value['issues']), persistent=True, stream=stream)
 
 
-__all__ = ['compatibility_label', 'needs_attention',
+__all__ = ['MAX_ARTIFACT_BYTES', 'artifact_bytes', 'build_observation', 'compatibility_label', 'needs_attention',
            'render_artifacts', 'validate_observation']

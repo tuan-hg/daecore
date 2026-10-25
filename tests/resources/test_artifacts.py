@@ -216,6 +216,7 @@ def test_external_index_counts_current_quarantine_and_nested_diagnostic_evidence
 
 @pytest.mark.parametrize('registered', [True, False])
 def test_registered_external_work_is_observed_and_measured_without_collecting(tmp_path, monkeypatch, registered):
+    from daecore.daemon.relocation_copy import relocation_work_home
     from daecore.work import WorkArea
 
     home, config = _environment(tmp_path, monkeypatch)
@@ -229,13 +230,14 @@ def test_registered_external_work_is_observed_and_measured_without_collecting(tm
         registry.write_text(json.dumps(value), encoding='utf-8')
     before = _snapshot(tmp_path)
     collection = collect_artifacts(config, home, checkpoint_observer=observe_managed)
+    relocation_root = ('Relocation work', WorkArea(relocation_work_home()).root)
     if not registered:
-        assert collection.measurement_roots == ()
+        assert collection.measurement_roots == (relocation_root,)
         assert collection.observation['state'] == 'partial' and collection.observation['items'] == []
         assert 'registration is incomplete' in '; '.join(collection.observation['issues'])
         assert _snapshot(tmp_path) == before
         return
-    assert collection.measurement_roots == (('Temporary work', area.root),)
+    assert collection.measurement_roots == (('Temporary work', area.root), relocation_root)
     artifact, = collection.observation['items']
     assert artifact['path'] == str(group.path) and artifact['cleanup'] == 'protected'
     assert artifact['retention_reason'] == 'needed by unfinished recovery'

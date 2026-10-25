@@ -44,7 +44,7 @@ def test_explicit_prototype_roots_and_selected_homes_do_not_resolve_the_login_ho
 
 
 @pytest.mark.usefixtures('artifact_prune_authority')
-@pytest.mark.parametrize('failure', ['commit', 'vacuum', 'close'])
+@pytest.mark.parametrize('failure', ['commit', 'reclamation', 'close'])
 def test_cache_cleanup_reports_only_committed_removals_through_later_failures(tmp_path, monkeypatch, failure):
     from daecore.storage.janitor import collect_disposable
 
@@ -58,11 +58,13 @@ def test_cache_cleanup_reports_only_committed_removals_through_later_failures(tm
     class FailingConnection(sqlite3.Connection):
         def commit(self):
             if failure == 'commit':
-                raise sqlite3.OperationalError('database is locked')
+                error = sqlite3.OperationalError('database is locked')
+                error.sqlite_errorcode = sqlite3.SQLITE_BUSY
+                raise error
             return super().commit()
 
         def execute(self, sql, *args, **kwargs):
-            if failure == 'vacuum' and sql.startswith('PRAGMA incremental_vacuum'):
+            if failure == 'reclamation' and self.total_changes and not self.in_transaction and sql.startswith('PRAGMA'):
                 raise sqlite3.OperationalError('injected compaction failure')
             return super().execute(sql, *args, **kwargs)
 
@@ -241,14 +243,20 @@ def test_expiry_and_compaction_preserve_recent_decisions(tmp_path):
     now = [1_800_000_000.0]
     cache = AdmissionDecisionCache(tmp_path / 'decisions.sqlite3', clock=lambda: now[0])
     large = AdmissionCachedDecision('reject', 'stage3', 'junk ' * 1200, -0.4, False)
-    assert cache.store_many(tuple((identity(i), POLICY, large) for i in range(1500))) == 1500
+    assert cache.store_many(tuple((identity(i), POLICY, large) for i in range(4500))) == 4500
     before = cache.path.stat().st_size
     now[0] += module.MAX_IDLE_SECONDS - 1
     assert cache.lookup(identity(0), POLICY) == large
     now[0] += 2
-    result = cache.collect()
-    assert result.status == 'removed', result
-    assert result.bytes_removed > 0
+    results = []
+    for _ in range(16):
+        result = cache.collect()
+        results.append(result)
+        if result.status != 'deferred':
+            break
+    assert result.status in {'retained', 'removed'}, results
+    assert sum(item.entries_removed for item in results) == 4499
+    assert sum(item.bytes_removed for item in results) > 0
     assert cache.path.stat().st_size < before
     assert cache.lookup(identity(0), POLICY) == large
     assert cache.lookup(identity(1), POLICY) is None
@@ -279,7 +287,9 @@ def test_busy_cache_defers_without_losing_decisions(tmp_path):
     connection = sqlite3.connect(cache.path)
     try:
         connection.execute('BEGIN EXCLUSIVE')
+        started = time.monotonic()
         assert cache.collect().status == 'deferred'
+        assert time.monotonic() - started < .5
     finally:
         connection.rollback()
         connection.close()
