@@ -103,11 +103,12 @@ def _patch_relocate_seams(monkeypatch, tmp_path, payload):
     """Pin the two routed seams the JSON path calls, and the resolved home."""
     from daecore.daemon import relocation
 
-    plan = SimpleNamespace(
+    plan = relocation.RelocatePlan(
         allowed=True,
         source=tmp_path / "source",
         target=tmp_path / "target",
         reason="",
+        action_hint="",
     )
     result = SimpleNamespace(
         moved=False,

@@ -102,6 +102,14 @@ required bytes, safety margin and response to missing capacity information.
 An incomplete estimate cannot prove that the work fits, and an observation
 does not reserve space against other writers.
 
+Scheduled and pressure-triggered cleanup share the same artifact owners,
+including model downloads. A known shortfall permits one eligible cleanup pass
+and a fresh measurement, only under the caller's admitted deletion authority.
+Read-only checks and offline phases that forbid deletion refuse the shortage.
+Checkpoint source capture, publication and update rollback copies assess their
+own additional allocation before copying. Existing recovery material remains
+protected and already contributes to the volume's observed used space.
+
 For setup and daily use, follow [first use](../quickstart.md) and
 [ongoing use](../usage.md). The [environment reference](../reference/environment.md)
 describes supported environment settings, and

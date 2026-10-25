@@ -27,6 +27,11 @@ def _render_plan(plan: RelocatePlan, flow) -> None:
         detail=plan.reason,
     )
     activation = plan.activation
+    if plan.capacity is not None and plan.allowed:
+        for capacity in plan.capacity.volumes:
+            term.step('info', 'Disk space',
+                      detail=f'{term.format_bytes(capacity.required_bytes)} peak additional · '
+                             f'{term.format_bytes(capacity.free_bytes)} available on {capacity.path}', stream=sys.stdout)
     if activation is not None:
         term.step(
             "info",
@@ -92,7 +97,7 @@ def cmd_relocate_home(args) -> int:
 
     if as_json:
         plan = relocation.plan_relocate_home(source, target)
-        if not plan.allowed:
+        if not plan.can_attempt(dry_run=dry_run):
             data.emit_json(
                 RelocateResult(
                     source=plan.source,
@@ -124,7 +129,7 @@ def cmd_relocate_home(args) -> int:
     with term.lifecycle(f"Moving storage to {target}", stream=sys.stdout) as flow:
         plan = relocation.plan_relocate_home(source, target)
         _render_plan(plan, flow)
-        if not plan.allowed:
+        if not plan.can_attempt(dry_run=dry_run):
             term.step(
                 "fail",
                 "Relocation preflight refused",

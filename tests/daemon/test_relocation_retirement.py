@@ -22,25 +22,32 @@ def _collect():
         return relocation_retirement.collect_relocation_artifacts()
 
 
-def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source_name='source'):
+def _source_home(tmp_path, monkeypatch, *, source_name='source'):
     from daecore import home_activation
-    from daecore.daemon import update
-    from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
-    from daecore.package_install import create_runtime, install_packages, runtime_executable
     from daecore.relay_support import identity
     from daecore.security.key_material import home_identity
 
-    source, target = tmp_path / source_name, tmp_path / 'target'
+    source = tmp_path / source_name
     source.mkdir()
     (source / 'accepted').write_bytes(b'original accepted data')
     (source / 'disabled').touch()
     monkeypatch.setenv('DAECORE_HOME', str(source))
-    if internal_models:
-        monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
     home_identity(create=True, home=source)
     monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
     monkeypatch.setattr(home_activation, 'apply_activation', apply_activation)
     monkeypatch.setattr(home_activation, 'restore_activation', restore_activation)
+    return source
+
+
+def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source_name='source'):
+    from daecore.daemon import update
+    from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
+    from daecore.package_install import create_runtime, install_packages, runtime_executable
+
+    source = _source_home(tmp_path, monkeypatch, source_name=source_name)
+    target = tmp_path / 'target'
+    if internal_models:
+        monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
     if runtime:
         root = source / 'runtime/daecore-test'
         create_runtime(root, initialize=enroll_runtime)
@@ -441,12 +448,44 @@ def test_low_or_unknown_space_refuses_before_cutover(tmp_path, monkeypatch, avai
     assert not target.exists() and not (source / 'daecore.retired.json').exists()
 
 
+@pytest.mark.parametrize('mode', ['dry-run', 'freed', 'still-short'])
+def test_relocation_capacity_cleanup_runs_only_on_approved_apply(tmp_path, monkeypatch, capsys, mode):
+    import argparse
+    import json
+
+    from daecore import disk_capacity, exit_codes
+    from daecore.cli.commands.relocate import cmd_relocate_home
+    from daecore.daemon.maintenance.status import read_maintenance_status
+
+    source = _source_home(tmp_path, monkeypatch)
+    target = tmp_path / 'target'
+    errors = source / 'update-errors'
+    errors.mkdir()
+    logs = [errors / f'failure-{number:020d}.log' for number in range(7)]
+    for log in logs:
+        log.write_bytes(b'completed failure diagnostics')
+    monkeypatch.setattr(disk_capacity, 'free_bytes',
+                        lambda _path: (1 << 40) if mode == 'freed' and not logs[0].exists() else 0)
+    code = cmd_relocate_home(argparse.Namespace(to=str(target), dry_run=mode == 'dry-run', json=True, yes=True))
+    result = json.loads(capsys.readouterr().out)
+    assert result['plan']['capacity']['sufficient'] is (mode == 'freed')
+    if mode == 'freed':
+        assert code == exit_codes.OK and result['ok']
+        assert (target / 'accepted').read_bytes() == b'original accepted data'
+        assert not source.exists()
+    else:
+        assert code == exit_codes.FAILED and not result['ok']
+        assert (source / 'accepted').read_bytes() == b'original accepted data'
+        assert not target.exists() and not (source / 'daecore.retired.json').exists()
+        assert logs[0].exists() is (mode == 'dry-run')
+        assert not read_maintenance_status().active
+
+
 def test_shared_volume_capacity_aggregates_exact_additional_demand(tmp_path, monkeypatch):
     from daecore import disk_capacity
-    from daecore.daemon.relocation_capacity import require_relocation_capacity
+    from daecore.daemon.relocation_capacity import assess_relocation_capacity
     from daecore.daemon.relocation_state import (
         RELOCATION_BACKUP_METADATA_MAX_BYTES,
-        RelocationStateError,
     )
 
     source, target = tmp_path / 'source', tmp_path / 'target'
@@ -455,11 +494,10 @@ def test_shared_volume_capacity_aggregates_exact_additional_demand(tmp_path, mon
     required = 2 * 1024 * 1024 + 4096 + 51 + 4 * RELOCATION_BACKUP_METADATA_MAX_BYTES + 65536
     calls = []
     monkeypatch.setattr(disk_capacity, 'free_bytes', lambda path: calls.append(path) or required)
-    require_relocation_capacity(source, target)
+    assert assess_relocation_capacity(source, target).sufficient is True
     assert len(calls) == 1
     monkeypatch.setattr(disk_capacity, 'free_bytes', lambda _path: required - 1)
-    with pytest.raises(RelocationStateError, match='additional bytes'):
-        require_relocation_capacity(source, target)
+    assert assess_relocation_capacity(source, target).sufficient is False
 
 
 @pytest.mark.parametrize('short_volume', ['source', 'control'])
@@ -467,8 +505,7 @@ def test_separate_metadata_volumes_must_fit_too(tmp_path, monkeypatch, short_vol
     import os
 
     from daecore import disk_capacity
-    from daecore.daemon.relocation_capacity import require_relocation_capacity
-    from daecore.daemon.relocation_state import RelocationStateError
+    from daecore.daemon.relocation_capacity import assess_relocation_capacity
 
     source, target = tmp_path / 'source-volume/source', tmp_path / 'target'
     source.mkdir(parents=True)
@@ -489,8 +526,8 @@ def test_separate_metadata_volumes_must_fit_too(tmp_path, monkeypatch, short_vol
 
     monkeypatch.setattr(Path, 'stat', different_volume)
     monkeypatch.setattr(disk_capacity, 'free_bytes', lambda path: 0 if path == selected else 1024**4)
-    with pytest.raises(RelocationStateError, match='additional bytes'):
-        require_relocation_capacity(source, target)
+    capacity = assess_relocation_capacity(source, target)
+    assert capacity.sufficient is False and capacity.shortfall.path == selected
     assert not target.exists()
 
 

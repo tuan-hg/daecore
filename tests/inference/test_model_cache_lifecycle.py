@@ -27,8 +27,8 @@ def pooled_path(models_home, digest):
     return matches[0]
 
 
-def prepared_bundle(monkeypatch, content=b'private serving bytes'):
-    bundle = ManagedBundle('role', 'example/model', 'a' * 40,
+def prepared_bundle(monkeypatch, content=b'private serving bytes', *, model_id='example/model'):
+    bundle = ManagedBundle('role', model_id, 'a' * 40,
                            (ArtifactFile('model.onnx', 'model.onnx', hashlib.sha256(content).hexdigest(), len(content)),))
 
     def download(_repo, name, *, local_dir, **_kwargs):
@@ -63,6 +63,76 @@ def test_verified_serving_bundle_does_not_retain_its_optional_pool_copy(models_h
     assert report.deleted_bundles == 0
     assert (serving.read_bytes(), serving.stat().st_ino) == before
     assert bundle_ready(bundle)
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+def test_model_capacity_reclaims_a_pool_copy_then_prepares_the_new_bundle(models_home, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from daecore import disk_capacity
+    from daecore.artifact_cleanup import prepare_model_capacity
+    from daecore.inference import model_status
+
+    current = prepared_bundle(monkeypatch)
+    lease_current(monkeypatch, tmp_path, (current,))
+    pooled = pooled_path(models_home, current.artifacts[0].local_sha256)
+    serving = (current.dir() / 'model.onnx').read_bytes()
+    incoming = b'new selected model bytes'
+    monkeypatch.setattr(model_status, 'model_role_statuses', lambda config, **kwargs: [SimpleNamespace(
+        state='missing', role='embedder', model_id='example/new', realization='cpu', missing=('model.onnx',),
+        corrupt=(), missing_download_bytes=len(incoming), missing_installed_bytes=len(incoming),
+    )])
+    monkeypatch.setattr(disk_capacity.shutil, 'disk_usage',
+                        lambda path: SimpleNamespace(free=0 if pooled.exists() else 16 * 1024 * 1024))
+    result = prepare_model_capacity(SimpleNamespace(index_path=models_home.parent / 'index.db'))
+    assert result.before.disk_sufficient is False and result.allowed
+    assert result.cleanup['bytes_removed'] >= len(serving) and not pooled.exists()
+    prepared = prepared_bundle(monkeypatch, incoming, model_id='example/new')
+    assert bundle_ready(prepared) and (prepared.dir() / 'model.onnx').read_bytes() == incoming
+    assert bundle_ready(current) and (current.dir() / 'model.onnx').read_bytes() == serving
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+@pytest.mark.parametrize('external_link', [False, True])
+def test_shared_cleanup_collects_model_pool_once_and_reports_logical_bytes(
+    models_home, tmp_path, monkeypatch, external_link,
+):
+    from daecore.artifact_cleanup import reclaim_space
+
+    bundle = prepared_bundle(monkeypatch)
+    lease_current(monkeypatch, tmp_path, (bundle,))
+    serving = bundle.dir() / 'model.onnx'
+    before = serving.read_bytes(), serving.stat().st_ino
+    pooled = pooled_path(models_home, bundle.artifacts[0].local_sha256)
+    if external_link:
+        external = tmp_path / 'another-owner'
+        os.link(pooled, external)
+        identity = external.stat().st_ino
+    result = reclaim_space(models_home.parent)
+    assert not pooled.exists(), result
+    assert (serving.read_bytes(), serving.stat().st_ino) == before and bundle_ready(bundle)
+    assert result['bytes_removed'] >= len(before[0]) and 'bytes_reclaimed' not in result
+    rows = [json.loads(line) for line in (models_home.parent / 'prune_audit.jsonl').read_text().splitlines()]
+    removals = [row for row in rows if row['path'] == str(pooled)]
+    assert len(removals) == 1 and removals[0]['bytes'] == len(before[0]), removals
+    if external_link:
+        assert (external.stat().st_ino, external.read_bytes()) == (identity, before[0])
+
+
+def test_busy_cache_defers_without_waiting_for_its_writer(models_home, tmp_path, monkeypatch):
+    from daecore._exclusive_lock import acquire_exclusive
+    from daecore.inference.model.cache import cache_lock_path
+
+    bundle = prepared_bundle(monkeypatch)
+    lease_current(monkeypatch, tmp_path, (bundle,))
+    pooled = pooled_path(models_home, bundle.artifacts[0].local_sha256)
+    with acquire_exclusive(cache_lock_path()):
+        started = time.monotonic()
+        result = collect_model_cache(runtime_targets=lease_runtime_targets)
+        assert time.monotonic() - started < 1.0
+    assert result.blockers and not result.deleted and pooled.exists()
+    assert collect_model_cache(runtime_targets=lease_runtime_targets).deleted_blobs == 1
+    assert not pooled.exists() and bundle_ready(bundle)
 
 
 def test_pool_eviction_preserves_real_inference_and_a_fresh_session(models_home, tmp_path, monkeypatch):

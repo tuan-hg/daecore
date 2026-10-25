@@ -7,12 +7,13 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from daecore import file_probe
+from daecore import disk_capacity, file_probe
 from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
     rollback_journal_hash,
 )
 from daecore.paths import home as default_home
+from daecore.storage.database import database_family_paths
 from daecore.storage.encrypted_snapshot import BackupRestoreError
 
 
@@ -71,10 +72,6 @@ def resolve_encrypted_master_key(config) -> bytes:
         raise BackupRestoreError(
             f'could not resolve encrypted-store key for backup/restore: {exc}'
         ) from exc
-
-
-def _index_sidecars(path: Path) -> list[Path]:
-    return [path, path.with_name(path.name + '-wal'), path.with_name(path.name + '-shm')]
 
 
 def _restore_rollback_dir_path(config, journal_id: str) -> Path:
@@ -154,11 +151,39 @@ def snapshot_restore_targets(
     from the plain file copies.
     """
 
+    from daecore.artifact_cleanup import prepare_capacity
     from daecore.storage.index.pointer import (
         generation_activation_marker,
         pointer_path,
         resolve_index_path,
     )
+    home = _daecore_home(config)
+    index_base = _config_path(config, 'index_path')
+    rollback_dir.mkdir(parents=True, exist_ok=True)
+
+    def inspect_capacity():
+        paths = database_family_paths(home / 'meta.enc')
+        for directory in (home / 'projects', home / '.keystore'):
+            if file_probe.path_is_dir(directory):
+                paths.extend(path for path in file_probe.path_rglob(directory, '*') if file_probe.path_is_file(path))
+        required = disk_capacity.logical_file_bytes(paths) + 1024 * 1024
+        if index_base is not None:
+            # A settled SQL snapshot can temporarily hold main and WAL; shared
+            # payload objects stay pinned in place, rather than being recopied.
+            required += 3 * disk_capacity.logical_file_bytes(database_family_paths(resolve_index_path(index_base)))
+            required += disk_capacity.logical_file_bytes((pointer_path(index_base), generation_activation_marker(index_base)))
+        return disk_capacity.assess_capacity([(rollback_dir, required)])
+
+    try:
+        capacity = prepare_capacity(home, inspect=inspect_capacity, fits=lambda plan: plan.sufficient,
+                                    index_path=index_base).after
+    except OSError as exc:
+        raise BackupRestoreError(f'rollback copy storage cannot be measured: {exc}') from exc
+    if capacity.sufficient is not True:
+        shortfall = capacity.shortfall
+        detail = (f'{shortfall.required_bytes} additional bytes needed; {shortfall.free_bytes} are free'
+                  if shortfall is not None else f'capacity unavailable: {capacity.error}')
+        raise BackupRestoreError(f'rollback copy cannot fit under {rollback_dir}: {detail}')
     manifest: dict[str, Any] = {
         'schema_version': 1,
         'operation_type': family.operation_type,
@@ -168,7 +193,6 @@ def snapshot_restore_targets(
         'canonical_files': [],
     }
 
-    index_base = _config_path(config, 'index_path')
     if index_base is not None:
         from daecore.storage.index.snapshots import snapshot_family
 
@@ -192,8 +216,7 @@ def snapshot_restore_targets(
                 'existed': existed,
             })
 
-    home = _daecore_home(config)
-    for source in _index_sidecars(home / 'meta.enc'):
+    for source in database_family_paths(home / 'meta.enc'):
         backup_name = source.name
         existed = _copy_existing(
             source,

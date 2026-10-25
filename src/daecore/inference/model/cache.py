@@ -53,6 +53,7 @@ _UNREAD_METADATA = object()
 # Runtime custody owns that answer, so callers pass its reader in; an
 # exception from it blocks deletion like any other ambiguity.
 RuntimeTargets = Callable[[], Iterable[Path]]
+RemovalRecorder = Callable[[str, Path, int, str], None]
 
 
 class ModelCacheScanError(RuntimeError):
@@ -1125,6 +1126,7 @@ def _reconcile_absent_leases(
     *,
     now: float,
     grace: float,
+    record_removal: RemovalRecorder,
 ) -> tuple[int, int, int, tuple[str, ...], tuple[str, ...]]:
     """Age runtime absence itself before removing its ownership proof."""
 
@@ -1196,7 +1198,7 @@ def _reconcile_absent_leases(
             size = _safe_file_remove(lease_path, allowed_root=lease_root)
             deleted += 1
             removed_bytes += size
-            _append_audit(
+            record_removal(
                 "model_runtime_lease",
                 lease_path,
                 size,
@@ -1241,7 +1243,8 @@ def _serving_copy_blocker(record: BundleRecord) -> str | None:
     return None
 
 
-def _collect_pool(*, now: float, grace: float, only_digests: set[str] | None) -> CacheCollectionReport:
+def _collect_pool(*, now: float, grace: float, only_digests: set[str] | None,
+                  record_removal: RemovalRecorder) -> CacheCollectionReport:
     """Release reproducible optional copies outside all preparation lifetimes."""
     from daecore._exclusive_lock import LockHeldError
     from daecore.inference.model.blob_store import (
@@ -1319,7 +1322,7 @@ def _collect_pool(*, now: float, grace: float, only_digests: set[str] | None) ->
                             path.unlink()
                             deleted += 1
                             removed += info.st_size
-                            _append_audit('model_blob' if kind == 'blob' else 'model_blob_residue', path, info.st_size,
+                            record_removal('model_blob' if kind == 'blob' else 'model_blob_residue', path, info.st_size,
                                           'optional pool name removed; serving and repair dependencies are satisfied'
                                           if kind == 'blob' else 'interrupted blob publication exceeded grace')
                         except FileNotFoundError:
@@ -1340,19 +1343,22 @@ def collect_model_cache(
     now: float | None = None,
     grace_seconds: float = MODEL_CACHE_GRACE_SECONDS,
     only_bundles: frozenset[str] | None = None,
+    record_removal: RemovalRecorder | None = None,
 ) -> CacheCollectionReport:
     """Collect unreferenced bundles, scratch, and redundant optional pool copies.
 
     Collection is best-effort per candidate.  A runtime-reference ambiguity
     blocks complete-bundle deletion but never turns prepared models into a
-    failed state.  Every successful deletion is appended to the ordinary
-    content-free prune audit.
+    failed state. Every successful deletion produces one removal receipt.
+    An outer audited collector can own delivery through ``record_removal``;
+    direct callers append to the ordinary content-free prune audit here.
     """
     from daecore.inference.model.assets import (
         ModelStageBusy,
         model_stage_lock,
         read_only_model_home,
     )
+    record_removal = _append_audit if record_removal is None else record_removal
     if read_only_model_home():
         return CacheCollectionReport(blockers=("model home is read-only",))
     current_time = time.time() if now is None else now
@@ -1366,7 +1372,11 @@ def collect_model_cache(
     # ownership once, then delete under that same snapshot; no lease can land
     # in the middle. Staging scratch and pooled blobs have their own locks and
     # are deliberately handled after releasing the global guard.
-    with _cache_guard():
+    with contextlib.ExitStack() as held:
+        try:
+            held.enter_context(_cache_guard(timeout=0.0))
+        except TimeoutError as exc:
+            return CacheCollectionReport(blockers=(str(exc),))
         try:
             lease_files = _lease_files()
             gc_dirs = _gc_dirs()
@@ -1387,6 +1397,7 @@ def collect_model_cache(
             lease_files,
             now=current_time,
             grace=MODEL_CACHE_GRACE_SECONDS if only_bundles is not None else grace_seconds,
+            record_removal=record_removal,
         )
         deleted_leases += lease_deleted
         lease_bytes += lease_removed
@@ -1406,7 +1417,7 @@ def collect_model_cache(
                 )
                 deleted_staging += 1
                 staging_bytes += removed
-                _append_audit(
+                record_removal(
                     "model_gc_residue",
                     residue,
                     removed,
@@ -1437,7 +1448,7 @@ def collect_model_cache(
                     bundle_bytes += removed
                     if record is not None:
                         released_digests.update(artifact.sha256 for artifact in record.artifacts)
-                    _append_audit(
+                    record_removal(
                         "model_bundle",
                         path,
                         removed,
@@ -1469,7 +1480,7 @@ def collect_model_cache(
                 )
             deleted_staging += 1
             staging_bytes += removed
-            _append_audit(
+            record_removal(
                 "model_staging",
                 staging,
                 removed,
@@ -1483,7 +1494,8 @@ def collect_model_cache(
 
     pool = (CacheCollectionReport() if ownership_blockers or absence_blockers else
             _collect_pool(now=current_time, grace=grace_seconds,
-                          only_digests=released_digests if only_bundles is not None else None))
+                          only_digests=released_digests if only_bundles is not None else None,
+                          record_removal=record_removal))
     deleted_blobs += pool.deleted_blobs
     blob_bytes += pool.blob_bytes_removed
     skipped += pool.skipped
@@ -1505,6 +1517,32 @@ def collect_model_cache(
     )
 
 
+def collect_model_artifacts(*, runtime_targets: RuntimeTargets):
+    """Return actual removals to the shared collector's durable audit owner."""
+    from daecore.work import WorkResult
+
+    root = models_home()
+    if not file_probe.path_exists(root):
+        return ()
+    outcomes = []
+
+    def record(kind, path, size, reason):
+        outcomes.append(WorkResult(path, 'removed', reason, bytes_removed=size, kind=kind))
+
+    try:
+        report = collect_model_cache(runtime_targets=runtime_targets, record_removal=record)
+    except Exception as exc:  # noqa: BLE001 - retain already-completed removal receipts
+        outcomes.append(WorkResult(root, 'failed', exception_text.reason(exc)))
+    else:
+        errors = set(report.errors)
+        outcomes.extend(WorkResult(root, 'failed', reason) for reason in dict.fromkeys(report.errors))
+        outcomes.extend(WorkResult(root, 'retained', reason)
+                        for reason in dict.fromkeys(report.blockers) if reason not in errors)
+        if report.skipped > len(errors):
+            outcomes.append(WorkResult(root, 'deferred', 'model artifacts remain busy or protected'))
+    return tuple(outcomes)
+
+
 __all__ = [
     "cache_lock_path",
     "plan_runtime_lease_copies",
@@ -1513,6 +1551,7 @@ __all__ = [
     "CacheInventory",
     "MODEL_CACHE_GRACE_SECONDS",
     "collect_model_cache",
+    "collect_model_artifacts",
     "inspect_model_cache",
     "observe_model_artifacts",
     "record_runtime_bundle",

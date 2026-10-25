@@ -16,6 +16,17 @@ def free_bytes(path: str | Path) -> int:
     return shutil.disk_usage(path).free
 
 
+def logical_file_bytes(paths: Iterable[Path]) -> int:
+    """Count copy demand, including hardlinked names; only absent files are zero."""
+    total = 0
+    for path in paths:
+        try:
+            total += path.stat().st_size
+        except FileNotFoundError:
+            continue
+    return total
+
+
 def capacity_sufficient(required_bytes: int, available_bytes: int | None, *, complete: bool = True) -> bool | None:
     """A lower bound can prove a shortfall, but only a complete bound can fit."""
     if available_bytes is None:
@@ -39,6 +50,46 @@ class CapacityProbeError(Exception):
         super().__init__(str(cause))
         self.path = path
         self.cause = cause
+
+
+@dataclass(frozen=True, slots=True)
+class CapacityAssessment:
+    """Observed additional demand; incomplete evidence never establishes a fit."""
+
+    volumes: tuple[VolumeCapacity, ...]
+    complete: bool = True
+    error: CapacityProbeError | None = None
+
+    @property
+    def shortfall(self) -> VolumeCapacity | None:
+        return next((item for item in self.volumes
+                     if capacity_sufficient(item.required_bytes, item.free_bytes) is False), None)
+
+    @property
+    def sufficient(self) -> bool | None:
+        if self.shortfall is not None:
+            return False
+        return True if self.complete and self.error is None else None
+
+    def to_dict(self) -> dict:
+        return {
+            'requirements_complete': self.complete,
+            'sufficient': self.sufficient,
+            'volumes': [{'path': str(item.path), 'additional_required_bytes': item.required_bytes,
+                         'free_bytes': item.free_bytes} for item in self.volumes],
+            'error': ({'path': str(self.error.path), 'reason': str(self.error.cause)}
+                      if self.error is not None else None),
+        }
+
+
+def assess_capacity(requirements: Iterable[tuple[Path, int]], *, complete: bool = True) -> CapacityAssessment:
+    """Observe all affected volumes, retaining any partial evidence on failure."""
+    volumes = []
+    try:
+        volumes.extend(volume_capacities(requirements))
+    except CapacityProbeError as exc:
+        return CapacityAssessment(tuple(volumes), complete=complete, error=exc)
+    return CapacityAssessment(tuple(volumes), complete=complete)
 
 
 def volume_capacities(requirements: Iterable[tuple[Path, int]]) -> Iterator[VolumeCapacity]:

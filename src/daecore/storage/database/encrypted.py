@@ -59,6 +59,11 @@ DB_DATABASE_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 
+def database_family_paths(path: Path) -> list[Path]:
+    """The database and WAL coordination files in the supported storage layout."""
+    return [path, path.with_name(path.name + '-wal'), path.with_name(path.name + '-shm')]
+
+
 class EncryptedDbUnavailable(RuntimeError):
     """Raised when an encrypted database cannot be opened or verified.
 

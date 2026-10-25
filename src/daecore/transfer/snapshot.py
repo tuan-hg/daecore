@@ -569,32 +569,44 @@ def capture_source_snapshot(
 
 def _require_source_staging_space(config: Any, parent: Path) -> None:
     """Bound the temporary encrypted copy before reading the canonical store."""
+    from daecore.artifact_cleanup import prepare_capacity
     from daecore.memory.canonical.location import resolve_memory_store_location
+    from daecore.paths import home
 
     location = resolve_memory_store_location(config)
-    source_bytes = 0
-    try:
-        if file_probe.path_is_dir(location.store_dir):
-            for candidate in file_probe.path_rglob(location.store_dir, '*'):
-                if file_probe.path_is_file(candidate):
-                    source_bytes += candidate.stat().st_size
-        free = disk_capacity.free_bytes(parent)
-    except OSError as exc:
-        raise TransferRefusal(
-            'source_not_ready',
-            f'the source staging space cannot be measured ({term.error_kind(exc)})',
-            repair=REPAIR_DOCTOR,
-        ) from exc
-    # Staging holds the serialized members and then the packed chunks beside
-    # them, inside an encrypted database with its own overhead, so the copy is
-    # measured at close to three times the store rather than two.
-    needed = source_bytes * 3 + DISK_SAFETY_MARGIN_BYTES
-    if free < needed:
+
+    def inspect():
+        source_bytes = 0
+        try:
+            if file_probe.path_is_dir(location.store_dir):
+                for candidate in file_probe.path_rglob(location.store_dir, '*'):
+                    if file_probe.path_is_file(candidate):
+                        source_bytes += candidate.stat().st_size
+        except OSError as exc:
+            raise TransferRefusal('source_not_ready',
+                                  f'the source staging space cannot be measured ({term.error_kind(exc)})',
+                                  repair=REPAIR_DOCTOR) from exc
+        # Serialized members and packed chunks coexist in encrypted staging.
+        needed = source_bytes * 3 + DISK_SAFETY_MARGIN_BYTES
+        return disk_capacity.assess_capacity(((parent, needed),))
+
+    result = prepare_capacity(home(), inspect=inspect, fits=lambda plan: plan.sufficient,
+                              index_path=Path(config.index_path))
+    capacity = result.after.shortfall
+    if capacity is not None:
         raise TransferRefusal(
             'insufficient_space',
-            f'the source needs {term.format_bytes(needed)} free for encrypted staging and has '
-            f'{term.format_bytes(free)}',
+            f'the source needs {term.format_bytes(capacity.required_bytes)} free for encrypted staging and has '
+            f'{term.format_bytes(capacity.free_bytes)}',
         )
+    if not result.allowed:
+        error = result.after.error
+        raise TransferRefusal(
+            'source_not_ready',
+            ('the source staging space cannot be measured'
+             + (f' ({term.error_kind(error.cause)})' if error is not None else '')),
+            repair=REPAIR_DOCTOR,
+        ) from (error.cause if error is not None else None)
 
 
 def erasure_guard(config: Any, snapshot: SourceSnapshot, *, master_key: bytes) -> Callable[[], None]:

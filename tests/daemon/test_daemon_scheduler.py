@@ -398,7 +398,7 @@ class DaemonCommandSchedulerWiringTests:
         def collect_disposable(_home, **_kwargs):
             current = current_operation_context()
             observed.append(current.descriptor.operation_type if current else None)
-            return {'deleted': 0, 'skipped': 0, 'bytes_reclaimed': 0}
+            return {'deleted': 0, 'skipped': 0, 'bytes_removed': 0}
 
         monkeypatch.setattr(janitor, 'collect_disposable', collect_disposable)
         scheduler = daemon_services.start_scheduler(

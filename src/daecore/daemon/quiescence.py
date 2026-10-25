@@ -187,6 +187,7 @@ def background_mutation_unit(
     from daecore.operations.errors import OperationRefusedError
     from daecore.operations.registry import (
         BACKGROUND_ENTRYPOINT_OPERATION_TYPES,
+        background_initiator,
         descriptor_for,
     )
     from daecore.operations.runtime import operation_scope
@@ -219,9 +220,9 @@ def background_mutation_unit(
         return
 
     descriptor = descriptor_for(operation_type)
-    if descriptor is None or len(descriptor.initiators) != 1:
+    initiator = background_initiator(name)
+    if descriptor is None or initiator not in descriptor.initiators:
         raise RuntimeError(f"background operation descriptor is invalid: {operation_type}")
-    initiator = next(iter(descriptor.initiators))
     if initiator not in {Initiator.SCHEDULER, Initiator.WATCHER, Initiator.CONVERGENCE}:
         raise RuntimeError(f"background operation initiator is invalid: {operation_type}")
     current = current_operation_context()

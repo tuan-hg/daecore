@@ -6,7 +6,7 @@ import stat
 from pathlib import Path
 
 from daecore import file_probe
-from daecore.disk_capacity import CapacityProbeError, volume_capacities
+from daecore.disk_capacity import CapacityAssessment, assess_capacity
 
 
 def link_survives_relocation(path: Path, link: Path, *, source: Path, target: Path) -> bool:
@@ -18,7 +18,7 @@ def link_survives_relocation(path: Path, link: Path, *, source: Path, target: Pa
     return reference == relocated and not reference.resolve().is_relative_to(source.resolve())
 
 
-def require_relocation_capacity(source: Path, target: Path) -> None:
+def assess_relocation_capacity(source: Path, target: Path) -> CapacityAssessment:
     from daecore.daemon.relocation_copy import relocation_work_home
     from daecore.daemon.relocation_state import (
         RELOCATION_BACKUP_METADATA_MAX_BYTES,
@@ -68,14 +68,7 @@ def require_relocation_capacity(source: Path, target: Path) -> None:
     # The original source is already allocated: there is no second source
     # backup. External journal/publication metadata and source-volume disposal
     # bookkeeping each need headroom, even when all three volumes differ.
-    try:
-        metadata = 2 * RELOCATION_BACKUP_METADATA_MAX_BYTES + 1024 * 1024
-        for volume in volume_capacities(((existing(target), additional),
-                                         (source.parent, 2 * RELOCATION_BACKUP_METADATA_MAX_BYTES + 65536),
-                                         (existing(relocation_work_home()), metadata))):
-            if volume.free_bytes < volume.required_bytes:
-                raise RelocationStateError(
-                    f'relocation needs {volume.required_bytes} additional bytes on {volume.path}; '
-                    f'only {volume.free_bytes} are free; original files remain protected')
-    except (OSError, CapacityProbeError) as exc:
-        raise RelocationStateError(f'relocation capacity is unknown: {exc}') from exc
+    metadata = 2 * RELOCATION_BACKUP_METADATA_MAX_BYTES + 1024 * 1024
+    return assess_capacity(((existing(target), additional),
+                            (source.parent, 2 * RELOCATION_BACKUP_METADATA_MAX_BYTES + 65536),
+                            (existing(relocation_work_home()), metadata)))

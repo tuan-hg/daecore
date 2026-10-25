@@ -55,9 +55,10 @@
     },
     "backup": {
       "owner": "backup module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "reason": "Checkpoint and rollback capacity checks invoke the shared cleanup assembly after import, subject to the caller's authority and phase; restoration also reaches retrieval and workspace assembly.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
+        "artifact_cleanup",
         "retrieval",
         "workspace"
       ]
@@ -202,9 +203,10 @@
     },
     "transfer": {
       "owner": "transfer module interfaces",
-      "reason": "These existing calls run after import and participate in package-level cycles.",
+      "reason": "These calls run after import; source and receive capacity preparation invoke the shared eligible-cleanup composition while their current transfer work remains leased.",
       "remove_when": "Remove each target when the dependency is removed or moved below both package interfaces.",
       "targets": [
+        "artifact_cleanup",
         "config",
         "daemon",
         "retrieval",
@@ -228,11 +230,13 @@
         "admission",
         "backup",
         "daemon",
+        "inference",
+        "operations",
         "storage",
         "transfer"
       ],
       "owner": "artifact collection assembly",
-      "reason": "The shared collector composes the existing admission, checkpoint, runtime, index and transfer owners for the daily cleanup and the disk-space refusal.",
+      "reason": "One assembly composes admission, checkpoint, runtime, model, index and transfer cleanup. Capacity preparation uses the same pass; before an offline fence it admits only the parent's declared artifact claim through the registered internal cleanup initiator.",
       "remove_when": "Remove each target when its live composition dependency is removed or moved below both package interfaces."
     },
     "server": {

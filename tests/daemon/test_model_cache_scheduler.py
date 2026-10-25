@@ -1,4 +1,4 @@
-"""Daily artifact and model cleanup remain independent failure domains."""
+"""One scheduled composition preserves independent cleanup failures and retry."""
 from __future__ import annotations
 
 import threading
@@ -8,93 +8,54 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.config import UpdatesConfig
-from daecore.inference.model.cache import CacheCollectionReport
+from daecore.work import WorkResult
 from tests._helpers.scheduler import recorded_task
 
 
-def _config():
-    return SimpleNamespace(updates=UpdatesConfig(check=False))
+def _run(monkeypatch, tmp_path):
+    from daecore.daemon.services import start_scheduler
 
-
-def test_artifact_janitor_failure_does_not_suppress_model_collection(
-    monkeypatch, tmp_path,
-) -> None:
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
-    monkeypatch.setattr(
-        'daecore.storage.janitor.collect_disposable',
-        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError('janitor failed')),
-    )
-    called = []
-    monkeypatch.setattr(
-        'daecore.inference.model.cache.collect_model_cache',
-        lambda *, runtime_targets: called.append(runtime_targets) or CacheCollectionReport(),
-    )
     stop = threading.Event()
-    stop.set()  # This test exercises the synchronous cleanup/release pass.
+    stop.set()  # Only the synchronous due-task pass runs.
+    assert start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False)),
+                           stop_event=stop, wake_sec=9999) is not None
 
-    import daecore.daemon.services as daemon_services
+
+@pytest.mark.parametrize('owner', ['runtime', 'model'])
+@pytest.mark.parametrize('failure', ['raised', 'returned'])
+def test_shared_pass_runs_each_owner_once_and_retries_failure(monkeypatch, tmp_path, owner, failure):
     from daecore.daemon.runtime import lease_runtime_targets
 
-    scheduler = daemon_services.start_scheduler(
-        config=_config(), stop_event=stop, wake_sec=9999,
-    )
-    stop.set()
-
-    assert scheduler is not None
-    # Runtime custody tells collection which runtimes' leases to honour.
-    assert called == [lease_runtime_targets]
-    assert recorded_task(tmp_path / 'scheduler_state.json', 'artifact_prune') is not None
-
-
-def test_model_collection_failure_does_not_suppress_artifact_janitor(
-    monkeypatch, tmp_path,
-) -> None:
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
     called = []
-    monkeypatch.setattr(
-        'daecore.storage.janitor.collect_disposable',
-        lambda *_a, **_k: called.append(True)
-        or {'deleted': 0, 'skipped': 0, 'bytes_reclaimed': 0},
-    )
-    monkeypatch.setattr(
-        'daecore.inference.model.cache.collect_model_cache',
-        lambda **_kwargs: (_ for _ in ()).throw(RuntimeError('model cleanup failed')),
-    )
-    stop = threading.Event()
-    stop.set()  # This test exercises the synchronous cleanup/release pass.
 
-    import daecore.daemon.services as daemon_services
+    def collect(name):
+        called.append(name)
+        if name == owner:
+            if failure == 'raised':
+                raise OSError('injected owner failure')
+            return (WorkResult(tmp_path / name, 'failed', 'injected owner failure'),)
+        return ()
 
-    scheduler = daemon_services.start_scheduler(
-        config=_config(), stop_event=stop, wake_sec=9999,
-    )
-    stop.set()
+    def models(*, runtime_targets):
+        assert runtime_targets is lease_runtime_targets
+        return collect('model')
 
-    assert scheduler is not None
-    assert called == [True]
-    assert recorded_task(tmp_path / 'scheduler_state.json', 'artifact_prune') is not None
+    monkeypatch.setattr('daecore.daemon.switching.collect_runtime_artifacts', lambda _home: collect('runtime'))
+    monkeypatch.setattr('daecore.inference.model.cache.collect_model_artifacts', models)
+    _run(monkeypatch, tmp_path)
+    assert called == ['runtime', 'model']
+    until_retry = recorded_task(tmp_path / 'scheduler_state.json', 'artifact_prune') + 86400 - time.time()
+    assert 290 < until_retry <= 300
 
 
-@pytest.mark.parametrize('owner', ['artifact', 'model'])
-def test_returned_cleanup_errors_receive_the_same_short_retry(monkeypatch, tmp_path, owner):
-    import daecore.daemon.services as daemon_services
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
-    monkeypatch.setattr(
-        'daecore.storage.janitor.collect_disposable',
-        lambda *_a, **_k: {'deleted': 0, 'skipped': 0, 'bytes_reclaimed': 0,
-                          'errors': ('disk full',) if owner == 'artifact' else ()},
-    )
-    monkeypatch.setattr(
-        'daecore.inference.model.cache.collect_model_cache',
-        lambda **_kwargs: CacheCollectionReport(errors=('disk full',) if owner == 'model' else ()),
-    )
-    stop = threading.Event()
-    stop.set()  # This test exercises the synchronous cleanup/release pass.
-    daemon_services.start_scheduler(config=_config(), stop_event=stop, wake_sec=9999)
-    stop.set()
+def test_unavailable_audit_prevents_unrecorded_model_deletion(monkeypatch, tmp_path):
+    (tmp_path / 'prune_audit.jsonl').mkdir()
+    called = []
+    monkeypatch.setattr('daecore.inference.model.cache.collect_model_artifacts',
+                        lambda **_kwargs: called.append(True) or ())
+    _run(monkeypatch, tmp_path)
+    assert not called
     until_retry = recorded_task(tmp_path / 'scheduler_state.json', 'artifact_prune') + 86400 - time.time()
     assert 290 < until_retry <= 300

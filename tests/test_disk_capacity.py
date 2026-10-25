@@ -104,6 +104,54 @@ def test_no_requirements_need_no_disk_observation(monkeypatch):
     assert list(disk_capacity.volume_capacities([])) == []
 
 
+@pytest.mark.parametrize('free,complete,expected', [(0, False, False), (30, False, None), (30, True, None)])
+def test_assessment_keeps_partial_evidence_without_claiming_fit(tmp_path, monkeypatch, free, complete, expected):
+    failure = OSError('second volume unavailable')
+    requirements, _events = _targets(tmp_path, monkeypatch, free=free, free_error=failure)
+    result = disk_capacity.assess_capacity(requirements, complete=complete)
+    assert result.sufficient is expected
+    assert result.error.path == requirements[1][0] and result.error.cause is failure
+    assert len(result.volumes) == 1 and result.volumes[0].free_bytes == free
+
+
+@pytest.mark.parametrize('complete,expected', [(True, True), (False, None)])
+def test_assessment_discloses_unknown_requirement_remainder(tmp_path, monkeypatch, complete, expected):
+    requirements, _events = _targets(tmp_path, monkeypatch, free=100)
+    result = disk_capacity.assess_capacity(requirements, complete=complete)
+    assert result.sufficient is expected and result.error is None
+    assert sum(item.required_bytes for item in result.volumes) == 30
+
+
+@pytest.mark.parametrize('operation,allowed', [('daecore.cli.store.relocate.apply', True), ('daecore.cli.status', False)])
+def test_preflight_cleanup_uses_its_own_admission_without_widening_readonly_authority(
+    tmp_path, monkeypatch, operation, allowed,
+):
+    from daecore.artifact_cleanup import prepare_capacity
+    from daecore.operations.context import current_operation_context
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+    from daecore.work import WorkArea
+
+    home = tmp_path / 'home'
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    with WorkArea(home).allocate('capacity-proof', reason='unused files', cleanup_on_exit=False) as group:
+        group.payload.write_bytes(b'eligible scratch')
+    monkeypatch.setattr(disk_capacity, 'free_bytes', lambda _path: 10 if group.path.exists() else 100)
+    def inspect():
+        return disk_capacity.assess_capacity(((home, 50),))
+    with operation_scope(operation, initiator=Initiator.CLI) as parent:
+        if allowed:
+            result = prepare_capacity(home, inspect=inspect, fits=lambda plan: plan.sufficient)
+            assert result.allowed and result.before.sufficient is False
+            assert result.before.volumes[0].free_bytes == 10 and result.after.volumes[0].free_bytes == 100
+            assert not group.path.exists() and result.cleanup['bytes_removed'] > 0
+            assert current_operation_context() is parent and not parent.offline_ready
+        else:
+            result = prepare_capacity(home, inspect=inspect, fits=lambda plan: plan.sufficient)
+            assert not result.allowed and result.cleanup is None and result.after is result.before
+            assert group.path.exists() and not (home / 'prune_audit.jsonl').exists()
+
+
 @pytest.mark.parametrize('offset', [-1, 0])
 def test_capture_copy_keeps_the_existing_disk_reserve(tmp_path, monkeypatch, offset):
     free = 2 << 30

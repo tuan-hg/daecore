@@ -678,8 +678,12 @@ def _verify_checkpoint(
             )
             with lock_context:
                 required_free = max(1024 * 1024, total_size * 2)
-                if disk_capacity.free_bytes(parent) < required_free:
+                capacity = disk_capacity.assess_capacity([(parent, required_free)])
+                if capacity.sufficient is False:
                     raise CheckpointScratchUnavailable("checkpoint scratch verification has insufficient space")
+                if capacity.sufficient is not True:
+                    raise CheckpointScratchUnavailable(
+                        f'checkpoint scratch capacity cannot be measured: {capacity.error}')
                 area = WorkArea(parent)
                 with area.allocate('checkpoint-verify', reason='independent verification finished') as work:
                     scratch = work.payload

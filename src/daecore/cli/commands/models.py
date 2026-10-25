@@ -72,7 +72,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
     # expected bytes when known, and the disk they need. The plan and the run
     # resolve bundles through the same status/registry authority, so what is
     # shown is what is staged. A provable shortfall refuses here, before any
-    # byte moves; an unknown size is reported as unknown, never invented.
+    # download starts; an unknown size is reported as unknown, never invented.
     from daecore.classifier_installation import requested_for_preparation
     from daecore.inference.model_preparation import preparation_plan
 
@@ -113,30 +113,13 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
             ),
             stream=sys.stdout,
         )
-    if plan.disk_sufficient is False:
-        # A full disk can keep the daemon, and with it the daily cleanup, from
-        # starting at all, so that same cleanup runs here before any refusal.
-        from daecore.artifact_cleanup import reclaim_space
-        from daecore.paths import home
+    from daecore.artifact_cleanup import prepare_model_capacity
+    from daecore.inference.model_progress import report_capacity_preparation
 
-        cleanup = reclaim_space(home(), index_path=config.index_path)
-        term.step(
-            'info',
-            'Cleanup',
-            detail=(
-                f"removed {format_bytes(cleanup['bytes_reclaimed'])} of unused Daecore files"
-                if cleanup['bytes_reclaimed'] else 'no unused Daecore files to remove'
-            ),
-            stream=sys.stdout,
-        )
-        if cleanup['errors']:
-            term.step('warn', 'Cleanup incomplete', detail=cleanup['errors'][0], stream=sys.stderr)
-        plan = preparation_plan(config)
-    if plan.disk_sufficient is False:
-        from daecore.inference.model_progress import refuse_disk_shortfall
-
-        refuse_disk_shortfall(plan, rerun='the command again', stream=sys.stderr)
+    capacity = prepare_model_capacity(config, initial=plan)
+    if not report_capacity_preparation(capacity, rerun='the command again', stream=sys.stdout, error_stream=sys.stderr):
         return exit_codes.FAILED
+    plan = capacity.after
     lifecycle = (
         nullcontext(None)
         if connected

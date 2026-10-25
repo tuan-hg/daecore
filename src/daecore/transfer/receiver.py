@@ -26,7 +26,6 @@ from daecore.time_utils import format_time
 from daecore.transfer.cleanup import receive_lock
 from daecore.transfer.completion import consume_request, publication_completion, recorded_receipt
 from daecore.transfer.contracts import (
-    DISK_SAFETY_MARGIN_BYTES,
     Endpoint,
     ReceiveRequest,
     TransferError,
@@ -51,7 +50,7 @@ from daecore.transfer.receipt import (
     receipt_document,
     wire_receipt_document,
 )
-from daecore.transfer.recovery import rollback_footprint_parts
+from daecore.transfer.recovery import receive_storage_requirements
 from daecore.transfer.request import (
     PHASE_PUBLISHED,
     PHASE_RECEIVED,
@@ -781,33 +780,38 @@ def _send_refusal(tls: ssl.SSLSocket, rid: str, refusal: TransferRefusal) -> Non
 
 
 def _check_disk(session: _Session, manifest: TransferManifest) -> None:
+    from daecore.artifact_cleanup import prepare_capacity
+
     home = session.home
-    home_rollback, index_rollback, index_probe = rollback_footprint_parts(
-        session.config,
-        home,
-    )
-    requirements = [
-        (home, manifest.total_bytes + home_rollback + DISK_SAFETY_MARGIN_BYTES),
-    ]
-    if index_probe is not None:
-        requirements.append((
-            index_probe,
-            manifest.total_bytes + index_rollback + DISK_SAFETY_MARGIN_BYTES,
-        ))
-    try:
-        for capacity in disk_capacity.volume_capacities(requirements):
-            if disk_capacity.capacity_sufficient(capacity.required_bytes, capacity.free_bytes) is False:
-                raise TransferRefusal(
-                    'insufficient_space',
-                    f'{term.format_bytes(capacity.required_bytes)} is needed on the volume containing {capacity.path} and '
-                    f'{term.format_bytes(capacity.free_bytes)} is free',
-                )
-    except disk_capacity.CapacityProbeError as exc:
+
+    def inspect():
+        try:
+            requirements = receive_storage_requirements(session.config, home, manifest.total_bytes)
+        except OSError as exc:
+            raise TransferRefusal(
+                'destination_not_ready',
+                f'the destination rollback storage cannot be measured ({term.error_kind(exc)})',
+                repair=REPAIR_DOCTOR,
+            ) from exc
+        return disk_capacity.assess_capacity(requirements)
+
+    result = prepare_capacity(home, inspect=inspect, fits=lambda plan: plan.sufficient,
+                              index_path=Path(session.config.index_path))
+    capacity = result.after.shortfall
+    if capacity is not None:
+        raise TransferRefusal(
+            'insufficient_space',
+            f'{term.format_bytes(capacity.required_bytes)} is needed on the volume containing {capacity.path} and '
+            f'{term.format_bytes(capacity.free_bytes)} is free',
+        )
+    if not result.allowed:
+        error = result.after.error
         raise TransferRefusal(
             'destination_not_ready',
-            f'the free disk under {exc.path} cannot be measured ({term.error_kind(exc.cause)})',
+            (f'the free disk under {error.path} cannot be measured ({term.error_kind(error.cause)})'
+             if error is not None else 'the destination peak storage requirement is incomplete'),
             repair=REPAIR_DOCTOR,
-        ) from exc.cause
+        ) from (error.cause if error is not None else None)
 
 
 # ---------------------------------------------------------------------------

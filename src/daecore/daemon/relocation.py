@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -37,6 +37,7 @@ from daecore.daemon.relocation_state import (
     relocation_paths_equal,
     relocation_staging_path,
 )
+from daecore.disk_capacity import CapacityAssessment
 from daecore.home_activation import (
     ENV_VAR,
     ActivationError,
@@ -66,6 +67,11 @@ class RelocatePlan:
     residual: RelocationResidual | None = None
     activation: ActivationPlan | None = None
     host_changes: tuple = ()
+    capacity: CapacityAssessment | None = field(default=None, compare=False)
+
+    def can_attempt(self, *, dry_run: bool = False) -> bool:
+        """Only a known space shortfall may be retried through approved cleanup."""
+        return self.allowed or (not dry_run and self.capacity is not None and self.capacity.shortfall is not None)
 
     def to_dict(self) -> dict[str, object]:
         """The one shape both the human preview and ``--json`` render from."""
@@ -76,6 +82,7 @@ class RelocatePlan:
             "reason": self.reason,
             "action_hint": self.action_hint,
             "host_configuration_updates": [str(change.path) for change in self.host_changes],
+            "capacity": self.capacity.to_dict() if self.capacity is not None else None,
             "activation": (
                 None
                 if self.activation is None
@@ -215,9 +222,9 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         from daecore.relay_support.startup import validate_external_control_dir
 
         validate_external_control_dir(lifecycle_state_dir(), (source, target))
-        from daecore.daemon.relocation_capacity import require_relocation_capacity
+        from daecore.daemon.relocation_capacity import assess_relocation_capacity
 
-        require_relocation_capacity(source, target)
+        capacity = assess_relocation_capacity(source, target)
     except (OSError, RuntimeError, ValueError) as exc:
         return RelocatePlan(source, target, False, f'relocation prerequisites are unavailable: {exc}',
                             'Repair the named runtime or choose a target outside lifecycle control storage.')
@@ -271,6 +278,16 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
     except (OSError, RuntimeError, ValueError, SetupError) as exc:
         return RelocatePlan(source, target, False, f'host relocation could not be planned: {exc}',
                             'Resolve the named host configuration before relocating.', activation=activation)
+    if capacity.sufficient is not True:
+        shortfall, error = capacity.shortfall, capacity.error
+        reason = (f'relocation needs {shortfall.required_bytes} additional bytes on {shortfall.path}; '
+                  f'only {shortfall.free_bytes} are free; original files remain protected' if shortfall is not None else
+                  f'relocation capacity is unknown: {error.cause}' if error is not None else
+                  'relocation storage requirements are incomplete')
+        hint = ('Eligible cleanup is attempted only after approval; protected recovery files are kept.'
+                if shortfall is not None else 'Resolve the missing capacity information before relocating.')
+        return RelocatePlan(source, target, False, reason, hint,
+                            residual=residual, activation=activation, host_changes=host_changes, capacity=capacity)
     if residual is not None:
         return RelocatePlan(
             source=source,
@@ -284,6 +301,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
             residual=residual,
             activation=activation,
             host_changes=host_changes,
+            capacity=capacity,
         )
     return RelocatePlan(
         source=source,
@@ -295,6 +313,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         ),
         activation=activation,
         host_changes=host_changes,
+        capacity=capacity,
     )
 
 
@@ -490,6 +509,7 @@ def _relocation_identity_config(root: Path):
 
 
 def relocate_home(plan: RelocatePlan) -> RelocateResult:
+    from daecore.artifact_cleanup import prepare_capacity
     from daecore.daemon.fence import enter_offline_maintenance
     from daecore.daemon.maintenance.records import MaintenancePhase
     from daecore.operations.runtime import domain_operation_scope
@@ -505,6 +525,24 @@ def relocate_home(plan: RelocatePlan) -> RelocateResult:
     operation_type = "daecore.cli.store.relocate.apply"
     journal_id = uuid.uuid4().hex
     with domain_operation_scope(operation_type) as operation:
+        if not plan.can_attempt():
+            return RelocateResult(source, target, False, False, plan.reason, plan=plan)
+
+        def inspect():
+            current = plan_relocate_home(source, target)
+            if (current.capacity is not None
+                    and replace(current, allowed=plan.allowed, reason=plan.reason, action_hint=plan.action_hint) != plan):
+                return replace(current, allowed=False, capacity=None, reason='the approved relocation plan changed',
+                               action_hint='Review the current relocation plan and approve it again.')
+            return current
+
+        preparation = prepare_capacity(
+            source, inspect=inspect,
+            fits=lambda current: current.capacity.sufficient if current.capacity is not None else None,
+        )
+        plan = preparation.after
+        if not preparation.allowed or not plan.allowed:
+            return RelocateResult(source, target, False, False, plan.reason, plan=plan)
         fence = enter_offline_maintenance(
             _relocation_identity_config(source),
             operation_context=operation,

@@ -783,7 +783,7 @@ def _cmd_refresh(
                 term.step(
                     'info', 'Prune',
                     detail=(
-                        f"removed {term.format_bytes(_report['bytes_reclaimed'])} of file data across "
+                        f"removed {term.format_bytes(_report['bytes_removed'])} of file data across "
                         f"{term.count(_report['deleted'], 'superseded artifact')}"
                     ),
                     stream=sys.stdout,

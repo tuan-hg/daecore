@@ -348,6 +348,24 @@ Doctor read the saved result, show when it was measured, and disclose stale or
 incomplete coverage. Artifact details distinguish compatibility, verification,
 retention and cleanup blockers. Missing evidence remains unknown.
 
+Model preparation, transfer, checkpoint creation and relocation can run the
+same eligible cleanup pass when a measured space shortage blocks them. They
+remeasure afterward and refuse if the required copy still cannot fit. Planning
+and read-only verification do not discard existing recovery material; an operation's recovery copies
+and active readers remain protected under pressure. Model preparation reports
+file data removed separately from volume free space before and after cleanup.
+Concurrent writers and hardlinks mean those figures need not match.
+
+Model download admission includes the download and published files coexisting,
+plus bookkeeping space. Unknown sizes or unavailable free space refuse the
+download. Checkpoint admission includes transient database copying and manifest
+space; a source snapshot already on disk is not counted again as new demand.
+These are per-stage checks, not a complete prediction of an entire update:
+dependency resolution, compilation and subsequent index construction can need
+more space. Input capture retains its bounded storage budget and ongoing disk
+reserve. A later shortage fails that stage while its recovery material remains
+protected; a successful preflight does not reserve space against other programs.
+
 Obsolete numbered index files are retried by routine maintenance, even without
 another rebuild. Active readers, the selected generation, its next build
 candidate and retained snapshot roots remain protected. A blocked payload root

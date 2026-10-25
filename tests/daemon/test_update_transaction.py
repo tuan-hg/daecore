@@ -1104,7 +1104,33 @@ def test_only_supported_optional_model_degradation_can_commit(
     assert runtime.current_target() == (item.candidate if expected == "committed" else item.old)
 
 
+def test_update_preimage_shortfall_refuses_before_cutover_without_deleting_recovery(installation, monkeypatch):
+    from daecore import artifact_cleanup, disk_capacity
+
+    item = installation
+    probe = disk_capacity.free_bytes
+    observed = []
+
+    def free(path):
+        if path.name == '.preimage-stage':
+            observed.append(path)
+            return 0
+        return probe(path)
+
+    monkeypatch.setattr(disk_capacity, 'free_bytes', free)
+    monkeypatch.setattr(artifact_cleanup, 'reclaim_space',
+                        lambda *args, **kwargs: pytest.fail('fenced preimage capture started a deleting janitor'))
+    transaction._execute(item.payload, item.directory)
+    result = json.loads((item.directory / 'result.json').read_text())
+    assert result['status'] == 'failed-restored' and 'rollback copy cannot fit' in result['detail']
+    assert observed == [item.directory / '.preimage-stage']
+    assert runtime.current_target() == item.old and item.old.exists()
+    assert list((item.home / 'recovery' / 'checkpoints').glob('*/manifest.json'))
+    assert not read_maintenance_status().active
+
+
 def test_a_model_download_that_cannot_fit_is_refused_before_any_byte_moves(installation, monkeypatch, capsys):
+    from daecore import artifact_cleanup
     from daecore.inference.model_preparation import PlannedTransfer, PreparePlan
 
     item = installation
@@ -1114,12 +1140,29 @@ def test_a_model_download_that_cannot_fit_is_refused_before_any_byte_moves(insta
                         lambda config: PreparePlan(transfers=(owed,), free_disk_bytes=2**30))
     monkeypatch.setattr("daecore.inference.model_preparation.prepare_models",
                         lambda *args, **kwargs: pytest.fail("models were prepared without the space"))
-    # The update's own recovery copies must survive a refusal.
-    monkeypatch.setattr("daecore.artifact_cleanup.reclaim_space",
-                        lambda *args, **kwargs: pytest.fail("cleanup ran inside the update"))
+    # Eligible cleanup is permitted; this update's exact recovery floor is not.
+    reclaim = artifact_cleanup.reclaim_space
+    observed = []
+
+    def cleanup(*args, **kwargs):
+        checkpoint = Path(transaction._state(item.directory)['checkpoint']['path'])
+        roots = (item.directory / 'preimage', checkpoint)
+        before = {root: {path.relative_to(root): path.read_bytes() for path in root.rglob('*') if path.is_file()}
+                  for root in roots}
+        assert all(root.is_dir() for root in roots)
+        report = reclaim(*args, **kwargs)
+        assert all(root.is_dir() for root in roots)
+        assert before == {root: {path.relative_to(root): path.read_bytes() for path in root.rglob('*') if path.is_file()}
+                          for root in roots}
+        assert item.old.exists() and item.candidate.exists()
+        observed.append(report)
+        return report
+
+    monkeypatch.setattr(artifact_cleanup, 'reclaim_space', cleanup)
     transaction._execute(item.payload, item.directory)
     assert json.loads((item.directory / "result.json").read_text())["status"] == "failed-restored"
     assert runtime.current_target() == item.old
+    assert len(observed) == 1
     out = capsys.readouterr().out
     assert "Not enough disk space for model preparation" in out
     assert "on the model volume, then run daecore update" in out
@@ -1131,10 +1174,12 @@ def test_missing_model_roles_cannot_be_treated_as_a_ready_preparation(installati
     item = installation
     item.payload["skip_models"] = False
     monkeypatch.setattr(
-        "daecore.inference.model_preparation.prepare_models", lambda config: PrepareResult(())
+        "daecore.inference.model_preparation.prepare_models", lambda config, **_kwargs: PrepareResult(())
     )
     transaction._execute(item.payload, item.directory)
-    assert json.loads((item.directory / "result.json").read_text())["status"] == "failed-restored"
+    result = json.loads((item.directory / "result.json").read_text())
+    assert result['status'] == 'failed-restored'
+    assert 'required model preparation failed' in result['detail']
     assert runtime.current_target() == item.old
 
 

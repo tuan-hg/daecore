@@ -1299,7 +1299,7 @@ class TransferHomes:
         from daecore.transfer.snapshot import capture_source_snapshot
         from daecore.work import WorkArea
 
-        with self.as_source():
+        with self.as_source(), cli_operation('memory send'):
             config = load_config()
             master = resolve_master(config=config, home=self.source)
             with WorkArea(self.source).allocate('transfer-send', reason='test client captured its snapshot') as group:

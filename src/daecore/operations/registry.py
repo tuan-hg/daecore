@@ -145,6 +145,14 @@ BACKGROUND_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     )
 }
 
+def background_initiator(name: str) -> Initiator:
+    """The service actor is distinct from any additional admitted callers."""
+    if name not in BACKGROUND_ENTRYPOINT_OPERATION_TYPES:
+        raise RuntimeError(f'unregistered background operation: {name}')
+    return (Initiator.WATCHER if 'watcher' in name or name == 'native-memory-sync' else
+            Initiator.CONVERGENCE if 'convergence' in name else Initiator.SCHEDULER)
+
+
 HTTP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     "/admin/replace": _op("http", "admin replace"),
     "/admin/maintenance/quiesce": _op("http", "maintenance quiesce"),
@@ -753,11 +761,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         "recall-return",
     }
     for name, operation_type in BACKGROUND_ENTRYPOINT_OPERATION_TYPES.items():
-        initiator = (
-            Initiator.WATCHER if "watcher" in name or name == "native-memory-sync"
-            else Initiator.CONVERGENCE if "convergence" in name
-            else Initiator.SCHEDULER
-        )
+        initiator = background_initiator(name)
         claims = (
             _claims(
                 (Authority.CONFIGURATION, Effect.MUTATE),
@@ -840,7 +844,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             operation_type,
             initiator=initiator,
             claims=claims,
-
+            additional_initiators=(Initiator.INTERNAL,) if name == 'artifact-prune' else (),
         )
 
     for path, operation_type in HTTP_ENTRYPOINT_OPERATION_TYPES.items():
@@ -1300,6 +1304,7 @@ __all__ = [
     "REGISTRY_SCHEMA_VERSION",
     "WHILE_DISABLED_POLICY",
     "WhileDisabledRule",
+    "background_initiator",
     "cli_entrypoint_path",
     "descriptor_for",
     "operation_type_for_cli",

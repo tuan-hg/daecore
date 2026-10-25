@@ -8,30 +8,60 @@ import threading
 from daecore.term import format_bytes
 
 
-def refuse_disk_shortfall(plan, *, rerun: str, stream) -> None:
-    """Refuse a model download that cannot fit, naming the space to free first."""
+def report_capacity_preparation(preparation, *, rerun: str, stream, error_stream=None) -> bool:
+    """Show measured space separately from removal and refuse unproved capacity."""
     from daecore import term
 
+    error_stream = stream if error_stream is None else error_stream
+    plan = preparation.after
+    cleanup = preparation.cleanup
+    if cleanup is not None:
+        removed = cleanup['bytes_removed']
+        term.step('info', 'Cleanup',
+                  detail=(f'removed {format_bytes(removed)} of file data' if removed else
+                          'no file data removed'), stream=stream)
+        if cleanup['errors']:
+            term.step('warn', 'Cleanup incomplete', detail=cleanup['errors'][0], stream=error_stream)
+        if cleanup['deferred']:
+            term.step('info', 'Cleanup deferred',
+                      detail=f'{term.count(cleanup["deferred"], "item")} still protected or busy; inspect daecore status --verbose',
+                      stream=stream)
+        before = preparation.before.free_disk_bytes
+        if before is not None and plan.free_disk_bytes is not None:
+            term.step('info', 'Volume free space',
+                      detail=f'{format_bytes(before)} before · {format_bytes(plan.free_disk_bytes)} after', stream=stream)
+    if plan.transfers:
+        bound = 'at least ' if plan.has_unknown_sizes else ''
+        installed_bound = 'at least ' if any(item.installed_bytes is None for item in plan.transfers) else ''
+        available = f'{format_bytes(plan.free_disk_bytes)} available' if plan.free_disk_bytes is not None else 'available space unknown'
+        term.step('info', 'Disk space',
+                  detail=f'{installed_bound}{format_bytes(plan.known_installed_bytes)} installed output · '
+                         f'{bound}{format_bytes(plan.known_required_disk_bytes)} peak additional · {available}', stream=stream)
+    if preparation.allowed:
+        return True
+    if preparation.sufficient is None:
+        term.step('fail', 'Cannot establish disk capacity for model preparation',
+                  detail='required sizes or available space are unknown; nothing was downloaded',
+                  fix=f'check model storage with daecore doctor --verbose, then run {rerun}', stream=error_stream)
+        return False
     term.step(
         'fail', 'Not enough disk space for model preparation',
         detail=(f'requires at least {format_bytes(plan.known_required_disk_bytes)} but only '
                 f'{format_bytes(plan.free_disk_bytes)} is free; nothing was downloaded'),
         fix=(f'free {format_bytes(plan.known_required_disk_bytes - plan.free_disk_bytes)} '
              f'on the model volume, then run {rerun}'),
-        stream=stream,
+        stream=error_stream,
     )
+    return False
 
 
-def prepare_or_refuse(config, *, rerun: str, stream, collect):
-    """Prepare the models, or refuse before any byte moves when the download
-    cannot fit; ``None`` after a refusal. Nothing is cleaned up to make room:
-    an update's own recovery copies must survive it. ``collect`` is
-    ``prepare_models``' bound cache collection."""
-    from daecore.inference.model_preparation import preparation_plan, prepare_models
+def prepare_or_refuse(config, *, rerun: str, stream, collect, capacity):
+    """Prepare the models, or refuse before downloading when the work
+    cannot fit; ``None`` after a refusal. The caller supplies the shared
+    capacity preparation and its bound post-preparation model collection."""
+    from daecore.inference.model_preparation import prepare_models
 
-    plan = preparation_plan(config)
-    if plan.disk_sufficient is False:
-        refuse_disk_shortfall(plan, rerun=rerun, stream=stream)
+    if not report_capacity_preparation(capacity(), rerun=rerun, stream=stream):
         return None
     return prepare_models(
         config, observe=model_preparation_observer(config, rerun=rerun), collect=collect,

@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from daecore import file_probe
+from daecore import disk_capacity, file_probe
 from daecore._atomic_file import atomic_copy_file
 from daecore.operations.rollback_snapshot import (
     RollbackSnapshotFamily,
@@ -28,6 +28,7 @@ from daecore.operations.rollback_snapshot import (
 from daecore.private_files import control_directory, create_private_directory
 from daecore.transfer import verification
 from daecore.transfer.contracts import (
+    DISK_SAFETY_MARGIN_BYTES,
     PUBLICATION_JOURNAL_KIND,
     PUBLICATION_OPERATION_TYPE,
     TransferError,
@@ -45,10 +46,6 @@ def rollback_dir_path(home: Path, journal_id: str) -> Path:
     return ROLLBACK_FAMILY.rollback_dir_path(Path(home), journal_id)
 
 
-def _index_sidecars(path: Path) -> list[Path]:
-    return [path, path.with_name(path.name + '-wal'), path.with_name(path.name + '-shm')]
-
-
 def _copy_existing(source: Path, target: Path) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
     if not file_probe.path_exists(source):
@@ -58,8 +55,9 @@ def _copy_existing(source: Path, target: Path) -> bool:
     return True
 
 
-def rollback_footprint_parts(config: Any, home: Path) -> tuple[int, int, Path | None]:
-    """Separate home-owned and index-owned rollback bytes for disk preflight."""
+def receive_storage_requirements(config: Any, home: Path, incoming_bytes: int) -> list[tuple[Path, int]]:
+    """Budget receive staging and rollback on the volumes that receive the copies."""
+    from daecore.storage.database import database_family_paths
     from daecore.storage.index.generations import numeric_generations
     from daecore.storage.index.pointer import (
         generation_activation_marker,
@@ -77,24 +75,23 @@ def rollback_footprint_parts(config: Any, home: Path) -> tuple[int, int, Path | 
         generations = [path for _number, path in numeric_generations(base)]
         if generations:
             for generation in generations:
-                index_paths.extend(_index_sidecars(generation))
+                index_paths.extend(database_family_paths(generation))
         else:
-            index_paths.extend(_index_sidecars(resolve_index_path(base)))
+            index_paths.extend(database_family_paths(resolve_index_path(base)))
         index_paths.extend((pointer_path(base), generation_activation_marker(base)))
     projects = Path(home) / 'projects'
     if file_probe.path_is_dir(projects):
         home_paths.extend(entry for entry in file_probe.path_rglob(projects, '*') if file_probe.path_is_file(entry))
 
-    def _total(paths: list[Path]) -> int:
-        total = 0
-        for path in paths:
-            try:
-                total += path.stat().st_size
-            except OSError:
-                continue
-        return total
-
-    return _total(home_paths), _total(index_paths), index_probe
+    # Both source families land in the home-owned rollback work group. Index
+    # SQL snapshots may hold their destination main and WAL together; shared
+    # payloads remain pinned in place. The later index build has its own demand.
+    rollback_bytes = (disk_capacity.logical_file_bytes(home_paths)
+                      + 3 * disk_capacity.logical_file_bytes(index_paths))
+    requirements = [(home, incoming_bytes + rollback_bytes + DISK_SAFETY_MARGIN_BYTES)]
+    if index_probe is not None:
+        requirements.append((index_probe, incoming_bytes + DISK_SAFETY_MARGIN_BYTES))
+    return requirements
 
 
 def snapshot_publication_targets(
@@ -198,6 +195,8 @@ def load_publication_manifest(rollback_dir: Path, *, journal_id: str) -> dict[st
 
 
 def restore_publication_targets(rollback_dir: Path, *, journal_id: str) -> None:
+    from daecore.storage.database import database_family_paths
+
     manifest = load_publication_manifest(rollback_dir, journal_id=journal_id)
     index_base = manifest.get('index_base')
     if isinstance(index_base, str) and index_base:
@@ -209,7 +208,7 @@ def restore_publication_targets(rollback_dir: Path, *, journal_id: str) -> None:
         base = Path(index_base)
         current = [path for _number, path in numeric_generations(base)]
         for generation in current:
-            for candidate in reversed(_index_sidecars(generation)):
+            for candidate in reversed(database_family_paths(generation)):
                 _unlink_control(candidate)
         for candidate in orphaned_generation_sidecars(base):
             _unlink_control(candidate)
@@ -498,6 +497,6 @@ __all__ = [
     'load_publication_manifest',
     'restore_publication_targets',
     'rollback_dir_path',
-    'rollback_footprint_parts',
+    'receive_storage_requirements',
     'snapshot_publication_targets',
 ]

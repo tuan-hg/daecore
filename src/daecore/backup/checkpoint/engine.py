@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from daecore import file_probe
+from daecore import disk_capacity, file_probe
 from daecore._exclusive_lock import LockHeldError
 from daecore.assurance.events import AssuranceEventType
 from daecore.backup.checkpoint.contracts import (
@@ -21,6 +21,7 @@ from daecore.backup.checkpoint.contracts import (
     MANAGED_MIN_INTERVAL,
     MANIFEST_DIGEST_NAME,
     MANIFEST_NAME,
+    MAX_MANIFEST_BYTES,
     CheckpointError,
     CheckpointInventoryEntry,
     CheckpointResult,
@@ -38,6 +39,7 @@ from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
 from daecore.security.key_material import derive_meta_key
+from daecore.storage.database import database_family_paths
 from daecore.storage.encrypted_snapshot import (
     BackupRestoreError,
     EncryptedStoreSnapshot,
@@ -212,6 +214,30 @@ class CanonicalCheckpointEngine:
             return contextlib.nullcontext()
         return store_access(self.home, operation="canonical checkpoint")
 
+    def _require_copy_capacity(self, destination: Path, databases: tuple[Path, ...],
+                               files: tuple[inspection._FileIdentity, ...]) -> None:
+        from daecore.artifact_cleanup import prepare_capacity
+
+        def inspect():
+            database_bytes = disk_capacity.logical_file_bytes(
+                path for database in databases for path in database_family_paths(database))
+            # Online backup can hold destination main and WAL together. Three
+            # copies cover those plus frame/coordination overhead; publication
+            # renames the completed copy rather than duplicating it again.
+            required = 3 * database_bytes + sum(item.size_bytes for item in files)
+            required += MAX_MANIFEST_BYTES + 1024 * 1024
+            return disk_capacity.assess_capacity([(destination, required)])
+
+        result = prepare_capacity(self.home, inspect=inspect, fits=lambda plan: plan.sufficient)
+        shortfall = result.after.shortfall
+        if shortfall is not None:
+            raise CheckpointError(
+                f'checkpoint copy needs {shortfall.required_bytes} additional bytes under {destination}; '
+                f'{shortfall.free_bytes} are free; existing recovery copies remain protected')
+        if not result.allowed:
+            error = result.after.error
+            raise CheckpointError(f'checkpoint copy capacity cannot be measured: {error}')
+
     @contextlib.contextmanager
     def _source_snapshot(self):
         """Capture one cross-store view; inspect only private copies after unlocking."""
@@ -235,12 +261,10 @@ class CanonicalCheckpointEngine:
                             databases.append((path, derive_project_key(self.master_key, project_id)))
                         pinned = [readers.enter_context(EncryptedStoreSnapshot(path, key))
                                   for path, key in databases]
-                        for item in (*files.envelopes, files.identity):
-                            if item is not None:
-                                _copy_exact(
-                                    item, snapshot / '.keystore' / item.name,
-                                    description=item.name,
-                                )
+                    small_files = (*files.envelopes, *((files.identity,) if files.identity is not None else ()))
+                    self._require_copy_capacity(self.home, tuple(path for path, _key in databases), small_files)
+                    for item in small_files:
+                        _copy_exact(item, snapshot / '.keystore' / item.name, description=item.name)
                     for database in pinned:
                         database.backup_to(
                             snapshot / database.path.relative_to(self.home), owner_home=self.home,
@@ -548,6 +572,9 @@ class CanonicalCheckpointEngine:
         source_verified = False
         resolved_id = checkpoint_id
         try:
+            databases = tuple(item.source_path for item in (source.meta, *source.projects) if item is not None)
+            files = (*source.envelopes, *((source.identity,) if source.identity is not None else ()))
+            self._require_copy_capacity(target_parent, databases, files)
             area = WorkArea.for_publication(self.home, target)
             with area.allocate('checkpoint', reason='unpublished checkpoint creation files') as work:
                 stage = work.payload

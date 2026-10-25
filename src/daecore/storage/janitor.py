@@ -439,12 +439,12 @@ def _delete_diagnostic_family(base, primary, family, *, previewed, deadline):
 def _summarize(results: Sequence[WorkResult]) -> dict:
     counts = {name: 0 for name in ('absent', 'retained', 'deferred', 'changed', 'removed', 'failed')}
     errors = []
-    reclaimed = 0
+    removed_bytes = 0
     cache_entries_removed = 0
     files_removed = 0
     for result in results:
         counts[result.status] += 1
-        reclaimed += result.bytes_removed
+        removed_bytes += result.bytes_removed
         if result.kind == 'cache_entries':
             cache_entries_removed += result.entries_removed
         files_removed += result.status == 'removed' and result.kind != 'cache_entries'
@@ -453,7 +453,7 @@ def _summarize(results: Sequence[WorkResult]) -> dict:
     return {
         **counts, 'deleted': files_removed, 'cache_entries_removed': cache_entries_removed,
         'skipped': sum(counts[name] for name in ('absent', 'retained', 'deferred', 'changed')),
-        'bytes_reclaimed': reclaimed, 'errors': tuple(errors),
+        'bytes_removed': removed_bytes, 'errors': tuple(errors),
         'outcomes': tuple(results),
     }
 

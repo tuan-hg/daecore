@@ -69,7 +69,7 @@ def test_external_collection_failure_preserves_completed_home_cleanup_receipts(t
 
     monkeypatch.setattr(_atomic_file, 'collect_publication_work', refused)
     report = janitor.collect_released_work(tmp_path)
-    assert report['deleted'] == 1 and report['bytes_reclaimed'] == len(b'disposable')
+    assert report['deleted'] == 1 and report['bytes_removed'] == len(b'disposable')
     assert report['failed'] == 1
     assert any('external publication directory was replaced' in error for error in report['errors'])
     receipts = [json.loads(line) for line in (tmp_path / 'prune_audit.jsonl').read_text().splitlines()]
@@ -333,7 +333,7 @@ def test_execute_prune_reports_counts_and_reclaims_bytes(tmp_path):
     assert file_a in action_paths and file_b in action_paths
 
     report = janitor.execute_prune(actions, audit_path=tmp_path / 'audit' / 'prune_audit.jsonl')
-    assert (report['deleted'], report['skipped'], report['bytes_reclaimed']) == (2, 0, 17)
+    assert (report['deleted'], report['skipped'], report['bytes_removed']) == (2, 0, 17)
     assert report['failed'] == 0 and report['errors'] == ()
     assert not file_a.exists()
     assert not file_b.exists()
@@ -359,7 +359,7 @@ def test_execute_prune_skips_on_permission_error_and_continues(tmp_path, monkeyp
     audit_path = tmp_path / 'prune_audit.jsonl'
     report = janitor.execute_prune(actions, audit_path=audit_path)
 
-    assert (report['deleted'], report['failed'], report['bytes_reclaimed']) == (1, 1, 4)
+    assert (report['deleted'], report['failed'], report['bytes_removed']) == (1, 1, 4)
     assert report['skipped'] == 0
     assert len(report['errors']) == 1
     assert locked.exists(), 'a failed delete must leave the path untouched for retry'
@@ -478,7 +478,7 @@ def test_preimage_detects_same_size_and_timestamp_index_rewrite(tmp_path):
     victim.write_bytes(b'changed')
     os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
     report = janitor.execute_prune([action])
-    assert (report['deleted'], report['changed'], report['bytes_reclaimed']) == (0, 1, 0)
+    assert (report['deleted'], report['changed'], report['bytes_removed']) == (0, 1, 0)
     assert report['errors'] == ()
     assert victim.read_bytes() == b'changed'
 

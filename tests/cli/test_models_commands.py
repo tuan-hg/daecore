@@ -23,7 +23,14 @@ from daecore.config import ResourcesConfig
 from daecore.inference.model.cache import CacheCollectionReport
 from tests.term.shape import closing_verdicts
 
-pytestmark = pytest.mark.usefixtures('configuration_authority')
+
+@pytest.fixture(autouse=True)
+def _setup_operation():
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope('daecore.cli.install', initiator=Initiator.CLI):
+        yield
 
 _CONFIG = SimpleNamespace(
     resources=ResourcesConfig(),
@@ -64,7 +71,7 @@ def _prepare_patches(stack, plan=None):
     ))
     stack.enter_context(patch(
         'daecore.artifact_cleanup.reclaim_space',
-        return_value={'bytes_reclaimed': 0, 'errors': ()},
+        return_value={'bytes_removed': 0, 'errors': (), 'deferred': 0},
     ))
     return embedder, reranker, classifier
 
@@ -274,7 +281,7 @@ def test_prepare_refuses_before_transfer_when_disk_is_short(capsys):
         embedder, reranker, classifier = _prepare_patches(stack, plan=plan)
         cleanup = stack.enter_context(patch(
             'daecore.artifact_cleanup.reclaim_space',
-            return_value={'bytes_reclaimed': 0, 'errors': ('runtime/old: in use',)},
+            return_value={'bytes_removed': 0, 'errors': ('runtime/old: in use',), 'deferred': 0},
         ))
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
@@ -282,11 +289,11 @@ def test_prepare_refuses_before_transfer_when_disk_is_short(capsys):
     # The daily cleanup runs first; the refusal then says how much to free.
     cleanup.assert_called_once()
     assert cleanup.call_args.kwargs == {'index_path': _CONFIG.index_path}
-    assert 'no unused Daecore files to remove' in captured.out
+    assert 'no file data removed' in captured.out
     assert 'Cleanup incomplete' in captured.err and 'runtime/old: in use' in captured.err
     assert 'Not enough disk space' in captured.err
     assert 'nothing was downloaded' in captured.err
-    assert 'free 290 MiB on the model volume, then run the command again' in captured.err
+    assert 'free 291 MiB on the model volume, then run the command again' in captured.err
     embedder.assert_not_called()
     reranker.assert_not_called()
     classifier.assert_not_called()
@@ -303,12 +310,12 @@ def test_prepare_proceeds_when_the_daily_cleanup_frees_enough_space(capsys):
         ))
         stack.enter_context(patch(
             'daecore.artifact_cleanup.reclaim_space',
-            return_value={'bytes_reclaimed': 300 << 20, 'errors': ()},
+            return_value={'bytes_removed': 300 << 20, 'errors': (), 'deferred': 0},
         ))
         rc = cmd_models_prepare(argparse.Namespace())
     captured = capsys.readouterr()
     assert rc == exit_codes.OK
-    assert 'removed 300 MiB of unused Daecore files' in captured.out
+    assert 'removed 300 MiB of file data' in captured.out
     assert 'Not enough disk space' not in captured.err
     embedder.assert_called_once()
 
@@ -340,7 +347,7 @@ def test_the_disk_space_cleanup_runs_the_daily_owners_under_setup(tmp_path):
     assert (tmp_path / 'prune_audit.jsonl').stat().st_size > 0
 
 
-def test_prepare_reports_unknown_sizes_honestly_and_proceeds(capsys):
+def test_prepare_refuses_unknown_sizes_and_space_before_download(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     plan = _plan(
         [('embedder', 'org/embed', (), None, None)],
@@ -349,13 +356,13 @@ def test_prepare_reports_unknown_sizes_honestly_and_proceeds(capsys):
     with ExitStack() as stack:
         embedder, _reranker, _classifier = _prepare_patches(stack, plan=plan)
         rc = cmd_models_prepare(argparse.Namespace())
-    out = capsys.readouterr().out
-    assert rc == exit_codes.OK
-    assert 'download size unknown' in out
-    assert 'total download size unknown' in out
-    assert 'free disk space unknown' in out
-    # An unknown size cannot prove a shortfall, so the run proceeds.
-    embedder.assert_called_once()
+    captured = capsys.readouterr()
+    assert rc == exit_codes.FAILED
+    assert 'download size unknown' in captured.out
+    assert 'total download size unknown' in captured.out
+    assert 'free disk space unknown' in captured.out
+    assert 'Cannot establish disk capacity' in captured.err
+    embedder.assert_not_called()
 
 
 def test_prepare_mixed_unknown_size_keeps_known_totals_and_the_refusal(capsys):
@@ -383,8 +390,7 @@ def test_prepare_mixed_unknown_size_keeps_known_totals_and_the_refusal(capsys):
     classifier.assert_not_called()
 
 
-def test_prepare_mixed_unknown_size_with_room_proceeds(capsys):
-    # Known bytes fit; the unknown remainder cannot prove a shortfall.
+def test_prepare_mixed_unknown_size_does_not_treat_a_lower_bound_as_a_fit(capsys):
     from daecore.cli.commands.models import cmd_models_prepare
     plan = _plan(
         [
@@ -396,10 +402,11 @@ def test_prepare_mixed_unknown_size_with_room_proceeds(capsys):
     with ExitStack() as stack:
         embedder, _reranker, _classifier = _prepare_patches(stack, plan=plan)
         rc = cmd_models_prepare(argparse.Namespace())
-    out = capsys.readouterr().out
-    assert rc == exit_codes.OK
-    assert '150 MiB to download plus an unknown remainder' in out
-    embedder.assert_called_once()
+    captured = capsys.readouterr()
+    assert rc == exit_codes.FAILED
+    assert '150 MiB to download plus an unknown remainder' in captured.out
+    assert 'Cannot establish disk capacity' in captured.err
+    embedder.assert_not_called()
 
 
 def test_prepare_shows_no_transfer_rows_when_everything_is_verified(capsys):

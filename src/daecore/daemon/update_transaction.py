@@ -643,12 +643,14 @@ def _converge(config, request, directory, state, fence, *, next_phase) -> None:
                 and lease_prepared_models(config)
             )
             if not reused:
+                from daecore.artifact_cleanup import prepare_model_capacity
                 from daecore.inference.model.cache import collect_model_cache
 
                 _progress_stage("Preparing and verifying the models")
                 prepared = prepare_or_refuse(
                     config, rerun="daecore update", stream=sys.stdout,
                     collect=lambda: collect_model_cache(runtime_targets=runtime.lease_runtime_targets),
+                    capacity=lambda: prepare_model_capacity(config),
                 )
         if reused:
             term.step("skip", "Model check", detail="models unchanged since the last verified update", stream=sys.stdout)

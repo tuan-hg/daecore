@@ -307,6 +307,22 @@ def refused():
             repair='daecore disable, then daecore update'), flow=flow)
 
 
+def capacity():
+    """Model pressure and uncertainty rendered by the shared production owner."""
+    from daecore.artifact_cleanup import CapacityPreparation
+    from daecore.inference.model_preparation import PlannedTransfer, PreparePlan
+    from daecore.inference.model_progress import report_capacity_preparation
+
+    transfer = PlannedTransfer('embedder', 'example/model', ('model.onnx',), 128 << 20, 128 << 20)
+    before, after = PreparePlan((transfer,), 192 << 20), PreparePlan((transfer,), 512 << 20)
+    report_capacity_preparation(CapacityPreparation(before, after, after.disk_sufficient, {
+        'bytes_removed': 320 << 20, 'deferred': 1, 'errors': (),
+    }), rerun='daecore update --models', stream=sys.stdout)
+    unknown = PreparePlan((replace(transfer, download_bytes=None),), 512 << 20)
+    report_capacity_preparation(CapacityPreparation(unknown, unknown, unknown.disk_sufficient),
+                                rerun='daecore update --models', stream=sys.stdout)
+
+
 def progress():
     """The shared loader and bar: transient inside a rail, one settled row outside."""
     with term.lifecycle(r'Adding C:\Users\person\atlas', stream=sys.stdout) as flow:
@@ -362,7 +378,7 @@ SCREENS = {'front': render_front_door,
            'doctor': doctor, 'doctor-verbose': lambda: doctor(verbose=True), 'restore': restore,
            'preview': preview, 'forget': forget, 'sync': sync, 'errors': errors, 'prompts': prompts,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
-           'refused': refused, 'progress': progress, 'setup': setup}
+           'refused': refused, 'capacity': capacity, 'progress': progress, 'setup': setup}
 # Timed demonstrations: never part of 'all' or the snapshot set.
 DEMOS = {'live': live}
 

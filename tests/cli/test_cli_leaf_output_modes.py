@@ -45,7 +45,8 @@ def _render_lifecycle(stream: io.StringIO) -> str:
     from daecore.config import ResourcesConfig
     from daecore.inference.model_preparation import PreparePlan
 
-    config = SimpleNamespace(embedder_model="org/embed", reranker_model="org/rerank", resources=ResourcesConfig())
+    config = SimpleNamespace(embedder_model="org/embed", reranker_model="org/rerank", resources=ResourcesConfig(),
+                             index_path='index.db')
     with (
         mock.patch.object(sys, "stdout", stream),
         mock.patch("daecore.storage.index.model_policy.check_model_allowed"),

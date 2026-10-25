@@ -1,7 +1,76 @@
 """Installation artifact owners, and the one cleanup pass that runs them."""
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
+
+
+@dataclass(frozen=True, slots=True)
+class CapacityPreparation[Plan]:
+    """Before/after observations keep logical removal distinct from volume space."""
+
+    before: Plan
+    after: Plan
+    sufficient: bool | None
+    cleanup: dict | None = None
+
+    @property
+    def allowed(self) -> bool:
+        return self.sufficient is True
+
+
+def prepare_capacity[Plan](
+    home: Path, *, inspect: Callable[[], Plan], fits: Callable[[Plan], bool | None],
+    index_path: Path | None = None, initial: Plan | None = None,
+) -> CapacityPreparation[Plan]:
+    """On a proven shortfall, run eligible cleanup once and observe again.
+
+    Cleanup uses only the caller's admitted authority and legal phase. Without
+    it the shortfall remains a refusal. Unknown evidence alone never triggers
+    deletion, and no files are reserved by a fit.
+    """
+    before = inspect() if initial is None else initial
+    after, cleanup = before, None
+    if fits(before) is False:
+        cleanup = _reclaim_for_capacity(home, index_path=index_path)
+        if cleanup is not None:
+            after = inspect()
+    return CapacityPreparation(before, after, fits(after), cleanup)
+
+
+def _reclaim_for_capacity(home: Path, *, index_path: Path | None):
+    from daecore.operations.context import OperationAuthorityError, current_operation_context
+    from daecore.operations.contract import Authority, Effect, Initiator, Posture
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    current = current_operation_context()
+    if current is None or not current.active or not current.descriptor.permits(Authority.RECOVERY_ARTIFACT, Effect.DESTROY):
+        return None
+    if current.descriptor.minimum_posture is Posture.OFFLINE and not current.offline_ready:
+        # An offline caller has no exclusive lease yet. Admit ordinary cleanup
+        # before its fence instead of weakening the frozen operation's phases.
+        with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.INTERNAL):
+            return reclaim_space(home, index_path=index_path)
+    try:
+        current.require(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
+    except OperationAuthorityError:
+        # A snapshot may be prepared during an offline phase that forbids
+        # deletion. Capacity refusal must not enlarge that parent's grant.
+        return None
+    return reclaim_space(home, index_path=index_path)
+
+
+def prepare_model_capacity(config, *, initial=None):
+    """Setup and update share the same model-space cleanup and remeasurement."""
+    from daecore.inference.model_preparation import preparation_plan
+    from daecore.paths import home
+
+    return prepare_capacity(
+        home(), inspect=lambda: preparation_plan(config), fits=lambda plan: plan.disk_sufficient,
+        index_path=config.index_path, initial=initial,
+    )
 
 
 def completed_operation_cleanup_owners(home: Path):
@@ -24,9 +93,12 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     """
     from daecore.admission.cache import AdmissionDecisionCache, PrototypeCache
     from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
+    from daecore.daemon.runtime import lease_runtime_targets
     from daecore.daemon.switching import collect_runtime_artifacts
     from daecore.daemon.update_transaction import collect_update_artifacts
+    from daecore.inference.model.cache import collect_model_artifacts
     from daecore.package_build import collect_core_wheels
+    from daecore.paths import models_home
     from daecore.storage.index.generations import collect_generation_artifacts
     from daecore.storage.index.shared_generations import collect_shared_storage
     from daecore.subprocesses import collect_failure_logs
@@ -48,6 +120,7 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
         (home / 'admission' / 'prototype_cache', lambda: (
             PrototypeCache(owner_home=home).collect()
         )),
+        (models_home(), lambda: collect_model_artifacts(runtime_targets=lease_runtime_targets)),
     )
 
 

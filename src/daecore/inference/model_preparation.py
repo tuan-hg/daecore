@@ -27,6 +27,7 @@ from daecore.inference.model.cache import CacheCollectionReport
 PREPARE_READY = "ready"
 PREPARE_DEGRADED = "degraded"
 PREPARE_FAILED = "failed"
+MODEL_PREPARATION_HEADROOM_BYTES = 1024 * 1024
 
 _STATE_SEVERITY = {PREPARE_READY: 0, PREPARE_DEGRADED: 1, PREPARE_FAILED: 2}
 
@@ -313,12 +314,16 @@ class PreparePlan:
 
     @property
     def known_required_disk_bytes(self) -> int:
-        """Lower bound on peak disk: staged download plus published bytes
-        may coexist, summed over the size-known transfers."""
-        return sum(
+        """Staging and publication coexist; keep headroom for ownership metadata."""
+        return MODEL_PREPARATION_HEADROOM_BYTES + sum(
             (item.download_bytes or 0) + (item.installed_bytes or 0)
             for item in self.transfers
         )
+
+    @property
+    def known_installed_bytes(self) -> int:
+        """Expected payload of the owed files, not a net change in allocation."""
+        return sum(item.installed_bytes or 0 for item in self.transfers)
 
     @property
     def disk_sufficient(self) -> bool | None:

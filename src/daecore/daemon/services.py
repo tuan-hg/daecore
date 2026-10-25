@@ -110,62 +110,24 @@ def start_scheduler(
 
         def _prune_task():
             from daecore.artifact_cleanup import reclaim_space
-            from daecore.daemon.runtime import lease_runtime_targets
-            from daecore.inference.model.cache import collect_model_cache
             from daecore.paths import home
-            failures = []
-            try:
-                index_path = getattr(config, 'index_path', None)
-                report = reclaim_space(home(), index_path=Path(index_path) if index_path else None)
-                if report.get('errors'):
-                    failures.append(RuntimeError('; '.join(report['errors'])))
-                    _log.error('daecore housekeeping [artifact_prune]: %s', report['errors'])
-                for outcome in report.get('outcomes', ()):
-                    if outcome.status in {'retained', 'deferred'}:
-                        _log.info(
-                            'daecore housekeeping [%s]: %s — %s',
-                            outcome.status, outcome.path, outcome.reason,
-                        )
-                if report['deleted'] or report['skipped'] or report.get('cache_entries_removed'):
+            index_path = getattr(config, 'index_path', None)
+            report = reclaim_space(home(), index_path=Path(index_path) if index_path else None)
+            for outcome in report.get('outcomes', ()):
+                if outcome.status in {'retained', 'deferred'}:
                     _log.info(
-                        "daecore housekeeping [artifact_prune]: deleted=%d "
-                        "skipped=%d bytes=%d cache_entries=%d",
-                        report['deleted'], report['skipped'],
-                        report['bytes_reclaimed'], report.get('cache_entries_removed', 0),
+                        'daecore housekeeping [%s]: %s — %s',
+                        outcome.status, outcome.path, outcome.reason,
                     )
-            except Exception as exc:  # noqa: BLE001 - run model cleanup too
-                failures.append(exc)
-                _log.error(
-                    "daecore housekeeping [artifact_prune]: failed — %s",
-                    exception_text.diagnostic_text(exc),
+            if report['deleted'] or report['skipped'] or report.get('cache_entries_removed'):
+                _log.info(
+                    "daecore housekeeping [artifact_prune]: deleted=%d "
+                    "skipped=%d bytes=%d cache_entries=%d",
+                    report['deleted'], report['skipped'],
+                    report['bytes_removed'], report.get('cache_entries_removed', 0),
                 )
-            try:
-                model_report = collect_model_cache(runtime_targets=lease_runtime_targets)
-                if model_report.errors:
-                    failures.append(RuntimeError('; '.join(model_report.errors)))
-                if (
-                    model_report.deleted
-                    or model_report.skipped
-                    or model_report.errors
-                ):
-                    _log.info(
-                        "daecore housekeeping [model_cache]: deleted=%d "
-                        "skipped=%d bytes=%d errors=%d",
-                        model_report.deleted,
-                        model_report.skipped,
-                        model_report.bytes_removed,
-                        len(model_report.errors),
-                    )
-            except Exception as exc:  # noqa: BLE001 - scheduler owns retry
-                failures.append(exc)
-                _log.error(
-                    "daecore housekeeping [model_cache]: failed — %s",
-                    exception_text.diagnostic_text(exc),
-                )
-            if failures:
-                raise RuntimeError(
-                    f"{len(failures)} daily cleanup owner(s) failed"
-                ) from failures[0]
+            if report['errors']:
+                raise RuntimeError('; '.join(report['errors']))
 
         scheduler.register(
             'artifact_prune',
