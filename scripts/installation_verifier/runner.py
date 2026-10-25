@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from email.parser import BytesParser
 from pathlib import Path
@@ -256,6 +257,45 @@ class Runner:
         exists to keep legible.
         """
         started = time.perf_counter()
+        env = self.child_environment(
+            crash_at=crash_at, environment=environment,
+            pin_dependencies=pin_dependencies,
+        )
+        try:
+            done = subprocess.run(
+                command,
+                env=env,
+                cwd=str(cwd),
+                # An unattended command must never wait for an invisible prompt.
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding='utf-8',
+                errors='replace',
+                timeout=timeout,
+            )
+            returncode, out, err = done.returncode, done.stdout, done.stderr
+        except subprocess.TimeoutExpired as exc:
+            returncode = 124
+            out = exc.stdout or ''
+            err = f'timed out after {timeout}s'
+        outcome = Outcome(
+            command=command,
+            returncode=returncode,
+            stdout=out,
+            stderr=err,
+            duration_ms=(time.perf_counter() - started) * 1000.0,
+            accept=accept,
+        )
+        if not outcome.accepted:
+            self.failures.append(outcome)
+        return outcome
+
+    def child_environment(
+        self, *, crash_at: str | None = None,
+        environment: dict[str, str] | None = None, pin_dependencies: bool = True,
+    ) -> dict[str, str]:
+        """One isolation and admission policy for every verifier child."""
         env = sandbox.child_env(
             self.box,
             allow_weak_encryption=self.allow_weak_encryption,
@@ -274,42 +314,49 @@ class Runner:
         env.pop('DAECORE_TEST_LAUNCH', None)
         if self.allow_weak_encryption or crash_at is not None:
             env.update(self.test_admission)
-        try:
-            done = subprocess.run(
-                command,
-                env=env,
-                cwd=str(cwd),
-                # An unattended profile must be unattended even when the run
-                # itself was started from a terminal. Inheriting stdin lets a
-                # verb that asks for typed confirmation block on the operator's
-                # console with its prompt captured and invisible, until the
-                # timeout turns a hang into something that reads like a refusal.
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
-                timeout=timeout,
+        return env
+
+    @contextmanager
+    def background_python(self, script: str, *, python: Path, stderr: Path):
+        """Keep one isolated child alive; reap it even if its proof fails."""
+        started = time.perf_counter()
+        executable, environment = python, self.child_environment()
+        if os.name == 'nt':
+            # The supervisor may use source launch support; the child still
+            # loads only its installed runtime. Own the interpreter, not the
+            # Windows venv redirector that would leave it alive on terminate.
+            from daecore.relay_support.identity import venv_base_python
+
+            base = venv_base_python(python.parent.parent)
+            if base is not None:
+                executable = base
+                environment['__PYVENV_LAUNCHER__'] = str(python)
+            elif python.parent.name.casefold() == 'scripts':
+                raise OSError('background interpreter has no verified venv base')
+        command = (str(executable), '-c', script)
+        with stderr.open('w+', encoding='utf-8') as errors:
+            process = subprocess.Popen(
+                command, env=environment,
+                cwd=str(self.box.workspace), stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=errors,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0,
             )
-            returncode, out, err = done.returncode, done.stdout, done.stderr
-        except subprocess.TimeoutExpired as exc:
-            # `text=True` means the partial output is already `str`; on Windows
-            # `subprocess.run` repopulates it from `communicate()` after the
-            # kill, so decoding it here would raise inside the handler.
-            returncode = 124
-            out = exc.stdout or ''
-            err = f'timed out after {timeout}s'
-        outcome = Outcome(
-            command=command,
-            returncode=returncode,
-            stdout=out,
-            stderr=err,
-            duration_ms=(time.perf_counter() - started) * 1000.0,
-            accept=accept,
-        )
-        if not outcome.accepted:
-            self.failures.append(outcome)
-        return outcome
+            try:
+                yield process
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=10)
+                if process.returncode != 0:
+                    errors.seek(0)
+                    self.retain_for_diagnosis(Outcome(
+                        command, process.returncode, '', errors.read(65536),
+                        (time.perf_counter() - started) * 1000,
+                    ))
 
     def run(
         self,

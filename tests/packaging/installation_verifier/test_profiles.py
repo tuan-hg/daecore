@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,49 +34,11 @@ def box(tmp_path, monkeypatch):
         sandbox.remove(made)
 
 
-def _doctor_areas() -> list[dict[str, object]]:
-    return [
-        {
-            "name": name,
-            "verdict": "pass",
-            "checks": [{
-                "id": f"health.{index}",
-                "available": True,
-                "verdict": "pass",
-                "reason_code": None,
-                "evidence_digest": f"{index + 1:064x}",
-            }],
-        }
-        for index, name in enumerate(scenarios._DOCTOR_AREA_NAMES)
-    ]
-
-
 def _doctor_campaign_payload(*, verdict: str = "pass") -> dict[str, object]:
-    return {
-        "schema_version": 8,
-        "command": "doctor",
-        "completed": True,
-        "verdict": verdict,
-        "evidence_persisted": True,
-        "areas": _doctor_areas(),
-        "scan": {
-            "scan_id": "DS-test",
-            "completeness": "complete",
-            "baseline_digest": "a" * 64,
-            "seal_digest": "b" * 64,
-            "providers": [
-                {
-                    "health_id": f"health.{index}",
-                    "provider_id": f"provider.{index}",
-                    "terminal": "observed",
-                    "verdict": "pass",
-                    "identity_digest": "c" * 64,
-                    "evidence_digest": f"{index + 1:064x}",
-                }
-                for index in range(9)
-            ],
-        },
-    }
+    from daecore.doctor.contracts import DoctorVerdict
+    from tests._helpers.doctor import doctor_result
+
+    return replace(doctor_result(), verdict=DoctorVerdict(verdict)).as_dict()
 
 
 def test_profiles_are_closed_and_release_alone_requires_a_cold_model_cache() -> None:
@@ -147,16 +110,29 @@ def test_update_doctor_campaign_rejects_an_empty_complete_campaign() -> None:
     assert evidence["provider_count"] == 0
 
 
+@pytest.mark.parametrize('version', ['previous', 'future', 'noninteger'])
+def test_doctor_requires_the_current_production_schema(version):
+    payload = _doctor_campaign_payload()
+    assert scenarios._doctor_checks(payload) is not None
+    current = payload['schema_version']
+    payload['schema_version'] = {'previous': current - 1, 'future': current + 1,
+                                 'noninteger': float(current)}[version]
+    assert scenarios._doctor_checks(payload) is None
+
+
 def test_update_doctor_campaign_accepts_complete_attention_evidence() -> None:
     payload = _doctor_campaign_payload(verdict="attention")
-    payload["areas"][0]["verdict"] = "attention"
-    payload["areas"][0]["checks"][0].update({
-        "id": "models.acceleration.health",
+    area = next(area for area in payload['areas'] if any(
+        check['id'] == 'models.acceleration.health' for check in area['checks']
+    ))
+    area['verdict'] = 'attention'
+    check = next(check for check in area['checks'] if check['id'] == 'models.acceleration.health')
+    check.update({
         "verdict": "attention",
         "reason_code": "acceleration_not_active",
     })
-    payload["scan"]["providers"][0].update({
-        "health_id": "models.acceleration.health",
+    provider = next(row for row in payload['scan']['providers'] if row['health_id'] == 'models.acceleration.health')
+    provider.update({
         "verdict": "warn",
         "reason_code": "acceleration_not_active",
     })
@@ -1388,6 +1364,30 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         return before_state
 
     monkeypatch.setattr(scenarios, '_exercise_forced_rollbacks', rollbacks)
+    # The independent storage rehearsal tests own the real holder and probes.
+    # This orchestration test proves they surround the forward update, only
+    # after all rollback drills have completed.
+    storage_calls = []
+    holder = object()
+
+    @contextlib.contextmanager
+    def hold(_drive, runtime):
+        assert rehearsed and runtime == predecessor
+        storage_calls.append('entered')
+        try:
+            yield holder
+        finally:
+            storage_calls.append('exited')
+
+    def storage(_drive, held, **callbacks):
+        assert held is holder
+        assert callbacks['read_state'] is scenarios._update_pipeline_readback
+        assert callbacks['state_problems'] is scenarios._unchanged_pipeline_problems
+        storage_calls.append('verified')
+        return True
+
+    monkeypatch.setattr(scenarios.storage_rehearsal, 'predecessor_process', hold)
+    monkeypatch.setattr(scenarios.storage_rehearsal, 'exercise', storage)
     seeded_modes = []
 
     def seed(_drive, **kwargs):
@@ -1450,6 +1450,7 @@ def test_update_checks_baseline_profile_before_update_then_noop_and_doctor(
         assert rows[-1][1]['status'] == STATUS_FAILED
         return
     assert passed is True
+    assert storage_calls == ['entered', 'verified', 'exited']
     assert rehearsed == [{
         'source': tmp_path, 'baseline_manifest': tmp_path / 'baseline.json',
         'candidate_manifest': tmp_path / 'candidate.json', 'predecessor': predecessor,

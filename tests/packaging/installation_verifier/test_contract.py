@@ -107,6 +107,44 @@ def test_runner_admits_only_test_commands_without_replacing_the_launcher(
         assert not admitted()
 
 
+def test_background_child_uses_isolated_environment_and_is_reaped_on_failure(box, tmp_path):
+    import time
+
+    import psutil
+
+    drive = runner.Runner(box, _receipt(tmp_path, roles=box.roles()))
+    ready = box.root / 'background-ready.json'
+    script = (
+        "import os, json, time, psutil; from pathlib import Path; "
+        f"Path({str(ready)!r}).write_text(json.dumps(dict(environment=dict(os.environ), "
+        "pid=os.getpid(), created=psutil.Process().create_time()))); time.sleep(30)"
+    )
+    actual = None
+    try:
+        with pytest.raises(RuntimeError, match='proof failed'):
+            with drive.background_python(script, python=Path(sys.executable), stderr=box.root / 'background.log') as child:
+                deadline = time.monotonic() + 15
+                while not ready.exists() and child.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                assert ready.exists()
+                observed = json.loads(ready.read_text())
+                actual = psutil.Process(observed['pid'])
+                assert actual.create_time() == observed['created']
+                assert actual.pid == child.pid, 'the owned process must be the script interpreter'
+                environment = observed['environment']
+                assert environment['DAECORE_HOME'] == str(box.home)
+                assert environment['USERPROFILE'] == str(box.profile)
+                assert 'PYTHONPATH' not in environment
+                raise RuntimeError('proof failed')
+        assert child.poll() is not None
+        assert not actual.is_running(), 'terminating a redirector must not leave the interpreter alive'
+    finally:
+        # A broken implementation must not leak the negative control itself.
+        if actual is not None and actual.is_running():
+            actual.terminate()
+            actual.wait(timeout=10)
+
+
 def test_dependency_wheels_are_captured_and_bound_for_both_installers(box, tmp_path, monkeypatch):
     wheel = tmp_path / 'daecore_core-0.1.0-py3-none-any.whl'
     with ZipFile(wheel, 'w') as archive:

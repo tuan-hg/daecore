@@ -9,25 +9,13 @@ import time
 import tomllib
 from pathlib import Path
 
-from installation_verifier import equivalence, runner, sandbox
+from installation_verifier import equivalence, runner, sandbox, storage_rehearsal
 from installation_verifier.receipt import (
     STATUS_FAILED,
     STATUS_NOT_RUN,
     STATUS_PASSED,
 )
 
-_DOCTOR_AREA_NAMES = (
-    "Runtime & configuration",
-    "Models & acceleration",
-    "Storage & encryption",
-    "Memory lifecycle",
-    "Index & retrieval",
-    "Background services",
-    "Monitoring & repair",
-    "Host integrations",
-    "Recovery",
-)
-_DOCTOR_SCHEMA_VERSION = 8
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _LOWER_HEX_32 = re.compile(r"[0-9a-f]{32}")
 _UPDATE_PROBE = Path(__file__).with_name('update_probe.py')
@@ -329,8 +317,14 @@ def memory_search_readback(
 
 def _doctor_checks(payload: object) -> tuple[dict[str, object], ...] | None:
     """Validate the closed public Doctor envelope and return its checks."""
+    # The supervisor has admitted its source support before driving commands.
+    # Keep the candidate's schema and area order with their production owners.
+    from daecore.assurance.contracts import AssuranceArea
+    from daecore.doctor.contracts import DOCTOR_JSON_SCHEMA_VERSION
+
     if not isinstance(payload, dict) or any((
-        payload.get("schema_version") != _DOCTOR_SCHEMA_VERSION,
+        type(payload.get('schema_version')) is not int,
+        payload.get("schema_version") != DOCTOR_JSON_SCHEMA_VERSION,
         payload.get("command") != "doctor",
     )):
         return None
@@ -338,7 +332,7 @@ def _doctor_checks(payload: object) -> tuple[dict[str, object], ...] | None:
     if not isinstance(areas, list) or tuple(
         area.get("name") if isinstance(area, dict) else None
         for area in areas
-    ) != _DOCTOR_AREA_NAMES:
+    ) != tuple(area.value for area in AssuranceArea):
         return None
     checks: list[dict[str, object]] = []
     for area in areas:
@@ -1289,6 +1283,12 @@ def _pipeline_problems(before, after, *, candidate):
     return problems
 
 
+def _unchanged_pipeline_problems(before, after):
+    """Cleanup owes exact preservation and a still-valid serving candidate."""
+    return (_pipeline_problems(before, after, candidate=False)
+            + _pipeline_problems(after, after, candidate=True))
+
+
 # Installed files compared between the rebuilt baseline and the operator's
 # runtime: the package, its compiled core, and the launcher stub every
 # console script routes through. Text is compared with line endings
@@ -1987,6 +1987,29 @@ def exercise_update(
     if before_state is None:
         return False
 
+    try:
+        with storage_rehearsal.predecessor_process(drive, predecessor) as held:
+            if not _exercise_forward_update(
+                drive, source=source, predecessor=predecessor,
+                candidate_manifest=candidate_manifest, candidate_version=candidate_version,
+                before_state=before_state, crash_at=crash_at, accelerator=accelerator,
+            ):
+                return False
+            return storage_rehearsal.exercise(
+                drive, held, read_state=_update_pipeline_readback,
+                state_problems=_unchanged_pipeline_problems, state_evidence=_pipeline_evidence,
+                read_memory=memory_search_readback,
+            )
+    except (storage_rehearsal.RehearsalError, OSError, ValueError) as exc:
+        storage_rehearsal.record_failure(drive, exc)
+        return False
+
+
+def _exercise_forward_update(
+    drive, *, source, predecessor, candidate_manifest, candidate_version,
+    before_state, crash_at, accelerator,
+) -> bool:
+    """The forward proof runs while a predecessor process still owns its pin."""
     if crash_at is not None:
         crashed, crash_state, proven_crash = _interrupt_update(
             drive, source, crash_at, predecessor=predecessor,

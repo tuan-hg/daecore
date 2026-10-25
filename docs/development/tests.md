@@ -299,6 +299,30 @@ If the update requires a migration that intentionally lives outside the product,
 migration, update, and readback in an isolated home as a separate recorded
 gate. The update profile does not turn an external migration into product
 code or silently assume it happened.
+
+The update profile also keeps an actual predecessor Python process alive across
+the forward update. Its installed startup hook must hold the runtime pin before
+the first product import. After a later memory write is accepted and searchable,
+the verifier restarts the daemon with the sandbox scheduler due and requires the
+ordinary scheduled collector to retain that process's runtime. A late import must
+still work. After the child exits, further scheduled passes must remove the old
+directory, including any renamed disposal copy, while preserving canonical
+records, ordered history, projections, vectors and the later public memory result.
+
+A synthetic unsupported-format fixture begins as a real public backup. The
+verifier changes its format declaration and places it in the isolated inventory;
+it is deliberately no longer an authentic current backup. Public restore must
+refuse that specific format, status must disclose it as unsupported and protected,
+and the complete fixture bytes must survive cleanup unchanged. This proves a
+refusal and retention boundary, not historical-format recovery.
+
+Receipts separate logical, unique-file, allocated and externally shared bytes
+from containing-volume free space. Volume observations are sampled every 250 ms
+through the forward update and cleanup, with the largest observed sample gap
+reported. They include concurrent host activity and do not establish an exact
+directory-attributed or continuous peak. Missing or partial filesystem evidence
+cannot establish physical retirement or a complete storage observation.
+
 #### Full release lifecycle
 
 `--profile release` retains the full cold lifecycle and measurement contract.

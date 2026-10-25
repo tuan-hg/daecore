@@ -141,6 +141,23 @@ def test_embedding_change_can_replace_vectors_but_cannot_change_canonical_memory
     ]
 
 
+@pytest.mark.parametrize('change', ['held_bytes', 'embedding', 'invalid_vectors', 'provider'])
+def test_cleanup_requires_exact_preservation_and_candidate_validity(change):
+    before = complete_pipeline()
+    after = copy.deepcopy(before)
+    assert scenarios._unchanged_pipeline_problems(before, after) == []
+    if change == 'held_bytes':
+        after['stored_records']['mem_held'] = 'e' * 64
+    elif change == 'embedding':
+        after.update(embedding_identity={'model': 'changed'},
+                     corpus_vectors_sha256='e' * 64, memory_vectors_sha256='f' * 64)
+    elif change == 'invalid_vectors':
+        after['valid_corpus_vectors'] = 0
+    else:
+        after['classifier_placements'][0]['actual_provider'] = 'unexpected provider'
+    assert scenarios._unchanged_pipeline_problems(before, after)
+
+
 @pytest.mark.parametrize("defect", ["all_corpus_lost", "one_atom_lost"])
 def test_embedding_change_cannot_hide_lost_corpus_content(defect):
     before = complete_pipeline()
