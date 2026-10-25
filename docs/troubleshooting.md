@@ -94,6 +94,15 @@ home and preserves the destination in place. Keep both copies when recovery
 reports a blocker. An older runtime without a relocatable layout must first be
 replaced through `daecore update`.
 
+Owned host launch settings move with the home and share its rollback. Customized
+or unowned references remain unchanged and keep the old copy protected. After
+verified completion, automatic cleanup retires redundant copies when their
+running processes and remaining references are gone. Changed or damaged copies
+remain available for review. `daecore status -v` includes these external copies,
+their measured storage and the reason cleanup is waiting. Relocation checks
+additional copy and recovery-metadata space before cutover; unavailable or
+insufficient capacity leaves the original files intact.
+
 `--force-virtualized-fs` on full setup accepts only the folder-name advisory.
 It does not override a network, cloud-tagged or unverifiable filesystem, and
 Doctor continues to show that the advisory was acknowledged.

@@ -101,6 +101,10 @@ def test_recovery_gallery_keeps_distinct_runtimes_and_unusable_backups_in_view()
     assert len(indexes) == 2
     assert any('Complete a verified index rebuild' in item['next_action'] for item in indexes)
     assert any('protection for a detected clock anomaly' in item['retention_reason'] and item['eligible_after'] for item in indexes)
+    relocation, = [item for item in items if item['owner'] == 'relocation']
+    assert Path(relocation['path']).name == 'daecore-previous'
+    assert relocation['cleanup'] == 'deferred' and relocation['blockers']
+    assert 'Relocation copies' in recovery.resources['disk']['categories']
     assert all(item['verification']['state'] != 'verified' for item in items)
     # The picker may offer the authenticated manifest, never these cached declarations.
     entries = {str(entry.path) for entry in recovery.census.entries}

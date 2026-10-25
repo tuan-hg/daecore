@@ -491,13 +491,17 @@ def _execute_actions(actions, owner_collections):
     return results, {action.path: action for action in actions}
 
 
-def collect_released_work(home: Path, *, index_paths: Sequence[Path] = ()) -> dict:
+def collect_released_work(
+    home: Path, *, index_paths: Sequence[Path] = (),
+    owner_collections: Sequence[tuple[Path, Callable[[], Iterable[WorkResult]]]] = (),
+) -> dict:
     """A short scheduler pass; canonical stores are never opened here."""
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
     from daecore.storage.index.shared_generations import collect_shared_storage
 
     def collect():
         results = list(released_work(home))
+        results.extend(_collect_owners(owner_collections))
         results.extend(_collect_owners((path, lambda path=path: collect_shared_storage(path)) for path in index_paths))
         return results, {}
 

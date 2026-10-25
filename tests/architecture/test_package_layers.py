@@ -51,6 +51,7 @@ LAYERS = {
         ),
         'custody': (
             'daecore.daemon.relocation_copy',
+            'daecore.daemon.relocation_capacity',
             'daecore.daemon.maintenance',
             'daecore.daemon.runtime',
             'daecore.daemon.uninstall_transaction',
@@ -68,6 +69,7 @@ LAYERS = {
             'daecore.daemon.recovery',
             'daecore.daemon.refresh_recovery',
             'daecore.daemon.relocation_recovery',
+            'daecore.daemon.relocation_retirement',
         ),
         'labeling': ('daecore.daemon.labeler',),
         'update_transaction': ('daecore.daemon.update_transaction',),

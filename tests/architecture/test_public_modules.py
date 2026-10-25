@@ -94,6 +94,8 @@ PUBLIC_MODULES = {
         'daecore.daemon.refresh',
         'daecore.daemon.relocation',
         'daecore.daemon.relocation_copy',
+        'daecore.daemon.relocation_capacity',
+        'daecore.daemon.relocation_retirement',
         'daecore.daemon.relocation_recovery',
         'daecore.daemon.relocation_state',
         'daecore.daemon.retrieval_client',

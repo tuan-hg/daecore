@@ -4,6 +4,18 @@ from __future__ import annotations
 from pathlib import Path
 
 
+def completed_operation_cleanup_owners(home: Path):
+    """Completed-operation retries shared by quick and full cleanup passes."""
+    from daecore.daemon.recovery import collect_completed_operation_work
+    from daecore.daemon.relocation_copy import relocation_work_home
+    from daecore.daemon.relocation_retirement import collect_relocation_artifacts
+
+    return (
+        (home / 'work', lambda: collect_completed_operation_work(home)),
+        (relocation_work_home(), collect_relocation_artifacts),
+    )
+
+
 def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     """Wire the bounded owners that every cleanup pass runs.
 
@@ -12,7 +24,6 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     """
     from daecore.admission.cache import AdmissionDecisionCache, PrototypeCache
     from daecore.backup.checkpoint.engine import collect_checkpoint_artifacts
-    from daecore.daemon.recovery import collect_completed_operation_work
     from daecore.daemon.switching import collect_runtime_artifacts
     from daecore.daemon.update_transaction import collect_update_artifacts
     from daecore.package_build import collect_core_wheels
@@ -24,7 +35,7 @@ def artifact_cleanup_owners(home: Path, *, index_path: Path | None = None):
     return (
         (index_path or home / 'index.db', lambda: collect_generation_artifacts(index_path or home / 'index.db')),
         (index_path or home / 'index.db', lambda: collect_shared_storage(index_path or home / 'index.db')),
-        (home / 'work', lambda: collect_completed_operation_work(home)),
+        *completed_operation_cleanup_owners(home),
         (home / 'runtime', lambda: collect_runtime_artifacts(home)),
         (home / 'recovery' / 'updates', lambda: collect_update_artifacts(home)),
         (home / 'update-errors', lambda: collect_failure_logs(home)),

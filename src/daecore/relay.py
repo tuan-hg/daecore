@@ -1979,7 +1979,12 @@ def daecore_home() -> Path:
     CLI resolve one directory. The directory is not created; callers create
     on demand.
     """
-    override = os.environ.get("DAECORE_HOME", "").strip()
+    return resolve_home_override(os.environ.get("DAECORE_HOME", ""))
+
+
+def resolve_home_override(value: str) -> Path:
+    """Interpret one home setting, including the explicit blank/default case."""
+    override = value.strip()
     if override:
         return Path(override).expanduser().resolve()
     return Path.home() / ".daecore"

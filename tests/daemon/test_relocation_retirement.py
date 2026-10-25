@@ -1,0 +1,528 @@
+"""Real completion, process-use and retry boundaries for relocation cleanup."""
+import os
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from daecore.daemon import relocation, relocation_retirement
+from daecore.daemon.relocation_copy import read_relocation_record, relocation_work_home
+from daecore.home_activation import apply_activation, restore_activation
+from daecore.work import WorkArea
+
+pytestmark = pytest.mark.usefixtures('isolated_home_profiles')
+
+
+def _collect():
+    from daecore.operations.contract import Initiator
+    from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
+    from daecore.operations.runtime import operation_scope
+
+    with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
+        return relocation_retirement.collect_relocation_artifacts()
+
+
+def _move(tmp_path, monkeypatch, *, runtime=False, internal_models=False, source_name='source'):
+    from daecore import home_activation
+    from daecore.daemon import update
+    from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
+    from daecore.package_install import create_runtime, install_packages, runtime_executable
+    from daecore.relay_support import identity
+    from daecore.security.key_material import home_identity
+
+    source, target = tmp_path / source_name, tmp_path / 'target'
+    source.mkdir()
+    (source / 'accepted').write_bytes(b'original accepted data')
+    (source / 'disabled').touch()
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    if internal_models:
+        monkeypatch.delenv('DAECORE_MODELS_HOME', raising=False)
+    home_identity(create=True, home=source)
+    monkeypatch.setattr(identity, 'tcp_alive', lambda *_a, **_k: False)
+    monkeypatch.setattr(home_activation, 'apply_activation', apply_activation)
+    monkeypatch.setattr(home_activation, 'restore_activation', restore_activation)
+    if runtime:
+        root = source / 'runtime/daecore-test'
+        create_runtime(root, initialize=enroll_runtime)
+        wheel = tmp_path / 'daecore-0.0.0-py3-none-any.whl'
+        files = {
+            'daecore/__init__.py': '',
+            'daecore/probe.py': 'def main():\n print("lifetime fixture")\n',
+            'daecore-0.0.0.dist-info/METADATA': 'Metadata-Version: 2.1\nName: daecore\nVersion: 0.0.0\n',
+            'daecore-0.0.0.dist-info/WHEEL': 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n',
+            'daecore-0.0.0.dist-info/entry_points.txt': '[console_scripts]\ndaecore = daecore.probe:main\ndaecore-mcp = daecore.probe:main\n',
+        }
+        files['daecore-0.0.0.dist-info/RECORD'] = ''.join(f'{name},,\n' for name in [*files, 'daecore-0.0.0.dist-info/RECORD'])
+        with zipfile.ZipFile(wheel, 'w') as archive:
+            for name, text in files.items():
+                archive.writestr(name, text)
+        install_packages(str(runtime_executable(root, 'python')), (str(wheel),))
+        record_runtime_outcome(root, verified=True)
+        from daecore.inference.model.cache import record_runtime_lease
+
+        record_runtime_lease((), runtime_path=root)
+        (root.parent / 'current').write_text(str(root))
+        # This fixture exercises process lifetime with a real small interpreter.
+        # Full installed package validation has its separate installed drill.
+        monkeypatch.setattr(update, 'validate_runtime_candidate', lambda _root: None)
+    rename = Path.rename
+
+    def busy(path, destination):
+        if path == source:
+            raise PermissionError('injected busy original copy')
+        return rename(path, destination)
+
+    with monkeypatch.context() as held:
+        held.setattr(Path, 'rename', busy)
+        result = relocation.relocate_home(relocation.plan_relocate_home(source, target))
+    assert result.successful and result.cleanup == 'retained', result.detail
+    records = [path for path in WorkArea(relocation_work_home()).root.iterdir()
+               if path.name.startswith('relocation-') and not path.name.startswith('relocation-prune-')]
+    assert len(records) == 1
+    return source, target, records[0].name.removeprefix('relocation-')
+
+
+def test_completion_cleanup_preserves_later_accepted_data(tmp_path, monkeypatch):
+    source, target, journal = _move(tmp_path, monkeypatch)
+    (target / 'accepted').write_bytes(b'later accepted data')
+    outcomes = _collect()
+    assert not source.exists(), outcomes
+    assert (target / 'accepted').read_bytes() == b'later accepted data'
+    assert any(item.status == 'removed' for item in outcomes)
+    assert read_relocation_record(journal) is None
+    assert not _collect()
+
+
+def test_divergent_original_is_visible_and_never_deleted(tmp_path, monkeypatch):
+    from daecore.artifact_observation import ObservationBudget
+
+    source, target, _journal = _move(tmp_path, monkeypatch)
+    (source / 'unique').write_bytes(b'preserve this')
+    outcomes = _collect()
+    assert source.is_dir() and (source / 'unique').read_bytes() == b'preserve this'
+    assert any('changed' in item.reason for item in outcomes)
+    observations, roots = relocation_retirement.observe_relocation_artifacts(ObservationBudget(seconds=10))
+    item, = [item for item in observations if item.owner == 'relocation']
+    assert item.path == str(source) and item.cleanup == 'deferred'
+    assert any(root == source for _, root in roots)
+    assert (target / 'accepted').read_bytes() == b'original accepted data'
+
+
+@pytest.mark.parametrize('internal_models', [False, True], ids=['external-models', 'internal-models'])
+def test_runtime_pin_blocks_then_releases_original_copy(tmp_path, monkeypatch, internal_models):
+    from daecore import runtime_use
+    from daecore.paths import models_home
+
+    source, target, _journal = _move(tmp_path, monkeypatch, runtime=True, internal_models=internal_models)
+    with runtime_use.RuntimeUsePin(source / 'runtime/daecore-test'):
+        _collect()
+        assert source.exists()
+    outcomes = _collect()
+    assert not source.exists(), outcomes
+    assert (target / 'runtime/daecore-test/pyvenv.cfg').exists()
+    leases = list((models_home() / 'leases').glob('*.json'))
+    assert len(leases) == 1
+    import json
+
+    assert json.loads(leases[0].read_bytes())['runtime_path'] == str((target / 'runtime/daecore-test').resolve())
+
+
+def test_detachment_retry_preserves_a_new_source_path_occupant(tmp_path, monkeypatch):
+    from daecore.testing import crashpoints
+
+    source, target, _journal = _move(tmp_path, monkeypatch, runtime=True)
+
+    def fail(name):
+        if name == 'relocation-copy-detached':
+            raise RuntimeError('injected interruption after detachment')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(crashpoints, 'crashpoint', fail)
+        _collect()
+    assert not source.exists()
+    source.mkdir()
+    (source / 'new-owner').write_bytes(b'keep the successor')
+    outcomes = _collect()
+    assert (source / 'new-owner').read_bytes() == b'keep the successor', outcomes
+    assert (target / 'accepted').read_bytes() == b'original accepted data'
+    assert not any(item.status in {'failed', 'retained'} for item in outcomes), outcomes
+
+
+def test_missing_completion_proof_keeps_original_copy(tmp_path, monkeypatch):
+    source, _target, _journal = _move(tmp_path, monkeypatch)
+    area = WorkArea(relocation_work_home())
+    proof, = area.root.glob('maintenance-release-*')
+    with area.open(proof) as group:
+        group.release(reason='test removes exact completion proof')
+    _collect()
+    assert source.exists()
+
+
+@pytest.mark.parametrize('spelling', ['absolute', 'tilde', 'dot-segments', 'relative', 'empty', 'whitespace'])
+@pytest.mark.parametrize('env_key', ['DAECORE_HOME', *(['daecore_home'] if os.name == 'nt' else [])])
+def test_host_home_override_keeps_the_copy_until_reconfigured(tmp_path, monkeypatch, spelling, env_key):
+    import json
+    import sys
+
+    from daecore.paths import home
+
+    profile = Path.home()
+    monkeypatch.setenv('HOME', str(profile))
+    monkeypatch.setenv('USERPROFILE', str(profile))
+    profile.mkdir(parents=True, exist_ok=True)
+    source_name = '.daecore' if spelling in {'empty', 'whitespace'} else 'source'
+    source, target, journal = _move(profile, monkeypatch, source_name=source_name)
+    configured = {'absolute': str(source), 'tilde': '~/source',
+                  'dot-segments': str(source / '..' / 'source'), 'relative': 'source',
+                  'empty': '', 'whitespace': '   '}[spelling]
+    if spelling != 'relative':
+        with monkeypatch.context() as launched:
+            launched.setenv(env_key, configured)
+            assert home() == source
+    config_home = tmp_path / 'codex'
+    config_home.mkdir()
+    monkeypatch.setenv('CODEX_HOME', str(config_home))
+    config = config_home / 'config.toml'
+    body = ('[mcp_servers.daecore]\n'
+            f'command = {json.dumps(sys.executable)}\n'
+            'args = ["-m", "daecore.scripts.mcp_launcher"]\n'
+            '[mcp_servers.daecore.env]\n'
+            f'{env_key} = {json.dumps(configured)}\n')
+    config.write_text(body, encoding='utf-8')
+    outcomes = _collect()
+    assert source.exists() and read_relocation_record(journal) is not None, outcomes
+    assert config.read_text(encoding='utf-8') == body
+    assert any('host configuration' in item.reason for item in outcomes)
+    config.write_text(body.replace(json.dumps(configured), json.dumps(str(target))), encoding='utf-8')
+    outcomes = _collect()
+    assert not source.exists() and read_relocation_record(journal) is None, outcomes
+    assert (target / 'accepted').read_bytes() == b'original accepted data'
+
+
+@pytest.mark.parametrize('internal_models', [False, True])
+def test_detached_retry_keeps_recorded_model_custody(tmp_path, monkeypatch, internal_models):
+    import json
+
+    from daecore.paths import models_home
+    from daecore.testing import crashpoints
+
+    source, target, journal = _move(tmp_path, monkeypatch, runtime=True, internal_models=internal_models)
+    cache = models_home()
+    lease, = [path for path in (cache / 'leases').glob('*.json')
+              if json.loads(path.read_bytes())['runtime_path'] == str(source / 'runtime/daecore-test')]
+
+    def interrupted(name):
+        if name == 'relocation-copy-detached':
+            raise RuntimeError('injected interruption before model custody release')
+
+    with monkeypatch.context() as fault:
+        fault.setattr(crashpoints, 'crashpoint', interrupted)
+        _collect()
+    assert not source.exists() and lease.exists()
+    job = Path(read_relocation_record(journal)['retirement']['job'])
+    with monkeypatch.context() as changed:
+        changed.setenv('DAECORE_MODELS_HOME', str(tmp_path / 'new-cache'))
+        outcomes = _collect()
+    assert job.exists() and lease.exists() and read_relocation_record(journal) is not None
+    assert any('recorded model cache' in item.reason for item in outcomes), outcomes
+    outcomes = _collect()
+    assert not job.exists() and not lease.exists() and read_relocation_record(journal) is None, outcomes
+    assert (target / 'accepted').read_bytes() == b'original accepted data'
+
+
+@pytest.mark.parametrize('boundary', ['model-lease', 'physical-removal'])
+def test_detached_cleanup_retries_without_losing_its_dependencies(tmp_path, monkeypatch, boundary):
+    from daecore.inference.model import cache
+
+    source, target, journal = _move(tmp_path, monkeypatch, runtime=True)
+    with monkeypatch.context() as fault:
+        if boundary == 'model-lease':
+            def blocked(*_args, **_kwargs):
+                raise OSError('injected model lease release failure')
+            fault.setattr(cache, 'release_retired_runtime_lease', blocked)
+        else:
+            unlink = Path.unlink
+
+            def blocked(path, *args, **kwargs):
+                if path.name == 'accepted' and 'relocation-prune-' in str(path):
+                    raise PermissionError('injected physical removal failure')
+                return unlink(path, *args, **kwargs)
+            fault.setattr(Path, 'unlink', blocked)
+        outcomes = _collect()
+    record = read_relocation_record(journal)
+    assert record is not None and record['retirement']['released'] is False, outcomes
+    assert Path(record['retirement']['job']).exists()
+    assert not source.exists()
+    assert (target / 'accepted').read_bytes() == b'original accepted data'
+    outcomes = _collect()
+    assert read_relocation_record(journal) is None, outcomes
+    assert (target / 'accepted').read_bytes() == b'original accepted data'
+
+
+def test_changed_retirement_marker_preserves_original_copy(tmp_path, monkeypatch):
+    source, _target, _journal = _move(tmp_path, monkeypatch)
+    (source / 'daecore.retired.json').write_bytes(b'{broken')
+    outcomes = _collect()
+    assert source.exists() and (source / 'accepted').read_bytes() == b'original accepted data'
+    assert any(item.status == 'retained' for item in outcomes)
+
+
+def test_a_second_move_does_not_strand_the_first_copy(tmp_path, monkeypatch):
+    source, middle, _journal = _move(tmp_path, monkeypatch)
+    final = tmp_path / 'final'
+    rename = Path.rename
+
+    def busy(path, destination):
+        if path == middle:
+            raise PermissionError('second copy is temporarily busy')
+        return rename(path, destination)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, 'rename', busy)
+        result = relocation.relocate_home(relocation.plan_relocate_home(middle, final))
+    assert result.successful
+    (final / 'accepted').write_bytes(b'accepted after both moves')
+    outcomes = _collect()
+    assert not source.exists() and not middle.exists(), outcomes
+    assert (final / 'accepted').read_bytes() == b'accepted after both moves'
+
+
+def test_another_installation_cannot_release_this_copy(tmp_path, monkeypatch):
+    from daecore.security.key_material import home_identity
+
+    source, _target, _journal = _move(tmp_path, monkeypatch)
+    unrelated = tmp_path / 'another-installation'
+    unrelated.mkdir()
+    home_identity(create=True, home=unrelated)
+    monkeypatch.setenv('DAECORE_HOME', str(unrelated))
+    outcomes = _collect()
+    assert source.exists()
+    assert any('active installation does not own' in item.reason for item in outcomes)
+
+
+def test_existing_short_scheduler_pass_retries_completed_relocation(tmp_path, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from daecore.config import UpdatesConfig
+    from daecore.daemon.services import start_scheduler
+
+    source, target, _journal = _move(tmp_path, monkeypatch)
+    (target / 'disabled').unlink()
+    monkeypatch.delenv('DAECORE_ARTIFACT_PRUNE_DISABLED', raising=False)
+
+    class OneDueTask:
+        def __init__(self, _path):
+            self.tasks = {}
+            self.ran = False
+
+        def register(self, name, interval, callback, **_kwargs):
+            self.tasks[name] = interval, callback
+
+        def has_overdue(self):
+            return not self.ran
+
+        def replay_overdue(self):
+            self.ran = True
+            interval, callback = self.tasks['released_work_prune']
+            assert interval == 300.0
+            callback()
+            return ['released_work_prune']
+
+    monkeypatch.setattr('daecore.daemon.scheduler.Scheduler', OneDueTask)
+    stop = threading.Event()
+    stop.set()
+    start_scheduler(config=SimpleNamespace(updates=UpdatesConfig(check=False)), stop_event=stop)
+    assert not source.exists()
+    assert (target / 'accepted').read_bytes() == b'original accepted data'
+
+
+def test_retirement_rejects_changed_directory_identity(tmp_path, monkeypatch):
+    source, _target, _journal = _move(tmp_path, monkeypatch)
+    saved = source.with_name('operator-preserved')
+    assert source.resolve().is_relative_to(tmp_path.resolve())
+    assert saved.resolve().is_relative_to(tmp_path.resolve())
+    source.rename(saved)
+    source.mkdir()
+    (source / 'unique').write_bytes(b'new owner')
+    outcomes = _collect()
+    assert (source / 'unique').read_bytes() == b'new owner'
+    assert saved.exists() and any('replaced' in item.reason for item in outcomes)
+
+
+def test_external_measurement_uses_only_recorded_locations(tmp_path, monkeypatch):
+    from daecore.artifact_observation import ObservationBudget
+
+    source, _target, _journal = _move(tmp_path, monkeypatch)
+    sibling = source.with_name('source.backup-unowned')
+    sibling.mkdir()
+    (sibling / 'unique').write_bytes(b'unowned')
+    observations, roots = relocation_retirement.observe_relocation_artifacts(ObservationBudget(seconds=10))
+    assert source in [root for _, root in roots]
+    assert sibling not in [root for _, root in roots]
+    assert all(item.path != str(sibling) for item in observations)
+
+
+def test_external_observation_is_bounded_and_does_not_change_evidence(tmp_path, monkeypatch, isolated_home_profiles):
+    from daecore.artifact_observation import ObservationBudget
+    from daecore.daemon.relocation_copy import relocation_record_path
+
+    (isolated_home_profiles / '.bashrc').write_bytes(b'#' + b'x' * (1024 * 1024))
+    source, _target, journal = _move(tmp_path, monkeypatch)
+    payload = relocation_record_path(journal) / 'payload'
+    original = payload.read_bytes()
+    assert len(original) > 1024 * 1024
+    budget = ObservationBudget(seconds=10)
+    observations, roots = relocation_retirement.observe_relocation_artifacts(budget)
+    assert budget.issues
+    assert not any(item.owner == 'relocation' for item in observations)
+    assert source not in [root for _, root in roots]
+    assert payload.read_bytes() == original and source.exists()
+
+
+def test_interrupted_staging_is_included_in_external_footprint(tmp_path, monkeypatch):
+    from daecore.artifact_observation import ObservationBudget
+    from daecore.daemon import relocation_state
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    (source / 'accepted').write_bytes(b'preserve')
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+
+    def interrupted(_source, staging, **_kwargs):
+        (staging / 'partial').write_bytes(b'partial copy')
+        raise OSError('injected interrupted copy')
+
+    monkeypatch.setattr(relocation_state, 'copy_relocation_payload', interrupted)
+    with pytest.raises(OSError, match='interrupted copy'):
+        relocation.move_home_payload(relocation.plan_relocate_home(source, target))
+    observations, roots = relocation_retirement.observe_relocation_artifacts(ObservationBudget(seconds=10))
+    staging = relocation_state.relocation_staging_path(target)
+    assert {str(source), str(staging)} <= {item.path for item in observations if item.owner == 'relocation'}
+    assert {source, staging} <= {path for _, path in roots}
+    assert (staging / 'partial').read_bytes() == b'partial copy'
+
+
+def test_live_local_update_reference_keeps_the_copy(tmp_path, monkeypatch):
+    import json
+
+    from daecore.daemon.update_state import UpdateState, update_state_payload
+
+    source, target, _journal = _move(tmp_path, monkeypatch)
+    state = UpdateState('local', '0.2.0', str(tmp_path / 'external-runtime'),
+                        source_path=str(source), source_hash='a' * 64)
+    path = target / 'update-state.json'
+    path.write_text(json.dumps(update_state_payload(state)), encoding='utf-8')
+    outcomes = _collect()
+    assert source.exists() and any('local update source' in item.reason for item in outcomes)
+    path.unlink()
+    outcomes = _collect()
+    assert not source.exists(), outcomes
+
+
+@pytest.mark.parametrize('available', [0, None])
+def test_low_or_unknown_space_refuses_before_cutover(tmp_path, monkeypatch, available):
+    from daecore import disk_capacity
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    (source / 'accepted').write_bytes(b'original')
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+
+    def free(_path):
+        if available is None:
+            raise OSError('injected unavailable volume')
+        return available
+
+    monkeypatch.setattr(disk_capacity, 'free_bytes', free)
+    plan = relocation.plan_relocate_home(source, target)
+    assert not plan.allowed and ('capacity' in plan.reason or 'additional bytes' in plan.reason)
+    assert (source / 'accepted').read_bytes() == b'original'
+    assert not target.exists() and not (source / 'daecore.retired.json').exists()
+
+
+def test_shared_volume_capacity_aggregates_exact_additional_demand(tmp_path, monkeypatch):
+    from daecore import disk_capacity
+    from daecore.daemon.relocation_capacity import require_relocation_capacity
+    from daecore.daemon.relocation_state import (
+        RELOCATION_BACKUP_METADATA_MAX_BYTES,
+        RelocationStateError,
+    )
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    source.mkdir()
+    (source / 'data').write_bytes(b'x' * 51)
+    required = 2 * 1024 * 1024 + 4096 + 51 + 4 * RELOCATION_BACKUP_METADATA_MAX_BYTES + 65536
+    calls = []
+    monkeypatch.setattr(disk_capacity, 'free_bytes', lambda path: calls.append(path) or required)
+    require_relocation_capacity(source, target)
+    assert len(calls) == 1
+    monkeypatch.setattr(disk_capacity, 'free_bytes', lambda _path: required - 1)
+    with pytest.raises(RelocationStateError, match='additional bytes'):
+        require_relocation_capacity(source, target)
+
+
+@pytest.mark.parametrize('short_volume', ['source', 'control'])
+def test_separate_metadata_volumes_must_fit_too(tmp_path, monkeypatch, short_volume):
+    import os
+
+    from daecore import disk_capacity
+    from daecore.daemon.relocation_capacity import require_relocation_capacity
+    from daecore.daemon.relocation_state import RelocationStateError
+
+    source, target = tmp_path / 'source-volume/source', tmp_path / 'target'
+    source.mkdir(parents=True)
+    (source / 'data').write_bytes(b'copy')
+    control = relocation_work_home()
+    assert control.resolve().is_relative_to(tmp_path.parent.resolve())
+    control.mkdir(parents=True)
+    selected = source.parent if short_volume == 'source' else control
+    original = Path.stat
+
+    def different_volume(path, *args, **kwargs):
+        observed = original(path, *args, **kwargs)
+        if path == selected:
+            fields = list(observed)
+            fields[2] += 1
+            return os.stat_result(fields)
+        return observed
+
+    monkeypatch.setattr(Path, 'stat', different_volume)
+    monkeypatch.setattr(disk_capacity, 'free_bytes', lambda path: 0 if path == selected else 1024**4)
+    with pytest.raises(RelocationStateError, match='additional bytes'):
+        require_relocation_capacity(source, target)
+    assert not target.exists()
+
+
+@pytest.mark.parametrize('kind', ['absolute-internal', 'relative-external', 'relative-internal', 'absolute-external',
+                                 'relative-reentry'])
+def test_copy_preflight_discloses_location_dependent_links(tmp_path, monkeypatch, kind):
+    source, target = tmp_path / 'source', tmp_path / 'new-parent/target'
+    source.mkdir()
+    (source / 'data').write_bytes(b'accepted')
+    (tmp_path / 'external').write_bytes(b'external data')
+    link = {'absolute-internal': source / 'data', 'relative-external': Path('../external'),
+            'relative-internal': Path('data'), 'absolute-external': tmp_path / 'external',
+            'relative-reentry': Path('../source/data')}[kind]
+    try:
+        (source / 'link').symlink_to(link)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f'this host cannot create the required symbolic link: {exc}')
+    monkeypatch.setenv('DAECORE_HOME', str(source))
+    plan = relocation.plan_relocate_home(source, target)
+    assert plan.allowed is (kind in {'relative-internal', 'absolute-external'}), plan.reason
+    if not plan.allowed:
+        assert 'link depends on the original home location' in plan.reason
+    assert not target.exists() and (source / 'data').read_bytes() == b'accepted'
+
+
+@pytest.mark.parametrize('relative,link,allowed', [
+    ('link', 'data', True), ('sub/link', '../data', True),
+    ('link', '../source/data', False), ('sub/link', '../../source/data', False),
+    ('link', '../external', True),
+])
+def test_link_mapping_requires_the_same_referent_after_relocation(tmp_path, relative, link, allowed):
+    from daecore.daemon.relocation_capacity import link_survives_relocation
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    assert link_survives_relocation(source / relative, Path(link), source=source, target=target) is allowed

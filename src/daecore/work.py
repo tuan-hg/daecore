@@ -358,6 +358,11 @@ class WorkGroup:
         """The owner's recovery reference, read within this live lease."""
         return self._validate()['reference']
 
+    @property
+    def reason(self) -> str:
+        """The owner's recorded retention reason, under this live lease."""
+        return self._validate()['reason']
+
     def _validate(self) -> dict:
         if not self._held:
             raise WorkError("work lease is no longer held")

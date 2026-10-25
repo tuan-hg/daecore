@@ -91,11 +91,15 @@ def start_scheduler(
 
     if _prune_enabled:
         def _released_work_task():
+            from daecore.artifact_cleanup import completed_operation_cleanup_owners
             from daecore.paths import home
             from daecore.storage.janitor import collect_released_work
 
             index_path = getattr(config, 'index_path', None)
-            report = collect_released_work(home(), index_paths=(Path(index_path),) if index_path else ())
+            report = collect_released_work(
+                home(), index_paths=(Path(index_path),) if index_path else (),
+                owner_collections=completed_operation_cleanup_owners(home()),
+            )
             if report['errors']:
                 raise RuntimeError('; '.join(report['errors']))
 

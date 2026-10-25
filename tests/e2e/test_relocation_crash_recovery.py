@@ -181,7 +181,7 @@ def test_crash_before_payload_reopens_the_unchanged_home_without_a_backup(tmp_pa
     (tmp_path / 'profiles').mkdir()
 
     assert_crashed(run_driver(_DRIVER, source, 'before-payload'), 'before payload mutation')
-    assert not tuple(tmp_path.glob('source.backup-*'))
+    assert not (source / 'daecore.retired.json').exists()
     for _ in range(recovery_deaths):
         assert_crashed(run_driver(_DRIVER, source, 'recover-original-adopted'),
                        'recovery adopted before selecting the unchanged home')
@@ -203,7 +203,7 @@ def test_refused_relocation_recovers_without_a_backup_even_after_another_crash(t
         _DRIVER, source, 'refuse-' + stage,
         crash_at='maintenance-selected-before-reopen' if stage == 'selected' else None,
     ), f'refusal {stage}')
-    assert not tuple(tmp_path.glob('source.backup-*'))
+    assert not (source / 'daecore.retired.json').exists()
     assert_crashed(run_driver(_DRIVER, source, 'recover-original-again'), 'repeat cancellation recovery')
     recovered = result(run_driver(_DRIVER, source, 'recover-original'))
     assert recovered['recovered'], recovered['reason']

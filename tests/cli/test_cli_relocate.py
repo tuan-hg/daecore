@@ -44,7 +44,7 @@ def test_relocation_keeps_the_plan_shown_before_approval(
     assert result == 1
     assert (source / 'operator-note').read_bytes() == b'keep'
     assert not target.exists()
-    assert not tuple(tmp_path.glob('source.backup-*'))
+    assert not (source / 'daecore.retired.json').exists()
     assert read_maintenance_manifest() is None
     assert all(profile.read_bytes() == changed for profile in profiles)
 

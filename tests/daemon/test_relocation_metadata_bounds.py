@@ -59,6 +59,37 @@ def test_backup_writer_refuses_unrecoverable_metadata_before_publication(tmp_pat
     assert list(backup.iterdir()) == []
 
 
+@pytest.mark.parametrize('relative', [
+    'daecore.retired.json', 'daemon.lock', 'daemon_events.jsonl.1',
+    'models/.model-cache.lock', 'runtime/daecore-test/package/__pycache__',
+])
+def test_copied_metadata_cannot_claim_reserved_paths(tmp_path, monkeypatch, relative):
+    from daecore.daemon import relocation_copy
+    from daecore.tree_copy import CopiedPathChange
+
+    source = tmp_path / 'source'
+    source.mkdir()
+    monkeypatch.setenv('DAECORE_MODELS_HOME', str(source / 'models'))
+    relocation_copy.reserve_source_backup(source, tmp_path / 'target', journal_id='c' * 32, activation=None)
+    relocation_copy.seal_source_backup(source, journal_id='c' * 32)
+    with pytest.raises(RelocationStateError, match='reserved copied metadata'):
+        relocation_copy.bind_copy_changes(source, (CopiedPathChange(relative, contents=b'forbidden'),))
+
+
+def test_completed_record_remains_readable_without_source(tmp_path):
+    from daecore.daemon import relocation_copy
+    from daecore.tree_copy import CopiedPathChange
+
+    source = tmp_path / 'source'
+    source.mkdir()
+    relocation_copy.reserve_source_backup(source, tmp_path / 'target', journal_id='d' * 32, activation=None)
+    relocation_copy.seal_source_backup(source, journal_id='d' * 32)
+    record = relocation_copy.bind_copy_changes(source, (CopiedPathChange('update-state.json', contents=b'{}'),))
+    (source / RELOCATION_MARKER_NAME).unlink()
+    source.rmdir()
+    assert relocation_copy.read_relocation_record('d' * 32) == record
+
+
 def test_oversized_destination_marker_is_refused_before_reading(tmp_path, monkeypatch):
     marker = tmp_path / RELOCATION_MARKER_NAME
     with marker.open('wb') as stream:

@@ -6,7 +6,7 @@ Installation
      last backup  none yet · daecore memory backup <path>
   automatic sync  on
          compute  NVIDIA GeForce RTX 4080 · CUDA
-        disk use  7.2 GiB allocated · measured 4 days ago (stale)
+        disk use  9.2 GiB allocated · measured 4 days ago (stale)
 
 Agents
        sessions  2 connected now
@@ -22,7 +22,7 @@ Memory
      saved  982 · 24 long-term · 958 short-term
   imported  266 · Claude Code 200 · Codex 66
   · 2 runtime environments recorded — Declared versions: 0.2.0. Observed 20 Oct 10:00 (stale); see daecore status -v.
-  ▲ 5 retained artifacts recorded for review — Observed 20 Oct 10:00 (stale); see daecore status -v.
+  ▲ 6 retained artifacts recorded for review — Observed 20 Oct 10:00 (stale); see daecore status -v.
   · Workspace file updates — 2 queued · 1 in flight
 
 ✓ 0 workspaces · 1,248 usable memories · <t>

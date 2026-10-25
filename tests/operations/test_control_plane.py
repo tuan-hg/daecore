@@ -576,6 +576,26 @@ def test_offline_context_allows_recovery_artifact_lifecycle(
         context.close()
 
 
+@pytest.mark.parametrize('phase', ['verifying', 'reopening'])
+def test_verified_relocation_can_publish_host_settings_but_cannot_change_data(isolated_control, phase):
+    context = admit_operation('daecore.cli.store.relocate.apply', initiator=Initiator.CLI)
+    lease = acquire_operation_admission_lease(exclusive=True)
+    assert lease is not None
+    context.bind_admission_lease(lease)
+    try:
+        context._set_offline_phase('fenced')
+        with pytest.raises(OperationAuthorityError, match='cutover or rollback'):
+            context.require(Authority.HOST_INTEGRATION, Effect.MUTATE)
+        context._set_offline_phase(phase)
+        context.require(Authority.HOST_INTEGRATION, Effect.MUTATE)
+        with pytest.raises(OperationAuthorityError, match='cutover or rollback'):
+            context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
+        with pytest.raises(OperationAuthorityError, match='cutover or rollback'):
+            context.require(Authority.HOST_INTEGRATION, Effect.DESTROY)
+    finally:
+        context.close()
+
+
 def test_operation_scope_activates_and_invalidates_context(
     isolated_control: Path,
 ) -> None:

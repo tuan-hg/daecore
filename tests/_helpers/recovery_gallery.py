@@ -107,6 +107,22 @@ def _index_observations(home, budget):
         return tuple(observe_generation_artifacts(base, budget))
 
 
+def _relocation_observations(home, budget):
+    from daecore.daemon.relocation_copy import reserve_source_backup, seal_source_backup
+    from daecore.daemon.relocation_retirement import observe_relocation_artifacts
+
+    source = home.parent / 'previous-home'
+    source.mkdir()
+    (source / 'accepted').write_bytes(b'illustrative retained copy')
+    environment = {'DAECORE_HOME': str(home), 'LOCALAPPDATA': str(home.parent / 'local-app-data'),
+                   'XDG_STATE_HOME': str(home.parent / 'xdg-state')}
+    with patch.dict(os.environ, environment):
+        reserve_source_backup(source, home, journal_id='f' * 32, activation=None)
+        seal_source_backup(source, journal_id='f' * 32)
+        observed, _roots = observe_relocation_artifacts(budget)
+    return tuple(item for item in observed if item.owner == 'relocation')
+
+
 def recovery_gallery():
     """Current owner output shared by status, Doctor and restore previews."""
     gib = 1024**3
@@ -118,20 +134,24 @@ def recovery_gallery():
         runtimes = tuple(observe_runtime_artifacts(home, budget))
         models = _model_observations(home, budget)
         indexes = _index_observations(home, budget)
+        relocations = _relocation_observations(home, budget)
         root = home / 'recovery' / 'checkpoints'
         declared = read_managed(root, None, home=home, authenticate=False)
         authenticated = read_managed(root, MASTER_KEY, home=home)
         assert not budget.issues and not declared.issues and not authenticated.issues
 
         def display_path(path):
+            if Path(path) == home.parent / 'previous-home':
+                return DISPLAY_HOME.parent / 'daecore-previous'
             return DISPLAY_HOME / Path(path).relative_to(home)
 
         def display(item):
             path = str(display_path(item.path))
             runtime = item.owner == 'runtimes'
-            size = ArtifactSize(logical=4 * gib if runtime else gib // 4,
-                                unique=3 * gib if runtime else gib // 4,
-                                allocated=5 * gib // 2 if runtime else gib // 4,
+            ordinary = 2 * gib if item.owner == 'relocation' else gib // 4
+            size = ArtifactSize(logical=4 * gib if runtime else ordinary,
+                                unique=3 * gib if runtime else ordinary,
+                                allocated=5 * gib // 2 if runtime else ordinary,
                                 shared=2 * gib if runtime else 0, complete=True)
             verification = replace(item.verification, at=OBSERVED_AT.isoformat()) if item.verification.at else item.verification
             return replace(item, path=path, identity=path if item.identity == item.path else item.identity,
@@ -140,15 +160,16 @@ def recovery_gallery():
 
         observation = {
             'state': 'available', 'observed_at': OBSERVED_AT.isoformat(),
-            'items': [display(item).as_dict() for item in (*runtimes, *models, *indexes, *declared.artifacts)], 'issues': [],
+            'items': [display(item).as_dict() for item in (*runtimes, *models, *indexes, *relocations, *declared.artifacts)], 'issues': [],
         }
         disk = {
             'state': 'available', 'observed_at': OBSERVED_AT.isoformat(),
-            'logical_file_bytes': 41 * gib // 4, 'unique_file_bytes': 33 * gib // 4,
-            'allocated_bytes': 29 * gib // 4, 'shared_allocated_bytes': 4 * gib,
-            'categories': {'Runtimes': 6 * gib, 'Models': 3 * gib // 4, 'Recovery': 3 * gib // 4, 'Memory': gib // 4, 'Indexes': gib // 2},
+            'logical_file_bytes': 49 * gib // 4, 'unique_file_bytes': 41 * gib // 4,
+            'allocated_bytes': 37 * gib // 4, 'shared_allocated_bytes': 4 * gib,
+            'categories': {'Runtimes': 6 * gib, 'Models': 3 * gib // 4, 'Recovery': 3 * gib // 4, 'Memory': gib // 4,
+                           'Indexes': gib // 2, 'Relocation copies': 2 * gib},
             'files': 100, 'file_paths': 120, 'entries': 150, 'duration_ms': 15.0,
-            'roots': [DISPLAY_HOME.as_posix()], 'issues': [],
+            'roots': [DISPLAY_HOME.as_posix(), (DISPLAY_HOME.parent / 'daecore-previous').as_posix()], 'issues': [],
         }
         # Validate the same current contract the cache publisher enforces.
         resources = json.loads(encode_resources(disk=disk, hardware=[], artifacts=observation))

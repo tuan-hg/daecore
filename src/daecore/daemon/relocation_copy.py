@@ -26,7 +26,7 @@ from daecore.time_utils import format_time, parse_time, utc_now
 from daecore.tree_copy import CopiedPathChange
 from daecore.work import WorkArea, replace_file, sync_parent
 
-_BACKUP_SCHEMA = 1
+_BACKUP_SCHEMA = 2
 _BACKUP_KEYS = {
     'schema_version', 'retired', 'reason', 'source', 'target', 'journal_id', 'source_identity',
     'payload_sha256', 'activation', 'changes', 'external_leases', 'created_at', 'backup_hash',
@@ -34,6 +34,10 @@ _BACKUP_KEYS = {
     'retained_target',
     'runtime_fingerprint',
     'model_home_relative',
+    'external_model_home',
+    'host_changes',
+    'retirement',
+    'home_id',
 }
 
 
@@ -55,23 +59,28 @@ def _locator(record: dict) -> dict:
     return _seal(fields)
 
 
-def protected_exclusions(root: Path, *, model_home_relative: str | None) -> frozenset[str]:
-    """Process locks and mutable diagnostics are not rollback data authority."""
-    from daecore.daemon.runtime import runtime_copy_exclusions
+def _mutable_paths(model_home_relative: str | None) -> frozenset[str]:
+    """Reserved diagnostic names remain meaningful after the original home is gone."""
     from daecore.observability.event_log import DAEMON_EVENTS_FILENAME
     from daecore.observability.operation_status import COMMAND_HISTORY_FILENAME
-    from daecore.observability.rotate import rotated_log_paths
+    from daecore.observability.rotate import DEFAULT_MAX_ROLLS
     from daecore.path_lock import lock_path_for
 
     diagnostic_logs = (DAEMON_EVENTS_FILENAME, COMMAND_HISTORY_FILENAME)
-    diagnostics = {'daemon.lock', *(lock_path_for(root / name).name for name in diagnostic_logs), *(
-        path.name for name in diagnostic_logs
-        for path in rotated_log_paths(root / name)
-    )}
+    diagnostics = {'daemon.lock', *diagnostic_logs, *(lock_path_for(Path(name)).name for name in diagnostic_logs),
+                   *(f'{name}.{roll}' for name in diagnostic_logs for roll in range(1, DEFAULT_MAX_ROLLS + 1))}
     if model_home_relative is not None:
         from daecore.inference.model.cache import cache_lock_path
 
-        diagnostics.add(cache_lock_path(root=root / model_home_relative).relative_to(root).as_posix())
+        diagnostics.add(cache_lock_path(root=Path(model_home_relative)).as_posix())
+    return frozenset(diagnostics)
+
+
+def protected_exclusions(root: Path, *, model_home_relative: str | None) -> frozenset[str]:
+    """Process locks and mutable diagnostics are not rollback data authority."""
+    from daecore.daemon.runtime import runtime_copy_exclusions
+
+    diagnostics = _mutable_paths(model_home_relative)
     for name in diagnostics:
         try:
             info = (root / name).lstat()
@@ -119,22 +128,23 @@ def _save_source_backup(source: Path, record: dict, *, create: bool = False) -> 
         context = area.open(path, timeout=0)
     else:
         context = area.allocate('relocation', work_id=record['journal_id'], state='retained',
-                                reason='the relocation preimage still needs its operation', reference=str(source))
+                                reason='Relocation is awaiting verified completion.', reference=str(source))
     with context as group:
         if group.reference != str(source):
             raise RelocationStateError('relocation evidence belongs to another source')
         _publish(area.home, group.payload, contents=raw)
-    if read_source_backup(source, journal_id=record['journal_id']) != sealed:
+    if read_source_backup(source, journal_id=record['journal_id'], check_locator=False) != sealed:
         raise RelocationStateError('relocation backup did not read back')
     return sealed
 
 
-def read_source_backup(source: Path, *, journal_id: str | None = None) -> dict | None:
+def read_source_backup(source: Path, *, journal_id: str | None = None, check_locator: bool = True,
+                       read_metadata=None) -> dict | None:
     source = normalize_relocation_path(source)
     marker = source / RELOCATION_MARKER_NAME
     try:
         locator = None
-        if file_probe.path_exists(marker, follow_symlinks=False):
+        if check_locator and file_probe.path_exists(marker, follow_symlinks=False):
             with control_directory(source, trusted=True):
                 locator = json.loads(read_control_bytes(marker, max_bytes=16384))
             if not isinstance(locator, dict) or locator.get('reason') != 'relocate-backup':
@@ -154,7 +164,8 @@ def read_source_backup(source: Path, *, journal_id: str | None = None) -> dict |
         with area.open(path, timeout=0) as group:
             if group.reference is None or not relocation_paths_equal(group.reference, source):
                 raise ValueError('relocation work reference names another source')
-            raw = read_control_bytes(group.payload, max_bytes=RELOCATION_BACKUP_METADATA_MAX_BYTES)
+            reader = read_control_bytes if read_metadata is None else read_metadata
+            raw = reader(group.payload, max_bytes=RELOCATION_BACKUP_METADATA_MAX_BYTES)
         record = json.loads(raw)
         if (not isinstance(record, dict) or set(record) != _BACKUP_KEYS or type(record['schema_version']) is not int
                 or record['schema_version'] != _BACKUP_SCHEMA or record['retired'] is not True
@@ -170,6 +181,9 @@ def read_source_backup(source: Path, *, journal_id: str | None = None) -> dict |
                 or parse_time(record['created_at']) is None or _seal(record) != record
                 or not isinstance(record['external_leases'], list)
                 or not isinstance(record['changes'], list)
+                or not isinstance(record['host_changes'], list)
+                or (record['retirement'] is not None and not isinstance(record['retirement'], dict))
+                or (record['home_id'] is not None and not is_lower_hex(record['home_id'], 32))
                 or record['phase'] not in {'prepared', 'copied', 'activated', 'rolled-back'}
                 or (record['target_identity'] is not None and (
                     not isinstance(record['target_identity'], list) or len(record['target_identity']) != 2
@@ -197,15 +211,30 @@ def read_source_backup(source: Path, *, journal_id: str | None = None) -> dict |
                 raise ValueError('invalid retained target binding')
         if record['journal_id'] != journal_id or (locator is not None and locator != _locator(record)):
             raise ValueError('source locator does not match its relocation record')
+        retirement = record['retirement']
+        if retirement is not None and (
+            not is_lower_hex(retirement.get('operation'), 32) or type(retirement.get('released')) is not bool
+        ):
+            raise ValueError('relocation retirement completion is invalid')
         model = record['model_home_relative']
         if model is not None and model != '.':
             CopiedPathChange(model)  # Same normalized, confined relative-path contract.
+        external_model = record['external_model_home']
+        if model is not None:
+            if external_model is not None:
+                raise ValueError('model custody cannot be both internal and external')
+        elif (not isinstance(external_model, str) or not Path(external_model).is_absolute()
+              or Path(external_model).is_relative_to(source)
+              or external_model != str(normalize_relocation_path(Path(external_model)))):
+            raise ValueError('external model custody is invalid')
         paths = set()
+        reserved = RELOCATION_CONTROL_PATHS | _mutable_paths(model)
         for entry in record['changes']:
             if not isinstance(entry, dict) or set(entry) != {'relative_path', 'kind', 'size', 'content_sha256', 'symlink_target'}:
                 raise ValueError('invalid copied metadata postimage')
             path = CopiedPathChange(entry['relative_path']).relative_path
-            if path in paths or path in protected_exclusions(source, model_home_relative=model):
+            parts = Path(path).parts
+            if path in paths or path in reserved or (parts[0] == 'runtime' and '__pycache__' in parts):
                 raise ValueError('duplicate or reserved copied metadata path')
             paths.add(path)
             if entry['kind'] == 'file':
@@ -223,10 +252,27 @@ def read_source_backup(source: Path, *, journal_id: str | None = None) -> dict |
         raise RelocationStateError(f'relocation source backup is unreadable or unsupported: {exc}') from exc
 
 
-def reserve_source_backup(source: Path, target: Path, *, journal_id: str, activation) -> dict:
+def read_relocation_record(journal_id: str, *, read_metadata=None) -> dict | None:
+    """Read completed evidence independently of later source-path occupants."""
+    area = WorkArea(relocation_work_home())
+    path = relocation_record_path(journal_id)
+    if not file_probe.path_exists(path, follow_symlinks=False):
+        return None
+    with area.open(path, timeout=0) as group:
+        source = Path(group.reference)
+    return read_source_backup(source, journal_id=journal_id, check_locator=False, read_metadata=read_metadata)
+
+
+def record_relocation_retirement(record: dict, retirement: dict) -> dict:
+    return _save_source_backup(Path(record['source']), {**record, 'retirement': retirement})
+
+
+def reserve_source_backup(source: Path, target: Path, *, journal_id: str, activation, host_changes=()) -> dict:
     """Record the independent original files before authorizing any cutover."""
     from daecore.daemon.identity import runtime_fingerprint
     from daecore.paths import models_home
+    from daecore.security.key_material import home_identity
+    from daecore.setup.relocation import host_changes_payload
 
     source, target = normalize_relocation_path(source), normalize_relocation_path(target)
     if file_probe.path_exists(source / RELOCATION_MARKER_NAME, follow_symlinks=False):
@@ -245,6 +291,10 @@ def reserve_source_backup(source: Path, target: Path, *, journal_id: str, activa
         'retained_target': None,
         'runtime_fingerprint': runtime_fingerprint(),
         'model_home_relative': model_relative,
+        'external_model_home': str(model) if model_relative is None else None,
+        'host_changes': host_changes_payload(host_changes),
+        'retirement': None,
+        'home_id': home_identity(home=source),
     }
     raw = canonical_json_bytes(_seal(record))
     if len(raw) > RELOCATION_BACKUP_METADATA_MAX_BYTES:

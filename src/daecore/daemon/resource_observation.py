@@ -71,11 +71,6 @@ def _other_recovery(home: Path, budget: ObservationBudget):
                 retention_reason='May contain unique user data or evidence for an unresolved operation.',
                 cleanup='protected', next_action='Review ownership and recovery value before any explicit retirement.',
             )
-    from daecore.daemon.relocation_state import read_final_receipt
-
-    receipt = read_final_receipt(home)
-    if receipt is not None:
-        budget.note('Relocation receipt exists; historical external backup locations are not covered by this observation.')
 
 
 def collect_artifacts(config, home: Path, *,
@@ -107,6 +102,13 @@ def collect_artifacts(config, home: Path, *,
         for area in areas:
             yield from area.observe_artifacts(budget)
 
+    def relocations():
+        from daecore.daemon.relocation_retirement import observe_relocation_artifacts
+
+        observations, roots = observe_relocation_artifacts(budget)
+        measurement_roots.extend(roots)
+        return observations
+
     readers = (
         ('updates', updates),
         ('runtimes', lambda: observe_runtime_artifacts(home, budget, recorded_roles=runtime_roles)),
@@ -114,6 +116,7 @@ def collect_artifacts(config, home: Path, *,
         ('models', lambda: observe_model_artifacts(budget)),
         ('indexes', lambda: observe_generation_artifacts(Path(config.index_path), budget)),
         ('work', work),
+        ('relocation', relocations),
         ('recovery', lambda: _other_recovery(home, budget)),
     )
     for owner, reader in readers:

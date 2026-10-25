@@ -70,7 +70,7 @@ def test_relocation_rechecks_work_after_planning_before_creating_a_backup(
     assert not result.moved
     assert 'work' in result.detail
     assert source.exists() and not target.exists()
-    assert not list(tmp_path.glob('source.backup-*'))
+    assert not (source / 'daecore.retired.json').exists()
 
 
 def test_empty_work_bookkeeping_survives_a_home_move(tmp_path, monkeypatch, safe_local_target):

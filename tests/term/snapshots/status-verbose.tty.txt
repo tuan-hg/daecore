@@ -6,7 +6,7 @@ Installation
      last backup  none yet · daecore memory backup <path>
   automatic sync  on
          compute  NVIDIA GeForce RTX 4080 · CUDA
-        disk use  7.2 GiB allocated · measured 4 days ago (stale)
+        disk use  9.2 GiB allocated · measured 4 days ago (stale)
 
 Agents
        sessions  2 connected now
@@ -43,15 +43,17 @@ Resources
      daemon RAM  unavailable
 
 Disk use
-     total  8.2 GiB unique file bytes
-  Runtimes  6.0 GiB
-    Models  768 MiB
-  Recovery  768 MiB
-   Indexes  512 MiB
-    Memory  256 MiB
-  · file allocation                7.2 GiB
+              total  10.2 GiB unique file bytes
+           Runtimes  6.0 GiB
+  Relocation copies  2.0 GiB
+             Models  768 MiB
+           Recovery  768 MiB
+            Indexes  512 MiB
+             Memory  256 MiB
+  · file allocation                9.2 GiB
   · shared outside measured roots  4.0 GiB
-  · Measured in /state/daecore — shared files counted once
+  · Measured in /state/daecore and /state/daecore-previous
+    shared files counted once
 
 MCP tool use · all time
   total  75 calls since 27 Sep 2025 19:06
@@ -124,6 +126,15 @@ Retained artifacts
                         repair copies are retained.
     · next              Preserve these bytes until a dependable repair source is
                         established.
+  ▲ daecore-previous: relocation copy
+    supported metadata; 2.0 GiB unique file bytes; 2.0 GiB allocated
+    /state/daecore-previous
+    · retained because  Relocation is awaiting verified completion.
+    · checked           Recorded ownership; payload is rechecked only before
+                        retirement.
+    · blocked by        Relocation is awaiting verified completion.
+    · next              Automatic cleanup retries after recovery, process and
+                        launch dependencies end.
   ▲ daecore-0.2.0-previous: rollback runtime; version 0.2.0
     compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0
     GiB shared allocation

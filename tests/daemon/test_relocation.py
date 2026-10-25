@@ -430,7 +430,7 @@ def test_new_maintenance_cannot_delete_a_forged_copying_marker(
     assert events == []
     assert (source / "records.jsonl").read_text(encoding='utf-8') == '{}\n'
     assert (target / "partial.bin").read_bytes() == b'partial'
-    assert not list(tmp_path.glob('source.backup-*'))
+    assert not (source / 'daecore.retired.json').exists()
 
 
 def test_relative_target_rerun_uses_the_normalized_plan_path(
@@ -623,12 +623,11 @@ def test_fenced_relocation_moves_active_home_and_clears_barrier(
     assert result.moved is True
     assert result.daemon_stopped is False
     assert result.daemon_restarted is False
-    assert real_probe(source).rule == 'retired-marker'
-    assert result.backup == source
-    assert (source / 'operator-note.txt').read_text(encoding='utf-8') == 'preserve\n'
+    assert not source.exists()
+    assert result.cleanup == 'removed'
+    assert result.backup is None
+    assert real_probe(target).status == 'safe'
     assert (target / "operator-note.txt").read_text(encoding="utf-8") == "preserve\n"
-    assert result.backup is not None
-    assert result.backup.exists()
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None
 
@@ -790,7 +789,7 @@ def test_reopen_failure_restores_activation_and_keeps_recovery_closed(
     recovered = attempt_automatic_maintenance_recovery(restart_daemon=False)
     assert recovered.recovered, recovered.reason
     assert os.environ['DAECORE_HOME'] == str(source)
-    assert database.probe_path_safety(target).rule == 'retired-marker'
+    assert not target.exists()
     assert database.probe_path_safety(source).status == 'safe'
     assert (source / 'operator-note').read_bytes() == b'preserve'
     assert [profile.read_bytes() for profile in profiles] == before

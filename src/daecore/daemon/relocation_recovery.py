@@ -26,7 +26,7 @@ from daecore.daemon.relocation_state import (
     relocation_staging_path,
 )
 from daecore.operations.recovery_contracts import OperationRecoveryError, OperationRecoveryPlan
-from daecore.work import WorkArea, WorkResult
+from daecore.work import WorkArea
 
 JOURNAL_KIND = 'home-relocation-v2'
 OPERATION_TYPE = 'daecore.cli.store.relocate.apply'
@@ -86,14 +86,9 @@ class _HomeRelocationRecoveryAdapter:
 
     @staticmethod
     def release_verified_work(home: Path, completion):
-        path = relocation_record_path(completion.operation_journal_id)
-        if (not file_probe.path_exists(path, follow_symlinks=False)
-                and completion.selected_identity_sha256 == completion.frozen_identity_sha256
-                and not completion.recovery_lineage):
-            return ()
-        # The current retention policy preserves relocation preimages. The
-        # completion proof is durable and separate from later live-home data.
-        return (WorkResult(path, 'retained', 'relocation recovery copies remain retained'),)
+        from daecore.daemon.relocation_retirement import release_relocation_copy
+
+        return release_relocation_copy(completion)
 
     @staticmethod
     def requires_journal_recovery(
@@ -158,6 +153,7 @@ class _HomeRelocationRecoveryAdapter:
     @staticmethod
     def apply(config, plan, *, operation_context, recovery_fence=None) -> None:
         from daecore.operations.contract import Authority, Effect
+        from daecore.setup.merge.types import SetupError
 
         if operation_context.descriptor.operation_type != OPERATION_TYPE:
             raise OperationRecoveryError('relocation recovery belongs to another operation')
@@ -171,6 +167,13 @@ class _HomeRelocationRecoveryAdapter:
                 raise OperationRecoveryError('relocation recovery evidence changed after adjudication')
             os.environ['DAECORE_HOME'] = str(source)
             activation = record['activation']
+            from daecore.setup.relocation import (
+                host_changes_from_payload,
+                publish_host_path_changes,
+            )
+
+            publish_host_path_changes(host_changes_from_payload(record['host_changes']),
+                                      owner_home=relocation_work_home(), restore=True)
             if activation is not None:
                 operation_context.require(Authority.HOST_INTEGRATION, Effect.MUTATE)
                 home_activation.restore_activation(home_activation.activation_plan_from_payload(
@@ -197,7 +200,7 @@ class _HomeRelocationRecoveryAdapter:
             invalidate_path(source)
             if state['path'] is not None:
                 invalidate_path(Path(state['path']))
-        except (OSError, RuntimeError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError, SetupError) as exc:
             raise OperationRecoveryError(f'home relocation rollback could not be applied: {exc}') from exc
 
     @staticmethod

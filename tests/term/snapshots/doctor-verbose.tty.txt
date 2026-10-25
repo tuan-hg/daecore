@@ -87,6 +87,15 @@ Retained artifacts
 │                        repair copies are retained.
 │    · next              Preserve these bytes until a dependable repair source
 │                        is established.
+│  ▲ daecore-previous: relocation copy
+│    supported metadata; 2.0 GiB unique file bytes; 2.0 GiB allocated
+│    /state/daecore-previous
+│    · retained because  Relocation is awaiting verified completion.
+│    · checked           Recorded ownership; payload is rechecked only before
+│                        retirement.
+│    · blocked by        Relocation is awaiting verified completion.
+│    · next              Automatic cleanup retries after recovery, process and
+│                        launch dependencies end.
 │  ▲ daecore-0.2.0-previous: rollback runtime; version 0.2.0
 │    compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0
 │    GiB shared allocation
