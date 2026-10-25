@@ -409,7 +409,7 @@ def test_worker_arms_read_only_models_before_publication(monkeypatch) -> None:
             calls.append(("close", None))
 
     monkeypatch.setattr(
-        "daecore.inference.model.assets.enforce_read_only_model_home",
+        "daecore.inference.model.assets.enforce_read_only_model_opens",
         lambda: calls.append(("read-only", None)),
     )
 

@@ -107,7 +107,7 @@ class CmdServeLockWiringTests:
         from daecore.server import transport as srv_mod
 
         model_posture = []
-        monkeypatch.setattr(assets, 'enforce_read_only_model_home',
+        monkeypatch.setattr(assets, 'enforce_read_only_model_opens',
                             lambda: model_posture.append('read-only'))
 
         def invalid_config():
@@ -429,7 +429,7 @@ def test_the_boot_log_keeps_status_marks_without_utf8(monkeypatch, tmp_path):
     from daecore.server import transport as srv_mod
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    monkeypatch.setattr(assets, 'enforce_read_only_model_home', lambda: None)
+    monkeypatch.setattr(assets, 'enforce_read_only_model_opens', lambda: None)
 
     def invalid_config():
         raise ValueError('invalid configuration authority')

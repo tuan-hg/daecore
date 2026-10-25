@@ -526,7 +526,8 @@ def test_the_engine_serves_from_the_stamp_but_repairs_on_drift(
     assert (bundle.dir() / 'model.onnx').read_bytes() == b'graph'
 
 
-def test_read_only_home_never_writes_the_stamp(model_home, monkeypatch) -> None:
+@pytest.mark.parametrize('policy', ['home', 'serving'])
+def test_read_only_model_opens_never_write_the_stamp(model_home, monkeypatch, policy) -> None:
     import daecore.inference.model.assets as ma
 
     contents = {'model.onnx': b'graph'}
@@ -535,7 +536,10 @@ def test_read_only_home_never_writes_the_stamp(model_home, monkeypatch) -> None:
     stage_managed_bundle(bundle, quiet=True)
     (bundle.dir() / ma._VERIFIED_STAMP).unlink()
     ma._VERIFIED_MEMO.clear()
-    monkeypatch.setenv('DAECORE_MODELS_READ_ONLY', '1')
+    if policy == 'home':
+        monkeypatch.setenv('DAECORE_MODELS_READ_ONLY', '1')
+    else:
+        ma.enforce_read_only_model_opens()
     assert bundle_ready(bundle), 'verification itself must still pass'
     assert not (bundle.dir() / ma._VERIFIED_STAMP).exists()
 

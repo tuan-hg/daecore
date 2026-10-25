@@ -47,7 +47,7 @@ from daecore.inference.model.assets import (
     bundle_staging_dir,
     model_stage_lock,
     quiet_hub_progress,
-    read_only_model_home,
+    read_only_model_opens,
     stage_managed_bundle,
 )
 from daecore.inference.sequence_budget import (
@@ -741,7 +741,7 @@ def stage_reranker_tokenizer(model_id: str) -> Path | None:
     if tokenizer_artifact is None:
         return None
     dest = spec.managed_bundle().dir()
-    if read_only_model_home():
+    if read_only_model_opens():
         raise ModelAssetsReadOnly(
             f"reranker tokenizer is missing or invalid in read-only model home: {dest}"
         )

@@ -331,9 +331,9 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
     # for direct transport callers, but placing it at the owned serve boundary
     # closes the pre-bind window as well: daemon startup may open verified
     # installed models and must never download or repair them.
-    from daecore.inference.model.assets import enforce_read_only_model_home
+    from daecore.inference.model.assets import enforce_read_only_model_opens
 
-    enforce_read_only_model_home()
+    enforce_read_only_model_opens()
 
     # A crashed workspace intake may still hold the configuration authority
     # and registry apart. Serving against an ambiguous pair would make recall

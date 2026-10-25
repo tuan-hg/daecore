@@ -30,7 +30,7 @@ def test_common_boot_dispatches_housekeeping_instead_of_waiting_for_it(monkeypat
         release.wait(timeout=5.0)
 
     monkeypatch.setattr(
-        'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
+        'daecore.inference.model.assets.enforce_read_only_model_opens', lambda: None,
     )
     monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
     from daecore.inference import profile
@@ -75,7 +75,7 @@ def test_common_boot_survives_noncritical_background_thread_exhaustion(
             return []
 
     monkeypatch.setattr(
-        'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
+        'daecore.inference.model.assets.enforce_read_only_model_opens', lambda: None,
     )
     monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
     from daecore.inference import profile
@@ -175,7 +175,7 @@ def test_post_bind_service_failures_do_not_skip_independent_services(
 
 def test_boot_refuses_when_read_only_model_enforcement_cannot_arm(monkeypatch):
     monkeypatch.setattr(
-        'daecore.inference.model.assets.enforce_read_only_model_home',
+        'daecore.inference.model.assets.enforce_read_only_model_opens',
         lambda: (_ for _ in ()).throw(RuntimeError('guard unavailable')),
     )
     monkeypatch.setattr(
@@ -192,7 +192,7 @@ def test_boot_refuses_when_readiness_cannot_begin(monkeypatch):
         locked = False
 
     monkeypatch.setattr(
-        'daecore.inference.model.assets.enforce_read_only_model_home', lambda: None,
+        'daecore.inference.model.assets.enforce_read_only_model_opens', lambda: None,
     )
     monkeypatch.setattr('daecore.security.lock_state.snapshot', lambda: _LockState())
     from daecore.inference import profile

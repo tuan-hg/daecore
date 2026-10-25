@@ -35,10 +35,10 @@ def _recorded_replies(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _serving_model_posture(_daecore_env_isolation, _reset_loaded_daemon_process_state, monkeypatch):
-    from daecore.inference.model.assets import enforce_read_only_model_home
+    from daecore.inference.model.assets import enforce_read_only_model_opens
     from daecore.server.lifecycle import close_serving
 
-    enforce_read_only_model_home()
+    enforce_read_only_model_opens()
     yield
     # Finish accepted work while its model posture and injected dependencies
     # still apply, before the root fixture resets process state and paths.

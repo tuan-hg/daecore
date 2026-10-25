@@ -161,8 +161,9 @@ def test_filesystem_without_hardlinks_keeps_one_complete_bundle_per_revision(
     assert len(_pooled(models_home, hashlib.sha256(content).hexdigest())) == 1
 
 
+@pytest.mark.parametrize('serving', [False, True])
 def test_collection_keeps_current_and_rollback_leases_only(
-    models_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path, serving,
 ) -> None:
     current = _bundle("role", _REV_A, b"current")
     rollback = _bundle("role", _REV_B, b"rollback")
@@ -187,6 +188,16 @@ def test_collection_keeps_current_and_rollback_leases_only(
     old = 1_000.0
     for bundle in (current, rollback, obsolete):
         _age_tree(bundle.dir(), old)
+
+    if serving:
+        from daecore.inference.model.assets import (
+            ModelAssetsReadOnly,
+            enforce_read_only_model_opens,
+        )
+
+        enforce_read_only_model_opens()
+        with pytest.raises(ModelAssetsReadOnly):
+            stage_managed_bundle(_bundle('missing', _REV_A, b'not prepared'), quiet=True)
 
     report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=1.0)
     assert report.deleted_bundles == 1

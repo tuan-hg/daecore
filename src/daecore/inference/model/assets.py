@@ -348,25 +348,31 @@ class ModelAssetsReadOnly(RuntimeError):
     """
 
 
-_process_read_only_models = False
+_process_read_only_model_opens = False
 
 
-def enforce_read_only_model_home() -> None:
-    """Arm process-wide read-only model opens (daemon session startup)."""
-    global _process_read_only_models
-    _process_read_only_models = True
+def enforce_read_only_model_opens() -> None:
+    """Forbid serving-time preparation without disabling admitted maintenance."""
+    global _process_read_only_model_opens
+    _process_read_only_model_opens = True
 
 
-def reset_read_only_model_home_for_tests() -> None:
+def reset_read_only_model_opens_for_tests() -> None:
     """Disarm the process-wide flag. Test isolation only: an in-process test
     that drives the daemon boot path must not poison staging for every later
     test in the same worker."""
-    global _process_read_only_models
-    _process_read_only_models = False
+    global _process_read_only_model_opens
+    _process_read_only_model_opens = False
 
 
 def read_only_model_home() -> bool:
-    return _process_read_only_models or bool(envconf.get("DAECORE_MODELS_READ_ONLY"))
+    """The explicit home policy also prevents automatic artifact retirement."""
+    return bool(envconf.get("DAECORE_MODELS_READ_ONLY"))
+
+
+def read_only_model_opens() -> bool:
+    """Serving can verify prepared bytes, but only setup/update can prepare."""
+    return _process_read_only_model_opens or read_only_model_home()
 
 
 def write_bundle_sentinel(bundle: ManagedBundle) -> None:
@@ -463,7 +469,7 @@ def _stamp_payload(stamp: tuple[object, ...]) -> bytes:
 
 def _persist_verified_stamp(bundle: ManagedBundle, stamp: tuple[object, ...]) -> None:
     """Best-effort: losing the write only costs the next process one re-hash."""
-    if read_only_model_home():
+    if read_only_model_opens():
         return
     with contextlib.suppress(OSError):
         atomic_write_bytes(bundle.dir() / _VERIFIED_STAMP, _stamp_payload(stamp))
@@ -743,7 +749,7 @@ def model_stage_in_progress(dest: Path) -> bool:
     home also answers false: this runtime cannot own a stage, and an unwritable
     lock file must not read as a stage that runs forever."""
 
-    if read_only_model_home() or not bundle_staging_dir(dest).exists():
+    if read_only_model_opens() or not bundle_staging_dir(dest).exists():
         return False
     local = _thread_lock(dest)
     if not local.acquire(blocking=False):
@@ -954,7 +960,7 @@ def stage_managed_bundle(
     if _sentinel_state(bundle) == _SENTINEL_CURRENT and bundle_ready(bundle):
         # Current-format fast path, no lock and no cleanup side effect.
         return dest
-    if read_only_model_home():
+    if read_only_model_opens():
         if bundle_ready(bundle):
             return dest
         raise ModelAssetsReadOnly(
@@ -1161,10 +1167,11 @@ __all__ = [
     "model_stage_in_progress",
     "model_stage_lock",
     "ModelAssetsReadOnly",
-    "enforce_read_only_model_home",
+    "enforce_read_only_model_opens",
     "quiet_hub_download",
     "quiet_hub_progress",
     "read_only_model_home",
+    "read_only_model_opens",
     "stage_managed_bundle",
     "suppress_staging_progress",
 ]

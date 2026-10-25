@@ -114,7 +114,7 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
     # read-only model opens after removal recovery, so no serving path can download,
     # stage, or repair model artifacts; preparation belongs to setup and
     # update.
-    from daecore.inference.model.assets import enforce_read_only_model_home
+    from daecore.inference.model.assets import enforce_read_only_model_opens
     from daecore.security.lock_state import snapshot as _lock_snapshot
     # Locked startup is a content-blind diagnostic plane. Do not warm models,
     # inspect or prune query text, execute forgets, capture store drift, or
@@ -123,7 +123,7 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
     # reaches a terminal state so the attachment boundary fails clearly.
     lock_snap = _lock_snapshot()
     if lock_snap.locked:
-        enforce_read_only_model_home()
+        enforce_read_only_model_opens()
         get_context().readiness.begin(
             locked_reason=str(getattr(lock_snap, 'reason', None) or 'store locked'),
         )
@@ -154,7 +154,7 @@ def common_boot(*, start_lifecycle_services: bool = True) -> None:
             _removed, cache = reconcile_absence(config)
             if cache is not None and cache.errors:
                 stderr_note('daecore: classifier model cleanup remains incomplete; run daecore update --models --classifier remove')
-    enforce_read_only_model_home()
+    enforce_read_only_model_opens()
 
     # Establish the canonical memory plane before the daemon accepts content
     # requests. This is an admitted mutation, not a side effect of health:

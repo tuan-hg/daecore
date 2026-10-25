@@ -245,9 +245,9 @@ def _bind_session_provider(session: Any, providers: list[str]) -> None:
 def _worker_main(connection) -> None:
     sessions: dict[str, Any] = {}
     try:
-        from daecore.inference.model.assets import enforce_read_only_model_home
+        from daecore.inference.model.assets import enforce_read_only_model_opens
 
-        enforce_read_only_model_home()
+        enforce_read_only_model_opens()
         connection.send({"schema": _PROTOCOL_SCHEMA, "kind": "ready"})
         while True:
             try:

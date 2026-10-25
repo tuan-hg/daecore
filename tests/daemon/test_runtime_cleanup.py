@@ -33,7 +33,9 @@ def runtime(home, name):
     return path
 
 
-def test_intentional_runtime_retirement_releases_its_model_lease(tmp_path, monkeypatch):
+@pytest.mark.parametrize('model_policy', ['preparation', 'serving', 'read-only-home'])
+def test_intentional_runtime_retirement_releases_its_model_lease(tmp_path, monkeypatch, model_policy):
+    from daecore.inference.model.assets import enforce_read_only_model_opens
     from daecore.inference.model.cache import record_runtime_lease
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
@@ -43,10 +45,20 @@ def test_intentional_runtime_retirement_releases_its_model_lease(tmp_path, monke
     current_lease = record_runtime_lease((), runtime_path=current)
     previous_lease = record_runtime_lease((), runtime_path=previous)
 
+    if model_policy != 'preparation':
+        enforce_read_only_model_opens()
+    if model_policy == 'read-only-home':
+        monkeypatch.setenv('DAECORE_MODELS_READ_ONLY', '1')
+
     collect_runtime_artifacts(tmp_path)
 
     assert not previous.exists()
-    assert not previous_lease.exists(), 'verified retirement must not wait for an absence timer'
+    if model_policy == 'read-only-home':
+        assert previous_lease.exists()
+        assert list((tmp_path / 'work').glob(f'runtime-prune-*/payload/{previous.name}'))
+    else:
+        assert not previous_lease.exists(), 'verified retirement must not wait for an absence timer'
+        assert not list((tmp_path / 'work').glob('runtime-prune-*'))
     assert current_lease.exists()
 
 
