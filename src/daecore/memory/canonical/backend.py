@@ -271,6 +271,9 @@ class SqlcipherBackend:
                     authority=Authority.CANONICAL_STORE,
                     effect=Effect.MUTATE,
                 ):
+                    from daecore.testing.crashpoints import crashpoint
+
+                    crashpoint('memory-before-initial-schema')
                     init_encrypted_schema(conn)
             if self._mode != 'recovery-ro':
                 # These projections can wait; schema and erasure checks cannot.

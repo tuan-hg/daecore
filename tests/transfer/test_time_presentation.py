@@ -10,6 +10,7 @@ from daecore.local_zone import tzinfo_zone
 from daecore.transfer import publish
 from daecore.transfer.contracts import ChunkEntry, TransferManifest, sha256_hex
 from daecore.transfer.members import MEMBER_EVENT, MEMBER_RECORD, encode_member
+from daecore.transfer.publication import SourceClockSkewRefusal
 from daecore.transfer.wire import refusal_frame_fields
 from tests._helpers.records import make_created_event, make_record
 
@@ -28,7 +29,8 @@ def test_publication_clock_check_retains_the_instants_for_display(monkeypatch, t
     body = encode_member(MEMBER_RECORD, record.to_dict()) + encode_member(MEMBER_EVENT, event.to_dict())
     manifest = TransferManifest(
         'a' * 64, 'b' * 64, MEMORY_SCHEMA_VERSION, ENCRYPTED_SCHEMA_VERSION,
-        dict(records=1, preserved_records=1, converted_native_records=0, combined_native_duplicates=0, events=1),
+        dict(records=1, preserved_records=1, converted_native_records=0, combined_native_duplicates=0,
+             events=1, exclusion_families=0, exclusion_markers=0),
         (ChunkEntry(0, len(body), sha256_hex(body)),), sha256_hex(body),
     )
     state = SimpleNamespace(
@@ -56,7 +58,7 @@ def test_publication_clock_check_retains_the_instants_for_display(monkeypatch, t
     home = tmp_path / 'home'
     monkeypatch.setenv('DAECORE_HOME', str(home))
     config = SimpleNamespace(memory_root=home / 'memory', repo_root=tmp_path)
-    with pytest.raises(publish.SourceClockSkewRefusal) as caught:
+    with pytest.raises(SourceClockSkewRefusal) as caught:
         publish.publish_received_transfer(config, state=state, master_key=b'k' * 32)
     refusal = caught.value
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))

@@ -250,30 +250,64 @@ def prepare_surviving_successors(
     return result
 
 
+def merge_succession_proofs(routes: Collection[SuccessionEndpoint]) -> SuccessionEndpoint:
+    """Reconcile independent proofs without using a device clock as authority."""
+    choices = {route.as_proof() for route in routes}
+    if not choices or UNAVAILABLE_SUCCESSION in choices:
+        return UNAVAILABLE_SUCCESSION
+    successors = {route for route in choices if route.state == 'successor'}
+    if len(successors) > 1:
+        return UNAVAILABLE_SUCCESSION
+    return next(iter(successors or choices))
+
+
 def compose_successions(
-    routes: Mapping[str, SuccessionEndpoint], key_for: Callable[[str, str], str],
+    routes: Mapping[str, SuccessionEndpoint | tuple[SuccessionEndpoint | str, ...]],
+    key_for: Callable[[str, str], str | tuple[str, ...]],
 ) -> dict[str, SuccessionEndpoint]:
-    """Remove references to other excluded instances from durable route proofs."""
+    """Resolve exclusions together before minimizing routes or choosing agreement.
+
+    A transfer may carry several proofs for the same saved instance. Resolve
+    every alternative through the combined graph first: an old A->B and a
+    newer A->C agree when B is excluded with successor C. If B's own route is
+    conflicting or cyclic, uncertainty also reaches A.
+    """
+    dependencies = {}
+    for identity, alternatives in routes.items():
+        choices = (alternatives,) if isinstance(alternatives, SuccessionEndpoint) else alternatives
+        edges = []
+        for endpoint in choices:
+            if isinstance(endpoint, str):
+                edges.append((UNAVAILABLE_SUCCESSION, (endpoint,) if endpoint in routes else ()))
+                continue
+            endpoint = endpoint.as_proof()
+            children = ()
+            if endpoint.state == 'successor':
+                keys = key_for(endpoint.target_id, endpoint.target_incarnation_id)
+                keys = (keys,) if isinstance(keys, str) else keys
+                children = tuple(key for key in keys if key in routes)
+            edges.append((endpoint, children))
+        dependencies[identity] = edges
     resolved: dict[str, SuccessionEndpoint] = {}
+    active = set()
     for start in routes:
-        if start in resolved:
-            continue
-        path, seen = [], set()
-        current = start
-        while current not in resolved and current not in seen:
-            seen.add(current)
-            path.append(current)
-            endpoint = routes[current].as_proof()
-            if endpoint.state != 'successor':
-                break
-            successor = key_for(endpoint.target_id, endpoint.target_incarnation_id)
-            if successor not in routes:
-                break
-            current = successor
-        else:
-            endpoint = resolved.get(current, UNAVAILABLE_SUCCESSION)
-        for key in path:
-            resolved[key] = endpoint
+        pending = [(start, False)]
+        while pending:
+            identity, expanded = pending.pop()
+            if expanded:
+                active.discard(identity)
+                if identity not in resolved:
+                    resolved[identity] = merge_succession_proofs([
+                        merge_succession_proofs([resolved[child] for child in children]) if children else endpoint
+                        for endpoint, children in dependencies[identity]
+                    ])
+            elif identity not in resolved:
+                if identity in active:
+                    resolved[identity] = UNAVAILABLE_SUCCESSION
+                    continue
+                active.add(identity)
+                pending.append((identity, True))
+                pending.extend((child, False) for _endpoint, children in dependencies[identity] for child in children)
     return resolved
 
 

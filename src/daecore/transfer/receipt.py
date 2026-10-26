@@ -26,6 +26,8 @@ _IDENTITY_FIELDS = frozenset({
     'event_payloads_sha256',
     'index_memory_count',
     'index_memory_ids_sha256',
+    'exclusion_authority',
+    'accepted_exclusions',
 })
 _RECEIPT_FIELDS = frozenset({
     'schema_version',
@@ -105,6 +107,15 @@ def validate_publication_identity(value: object) -> dict[str, Any]:
         raise TransferRefusal('receipt_invalid', 'publication digest is malformed')
     if value['index_memory_ids_sha256'] != value['current_ids_sha256']:
         raise TransferRefusal('receipt_invalid', 'served index identities differ from current memory')
+    for key in ('exclusion_authority', 'accepted_exclusions'):
+        inventory = value[key]
+        if (not isinstance(inventory, dict) or set(inventory) != {'families', 'markers', 'sha256'}
+                or any(type(inventory[field]) is not int or inventory[field] < 0 for field in ('families', 'markers'))
+                or inventory['families'] > inventory['markers'] or not is_hex64(inventory['sha256'])):
+            raise TransferRefusal('receipt_invalid', 'publication exclusion inventory is invalid')
+    if any(value['accepted_exclusions'][field] > value['exclusion_authority'][field]
+           for field in ('families', 'markers')):
+        raise TransferRefusal('receipt_invalid', 'publication did not retain all accepted exclusions')
     return value
 
 

@@ -25,7 +25,7 @@ inventory entry alone does not prove that its boundary behavior has been tested.
 | Workspace registry, `workspaces.toml` | `REGISTRY_VERSION` in [workspace/registry.py](../../src/daecore/workspace/registry.py) | Validate the exact stored shape; do not infer missing workspace identity fields. |
 | Agent memory permissions, `external_imports.json` | `CONSENT_SCHEMA_VERSION` in [memory/consent.py](../../src/daecore/memory/consent.py) | Permissions describe sources on this machine. A transfer must not grant source access or rewrite this file. |
 | Agent memory source discovery, `native-discovery.json` | `DISCOVERY_SCHEMA_VERSION` in [sync/discovery.py](../../src/daecore/sync/discovery.py) | Keep discovery evidence distinct from permission to import a source. |
-| Erasure ledger, `erasure.enc` | `ERASURE_LEDGER_SCHEMA_VERSION` in [memory/canonical/erasure_ledger.py](../../src/daecore/memory/canonical/erasure_ledger.py) | Preserve both exact-record restore refusals and identity-based re-import refusals; validate before activation without changing unsupported files. |
+| Erasure ledger, `erasure.enc` | `ERASURE_LEDGER_SCHEMA_VERSION` in [memory/canonical/erasure_ledger.py](../../src/daecore/memory/canonical/erasure_ledger.py) | Preserve exact-instance restore refusals, automatic re-import refusals and transferred comparison families; validate before activation without changing unsupported files. |
 | Checkpoints | `CHECKPOINT_SCHEMA_VERSION` in [backup/checkpoint/contracts.py](../../src/daecore/backup/checkpoint/contracts.py) | Validate the complete backup contract and its recovery path, independently of the live store format. |
 
 The supported format of a file is not evidence of the format already installed.

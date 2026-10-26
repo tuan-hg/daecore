@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +59,7 @@ from daecore.transfer.members import (
     MemberValidator,
     decode_member,
     encode_member,
+    exclusion_members,
     rewrite_event_references,
     rewrite_record_references,
 )
@@ -257,6 +259,9 @@ class SourceSnapshot:
     withheld_native_records: int
     """Native records kept back because this device permanently forgot that memory."""
     native_identities: frozenset[str] = frozenset()
+    erasure_generation: int = 0
+    exclusion_inventory: dict = field(default_factory=dict)
+    source_store_present: bool = True
 
 
 def expected_publication_after_withholding(
@@ -463,9 +468,9 @@ def capture_source_snapshot(
         except StoreNotProvisionedError:
             store = None
         try:
+            admission = _source_erasure_admission(config, store, master_key)
             if store is not None:
                 _refuse_unapplied_erasure(config, store)
-                admission = _source_erasure_admission(config, store, master_key)
                 conversion = _stage_body_members(store, staging, ledger, admission)
                 # An erasure sealed while the snapshot was read would have
                 # travelled as live rows; the read is one transaction, so a
@@ -502,7 +507,8 @@ def capture_source_snapshot(
             chunks.append(entry)
             payload_hash.update(chunk_body)
 
-        for kind, data in _published_members(staging, conversion, request=request):
+        for kind, data in chain(exclusion_members(admission.exclusions),
+                                _published_members(staging, conversion, request=request)):
             # Validate the final post-rewrite/post-scrub payload before it is
             # packed. This calls the production record validator through
             # MemoryRecord.from_dict; destination validation repeats it.
@@ -529,6 +535,8 @@ def capture_source_snapshot(
                 'converted_native_records': converted,
                 'combined_native_duplicates': converted - minted,
                 'events': counts['events'],
+                'exclusion_families': len(validator.exclusion_families),
+                'exclusion_markers': len(validator.exclusion_proofs),
             },
             chunks=tuple(chunks),
             payload_sha256=payload_hash.hexdigest(),
@@ -546,6 +554,9 @@ def capture_source_snapshot(
             withheld_native_records=conversion.withheld_native_records,
             native_identities=frozenset(target_id for target_id, native in conversion.natives.items()
                                         if not native.owned_canonical and target_id not in conversion.withheld),
+            erasure_generation=admission.generation,
+            exclusion_inventory=admission.exclusions.inventory(),
+            source_store_present=store is not None,
         )
     except BaseException as exc:
         # The caller owns the scratch lifetime; this function owns only its
@@ -619,7 +630,7 @@ def erasure_guard(config: Any, snapshot: SourceSnapshot, *, master_key: bytes) -
     """
     from daecore.memory.forget import erasure_ledger_stamp
 
-    proven = None
+    proven = object()
 
     def check() -> None:
         nonlocal proven
@@ -649,20 +660,22 @@ def refuse_erasure_after_snapshot(
     try:
         store = MemoryStore(config, create=False, recovery_ro=True)
     except StoreNotProvisionedError as exc:
-        raise TransferRefusal(
-            'source_state_inconsistent',
-            'the source store disappeared after its snapshot was prepared',
-            repair=REPAIR_DOCTOR,
-        ) from exc
+        if snapshot.source_store_present:
+            raise TransferRefusal(
+                'source_state_inconsistent',
+                'the source store disappeared after its snapshot was prepared',
+                repair=REPAIR_DOCTOR,
+            ) from exc
+        store = None
     try:
-        floor = store.backend.erasure_generation_floor()
+        floor = store.backend.erasure_generation_floor() if store is not None else snapshot.erasure_generation
         admission = _source_erasure_admission(config, store, master_key)
         refused = [
             record_id
             for record_id, incarnation_id in snapshot.incarnations.items()
             if admission.is_refused(record_id, incarnation_id)
         ]
-        if (refused or admission.generation > floor
+        if (refused or admission.generation > floor or admission.generation != snapshot.erasure_generation
                 or any(admission.is_identity_refused(identity) for identity in snapshot.native_identities)):
             raise TransferRefusal(
                 'source_erasure_pending',
@@ -671,7 +684,8 @@ def refuse_erasure_after_snapshot(
                 repair=REPAIR_FORGET_STATUS,
             )
     finally:
-        store.close()
+        if store is not None:
+            store.close()
 
 
 def _source_erasure_admission(config: Any, store: Any, master_key: bytes) -> Any:
@@ -685,7 +699,7 @@ def _source_erasure_admission(config: Any, store: Any, master_key: bytes) -> Any
     try:
         return erasure_admission(
             daecore_home_for(config),
-            generation_floor=store.backend.erasure_generation_floor(),
+            generation_floor=store.backend.erasure_generation_floor() if store is not None else 0,
             master_key=master_key,
         )
     except ErasureAuthorityError as exc:

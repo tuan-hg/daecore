@@ -16,12 +16,19 @@ Every execution also advances one installation-wide generation. The canonical
 store records the greatest generation it has applied; an older ledger cannot
 masquerade as current merely because it happens to contain the same number of
 distinct fingerprints.
+
+Explicit transfers retain comparison families for historical keyed markers.
+New exact-instance markers also retain portable commitments. Opaque dependency
+bindings preserve route uncertainty across later transfers without keeping an
+erased intermediate's raw identity or incarnation.
 """
 from __future__ import annotations
 
-import hmac
+import json
 import re
+from collections import Counter
 from collections.abc import Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import lru_cache
@@ -30,12 +37,17 @@ from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text, file_probe
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
+from daecore.memory.records.exclusion_identity import (
+    comparison_family_id,
+    instance_commitment,
+    legacy_identity_fingerprint,
+    legacy_instance_fingerprint,
+)
+from daecore.memory.records.exclusions import ExclusionBinding, ExclusionProof, Exclusions
 from daecore.memory.records.schema import format_time
 from daecore.memory.records.succession import (
     UNAVAILABLE_SUCCESSION,
     SuccessionEndpoint,
-    compose_successions,
-    reconcile_successions,
 )
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
@@ -46,7 +58,7 @@ from daecore.time_utils import parse_time
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryRecord
 
-ERASURE_LEDGER_SCHEMA_VERSION = 5
+ERASURE_LEDGER_SCHEMA_VERSION = 6
 ERASURE_LEDGER_FILENAME = 'erasure.enc'
 ERASURE_GENERATION_FLOOR_META_KEY = 'erasure_generation_floor'
 ERASURE_REQUEST_ID_PATTERN = re.compile(r'fg_[0-9a-f]{32}')
@@ -61,8 +73,6 @@ FORGET_DELAY = timedelta(hours=24)
 # still mints an admissible new incarnation. Keeping the kind in the checked
 # row contract lets validation prove that an identity marker never stands in
 # for the exact-incarnation marker every approved target must seal.
-_FINGERPRINT_DOMAIN = b'daecore-owned-erasure-incarnation-v1:'
-_IDENTITY_DOMAIN = b'daecore-owned-erasure-identity-v1:'
 _MARKER_INCARNATION = 'incarnation'
 _MARKER_IDENTITY = 'identity'
 _REQUEST_STATUSES = frozenset({'pending', 'undone', 'executing', 'completed'})
@@ -81,6 +91,7 @@ CREATE TABLE erasure_requests (
         AND substr(request_id, 1, 3) = 'fg_'
         AND substr(request_id, 4) NOT GLOB '*[^0-9a-f]*'
     ),
+    comparison_family_id TEXT NOT NULL REFERENCES erasure_comparison_families(family_id),
     scope_kind                TEXT NOT NULL CHECK (
         scope_kind IN ('record', 'workspace', 'filter', 'all')
     ),
@@ -145,6 +156,10 @@ CREATE TABLE erasure_markers (
         length(fingerprint) = 64
         AND fingerprint NOT GLOB '*[^0-9a-f]*'
     ),
+    comparison_family_id TEXT NOT NULL REFERENCES erasure_comparison_families(family_id),
+    instance_commitment TEXT CHECK (instance_commitment IS NULL OR (
+        length(instance_commitment) = 64 AND instance_commitment NOT GLOB '*[^0-9a-f]*'
+    )),
     marker_kind   TEXT NOT NULL CHECK (
         marker_kind IN ('incarnation', 'identity')
     ),
@@ -158,13 +173,23 @@ CREATE TABLE erasure_markers (
 )
 """
 
+_FAMILIES_DDL = """
+CREATE TABLE erasure_comparison_families (
+    family_id TEXT PRIMARY KEY CHECK (
+        length(family_id) = 64 AND family_id NOT GLOB '*[^0-9a-f]*'
+    ),
+    comparison_key BLOB NOT NULL CHECK (typeof(comparison_key) = 'blob' AND length(comparison_key) = 32)
+)
+"""
+
 _SUCCESSIONS_DDL = """
 CREATE TABLE erasure_successions (
     fingerprint TEXT PRIMARY KEY REFERENCES erasure_markers(fingerprint),
-    state TEXT NOT NULL CHECK (state IN ('successor', 'terminal', 'unavailable')),
+    state TEXT NOT NULL CHECK (state IN ('successor', 'terminal', 'unavailable', 'derived')),
     target_id TEXT,
     target_incarnation_id TEXT,
     generation INTEGER NOT NULL CHECK (generation > 0),
+    dependencies TEXT NOT NULL,
     CHECK ((state = 'successor' AND target_id IS NOT NULL AND target_incarnation_id IS NOT NULL)
         OR (state != 'successor' AND target_id IS NULL AND target_incarnation_id IS NULL))
 )
@@ -189,6 +214,7 @@ _TABLE_DDL = {
     'erasure_meta': _META_DDL,
     'erasure_requests': _REQUESTS_DDL,
     'erasure_request_items': _ITEMS_DDL,
+    'erasure_comparison_families': _FAMILIES_DDL,
     'erasure_markers': _MARKERS_DDL,
     'erasure_successions': _SUCCESSIONS_DDL,
 }
@@ -321,32 +347,11 @@ def marker_fingerprint(
     record_id: str,
     incarnation_id: str,
 ) -> str:
-    reference = require_canonical_kind(
-        record_id,
-        EvidenceKind.MEMORY,
-        operation='permanent erasure',
-    )
-    if re.fullmatch(r'[0-9a-f]{64}', incarnation_id) is None:
-        raise ValueError(
-            'erasure marker incarnation must be 64 lowercase hex characters'
-        )
-    framed = (
-        _FINGERPRINT_DOMAIN
-        + reference.text.encode('ascii')
-        + b':'
-        + incarnation_id.encode('ascii')
-    )
-    return hmac.new(_fingerprint_key(master_key), framed, 'sha256').hexdigest()
+    return legacy_instance_fingerprint(_fingerprint_key(master_key), record_id, incarnation_id)
 
 
 def identity_fingerprint(master_key: bytes, record_id: str) -> str:
-    reference = require_canonical_kind(
-        record_id,
-        EvidenceKind.MEMORY,
-        operation='permanent erasure',
-    )
-    framed = _IDENTITY_DOMAIN + reference.text.encode('ascii')
-    return hmac.new(_fingerprint_key(master_key), framed, 'sha256').hexdigest()
+    return legacy_identity_fingerprint(_fingerprint_key(master_key), record_id)
 
 
 def _strict_time(value: Any, *, field: str) -> datetime:
@@ -365,6 +370,50 @@ def _strict_time(value: Any, *, field: str) -> datetime:
             f'the erasure ledger has a timezone-naive {field} timestamp'
         )
     return parsed
+
+
+def _read_exclusions(conn) -> Exclusions:
+    if conn is None:
+        return Exclusions({}, ())
+    families = {str(row[0]): bytes(row[1]) for row in conn.execute(
+        'SELECT family_id, comparison_key FROM erasure_comparison_families f '
+        'WHERE EXISTS (SELECT 1 FROM erasure_markers m WHERE m.comparison_family_id=f.family_id)',
+    )}
+    proofs = []
+    for row in conn.execute(
+        'SELECT m.fingerprint,m.comparison_family_id,m.marker_kind,m.request_id,m.committed_at,m.instance_commitment,'
+        'r.state,r.target_id,r.target_incarnation_id,r.dependencies FROM erasure_markers m '
+        'LEFT JOIN erasure_successions r ON r.fingerprint=m.fingerprint',
+    ):
+        endpoint = SuccessionEndpoint(row[6], row[7], row[8]) if row[6] not in {None, 'derived'} else None
+        bindings = json.loads(row[9]) if row[9] is not None else []
+        if not isinstance(bindings, list):
+            raise ValueError('invalid exclusion dependency set')
+        proofs.append(ExclusionProof(str(row[0]), str(row[1]), str(row[2]), str(row[3]), str(row[4]),
+                                     endpoint, row[5], tuple(ExclusionBinding.from_dict(item) for item in bindings)))
+    return Exclusions(families, proofs)
+
+
+def _validate_request_markers(requests, marker_facts):
+    """A decision is owned by its comparison family, not by a global request ID."""
+    counts = Counter(marker_facts)
+    generations = {}
+    for family, request_id, generation, _kind in counts:
+        generations.setdefault((family, request_id), set()).add(generation)
+    for request, family in requests:
+        key = family, request.request_id
+        if request.status in {'executing', 'completed'}:
+            generation = int(request.generation or 0)
+            if counts[(*key, generation, _MARKER_INCARNATION)] != request.record_count:
+                raise ErasureAuthorityError(
+                    f'forget request {request.request_id} does not own one exact-incarnation marker per approved target'
+                )
+            if not 0 <= counts[(*key, generation, _MARKER_IDENTITY)] <= request.record_count:
+                raise ErasureAuthorityError(f'forget request {request.request_id} owns an invalid number of identity markers')
+            if generations.get(key, set()) - {generation}:
+                raise ErasureAuthorityError(f'forget request {request.request_id} owns markers at another generation')
+        elif key in generations:
+            raise ErasureAuthorityError(f'non-executing forget request {request.request_id} owns permanent markers')
 
 
 class ErasureAuthority:
@@ -463,6 +512,9 @@ class ErasureAuthority:
                 ErasureAuthority._validate(conn)
                 conn.commit()
                 return
+            from daecore.testing.crashpoints import crashpoint
+
+            crashpoint('erasure-before-initial-schema')
             for ddl in _TABLE_DDL.values():
                 conn.execute(ddl)
             for ddl in _INDEX_DDL:
@@ -475,6 +527,7 @@ class ErasureAuthority:
                     ('marker_count', '0'),
                     ('incarnation_marker_count', '0'),
                     ('identity_marker_count', '0'),
+                    ('comparison_family_count', '0'),
                 ),
             )
             ErasureAuthority._validate(conn)
@@ -493,7 +546,7 @@ class ErasureAuthority:
         indexes = {str(row[1]) for row in objects if row[0] == 'index'}
         triggers = {str(row[1]) for row in objects if row[0] == 'trigger'}
         views = {str(row[1]) for row in objects if row[0] == 'view'}
-        if set(tables) != set(_TABLE_DDL):
+        if 'erasure_meta' not in tables:
             raise ErasureAuthorityError(
                 'the erasure ledger table inventory does not match the current '
                 'contract'
@@ -523,6 +576,8 @@ class ErasureAuthority:
                 'build; continue with the runtime that owns this ledger and '
                 'do not delete or edit it. The ledger was left unchanged.'
             )
+        if set(tables) != set(_TABLE_DDL):
+            raise ErasureAuthorityError('the erasure ledger table inventory does not match the current contract')
         if indexes != _INDEX_NAMES:
             raise ErasureAuthorityError(
                 'the erasure ledger index inventory does not match the current '
@@ -553,6 +608,7 @@ class ErasureAuthority:
             'marker_count',
             'incarnation_marker_count',
             'identity_marker_count',
+            'comparison_family_count',
         }:
             raise ErasureAuthorityError(
                 'the erasure ledger metadata inventory is incomplete or unknown'
@@ -567,6 +623,7 @@ class ErasureAuthority:
             declared_count = int(meta['marker_count'])
             declared_incarnations = int(meta['incarnation_marker_count'])
             declared_identities = int(meta['identity_marker_count'])
+            declared_families = int(meta['comparison_family_count'])
         except ValueError as exc:
             raise ErasureAuthorityError(
                 'the erasure ledger generation metadata is malformed'
@@ -578,6 +635,7 @@ class ErasureAuthority:
                 declared_count,
                 declared_incarnations,
                 declared_identities,
+                declared_families,
             )
         ):
             raise ErasureAuthorityError(
@@ -591,6 +649,18 @@ class ErasureAuthority:
                 'the erasure ledger marker count does not match its sealed '
                 'high-water value'
             )
+        families = {str(row[0]): bytes(row[1]) for row in conn.execute(
+            'SELECT family_id, comparison_key FROM erasure_comparison_families',
+        )}
+        if len(families) != declared_families or any(
+            identity != comparison_family_id(key) for identity, key in families.items()
+        ):
+            raise ErasureAuthorityError('the exclusion comparison families do not match their sealed inventory')
+        referenced_families = {str(row[0]) for row in conn.execute(
+            'SELECT comparison_family_id FROM erasure_markers UNION SELECT comparison_family_id FROM erasure_requests',
+        )}
+        if referenced_families != families.keys():
+            raise ErasureAuthorityError('exclusion markers and comparison families do not match')
         actual_by_kind = {
             str(row[0]): int(row[1])
             for row in conn.execute(
@@ -640,16 +710,15 @@ class ErasureAuthority:
                 'GROUP BY request_id'
             )
         }
-        marker_counts = {
-            (str(row[0]), int(row[1]), str(row[2])): int(row[3])
-            for row in conn.execute(
-                'SELECT request_id, generation, marker_kind, COUNT(*) '
-                'FROM erasure_markers GROUP BY request_id, generation, marker_kind'
-            )
-        }
-        marker_generations: dict[str, set[int]] = {}
-        for request_id, marker_generation, _marker_kind in marker_counts:
-            marker_generations.setdefault(request_id, set()).add(marker_generation)
+        request_families = {str(row[0]): str(row[1]) for row in conn.execute(
+            'SELECT request_id, comparison_family_id FROM erasure_requests',
+        )}
+        _validate_request_markers(
+            ((request, request_families[request.request_id]) for request in requests.values()),
+            ((str(row[0]), str(row[1]), int(row[2]), str(row[3])) for row in conn.execute(
+                'SELECT comparison_family_id,request_id,generation,marker_kind FROM erasure_markers',
+            )),
+        )
         for request in requests.values():
             items = item_counts.get(request.request_id, 0)
             if request.status in {'pending', 'executing'}:
@@ -663,36 +732,6 @@ class ErasureAuthority:
                     f'closed forget request {request.request_id} still carries '
                     'raw target identities'
                 )
-            if request.status in {'executing', 'completed'}:
-                marker_generation = int(request.generation or 0)
-                incarnation_count = marker_counts.get(
-                    (request.request_id, marker_generation, _MARKER_INCARNATION),
-                    0,
-                )
-                identity_count = marker_counts.get(
-                    (request.request_id, marker_generation, _MARKER_IDENTITY),
-                    0,
-                )
-                if incarnation_count != request.record_count:
-                    raise ErasureAuthorityError(
-                        f'forget request {request.request_id} does not own one '
-                        'exact-incarnation marker per approved target'
-                    )
-                if not 0 <= identity_count <= request.record_count:
-                    raise ErasureAuthorityError(
-                        f'forget request {request.request_id} owns an invalid '
-                        'number of identity markers'
-                    )
-                if marker_generations.get(request.request_id, set()) - {marker_generation}:
-                    raise ErasureAuthorityError(
-                        f'forget request {request.request_id} owns markers at '
-                        'another generation'
-                    )
-            elif request.request_id in marker_generations:
-                raise ErasureAuthorityError(
-                    f'non-executing forget request {request.request_id} owns '
-                    'permanent markers'
-                )
         routes = conn.execute(
             'SELECT r.state, r.target_id, r.target_incarnation_id, r.generation, m.marker_kind, m.generation '
             'FROM erasure_successions r LEFT JOIN erasure_markers m ON m.fingerprint=r.fingerprint',
@@ -701,7 +740,8 @@ class ErasureAuthority:
             raise ErasureAuthorityError('permanent erasure is missing its surviving succession proof')
         for state, target_id, incarnation, route_generation, kind, marker_generation in routes:
             try:
-                SuccessionEndpoint(state, target_id, incarnation)
+                if state != 'derived':
+                    SuccessionEndpoint(state, target_id, incarnation)
             except (TypeError, ValueError) as exc:
                 raise ErasureAuthorityError('a permanent succession proof is invalid') from exc
             if kind != _MARKER_INCARNATION or not marker_generation <= route_generation <= generation:
@@ -710,6 +750,12 @@ class ErasureAuthority:
             'SELECT committed_at FROM erasure_markers'
         ):
             _strict_time(row[0], field='marker committed_at')
+        try:
+            exclusions = _read_exclusions(conn)
+            if exclusions.proofs != exclusions.normalized().proofs:
+                raise ValueError('an erased raw route has not been minimized')
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ErasureAuthorityError('the retained exclusion dependencies are invalid') from exc
         require_database_integrity(conn)
 
     def close(self) -> None:
@@ -765,52 +811,122 @@ class ErasureAuthority:
             )
         }
 
-    def _read_successions(self) -> dict[str, SuccessionEndpoint]:
+    def exclusions(self) -> Exclusions:
+        """Read the same comparison contract used by transfer and restore."""
+        try:
+            return _read_exclusions(self._conn)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ErasureAuthorityError('the exclusion comparison proofs are invalid') from exc
+
+    def preview_exclusions(self, incoming: Exclusions) -> Exclusions:
+        """Check the same full authority candidate that the writer will admit."""
+        with read_snapshot(self._conn) if self._conn is not None else nullcontext():
+            combined = self.exclusions().union(incoming)
+            used = {proof.family_id for proof in combined.proofs.values()}
+            if used != combined.families.keys():
+                raise ErasureAuthorityError('a transferred comparison family has no exclusion proofs')
+            if self._conn is not None:
+                generations = self.markers()
+                next_generation = self.generation() + 1
+                _validate_request_markers(
+                    ((_request_from_row(row), str(row['comparison_family_id']))
+                     for row in self._conn.execute('SELECT * FROM erasure_requests')),
+                    ((proof.family_id, proof.request_id, generations.get(key, next_generation), proof.kind)
+                     for key, proof in combined.proofs.items()),
+                )
+            return combined
+
+    def import_exclusions(self, incoming: Exclusions) -> int:
+        """Seal an authenticated transfer's checked union before publishing memory.
+
+        This is irreversible authority admission, not a rollbackable payload
+        write. The caller must first validate the complete candidate transfer.
+        """
+        require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
         if self._conn is None:
-            return {}
-        return {
-            str(row[0]): SuccessionEndpoint(row[1], row[2], row[3])
-            for row in self._conn.execute(
-                'SELECT fingerprint, state, target_id, target_incarnation_id FROM erasure_successions',
+            raise ErasureAuthorityError('the erasure ledger is not open for writing')
+        self._conn.execute('BEGIN IMMEDIATE')
+        try:
+            prior = self.exclusions()
+            combined = self.preview_exclusions(incoming)
+            used = {proof.family_id for proof in combined.proofs.values()}
+            if used != combined.families.keys():
+                raise ErasureAuthorityError('a transferred comparison family has no exclusion proofs')
+            if combined.proofs == prior.proofs:
+                generation = self.generation()
+                self._conn.rollback()
+                return generation
+            generation = self.generation() + 1
+            self._conn.executemany(
+                'INSERT OR IGNORE INTO erasure_comparison_families(family_id,comparison_key) VALUES (?,?)',
+                sorted(combined.families.items()),
             )
-        }
+            for identity, proof in combined.proofs.items():
+                if proof == prior.proofs.get(identity):
+                    continue
+                self._conn.execute(
+                    'INSERT OR IGNORE INTO erasure_markers('
+                    'fingerprint,comparison_family_id,marker_kind,generation,committed_at,request_id) VALUES (?,?,?,?,?,?)',
+                    (identity, proof.family_id, proof.kind, generation, proof.committed_at, proof.request_id),
+                )
+                if proof.kind == _MARKER_INCARNATION:
+                    self._store_route_proof(proof, generation=generation)
+            family_count = int(self._conn.execute('SELECT COUNT(*) FROM erasure_comparison_families').fetchone()[0])
+            counts = {'generation': generation, 'comparison_family_count': family_count,
+                      'marker_count': len(combined.proofs),
+                      'incarnation_marker_count': sum(p.kind == 'incarnation' for p in combined.proofs.values()),
+                      'identity_marker_count': sum(p.kind == 'identity' for p in combined.proofs.values())}
+            self._conn.executemany('UPDATE erasure_meta SET value=? WHERE key=?',
+                                   [(str(value), key) for key, value in counts.items()])
+            self._validate(self._conn)
+            self._conn.commit()
+            return generation
+        except BaseException:
+            self._conn.rollback()
+            raise
 
     def succession_routes(self) -> dict[str, SuccessionEndpoint]:
-        routes = self._read_successions()
-        if routes != compose_successions(routes, lambda identity, incarnation: marker_fingerprint(
-            self._master_key, identity, incarnation,
-        )):
-            raise ErasureAuthorityError('surviving succession still references an excluded instance')
-        return routes
+        proofs = self.exclusions()
+        if proofs.proofs != proofs.normalized().proofs:
+            raise ErasureAuthorityError('surviving succession still references an excluded raw instance')
+        return proofs.composed_routes()
 
     def successions_for(self, targets: Iterable[ErasureTarget]) -> dict[str, SuccessionEndpoint]:
-        routes = self.succession_routes()
-        return {target.record_id: routes[key] for target in targets
-                if (key := marker_fingerprint(self._master_key, target.record_id, target.incarnation_id)) in routes}
+        return self.exclusions().successions_for({target.record_id: target.incarnation_id for target in targets})
+
+    def _store_route_proof(self, proof, *, generation):
+        endpoint = proof.succession
+        self._conn.execute(
+            'UPDATE erasure_markers SET instance_commitment=? WHERE fingerprint=?',
+            (proof.instance, proof.fingerprint),
+        )
+        self._conn.execute(
+            'INSERT INTO erasure_successions(fingerprint,state,target_id,target_incarnation_id,generation,dependencies) '
+            'VALUES (?,?,?,?,?,?) ON CONFLICT(fingerprint) DO UPDATE SET state=excluded.state,'
+            'target_id=excluded.target_id,target_incarnation_id=excluded.target_incarnation_id,'
+            'generation=excluded.generation,dependencies=excluded.dependencies',
+            (proof.fingerprint, endpoint.state if endpoint else 'derived', endpoint.target_id if endpoint else None,
+             endpoint.target_incarnation_id if endpoint else None, generation,
+             json.dumps([binding.to_dict() for binding in proof.dependencies], sort_keys=True, separators=(',', ':'))),
+        )
 
     def _write_successions(self, targets, successions, *, generation):
         for target in targets:
             endpoint = successions.get(target.record_id, UNAVAILABLE_SUCCESSION).as_proof()
             self._conn.execute(
-                'INSERT INTO erasure_successions(fingerprint,state,target_id,target_incarnation_id,generation) '
-                'VALUES (?,?,?,?,?)',
+                'INSERT INTO erasure_successions(fingerprint,state,target_id,target_incarnation_id,generation,dependencies) '
+                'VALUES (?,?,?,?,?,?)',
                 (marker_fingerprint(self._master_key, target.record_id, target.incarnation_id),
-                 endpoint.state, endpoint.target_id, endpoint.target_incarnation_id, generation),
+                 endpoint.state, endpoint.target_id, endpoint.target_incarnation_id, generation, '[]'),
             )
         self._compose_successions(generation=generation)
 
     def _compose_successions(self, *, generation):
-        routes = self._read_successions()
-        composed = compose_successions(routes, lambda identity, incarnation: marker_fingerprint(
-            self._master_key, identity, incarnation,
-        ))
-        for fingerprint, endpoint in composed.items():
-            if endpoint != routes[fingerprint]:
-                self._conn.execute(
-                    'UPDATE erasure_successions SET state=?,target_id=?,target_incarnation_id=?,generation=? '
-                    'WHERE fingerprint=?',
-                    (endpoint.state, endpoint.target_id, endpoint.target_incarnation_id, generation, fingerprint),
-                )
+        prior = self.exclusions()
+        normalized = prior.normalized()
+        for key, proof in normalized.proofs.items():
+            if proof != prior.proofs[key]:
+                self._store_route_proof(proof, generation=generation)
 
     def permission_for(
         self, targets: Iterable[ErasureTarget], observed: dict[str, SuccessionEndpoint],
@@ -821,49 +937,29 @@ class ErasureAuthority:
         targets = tuple(targets)
         referenced_instances = tuple(referenced_instances)
 
-        def permission(generation, merged):
-            proofs = self.succession_routes()
-            excluded = tuple((instance, proofs[key]) for instance in referenced_instances
-                             if (key := marker_fingerprint(self._master_key, *instance)) in proofs)
-            return ErasurePermission(generation, tuple(merged.items()), excluded)
-
         self._conn.execute('BEGIN IMMEDIATE')
         try:
-            # An older view may still point through another excluded instance.
-            # Resolve that endpoint before treating it as a competing route.
-            routes = self.succession_routes()
-            inputs = {f'observed:{identity}': endpoint for identity, endpoint in observed.items()}
-            composed = compose_successions({**routes, **inputs}, lambda identity, incarnation: marker_fingerprint(
-                self._master_key, identity, incarnation,
-            ))
-            observed = {identity: composed[f'observed:{identity}'] for identity in observed}
-            retained = self.successions_for(targets)
-            merged = reconcile_successions(observed, retained)
-            changes = {marker_fingerprint(self._master_key, target.record_id, target.incarnation_id): merged[target.record_id]
-                       for target in targets if target.record_id in merged and target.record_id in retained
-                       and retained[target.record_id].state == 'terminal'
-                       and merged[target.record_id].state == 'successor'}
+            self.succession_routes()
+            prior = self.exclusions()
+            updated, merged = prior.extend_successions(
+                {target.record_id: target.incarnation_id for target in targets}, observed,
+            )
             generation = self.generation()
-            if not changes:
-                admitted = permission(generation, merged)
-                self._conn.rollback()
-                return admitted
-            generation += 1
-            for fingerprint, endpoint in changes.items():
-                self._conn.execute(
-                    'UPDATE erasure_successions SET state=?,target_id=?,target_incarnation_id=?,generation=? '
-                    'WHERE fingerprint=?',
-                    (endpoint.state, endpoint.target_id, endpoint.target_incarnation_id, generation, fingerprint),
-                )
-            self._compose_successions(generation=generation)
-            self._conn.execute("UPDATE erasure_meta SET value=? WHERE key='generation'", (str(generation),))
-            merged = reconcile_successions(observed, self.successions_for(targets))
-            admitted = permission(generation, merged)
+            changed = {identity: proof for identity, proof in updated.proofs.items()
+                       if proof != prior.proofs[identity]}
+            if changed:
+                generation += 1
+                for proof in changed.values():
+                    self._store_route_proof(proof, generation=generation)
+                self._conn.execute("UPDATE erasure_meta SET value=? WHERE key='generation'", (str(generation),))
+            excluded = tuple((instance, endpoint) for instance in referenced_instances
+                             for endpoint in updated.successions_for({instance[0]: instance[1]}).values())
+            admitted = ErasurePermission(generation, tuple(merged.items()), excluded)
             self._conn.commit()
+            return admitted
         except BaseException:
             self._conn.rollback()
             raise
-        return admitted
 
     def requests(self, *, include_closed: bool = False) -> list[ErasureRequest]:
         if self._conn is None:
@@ -933,6 +1029,19 @@ class ErasureAuthority:
                     f'approved target {overlapping[0]}'
                 )
 
+    def _ensure_local_family(self):
+        comparison_key = _fingerprint_key(self._master_key)
+        family = comparison_family_id(comparison_key)
+        self._conn.execute(
+            'INSERT OR IGNORE INTO erasure_comparison_families(family_id,comparison_key) VALUES (?,?)',
+            (family, comparison_key),
+        )
+        self._conn.execute(
+            "UPDATE erasure_meta SET value=(SELECT COUNT(*) FROM erasure_comparison_families) "
+            "WHERE key='comparison_family_count'",
+        )
+        return family
+
     def create_request(
         self,
         request: ErasureRequest,
@@ -957,13 +1066,14 @@ class ErasureAuthority:
                     f'forget request id collision: {request.request_id}'
                 )
             self.require_available(ordered)
+            family = self._ensure_local_family()
             self._conn.execute(
                 'INSERT INTO erasure_requests('
                 'request_id, scope_kind, scope_label, record_count, direct_match_count, shared_origin_count, '
                 'quarantined_count, unattributable_held_count, status, '
                 'created_at, execute_after, started_at, completed_at, undone_at, '
-                'generation, last_error) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                _request_row(request),
+                'generation, last_error, comparison_family_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                (*_request_row(request), family),
             )
             self._conn.executemany(
                 'INSERT INTO erasure_request_items('
@@ -1061,6 +1171,7 @@ class ErasureAuthority:
         self._conn.execute('BEGIN IMMEDIATE')
         try:
             generation = int(self._meta_value('generation')) + 1
+            family = self._ensure_local_family()
             cursor = self._conn.execute(
                 "UPDATE erasure_requests SET status = 'executing', "
                 "started_at = ?, generation = ?, last_error = NULL "
@@ -1076,8 +1187,8 @@ class ErasureAuthority:
             for target in targets:
                 cursor = self._conn.execute(
                     'INSERT OR IGNORE INTO erasure_markers('
-                    'fingerprint, marker_kind, generation, committed_at, request_id) '
-                    'VALUES (?, ?, ?, ?, ?)',
+                    'fingerprint, marker_kind, generation, committed_at, request_id, comparison_family_id, instance_commitment) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?)',
                     (
                         marker_fingerprint(
                             self._master_key,
@@ -1088,6 +1199,8 @@ class ErasureAuthority:
                         generation,
                         format_time(at),
                         request_id,
+                        family,
+                        instance_commitment(target.record_id, target.incarnation_id),
                     ),
                 )
                 inserted += max(0, cursor.rowcount)
@@ -1095,14 +1208,15 @@ class ErasureAuthority:
                 # content again at a later incarnation seals nothing new.
                 cursor = self._conn.execute(
                     'INSERT OR IGNORE INTO erasure_markers('
-                    'fingerprint, marker_kind, generation, committed_at, request_id) '
-                    'VALUES (?, ?, ?, ?, ?)',
+                    'fingerprint, marker_kind, generation, committed_at, request_id, comparison_family_id) '
+                    'VALUES (?, ?, ?, ?, ?, ?)',
                     (
                         identity_fingerprint(self._master_key, target.record_id),
                         _MARKER_IDENTITY,
                         generation,
                         format_time(at),
                         request_id,
+                        family,
                     ),
                 )
                 identities += max(0, cursor.rowcount)
@@ -1130,6 +1244,10 @@ class ErasureAuthority:
                 "UPDATE erasure_meta SET value = CAST(value AS INTEGER) + ? "
                 "WHERE key = 'identity_marker_count'",
                 (identities,),
+            )
+            self._conn.execute(
+                "UPDATE erasure_meta SET value=(SELECT COUNT(*) FROM erasure_comparison_families) "
+                "WHERE key='comparison_family_count'",
             )
             self._conn.commit()
         except BaseException:
@@ -1225,39 +1343,31 @@ class ErasureAdmissionSnapshot:
     def __init__(
         self,
         *,
-        markers: set[str],
-        master_key: bytes,
+        exclusions: Exclusions,
         generation: int,
-        successions: dict[str, SuccessionEndpoint] | None = None,
     ) -> None:
-        self._markers = markers
-        self._master_key = master_key
+        self.exclusions = exclusions
         self.generation = generation
-        self._successions = dict(successions or {})
 
     def successions_for(self, targets: dict[str, str]) -> dict[str, SuccessionEndpoint]:
-        return {identity: self._successions[key] for identity, incarnation in targets.items()
-                if (key := marker_fingerprint(self._master_key, identity, incarnation)) in self._successions}
+        return self.exclusions.successions_for(targets)
 
     @property
     def marker_count(self) -> int:
         """Total marker rows available to the admission predicates below."""
-        return len(self._markers)
+        return len(self.exclusions.proofs)
 
     def is_refused(self, record_id: str, incarnation_id: str | None) -> bool:
-        if not self._markers or not str(record_id).startswith(
+        if not self.exclusions.proofs or not str(record_id).startswith(
             EvidenceKind.MEMORY.prefix
         ):
             return False
         if incarnation_id is None:
             return True
         try:
-            fingerprint = marker_fingerprint(
-                self._master_key, record_id, incarnation_id,
-            )
+            return bool(self.exclusions.matching(record_id, incarnation_id))
         except (TypeError, ValueError):
             return True
-        return fingerprint in self._markers
 
     def is_identity_refused(self, record_id: str) -> bool:
         """Whether this installation permanently forgot ``record_id`` at any incarnation.
@@ -1267,15 +1377,14 @@ class ErasureAdmissionSnapshot:
         owned memory. A deliberate ``remember`` of the same content still mints
         an admissible new incarnation and is never refused here.
         """
-        if not self._markers or not str(record_id).startswith(
+        if not self.exclusions.proofs or not str(record_id).startswith(
             EvidenceKind.MEMORY.prefix
         ):
             return False
         try:
-            fingerprint = identity_fingerprint(self._master_key, record_id)
+            return bool(self.exclusions.matching(record_id))
         except (TypeError, ValueError):
             return True
-        return fingerprint in self._markers
 
     def filter_records(self, records: Iterable[MemoryRecord]) -> ErasureAdmissionResult:
         admitted: list[Any] = []
@@ -1299,7 +1408,7 @@ def erasure_admission(
     path = erasure_ledger_path(home)
     if floor == 0 and not file_probe.path_exists(path):
         return ErasureAdmissionSnapshot(
-            markers=set(), master_key=b'', generation=0,
+            exclusions=Exclusions({}, ()), generation=0,
         )
     with ErasureAuthority.open(
         home, master_key=master_key, key_config=key_config, read_only=True,
@@ -1311,7 +1420,7 @@ def erasure_admission(
                     f'but the ledger at {path} is missing'
                 )
             return ErasureAdmissionSnapshot(
-                markers=set(), master_key=authority._master_key, generation=0,
+                exclusions=Exclusions({}, ()), generation=0,
             )
         with read_snapshot(authority._conn):
             generation = authority.generation()
@@ -1321,11 +1430,10 @@ def erasure_admission(
                     f'canonical store proves generation {floor}; the ledger has '
                     'been rolled back or replaced'
                 )
+            authority.succession_routes()
             return ErasureAdmissionSnapshot(
-                markers=set(authority.markers()),
-                master_key=authority._master_key,
+                exclusions=authority.exclusions(),
                 generation=generation,
-                successions=authority.succession_routes(),
             )
 
 

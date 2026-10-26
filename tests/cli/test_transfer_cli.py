@@ -220,7 +220,7 @@ def test_receiver_clock_refusal_is_local_but_the_wire_reason_stays_canonical(mon
     from daecore import time_utils
     from daecore.cli.commands.memory import transfer
     from daecore.local_zone import tzinfo_zone
-    from daecore.transfer.publish import SourceClockSkewRefusal
+    from daecore.transfer.publication import SourceClockSkewRefusal
     from daecore.transfer.wire import refusal_frame_fields
 
     local = time_utils.LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5))))

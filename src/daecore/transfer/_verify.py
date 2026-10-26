@@ -46,6 +46,7 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
     record_digest = hashlib.sha256()
     event_digest = hashlib.sha256()
     try:
+        erasure_floor = store.backend.erasure_generation_floor()
         for kind, item in store.backend.iter_transfer_snapshot():
             if kind == 'meta':
                 meta = item
@@ -81,6 +82,13 @@ def verify(home: Path, expected: dict[str, Any]) -> dict[str, Any]:
             return {'ok': False, 'detail': f'{label} differ from what was published'}
 
     master = resolve_master(config=config, home=location.home)
+    from daecore.memory.canonical.erasure_ledger import erasure_admission
+
+    erasure = erasure_admission(location.home, generation_floor=erasure_floor, master_key=bytes(master.key))
+    if erasure.generation != erasure_floor:
+        return {'ok': False, 'detail': 'the published store has not applied its exclusion authority'}
+    if erasure.exclusions.inventory() != expected['exclusion_authority']:
+        return {'ok': False, 'detail': 'permanent exclusion authority differs from what was accepted'}
     index_path = resolve_index_path(Path(config.index_path))
     conn = open_db_readonly(index_path, encryption_key=derive_index_key(bytes(master.key)), allow_wal=True)
     try:

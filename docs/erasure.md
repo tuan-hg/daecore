@@ -87,3 +87,14 @@ start later if Daecore is unavailable. Undo works only while the request remains
 pending; after execution starts, retries finish the same sealed set. Daecore's
 restore, import, replay and rebuild paths cannot revive erased incarnations.
 Deliberately remembering the same words later creates a new incarnation.
+
+An approved device transfer also carries completed forget decisions, including
+older decisions whose raw target IDs have already been removed. The receiving
+device keeps those protections: an old copy cannot restore the erased instance,
+and converting imported notes cannot automatically recreate forgotten wording.
+A deliberate new save remains allowed. Devices learn these decisions through an
+explicit transfer; there is no background synchronization.
+
+The receiving device validates the complete transfer before accepting these
+permanent decisions. Once accepted, an interrupted transfer must finish through
+recovery; rolling back its memory payload cannot revoke the forget decisions.

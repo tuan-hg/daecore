@@ -74,7 +74,7 @@ def _mark(home, *targets: ErasureTarget) -> int:
 
 
 def test_absent_ledger_is_empty_only_at_generation_zero(tmp_path):
-    assert ERASURE_LEDGER_SCHEMA_VERSION == 5
+    assert ERASURE_LEDGER_SCHEMA_VERSION == 6
     home = tmp_path / 'home'
     home.mkdir()
     snapshot = erasure_admission(home, generation_floor=0, master_key=_MASTER)
@@ -122,6 +122,98 @@ def test_marker_fences_one_incarnation_not_a_later_recreation(tmp_path):
     )
     assert not snapshot.is_refused(historical.record_id, '2' * 64)
     assert snapshot.is_refused(historical.record_id, None)
+
+
+def test_completed_historical_exclusions_survive_different_installation_keys(tmp_path):
+    from dataclasses import replace
+
+    from daecore.memory.records.exclusions import Exclusions
+
+    source, destination = tmp_path / 'source', tmp_path / 'destination'
+    forgotten = _target('historical completed forget', 'a')
+    _mark(source, forgotten)
+    with ErasureAuthority.open(source, master_key=_MASTER, read_only=True) as authority:
+        # Completion intentionally removed raw target IDs. The independently
+        # derived comparison authority still proves both matching rules.
+        assert not authority.targets('fg_' + 'a' * 32)
+        current = authority.exclusions()
+        # Historical conversion cannot derive portable commitments after the
+        # original raw pairs have gone. Exercise keyed comparison without one.
+        exported = Exclusions(current.families, (replace(proof, instance=None) for proof in current.proofs.values()))
+    with _write_authority(), ErasureAuthority.open(destination, master_key=b'd' * 32, create=True) as receiver:
+        assert receiver.import_exclusions(exported) == 1
+        assert receiver.import_exclusions(exported) == 1
+        assert receiver.marker_count() == 2
+    snapshot = erasure_admission(destination, generation_floor=1, master_key=b'd' * 32)
+    assert snapshot.is_refused(forgotten.record_id, forgotten.incarnation_id)
+    assert not snapshot.is_refused(forgotten.record_id, 'b' * 64)
+    assert snapshot.is_identity_refused(forgotten.record_id)
+    with ErasureAuthority.open(destination, master_key=b'd' * 32, read_only=True) as receiver:
+        assert receiver.exclusions().proofs == exported.proofs
+
+
+def test_imported_exclusion_conflict_changes_neither_generation_nor_markers(tmp_path):
+    from dataclasses import replace
+
+    from daecore.memory.records.exclusions import Exclusions
+
+    _mark(tmp_path, _target('immutable decision', 'a'))
+    with _write_authority(), ErasureAuthority.open(tmp_path, master_key=_MASTER) as authority:
+        before = authority.exclusions()
+        altered = Exclusions(before.families, (replace(proof, request_id='fg_' + 'f' * 32)
+                                               for proof in before.proofs.values()))
+        with pytest.raises(ValueError, match='conflicting exclusion decision'):
+            authority.import_exclusions(altered)
+        assert authority.generation() == 1
+        assert authority.exclusions().proofs == before.proofs
+
+
+def test_imported_request_ids_are_scoped_to_their_comparison_family(tmp_path):
+    request_id = 'fg_' + 'a' * 32
+    with _write_authority():
+        with ErasureAuthority.open(tmp_path / 'sender', master_key=b's' * 32, create=True) as sender:
+            seal_erasure(sender, [_target('sender decision', '1')], request_id=request_id, at=_NOW)
+            incoming = sender.exclusions()
+        with ErasureAuthority.open(tmp_path / 'receiver', master_key=_MASTER, create=True) as receiver:
+            seal_erasure(receiver, [_target('receiver decision', '2')], request_id=request_id, at=_NOW)
+            preview = receiver.preview_exclusions(incoming)
+            assert len(preview.proofs) == 4 and len(preview.families) == 2
+            assert receiver.import_exclusions(incoming) == 2
+            assert receiver.exclusions().inventory() == preview.inventory()
+        with ErasureAuthority.open(tmp_path / 'receiver', master_key=_MASTER, read_only=True) as receiver:
+            assert receiver.marker_count() == 4
+            assert receiver.request(request_id).status == 'completed'
+
+
+def test_persisted_routes_keep_opaque_dependencies_across_successive_devices(tmp_path):
+    from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION, SuccessionEndpoint
+
+    a, b, c, d = (_target('route ' + letter, letter) for letter in 'abcd')
+    snapshots = []
+    with _write_authority():
+        for ordinal, (subject, successor) in enumerate(((a, b), (b, c), (b, d))):
+            with ErasureAuthority.open(tmp_path / f'sender-{ordinal}', master_key=bytes([ordinal + 1]) * 32,
+                                       create=True) as sender:
+                seal_erasure(sender, [subject], request_id='fg_' + str(ordinal + 1) * 32, at=_NOW,
+                              successions={subject.record_id: SuccessionEndpoint('successor', successor.record_id,
+                                                                               successor.incarnation_id)})
+                snapshots.append(sender.exclusions())
+        for ordinal, incoming in enumerate(snapshots):
+            with ErasureAuthority.open(tmp_path / 'receiver', master_key=_MASTER, create=True) as receiver:
+                receiver.import_exclusions(incoming)
+            with ErasureAuthority.open(tmp_path / 'receiver', master_key=_MASTER, read_only=True) as receiver:
+                if ordinal == 1:
+                    assert receiver.successions_for([a])[a.record_id] == SuccessionEndpoint('successor', c.record_id,
+                                                                                          c.incarnation_id)
+                    # The dependency survives, but its erased raw identity does not.
+                    assert b.record_id not in str([proof.to_dict() for proof in receiver.exclusions().proofs.values()])
+                    assert b.incarnation_id not in str([proof.to_dict() for proof in receiver.exclusions().proofs.values()])
+                elif ordinal == 2:
+                    assert receiver.successions_for([a, b]) == {a.record_id: UNAVAILABLE_SUCCESSION,
+                                                               b.record_id: UNAVAILABLE_SUCCESSION}
+        with ErasureAuthority.open(tmp_path / 'receiver', master_key=_MASTER) as receiver:
+            receiver.import_exclusions(snapshots[0])
+            assert receiver.successions_for([a])[a.record_id] == UNAVAILABLE_SUCCESSION
 
 
 def test_ledger_bytes_do_not_expose_record_or_incarnation(tmp_path):

@@ -221,7 +221,8 @@ def cmd_send(args) -> int:
                 "device's Claude, Codex, and other native memory becomes ordinary "
                 'owned memory on the new machine, where it can be corrected and '
                 'permanently forgotten; it is no longer tied to a source. Documents '
-                'and other corpus files are not moved.'
+                'and other corpus files are not moved. Completed forget decisions '
+                'also move, so old copies cannot restore erased memories.'
             ),
             persistent=True, stream=chrome,
         )
@@ -316,19 +317,26 @@ def cmd_receive(args) -> int:
             'info', 'What arrives',
             detail=(
                 "The old device's Claude, Codex, and other native memory becomes "
-                'ordinary owned memory here: editable, correctable, and permanently '
+                'ordinary owned memory here: annotatable, correctable, and permanently '
                 'forgettable, and no longer tied to any source. Documents and other '
                 'corpus files are not moved; add their workspaces separately. '
                 "This machine's own native sources stay independent."
             ),
             persistent=True, stream=chrome,
         )
+        if counts['exclusion_markers']:
+            term.step(
+                'info', 'Forget decisions',
+                detail=('Completed forget decisions also arrive. Old copies stay excluded; deliberate new saves '
+                        'remain allowed. Once accepted, these decisions remain even if the transfer needs recovery.'),
+                persistent=True, stream=chrome,
+            )
         _fingerprint_lines('Transfer fingerprint', presentation.transfer_fingerprint, chrome)
         decision = approve_binary(
             prompt=(
                 'Does the source terminal show exactly this transfer fingerprint? '
                 'Accepting publishes this memory into this empty installation and '
-                "makes the old device's native memory editable owned memory here."
+                "makes the old device's native memory owned memory here."
             ),
             assume_yes=False,
             dry_run=False,

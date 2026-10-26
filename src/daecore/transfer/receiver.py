@@ -37,12 +37,14 @@ from daecore.transfer.contracts import (
     transfer_fingerprint,
 )
 from daecore.transfer.members import REPAIR_DOCTOR
-from daecore.transfer.publish import (
+from daecore.transfer.publication import (
     SourceClockSkewRefusal,
-    destination_emptiness_refusal,
     payload_schema_refusal,
-    publish_received_transfer,
     validate_staged_payload,
+)
+from daecore.transfer.publish import (
+    destination_emptiness_refusal,
+    publish_received_transfer,
     workspace_refusal,
 )
 from daecore.transfer.receipt import (
@@ -52,6 +54,7 @@ from daecore.transfer.receipt import (
 )
 from daecore.transfer.recovery import receive_storage_requirements
 from daecore.transfer.request import (
+    PHASE_ADOPTING,
     PHASE_PUBLISHED,
     PHASE_RECEIVED,
     ReceiveRequestState,
@@ -95,7 +98,7 @@ _ABANDON_CODES = frozenset({
 _STOP_CODES = frozenset({'approval_declined', 'insufficient_space', 'destination_not_ready'})
 # Phases whose remaining work never touches the network: neither the
 # request's expiry nor its recorded endpoint constrains them.
-_OFF_THE_WIRE_PHASES = frozenset({PHASE_RECEIVED, PHASE_PUBLISHED})
+_OFF_THE_WIRE_PHASES = frozenset({PHASE_RECEIVED, PHASE_ADOPTING, PHASE_PUBLISHED})
 
 
 @dataclass(frozen=True)
@@ -510,6 +513,9 @@ def _run(
     try:
         if state.phase == PHASE_PUBLISHED:
             return _finish_published(session)
+        if state.phase == PHASE_ADOPTING:
+            raise TransferRefusal('destination_not_ready',
+                                  'accepted exclusion authority is awaiting recovery; run daecore doctor --verbose')
         if state.phase == PHASE_RECEIVED:
             session.report('resumed', 'the complete payload is already staged; publishing')
             return _publish_and_consume(session, tls=None)

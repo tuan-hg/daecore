@@ -349,7 +349,29 @@ _STATE_DDL = (
 PHASE_LISTENING = 'listening'
 PHASE_BOUND = 'bound'
 PHASE_RECEIVED = 'received'
+PHASE_ADOPTING = 'adopting'
 PHASE_PUBLISHED = 'published'
+
+
+def _checked_authority_admission(value, manifest_digest):
+    from daecore.relay_support.protocol import is_lower_hex
+    from daecore.time_utils import format_time, parse_time
+
+    try:
+        if (not isinstance(value, dict)
+                or set(value) != {'manifest_digest', 'arrival_at', 'operation_id', 'journal_id',
+                                  'authority_existed', 'authority_generation'}
+                or manifest_digest is None or value['manifest_digest'] != manifest_digest
+                or not is_lower_hex(value['operation_id'], 32) or not is_lower_hex(value['journal_id'], 32)
+                or not isinstance(value['arrival_at'], str)
+                or type(value['authority_existed']) is not bool
+                or type(value['authority_generation']) is not int or value['authority_generation'] < 0
+                or not value['authority_existed'] and value['authority_generation'] != 0
+                or format_time(parse_time(value['arrival_at'])) != value['arrival_at']):
+            raise ValueError('invalid authority admission')
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise TransferError('the transfer authority admission is invalid') from exc
+    return value
 
 
 class ReceiveRequestState:
@@ -598,6 +620,35 @@ class ReceiveRequestState:
     def mark_received(self) -> None:
         self._set_many({'phase': PHASE_RECEIVED})
 
+    def begin_authority_admission(self, *, operation_id: str, journal_id: str, arrival_at,
+                                  authority_existed: bool, authority_generation: int) -> None:
+        """Bind irreversible authority acceptance to this fenced publication."""
+        from daecore.time_utils import format_time
+
+        if self.phase != PHASE_RECEIVED or self.authority_admission() is not None:
+            raise TransferError('authority admission needs an unconsumed staged transfer')
+        manifest, digest = self.bound_manifest()
+        if manifest is None or digest is None:
+            raise TransferError('authority admission needs the authenticated manifest')
+        value = {'manifest_digest': digest, 'arrival_at': format_time(arrival_at),
+                 'operation_id': operation_id, 'journal_id': journal_id,
+                 'authority_existed': authority_existed, 'authority_generation': authority_generation}
+        _checked_authority_admission(value, digest)
+        self._set_many({'phase': PHASE_ADOPTING, 'authority_admission': json.dumps(value, sort_keys=True)})
+
+    def authority_admission(self) -> dict | None:
+        raw = self._get('authority_admission')
+        if raw is None:
+            if self.phase == PHASE_ADOPTING:
+                raise TransferError('the pending authority admission is missing')
+            return None
+        try:
+            value = json.loads(raw)
+        except (ValueError, TypeError) as exc:
+            raise TransferError('the transfer authority admission is invalid') from exc
+        _manifest, digest = self.bound_manifest()
+        return _checked_authority_admission(value, digest)
+
     def mark_published(
         self,
         *,
@@ -632,6 +683,8 @@ class ReceiveRequestState:
 
     def publication_rolled_back(self) -> None:
         """Invalidate the old publication only after its owner proves rollback."""
+        if self.authority_admission() is not None:
+            raise TransferError('accepted exclusion authority requires forward recovery')
         with self._conn:
             self._conn.execute("DELETE FROM transfer_meta WHERE key IN (?, ?, ?, ?)", (
                 'published_identity_sha256', 'published_receipt',
@@ -776,6 +829,7 @@ def receipt_payload(outcome_dict: dict[str, Any]) -> bytes:
 
 __all__ = [
     'PHASE_BOUND',
+    'PHASE_ADOPTING',
     'PHASE_LISTENING',
     'PHASE_PUBLISHED',
     'PHASE_RECEIVED',
