@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from daecore.memory.records.revisions import ObservedMemory
+from daecore.memory.records.contracts import normalize_correction_reason
+from daecore.memory.records.revisions import ObservedMemory, require_retirement_revision
 from daecore.memory.records.schema import MemoryRecord
 
 
@@ -14,6 +15,19 @@ class RememberDisposition(str, Enum):
 
     CREATED = "created"
     REAFFIRMED = "reaffirmed"
+    READOPTED = "readopted"
+
+
+@dataclass(frozen=True)
+class ReadoptionIntent:
+    """Deliberate adoption of the exact retained retirement the caller reviewed."""
+
+    retirement_revision: str
+    correction_reason: str
+
+    def __post_init__(self) -> None:
+        require_retirement_revision(self.retirement_revision)
+        object.__setattr__(self, 'correction_reason', normalize_correction_reason(self.correction_reason))
 
 
 @dataclass(frozen=True)
@@ -30,6 +44,7 @@ class RememberWriteResult:
     # cosine closeness to the new memory follows in the same order.
     neighbors: tuple[ObservedMemory, ...] = ()
     neighbor_closeness: tuple[float, ...] = ()
+    adoption_event_id: str | None = None
 
     @property
     def workspace_id(self) -> str | None:
@@ -53,7 +68,9 @@ class RememberWriteResult:
         }
         if self.similar_memory_id is not None:
             payload['similar_memory_id'] = self.similar_memory_id
+        if self.adoption_event_id is not None:
+            payload['adoption_event_id'] = self.adoption_event_id
         return payload
 
 
-__all__ = ["RememberDisposition", "RememberWriteResult"]
+__all__ = ["ReadoptionIntent", "RememberDisposition", "RememberWriteResult"]

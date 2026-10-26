@@ -40,6 +40,10 @@ def render_inspection_markdown(payload: dict) -> str:
         if prior.get('id')
     )
     record = payload.get('record') or {}
+    retirement = payload.get('retirement') or {}
+    adoption = payload.get('adoption') or retirement.get('adoption') or {}
+    peers.extend(value for value in (retirement.get('current_id'), retirement.get('correction_id'),
+                                     adoption.get('event_id'), adoption.get('memory_id')) if value)
     annotations = (payload.get('annotations') or {}).get('active') or []
     for annotation in annotations:
         peers.extend(
@@ -95,6 +99,23 @@ def render_inspection_markdown(payload: dict) -> str:
             record['content'],
             '',
         ]
+        if retirement:
+            lines += ['## Retirement', '', f"- state: `{retirement['state']}`"]
+            if retirement.get('retired_at'):
+                lines.append(f"- retired at: `{retirement['retired_at']}`")
+            if retirement.get('correction_id'):
+                lines.append(f"- correction: `{shown(retirement['correction_id'])}`")
+            if retirement.get('reason') is not None:
+                lines.append('- reason: ' + json.dumps(retirement['reason'], ensure_ascii=False))
+            if retirement.get('current_id'):
+                lines.append(f"- current replacement: `{shown(retirement['current_id'])}`")
+            if retirement.get('readoption_blocked'):
+                lines.append(f"- readoption unavailable: `{retirement['readoption_blocked']}`")
+            lines.append('')
+        if adoption:
+            lines += ['## Adoption', '', f"- event: `{shown(adoption['event_id'])}`",
+                      f"- adopted memory: `{shown(adoption['memory_id'])}` at `{adoption['at']}`",
+                      '- reason: ' + json.dumps(adoption.get('reason'), ensure_ascii=False), '']
         continuity = record.get('continuity')
         continuity_summary = (
             continuity.get('summary') if isinstance(continuity, dict) else None

@@ -116,6 +116,16 @@ def succession_instances(payload: Mapping[str, Any], *, event: bool = False) -> 
                   (metadata.get('state_after'), SUCCESSION_KEY),
                   (operation.get('winner_before') if isinstance(operation, dict) else None, SUCCESSION_KEY)]
     found = set()
+    if event and payload.get('event_type') == 'readopted':
+        for prior in metadata.get('path', ()):
+            if not isinstance(prior, Mapping) or prior.get('erased') is True:
+                continue
+            fields.append((prior, SUCCESSION_KEY))
+            try:
+                member = SuccessionEndpoint('successor', prior.get('id'), prior.get('incarnation_id'))
+            except (TypeError, ValueError):
+                continue
+            found.add((member.target_id, member.target_incarnation_id))
     for parent, key in fields:
         if not isinstance(parent, Mapping) or parent.get(key) is None:
             continue

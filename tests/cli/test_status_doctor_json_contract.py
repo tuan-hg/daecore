@@ -26,7 +26,7 @@ def _status_args(**overrides):
     return Namespace(**values)
 
 
-def test_status_json_is_one_schema_fifteen_snapshot() -> None:
+def test_status_json_is_one_schema_sixteen_snapshot() -> None:
     snapshot = status_snapshot()
     with mock.patch(
         'daecore.cli.commands.status.build_status_snapshot',
@@ -39,7 +39,7 @@ def test_status_json_is_one_schema_fifteen_snapshot() -> None:
     expected = json.loads(json.dumps(time_utils.shown_times(snapshot.as_dict(), STATUS_TIMES, time_utils.calendar())))
     assert payload == {
         **expected,
-        "schema_version": 15,
+        "schema_version": 16,
         "ok": True,
     }
     assert payload['live_updates'] == {}
@@ -144,7 +144,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 15,
+        "schema_version": 16,
     }
 
 

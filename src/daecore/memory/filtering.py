@@ -39,6 +39,7 @@ TIERS = ('short', 'long')
 ACTIONS: dict[str, tuple[str, ...]] = {
     'created': ('created',),
     'reaffirmed': ('reaffirmed',),
+    'readopted': ('readopted',),
     'reinforced': ('reinforced',),
     'annotated': ('annotated', 'annotation_edited', 'annotation_withdrawn'),
     'superseded': ('superseded',),

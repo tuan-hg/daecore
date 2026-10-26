@@ -82,7 +82,11 @@ def _memory_given_as_correction(store: Any, reference: str) -> str | None:
             store, parsed.text, expected=EvidenceKind.MEMORY, operation='correction reversion')
     except (EvidenceIdentityError, UnknownEvidenceReference):
         return None
-    latest = store.backend.latest_correction_for_record(memory_id)
+    latest = store.backend.latest_transition_for_record(memory_id)
+    if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
+        return (f'{memory_id} is a memory id. The latest change involving it deliberately readopted '
+                f'{latest[1].record_id}. Readoption is not a correction to undo; '
+                'use supersede_memory to record a new change or retirement.')
     if latest is None or latest[1].event_type is not MemoryEventType.SUPERSEDED:
         return (f'{memory_id} is a memory id, not a correction id, and no correction in force last changed it; '
                 'inspect it with include ["events"] for its history.')

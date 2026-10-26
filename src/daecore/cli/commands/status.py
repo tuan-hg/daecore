@@ -415,7 +415,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
                 ('saved revisions', f"{saved['retained']:,}"),
                 ('active / dormant', f"{saved['active']:,} / {saved['dormant']:,}"),
                 ('changes in 24 hours', f"{changes['saved']:,} saved {dot} {changes['corrected']:,} corrected "
-                                        f"{dot} {changes['annotated']:,} annotated"),
+                                        f"{dot} {changes['annotated']:,} annotated {dot} {changes['readopted']:,} readopted"),
                 ('imported revisions', f"{imported['retained']:,}"),
                 ('withheld imports', f"{imported['withheld']:,}"),
                 ('other revisions', f"{counts['retired']:,}"),

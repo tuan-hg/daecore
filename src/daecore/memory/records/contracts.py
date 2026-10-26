@@ -31,6 +31,7 @@ ALTERNATE_PHRASINGS_CAP = 32
 ANNOTATION_CONTENT_MAX = 512
 ANNOTATION_CITATIONS_MAX = 32
 CORRECTION_REASON_MAX = 256
+READOPTION_MAX_HOPS = 256
 # A note is identified by its creation event and versioned by an opaque
 # revision derived from its latest version event. ``client`` is the MCP
 # client the host declared and ``model`` the authoring model the caller
@@ -102,6 +103,9 @@ class MemoryEventType(str, Enum):
     # Exact-duplicate reaffirmation through `remember` — the same content-
     # addressed insight was written again, which resets the dormancy timer.
     REAFFIRMED = 'reaffirmed'
+    # A deliberate new adoption after the entire replacement path retired.
+    # It preserves the period with no current record; this is not accident undo.
+    READOPTED = 'readopted'
     # Nonqualifying attribution: a pending correction retry or absorption of
     # an identical native body during transfer. Retained reinforcement history
     # carries no lifecycle credit either.
@@ -151,7 +155,7 @@ class MemoryEventType(str, Enum):
 
 # Authored assertions affect provenance, reviewed state and dependency proof.
 # Their history is portable; lifecycle credit is a separate, local decision.
-ASSERTION_EVENT_TYPES = frozenset({MemoryEventType.REAFFIRMED, MemoryEventType.REINFORCED})
+ASSERTION_EVENT_TYPES = frozenset({MemoryEventType.REAFFIRMED, MemoryEventType.REINFORCED, MemoryEventType.READOPTED})
 
 
 def assertion_credit(metadata: dict) -> bool:
@@ -167,6 +171,7 @@ ACTIVITY_EVENT_TYPES = (
     MemoryEventType.ANNOTATION_EDITED, MemoryEventType.ANNOTATION_WITHDRAWN,
     MemoryEventType.CORRECTION_REVERTED, MemoryEventType.SUPERSEDED,
     MemoryEventType.ARRIVED,
+    MemoryEventType.READOPTED,
 )
 
 

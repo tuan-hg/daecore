@@ -154,6 +154,7 @@ class PendingToolResult:
 _REFERENCE_FIELDS = frozenset({
     'id', 'reference', 'memory_id', 'record_id', 'event_id', 'edge_id',
     'annotation_event_id', 'basis_event_id', 'correction_id', 'target_id', 'target_ids', 'parent_id',
+    'adoption_event_id', 'current_id',
     'linked_memory_ids', 'chain_head', 'superseded_by', 'replaced_by', 'replacement_of', 'merge_of', 'replaces',
     'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped', 'added', 'removed',
     'reasserted',
@@ -1071,6 +1072,8 @@ class RememberPacket(MutationPacket):
     citations_revision: NotRequired[str]
     neighbors: NotRequired[list[MemoryNeighbor]]
     outgoing: NotRequired[LinkSummary]
+    adoption_event_id: NotRequired[str]
+    retirement: NotRequired[dict[str, Any]]
 
 
 class CitationsPacket(MutationPacket):
@@ -1110,6 +1113,7 @@ class AnnotationPacket(MutationPacket):
 
 def remember_packet(*, memory_id: str | None = None, memory_revision: str | None = None,
                     citations_revision: str | None = None,
+                    adoption_event_id: str | None = None, retirement: dict | None = None,
                     notices=(), neighbors=(), **status) -> RememberPacket:
     packet = envelope('remember', **status)
     if memory_id is not None:
@@ -1118,6 +1122,10 @@ def remember_packet(*, memory_id: str | None = None, memory_revision: str | None
         packet['memory_revision'] = memory_revision
     if citations_revision is not None:
         packet['citations_revision'] = citations_revision
+    if adoption_event_id is not None:
+        packet['adoption_event_id'] = adoption_event_id
+    if retirement is not None:
+        packet['retirement'] = retirement
     if neighbors:
         packet['neighbors'] = list(neighbors)
     if notices:
@@ -1238,6 +1246,8 @@ def annotation_packet(*, memory_id: str | None = None, annotation_event_id: str 
 class InspectionPayload(TypedDict, total=False):
     """Complete exact-read details, including primary and expanded evidence."""
 
+    retirement: dict[str, Any]
+    adoption: dict[str, Any]
     schema_version: int
     memory_revisions: dict[str, str]
     kind: str

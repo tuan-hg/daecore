@@ -41,7 +41,7 @@ from daecore.sqlite_identity import sql_contract_tokens
 # revision rules. Unused predecessor tables are absent. Intermediate development
 # layouts are not supported store formats; one-time preparation is external to
 # the runtime.
-ENCRYPTED_SCHEMA_VERSION = 22
+ENCRYPTED_SCHEMA_VERSION = 23
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:

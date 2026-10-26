@@ -16,7 +16,7 @@ def empty_counts() -> dict:
         'providers': {provider.kind: {'name': provider.display_name, 'usable': 0, 'retained': 0}
                       for provider in NATIVE_MEMORY_PROVIDERS},
         'retired': 0, 'held': 0, 'bytes': 0,
-        'changes_24h': {'saved': 0, 'corrected': 0, 'annotated': 0},
+        'changes_24h': {'saved': 0, 'corrected': 0, 'annotated': 0, 'readopted': 0},
     }
 
 
@@ -92,7 +92,7 @@ def counts(connection, *, consent, now) -> dict:
     changes = dict(connection.execute(
         f"""SELECT e.event_type, COUNT(*) FROM events e JOIN records r ON r.id = e.record_id
             WHERE e.created_at >= ? AND {padded_time_sql('e.created_at')} >= ?
-              AND (e.event_type IN ('superseded', 'annotated')
+              AND (e.event_type IN ('superseded', 'annotated', 'readopted')
                    OR (e.event_type = 'created' AND r.origin = 'authored'))
             GROUP BY e.event_type""",
         (cutoff[:19], cutoff),
@@ -105,5 +105,5 @@ def counts(connection, *, consent, now) -> dict:
         'retired': retired,
         'held': held,
         'changes_24h': {'saved': changes.get('created', 0), 'corrected': changes.get('superseded', 0),
-                        'annotated': changes.get('annotated', 0)},
+                        'annotated': changes.get('annotated', 0), 'readopted': changes.get('readopted', 0)},
     }

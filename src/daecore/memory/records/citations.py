@@ -64,7 +64,7 @@ CITATIONS_EVENT_FIELDS = frozenset({
 # Every way a citation set changes: a write that supplies them, a
 # reaffirmation, an explicit edit, a correction citing its winner, and the
 # inverse a revert applies.
-CITATION_OPERATIONS = frozenset({'create', 'reaffirm', 'update', 'correction', 'revert'})
+CITATION_OPERATIONS = frozenset({'create', 'reaffirm', 'readopt', 'update', 'correction', 'revert'})
 _CITED_KINDS = (
     EvidenceKind.MEMORY, EvidenceKind.IMPORTED, EvidenceKind.CORPUS, EvidenceKind.DOCUMENT,
 )

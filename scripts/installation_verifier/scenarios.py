@@ -110,11 +110,11 @@ def published_index_chunks(outcome: runner.Outcome) -> int | None:
         return None
     chunks = data.get('chunks')
     # This qualification read precedes promotion: the explicit predecessor may
-    # still emit schema 13 or 14. Their corpus-count contract matches schema 15.
+    # still emit schemas 13–15. Their corpus-count contract matches schema 16.
     # These are rehearsal inputs, not runtime recovery-format compatibility.
     if (
         type(payload.get("schema_version")) is int
-        and payload["schema_version"] in {13, 14, 15}
+        and payload["schema_version"] in {13, 14, 15, 16}
         and payload.get("ok") is True
         and type(chunks) is int
         and chunks > 0

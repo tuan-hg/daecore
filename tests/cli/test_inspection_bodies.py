@@ -1,6 +1,7 @@
 """The Markdown inspection shows the exact related bodies the caller requested."""
 from daecore.cli.commands.retrieval.inspection import render_inspection_markdown
 from tests._helpers.evidence_ids import mem_ref
+from tests._helpers.memory_revisions import observation_fixture
 from tests._helpers.records import make_record
 
 
@@ -10,6 +11,7 @@ def test_inspection_explains_pending_and_unavailable_labels_without_inventing_a_
                           (None, 'unknown (labels could not be read)')]:
         payload = {'id': record.id, 'lane': 'owned_memory', 'record': {
             **record.to_dict(), 'current': True, 'revision_identity': record.correction_revision_identity,
+            'memory_revision': observation_fixture(record).memory_revision,
             'governance': 'owned', 'classification': state, 'content_types': None,
         }}
         shown = render_inspection_markdown(payload)
@@ -25,6 +27,7 @@ def test_markdown_inspection_prints_every_expanded_body_whole():
     payload = {
         'id': root.id, 'lane': 'owned_memory',
         'record': {**root.to_dict(), 'current': True, 'revision_identity': root.correction_revision_identity,
+                   'memory_revision': observation_fixture(root).memory_revision,
                    'governance': 'owned'},
         'expanded_bodies': {prior.id: prior.content, successor.id: successor.content},
     }

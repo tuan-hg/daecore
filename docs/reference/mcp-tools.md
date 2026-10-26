@@ -264,6 +264,7 @@ or what to fix.
                   "enum": [
                     "created",
                     "reaffirmed",
+                    "readopted",
                     "reinforced",
                     "annotated",
                     "superseded",
@@ -444,7 +445,7 @@ or what to fix.
         }
       ],
       "default": null,
-      "description": "An omitted key restricts nothing. `id_prefix`: a nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. `source_provider`: an exact provider such as `codex`, for imported memory. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `facet`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `facet`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; null or blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true adds passages of archived documents (an `archive` or `archived` folder, configuration, or an opening status such as Superseded), each marked `archived: true`."
+      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `facet`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `facet`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; null or blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true adds passages of archived documents (an `archive` or `archived` folder, configuration, or an opening status such as Superseded), each marked `archived: true`."
     },
     "include": {
       "anyOf": [
@@ -688,6 +689,7 @@ Read-only: no lifecycle credit.
                   "enum": [
                     "created",
                     "reaffirmed",
+                    "readopted",
                     "reinforced",
                     "annotated",
                     "superseded",
@@ -1542,41 +1544,38 @@ notice. Read-only: no model runs and nothing earns lifecycle credit.
 Description:
 
 ```text
-Save information worth retaining for future conversations: user facts and
-preferences, events and plans, decisions, and verified findings. Preserve
-who it concerns, when it applies, and its source. Distinguish what someone
-reported from independently verified facts.
+Save information worth retaining for future conversations: user facts,
+preferences, events, plans, decisions and verified findings. State who it
+concerns, when it applies, why, and its source. Distinguish reports from verification.
 
-Save it once it settles, with why and any condition that limits it;
-proposals still being weighed stay in the conversation. Act in the same
-turn when the user asks to save something, when work must pass to a later
-session, or when a point settles: a write deferred to the session's end
-never happens. Being in this conversation does not make information
-unworthy of memory: the conversation ends. Skip transient progress,
-guesses, and what memory or cited sources already say.
+Save in the same turn when a point settles, the user asks, or another
+session must continue. Unsettled proposals stay in the conversation.
+Skip transient progress, guesses and information already retained.
+Free-form prose is sufficient. One fact or decision per call: a bundle can only be corrected
+whole. A handoff keeps continuing state, open decisions and next steps.
 
-If this changes something already saved, correct the old memory instead
-of adding beside it: `annotate_memory` (added context),
-`supersede_memory` (wrong core claim) or `merge_memories` (true
-duplicates). An exact repeat reuses its ID (`reaffirmed`); other text is
-always saved.
+Correct existing memory with annotate_memory for added context,
+supersede_memory for a wrong claim, or merge_memories for true duplicates.
+An exact current repeat reaffirms it. An exact retired repeat refuses
+with retirement details and, when eligible, retirement_revision. Review them
+before supplying readopt and a new reason. A current replacement must be
+superseded or merged explicitly. Readoption records a new adoption;
+revert_correction only cancels an accidental correction.
 
-One fact or decision per call: a bundle can only be corrected whole. A
-handoff records what a later session needs (state, open decisions, next
-step), not a session narrative. Free-form prose is sufficient: the server
-classifies it and manages its lifecycle, so add no type tags and make no
-calls to earn usage credit. Recall preserves selected passages and marks
-any cut. Cite what a point rests on (files, headings, passages, memories)
-so a later change reaches this memory.
+Recall preserves selected passages and marks any cut. Cite supporting files,
+headings, passages or memories so later changes
+can surface. Daecore classifies saved text and manages lifecycle; no type
+tags or calls made just to earn credit are needed.
 
-Returns `outcome` `created` or `reaffirmed`, short `id` and
-`citations_revision`. `outgoing` shows up to five citations and written
-links, with `more` and an inspection route; id mentions are not evidence.
-A new memory lists up to three `neighbors` to compare, never detected
-duplicates. `similar_memory` marks a nearly identical one without merging.
-`notices` report attention needed. An identical retry within an hour
-replays the commit (`retry.replayed`) with current link visibility.
-Errors and refusals say whether to retry or what to fix.
+Returns outcome created, reaffirmed or readopted, short id,
+memory_revision and citations_revision. Readoption adds adoption_event_id:
+an audit handle, not an undo target. Outgoing lists up to five citations
+and written links, with more and an inspection route; mentions are not
+evidence. New memories list up to three neighbors for comparison;
+similar_memory marks a nearly identical one without merging. Neither
+establishes duplication. Notices report attention needed. An identical
+retry within an hour replays the commit (retry.replayed) with current
+link visibility. Errors say whether to retry or what to fix.
 ```
 
 <details>
@@ -1639,12 +1638,40 @@ Errors and refusals say whether to retry or what to fix.
         }
       ],
       "description": "Required: the exact ID of the model making this change. Check current-request or session model metadata first; pass null only when that evidence is missing or ambiguous, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
+    },
+    "readopt": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "correction_reason": {
+              "description": "Why this retained wording applies again; nonempty, at most 256 characters after trimming outer whitespace. Longer reasons are refused.",
+              "type": "string"
+            },
+            "retirement_revision": {
+              "description": "The exact retirement_revision from inspection or the refused exact save you reviewed.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "retirement_revision",
+            "correction_reason"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Deliberately make exact retained wording current again after reviewing its retirement. Leave null for ordinary saves. A current replacement requires supersede or merge instead."
     }
   },
   "required": [
     "content",
     "model",
-    "citations"
+    "citations",
+    "readopt"
   ],
   "type": "object"
 }

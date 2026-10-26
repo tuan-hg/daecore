@@ -31,10 +31,12 @@ _PASSAGE_SECTIONS = ('context', 'hashes', 'occurrence', 'scores')
 _STATS_SECTIONS = ('attribution', 'classification', 'citations', 'facets', 'links', 'snapshot')
 _SCORE_FIELDS = ('facet_posteriors', 'classifier_version', 'tau_version', 'content_types', 'classification')
 _CITATION_FIELDS = ('edge_id', 'target_id', 'source_quote', 'source_span', 'target_quote', 'target_span', 'at')
+MEMORY_STATE_TIME_PATHS = (('retired_at',), ('adoption', 'at'))
 # The times an inspection view shows locally, as key paths; '[]' steps into every list item and '*' into
 # every mapping value. A source's timestamps are stored only as UTC instants, so a passage's dates show
 # locally too; a date known only to the day names no offset and stays as written.
 _SHOWN_TIMES = (
+    *(('retirement', *path) for path in MEMORY_STATE_TIME_PATHS), ('adoption', 'at'),
     ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),
     ('date',), ('corpus_date',),
     ('citations', '[]', 'at'), ('notes', '[]', 'at'), ('notes', '[]', 'citations', '[]', 'at'),
@@ -44,6 +46,7 @@ _SHOWN_TIMES = (
     ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'reason_citations', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'state_after', 'invalid_at'),
+    ('events', 'rows', '[]', 'metadata', 'path', '[]', 'invalid_at'),
     *((('events', 'rows', '[]', 'metadata', *base, *field))
       for base in (('snapshot',), ('operation', 'winner_before'))
       for field in (('invalid_at',), ('authors', '[]', 'at'), ('first_recorded', 'created_at'),
@@ -115,6 +118,8 @@ class _EvidenceView(TypedDict):
 class MemoryInspectionView(_EvidenceView, total=False):
     memory_revision: str
     memory_revisions: dict[str, str]
+    retirement: dict[str, Any]
+    adoption: dict[str, Any]
     created_by: dict[str, str]
     source_provider: str
     workspace: str
@@ -340,6 +345,9 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     view = {**_non_null(record, ('id', 'memory_revision', 'content', 'created_at')),
             **({'origin_workspaces': list(extras.origin_workspaces)} if extras.origin_workspaces else {}),
             'roles': inspection_roles(payload)}
+    for key in ('retirement', 'adoption'):
+        if key in payload:
+            view[key] = deepcopy(payload[key])
     # Shown only when corrections carried an earlier claim than the record itself, and like the
     # update time, only when it shows a different second than the creation time.
     for key in ('first_recorded_at', 'updated_at'):

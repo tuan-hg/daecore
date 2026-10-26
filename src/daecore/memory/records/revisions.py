@@ -11,6 +11,7 @@ from typing import Any
 from daecore.memory.records.schema import MemoryRecord
 
 _TOKEN = re.compile(r'mrv1_[0-9a-f]{64}\Z')
+_RETIREMENT_TOKEN = re.compile(r'rrv1_[0-9a-f]{64}\Z')
 _BOOKKEEPING_FIELDS = frozenset({
     'updated_at', 'dormant_at', 'auto_long_until', 'dormancy_basis_event_id',
     'dormancy_basis_event_type', 'dormancy_basis_event_at', 'lifecycle_policy_id',
@@ -49,6 +50,31 @@ def require_revision_token(value: Any, *, field: str = 'memory_revision') -> str
             'inspect the memory and copy that token.',
         )
     return value
+
+
+def require_retirement_revision(value: Any) -> str:
+    """A readoption token is exact action data, never a shortened memory id."""
+    if not isinstance(value, str) or _RETIREMENT_TOKEN.fullmatch(value) is None:
+        raise MemoryRevisionError(
+            'retirement_revision_required',
+            'retirement_revision must be the exact token returned with the retirement you reviewed; '
+            'inspect the memory before deciding to readopt it.',
+        )
+    return value
+
+
+def retirement_revision(path: tuple[ObservedMemory, ...]) -> str:
+    """Bind one ordered retirement path, including every instance and state.
+
+    Each memory revision already binds its publication epoch. A restored store,
+    a changed intermediate record or a later save of the same body changes this
+    token even if the visible endpoint looks the same.
+    """
+    encoded = json.dumps(
+        ['daecore-retirement-revision-v1', [(item.record.id, item.memory_revision) for item in path]],
+        separators=(',', ':'),
+    ).encode('utf-8')
+    return 'rrv1_' + hashlib.sha256(encoded).hexdigest()
 
 
 def require_exact_revisions(record_ids, values) -> dict[str, str]:

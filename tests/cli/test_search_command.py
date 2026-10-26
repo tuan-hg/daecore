@@ -7,7 +7,7 @@ import pytest
 
 from daecore.cli.commands.retrieval.search import cmd_search
 from daecore.retrieval.contracts import RetrievalResponse
-from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
 from tests._helpers.memory_store import store_config
 
 
@@ -27,6 +27,7 @@ def test_inspection_renderer_tolerates_optional_continuity_details() -> None:
         'lane': 'owned_memory',
         'record': {
             'current': True,
+            'memory_revision': ABSENT_REVISION,
             'revision_identity': 'b' * 64,
             'origin': 'authored',
             'origin_subtype': 'continuity-transfer',

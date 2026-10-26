@@ -132,10 +132,10 @@ def _lanes(filters, *, links: bool):
 @mcp_tool_guard('browse', breach_check=True)
 def browse(
     filters: Annotated[Filters | None, Field(description=(
-        'An omitted key restricts nothing. `id_prefix`: a nonempty subset. `state`: default `current`. '
+        'Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. '
         '`created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; '
         '`contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. '
-        '`source_provider`: an exact provider such as `codex`, for imported memory. `recorded_from` / '
+        '`source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / '
         '`recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was '
         "written, passages by document date (undated ones fall outside). `facet`, with `strict` (default "
         "true: the current classifier's contract cut, which only records it scored can pass; false: the "

@@ -170,4 +170,4 @@ def test_counts_split_saved_memory_by_tier_and_count_the_last_days_saves(tmp_pat
         with closing(SqlcipherBackend(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
             result = reader.inventory_counts(consent={}, now=now)
     assert (result['saved']['long_term'], result['saved']['short_term']) == (1, 3)
-    assert result['changes_24h'] == {'saved': 3, 'corrected': 0, 'annotated': 0}
+    assert result['changes_24h'] == {'saved': 3, 'corrected': 0, 'annotated': 0, 'readopted': 0}

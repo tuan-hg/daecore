@@ -16,7 +16,7 @@ from daecore.memory.records.remember import (
 )
 from daecore.memory.records.schema import validate_memory_content
 
-REMEMBER_RESULT_SCHEMA_VERSION = 4
+REMEMBER_RESULT_SCHEMA_VERSION = 5
 
 
 def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> str:
@@ -63,18 +63,33 @@ def _emit_error(
     code: str,
     title: str,
     flow=None,
+    retirement: dict | None = None,
 ) -> int:
     if json_mode:
         machine.emit_error(
             message,
             schema_version=REMEMBER_RESULT_SCHEMA_VERSION,
             code=code,
+            **({'retirement': retirement} if retirement is not None else {}),
         )
     elif flow is not None:
         flow.finish('failed', title=title[:1].upper() + title[1:], detail=message)
     else:
         term.step("fail", title, detail=message, stream=sys.stderr)
     return exit_codes.FAILED
+
+
+def _retirement_message(state: dict) -> str:
+    """Explain the refusal without offering a write the CLI cannot perform."""
+    detail = f"Memory {state['id']} is retained but no longer current."
+    if state.get('reason') is not None:
+        detail += f" Recorded reason: {state['reason']}."
+    else:
+        detail += ' No retained reason is available.'
+    if state.get('current_id'):
+        detail += f" Its current replacement is {state['current_id']}."
+    detail += ' Nothing was written. Ask your agent to inspect its history before choosing whether to use this wording again.'
+    return detail
 
 
 def _render_success(result: RememberWriteResult, *, json_mode: bool, flow=None) -> None:
@@ -213,12 +228,14 @@ def cmd_remember(args) -> int:
                 flow=flow,
             )
         except (TypeError, ValueError) as exc:
+            retirement = getattr(exc, 'retirement', None)
             return _emit_error(
-                shown_error(exc),
+                _retirement_message(retirement) if retirement is not None else shown_error(exc),
                 json_mode=json_mode,
-                code="remember.refused",
+                code=getattr(exc, 'code', 'remember.refused'),
                 title="memory write refused",
                 flow=flow,
+                retirement=retirement,
             )
         except (MemoryStoreWriteError, OSError) as exc:
             return _emit_error(

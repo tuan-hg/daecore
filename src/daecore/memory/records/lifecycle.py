@@ -141,7 +141,7 @@ def is_qualifying_event(event: MemoryEvent) -> bool:
     kind = event.event_type
     if kind in {MemoryEventType.CREATED, MemoryEventType.ARRIVED}:
         return event.metadata.get('lifecycle_credit') is not False
-    if kind is MemoryEventType.REAFFIRMED:
+    if kind in {MemoryEventType.REAFFIRMED, MemoryEventType.READOPTED}:
         from daecore.memory.records.contracts import assertion_credit
 
         return assertion_credit(event.metadata)

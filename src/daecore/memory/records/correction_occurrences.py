@@ -12,8 +12,13 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
+from daecore.memory.records.authoring import MODEL_ATTRIBUTION_KEY, validate_event_attribution
 from daecore.memory.records.authorship import author_chain
-from daecore.memory.records.contracts import SAC_FIRST_RECORDED_KEY, MemoryEventType
+from daecore.memory.records.contracts import (
+    READOPTION_MAX_HOPS,
+    SAC_FIRST_RECORDED_KEY,
+    MemoryEventType,
+)
 from daecore.memory.records.correction_effects import CorrectionHistoryError
 from daecore.memory.records.succession import (
     ERASURE_SUCCESSION_KEY,
@@ -70,13 +75,7 @@ def _references(value: object, kind: EvidenceKind | tuple[EvidenceKind, ...], na
         require_canonical_kind(identity, kind, operation=name)
 
 
-def validate_snapshot(value: object, *, winner: bool = False) -> None:
-    """Validate a selective preimage, including explicitly erased references."""
-    required = {'incarnation_id', 'superseded_by', 'invalid_at', 'closed_by', 'authors', 'first_recorded', SUCCESSION_KEY}
-    if winner:
-        required |= {'linked_memory_ids', 'provenance'}
-    if not isinstance(value, dict) or set(value) - {'erased_references'} != required:
-        raise CorrectionHistoryError('the correction has an incomplete or unknown prior-state snapshot')
+def _validate_retirement_fields(value: dict) -> None:
     _instance(value['incarnation_id'])
     for key, kind in (('superseded_by', EvidenceKind.MEMORY), ('closed_by', EvidenceKind.CORRECTION)):
         if value[key] is not None:
@@ -92,6 +91,85 @@ def validate_snapshot(value: object, *, winner: bool = False) -> None:
             raise CorrectionHistoryError('the prior surviving succession disagrees with its retirement')
     elif at is not None:
         raise CorrectionHistoryError('a prior closed state requires its surviving succession')
+
+
+def validate_adoption_event(metadata: dict, *, subject: str) -> None:
+    """A new adoption records prior retirement, never a fabricated inverse."""
+    from daecore.memory.records.contracts import assertion_credit
+
+    required = {'path', 'client', 'model', 'session', 'assertion'}
+    if not isinstance(metadata, dict) or set(metadata) - {'lifecycle_credit', MODEL_ATTRIBUTION_KEY} != required:
+        raise CorrectionHistoryError('the adoption event has incomplete or unknown fields')
+    validate_event_attribution(metadata)
+    assertion_credit(metadata)
+    require_canonical_kind(subject, EvidenceKind.MEMORY, operation='readoption subject')
+    path = metadata['path']
+    if not isinstance(path, list) or not 1 <= len(path) <= READOPTION_MAX_HOPS + 1:
+        raise CorrectionHistoryError('the adoption requires a bounded prior retirement path')
+    seen = set()
+    for index, prior in enumerate(path):
+        if isinstance(prior, dict) and set(prior) == {'erased'} and prior['erased'] is True:
+            if index == 0:
+                raise CorrectionHistoryError('an adoption cannot outlive its erased subject')
+            continue
+        if (not isinstance(prior, dict)
+                or set(prior) != {'id', 'incarnation_id', 'invalid_at', 'superseded_by', 'closed_by', SUCCESSION_KEY}):
+            raise CorrectionHistoryError('the adoption requires exact prior retirement states')
+        require_canonical_kind(prior['id'], EvidenceKind.MEMORY, operation='adoption path')
+        if prior['id'] in seen or (index == 0 and prior['id'] != subject):
+            raise CorrectionHistoryError('the adoption path repeats an identity or has another subject')
+        seen.add(prior['id'])
+        _validate_retirement_fields(prior)
+        if prior['invalid_at'] is None:
+            raise CorrectionHistoryError('readoption requires a previously retired record')
+    for prior, successor in zip(path, [*path[1:], None], strict=True):
+        if 'id' in prior:
+            expected = successor.get('id') if successor is not None else None
+            if prior['superseded_by'] != expected:
+                raise CorrectionHistoryError('the adoption path does not match its prior successor edges')
+            route = SuccessionEndpoint.from_dict(prior[SUCCESSION_KEY])
+            if expected is not None and route.target_incarnation_id != successor['incarnation_id']:
+                raise CorrectionHistoryError('the adoption path names a different saved successor instance')
+            if successor is None and route.state != 'terminal':
+                raise CorrectionHistoryError('the adoption path must end in a proved terminal retirement')
+            if successor is not None and expected is None and route.state != 'unavailable':
+                raise CorrectionHistoryError('an erased adoption successor requires an explicit history gap')
+    from daecore.memory.records.authorship import assertion_provenance
+
+    assertion = metadata['assertion']
+    if not isinstance(assertion, dict) or set(assertion) != {'origin', 'origin_subtype', 'workspace_id'}:
+        raise CorrectionHistoryError('the adoption assertion provenance is invalid')
+    assertion_provenance(**assertion)
+
+
+def erased_adoption_metadata(original: dict, scrubbed: dict, erased: set[str], *, excluded_instances=()) -> dict:
+    """Retain an adoption fact after erasure without restoring any removed id."""
+    result = deepcopy(scrubbed)
+    # The closed path shape contains only identity and retirement fields. Keep
+    # erased positions, not their identities, so adjacent survivors never become
+    # an invented direct edge when an intermediate adoption is also erased.
+    result['path'] = []
+    for prior in original['path']:
+        if prior.get('id') in erased or (prior.get('id'), prior.get('incarnation_id')) in excluded_instances:
+            result['path'].append({'erased': True})
+        else:
+            kept = deepcopy(prior)
+            lost = scrub_historical_succession(prior, kept, erased, field=SUCCESSION_KEY,
+                                               excluded_instances=excluded_instances)
+            if lost or kept.get('superseded_by') in erased:
+                kept['superseded_by'] = None
+            result['path'].append(kept)
+    return result
+
+
+def validate_snapshot(value: object, *, winner: bool = False) -> None:
+    """Validate a selective preimage, including explicitly erased references."""
+    required = {'incarnation_id', 'superseded_by', 'invalid_at', 'closed_by', 'authors', 'first_recorded', SUCCESSION_KEY}
+    if winner:
+        required |= {'linked_memory_ids', 'provenance'}
+    if not isinstance(value, dict) or set(value) - {'erased_references'} != required:
+        raise CorrectionHistoryError('the correction has an incomplete or unknown prior-state snapshot')
+    _validate_retirement_fields(value)
     if not isinstance(value['authors'], list) or any(not isinstance(entry, dict) for entry in value['authors']):
         raise CorrectionHistoryError('the prior authorship must be a list of recorded entries')
     dates = value['first_recorded']
@@ -522,5 +600,5 @@ __all__ = ['CORRECTION_OCCURRENCE_SCHEMA_VERSION', 'CorrectionHistoryError', 'Co
            'REOPENED_INCARNATION_KEY', 'reopening_instance',
            'WinnerDisposition', 'correction_mode', 'read_occurrence', 'retirement_state', 'retirement_snapshot', 'winner_snapshot',
            'legacy_retirement_owner',
-           'validate_occurrence_event', 'validate_snapshot',
+           'validate_occurrence_event', 'validate_snapshot', 'validate_adoption_event', 'erased_adoption_metadata',
            'erased_occurrence_metadata', 'owned_winner_effects', 'canceled_operation_effects']

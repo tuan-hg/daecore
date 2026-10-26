@@ -147,6 +147,12 @@ class MutationInvocation:
         self.workspace_id = workspace_id
         self.model_attribution = deepcopy(model_attribution)
         self.authoring_client = authoring_client
+        arguments = dict(arguments)
+        if operation == 'remember' and arguments.get('readopt') is None:
+            # No adoption intent has one representation. Existing one-hour
+            # receipts must still recognize an ordinary save after this
+            # optional argument is added to the tool's bound defaults.
+            arguments.pop('readopt', None)
         # Attribution scopes recognition to one agent and workspace; it
         # authenticates nothing.
         try:
@@ -260,7 +266,7 @@ class MutationInvocation:
         if available:
             for observation in changed:
                 record = observation.record
-                correction = (self.backend.latest_correction_for_record(record.id, after=positions[record.id])
+                correction = (self.backend.latest_transition_for_record(record.id, after=positions[record.id])
                               if record.id in positions else None)
                 self.current.append(current_memory_state(
                     self.backend, observation, include_correction=False, correction=correction[1] if correction else None,
@@ -395,7 +401,7 @@ class MutationInvocation:
                 rows.append((self.request_digest, record.id, record.incarnation_id, self._revision(record)))
                 # A body-free append position distinguishes corrections applied
                 # after this result from old history, including winner-side reuse.
-                latest = self.backend.latest_correction_for_record(record.id)
+                latest = self.backend.latest_transition_for_record(record.id)
                 positions[record.id] = latest[0] if latest else 0
         # The hour can end while the request runs, and another request may
         # already have pruned the binding. Saving then would leave an outcome no

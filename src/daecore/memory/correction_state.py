@@ -12,7 +12,13 @@ from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from daecore.memory.records.authorship import author_chain
-from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.contracts import READOPTION_MAX_HOPS, MemoryEventType
+from daecore.memory.records.revisions import (
+    MemoryRevisionError,
+    ObservedMemory,
+    require_observed_revision,
+    retirement_revision,
+)
 from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 from daecore.memory.records.succession import (
     TERMINAL_SUCCESSION,
@@ -22,6 +28,78 @@ from daecore.memory.records.succession import (
     successor_matches,
 )
 from daecore.time_utils import format_time
+
+
+@dataclass(frozen=True)
+class RetirementReview:
+    """One observed retirement and the complete path its adoption depends on."""
+
+    path: tuple[ObservedMemory, ...]
+    resolution: SuccessorResolution
+    facts: dict[str, Any]
+
+    @property
+    def token(self) -> str | None:
+        return self.facts.get('retirement_revision')
+
+
+def review_retirement(backend: Any, record_id: str, *, expected_revision: str | None = None) -> RetirementReview:
+    """Read the body state, retirement reason and path from one committed snapshot."""
+    with backend.query_snapshot(frozen=True) as reader:
+        first = reader.observe_record(record_id)
+        require_observed_revision(first.memory_revision if first else None, expected_revision)
+        if first is None:
+            raise MemoryRevisionError('readoption_unavailable', 'The retained memory is unavailable; inspect its id again.')
+        path = [first]
+
+        def read_next(identity):
+            observed = reader.observe_record(identity)
+            if observed is not None:
+                path.append(observed)
+                return observed.record
+            return None
+
+        record = first.record
+        resolution = resolve_successor(record, read_next, max_hops=READOPTION_MAX_HOPS)
+        facts = {
+            'id': record.id, 'memory_revision': first.memory_revision,
+            'state': _retained_state(record), 'resolution': resolution.state,
+            'history': {'tool': 'inspect', 'id': record.id, 'include': ['events']},
+        }
+        if record.invalid_at is not None:
+            facts['retired_at'] = format_time(record.invalid_at)
+        if record.superseded_by is not None:
+            facts['replaced_by'] = record.superseded_by
+        if resolution.state == 'current' and resolution.last_available.id != record.id:
+            facts['current_id'] = resolution.last_available.id
+        complete_history = True
+        for item in path:
+            closed = item.record
+            if closed.closed_by is None:
+                continue
+            event = reader.retirement_event(closed.id, closed.closed_by)
+            if event is None or not owns_retirement(closed, event):
+                complete_history = False
+            elif closed.id == record.id:
+                facts.update(correction_id=record.closed_by, reason=event.reason)
+        if not complete_history:
+            facts['readoption_blocked'] = 'retirement_history_unavailable'
+        latest = reader.latest_transition_for_record(record.id)
+        if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
+            facts['adoption'] = adoption_fact(latest[1])
+        eligible = (complete_history and resolution.state == 'retired' and all(
+            item.record.is_owned and item.record.invalid_at is not None and not item.record.pending_winner_for
+            for item in path
+        ))
+        if eligible:
+            facts['retirement_revision'] = retirement_revision(tuple(path))
+        return RetirementReview(tuple(path), resolution, facts)
+
+
+def adoption_fact(event: MemoryEvent) -> dict[str, Any]:
+    """Keep a later adoption separate from the retirement whose time it preserves."""
+    return {'event_id': event.event_id, 'memory_id': event.record_id,
+            'at': format_time(event.created_at), 'reason': event.reason}
 
 
 @dataclass(frozen=True)
@@ -123,10 +201,16 @@ def current_memory_state(
     resolution = resolve_successor(record, read_available)
     if resolution.state == 'current' and resolution.last_available.id != record.id:
         state['replaced_by'] = resolution.last_available.id
-    if correction is not None:
+    if correction is not None and correction.event_type is MemoryEventType.READOPTED:
+        state['adoption'] = adoption_fact(correction)
+    elif correction is not None:
         state.update(correction_id=correction.metadata['correction_id'], reason=correction.reason,
                      correction_action='reverted' if correction.event_type == MemoryEventType.CORRECTION_REVERTED else 'applied')
     elif include_correction:
+        latest = backend.latest_transition_for_record(record.id)
+        if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
+            state['adoption'] = adoption_fact(latest[1])
+            return state
         author = next((entry for entry in reversed(author_chain(record))
                        if entry.get('action') in ('superseded', 'reverted')), None)
         if author and (correction_id := author.get('correction_id')):
@@ -177,6 +261,7 @@ def correction_state_conflicts(records: dict[str, MemoryRecord], events: list[Me
         read_occurrence,
         reopening_instance,
         retirement_state,
+        validate_adoption_event,
     )
 
     groups, histories = {}, {}
@@ -238,6 +323,31 @@ def correction_state_conflicts(records: dict[str, MemoryRecord], events: list[Me
     }
 
     for event in events:
+        if event.event_type is MemoryEventType.READOPTED:
+            try:
+                validate_adoption_event(event.metadata, subject=event.record_id)
+                path = event.metadata['path']
+                for prior in path:
+                    if 'id' not in prior:
+                        continue
+                    identity = prior['id']
+                    if ((identity in expected and not expected[identity].agrees(state(prior), partial=True))
+                            or (identity in instances and instances[identity] != prior['incarnation_id'])):
+                        faults.add(event.event_id)
+                    # The committed snapshot proves the state reviewed at this
+                    # adoption, even if an earlier event was removed by erasure.
+                    expected[identity] = state(prior)
+                    instances[identity] = prior['incarnation_id']
+                expected[event.record_id] = current
+                terminal = path[-1]
+                if len(path) > 1 and 'id' in terminal:
+                    expected[terminal['id']] = replace(
+                        state(terminal), superseded_by=event.record_id,
+                        succession=SuccessionEndpoint('successor', event.record_id, path[0]['incarnation_id']),
+                    )
+            except (ValueError, TypeError, KeyError):
+                faults.add(event.event_id)
+            continue
         identity = event.metadata.get('correction_id')
         occurrence = occurrences.get(identity) if isinstance(identity, str) else None
         try:
@@ -313,8 +423,6 @@ def correction_state_conflicts(records: dict[str, MemoryRecord], events: list[Me
             occurrence = occurrences.get(record.closed_by)
             if occurrence is None or not any(
                 event.record_id == record.id and owns_retirement(record, event)
-                and (erasure_succession(event.metadata) is None
-                     or erasure_succession(event.metadata) == record.succession)
                 for event in occurrence.targets
             ):
                 faults.add(record.id)

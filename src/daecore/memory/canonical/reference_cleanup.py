@@ -493,6 +493,11 @@ def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Coll
         metadata = erased_occurrence_metadata(event.metadata, metadata, erased, kind=kind,
                                               excluded_instances=excluded_instances)
         metadata_changed = metadata_changed or metadata != event.metadata
+    elif kind == 'readopted':
+        from daecore.memory.records.correction_occurrences import erased_adoption_metadata
+
+        metadata = erased_adoption_metadata(event.metadata, metadata, erased, excluded_instances=excluded_instances)
+        metadata_changed = metadata_changed or metadata != event.metadata
     if isinstance(metadata, dict):
         scrub_historical_succession(event.metadata, metadata, erased, excluded_instances=excluded_instances)
         metadata_changed = metadata_changed or metadata != event.metadata

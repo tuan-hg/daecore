@@ -68,6 +68,10 @@ def insert_event(conn: Any, event: MemoryEvent) -> None:
         from daecore.memory.records.correction_occurrences import validate_occurrence_event
 
         validate_occurrence_event(event.metadata, subject=event.record_id, event_id=event.event_id)
+    elif event.event_type is MemoryEventType.READOPTED:
+        from daecore.memory.records.correction_occurrences import validate_adoption_event
+
+        validate_adoption_event(event.metadata, subject=event.record_id)
     payload = event.to_dict()
     rowid = conn.execute(_EVENT_INSERT_SQL, event_row(event, payload=payload)).fetchone()[0]
     write_event_projections(conn, event, rowid, payload)

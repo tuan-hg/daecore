@@ -316,6 +316,27 @@ def test_an_unavailable_successor_hint_never_links_a_later_save_with_identical_w
         assert set(_items(_walk(conn, store, root, direction=direction, history=True))) == {root}
 
 
+def test_a_readoption_link_is_distinct_from_the_original_retirement(world, store):
+    from daecore.memory.correction_state import review_retirement
+    from daecore.memory.records.remember import ReadoptionIntent
+
+    conn, _memories = world
+    a, b = [store.remember(text).record for text in ('Original policy.', 'Later policy.')]
+    supersede_record(store, a.id, winner=b, reason='Use the later policy.',
+                     expected_revisions=reviewed_revisions(store, a.id, winner=b))
+    supersede_record(store, b.id, reason='Neither policy applies now.',
+                     expected_revisions=reviewed_revisions(store, b.id))
+    review = review_retirement(store.backend, a.id)
+    result = store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The original policy applies again.'))
+    for root, direction, reached in ((b.id, 'outgoing', a.id), (a.id, 'incoming', b.id)):
+        items = _items(_walk(conn, store, root, direction=direction, history=True))
+        assert set(items) == {a.id, b.id}
+        link = items[reached].links[0]
+        assert (link.source, link.target, link.detail) == (
+            b.id, a.id, {'adoption_event_id': result.adoption_event_id},
+        )
+
+
 def test_archived_document_items_are_labeled_whatever_route_reaches_them(world, store):
     conn, _memories = world
     path = 'docs/deploy.md'

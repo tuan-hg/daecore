@@ -4,7 +4,6 @@ from __future__ import annotations
 import copy
 import json
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
 
@@ -37,8 +36,8 @@ from daecore.server.reply_views import (
     validate_include,
 )
 from tests._helpers.evidence_ids import corp_ref, evt_ref, imp_ref, mem_ref
+from tests._helpers.inspection import CurrentInspectionStore
 from tests._helpers.labels import CONTRACT, label
-from tests._helpers.memory_revisions import observation_fixture
 from tests._helpers.records import make_record
 from tests.retrieval.test_roles import stamp
 
@@ -67,10 +66,10 @@ def memory_packet(first_recorded=None):
                               metadata={'content': note['content'], 'citations': [citation],
                                         'revision': note['revision'], 'client': 'Claude Code', 'model': None,
                                         'session': None}))
-    store = SimpleNamespace(get=lambda reference: record if reference == record.id else None,
-                            observe=lambda reference: observation_fixture(record) if reference == record.id else None,
-                            subject_events_for_record=lambda _: events, predecessors_of=lambda _: [],
-                            facet_labels=lambda digests, *, contract: {input_digest(record.content): label('decision', posteriors=stamp(decision=1)['facet_posteriors'])})
+    store = CurrentInspectionStore(
+        record, events=events,
+        label_reader=lambda digests, *, contract: {input_digest(record.content): label('decision', posteriors=stamp(decision=1)['facet_posteriors'])},
+    )
     with pytest.MonkeyPatch.context() as patch:
         # One event per page, so the second one needs a continuation.
         patch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 1)
@@ -309,15 +308,25 @@ def test_bodies_are_disclosed_without_loading_them_and_empty_sections_stay_empty
 
 @pytest.mark.parametrize('expanded', [False, True])
 @pytest.mark.parametrize('successor_exists', [False, True])
-def test_body_count_uses_the_producers_resolved_lineage(expanded, successor_exists):
-    successor = make_record('successor exact text')
-    record = make_record('retired exact text', successor=successor, invalid_at=_AT)
-    present = {record.id: record, **({successor.id: successor} if successor_exists else {})}
-    store = SimpleNamespace(subject_events_for_record=lambda _: [],
-                            observe=lambda reference: observation_fixture(present[reference]) if reference in present else None,
-                            facet_labels=lambda digests, *, contract: {},
-                            predecessors_of=lambda _: [], get=present.get)
-    payload = inspect_evidence(record.id, store=store, include_bodies=expanded, now=_AT)
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_body_count_uses_the_producers_resolved_lineage(expanded, successor_exists, tmp_path):
+    from contextlib import closing
+
+    from daecore.memory.records.succession import SuccessionEndpoint
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.memory_state import set_exact_record_state
+    from tests._helpers.memory_store import store_config
+    from tests._helpers.records import commit_test_records
+
+    successor = make_record('successor exact text', created_at=_AT, updated_at=_AT)
+    with closing(MemoryStore(store_config(tmp_path))) as store:
+        record = store.remember('retired exact text', now=_AT).record
+        if successor_exists:
+            commit_test_records(store.backend, [successor])
+        record.invalid_at, record.superseded_by = _AT, successor.id
+        record.succession = SuccessionEndpoint('successor', successor.id, successor.incarnation_id)
+        set_exact_record_state(store, [record])
+        payload = inspect_evidence(record.id, store=store, include_bodies=expanded, now=_AT, classifier_installed=False)
     packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
     hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert hidden.get('more', {}).get('bodies', 0) == int(successor_exists)

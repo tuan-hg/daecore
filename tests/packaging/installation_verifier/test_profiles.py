@@ -1716,7 +1716,7 @@ class _QuickDrive:
         from daecore.memory.evidence_inspection import inspect_evidence
         from daecore.memory.records.schema import MemoryRecord
         from tests._helpers.evidence_ids import mem_ref
-        from tests._helpers.memory_revisions import observation_fixture
+        from tests._helpers.inspection import CurrentInspectionStore
 
         memory = MemoryRecord(
             id=mem_ref('verifier-fixture'), content='The quoralis marker proves durable installed-runtime readback.',
@@ -1731,11 +1731,7 @@ class _QuickDrive:
                 'ok': True, 'memory_id': memory.id,
             }),
             ("search", "--inspect", memory.id, "--json"): json.dumps({
-                "ok": True, 'inspection': inspect_evidence(memory.id, store=SimpleNamespace(
-                    observe=lambda _id: observation_fixture(memory), get=lambda _id: memory,
-                    subject_events_for_record=lambda _id: [],
-                    predecessors_of=lambda _id: [],
-                )),
+                "ok": True, 'inspection': inspect_evidence(memory.id, store=CurrentInspectionStore(memory)),
             }),
             ("doctor", "--json"): json.dumps(_doctor_campaign_payload()),
         }

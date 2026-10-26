@@ -1,0 +1,89 @@
+"""A device move preserves adoption decisions and the history their inverses need."""
+from __future__ import annotations
+
+from contextlib import closing
+
+import pytest
+
+from daecore.config import load_config
+from daecore.memory.correction import supersede_record
+from daecore.memory.correction_state import correction_state_conflicts, review_retirement
+from daecore.memory.records.lifecycle import is_qualifying_event
+from daecore.memory.records.remember import ReadoptionIntent
+from daecore.memory.store import MemoryStore
+from tests._helpers.memory_revisions import reviewed_revisions
+from tests.transfer._harness import DESTINATION_USER
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def test_transfer_keeps_the_history_needed_to_explain_a_readopted_chain(homes):
+    homes.seed_source(imported=False, owned=0)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        a, b = [store.remember(body).record for body in ('The earlier policy.', 'The later policy.')]
+        supersede_record(store, a.id, winner=b, reason='The policy changed.',
+                         expected_revisions=reviewed_revisions(store, a.id, winner=b))
+        supersede_record(store, b.id, reason='No current policy remains.',
+                         expected_revisions=reviewed_revisions(store, b.id))
+        review = review_retirement(store.backend, a.id)
+        adopted = store.remember(a.content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies again.'))
+        source_event = store.backend.get_event(adopted.adoption_event_id)
+        assert is_qualifying_event(source_event)
+        source = {record.id: record for record in store.list_records(include_inactive=True)}
+        assert correction_state_conflicts(source, store.list_events()) == set()
+    homes.prepare_destination()
+    outcome, sent = homes.receive()
+    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    assert destination['records'][a.id].is_current
+    assert not destination['records'][b.id].is_current
+    assert destination['records'][b.id].superseded_by == a.id
+    event = next(event for event in destination['event_list'] if event.event_id == adopted.adoption_event_id)
+    assert event.to_dict() == {
+        **source_event.to_dict(),
+        'metadata': {**source_event.metadata, 'session': None, 'lifecycle_credit': False},
+    }
+    assert not is_qualifying_event(event)
+    assert destination['records'][a.id].dormancy_basis_event_type == 'arrived'
+    assert correction_state_conflicts(destination['records'], destination['event_list']) == set()
+
+
+def test_transfer_preserves_partial_paths_after_an_earlier_adoption_is_erased(homes):
+    import json
+
+    from daecore.memory.records.contracts import MemoryEventType
+
+    homes.seed_source(imported=False, owned=0)
+    with homes.as_source(), closing(MemoryStore(load_config())) as store:
+        records = [store.remember('Transferred policy ' + letter).record for letter in 'ABCD']
+
+        def retire(target, winner=None):
+            supersede_record(store, target.id, winner=winner, reason='The policy changed.',
+                             expected_revisions=reviewed_revisions(store, target.id, winner=winner))
+
+        for target, winner in zip(records, records[1:], strict=False):
+            retire(target, winner)
+        retire(records[-1])
+        for index, target in enumerate(records[:3]):
+            review = review_retirement(store.backend, target.id)
+            store.remember(target.content, readopt=ReadoptionIntent(review.token, 'The policy applies again.'))
+            if index < 2:
+                retire(target)
+        erased = records[0]
+        with store._locked():
+            store.backend.commit_erasure({erased.id: erased.incarnation_id})
+        assert correction_state_conflicts(
+            {record.id: record for record in store.list_records(include_inactive=True)}, store.list_events(),
+        ) == set()
+    homes.prepare_destination()
+    outcome, sent = homes.receive()
+    assert sent is not None and sent['ok'] and outcome.ok, (sent, outcome.to_dict())
+    destination = homes.read_store(homes.destination, DESTINATION_USER)
+    assert erased.id not in destination['records']
+    assert destination['records'][records[2].id].is_current
+    assert correction_state_conflicts(destination['records'], destination['event_list']) == set()
+    adoptions = [event for event in destination['event_list'] if event.event_type is MemoryEventType.READOPTED]
+    paths = json.dumps([event.metadata['path'] for event in adoptions])
+    assert erased.id not in paths and erased.incarnation_id not in paths
+    assert any(row == {'erased': True} for event in adoptions for row in event.metadata['path'])
+    assert all(not is_qualifying_event(event) for event in adoptions)

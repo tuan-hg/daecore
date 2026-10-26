@@ -257,10 +257,9 @@ def test_unavailable_label_store_refuses_instead_of_returning_empty(rows, monkey
 
 
 def inspection_store(record, lookup):
-    return SimpleNamespace(get=lambda reference: record if reference == record.id else None,
-                           observe=lambda reference: observation_fixture(record) if reference == record.id else None,
-                           subject_events_for_record=lambda _: [], predecessors_of=lambda _: [],
-                           facet_labels=lookup)
+    from tests._helpers.inspection import CurrentInspectionStore
+
+    return CurrentInspectionStore(record, label_reader=lookup)
 
 
 def test_inspection_label_lookup_uses_exact_bytes_and_current_contract(rows, monkeypatch):
@@ -299,7 +298,7 @@ def test_corpus_inspection_reads_labels_without_reading_a_memory_record(rows, re
     for index in (0, 1):
         payload = inspect_evidence(rows.passages[index], index_conn=rows.conn, store=store, classifier_installed=True)
         occurrence = payload['occurrence']
-        assert payload['schema_version'] == 10
+        assert payload['schema_version'] == 11
         assert occurrence['content'] == rows.records[index].content
         assert occurrence['content_types'] == (['decision'] if readable and index == 0 else None)
         assert occurrence['classification'] == (('complete' if index == 0 else 'pending') if readable else None)

@@ -15,7 +15,7 @@ from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.labels import CONTRACT, label, remember_labeled
-from tests._helpers.memory_revisions import observation_fixture, reviewed_revisions
+from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import append_historical_events, set_exact_record_state
 from tests._helpers.records import make_record
 
@@ -167,32 +167,36 @@ def test_dormant_inspection_reports_no_open_promotion_period(tmp_path):
     assert 'opens a new active period' in lifecycle['tier_reason']
 
 
-def test_delivered_query_history_discloses_its_bounded_tail():
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_delivered_query_history_discloses_its_bounded_tail(store):
+    from datetime import timedelta
+
     from daecore.memory.evidence_inspection import (
         _QUERY_OCCURRENCE_LIMIT,
     )
+    from daecore.time_utils import format_time, utc_now
 
-    rows = [
-        {'occurrence_id': f'occ_{index}', 'final_rank': 1}
-        for index in range(_QUERY_OCCURRENCE_LIMIT)
-    ]
-    record = make_record('retained query history')
-    store = SimpleNamespace(
-        get=lambda _id: record,
-        observe=lambda _id: observation_fixture(record),
-        facet_labels=lambda digests, *, contract: {},
-        subject_events_for_record=lambda _id: [],
-        predecessors_of=lambda _id: [],
-        delivered_queries_for=lambda _id, *, limit: rows[:limit],
-        delivered_query_count_for=lambda _id: _QUERY_OCCURRENCE_LIMIT + 7,
-    )
+    base = utc_now() - timedelta(minutes=2)
+    record = store.remember('retained query history', now=base).record
+    total = _QUERY_OCCURRENCE_LIMIT + 7
+    for index in range(total):
+        at = base + timedelta(seconds=index)
+        store.record_return(
+            response_id=f'response-{index}',
+            occurrence={'schema_version': 1, 'occurrence_id': f'occ_{index}',
+                        'created_at': format_time(at), 'query': f'query {index}'},
+            links=[{'memory_id': record.id, 'revision_identity': record.correction_revision_identity,
+                    'incarnation_id': record.incarnation_id, 'kind': 'owned_memory', 'final_rank': 1,
+                    'score_kind': 'hybrid_fused', 'lifecycle_credit': True}], now=at,
+        )
 
     payload = inspect_evidence(record.id, store=store)['delivered_queries']
 
     assert payload['total'] == _QUERY_OCCURRENCE_LIMIT + 7
     assert payload['returned'] == _QUERY_OCCURRENCE_LIMIT
     assert payload['truncated'] is True
-    assert payload['rows'] == rows
+    assert [row['occurrence_id'] for row in payload['rows']] == [f'occ_{index}' for index in range(total - 1, 6, -1)]
+    assert all(row['final_rank'] == 1 for row in payload['rows'])
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

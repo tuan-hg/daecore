@@ -32,7 +32,7 @@ _EMPTY_LISTS_OMITTED = {tool: ('items', 'notices')
 # What a failed reply keeps beside its `error` object: only facts the agent
 # acts on next, never the empty result a success would have held, such as a
 # full memory's notes to edit or withdraw.
-_FAILURE_KEPT = ('notices', 'notes')
+_FAILURE_KEPT = ('notices', 'notes', 'retirement')
 
 
 @dataclass(frozen=True)
@@ -88,7 +88,7 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
 
     view = view or _PLAIN
     if not packet['ok']:
-        return _selected_features(_failure(packet), packet['tool'], view)
+        return _selected_features(_failure(packet, view), packet['tool'], view)
     tool = packet['tool']
     omitted = _EMPTY_LISTS_OMITTED.get(tool, ())
     writes = tool in write_audit_tools()
@@ -160,7 +160,7 @@ def _item_workspace(item: dict, view: ReplyView) -> dict:
     return shown
 
 
-def _failure(packet: dict) -> dict:
+def _failure(packet: dict, view: ReplyView) -> dict:
     """A refusal or error: its outcome, one error object and any next-step facts."""
     error = {'code': packet['code'], 'message': packet['error'], 'retryable': packet['retryable']}
     if 'action' in packet:
@@ -168,6 +168,12 @@ def _failure(packet: dict) -> dict:
     error['by'] = packet['by']
     body = {'duration_ms': packet['duration_ms'], 'outcome': packet['outcome'], 'error': error}
     body.update({key: packet[key] for key in _FAILURE_KEPT if packet.get(key)})
+    if 'retirement' in body:
+        from daecore.server.reply_views import MEMORY_STATE_TIME_PATHS
+        from daecore.time_utils import UTC_CALENDAR, shown_times
+
+        return shown_times(body, tuple(('retirement', *path) for path in MEMORY_STATE_TIME_PATHS),
+                           view.calendar or UTC_CALENDAR)
     return body
 
 
@@ -175,6 +181,12 @@ def _projected(packet: dict, view: ReplyView) -> dict:
     """The tool's typed default view, with the sections the caller included."""
     tool = packet['tool']
     if tool not in ('inspect', 'fetch_stats', 'browse'):
+        if packet.get('retry', {}).get('current'):
+            from daecore.server.reply_views import MEMORY_STATE_TIME_PATHS
+            from daecore.time_utils import UTC_CALENDAR, shown_times
+
+            return shown_times(packet, tuple(('retry', 'current', '[]', *path)
+                                             for path in MEMORY_STATE_TIME_PATHS), view.calendar or UTC_CALENDAR)
         return packet
     from daecore.server.reply_views import (
         InspectionExtras,

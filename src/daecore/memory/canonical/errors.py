@@ -52,6 +52,10 @@ class MemoryRetiredError(ValueError):
     code = 'memory_retired'
     retryable = False
 
+    def __init__(self, message: str, *, retirement: dict | None = None):
+        super().__init__(message)
+        self.retirement = retirement
+
 
 class MemoryStoreIntegrityError(RuntimeError):
     """Stored memory cannot be read completely under the current contract."""

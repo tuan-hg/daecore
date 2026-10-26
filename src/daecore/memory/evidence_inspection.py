@@ -29,7 +29,7 @@ from daecore.memory.correction import (
     SAC_REPLACEMENT_MARKER,
     first_recorded_at,
 )
-from daecore.memory.correction_state import resolve_successor
+from daecore.memory.correction_state import resolve_successor, review_retirement
 from daecore.memory.records.authorship import AUTHORS_KEY
 from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.records.continuity_provenance import (
@@ -52,7 +52,7 @@ from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.database import DB_ERRORS
 from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 10
+INSPECTION_SCHEMA_VERSION = 11
 
 _EVENTS_PAGE_MAX = 200
 _EVENTS_PAGE_DEFAULT = 50
@@ -441,6 +441,11 @@ def _inspect_store_record(
     }
     payload['annotations'] = _annotations_payload(record)
     if owned:
+        review = review_retirement(store.backend, record.id, expected_revision=observation.memory_revision)
+        if not record.is_current:
+            payload['retirement'] = review.facts
+        elif review.facts.get('adoption') is not None:
+            payload['adoption'] = review.facts['adoption']
         payload['lifecycle'] = _lifecycle_payload(record, now=now, state=state)
         payload['delivered_queries'] = _delivered_queries_payload(store, record.id)
         priors = sorted(store.predecessors_of(record.id), key=lambda r: r.id)

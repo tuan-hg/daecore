@@ -82,8 +82,9 @@ _TOOL_TEXT = {
         ('dates, roles, citations', 'dates, citations'),
         ('Dates, hashes and roles establish', 'Dates and hashes establish'),
     ),
-    'remember': (('classifies it and manages its lifecycle, so add no type tags and make no',
-                  'manages its lifecycle, so make no'),),
+    'remember': (('Daecore classifies saved text and manages lifecycle; no type\n'
+                  'tags or calls made just to earn credit are needed.',
+                  'Daecore manages lifecycle; no calls made just to earn credit are needed.'),),
     'update_citations': (('creator, classification, lifecycle', 'creator, lifecycle'),),
     'annotate_memory': (('tier, classification and ranking', 'tier and ranking'),),
 }

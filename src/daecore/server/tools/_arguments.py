@@ -18,13 +18,15 @@ from typing import Annotated, Literal, NotRequired, TypedDict
 
 from pydantic import AfterValidator, ConfigDict, Field, with_config
 
+from daecore.memory.records.contracts import CORRECTION_REASON_MAX
+
 IdPrefix = Literal['mem_', 'imp_', 'corp_']
 RecordState = Literal['current', 'retired', 'all']
 Facet = Literal['trap', 'decision', 'constraint', 'mechanism', 'procedure', 'observation']
 Lifecycle = Literal['active', 'dormant']
 Tier = Literal['short', 'long']
 MatchMode = Literal['all', 'any', 'phrase']
-ContributionAction = Literal['created', 'reaffirmed', 'reinforced', 'annotated', 'superseded', 'reverted', 'cited']
+ContributionAction = Literal['created', 'reaffirmed', 'readopted', 'reinforced', 'annotated', 'superseded', 'reverted', 'cited']
 LinkType = Literal['cites', 'links_to', 'replaced_by', 'any']
 LinkDirection = Literal['out', 'in', 'both']
 CitationStatus = Literal['current', 'modified', 'stale', 'unresolved']
@@ -49,6 +51,17 @@ class Citation(TypedDict):
     target_id: str
     source_quote: NotRequired[str | None]
     target_quote: NotRequired[str | None]
+
+
+@with_config(ConfigDict(extra='forbid'))
+class Readopt(TypedDict):
+    retirement_revision: Annotated[str, Field(description=(
+        'The exact retirement_revision from inspection or the refused exact save you reviewed.'
+    ))]
+    correction_reason: Annotated[str, Field(description=(
+        f'Why this retained wording applies again; nonempty, at most {CORRECTION_REASON_MAX} characters '
+        'after trimming outer whitespace. Longer reasons are refused.'
+    ))]
 
 
 @with_config(ConfigDict(extra='forbid'))
@@ -154,5 +167,5 @@ __all__ = [
     'CitationStatus', 'Citations',
     'ContributionAction', 'ContributionFilter', 'Facet', 'Filters', 'Focus', 'GroupDimension', 'IdPrefix',
     'InspectSection', 'Lifecycle', 'LinkDirection', 'LinkType', 'LinksFilter', 'MatchMode', 'Model', 'Order',
-    'MemoryRevision', 'ReplacementRevision', 'RecordState', 'StatsSection', 'Tier', 'Workspaces',
+    'MemoryRevision', 'Readopt', 'ReplacementRevision', 'RecordState', 'StatsSection', 'Tier', 'Workspaces',
 ]

@@ -33,7 +33,11 @@ from daecore.memory.correction_dependencies import (
     prove_inverse_isolation,
     require_proof_budget,
 )
-from daecore.memory.correction_state import matches_correction_revision, resolve_successor
+from daecore.memory.correction_state import (
+    matches_correction_revision,
+    resolve_successor,
+    review_retirement,
+)
 from daecore.memory.records.annotations import (
     AnnotationError,
     active_annotations,
@@ -85,6 +89,11 @@ from daecore.memory.records.correction_occurrences import (
 )
 from daecore.memory.records.lifecycle import materialize_lifecycle
 from daecore.memory.records.origin_rights import authored_origin, correction_rights
+from daecore.memory.records.remember import (
+    ReadoptionIntent,
+    RememberDisposition,
+    RememberWriteResult,
+)
 from daecore.memory.records.revisions import semantic_state
 from daecore.memory.records.schema import (
     MemoryEvent,
@@ -726,6 +735,97 @@ def _apply_correction(
             store, _mutate, now=now, reviewed_ids=reviewed, expected_revisions=expected_revisions,
             proof_deadline=proof_deadline,
         )
+
+
+def readopt_record(
+    store: Any,
+    content: str,
+    intent: ReadoptionIntent,
+    *,
+    producer_id: str = 'agent',
+    evidence: dict[str, Any] | None = None,
+    content_byte_limit: int | None = None,
+    workspace_id: str | None = None,
+    client: str | None = None,
+    model: str | None = None,
+    session: str | None = None,
+    citations: tuple[Any, ...] = (),
+    corpus_resolver: Any | None = None,
+    now: datetime | None = None,
+) -> RememberWriteResult:
+    """Adopt reviewed retained wording after its whole replacement path retired."""
+    from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES, memory_id
+    from daecore.memory.records.revisions import MemoryRevisionError
+    from daecore.memory.records.schema import validate_memory_content
+    from daecore.memory.records.succession import SuccessionEndpoint
+
+    if not isinstance(intent, ReadoptionIntent):
+        raise TypeError('readopt must be a ReadoptionIntent containing the reviewed token and a new reason')
+    content = validate_memory_content(content, MAX_MEMORY_CONTENT_BYTES if content_byte_limit is None
+                                      else min(MAX_MEMORY_CONTENT_BYTES, content_byte_limit))
+    identity = memory_id(content)
+    origin, origin_subtype = authored_origin(producer_id)
+    review = review_retirement(store.backend, identity)
+    if review.token is None:
+        if review.resolution.state == 'current' and review.resolution.last_available.id != identity:
+            raise CurrentReplacementRequiredError(
+                f'This memory has current replacement {review.resolution.last_available.id}; '
+                'supersede or merge that memory explicitly instead of readopting through remember.'
+            )
+        raise MemoryRevisionError('readoption_ineligible',
+                                  'Readoption requires a retained retired memory and a complete path with no current replacement.')
+    if intent.retirement_revision != review.token:
+        raise MemoryRevisionError('retirement_changed', 'The reviewed retirement changed; inspect it before deciding again.')
+    expected = {item.record.id: item.memory_revision for item in review.path}
+    def _mutate(get_record, at):
+        participants = [get_record(item.record.id) for item in review.path]
+        if any(record is None or record.is_current or record.pending_winner_for or record.invalid_at is None
+               for record in participants) or participants[-1].superseded_by is not None:
+            raise MemoryRevisionError('retirement_changed', 'The reviewed retirement changed; inspect it before deciding again.')
+        if any(is_source_anchored(record) for record in participants):
+            raise CorrectionError('source-owned memory cannot be readopted; repair its source')
+        target = participants[0]
+        terminal = participants[-1] if len(participants) > 1 else None
+        def snapshot(record):
+            return {'id': record.id, 'incarnation_id': record.incarnation_id, **retirement_state(record)}
+        event = MemoryEvent(
+            record_id=identity, event_type=MemoryEventType.READOPTED, created_at=at,
+            reason=intent.correction_reason,
+            metadata={'path': [snapshot(record) for record in participants],
+                      'client': client, 'model': model, 'session': session,
+                      'assertion': assertion_provenance(origin=origin, origin_subtype=origin_subtype,
+                                                       workspace_id=workspace_id)},
+        )
+        # The terminal never becomes current. Clear the adopted ancestor's old
+        # edge first, then connect the still-retired terminal to that ancestor.
+        target.invalid_at = target.superseded_by = target.closed_by = None
+        target.succession = None
+        target.updated_at = at
+        changed = [target]
+        if terminal is not None:
+            terminal.superseded_by = identity
+            terminal.succession = SuccessionEndpoint('successor', identity, target.incarnation_id)
+            terminal.updated_at = at
+            changed.append(terminal)
+        reaffirm_provenance(target, evidence=evidence, origin=origin, origin_subtype=origin_subtype,
+                           created_at=at, workspace_id=workspace_id)
+        author = build_author_entry(runtime=client, session=session, model=model, action='readopted', now=at)
+        append_author(target, {**author, 'adoption_event_id': event.event_id})
+        events = [event]
+        if citations:
+            entries = resolve_citation_entries(citations, source_record=target, store=store,
+                                               corpus_resolver=corpus_resolver, now=at)
+            events.append(apply_citation_delta(target, operation='readopt', added=entries,
+                                               client=client, model=model, session=session, now=at))
+        materialize_lifecycle(target, events=[*store.backend.subject_events_for_record(identity), *events], now=at)
+        return events, {'target_id': identity, 'record': target, 'adoption_event_id': event.event_id}, changed
+
+    result = _commit_correction_under_lock(store, _mutate, now=now, reviewed_ids=tuple(expected),
+                                           expected_revisions=expected)
+    return RememberWriteResult(
+        record=result['record'], disposition=RememberDisposition.READOPTED,
+        memory_revision=result['memory_revisions'][identity], adoption_event_id=result['adoption_event_id'],
+    )
 
 
 def supersede_record(
@@ -1549,6 +1649,7 @@ __all__ = [
     'is_source_anchored',
     'merge_records',
     'new_correction_id',
+    'readopt_record',
     'revert_correction',
     'supersede_record',
     'withdraw_annotation',

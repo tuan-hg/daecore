@@ -109,6 +109,88 @@ def test_reopening_inverse_survives_later_privacy_erasure_without_inventing_hist
     _healthy(store)
 
 
+@pytest.mark.parametrize('erased', [(0,), (1,), (2,), (0, 1), (0, 2), (1, 2), (0, 1, 2)])
+def test_readoption_history_survives_erasure_of_any_participant(store, erased):
+    from daecore.memory.correction_state import review_retirement
+    from daecore.memory.records.remember import ReadoptionIntent
+
+    records = [store.remember(body, now=NOW).record for body in ('Earlier.', 'Middle.', 'Terminal.')]
+    _replace(store, records[0], records[1])
+    _replace(store, records[1], records[2])
+    supersede_record(store, records[2].id, reason='No current policy.', now=NOW,
+                     expected_revisions=reviewed_revisions(store, records[2].id))
+    review = review_retirement(store.backend, records[0].id)
+    store.remember(records[0].content, readopt=ReadoptionIntent(review.token, 'The earlier policy applies again.'), now=NOW)
+    _healthy(store)
+    with store._locked():
+        store.backend.commit_erasure({records[index].id: records[index].incarnation_id for index in erased})
+    assert all(store.get(records[index].id) is None for index in erased)
+    _healthy(store)
+
+
+def test_undo_of_reuse_preserves_later_readoption_provenance_and_citations(store):
+    from daecore.memory.correction_state import review_retirement
+    from daecore.memory.records.citations import CitationInput
+    from daecore.memory.records.remember import ReadoptionIntent
+
+    original = store.remember('An accidentally replaced rule.', now=NOW).record
+    winner = store.remember('An independently saved policy.', now=NOW, workspace_id='ws-original').record
+    source, later_source = [store.remember(body, now=NOW).record for body in ('Earlier evidence.', 'Later evidence.')]
+    first = supersede_record(store, original.id, winner=winner, reason='The accidental change.',
+                             now=NOW, workspace_id='ws-accident', citations=(CitationInput(source.id),),
+                             expected_revisions=reviewed_revisions(store, original.id, winner=winner))
+    supersede_record(store, winner.id, reason='Temporarily inapplicable.', now=NOW,
+                     expected_revisions=reviewed_revisions(store, winner.id))
+    review = review_retirement(store.backend, winner.id)
+    store.remember(winner.content, readopt=ReadoptionIntent(review.token, 'The independent policy applies again.'),
+                   workspace_id='ws-readoption', now=NOW,
+                   citations=(CitationInput(source.id), CitationInput(later_source.id)))
+    revert_correction(store, first['correction_id'], now=NOW)
+    current = store.get(winner.id)
+    assert current.is_current and store.get(original.id).is_current
+    assert 'ws-readoption' in current.metadata['corroboration_origins']
+    assert 'ws-accident' not in current.metadata['corroboration_origins']
+    assert {citation['target_id'] for citation in current.citations} == {source.id, later_source.id}
+    _healthy(store)
+
+
+def test_readoption_retains_honest_partial_history_when_an_inner_successor_is_erased(store):
+    from daecore.memory.correction_state import review_retirement
+    from daecore.memory.records.remember import ReadoptionIntent
+
+    a, b, c, d = [store.remember(body, now=NOW).record for body in ('Start.', 'Second.', 'Third.', 'End.')]
+    for target, winner in ((a, b), (b, c), (c, d)):
+        _replace(store, target, winner)
+    supersede_record(store, d.id, reason='No policy remains current.', now=NOW,
+                     expected_revisions=reviewed_revisions(store, d.id))
+    review = review_retirement(store.backend, a.id)
+    store.remember(a.content, readopt=ReadoptionIntent(review.token, 'Adopt the first policy again.'), now=NOW)
+    with store._locked():
+        store.backend.commit_erasure({c.id: c.incarnation_id})
+    assert store.get(a.id).is_current and store.get(d.id).superseded_by == a.id
+    _healthy(store)
+
+
+def test_readopting_old_linked_wording_is_new_work_that_blocks_undo_of_its_target(store):
+    from daecore.memory.correction import CorrectionDependencyError
+    from daecore.memory.correction_state import review_retirement
+    from daecore.memory.records.remember import ReadoptionIntent
+
+    original = store.remember('The original endpoint.', now=NOW).record
+    referring = store.remember(f'Follow [the endpoint]({original.id}).', now=NOW).record
+    replacement = store.remember('A different endpoint.', now=NOW).record
+    supersede_record(store, referring.id, reason='The procedure stopped applying.', now=NOW,
+                     expected_revisions=reviewed_revisions(store, referring.id))
+    _replace(store, original, replacement)
+    accidental = _replace(store, replacement, original)
+    review = review_retirement(store.backend, referring.id)
+    store.remember(referring.content, readopt=ReadoptionIntent(review.token, 'The procedure applies again.'), now=NOW)
+    before = [record.to_dict() for record in store.list_records(include_inactive=True)]
+    with pytest.raises(CorrectionDependencyError):
+        revert_correction(store, accidental['correction_id'], now=NOW)
+    assert [record.to_dict() for record in store.list_records(include_inactive=True)] == before
+
+
 def test_delivery_does_not_block_reopening_undo_or_lose_earned_credit(store):
     from daecore.time_utils import format_time
 

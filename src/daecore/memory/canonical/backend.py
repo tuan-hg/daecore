@@ -1733,19 +1733,38 @@ class SqlcipherBackend:
         )
         yield from (str(row[0]) for row in rows)
 
-    def latest_correction_for_record(self, record_id: str, *, after: int = 0) -> tuple[int, MemoryEvent] | None:
-        """The last correction touching a target or winner, after an append position.
+    def retirement_event(self, record_id: str, correction_id: str) -> MemoryEvent | None:
+        """The unique indexed closing event; missing or ambiguous history proves none."""
+        rows = self._connection().execute(
+            "SELECT payload FROM events WHERE record_id=? AND event_type='superseded' "
+            "AND json_extract(payload, '$.metadata.correction_id')=? LIMIT 2",
+            (record_id, correction_id),
+        ).fetchall()
+        return MemoryEvent.from_dict(json.loads(rows[0][0])) if len(rows) == 1 else None
 
-        Winner reuse and its undo also change the winner, without retiring it or
-        adding a birth marker. The reference index covers both sides of the event.
+    def latest_transition_for_record(self, record_id: str, *, after: int = 0) -> tuple[int, MemoryEvent] | None:
+        """Last correction, inverse or adoption touching a record, by append order.
+
+        The subject index covers a record's own transitions. The reference index
+        covers a reused winner or a readoption terminal without duplicating the
+        event's subject inside its metadata. Both candidates use one snapshot.
         """
+        event_types = (MemoryEventType.SUPERSEDED.value, MemoryEventType.CORRECTION_REVERTED.value,
+                       MemoryEventType.READOPTED.value)
+        transition = ("e.event_type IN (?, ?, ?) AND (e.event_type='readopted' "
+                      "OR json_extract(e.payload, '$.metadata.correction_id') IS NOT NULL)")
         row = self._connection().execute(
-            'SELECT e.rowid, e.payload FROM durable_reference_index r JOIN events e ON e.event_id=r.owner_id '
-            "WHERE r.target_id=? AND r.owner_kind='event' AND e.event_type IN (?, ?) "
-            "AND (e.record_id=? OR json_extract(e.payload, '$.metadata.winner_id')=?) "
-            'AND e.rowid>? ORDER BY e.rowid DESC LIMIT 1',
-            (record_id, MemoryEventType.SUPERSEDED.value, MemoryEventType.CORRECTION_REVERTED.value,
-             record_id, record_id, after),
+            'WITH subject AS (SELECT e.rowid AS position, e.payload FROM events e '
+            f'WHERE e.record_id=? AND {transition} AND e.rowid>? ORDER BY e.rowid DESC LIMIT 1), '
+            'related AS (SELECT e.rowid AS position, e.payload FROM durable_reference_index r '
+            'JOIN events e ON e.event_id=r.owner_id '
+            f"WHERE r.target_id=? AND r.owner_kind='event' AND {transition} "
+            "AND (json_extract(e.payload, '$.metadata.winner_id')=? "
+            "OR (e.event_type='readopted' AND json_extract(e.payload, '$.metadata.path[#-1].id')=?)) "
+            'AND e.rowid>? ORDER BY e.rowid DESC LIMIT 1) '
+            'SELECT position,payload FROM (SELECT * FROM subject UNION ALL SELECT * FROM related) '
+            'ORDER BY position DESC LIMIT 1',
+            (record_id, *event_types, after, record_id, *event_types, record_id, record_id, after),
         ).fetchone()
         return (int(row[0]), MemoryEvent.from_dict(json.loads(row[1]))) if row is not None else None
 
@@ -1810,10 +1829,22 @@ class SqlcipherBackend:
             raise MemoryStoreIntegrityError(f'citation event {event_id!r} is unreadable') from exc
 
     def replacement_details(self, retired_id: str, winner_id: str, correction_id: str | None) -> dict:
-        """Distinguish a direct correction from a route preserved by erasure."""
+        """Distinguish correction, later adoption and erasure-preserved routing."""
         from daecore.memory.records.correction_occurrences import correction_mode
         from daecore.memory.records.succession import erasure_succession
 
+        adoption = self._connection().execute(
+            "SELECT e.event_id FROM events e JOIN record_queries p ON p.id=? "
+            "WHERE e.event_type='readopted' AND e.record_id=? AND p.superseded_by=e.record_id "
+            "AND p.closed_by IS ? "
+            "AND json_extract(e.payload,'$.metadata.path[#-1].id')=p.id "
+            "AND json_extract(e.payload,'$.metadata.path[#-1].incarnation_id')=p.incarnation_id "
+            "AND json_extract(e.payload,'$.metadata.path[#-1].closed_by') IS p.closed_by "
+            "AND json_extract(e.payload,'$.metadata.path[#-1].invalid_at')=p.invalid_at "
+            'ORDER BY e.rowid DESC LIMIT 1', (retired_id, winner_id, correction_id),
+        ).fetchone()
+        if adoption is not None:
+            return {'adoption_event_id': str(adoption[0])}
         row = self._connection().execute(
             "SELECT json_extract(payload, '$.metadata') FROM events "
             "WHERE record_id=? AND event_type='superseded' "

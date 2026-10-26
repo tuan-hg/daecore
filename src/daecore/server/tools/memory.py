@@ -8,6 +8,8 @@ from mcp.server.mcpserver import Context
 from pydantic import Field
 
 from daecore.memory.canonical.errors import MemoryRetiredError, MemoryWriteTimeError
+from daecore.memory.correction import CorrectionError
+from daecore.memory.records.revisions import MemoryRevisionError
 
 # mcp is bound before tools is imported
 from daecore.server.attribution import (
@@ -30,17 +32,17 @@ from daecore.server.packets import (
     remember_packet,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import CitationList, Citations, MemoryRevision, Model
+from daecore.server.tools._arguments import CitationList, Citations, MemoryRevision, Model, Readopt
 from daecore.server.tools._evidence import corpus_citation_resolver
 
 logger = logging.getLogger(__name__)
 
-def _remember_failed(code: str, text: str, *, retryable: bool = False):
+def _remember_failed(code: str, text: str, *, retryable: bool = False, retirement: dict | None = None):
     """A refusal or failure in the same JSON package, with ``isError`` set."""
     message = text.split(': ', 1)[1] if text.startswith(('ERROR: ', 'REFUSED ')) else text
     return PendingToolResult(remember_packet(
         outcome='refused' if text.startswith('REFUSED') else 'error', ok=False, code=code, error=message,
-        retryable=retryable, duration_ms=0,
+        retryable=retryable, duration_ms=0, retirement=retirement,
     ))
 
 
@@ -52,43 +54,44 @@ def remember(
     ))],
     model: Model,
     citations: CitationList = (),
+    readopt: Annotated[Readopt | None, Field(description=(
+        'Deliberately make exact retained wording current again after reviewing its retirement. '
+        'Leave null for ordinary saves. A current replacement requires supersede or merge instead.'
+    ))] = None,
     ctx: Context | None = None,
 ) -> RememberPacket:
-    """Save information worth retaining for future conversations: user facts and
-    preferences, events and plans, decisions, and verified findings. Preserve
-    who it concerns, when it applies, and its source. Distinguish what someone
-    reported from independently verified facts.
+    """Save information worth retaining for future conversations: user facts,
+    preferences, events, plans, decisions and verified findings. State who it
+    concerns, when it applies, why, and its source. Distinguish reports from verification.
 
-    Save it once it settles, with why and any condition that limits it;
-    proposals still being weighed stay in the conversation. Act in the same
-    turn when the user asks to save something, when work must pass to a later
-    session, or when a point settles: a write deferred to the session's end
-    never happens. Being in this conversation does not make information
-    unworthy of memory: the conversation ends. Skip transient progress,
-    guesses, and what memory or cited sources already say.
+    Save in the same turn when a point settles, the user asks, or another
+    session must continue. Unsettled proposals stay in the conversation.
+    Skip transient progress, guesses and information already retained.
+    Free-form prose is sufficient. One fact or decision per call: a bundle can only be corrected
+    whole. A handoff keeps continuing state, open decisions and next steps.
 
-    If this changes something already saved, correct the old memory instead
-    of adding beside it: `annotate_memory` (added context),
-    `supersede_memory` (wrong core claim) or `merge_memories` (true
-    duplicates). An exact repeat reuses its ID (`reaffirmed`); other text is
-    always saved.
+    Correct existing memory with annotate_memory for added context,
+    supersede_memory for a wrong claim, or merge_memories for true duplicates.
+    An exact current repeat reaffirms it. An exact retired repeat refuses
+    with retirement details and, when eligible, retirement_revision. Review them
+    before supplying readopt and a new reason. A current replacement must be
+    superseded or merged explicitly. Readoption records a new adoption;
+    revert_correction only cancels an accidental correction.
 
-    One fact or decision per call: a bundle can only be corrected whole. A
-    handoff records what a later session needs (state, open decisions, next
-    step), not a session narrative. Free-form prose is sufficient: the server
-    classifies it and manages its lifecycle, so add no type tags and make no
-    calls to earn usage credit. Recall preserves selected passages and marks
-    any cut. Cite what a point rests on (files, headings, passages, memories)
-    so a later change reaches this memory.
+    Recall preserves selected passages and marks any cut. Cite supporting files,
+    headings, passages or memories so later changes
+    can surface. Daecore classifies saved text and manages lifecycle; no type
+    tags or calls made just to earn credit are needed.
 
-    Returns `outcome` `created` or `reaffirmed`, short `id` and
-    `citations_revision`. `outgoing` shows up to five citations and written
-    links, with `more` and an inspection route; id mentions are not evidence.
-    A new memory lists up to three `neighbors` to compare, never detected
-    duplicates. `similar_memory` marks a nearly identical one without merging.
-    `notices` report attention needed. An identical retry within an hour
-    replays the commit (`retry.replayed`) with current link visibility.
-    Errors and refusals say whether to retry or what to fix.
+    Returns outcome created, reaffirmed or readopted, short id,
+    memory_revision and citations_revision. Readoption adds adoption_event_id:
+    an audit handle, not an undo target. Outgoing lists up to five citations
+    and written links, with more and an inspection route; mentions are not
+    evidence. New memories list up to three neighbors for comparison;
+    similar_memory marks a nearly identical one without merging. Neither
+    establishes duplication. Notices report attention needed. An identical
+    retry within an hour replays the commit (retry.replayed) with current
+    link visibility. Errors say whether to retry or what to fix.
     """
 
     from daecore.memory.action_preflight import (
@@ -97,7 +100,7 @@ def remember(
         prepare_memory_action,
     )
     from daecore.memory.records.citations import CitationError, normalize_citation_inputs
-    from daecore.memory.records.remember import RememberWriteResult
+    from daecore.memory.records.remember import ReadoptionIntent, RememberWriteResult
     from daecore.memory.store import MemoryStoreWriteError
     from daecore.time_utils import calendar as process_calendar
 
@@ -132,6 +135,11 @@ def remember(
     assert prepared.content is not None
 
     try:
+        intent = None
+        if readopt is not None:
+            if not isinstance(readopt, dict) or set(readopt) != {'retirement_revision', 'correction_reason'}:
+                raise ValueError('readopt requires exactly retirement_revision and correction_reason')
+            intent = ReadoptionIntent(**readopt)
         outcome = store.remember(
             prepared.content,
             workspace_id=prepared.workspace_id,
@@ -141,11 +149,18 @@ def remember(
             session=agent_session,
             citations=requested_citations,
             corpus_resolver=corpus_citation_resolver(requested_citations),
+            readopt=intent,
         )
     except (CitationError, MemoryRetiredError, MemoryWriteTimeError) as exc:
         if exception_outcome(exc) == 'error':
             return _remember_failed(exc.code, f'ERROR: {failure_text(exc, calendar)}', retryable=exc.retryable)
-        return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {failure_text(exc, calendar)}')
+        return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {failure_text(exc, calendar)}',
+                                retirement=getattr(exc, 'retirement', None))
+    except MemoryRevisionError as exc:
+        return _remember_failed(exc.code, f'REFUSED [{exc.code}]: {exc}')
+    except CorrectionError as exc:
+        code = getattr(exc, 'code', 'readoption_ineligible')
+        return _remember_failed(code, f'REFUSED [{code}]: {exc}')
     except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
     except (MemoryStoreWriteError, OSError) as e:
@@ -212,6 +227,7 @@ def _remember_result(outcome, *, calendar, notices=()):
         outcome=outcome.disposition.value, duration_ms=0,
         memory_id=stored.id, memory_revision=outcome.memory_revision,
         citations_revision=citations_revision_for(stored) if stored.is_owned else None,
+        adoption_event_id=outcome.adoption_event_id,
         notices=notices, neighbors=memory_neighbors(outcome.neighbors, outcome.neighbor_closeness, calendar=calendar),
     ))
 

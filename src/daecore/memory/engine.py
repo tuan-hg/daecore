@@ -405,17 +405,20 @@ class Engine:
                             'pending for another correction; finish that correction or use different content'
                         )
                     from daecore.memory.canonical.errors import MemoryRetiredError
-                    from daecore.memory.correction_state import current_memory_state
+                    from daecore.memory.correction_state import review_retirement
 
-                    state = current_memory_state(self._b, self._b.observe_record(existing.id))
+                    state = review_retirement(self._b, existing.id).facts
                     detail = f'memory content matches inactive revision {existing.id!r}, which is retired.'
-                    if replacement := state.get('replaced_by'):
-                        detail += f' Current replacement: {replacement}. Inspect that replacement.'
+                    if replacement := state.get('current_id'):
+                        detail += f' Current replacement: {replacement}. Supersede or merge that replacement explicitly.'
                     if correction := state.get('correction_id'):
-                        detail += f" Correction {correction} ({state['correction_action']}): {state.get('reason') or 'No reason recorded.'}"
-                        if state['correction_action'] == 'applied':
-                            detail += ' Revert that correction if it was mistaken.'
-                    raise MemoryRetiredError(detail + ' Otherwise save a materially different statement; nothing was written.')
+                        detail += f" Retirement {correction}: {state.get('reason') or 'No retained reason.'}"
+                        detail += ' Revert that correction only if it was accidental.'
+                    if state.get('retirement_revision') is not None:
+                        detail += ' To deliberately adopt this wording again, review the retirement and supply readopt with its token and a new reason.'
+                    elif replacement is None:
+                        detail += ' The replacement path cannot establish safe readoption; inspect its history.'
+                    raise MemoryRetiredError(detail + ' Nothing was written.', retirement=state)
                 reinforced = self._reaffirm_existing_locked(
                     existing,
                     evidence=evidence,

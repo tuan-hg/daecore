@@ -27,7 +27,7 @@ from daecore.memory.canonical.location import (
 )
 from daecore.memory.engine import Engine
 from daecore.memory.inventory import empty_counts as empty_inventory_counts
-from daecore.memory.records.remember import RememberWriteResult
+from daecore.memory.records.remember import ReadoptionIntent, RememberWriteResult
 from daecore.memory.records.revisions import ObservedMemory
 from daecore.memory.records.schema import (
     MemoryEvent,
@@ -513,8 +513,20 @@ class MemoryStore:
         citations: tuple[Any, ...] = (),
         corpus_resolver: Any | None = None,
         _pending_winner_for: str | None = None,
+        readopt: ReadoptionIntent | None = None,
     ) -> RememberWriteResult:
         from daecore.memory.canonical.retry_outcomes import current_invocation
+
+        if readopt is not None:
+            from daecore.memory.correction import readopt_record
+
+            if _pending_winner_for is not None:
+                raise ValueError('readoption cannot stage a correction replacement')
+            return readopt_record(
+                self, content, readopt, producer_id=producer_id, evidence=evidence, now=now,
+                content_byte_limit=content_byte_limit, workspace_id=workspace_id,
+                client=client, model=model, session=session, citations=citations, corpus_resolver=corpus_resolver,
+            )
 
         # The scope catches a failed direct write. An MCP write joins its
         # caller's transaction, which can still roll back after this method

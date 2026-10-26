@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import inspect
+from dataclasses import replace
 
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
 from daecore.memory.canonical.errors import (
@@ -30,6 +31,7 @@ from daecore.server.attribution import (
 )
 from daecore.server.lifecycle import get_context
 from daecore.server.packets import PendingToolResult, envelope, exception_outcome, memory_neighbors
+from daecore.server.rendering import ReplyView
 from daecore.server.scoping import resolve_request_workspace
 
 # Each is raised only when acquiring the store fails, before this attempt writes:
@@ -47,6 +49,7 @@ _OUTCOME_FIELDS = frozenset({
     'correction_id', 'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped',
     'annotation_event_id', 'annotation_revision', 'active_notes', 'notes_left',
     'memory_revision', 'memory_revisions',
+    'adoption_event_id',
 })
 
 
@@ -127,6 +130,7 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
     def audited(result: PendingToolResult) -> PendingToolResult:
         # The call's audit row records where this call's model evidence came from.
         result.audit = {**(result.audit or {}), 'attribution_source': attribution['source']}
+        result.view = replace(result.view or ReplyView(), calendar=calendar)
         return result
 
     from daecore.time_utils import calendar as process_calendar

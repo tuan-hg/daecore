@@ -148,9 +148,10 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     assert payload['workspace_id'] is None
     assert payload['origin_subtype'] == 'cli'
     assert 'classification' not in payload and 'Classification' not in human
-    assert payload['schema_version'] == 4
+    assert payload['schema_version'] == 5
     assert payload['ok'] is True
     assert 'similar_memory_id' not in payload
+    assert 'adoption_event_id' not in payload
 
 
 def test_optional_similar_memory_hint_preserves_the_saved_identity(capsys) -> None:
@@ -389,3 +390,59 @@ def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys) 
     assert payload['ok'] is True
     assert payload['disposition'] == 'created'
     assert payload['warnings'] == ['store_close_failed_after_commit']
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_cli_refuses_retired_wording_and_keeps_reviewed_state_in_json(tmp_path, monkeypatch, capsys):
+    from contextlib import closing
+
+    from daecore.cli.parser import build_parser
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.memory_revisions import reviewed_revisions
+    from tests._helpers.memory_store import store_config
+
+    config = store_config(tmp_path)
+    config.resources = ResourcesConfig()
+    monkeypatch.setattr('daecore.config.load_config', lambda: config)
+    monkeypatch.setattr('daecore.workspace.registry.current_process_scope',
+                        lambda: SimpleNamespace(resolved=False, workspace_id=None))
+    with closing(MemoryStore(config)) as store:
+        original = store.remember('Retain logs for seven days.').record
+        supersede_record(store, original.id, reason='This rule no longer applies.',
+                         expected_revisions=reviewed_revisions(store, original.id))
+    parser = build_parser()
+    assert command.cmd_remember(parser.parse_args(['remember', original.content, '--json'])) == exit_codes.FAILED
+    refused = json.loads(capsys.readouterr().out)
+    assert refused['code'] == 'memory_retired'
+    token = refused['retirement']['retirement_revision']
+    assert token.startswith('rrv1_')
+    assert 'Ask your agent to inspect' in refused['error']
+    from daecore.cli.commands.retrieval.inspection import render_inspection_markdown
+    from daecore.memory.evidence_inspection import inspect_evidence
+
+    with closing(MemoryStore(config)) as store:
+        inspection = inspect_evidence(original.id, store=store, classifier_installed=False)
+        assert inspection['retirement']['retirement_revision'] == token
+        text = render_inspection_markdown(inspection)
+        assert token not in text and 'This rule no longer applies.' in text
+    assert command.cmd_remember(parser.parse_args(['remember', original.content])) == exit_codes.FAILED
+    output = capsys.readouterr()
+    assert 'Ask your agent to inspect' in output.out + output.err
+    assert token not in output.out + output.err
+    with closing(MemoryStore(config)) as store:
+        record = store.get(original.id)
+        assert not record.is_current and record.incarnation_id == original.incarnation_id
+        assert record.created_at == original.created_at
+
+
+@pytest.mark.parametrize('flags', [
+    ['--readopt', 'rrv1_' + '0' * 64], ['--correction-reason', 'The rule applies again.'],
+])
+def test_cli_does_not_offer_readoption_flags(capsys, flags):
+    from daecore.cli.parser import build_parser
+
+    with pytest.raises(SystemExit) as refused:
+        build_parser().parse_args(['remember', 'Retained wording.', '--json', *flags])
+    assert refused.value.code == 2
+    assert f'unrecognized argument: {flags[0]}' in capsys.readouterr().err

@@ -1,0 +1,97 @@
+"""The rendered readoption workflow carries reviewed state through real tools."""
+from __future__ import annotations
+
+import pytest
+
+from daecore.memory.correction import supersede_record
+from tests._helpers.evidence_ids import shown
+from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.replies import rendered
+from tests.server.test_recall_support import served as served
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def _retire(store, target, *, winner=None):
+    return supersede_record(store, target.id, reason='The old policy stopped applying.', winner=winner,
+                            expected_revisions=reviewed_revisions(store, target.id, winner=winner))
+
+
+def test_refusal_and_inspection_offer_the_same_token_and_identical_retry_replays_adoption(served):
+    tools, _base, store = served
+    original = store.remember('Keep deployment logs for seven days.').record
+    _retire(store, original)
+    refusal = rendered(tools['remember'](content=original.content, model=None))
+    assert refusal['error']['code'] == 'memory_retired'
+    assert refusal['retirement']['reason'] == 'The old policy stopped applying.'
+    token = refusal['retirement']['retirement_revision']
+    inspection = rendered(tools['inspect'](id=original.id))
+    assert inspection['retirement'] == refusal['retirement']
+    assert token.startswith('rrv1_') and len(token) == 69
+    arguments = dict(content=original.content, model=None, readopt={
+        'retirement_revision': token, 'correction_reason': 'The seven-day requirement applies again.',
+    })
+    result = rendered(tools['remember'](**arguments))
+    assert result['outcome'] == 'readopted', result
+    assert result['id'] == shown(original.id)
+    assert result['adoption_event_id'].startswith('evt_')
+    assert result['memory_revision'] != refusal['retirement']['memory_revision']
+    assert 'citations_revision' in result
+    events = store.list_events()
+    replay = rendered(tools['remember'](**arguments))
+    assert replay['outcome'] == 'readopted' and replay['retry']['replayed']
+    assert replay['adoption_event_id'] == result['adoption_event_id']
+    assert store.list_events() == events
+    adopted = rendered(tools['inspect'](id=original.id))
+    assert 'retirement' not in adopted
+    assert adopted['adoption']['event_id'] == result['adoption_event_id']
+    assert adopted['adoption']['reason'] == arguments['readopt']['correction_reason']
+    refused = rendered(tools['revert_correction'](correction_id=result['adoption_event_id'], model=None))
+    assert refused['outcome'] == 'refused' and store.get(original.id).is_current
+
+
+def test_terminal_inspection_keeps_retirement_and_later_adoption_as_distinct_facts(served):
+    tools, _base, store = served
+    a, b = [store.remember(body).record for body in ('Use port 5001.', 'Use port 5002.')]
+    _retire(store, a, winner=b)
+    closed = _retire(store, b)
+    retired_at = rendered(tools['inspect'](id=b.id))['retirement']['retired_at']
+    review = rendered(tools['inspect'](id=a.id))['retirement']
+    result = rendered(tools['remember'](content=a.content, model=None, readopt={
+        'retirement_revision': review['retirement_revision'], 'correction_reason': 'Port 5001 applies again.',
+    }))
+    assert result['outcome'] == 'readopted', result
+    terminal = rendered(tools['inspect'](id=b.id))['retirement']
+    assert terminal['state'] == 'retired' and terminal['retired_at'] == retired_at
+    assert terminal['correction_id'] == shown(closed['correction_id'])
+    assert terminal['reason'] == 'The old policy stopped applying.'
+    assert terminal['current_id'] == shown(a.id)
+    assert 'retirement_revision' not in terminal
+    assert terminal['adoption']['memory_id'] == shown(a.id)
+    assert terminal['adoption']['reason'] == 'Port 5001 applies again.'
+    events = store.list_events()
+    refused = rendered(tools['revert_correction'](correction_id=b.id, model=None))
+    assert refused['outcome'] == 'refused'
+    assert shown(a.id) in refused['error']['message']
+    assert not store.get(b.id).is_current and store.get(a.id).is_current
+    assert store.list_events() == events
+
+
+@pytest.mark.parametrize('length', [256, 257])
+def test_readoption_reason_boundary_is_checked_before_the_memory_changes(served, length):
+    tools, _base, store = served
+    original = store.remember('The earlier operational policy.').record
+    _retire(store, original)
+    review = rendered(tools['inspect'](id=original.id))['retirement']
+    before, events = store.get(original.id).to_dict(), store.list_events()
+    reason = '🙂' * length
+    result = rendered(tools['remember'](content=original.content, model=None, readopt={
+        'retirement_revision': review['retirement_revision'], 'correction_reason': '\t' + reason + '\n',
+    }))
+    if length == 256:
+        assert result['outcome'] == 'readopted', result
+        event = next(event for event in store.list_events() if shown(event.event_id) == result['adoption_event_id'])
+        assert event.reason == reason
+    else:
+        assert result['outcome'] == 'refused' and '256' in result['error']['message']
+        assert store.get(original.id).to_dict() == before and store.list_events() == events

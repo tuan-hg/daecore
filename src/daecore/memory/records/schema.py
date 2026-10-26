@@ -47,7 +47,7 @@ from daecore.time_utils import (
 # Independent payload-validator revision for record-hold revalidation. Schema
 # and validator semantics move separately: a validator-only fix must still
 # cause held rows to be reconsidered without pretending the payload changed.
-MEMORY_RECORD_VALIDATOR_REVISION = 14
+MEMORY_RECORD_VALIDATOR_REVISION = 15
 
 
 def _require_current_payload_schema(
@@ -454,6 +454,10 @@ class MemoryEvent:
             if 'reason_citations' in self.metadata:
                 validate_citation_entries(self.metadata['reason_citations'], record_id=None)
             validate_occurrence_event(self.metadata, subject=self.record_id, event_id=self.event_id)
+        elif self.event_type is MemoryEventType.READOPTED:
+            from daecore.memory.records.correction_occurrences import validate_adoption_event
+
+            validate_adoption_event(self.metadata, subject=self.record_id)
         elif self.event_type is MemoryEventType.ARRIVED:
             if set(self.metadata) != {'lifecycle_credit', 'current', 'tier_mode', 'active_annotation_ids'}:
                 raise ValueError('arrived event must contain its received state and lifecycle credit')
