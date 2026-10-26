@@ -36,6 +36,7 @@ from daecore.server.reply_views import (
 from tests._helpers.evidence_ids import corp_ref, evt_ref, imp_ref, mem_ref
 from tests._helpers.inspection import CurrentInspectionStore
 from tests._helpers.labels import CONTRACT, label
+from tests._helpers.read_facts import correction_facts
 from tests._helpers.records import make_record
 from tests.retrieval.test_roles import stamp
 
@@ -79,10 +80,11 @@ def memory_packet(first_recorded=None):
                'annotations': produced['annotations'],
                'events': produced['events'],
                'lifecycle': {'effective_tier': 'short', 'attention': 'active', 'credited_deliveries': 0},
-               'lineage': {'chain_head': record.id, 'predecessors': [
-                   {'id': mem_ref('prior'), 'revision_identity': 'c' * 64, 'invalid_at': _AT.isoformat()}],
-                           'predecessors_total': 1, 'replacement_of': mem_ref('prior'), 'merge_of': [],
-                           'superseded_by': None, 'correction': {'reason': 'Fixed'}, 'authors': []},
+               'read_facts': {'current': True, 'corrected': True,
+                              'correction': correction_facts(record.id, [mem_ref('prior')], 'Fixed', at=_AT.isoformat())},
+               'related_bodies_total': 1,
+               'lineage': {**correction_facts(record.id, [mem_ref('prior')], 'Fixed', at=_AT.isoformat()),
+                           'scope': 'component'},
                'delivered_queries': {'total': 0, 'returned': 0, 'truncated': False, 'rows': []},
                'expanded_bodies': {mem_ref('prior'): 'Earlier exact body.'}}
     packet = inspection_result(outcome='served', duration_ms=1, inspection=payload).packet
@@ -115,13 +117,13 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
     assert set(result) == {
         'tool', 'ok', 'outcome', 'duration_ms', 'notices', 'id', 'content', 'created_by', 'created_at',
         'memory_revision',
-        'tier', 'attention', 'roles', 'citations', 'citations_revision', 'notes', 'replaces', 'corrected', 'more',
+        'tier', 'attention', 'roles', 'citations', 'citations_revision', 'notes', 'current', 'correction', 'corrected', 'more',
     }
     assert result['content'] == 'The stored memory, in full.'
     assert result['created_by'] == {'client': 'Codex'}
     assert result['roles'] == ['decision']
     assert result['tier'] == 'short' and result['attention'] == 'active'
-    assert result['corrected'] is True and result['replaces'] == [mem_ref('prior')]
+    assert result['corrected'] is True and result['correction']['events'][0]['replaces'] == [mem_ref('prior')]
     note = result['notes'][0]
     # Named as annotate_memory takes them, so an edit copies them as shown.
     assert note['annotation_event_id'] == evt_ref('note')
@@ -182,7 +184,7 @@ def test_inspect_shows_the_times_daecore_wrote_in_the_request_calendar():
     assert (shifted['created_at'], shifted['updated_at']) == (evening, '2026-01-01T20:00:00-04:00')
     assert view['notes'][0]['at'] == view['citations'][0]['at'] == view['notes'][0]['citations'][0]['at'] == evening
     assert [row['created_at'] for row in view['events']['rows']] == [evening]
-    assert view['lineage']['predecessors'][0]['invalid_at'] == evening
+    assert view['lineage']['events'][0]['at'] == view['correction']['events'][0]['at'] == evening
     # Stored metadata shows its times locally, the date its parser read from the source included; a
     # provider's own value, stored as the provider wrote it, stays as written.
     metadata = view['provenance']['metadata']
@@ -282,7 +284,8 @@ def test_all_omitted_section_counts_match_the_rendered_section(factory):
     assert 'more' not in full
     for section, size in hidden['more'].items():
         assert section not in hidden
-        assert size == len(full[section]['rows'] if section == 'events' else full[section])
+        assert size == (full[section]['relationships_total'] if section == 'lineage' else
+                        len(full[section]['rows'] if section == 'events' else full[section]))
     assert full['scores']['facet_posteriors']
     assert packet == before
 
@@ -303,6 +306,7 @@ def test_bodies_are_disclosed_without_loading_them_and_empty_sections_stay_empty
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     assert result['more']['bodies'] == 1
     packet['inspection']['lineage'] = None
+    packet['inspection']['related_bodies_total'] = 0
     packet['inspection']['events'] = {'total': 0, 'returned': 0, 'continuation': None, 'rows': []}
     result = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras())
     assert 'bodies' not in result['more']
@@ -343,11 +347,12 @@ def test_unknown_and_retired_memory_facts_survive():
     record = packet['inspection']['record']
     record.update(classifier_version='older', classification='pending', current=False, invalid_at=_AT.isoformat(),
                   updated_at='2026-02-02', linked_memory_ids=[mem_ref('linked')])
-    packet['inspection']['lineage']['superseded_by'] = mem_ref('next')
+    packet['inspection']['read_facts']['current'] = False
+    packet['inspection']['read_facts']['correction']['replaced_by'] = mem_ref('next')
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(origin_workspaces=('alpha', 'beta')))
     assert result['roles'] is None and result['classification'] == 'pending'
     assert result['current'] is False and result['invalid_at'] == '2026-01-02T00:00:00Z'
-    assert result['replaced_by'] == mem_ref('next') and result['updated_at'] == '2026-02-02'
+    assert result['correction']['replaced_by'] == mem_ref('next') and result['updated_at'] == '2026-02-02'
     assert result['origin_workspaces'] == ['alpha', 'beta'] and result['linked_memory_ids'] == [mem_ref('linked')]
     assert 'created_by' not in result
 
@@ -355,13 +360,20 @@ def test_unknown_and_retired_memory_facts_survive():
 @pytest.mark.parametrize('surviving', [[], [mem_ref('kept')]], ids=['all-forgotten', 'one-forgotten'])
 @pytest.mark.parametrize('count,shown', [(2, 2), (True, None), ('1', None)], ids=['count', 'bool', 'text'])
 def test_a_correction_whose_replaced_memories_were_forgotten_says_so(surviving, count, shown):
-    packet = memory_packet()
-    lineage = packet['inspection']['lineage']
-    lineage.update(predecessors=[], predecessors_total=0, replacement_of=None, merge_of=surviving,
-                   correction={'reason': 'Fixed', 'target_ids': surviving, 'forgotten_targets': count})
+    from daecore.memory.records.contracts import SAC_CORRECTION_PROVENANCE_KEY
+    from tests._helpers.evidence_ids import corr_ref
+
+    record = make_record('Retained corrected wording.', metadata={SAC_CORRECTION_PROVENANCE_KEY: {
+        'reason': 'Fixed', 'target_ids': surviving, 'forgotten_targets': count,
+        'correction_id': corr_ref('retained'), 'at': _AT.isoformat(),
+    }})
+    payload = inspect_evidence(record.id, store=CurrentInspectionStore(record), classifier_installed=False)
+    packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
-    assert result['corrected'] is True and result.get('replaced_forgotten') == shown
-    assert result.get('replaces', []) == surviving
+    event = result['correction']['events'][0]
+    assert result['corrected'] is True and event.get('replaced_forgotten') == shown
+    assert event['replaces'] == []  # No current visibility proof exists for metadata-only IDs.
+    assert result['correction']['complete'] is False
 
 
 def test_imported_view_uses_provider_without_inventing_owned_lifecycle_or_creator():
@@ -369,7 +381,8 @@ def test_imported_view_uses_provider_without_inventing_owned_lifecycle_or_creato
     record = packet['inspection']['record']
     record.update(id=imp_ref(), origin='imported', metadata={'_daecore_source_kind': 'codex'})
     record['citations_revision'] = None
-    packet['inspection'].update(lane='mirrored_memory', lifecycle=None, lineage=None, delivered_queries=None)
+    packet['inspection'].update(lane='mirrored_memory', lifecycle=None, lineage=None, delivered_queries=None,
+                                 read_facts={'current': True})
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(creator_client='wrong'))
     assert result['source_provider'] == 'codex'
     assert not {'created_by', 'tier', 'attention', 'replaces', 'corrected'} & result.keys()

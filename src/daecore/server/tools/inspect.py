@@ -42,8 +42,8 @@ def inspect(
         'Distinct section names, [] for none; sections left out are listed in more. Memory: events (this page\'s '
         'projected history, total and continuation); delivered_queries (recent completed response deliveries, '
         'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and '
-        'classifier identities); lineage (revision references with each predecessor\'s active notes, correction, '
-        'authors and archived notes); '
+        'classifier identities); lineage (paged correction relationships across the retained component, '
+        'including merge branches, reasons and dates, plus archived notes); '
         'lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
         'predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata '
         'and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence '
@@ -54,7 +54,7 @@ def inspect(
     ))] = (),
     cursor: Annotated[str | None, Field(description=(
         'The preceding reply\'s continuation; with links: true, links.continuation. Keep id and include unchanged. '
-        'Null to start. Events and bodies share one continuation; finished sections do not restart.'
+        'Null to start. Events, lineage and bodies share one continuation; finished sections do not restart.'
     ))] = None,
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
@@ -72,25 +72,26 @@ def inspect(
     """Read an exact returned id when its excerpt is insufficient, a correction
     needs checking, or a write needs its revision token.
 
-    Memory (`mem_`, `imp_`) shows its whole body, known creator or import provider,
-    dates, roles, citations and active notes. Copy its `memory_revision` into
-    edits. Notes carry `annotation_event_id`,
-    `annotation_revision` and `written_by`; `citations_revision` is the citation
-    edit token. Owned memory adds tier, attention and replacement ids. `corrected`
-    means it replaced earlier wording; `replaced_forgotten` counts erased predecessors.
+    Memory shows its body, origin, dates, roles, citations and active notes.
+    Copy `memory_revision` into edits; notes also carry `annotation_event_id`
+    and `annotation_revision`, citations their `citations_revision`. Owned memory
+    adds tier and attention. `current` describes retained state, not truth.
+    `correction` separates immediate `replaced_by` from resolved `current_id`;
+    reasons and dates identify exact events. `support` names known citation
+    problems and their repair route, or says the lookup was unavailable.
 
     `more` names detail to request with `include`. Bodies page by id, up to 32
     whole related bodies and a 24,000-byte target for bodies plus continuation;
     an oversized body comes alone. Concurrent additions may need a restart.
-    Events and bodies share one continuation; repeat with the same include until
-    it is absent. Imported content history belongs to its provider.
+    Events, lineage and bodies share one continuation; keep include unchanged
+    until it is absent. Lineage pages include merge branches; changed relationships
+    refuse continuation. Imported content history belongs to its provider.
 
-    A passage (`corp_`) shows its whole indexed text and source dates with their
-    basis. A `doc_` reads the indexed file or heading subtree in pages bounded to
-    24,000 bytes: concatenate content in offset_chars order; original_chars is the
-    whole selected text's length and shortened marks a fragment. Continue until
-    continuation is absent. Changed text refuses the cursor; restart. Records
-    files have no document text: inspect their passages instead.
+    A `corp_` shows its indexed text and source dates. A `doc_` pages the indexed
+    file or heading subtree within 24,000 bytes: concatenate content in
+    offset_chars order; original_chars is the full length and shortened marks a
+    fragment. Changed text refuses the cursor. Records files have no document
+    text: inspect their passages instead.
 
     Source text is an indexed snapshot, never a live file. Archived sources say
     archived: true. Dates, hashes and roles establish neither currency nor truth;
@@ -161,7 +162,7 @@ def inspect(
 
             calendar = process_calendar()
             payload = execute_inspection(
-                request, show=calendar.show,
+                request, show=calendar.show, lineage_after=pager.lineage_after,
             ).response.inspection or {}
             require_observed_revision((payload.get('record') or {}).get('memory_revision'), memory_revision)
             extras = read_inspection_extras(payload, serving=get_context())

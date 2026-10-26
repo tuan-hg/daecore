@@ -1868,6 +1868,12 @@ class SqlcipherBackend:
         ).fetchall()
         return MemoryEvent.from_dict(json.loads(rows[0][0])) if len(rows) == 1 else None
 
+    def correction_relationships(self, record_id: str, **page):
+        """Visible, uncanceled correction descriptors and exact snapshot counts."""
+        from daecore.memory.canonical.correction_reads import correction_rows
+
+        return correction_rows(self._connection(), record_id, **page)
+
     def latest_transition_for_record(self, record_id: str, *, after: int = 0) -> tuple[int, MemoryEvent] | None:
         """Last correction, inverse or adoption touching a record, by append order.
 
@@ -1999,6 +2005,17 @@ class SqlcipherBackend:
             (record_id, after, *parameters, limit),
         ).fetchall()
         return [str(row[0]) for row in rows]
+
+    def predecessor_count(self, record_id: str, *, consent: dict) -> int:
+        """Count the same visible predecessor population without reading bodies."""
+        from daecore.memory.policy import canonical_selection_sql
+
+        eligible, parameters = canonical_selection_sql(consent, alias='p')
+        row = self._connection().execute(
+            f'SELECT COUNT(*) FROM record_queries p JOIN record_queries w ON {succession_join_sql("p", "w")} '
+            f'WHERE w.id=? AND {eligible}', (record_id, *parameters),
+        ).fetchone()
+        return int(row[0])
 
     # ------------------------------------------------------------------
     # Continuity transfer: one coherent read-only snapshot, one empty-store publication.

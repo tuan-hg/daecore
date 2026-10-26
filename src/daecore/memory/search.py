@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
 from daecore.memory.records.lifecycle import Attention
 from daecore.memory.records.schema import MemoryRecord
@@ -27,6 +28,28 @@ class MemorySearchHit:
     # Pure lexical scoring also serves offline evaluation without a store.
     # A served hit must carry the token read with its record.
     memory_revision: str | None = None
+    read_facts: dict[str, Any] | None = None
+
+
+def pending_context_hit(store, query: str, *, limit: int, admits, seen: set[str]):
+    """Choose the newest eligible pending write and read its facts together."""
+    from dataclasses import replace
+
+    from daecore.memory.consent import consent_state
+    from daecore.memory.policy import record_is_consented
+    from daecore.memory.read_facts import MemoryRead
+
+    consent = consent_state()
+    with store.backend.query_snapshot() as reader:
+        read = MemoryRead(reader, admit=lambda record: record_is_consented(record, consent))
+        for observation in reversed(reader.pending_projection_observations(limit=limit)):
+            record = observation.record
+            if not admits(record):
+                continue
+            hit = None if record.id in seen else score_memory(
+                record, query, consent=consent, memory_revision=observation.memory_revision)
+            return replace(hit, read_facts=read.facts(observation)) if hit is not None else None
+    return None
 
 
 # Separators the token regex keeps INSIDE a token so identifiers survive whole

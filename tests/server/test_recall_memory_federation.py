@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +16,7 @@ from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref, mem_ref
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.memory_store import store_config
+from tests._helpers.read_facts import observed_facts
 from tests._server_test_helpers import text_of as _text
 
 
@@ -50,7 +50,7 @@ def _memory_item(*, memory_id: str, content_type: str) -> dict:
 
 
 @pytest.fixture
-def recall_boundary(monkeypatch):
+def recall_boundary(monkeypatch, canonical_store_authority):
     from tests._server_test_helpers import _BASIC_TOML, configured_server
 
     configured_server(_BASIC_TOML)
@@ -59,7 +59,9 @@ def recall_boundary(monkeypatch):
         'resolve_workspace_selection',
         lambda *_args, **_kwargs: CorpusWorkspaceSelection.pinned('test'),
     )
-    monkeypatch.setattr(serving_context(), 'memory_store', lambda: SimpleNamespace(backend=SimpleNamespace(has_records=lambda: True)))
+    # Content admission now checks real cancellation authority before any
+    # channel runs. Keep that boundary real while controlling ranked inputs.
+    serving_context().memory_store().remember('Retained memory exists before the mocked ranking.')
     monkeypatch.setattr(serving_context(), 'embed', lambda _query: [(_query, [0.1])])
     monkeypatch.setattr(
         server_search_service,
@@ -140,11 +142,14 @@ def test_memory_failure_degrades_to_corpus_only(recall_boundary, monkeypatch) ->
 def test_unavailable_store_is_visible_while_corpus_survives(
     recall_boundary, monkeypatch,
 ) -> None:
-    monkeypatch.setattr(
-        serving_context(),
-        'memory_store',
-        lambda: (_ for _ in ()).throw(PermissionError("store lock denied")),
-    )
+    read_store = serving_context().memory_store
+
+    def unavailable_after_admission(*, prepare=True):
+        if prepare:
+            raise PermissionError('store lock denied')
+        return read_store(prepare=False)
+
+    monkeypatch.setattr(serving_context(), 'memory_store', unavailable_after_admission)
     logged: dict = {}
     monkeypatch.setattr(
         "daecore.observability.query_log.append_recall",
@@ -219,10 +224,9 @@ def test_memory_items_carry_the_input_their_label_belongs_to(tmp_path) -> None:
         record = store.remember("Always validate trap handling before deployment.", now=now).record
 
         context = prepare_memory_context(
-            store,
             "trap handling",
             hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
-                memory_revision=store.observe(record.id).memory_revision,
+                memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
             )],
         )
 

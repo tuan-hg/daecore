@@ -43,7 +43,7 @@ CLI_RESULT_LIMIT = 10
 
 
 class InspectionUnavailable(RuntimeError):
-    """Inspection cannot currently determine which source passages are accessible."""
+    """The requested inspection snapshot cannot currently be served."""
 
 
 @dataclass(slots=True)
@@ -101,7 +101,8 @@ def _memory_context(
     ``dates`` is the request's date selection, if it has one.
     """
 
-    from daecore.retrieval.context_composer import prepare_memory_context
+    from daecore.memory.search import pending_context_hit
+    from daecore.retrieval.context_composer import PENDING_SCAN, prepare_memory_context
     from daecore.server.reads.recall import MEMORY_STORE_UNAVAILABLE
 
     if not request.memory_prefixes:
@@ -158,11 +159,11 @@ def _memory_context(
             return record.id.startswith(request.memory_prefixes) and (dates is None or dates.contains(position))
 
         context = prepare_memory_context(
-            store,
             request.query or '',
             hits=None if index_degradation else memory_hits,
             now=operation_now,
-            pending_admits=pending_admits,
+            pending_hit=pending_context_hit(store, request.query or '', limit=PENDING_SCAN,
+                                            admits=pending_admits, seen={hit.record.id for hit in memory_hits or ()}),
         )
         for item in context.get('items') or []:
             metadata = memory_rank_metadata.get(item.get('memory_id'), {})
@@ -699,11 +700,10 @@ def _visible_passages(config) -> tuple[str, tuple]:
     return current + f" AND workspace_id IN ({','.join('?' * len(enabled))})", tuple(enabled)
 
 
-def _visible_documents(conn, config) -> tuple[str, tuple]:
-    """Exact document handles follow passage access and imported-source consent."""
+def _inspection_document_scope(conn, config):
+    """Exact-handle reads share one admitted document population."""
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids
-    from daecore.storage.index.document_state import IndexLinkView
 
     roots = {}
     if getattr(config, 'is_global', False):
@@ -714,11 +714,18 @@ def _visible_documents(conn, config) -> tuple[str, tuple]:
         roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
     else:
         enabled = [str(row[0]) for row in conn.execute("SELECT DISTINCT workspace_id FROM documents WHERE origin='corpus'")]
-    return IndexLinkView(conn, enabled, history=True, roots=roots,
-                         imports=tuple(consented_source_ids(consent_state()))).document_selection()
+    return enabled, roots, tuple(consented_source_ids(consent_state()))
 
 
-def execute_inspection(request: RetrievalRequest, *, show=None) -> RetrievalExecution:
+def _visible_documents(conn, config) -> tuple[str, tuple]:
+    """Exact document handles follow passage access and imported-source consent."""
+    from daecore.storage.index.document_state import IndexLinkView
+
+    enabled, roots, imports = _inspection_document_scope(conn, config)
+    return IndexLinkView(conn, enabled, history=True, roots=roots, imports=imports).document_selection()
+
+
+def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: int | None = None) -> RetrievalExecution:
     """Resolve one exact typed reference without models, logs, or mutation.
 
     ``show`` renders the times the inspection's sentences name; an MCP reply
@@ -742,9 +749,23 @@ def execute_inspection(request: RetrievalRequest, *, show=None) -> RetrievalExec
     from contextlib import ExitStack
 
     index_connection = None
+    citations = None
     with ExitStack() as readers:
         if parsed.kind in {EvidenceKind.MEMORY, EvidenceKind.IMPORTED}:
             store = readers.enter_context(get_context().inspection_store())
+            # Source support is optional to the exact canonical read. A
+            # missing index is disclosed by the shared support projection.
+            try:
+                from daecore.storage.index.citation_reading import IndexCitationView
+
+                support_connection = readers.enter_context(get_context().inspection_index())
+                if support_connection is not None:
+                    if not support_connection.in_transaction:
+                        support_connection.execute('BEGIN')
+                    enabled, roots, imports = _inspection_document_scope(support_connection, get_context().config())
+                    citations = IndexCitationView(support_connection, (*enabled, *imports), roots=roots)
+            except Exception:  # noqa: BLE001 -- exact memory remains readable without source judgments
+                citations = None
         else:
             # Never construct a searcher here. Its first-access path may
             # start a rebuild. Inspection opens only
@@ -766,22 +787,30 @@ def execute_inspection(request: RetrievalRequest, *, show=None) -> RetrievalExec
         from daecore.agent_use.features import current_features
 
         features = current_features()
-        payload = inspect_evidence(
-            reference,
-            store=store,
-            index_conn=index_connection,
-            include_bodies=request.include_bodies,
-            cursor=request.cursor,
-            now=read_posture.content_time(utc_now),
-            show=show,
-            classifier_installed=features.classifier_installed if features is not None else None,
-            selections=(
-                {EvidenceKind.CORPUS: _visible_passages(config)}
-                if parsed.kind is EvidenceKind.CORPUS else
-                {EvidenceKind.DOCUMENT: _visible_documents(index_connection, config)}
-                if parsed.kind is EvidenceKind.DOCUMENT and index_connection is not None else None
-            ),
-        )
+        from daecore.memory.canonical.errors import MemoryQueryChanged
+        from daecore.storage.database import ReadPoolUnavailable
+
+        try:
+            payload = inspect_evidence(
+                reference,
+                store=store,
+                index_conn=index_connection,
+                include_bodies=request.include_bodies,
+                cursor=request.cursor,
+                now=read_posture.content_time(utc_now),
+                show=show,
+                classifier_installed=features.classifier_installed if features is not None else None,
+                lineage_after=lineage_after,
+                citations=citations,
+                selections=(
+                    {EvidenceKind.CORPUS: _visible_passages(config)}
+                    if parsed.kind is EvidenceKind.CORPUS else
+                    {EvidenceKind.DOCUMENT: _visible_documents(index_connection, config)}
+                    if parsed.kind is EvidenceKind.DOCUMENT and index_connection is not None else None
+                ),
+            )
+        except (MemoryQueryChanged, ReadPoolUnavailable) as exc:
+            raise InspectionUnavailable('Memory changed or its reader is busy; retry the inspection.') from exc
         if parsed.kind is EvidenceKind.CORPUS:
             occurrence = payload['occurrence']
             occurrence['workspace_root'] = _inspection_workspace_root(

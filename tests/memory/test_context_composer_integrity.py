@@ -1,6 +1,6 @@
 """Optional presentation cannot change or displace selected evidence."""
+
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -12,6 +12,7 @@ from daecore.retrieval.presentation import FOCUS_VALUES
 from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION
+from tests._helpers.read_facts import correction_facts, uncorrected_facts
 from tests._helpers.recall_packet import packaged, rendered_size
 from tests._helpers.records import make_record
 
@@ -48,55 +49,54 @@ def test_whole_evidence_carries_no_inspection_pointer_or_correction_label(metada
 def test_correction_history_offers_optional_detail_without_claiming_an_error(merged, focus):
     reference = mem_ref('winner')
     predecessors = [mem_ref('previous'), mem_ref('other')] if merged else [mem_ref('previous')]
-    correction = {'corrected_memory_id': predecessors[0], 'reason': 'Requests have a shorter deadline.'}
-    if merged:
-        correction['corrected_memory_ids'] = predecessors
+    correction = correction_facts(reference, predecessors, 'Requests have a shorter deadline.')
     bundle = _bundle([{
         'memory_id': reference,
         'kind': 'owned_memory', 'text': 'The corrected retry limit is three.',
-        'correction': correction,
+        'correction': correction, 'corrected': True,
     }], focus=focus)
-    expected = {'replaces': predecessors, 'reason': correction['reason']}
-    assert bundle['items'][0]['presentation']['correction'] == expected
+    assert bundle['items'][0]['presentation']['correction'] == correction
     packet = packaged(bundle)
-    shown_expected = {**expected, 'replaces': [shown(item) for item in predecessors]}
-    assert packet['items'][0]['correction'] == shown_expected and packet['items'][0]['rank'] == 1
-    assert packet['items'][0]['corrected'] is True
+    event = packet['items'][0]['correction']['events'][0]
+    assert event['replaces'] == [shown(item) for item in predecessors]
+    assert event['reason'] == 'Requests have a shorter deadline.'
+    assert event['correction_id'] == shown(corr_ref(reference))
+    assert packet['items'][0]['rank'] == 1 and packet['items'][0]['corrected'] is True
     assert packet['inspection_hint'].count('inspect(id)') == 1
-    assert 'replace earlier memories' in packet['inspection_hint']
-    assert json.dumps(packet).count(shown(reference)) == 1
+    assert packet['items'][0]['correction']['history'] == {'tool': 'inspect', 'id': shown(reference), 'include': ['lineage']}
     assert bundle['items'][0]['excerpt'] == 'The corrected retry limit is three.'
 
 
-def test_optional_presentation_overflow_preserves_every_selected_passage(monkeypatch):
-    monkeypatch.setattr('daecore.server.packets.RECALL_METADATA_BUDGET_BYTES', 5000)
-    items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'origin': 'authored',
-              'channel': 'generated_memory', 'text': f'exact evidence {i}',
-              'usefulness_probability': .8, 'selection_confident': True,
-              'correction': {'corrected_memory_ids': [mem_ref(f'previous-{i}-{j}') for j in range(3)],
-                             'reason': 'The supported behavior changed. ' * 8},
-              'source_path': f'source-{i}.md',
-              'lifecycle': {'effective_tier': 'long', 'attention': 'active'}}
+def test_required_correction_facts_outlive_the_optional_target_but_not_the_delivery_bound(monkeypatch):
+    from copy import deepcopy
+
+    monkeypatch.setattr('daecore.server.packets.RECALL_METADATA_TARGET_BYTES', 5000)
+    items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'text': f'exact evidence {i}', 'corrected': True,
+              'correction': correction_facts(mem_ref(str(i)), [mem_ref(f'prior-{i}')], 'Changed requirement. ' * 10)}
              for i in range(20)]
-    bundle = composer.compose_context_bundle('q' * 4000, items, selection={
-        'policy': 'relevance-threshold', 'status': 'confident', 'depth': 20,
-        'calibration_id': 'a' * 64, 'estimated_precision': .8,
-    })
-    assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
-    packet = packaged(bundle)
+    bundle = _bundle(items)
+    before = deepcopy(bundle)
+    result = packaged(bundle)
+    assert len(result['items']) == 20
+    assert all(item['corrected'] and item['correction']['complete'] for item in result['items'])
+    assert rendered_size(result) <= composer.RESPONSE_BUDGET_BYTES
+    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 5000)
+    with pytest.raises(composer.CompositionBudgetExceeded, match='required recall metadata'):
+        packaged(bundle)
+    assert bundle == before
+
+
+def test_optional_presentation_overflow_preserves_every_selected_passage(monkeypatch):
+    monkeypatch.setattr('daecore.server.packets.RECALL_METADATA_TARGET_BYTES', 5000)
+    items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'text': f'exact evidence {i}',
+              'source_path': 'section/' * 19 + f'{i}.md',
+              'annotations_summary': [make_annotation('Additional context. ' * 10, event_id=evt_ref(f'note-{i}'))]}
+             for i in range(20)]
+    packet = packaged(_bundle(items))
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
-    # Trimming may drop the details, never the marker.
-    assert [item['rank'] for item in packet['items'] if item.get('corrected')] == list(range(1, 21))
-    assert 'replace earlier memories' in packet['inspection_hint']
-    assert any('correction' in item for item in packet['items'])
-    assert any('correction' not in item for item in packet['items'])
-    for original, presented in zip(items, packet['items'], strict=True):
-        if 'correction' in presented:
-            assert presented['correction'] == {
-                'replaces': [shown(item) for item in original['correction']['corrected_memory_ids']],
-                'reason': original['correction']['reason']}
+    assert [item['rank'] for item in packet['items']] == list(range(1, 21))
+    assert all(item['annotations']['total'] == 1 for item in packet['items'])
     assert packet['metadata_omitted']
-    assert packet['inspection_hint'].count('inspect(id)') == 1
     for item in packet['items']:
         item['content'] = ''
     assert rendered_size(packet) <= 5000
@@ -135,7 +135,7 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
     erased = {first, second} if state == 'whole-merge' else {first}
     assert scrub_record_fields(record, erased)
     context = composer.prepare_memory_context(
-        SimpleNamespace(), 'current memory', hits=[MemorySearchHit(record, 1., ['hybrid=1'], memory_revision=ABSENT_REVISION)],
+        'current memory', hits=[MemorySearchHit(record, 1., ['hybrid=1'], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(record))],
     )
     packet = packaged(_bundle(context['items']))
     # A shown reference is a prefix of its canonical form, so neither appears.
@@ -143,10 +143,13 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
     assert packet['items'][0]['content'] == record.content
     # The forgotten memories are counted, never named; a reason that was only
     # an erased id leaves the count alone.
-    assert packet['items'][0]['correction'] == {
-        **({'replaces': [shown(second)]} if state == 'partial-merge' else {}),
-        'replaced_forgotten': len(erased),
-        **({} if state == 'reason-erased' else {'reason': reason}),
-    }
+    correction = packet['items'][0]['correction']
+    assert correction['complete'] is False and correction['relationships_total'] is None
+    event = correction['events'][0]
+    assert event['replaced_forgotten'] == len(erased)
+    assert event['reason'] == (None if state == 'reason-erased' else reason)
+    # Provenance alone cannot establish whether a surviving ID is visible;
+    # real retained participants are read by the relationship reader.
+    assert event['replaces'] == []
     assert packet['items'][0]['corrected'] is True
     assert 'replace earlier memories' in packet['inspection_hint']

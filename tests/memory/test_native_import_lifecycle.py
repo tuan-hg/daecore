@@ -38,6 +38,7 @@ from tests._helpers.native_import import (
     _select_consented_sources,
     _wire_home,
 )
+from tests._helpers.read_facts import observed_facts
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
@@ -698,10 +699,9 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
 
         assert search_memory(store, 'revoked native evidence', limit=None) == []
         prefetched = [MemorySearchHit(record=record, score=1.0, reasons=['hybrid=1'],
-            memory_revision=store.observe(record.id).memory_revision,
+            memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
         )]
         context = prepare_memory_context(
-            store,
             'revoked native evidence',
             hits=prefetched,
         )

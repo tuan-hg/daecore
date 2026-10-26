@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from daecore.classifier_inputs import input_digest, memory_input
-from daecore.memory.correction import correction_summary, first_recorded_at
+from daecore.memory.correction import first_recorded_at
 from daecore.memory.policy import memory_context_filter_reason
 from daecore.memory.records.annotations import annotation_previews
 from daecore.memory.records.coordinates import Origin, governance
@@ -22,9 +22,7 @@ from daecore.memory.records.origin_rights import (
     mirrored_header_length,
     recorded_time,
 )
-from daecore.memory.records.schema import workspace_origins
-from daecore.memory.search import MemorySearchHit, score_memory
-from daecore.memory.store import MemoryStore
+from daecore.memory.search import MemorySearchHit
 from daecore.retrieval.presentation import (
     DEFAULT_FOCUS,
     FOCUS_PROFILES,
@@ -35,7 +33,7 @@ from daecore.retrieval.presentation import (
 )
 from daecore.time_utils import Calendar
 
-CONTEXT_SCHEMA_VERSION = 8
+CONTEXT_SCHEMA_VERSION = 9
 # The MCP adapter owns the final 40,000-byte delivery bound, including the
 # escaped JSON text inside the tool-result envelope used by code-mode hosts.
 # The composer first caps evidence alone; the adapter accounts for metadata
@@ -94,13 +92,6 @@ def _lifecycle_payload(record, *, now) -> dict[str, Any] | None:
     return payload
 
 
-def _origin_workspace_ids(record) -> list[str] | None:
-    """The workspaces that saved the memory's exact text, when more than one did."""
-    origins = sorted(origin for origin in workspace_origins(
-        record.workspace_id, record.metadata.get('corroboration_origins')) if origin is not None)
-    return origins if len(origins) > 1 else None
-
-
 def _memory_item(
     hit: MemorySearchHit,
     *,
@@ -110,6 +101,8 @@ def _memory_item(
     record = hit.record
     if hit.memory_revision is None:
         raise ValueError('a served memory hit must carry its observed memory revision')
+    if hit.read_facts is None:
+        raise ValueError('a served memory hit must carry its snapshot read facts')
     score_kind = _hit_score_kind(hit)
     lifecycle = _lifecycle_payload(record, now=now)
     recorded_at, time_basis = recorded_time(record.origin, record.created_at, record.metadata)
@@ -136,16 +129,13 @@ def _memory_item(
         'origin': record.origin.value,
         'origin_subtype': record.origin_subtype,
         'governance': governance(record.origin).value,
-        'origin_workspace_ids': _origin_workspace_ids(record),
         'score': hit.score,
         'score_kind': score_kind,
         'linked_memory_ids': list(record.linked_memory_ids),
         'classifier_input_digest': input_digest(memory_input(record.content)),
         'lifecycle': lifecycle,
         'annotations_summary': annotation_previews(record),
-        # Winner-side correction provenance ("corrected mem_X: <reason>"), O(1)
-        # from denormalized metadata; None unless this record superseded another.
-        'correction': correction_summary(record),
+        **hit.read_facts,
         'evidence': {
             'retrieval_pipeline': pipeline,
             'score_kind': score_kind,
@@ -165,15 +155,14 @@ def _memory_item(
 
 
 def prepare_memory_context(
-    store: MemoryStore, query: str, *, hits: list[MemorySearchHit] | None, now=None,
-    pending_admits: Callable[[Any], bool] | None = None,
+    query: str, *, hits: list[MemorySearchHit] | None, now=None, pending_hit: MemorySearchHit | None = None,
 ) -> dict[str, Any]:
     """Label the fused memory candidates and one bounded pending-write sidecar.
 
     None means projection coverage is unavailable; an empty list is a real
     empty ranking. This stage never retrieves, expands or limits the ranked
-    set. ``pending_admits`` says which unprojected writes the request could return;
-    the sidecar considers the newest of them only.
+    set. ``pending_hit`` is the one eligible pending write already read with
+    its facts. Composition never reopens memory after ranking.
     """
     from daecore.retrieval.channel_fusion import RERANK_MAX
     from daecore.time_utils import utc_now
@@ -196,21 +185,9 @@ def prepare_memory_context(
 
     ranking_pipeline = 'memory_hybrid' if hits is not None else 'memory_unavailable'
     pending_ids: set[str] = set()
-    pending_reader = getattr(store, 'pending_projection_observations', None)
-    if callable(pending_reader):
-        seen_ids = {hit.record.id for hit in raw_hits}
-        # Newest first, so the request's eligibility applies before the one-item choice;
-        # a chosen write the ranking already holds leaves the sidecar empty.
-        for observation in reversed(pending_reader(limit=PENDING_SCAN)):
-            record = observation.record
-            if pending_admits is not None and not pending_admits(record):
-                continue
-            hit = None if record.id in seen_ids else score_memory(
-                record, query, consent=consent_for(record), memory_revision=observation.memory_revision)
-            if hit is not None:
-                raw_hits.append(hit)
-                pending_ids.add(record.id)
-            break
+    if pending_hit is not None and pending_hit.record.id not in {hit.record.id for hit in raw_hits}:
+        raw_hits.append(pending_hit)
+        pending_ids.add(pending_hit.record.id)
 
     filtered_reasons: Counter[str] = Counter()
     dropped: list[dict[str, Any]] = []

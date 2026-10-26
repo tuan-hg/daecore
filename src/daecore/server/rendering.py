@@ -65,11 +65,13 @@ def reply_view(workspaces, workspace_ids, **fields) -> ReplyView:
     notice saying why.
     """
     from daecore.server.scoping import workspace_names
+    from daecore.time_utils import calendar
 
     names = workspace_names()
     current = None
     if workspaces == 'current' and len(workspace_ids) == 1 and workspace_ids[0] in names:
         current = (workspace_ids[0], names[workspace_ids[0]])
+    fields.setdefault('calendar', calendar())
     return ReplyView(workspace=current, workspace_names=names, **fields)
 
 
@@ -91,8 +93,16 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
         del body['retry']
     if view.workspace is not None:
         body = _after_envelope(body, 'workspace', view.workspace[1])
-    if tool in EVIDENCE_FIELDS and body.get('items'):
-        body['items'] = [_item_workspace(item, view) for item in body['items']]
+    for field in EVIDENCE_FIELDS.get(tool, ()):
+        if body.get(field):
+            body[field] = [_item_workspace(item, view) for item in body[field]]
+    from daecore.memory.read_facts import CORRECTION_TIME_PATHS
+    from daecore.time_utils import UTC_CALENDAR, shown_times
+
+    paths = (*CORRECTION_TIME_PATHS, *(('items', '[]', *path) for path in CORRECTION_TIME_PATHS),
+             *(('pending', '[]', *path) for path in CORRECTION_TIME_PATHS),
+             ('lineage', 'events', '[]', 'at'))
+    body = shown_times(body, paths, view.calendar or UTC_CALENDAR)
     line = _evidence_line(packet)
     if line is not None:
         body['evidence_policy'] = line
@@ -139,15 +149,16 @@ def _item_workspace(item: dict, view: ReplyView) -> dict:
     none, and those that saved a memory's exact text."""
     if 'workspace_id' not in item and 'origin_workspace_ids' not in item:
         return item
+    from daecore.server.reply_contracts import origin_detail
     from daecore.server.scoping import origin_workspace_names, workspace_name
 
     names = view.workspace_names or {}
     shown = {key: value for key, value in item.items() if key not in ('workspace_id', 'origin_workspace_ids')}
     if 'workspace_id' in item and item['workspace_id'] != (view.workspace[0] if view.workspace is not None else None):
         shown['workspace'] = workspace_name(item['workspace_id'], names)
-    origins = origin_workspace_names(item.get('origin_workspace_ids', ()), names)
-    if origins:
-        shown['origin_workspaces'] = origins
+    origins = origin_workspace_names(item.get('origin_workspace_ids', ()), names,
+                                     include_single=item.get('workspace_id') is None)
+    shown.update(origin_detail(origins, item['id']))
     return shown
 
 

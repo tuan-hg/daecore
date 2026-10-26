@@ -82,6 +82,7 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
             if facts.archived:
                 item['archived'] = True
         else:
+            item.update(facts.memory_facts or {})
             item['memory_revision'] = facts.memory_revision
             creator = facts.created_by
             item['created_by'] = {'client': creator.client if creator else None,
@@ -94,7 +95,7 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
             # A retired revision says when it stopped being current and what replaced it.
             if not facts.current:
                 item.update(invalid_at=_shown_time(facts.invalid_at, 'instant', calendar),
-                            replaced_by=facts.superseded_by)
+                            replaced_by=((facts.memory_facts or {}).get('correction') or {}).get('replaced_by'))
         items.append(item)
     page: BrowseReadPage = {
         'items': items, 'full_text': [{'id': match.id, 'content': match.body} for match in prefix.matches],

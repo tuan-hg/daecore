@@ -9,13 +9,15 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Literal, TypedDict, get_args
 
+from daecore.memory.read_facts import MemoryDecisionFacts
+
 ENVELOPE_FIELDS = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
 INTERNAL_FIELDS = ('tool', 'ok')
 # A failed reply keeps next-action facts, never an empty successful result.
 FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'retirement')
 # Stored-text lanes receive the evidence boundary and public workspace names.
 EVIDENCE_FIELDS = {'recall': ('items', 'pending'), 'recent_context': ('items',), 'browse': ('items',),
-                   'explore_link': ('items',)}
+                   'explore_link': ('items',), 'remember': ('neighbors',)}
 # Only lists whose absence means empty are omitted. Write-list omission remains
 # derived from the operation registry, including saved outcomes from older calls.
 EMPTY_READ_LISTS = {tool: ('items', 'notices') for tool in ('recall', 'recent_context', 'explore_link', 'browse')}
@@ -37,6 +39,17 @@ MEMORY_DETAIL = DetailPolicy(get_args(MemorySection))
 PASSAGE_DETAIL = DetailPolicy(get_args(PassageSection))
 BROWSE_DETAIL = DetailPolicy(get_args(BrowseSection))
 STATS_DETAIL = DetailPolicy(get_args(StatsSection), more_names=True)
+
+
+def origin_detail(names, reference: str, *, full: bool = False) -> dict:
+    """Keep attribution visible without letting one long list consume a page."""
+    if not names:
+        return {}
+    names = list(names)
+    if full or len(names) <= 4:
+        return {'origin_workspaces': names}
+    return {'origin_workspaces': names[:4], 'origin_workspaces_total': len(names),
+            'origin_details': {'tool': 'inspect', 'id': reference, 'include': ['provenance']}}
 
 
 class IncludeError(ValueError):
@@ -126,7 +139,7 @@ class _EvidenceView(TypedDict):
     roles: list[str] | None
 
 
-class MemoryInspectionView(_EvidenceView, total=False):
+class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     memory_revision: str
     memory_revisions: dict[str, str]
     retirement: dict[str, Any]
@@ -140,17 +153,14 @@ class MemoryInspectionView(_EvidenceView, total=False):
     tier: str | None
     attention: str | None
     classification: str
-    current: bool
     invalid_at: str
     origin_workspaces: list[str]
+    origin_workspaces_total: int
+    origin_details: dict[str, Any]
     linked_memory_ids: list[str]
     citations: list[dict[str, Any]]
     citations_revision: str
     notes: list[dict[str, Any]]
-    replaces: list[str]
-    replaced_forgotten: int
-    replaced_by: str
-    corrected: bool
     events: dict[str, Any]
     delivered_queries: dict[str, Any]
     scores: dict[str, Any]
@@ -198,7 +208,7 @@ class DocumentPageView(DocumentInspectionView, total=False):
     continuation: str
 
 
-class BrowseItemView(TypedDict, total=False):
+class BrowseItemView(MemoryDecisionFacts, total=False):
     id: str
     memory_revision: str
     recorded_at: str | None
@@ -213,7 +223,7 @@ class BrowseItemView(TypedDict, total=False):
     source_provider: str
     archived: bool
     workspace_id: str | None
-    current: bool
+    origin_workspace_ids: list[str]
     invalid_at: str
     replaced_by: str
 

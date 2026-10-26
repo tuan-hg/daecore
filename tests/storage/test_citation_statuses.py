@@ -67,7 +67,7 @@ def _write(conn, path, text=NOTES):
 def _write_records(conn, path, data):
     write_document(conn, IndexedDocument(
         workspace_id='ws-a', source_path=path, corpus_state='live',
-        input_sha256=hashlib.sha256(data).hexdigest(), outline=None,
+        input_sha256=hashlib.sha256(data).hexdigest(), outline=None, record_units=(data.decode('utf-8'),),
     ))
     conn.commit()
 

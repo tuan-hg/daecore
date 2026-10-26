@@ -5,6 +5,7 @@ models only a current record with no correction history and grants no writes.
 """
 from contextlib import contextmanager
 from copy import deepcopy
+from types import SimpleNamespace
 
 from daecore.memory.records.contracts import MemoryEventType
 from tests._helpers.memory_revisions import observation_fixture
@@ -35,7 +36,22 @@ class CurrentInspectionStore:
     def observe_record(self, identity):
         return self.observe(identity)
 
+    def get_record(self, identity):
+        return self.get(identity)
+
+    def query_revision(self):
+        return 0
+
+    def correction_relationships(self, _identity, **_page):
+        return SimpleNamespace(rows=(), total=0, corrections=0)
+
     def predecessors_of(self, _identity):
+        return []
+
+    def predecessor_count(self, _identity, *, consent):
+        return 0
+
+    def predecessor_ids(self, _identity, **_page):
         return []
 
     def subject_events_for_record(self, identity):

@@ -112,7 +112,7 @@ def _corpus_activity(conn, workspace_ids, after):
             for row in rows[:ACTIVITY_LIMIT + 1]]
 
 
-def _memory_activity(reader, consent, after):
+def _memory_activity(reader, consent, after, *, memory_read):
     conn = reader._connection()
     # Retirements read past the current rule; every other activity keeps it.
     admitted, parameters = canonical_selection_sql(consent)
@@ -242,6 +242,7 @@ def _memory_activity(reader, consent, after):
             if not record.is_owned:
                 source_path = (record.metadata or {}).get('_daecore_source_path')
             items.append({'reference': record.id,
+                          **memory_read.facts(observation),
                           'memory_revision': observation.memory_revision,
                           'kind': 'owned_memory' if record.is_owned else 'source_projection',
                           'origin': record.origin.value, 'origin_subtype': record.origin_subtype,
@@ -312,7 +313,14 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
 
                 corpus = json.loads(candidate_cache.ACTIVITY_BODIES.get(key, load, lambda value: sys.getsizeof(value) + 256))
             if reader is not None:
-                memory, unreadable, stale = _memory_activity(reader, policy['consent'], after)
+                from daecore.memory.policy import record_is_consented
+                from daecore.memory.read_facts import MemoryRead
+                from daecore.server.reads.links import support_view
+
+                memory_read = MemoryRead(reader, citations=support_view(
+                    searcher.conn if index_state is not None else None, selection.workspace_ids, policy),
+                    admit=lambda record: record_is_consented(record, policy['consent']))
+                memory, unreadable, stale = _memory_activity(reader, policy['consent'], after, memory_read=memory_read)
                 if unreadable:
                     degradations.append('memory_record_unreadable')
                 if stale:

@@ -47,15 +47,15 @@ def test_packet_credit_matches_the_durable_return_rule(monkeypatch, confidence):
         assert 'credit_eligible' not in item
 
 
-def test_a_card_carries_the_workspace_of_a_passage_or_imported_memory_only():
+def test_a_card_carries_source_workspace_and_owned_origin_without_changing_scope():
     from daecore.retrieval.presentation import present_evidence
 
     passage = present_evidence({'chunk_id': corp_ref('card'), 'workspace_id': 'ws-a'}, 1, 'general')
     imported = present_evidence({'memory_id': imp_ref('card'), 'workspace_id': None}, 2, 'general')
     owned = present_evidence({'memory_id': mem_ref('card'), 'workspace_id': 'ws-a'}, 3, 'general')
     assert (passage['workspace_id'], imported['workspace_id']) == ('ws-a', None)
-    # Owned memory is installation-global; where it was written is inspect's provenance.
-    assert 'workspace_id' not in owned
+    # Owned memory remains installation-global; this label attributes its origin.
+    assert owned['workspace_id'] == 'ws-a'
 
 
 def _metadata(fn):
@@ -675,7 +675,8 @@ def test_inspection_packets_on_every_branch(harness):
     assert text.count(record.content) == 1 and served['inspection']['record']['content'] == record.content
     assert served['inspection']['record']['id'] == shown(record.id)
     assert 'Inspection metadata:' not in text
-    assert served['inspection']['lineage']['chain_head'] == shown(record.id)
+    assert served['inspection']['read_facts']['current'] is True
+    assert 'correction' not in served['inspection']['read_facts']
     assert not {'memory_id', 'reference', 'kind', 'evidence_refs'} & served['inspection']['record'].keys()
     assert served['inspection']['record']['provenance'] == {}
 
@@ -842,7 +843,10 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
             (written,) = store.get(winner.id).metadata['annotations']
             dated = {'content': note, 'at': calendar().show(parse_time(written['at']))}
             assert presented['annotations'] == {'total': 1, 'items': [dated]}
-        assert presented['correction'] == {'replaces': sorted(shown(record.id) for record in originals), 'reason': reason}
+        event = presented['correction']['events'][0]
+        assert sorted(event['replaces']) == sorted(shown(record.id) for record in originals)
+        assert event['reason'] == reason and event['correction_id'] == changed['correction_id']
+        assert presented['correction']['complete'] is True
         assert 'replace earlier memories' in packet['inspection_hint']
     assert logged[-1]['inspection_hint_reasons'] == (['correction_lineage'] if winner else [])
 
@@ -1082,15 +1086,15 @@ def test_build_notice_is_charged_before_the_metadata_budget_is_accepted(monkeypa
     assert building['outcome'] == 'empty' and building['notices'][0]['code'] == 'source_index_building'
     # Leave the same timing headroom the final serializer requires; no room
     # remains for the build notice itself.
-    limit = packets.serialized_size(ordinary) + packets._DURATION_RESERVE_BYTES
-    monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES', limit)
+    limit = packets.recall_delivery_size(ordinary) + packets._DURATION_RESERVE_BYTES
+    monkeypatch.setattr('daecore.retrieval.context_composer.RESPONSE_BUDGET_BYTES', limit)
     kwargs['duration_ms'] = duration_ms
     timed = packets.recall_packet(**kwargs)
     assert timed['duration_ms'] == duration_ms
     assert {**timed, 'duration_ms': ordinary['duration_ms']} == ordinary
     with pytest.raises(CompositionBudgetExceeded, match='required recall metadata'):
         packets.recall_packet(**kwargs, index_building=True)
-    monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES', limit - 1)
+    monkeypatch.setattr('daecore.retrieval.context_composer.RESPONSE_BUDGET_BYTES', limit - 1)
     with pytest.raises(CompositionBudgetExceeded, match='required recall metadata'):
         packets.recall_packet(**kwargs)
 
@@ -1465,12 +1469,21 @@ def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, p
         for field in packets.OPTIONAL_METADATA:
             entry.pop(field, None)
     stripped['metadata_omitted'] = True
-    monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES', packets.serialized_size(stripped) + 20)
+    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES', packets.serialized_size(stripped) + 20)
 
     trimmed = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
 
-    assert trimmed['ok'] is False and trimmed['code'] == 'composition_failed'
-    assert trimmed['items'] == []
+    assert trimmed['ok'] is True
+    (item,) = [entry for entry in trimmed['items'] if entry['id'] == shown(record.id)]
+    assert item['annotations']['total'] == 1
+    assert not item['annotations'].get('items')
+    assert trimmed['inspection_hint']
+
+    monkeypatch.setattr('daecore.retrieval.context_composer.RESPONSE_BUDGET_BYTES',
+                        packets.recall_delivery_size(stripped) + 20)
+    refused = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
+    assert refused['ok'] is False and refused['code'] == 'composition_failed'
+    assert refused['items'] == []
 
 
 @pytest.mark.parametrize('operation', ['supersede_memory', 'merge_memories'])

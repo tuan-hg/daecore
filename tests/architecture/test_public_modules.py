@@ -172,6 +172,7 @@ PUBLIC_MODULES = {
         'daecore.memory.correction_dependencies',
         'daecore.memory.correction_state',
         'daecore.memory.publication',
+        'daecore.memory.read_facts',
         'daecore.memory.records.correction_occurrences',
         'daecore.memory.engine',
         'daecore.memory.erasure_selection',

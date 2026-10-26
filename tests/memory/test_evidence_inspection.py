@@ -142,7 +142,7 @@ def test_owned_memory_inspection_exposes_lineage_posteriors_and_events(tmp_path)
         'truncated': False,
         'rows': [],
     }
-    assert payload['lineage']['chain_head'] == record.id
+    assert payload['read_facts']['current'] is True and 'correction' not in payload['read_facts']
     assert payload['events']['total'] >= 1
     assert any(
         event['event_type'] == 'created' for event in payload['events']['rows']
@@ -216,18 +216,16 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
     )
     assert result['mode'] == 'replace'
 
-    winner_view = inspect_evidence(winner.id, store=store, include_bodies=True)
-    assert winner_view['lineage']['chain_head'] == winner.id
-    predecessor_ids = [
-        prior['id'] for prior in winner_view['lineage']['predecessors']
-    ]
-    assert predecessor_ids == [original.id]
+    winner_view = inspect_evidence(winner.id, store=store, include_bodies=True, lineage_after=0)
+    assert winner_view['read_facts']['correction']['resolution'] == 'current'
+    assert winner_view['lineage']['events'][0]['replaces'] == [original.id]
+    assert winner_view['lineage']['complete'] is True
     assert winner_view['expanded_bodies'][original.id] == 'stale durable claim'
 
     original_view = inspect_evidence(original.id, store=store)
     assert original_view['record']['current'] is False
-    assert original_view['lineage']['superseded_by'] == winner.id
-    assert original_view['lineage']['chain_head'] == winner.id
+    assert original_view['read_facts']['correction']['replaced_by'] == winner.id
+    assert original_view['read_facts']['correction']['current_id'] == winner.id
 
 
 def test_inspection_is_read_only(tmp_path, canonical_store_authority):

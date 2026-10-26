@@ -18,7 +18,8 @@ from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 
-from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS, forgotten_count
+from daecore.memory.read_facts import CORRECTION_TIME_PATHS, MemoryDecisionFacts
+from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
 from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reads.dating import passage_basis
 from daecore.server.reply_contracts import (
@@ -32,6 +33,7 @@ from daecore.server.reply_contracts import (
     MemoryInspectionView,
     PassageInspectionView,
     StatsView,
+    origin_detail,
     select_details,
     validate_result,
 )
@@ -44,6 +46,7 @@ MEMORY_STATE_TIME_PATHS = (('retired_at',), ('adoption', 'at'))
 # every mapping value. A source's timestamps are stored only as UTC instants, so a passage's dates show
 # locally too; a date known only to the day names no offset and stays as written.
 _SHOWN_TIMES = (
+    *CORRECTION_TIME_PATHS, ('lineage', 'events', '[]', 'at'),
     *(('retirement', *path) for path in MEMORY_STATE_TIME_PATHS), ('adoption', 'at'),
     ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),
     ('date',), ('corpus_date',),
@@ -61,8 +64,7 @@ _SHOWN_TIMES = (
       for field in (('invalid_at',), ('authors', '[]', 'at'), ('first_recorded', 'created_at'),
                     ('first_recorded', 'carried', '*'), ('provenance', 'producer_history', '[]', 'ts'))),
     ('lifecycle', 'dormant_at'), ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'),
-    ('lifecycle', 'last_credited_at'), ('lineage', 'correction', 'at'), ('lineage', 'authors', '[]', 'at'),
-    ('lineage', 'predecessors', '[]', 'invalid_at'), ('lineage', 'archived_notes', '[]', 'at'),
+    ('lifecycle', 'last_credited_at'), ('lineage', 'archived_notes', '[]', 'at'),
     ('lineage', 'archived_notes', '[]', 'citations', '[]', 'at'),
     ('provenance', 'continuity', 'first_seen_at'), ('provenance', 'continuity', 'last_seen_at'),
     # Stored metadata: the times Daecore wrote into it, and the date its parser read from the source.
@@ -166,8 +168,12 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     record = payload['record']
     owned = record['id'].startswith('mem_')
     view = {**_non_null(record, ('id', 'memory_revision', 'content', 'created_at')),
-            **({'origin_workspaces': list(extras.origin_workspaces)} if extras.origin_workspaces else {}),
+            **origin_detail(extras.origin_workspaces, record['id'], full='provenance' in include),
             'roles': inspection_roles(payload)}
+    view.update({key: value for key, value in payload.get('read_facts', {}).items()
+                 if key in MemoryDecisionFacts.__annotations__})
+    if extras.workspace is not None:
+        view['workspace'] = extras.workspace
     for key in ('retirement', 'adoption'):
         if key in payload:
             view[key] = deepcopy(payload[key])
@@ -210,23 +216,8 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     if active:
         view['notes'] = [_note(note) for note in active]
     lineage = deepcopy(payload.get('lineage') or {})
-    if annotations.get('stale'):
+    if annotations.get('stale') and 'lineage' in payload:
         lineage['archived_notes'] = annotations['stale']
-    predecessors = lineage.get('predecessors', [])
-    replaces = list(dict.fromkeys([*(prior['id'] for prior in predecessors),
-                                  *([lineage['replacement_of']] if lineage.get('replacement_of') else []),
-                                  *lineage.get('merge_of', [])]))
-    if replaces:
-        view.update(replaces=replaces, corrected=True)
-    elif lineage.get('correction'):
-        # Erasure can remove the references while retained correction evidence stands.
-        view['corrected'] = True
-    forgotten = forgotten_count(lineage.get('correction'))
-    if forgotten:
-        view['replaced_forgotten'] = forgotten
-    successor = lineage.get('superseded_by')
-    if successor:
-        view['replaced_by'] = successor
     provenance = {'workspace': extras.workspace} if 'workspace_id' in record else {}
     provenance.update({key: record[key] for key in ('origin', 'origin_subtype', 'continuity') if key in record})
     for key in ('provenance', 'metadata'):
@@ -248,14 +239,11 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
         'lineage': lineage, 'lifecycle': payload.get('lifecycle'), 'hashes': hashes,
         'bodies': payload.get('expanded_bodies'), 'provenance': provenance,
     }
-    body_ids = {prior['id'] for prior in predecessors}
-    if successor and (successor == record['id'] or lineage.get('chain_head') != record['id']):
-        body_ids.add(successor)
     select_details(MEMORY_DETAIL, view, sections, include, counts={
         'events': len(events.get('rows', [])) if events else 0,
         'delivered_queries': len((payload.get('delivered_queries') or {}).get('rows', [])),
-        'bodies': len(payload['expanded_bodies']) if 'expanded_bodies' in payload else
-                  lineage.get('predecessors_total', len(predecessors)) + len(body_ids - {p['id'] for p in predecessors}),
+        'bodies': len(payload['expanded_bodies']) if 'expanded_bodies' in payload else payload.get('related_bodies_total', 0),
+        'lineage': (payload.get('read_facts', {}).get('correction') or {}).get('relationships_total') or int(bool(lineage)),
     })
     if payload.get('continuation'):
         view['continuation'] = payload['continuation']
@@ -365,6 +353,9 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
     previews = 'full_text' not in include
     for item in packet['items']:
         shown = {key: item[key] for key in ('id', 'memory_revision', 'recorded_at', 'time_basis', 'roles') if key in item}
+        shown.update({key: item[key] for key in MemoryDecisionFacts.__annotations__ if key in item})
+        if item.get('origin_workspace_ids'):
+            shown['origin_workspace_ids'] = item['origin_workspace_ids']
         # An instant is the default precision; a date known only to the day says so.
         if item.get('time_precision') == 'day':
             shown['time_precision'] = 'day'

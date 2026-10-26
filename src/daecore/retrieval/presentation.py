@@ -1,7 +1,7 @@
 """Small, factual evidence labels for the recall package."""
 from typing import NotRequired, TypedDict
 
-from daecore.memory.citation_upkeep import CitationRepair
+from daecore.memory.read_facts import MemoryDecisionFacts
 from daecore.time_utils import Calendar
 
 
@@ -61,12 +61,6 @@ DEFAULT_FOCUS = 'general'
 FOCUS_VALUES: tuple[str, ...] = tuple(FOCUS_PROFILES)
 
 
-class PresentedCorrection(TypedDict):
-    replaces: NotRequired[list[str]]
-    replaced_forgotten: NotRequired[int]
-    reason: NotRequired[str]
-
-
 class PresentedNote(TypedDict):
     content: str
     at: str
@@ -86,7 +80,7 @@ class PresentedAnnotations(TypedDict):
     hint: NotRequired[str]
 
 
-class PresentedEvidence(TypedDict):
+class PresentedEvidence(MemoryDecisionFacts):
     rank: int
     id: str
     roles: list[str] | None
@@ -99,9 +93,6 @@ class PresentedEvidence(TypedDict):
     time_basis: NotRequired[str]
     first_recorded_at: NotRequired[str]
     annotations: NotRequired[PresentedAnnotations]
-    correction: NotRequired[PresentedCorrection]
-    # A memory that replaced others; size trimming never removes it.
-    corrected: NotRequired[bool]
     # The stored score of a requested focus whose broader label names it.
     focus_strength: NotRequired[float]
     below_relevance_threshold: NotRequired[bool]
@@ -112,7 +103,6 @@ class PresentedEvidence(TypedDict):
     # the reply names them publicly.
     origin_workspace_ids: NotRequired[list[str]]
     # What happened to the memory's cited support: changed, gone or moved.
-    support: NotRequired[CitationRepair]
     # Connections an agent can investigate, by type (cites, links_to) and
     # direction (out, in, both): a memory's own; for a passage, the links
     # its file writes.
@@ -225,23 +215,7 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
     if focus != DEFAULT_FOCUS and _broadly(item, focus):
         # Without the label in `roles`, a possible match.
         result['focus_strength'] = round(float(item['facet_posteriors'][focus]), 2)
-    correction = item.get('correction')
-    if correction:
-        result['corrected'] = True
-        detail: PresentedCorrection = {}
-        predecessors = correction.get('corrected_memory_ids')
-        if predecessors is None:
-            predecessor = correction.get('corrected_memory_id')
-            predecessors = [predecessor] if predecessor else []
-        # Erasure removes a forgotten memory's link, counts it, and leaves the reason.
-        if predecessors:
-            detail['replaces'] = list(predecessors)
-        if correction.get('forgotten'):
-            detail['replaced_forgotten'] = correction['forgotten']
-        if correction.get('reason'):
-            detail['reason'] = correction['reason']
-        if detail:
-            result['correction'] = detail
+    result.update({key: item[key] for key in MemoryDecisionFacts.__annotations__ if key in item})
     for flag, present in (
         ('below_relevance_threshold', item.get('usefulness_probability') is not None and item.get('selection_confident') is not True),
         ('shortened', not item.get('excerpt_exact', True)),
@@ -250,8 +224,7 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
             result[flag] = True
     if result.get('shortened'):
         result['original_chars'] = item['original_length']
-    if kind != 'owned_memory':
-        result['workspace_id'] = item.get('workspace_id')
+    result['workspace_id'] = item.get('workspace_id')
     # The excerpt starts at the passage's own words, so the file and heading
     # path the parser framed it with are named here once.
     for field, limit in (('source_path', 160), ('section_path', 120)):
@@ -288,11 +261,9 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
 
 # Removal order sacrifices connection and secondary labels before the primary
 # source citation.
-# Correction details may be large after a merge. The item's `corrected` marker
-# and the response-level inspection hint remain even when the details do not fit.
+# Correction and origin cues are required and never trimmed to fit.
 # Note text is trimmed separately; its disclosure header is required.
-OPTIONAL_METADATA = ('file_links', 'links', 'origin_workspace_ids', 'first_recorded_at', 'recorded_at',
-                     'section_path', 'correction', 'workspace_id', 'source_path')
+OPTIONAL_METADATA = ('file_links', 'links', 'first_recorded_at', 'recorded_at', 'section_path', 'source_path')
 
 # Per-memory note preview bounds and the response-wide bound on every note block.
 NOTES_PER_MEMORY_MAX = 2

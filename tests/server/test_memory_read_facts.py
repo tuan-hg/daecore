@@ -1,0 +1,170 @@
+"""Registered tools agree on persistent memory facts and exact repair handles."""
+from __future__ import annotations
+
+import pytest
+
+from daecore.memory.correction import annotate_record, supersede_record
+from daecore.memory.records.citations import CitationInput
+from tests._helpers.evidence_ids import shown
+from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.replies import rendered
+from tests.server.test_recall_support import GUIDE, GUIDE_ID, _remember, _write
+from tests.server.test_recall_support import served as served
+
+pytestmark = pytest.mark.usefixtures('canonical_store_authority')
+
+
+def _views(tools, identity):
+    from daecore.workspace.registry import load_registry
+    from tests._helpers.mcp_context import request_context
+
+    ctx, _ = request_context(meta={'cwd': load_registry().workspaces[0].root_path})
+    short = shown(identity)
+    yield 'inspect', rendered(tools['inspect'](id=identity, ctx=ctx))
+    for name, args in (
+        ('recall', {'query': 'installer', 'workspaces': 'all', 'id_prefix': ['mem_']}),
+        ('browse', {'filters': {'id_prefix': ['mem_']}, 'workspaces': 'all'}),
+        ('recent_context', {}),
+        ('explore_link', {'root': identity, 'workspaces': 'all'}),
+    ):
+        reply = rendered(tools[name](**args, ctx=ctx))
+        assert reply['outcome'] in {'served', 'degraded', 'empty'}, (name, reply)
+        yield name, next(item for item in reply['items'] if item['id'] == short)
+
+
+def test_reused_winner_keeps_the_same_correction_after_later_activity(served):
+    tools, base, store = served
+    original = store.remember('The installer runs once.').record
+    winner_id = _remember(store, base, 'The installer runs twice.')
+    correction = supersede_record(store, original.id, winner=store.get(winner_id), reason='The retry requirement changed.',
+                                   expected_revisions=reviewed_revisions(store, original.id, winner=store.get(winner_id)))
+    annotate_record(store, winner_id, content='Checked the installer entry point.',
+                    expected_revisions=reviewed_revisions(store, winner_id))
+    summaries = []
+    for name, item in _views(tools, winner_id):
+        assert item['current'] is True, name
+        summary = item['correction']
+        assert summary['resolution'] == 'current' and summary['scope'] == 'direct', name
+        assert summary['events'][0]['correction_id'] == shown(correction['correction_id']), name
+        assert summary['events'][0]['reason'] == 'The retry requirement changed.', name
+        assert summary['events'][0]['replaces'] == [shown(original.id)], name
+        summaries.append(summary)
+    for value in summaries[1:]:
+        assert value == summaries[0]
+
+
+def test_known_source_problem_has_the_same_body_repair_handle_everywhere(served):
+    tools, base, store = served
+    memory_id = _remember(store, base, 'The installer guide requires two runs.',
+                          CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
+    _write(base, GUIDE.replace('Run the installer twice.', 'Run the installer once.'))
+    supports = []
+    for name, item in _views(tools, memory_id):
+        assert item['support']['status'] == 'gone', name
+        assert item['support']['tool'] == 'update_citations', name
+        assert item['support']['memory_revision'] == item['memory_revision'], name
+        supports.append(item['support'])
+    assert all(value == supports[0] for value in supports)
+
+
+def test_exact_memory_keeps_its_text_when_support_index_is_unavailable(served, monkeypatch):
+    from daecore.server.lifecycle import get_context
+
+    tools, base, store = served
+    identity = _remember(store, base, 'The installer support must be checked.', CitationInput(GUIDE_ID))
+
+    def unavailable():
+        raise OSError('support index unavailable')
+
+    monkeypatch.setattr(get_context(), 'inspection_index', unavailable)
+    result = rendered(tools['inspect'](id=identity))
+    assert result['outcome'] == 'served'
+    assert result['content'] == store.get(identity).content
+    assert result['support'] == {'status': 'unavailable'}
+
+
+@pytest.mark.parametrize('fault', ['prefetch', 'cached'])
+@pytest.mark.parametrize('document_first', [False, True])
+def test_source_lookup_failure_preserves_known_memory_citation_trouble(served, monkeypatch, fault, document_first):
+    from daecore.storage.index.citation_reading import IndexCitationView
+
+    tools, base, store = served
+    target = store.remember('The installer needs its original support.').record
+    citations = [CitationInput(target.id), CitationInput(GUIDE_ID)]
+    identity = _remember(store, base, 'The installer has mixed support.',
+                         *(reversed(citations) if document_first else citations))
+    supersede_record(store, target.id, reason='The support was withdrawn.',
+                     expected_revisions=reviewed_revisions(store, target.id))
+    ordinary = rendered(tools['inspect'](id=identity))
+    assert ordinary['support']['status'] == 'gone'
+
+    def unavailable(*_args, **_kwargs):
+        raise OSError('Source cache unavailable.')
+
+    monkeypatch.setattr(IndexCitationView, fault, unavailable)
+    result = rendered(tools['inspect'](id=identity))
+    assert result['outcome'] == 'served'
+    assert result['support'] == {**ordinary['support'], 'unchecked': True}
+    assert result['support']['memory_revision'] == result['memory_revision']
+
+
+def test_lineage_continuation_binds_the_relationship_snapshot(served):
+    from tests.server.test_inspect_pages import _family
+
+    tools, _base, store = served
+    winner, _ = _family(store, [f'Prior wording {i}' for i in range(35)])
+    first = rendered(tools['inspect'](id=winner.id, include=['lineage']))
+    assert not first['lineage']['complete'] and first['lineage']['relationships_shown'] == 32
+    additional = store.remember('Another prior wording.').record
+    supersede_record(store, additional.id, winner=store.get(winner.id), reason='Another correction.',
+                      expected_revisions=reviewed_revisions(store, additional.id, winner=store.get(winner.id)))
+    second = rendered(tools['inspect'](id=winner.id, include=['lineage'], cursor=first['continuation']))
+    assert second['outcome'] == 'refused' and second['error']['code'] == 'cursor_stale'
+
+
+@pytest.mark.parametrize('change', ['annotation', 'supersession'])
+def test_inspection_never_mixes_facts_from_concurrent_memory_states(served, monkeypatch, change):
+    from contextvars import copy_context
+
+    from daecore.memory.read_facts import MemoryRead
+
+    tools, base, store = served
+    identity = _remember(store, base, 'The installer has a reviewed state.')
+    winner = store.remember('The installer uses a different procedure.').record if change == 'supersession' else None
+    before = store.observe(identity).memory_revision
+    revisions = reviewed_revisions(store, identity, winner=winner)
+    writer_context = copy_context()
+    read_facts = MemoryRead.facts
+    changed = False
+
+    def concurrent_annotation(reader, observation):
+        nonlocal changed
+        facts = read_facts(reader, observation)
+        if not changed and observation.record.id == identity:
+            changed = True
+            if change == 'annotation':
+                writer_context.run(annotate_record, store, identity,
+                                   content='New evidence arrived during inspection.',
+                                   expected_revisions=revisions)
+            else:
+                writer_context.run(supersede_record, store, identity, winner=winner,
+                                   reason='The procedure changed during inspection.',
+                                   expected_revisions=revisions)
+        return facts
+
+    monkeypatch.setattr(MemoryRead, 'facts', concurrent_annotation)
+    result = rendered(tools['inspect'](id=identity))
+    assert changed
+    if change == 'annotation':
+        assert result['outcome'] == 'served'
+        assert result['memory_revision'] == before
+        assert not result.get('notes')
+    else:
+        assert result['outcome'] == 'error'
+        assert result['error']['code'] == 'inspection_unavailable'
+        assert result['error']['retryable'] is True
+        assert 'content' not in result
+
+    fresh = rendered(tools['inspect'](id=identity))
+    assert fresh['outcome'] == 'served'
+    assert fresh['memory_revision'] != before

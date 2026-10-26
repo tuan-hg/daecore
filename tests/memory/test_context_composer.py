@@ -1,7 +1,6 @@
 """Retrieval-closed composition: one flat packet over corpus + owned memory."""
 from __future__ import annotations
 
-import types
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -22,9 +21,10 @@ from eval.memory.context import (
     evaluate_context_bundle_cases,
 )
 from tests._helpers.evidence_ids import evt_ref, mem_ref, shown
-from tests._helpers.memory_revisions import ABSENT_REVISION, observation_fixture, reviewed_revisions
+from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
+from tests._helpers.read_facts import observed_facts, uncorrected_facts
 from tests._helpers.recall_packet import packaged
 from tests._helpers.records import make_record
 
@@ -40,8 +40,8 @@ def test_empty_context_evaluation_cannot_pass():
 
 
 def test_context_schema_version_fences_class_free_annotations() -> None:
-    # 8 removed each item's tier mode with manual tier pins (2026-10-13).
-    assert CONTEXT_SCHEMA_VERSION == 8
+    # 9 carries snapshot-bound correction facts, including reused winners.
+    assert CONTEXT_SCHEMA_VERSION == 9
 
 
 @pytest.fixture
@@ -85,10 +85,9 @@ class ContextComposerTests:
             now=now,
         )
         memory_context = prepare_memory_context(
-            store,
             "Daecore mirror parity",
             hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
-                memory_revision=store.observe(record.id).memory_revision,
+                memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
             ) for record in store.list_records(include_inactive=True)],
         )
         corpus_results = [{
@@ -174,10 +173,9 @@ class ContextComposerTests:
         )
         set_exact_record_state(store, [active, dormant])
         context = prepare_memory_context(
-            store,
             "memory retrieval baseline",
             hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
-                memory_revision=store.observe(record.id).memory_revision,
+                memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
             ) for record in store.list_records(include_inactive=True)],
         )
 
@@ -197,8 +195,8 @@ class ContextComposerTests:
 
         record = make_record("lifecycle metadata is a label")
         item = prepare_memory_context(
-            types.SimpleNamespace(), "query",
-            hits=[MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"], memory_revision=ABSENT_REVISION)],
+            "query",
+            hits=[MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(record))],
             now=_utc_now(),
         )["items"][0]
         for retired_key in (
@@ -222,8 +220,8 @@ class ContextComposerTests:
         )]
 
         item = prepare_memory_context(
-            types.SimpleNamespace(), "query",
-            hits=[MemorySearchHit(record, score=0.5, reasons=['hybrid=0.5000'], memory_revision=ABSENT_REVISION)],
+            "query",
+            hits=[MemorySearchHit(record, score=0.5, reasons=['hybrid=0.5000'], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(record))],
             now=_utc_now(),
         )["items"][0]
 
@@ -241,8 +239,8 @@ class ContextComposerTests:
             'imported:codex': {'enabled': True, 'source_id': record.metadata['_daecore_source_id']},
         })
         item = prepare_memory_context(
-            types.SimpleNamespace(), "query",
-            hits=[MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"], memory_revision=ABSENT_REVISION)],
+            "query",
+            hits=[MemorySearchHit(record, score=0.5, reasons=["hybrid=0.5000"], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(record))],
             now=_utc_now(),
         )["items"][0]
         assert item["lifecycle"] is None
@@ -313,9 +311,9 @@ class ContextComposerTests:
         ).record
 
         item = prepare_memory_context(
-            types.SimpleNamespace(), "query",
+            "query",
             hits=[MemorySearchHit(record=record, score=0.83, reasons=["hybrid=0.8300"],
-                memory_revision=store.observe(record.id).memory_revision,
+                memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
             )],
             now=now,
         )["items"][0]
@@ -340,17 +338,17 @@ class ContextComposerTests:
             expected_revisions=reviewed_revisions(store, old.id, winner=new, winner_created=True),
         )
         hits = [MemorySearchHit(record=store.get(mid), score=.8, reasons=['hybrid=.8'],
-            memory_revision=store.observe(mid).memory_revision,
+            memory_revision=store.observe(mid).memory_revision, read_facts=observed_facts(store, mid),
         )
                 for mid in (old.id, new.id)]
         context = prepare_memory_context(
-            store,
             'web portal port',
             hits=hits,
         )
         assert [item['memory_id'] for item in context['items']] == [new.id]
         correction = context['items'][0]['correction']
-        assert correction['corrected_memory_id'] == old.id
+        assert correction['events'][0]['replaces'] == [old.id]
+        assert correction['events'][0]['reason'] == 'Port corrected to 3000.'
         assert 'original' not in correction
 
 
@@ -364,29 +362,27 @@ class ContextComposerTests:
             "superseded",
             successor=make_record("current replacement"),
         )
-        hit = MemorySearchHit(record=dead, score=0.9, reasons=["stale"], memory_revision=ABSENT_REVISION)
-        context = prepare_memory_context(types.SimpleNamespace(), "query", hits=[hit])
+        hit = MemorySearchHit(record=dead, score=0.9, reasons=["stale"], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(dead))
+        context = prepare_memory_context("query", hits=[hit])
         assert context['items'] == []
         assert context['filtered_reasons'] == {'retired_revision': 1}
         assert context['dropped'] == [{'memory_id': dead.id, 'drop_reason': 'retired_revision'}]
 
 
-    def test_the_pending_sidecar_shows_the_newest_write_the_request_could_return(self):
-        older, newest = (make_record(f'{label} pending note about topic12') for label in ('older', 'newest'))
+    def test_the_pending_sidecar_shows_the_newest_write_the_request_could_return(self, store):
+        from daecore.memory.search import pending_context_hit
 
-        class PendingStore:
-            def pending_projection_observations(self, *, limit):
-                assert limit == PENDING_SCAN
-                return [observation_fixture(older), observation_fixture(newest)]  # oldest first
+        older, newest = (store.remember(f'{label} pending note about topic12').record for label in ('older', 'newest'))
 
-        def pending(**options):
-            context = prepare_memory_context(PendingStore(), 'topic12', hits=[], **options)
+        def pending(admits=lambda _record: True):
+            hit = pending_context_hit(store, 'topic12', limit=PENDING_SCAN, admits=admits, seen=set())
+            context = prepare_memory_context('topic12', hits=[], pending_hit=hit)
             return [item['memory_id'] for item in context['pending']]
 
         assert pending() == [newest.id]
         # Eligibility applies before the one-item choice, so an ineligible newer write cannot hide it.
-        assert pending(pending_admits=lambda record: record is older) == [older.id]
-        assert pending(pending_admits=lambda record: False) == []
+        assert pending(admits=lambda record: record.id == older.id) == [older.id]
+        assert pending(admits=lambda record: False) == []
 
     def test_context_eval_reports_conflicting_memory_without_fake_precedence_gate(self):
         bundle = _compose_fixture(

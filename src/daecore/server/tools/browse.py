@@ -101,7 +101,7 @@ def _read_context(workspaces, ctx):
     return selection, policy_snapshot, resolve_workspace
 
 
-def _lanes(filters, *, links: bool):
+def _lanes(filters, *, links: bool, support: bool = False):
     """Open only the authorities needed by the requested population, and the
     index when ``links`` are read: citation statuses and written links live
     there whatever lanes the population reads. Passage labels live in the
@@ -118,7 +118,7 @@ def _lanes(filters, *, links: bool):
             store = get_context().memory_store(prepare=False)
         except Exception:  # noqa: BLE001 -- passages still read; their labels report unavailable
             store = None
-    if not filters.wants_corpus and not links:
+    if not filters.wants_corpus and not links and not (support and filters.wants_memory):
         return store, None
     try:
         searcher = get_context().searcher(allow_build=False)
@@ -168,42 +168,36 @@ def browse(
     ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
-    """The first choice for exact selection and chronology: list records that
-    meet exact criteria, such as words in their own text, author, time,
-    workspace, labels, lifecycle or links. Use it when every match matters
-    rather than the best, to trace a topic over time, or when recall falls
-    short. Nothing is ranked by relevance. `fetch_stats` counts and groups the
-    same population; `include: ["totals"]` gives a listing's exact size;
-    `inspect` reads one item whole.
+    """List exact matches by words, author, date, origin, labels, lifecycle or
+    links. Use when every match matters, to trace a topic over time, or when
+    recall falls short. Nothing is ranked by relevance. `fetch_stats` counts
+    the same population; include=["totals"] adds its exact size.
 
-    By default it lists current eligible memory (installation-global) and the
-    selected workspaces' source passages, archived documents only with
-    `archived`. A memory-only filter leaves passages out. `contains` searches
-    each record's own text, never generated titles or headings.
+    Defaults to current eligible memory across the installation and selected
+    workspaces' passages; archived documents require `archived`. `contains`
+    searches each record's own text. For a topic's history, use
+    order="oldest_first", filters={"contains":"retry limit","state":"all"}.
+    Superseded memories show current:false, invalid_at and an available immediate
+    replaced_by. `correction` separates recorded decisions from the current
+    replacement; `support` gives known citation problems and repair handles.
 
-    For a topic's history, pass `order="oldest_first"` and
-    `filters={"contains": "retry limit", "state": "all"}`: retired revisions
-    then show `current: false`, `invalid_at` and, when a replacement exists,
-    `replaced_by`.
+    Items carry a short id, memory_revision for edits, content preview, roles,
+    and recorded_at with time_basis: memory save time, imported source write time,
+    passage/document date, or first_indexed fallback (last, outside date filters).
+    time_precision:day marks day-only dates. `shortened` marks a cut preview;
+    inspect reads it whole. Passages name source_path and section_path; owned
+    memory names its known created_by, imports their source_provider. Workspace
+    labels attribute origin, never applicability. Partial origin lists give a
+    total and inspection route. Roles are classifier labels, strongest first;
+    observation when none clears the cut, null when unscored.
 
-    Each item gives its short `id`, `content` (a preview centered on the first
-    match; `shortened` when cut), `roles` and `recorded_at` with `time_basis`:
-    when owned memory was saved or an import's text written (`source_written`),
-    a passage's own or document date, else when the index first saw it
-    (`first_indexed`: sorted last, outside date filters); `time_precision: day`
-    marks a date known only to the day. Passages carry `source_path` and
-    `section_path`; owned memory names its known creator in `created_by`,
-    imports their `source_provider`. `roles`: the
-    classifier's labels, strongest first; `observation` when none clears the
-    cut, null when unscored. `more` names the optional `record_facts` and
-    `full_text`; a body too large for one page is shortened with
-    `original_chars`.
-
-    A page holds at most 20 items. A `cursor` means more may remain, even after
-    a short or empty page. No cursor ends the scan; its notices name what it
-    could not read, and nothing outside the selection was searched. An empty
-    listing's `next` names filter changes to try. Errors say whether to retry
-    or what to fix.
+    `more` names optional record_facts and full_text. A full body too large for
+    a page is shortened with original_chars. Pages hold at most 20 items.
+    A `cursor` means more may remain, even after a short or empty page.
+    Keep selection and order unchanged when continuing. No cursor ends the scan;
+    its notices name what it could not read, and nothing outside the selection
+    was searched. An empty listing's next suggests filter changes; errors name
+    the retry or repair action.
     """
     from daecore.memory.filtering import FilterError, compile_filters
     from daecore.server.reads.browse import browse_projection, browse_request
@@ -228,7 +222,7 @@ def browse(
         selection, policy_snapshot, resolve_workspace = _read_context(workspaces, ctx)
         compiled = compile_filters(filters, resolve_workspace=resolve_workspace, calendar=calendar)
         request = browse_request(compiled, order=order)
-        store, searcher = _lanes(compiled, links=compiled.links is not None)
+        store, searcher = _lanes(compiled, links=compiled.links is not None, support=True)
         page = read_exact_page(
             request, searcher=searcher, memory_backend=store.backend if store else None,
             selection=selection, policy_snapshot=policy_snapshot, cursor=cursor,

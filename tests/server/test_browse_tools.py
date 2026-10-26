@@ -165,15 +165,17 @@ def test_origin_filter_resolves_a_removed_id_from_retained_memory(population, na
 
 
 @pytest.mark.parametrize('name', ['browse', 'fetch_stats'])
-def test_registered_corpus_origin_does_not_require_the_memory_store(population, monkeypatch, name):
+def test_registered_corpus_origin_does_not_scan_retained_memory_origins(population, monkeypatch, name):
     from daecore.workspace.registry import load_registry
 
     entry = load_registry().workspaces[0]
 
     def unavailable(*args, **kwargs):
-        raise AssertionError('a registered corpus origin must not open the memory store')
+        raise AssertionError('a registered corpus origin must not scan retained memory origins')
 
-    monkeypatch.setattr(serving_context(), 'memory_store', unavailable)
+    # Recovery admission may read memory even for corpus-only tools. The
+    # origin resolver must still use the known registry entry directly.
+    monkeypatch.setattr('daecore.memory.filtering.retained_origin_exists', unavailable)
     packet = _call(population.tools[name],
                    filters={'id_prefix': ['corp_'], 'origin_workspace': entry.display_name}, workspaces='all')
     assert packet['ok'], packet
@@ -204,13 +206,17 @@ def test_browse_lists_the_exact_current_population_with_attribution(population):
     assert packet['population'] == {'state': 'current', 'id_prefix': ['mem_', 'imp_', 'corp_'], 'workspaces': ['ws-test'], 'filters': {}}
 
 
-def test_memory_only_browse_does_not_open_the_corpus_index(population, monkeypatch):
+def test_memory_only_browse_survives_an_unavailable_support_index(population, monkeypatch):
+    attempts = []
+
     def unavailable_index(*args, **kwargs):
-        raise AssertionError('an unrequested index must not be opened')
+        attempts.append(kwargs)
+        raise OSError('the optional support index cannot be opened')
 
     monkeypatch.setattr(serving_context(), 'searcher', unavailable_index)
     packet = _call(population.tools['browse'], filters=MEMORY_ONLY, workspaces='all')
     assert packet['ok'], packet
+    assert attempts == [{'allow_build': False}]
 
 
 def test_memory_only_stats_stay_exact_without_the_index_their_link_counts_need(population, monkeypatch):

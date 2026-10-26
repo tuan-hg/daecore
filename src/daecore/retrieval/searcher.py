@@ -790,6 +790,10 @@ class SemanticSearcher:
                                             if memory_reader is not None else 0),
                     )
                     if memory_reader is not None:
+                        from daecore.memory.policy import record_is_consented
+                        from daecore.memory.read_facts import MemoryRead
+
+                        memory_read = MemoryRead(memory_reader, admit=lambda record, consent=consent: record_is_consented(record, consent))
                         readable = []
                         for row in result:
                             memory_id = row.get('memory_id')
@@ -825,6 +829,7 @@ class SemanticSearcher:
                                         })
                                     continue
                                 result.memory_observations[memory_id] = observation
+                                row['memory_facts'] = memory_read.facts(observation)
                             readable.append(row)
                         result[:] = readable
                     if memory_fault:

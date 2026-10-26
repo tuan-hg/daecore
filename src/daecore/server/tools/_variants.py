@@ -70,9 +70,9 @@ _ARGUMENT_TEXT = {
 }
 _TOOL_TEXT = {
     'browse': (
-        ('workspace, labels, lifecycle or links.', 'workspace, lifecycle or links.'),
-        ('`roles` and `recorded_at`', '`recorded_at`'),
-        ('`roles`: the\nclassifier\'s labels, strongest first; `observation` when none clears the\ncut, null when unscored. ', ''),
+        ('origin, labels, lifecycle or\nlinks.', 'origin, lifecycle or\nlinks.'),
+        ('content preview, roles,\nand recorded_at', 'content preview,\nand recorded_at'),
+        ('Roles are classifier labels, strongest first;\nobservation when none clears the cut, null when unscored.', ''),
     ),
     'fetch_stats': (
         ('by facet, lifecycle,', 'by lifecycle,'),

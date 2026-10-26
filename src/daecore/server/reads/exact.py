@@ -158,8 +158,8 @@ class RecordFacts:
     tier: str | None = None
     archived: bool = False
     invalid_at: str | None = None
-    superseded_by: str | None = None
     memory_revision: str | None = None
+    memory_facts: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -244,7 +244,7 @@ def _fts_query(query: CompiledQuery) -> str:
     return ' OR '.join('(' + records_word_query(group, every=True) + ')' for group in query.candidate_groups)
 
 
-def _memory_match(row, *, reader, creators, contract, labels_readable, now_text, matcher, query):
+def _memory_match(row, *, reader, creators, contract, labels_readable, now_text, matcher, query, memory_read):
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.evidence_inspection import classification_state
     from daecore.memory.records.origin_rights import mirrored_header_length
@@ -283,8 +283,8 @@ def _memory_match(row, *, reader, creators, contract, labels_readable, now_text,
         citations=int(row['citation_count'] or 0) if owned else None,
         lifecycle=lifecycle if owned else None, tier=tier if owned else None,
         invalid_at=format_time(record.invalid_at) if record.invalid_at else None,
-        superseded_by=record.superseded_by,
         memory_revision=observation.memory_revision,
+        memory_facts=memory_read.facts(observation),
     )
     return ExactMatch(position.id, position, body, span, facts)
 
@@ -397,13 +397,21 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
             snapshot = _Snapshot(searcher=searcher, memory_backend=memory_backend, selection=selection,
                                  policy_snapshot=policy_snapshot, stack=stack, wants_memory=filters.wants_memory,
                                  wants_corpus=filters.wants_corpus, wants_links=filters.links is not None,
-                                 needs_labels=requires_labels(filters))
+                                 needs_labels=requires_labels(filters), wants_support=True)
             if decoded and decoded['state'] != snapshot.state:
                 raise PageError('cursor_stale', 'data or access changed; restart without a cursor')
             now_text = decoded['now'] if decoded else _now_text()
             matcher = stack.enter_context(TextMatcher()) if query else None
             lanes = []
             if snapshot.reader is not None and filters.wants_memory:
+                from daecore.memory.policy import record_is_consented
+                from daecore.memory.read_facts import MemoryRead
+                from daecore.server.reads.links import support_view
+
+                memory_read = MemoryRead(snapshot.reader, citations=support_view(
+                    snapshot.searcher.conn if snapshot.searcher is not None else None,
+                    selection.workspace_ids, snapshot.policy),
+                    admit=lambda record: record_is_consented(record, snapshot.policy['consent']))
                 link_read = snapshot.link_read(filters, selection)
 
                 def memory_fetch(position, size):
@@ -418,7 +426,7 @@ def read_exact_page(request: ExactRequest, *, searcher, memory_backend, selectio
                     for row in rows:
                         yield row, _memory_match(row, reader=snapshot.reader, creators=creators, contract=snapshot.contract,
                                                   labels_readable=snapshot.labels_readable, now_text=now_text,
-                                                  matcher=matcher, query=query)
+                                                  matcher=matcher, query=query, memory_read=memory_read)
 
                 lanes.append(_Lane('memory', memory_fetch, memory_project, after,
                                    positions=positions, confirming=query is not None))
@@ -741,7 +749,7 @@ class _Snapshot:
 
     def __init__(self, *, searcher, memory_backend, selection, policy_snapshot, stack: ExitStack,
                  wants_corpus: bool = True, wants_memory: bool = True, wants_links: bool = False,
-                 needs_labels: bool = False) -> None:
+                 needs_labels: bool = False, wants_support: bool = False) -> None:
         from daecore.inference.roles.classifier import current_contract
         from daecore.memory.canonical.errors import MemoryQueryChanged
         from daecore.storage.index import metadata
@@ -758,7 +766,7 @@ class _Snapshot:
         self.degradations: list[str] = []
         # Link reads need the index whatever lanes the population reads: the
         # status cache and memory's written links live there.
-        reads_index = (wants_corpus and selection.workspace_ids) or wants_links
+        reads_index = (wants_corpus and selection.workspace_ids) or wants_links or (wants_support and wants_memory)
         self.searcher = searcher if (reads_index and searcher is not None) else None
         self.links_readable = self.searcher is not None
         # An unreadable corpus lane only degrades a population that reads it.
@@ -770,11 +778,17 @@ class _Snapshot:
             self.degradations.append('corpus_index_unavailable')
         index_state = None
         if self.searcher is not None:
-            index_revision = stack.enter_context(self.searcher.read_snapshot(
-                workspace_ids=selection.workspace_ids or None, include_memory=False, include_vectors=False,
-            ))
-            index_state = [self.searcher.resolved_db_path, metadata.get_meta(self.searcher.conn, 'rebuild_nonce'),
-                           index_revision]
+            try:
+                index_revision = stack.enter_context(self.searcher.read_snapshot(
+                    workspace_ids=selection.workspace_ids or None, include_memory=False, include_vectors=False,
+                ))
+                index_state = [self.searcher.resolved_db_path, metadata.get_meta(self.searcher.conn, 'rebuild_nonce'),
+                               index_revision]
+            except Exception:  # noqa: BLE001 -- optional support cannot make memory-only listing depend on the index
+                if wants_corpus or wants_links:
+                    raise
+                self.searcher = None
+                self.links_readable = False
         reads_store = wants_memory or self.contract is not None
         present = reads_store and memory_backend is not None and file_probe.path_exists(memory_backend.store_path)
         self.reader = None

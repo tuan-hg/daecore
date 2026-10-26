@@ -106,7 +106,8 @@ def test_inspection_renders_retained_predecessors(tmp_path, canonical_store_auth
         )
         payload = inspect_evidence(winner.id, store=store)
     rendered = render_inspection_markdown(payload)
-    assert 'predecessor' in rendered and 'invalid_at' in rendered
+    assert '## Corrections' in rendered and 'replaces: ' + prior.id[:36] in rendered
+    assert 'Corrected.' in rendered
     assert '2026-01-01T00:00:02' in rendered
     # The lifecycle section says why the memory is in its state.
     for key in ('attention_reason', 'tier_reason', 'basis_reason'):
@@ -196,7 +197,7 @@ def test_json_search_emits_exactly_one_versioned_object(monkeypatch, capsys) -> 
     assert cmd_search(_args(json=True)) == 0
 
     payload = json.loads(capsys.readouterr().out)
-    assert payload['schema_version'] == 9
+    assert payload['schema_version'] == 10
     assert payload['mode'] == 'search'
     assert payload['items'][0]['reference'] == 'mem_' + 'a' * 64
 
@@ -368,7 +369,7 @@ def test_json_flag_conflict_emits_one_machine_usage_envelope(
     streams = capsys.readouterr()
     payload = json.loads(streams.out)
     assert streams.err == ''
-    assert payload['schema_version'] == 9
+    assert payload['schema_version'] == 10
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 

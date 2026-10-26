@@ -88,6 +88,19 @@ def link_access(workspace_ids: Sequence[str], registry, consent: Mapping[str, An
     )
 
 
+def support_view(conn, workspaces, policy):
+    """Cached citation judgments for an already admitted index and policy snapshot."""
+    if conn is None:
+        return None
+    from daecore.memory.policy import consented_source_ids
+    from daecore.storage.index.citation_reading import IndexCitationView
+
+    roots = {entry['workspace_id']: entry['root_path'] for entry in
+             (policy.get('registry') or {}).get('workspaces', ()) if entry.get('root_path')}
+    scopes = (*workspaces, *consented_source_ids(policy['consent']))
+    return IndexCitationView(conn, scopes, roots=roots)
+
+
 def reader_access(workspaces, *, cwd) -> tuple[LinkAccess, list[dict]]:
     """The access of the reader a request describes, and its notices: a
     request whose workspace does not resolve sees no workspace's documents, and
@@ -351,6 +364,7 @@ def _row(item: str, link: Link, skipped: str | None) -> dict[str, Any]:
 
 def recall_support(
     references: Sequence[str], *, searcher, get_store: Callable[[], Any], access: LinkAccess,
+    expected_revisions: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, dict], dict[str, dict[str, str]]]:
     """Support flags for returned memories, and the connections each returned item has.
 
@@ -373,7 +387,7 @@ def recall_support(
     """
     from functools import cache
 
-    from daecore.memory.citation_upkeep import worst_citation_repair
+    from daecore.memory.citation_upkeep import citation_support
     from daecore.memory.index_projection import current_memory_linkers
     from daecore.memory.records.citations import cites_document, record_citations
     from daecore.server.reads.browse_links import cited_memories, mentioned_memories
@@ -402,12 +416,17 @@ def recall_support(
         for memory_id in memories:
             record = record_for(memory_id)
             if record is None or not access.admit(record):
+                flags[memory_id] = {'status': 'unavailable'}
+                continue
+            if (expected_revisions is not None and observation_for(memory_id).memory_revision !=
+                    expected_revisions.get(memory_id)):
+                flags[memory_id] = {'status': 'unavailable'}
                 continue
             records.append(record)
             selected.append((memory_id, record_citations(record)))
         view.prefetch(entry for _memory, citations in selected for _owner, entry in citations)
         for memory_id, citations in selected:
-            repair = worst_citation_repair(observation_for(memory_id), view, record_for, access.admit)
+            repair = citation_support(observation_for(memory_id), view, record_for, access.admit)
             if repair is not None:
                 flags[memory_id] = repair
             if any(_followable(entry, view, record_for, access, cites_document(entry)) for _owner, entry in citations):

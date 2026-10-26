@@ -439,6 +439,7 @@ def test_structure_does_not_invent_headings_for_text_or_record_files(world, stor
         workspace_id=WS, source_path=filename, corpus_state='live',
         input_sha256=hashlib.sha256(text.encode()).hexdigest(),
         outline=outline_document(text, markdown=False) if filename.endswith('.txt') else None,
+        record_units=(text,) if filename.endswith('.json') else None,
     ))
     conn.commit()
     doc_id = _doc(filename)
@@ -456,7 +457,8 @@ def test_a_record_file_passage_root_shows_that_passages_own_content(world, store
     conn, _memories = world
     path = 'events.jsonl'
     write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='live',
-                                         input_sha256=hashlib.sha256(b'input records').hexdigest(), outline=None))
+                                         input_sha256=hashlib.sha256(b'input records').hexdigest(), outline=None,
+                                         record_units=tuple(f'Event {number}: exact stored content.' for number in range(2))))
     passages = []
     for number in range(2):
         body = f'Event {number}: exact stored content.'

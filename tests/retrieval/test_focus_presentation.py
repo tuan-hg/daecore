@@ -17,7 +17,7 @@ from daecore.retrieval.presentation import (
     focus_map,
     strict_roles,
 )
-from daecore.server.packets import RECALL_METADATA_BUDGET_BYTES, recall_packet, serialized_size
+from daecore.server.packets import RECALL_METADATA_TARGET_BYTES, recall_packet, serialized_size
 from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
 from tests._helpers.recall_packet import packaged, rendered_size
@@ -142,7 +142,7 @@ def test_twenty_heavy_items_keep_evidence_and_one_reference_each_in_a_bounded_pa
     packet = recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=1.)
     encoded = json.dumps(packet, ensure_ascii=False)
     metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
-    assert serialized_size(metadata) <= RECALL_METADATA_BUDGET_BYTES
+    assert serialized_size(metadata) <= RECALL_METADATA_TARGET_BYTES
     assert serialized_size(packet) <= RESPONSE_BUDGET_BYTES
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     assert [item['excerpt'] for item in bundle['items']] == [item['text'] for item in items]
@@ -154,16 +154,19 @@ def test_twenty_heavy_items_keep_evidence_and_one_reference_each_in_a_bounded_pa
 
 
 def test_important_warnings_survive_optional_metadata_reduction():
+    from tests._helpers.read_facts import correction_facts
+
     item = atom(1, 'decision')
     item.update(chunk_id=None, memory_id=mem_ref('corrected'), kind='owned_memory',
-                correction={'corrected_memory_id': mem_ref('old'), 'reason': 'The limit changed.'},
+                correction=correction_facts(mem_ref('corrected'), [mem_ref('old')], 'The limit changed.'), corrected=True,
                 selection_confident=False, usefulness_probability=.749999)
     bundle = compose([item], 'decision')
     presented = bundle['items'][0]['presentation']
-    expected = {'replaces': [mem_ref('old')], 'reason': 'The limit changed.'}
+    expected = item['correction']
     assert presented['correction'] == expected and presented['below_relevance_threshold']
     packet = packaged(bundle)
-    assert packet['items'][0]['correction'] == {**expected, 'replaces': [shown(mem_ref('old'))]}
+    assert packet['items'][0]['correction']['events'][0]['replaces'] == [shown(mem_ref('old'))]
+    assert packet['items'][0]['correction']['events'][0]['reason'] == 'The limit changed.'
     assert packet['items'][0]['below_relevance_threshold']
     assert packet['inspection_hint'].count('inspect(id)') == 1
     assert 'usefulness_probability' not in packet['items'][0]
@@ -225,6 +228,8 @@ def test_owned_only_recall_does_not_invent_a_source_repair_need():
 
 @pytest.mark.parametrize('focus', FOCUS_VALUES)
 def test_a_memory_shows_its_times_under_every_focus(focus):
+    from tests._helpers.read_facts import correction_facts
+
     replacement, fresh, same_day, same_second = atom(1), atom(2), atom(3), atom(4)
     for item, name in ((replacement, 'replacement'), (fresh, 'fresh'), (same_day, 'same-day'),
                        (same_second, 'same-second')):
@@ -232,7 +237,9 @@ def test_a_memory_shows_its_times_under_every_focus(focus):
                     source_path=None, time_basis='recorded')
     # A rewrite saved on 2026-10-08 whose forgotten original was first recorded in July.
     replacement.update(recorded_at='2026-10-08T02:20:55.371668+00:00', first_recorded_at='2026-07-16T15:52:57.5Z',
-                       correction={'reason': 'Commit hashes replaced by dated descriptions.', 'forgotten': 1})
+                       correction=correction_facts(mem_ref('replacement'), [], 'Commit hashes replaced by dated descriptions.'),
+                       corrected=True)
+    replacement['correction']['events'][0]['replaced_forgotten'] = 1
     fresh.update(recorded_at='2026-10-15T17:00:00Z', first_recorded_at='2026-10-15T17:00:00Z')
     # A correction made later the same day still shows when the claim was first recorded.
     same_day.update(recorded_at='2026-10-15T18:30:00Z', first_recorded_at='2026-10-15T09:15:00Z')
@@ -258,8 +265,8 @@ def test_a_tight_budget_drops_the_earlier_date_before_the_saved_one(monkeypatch)
         items.append(item)
     bundle = compose(items)
     # Shrink the allowance until it removes some, but not all, of the earlier dates.
-    for budget in range(RECALL_METADATA_BUDGET_BYTES, 0, -25):
-        monkeypatch.setattr('daecore.server.packets.RECALL_METADATA_BUDGET_BYTES', budget)
+    for budget in range(RECALL_METADATA_TARGET_BYTES, 0, -25):
+        monkeypatch.setattr('daecore.server.packets.RECALL_METADATA_TARGET_BYTES', budget)
         shown_items = packaged(copy.deepcopy(bundle))['items']
         earlier = ['first_recorded_at' in item for item in shown_items]
         if any(earlier) and not all(earlier):
@@ -279,15 +286,16 @@ def test_metadata_budget_counts_the_serialized_package_for_every_focus(focus):
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     for item in packet['items']:
         item['content'] = ''
-    assert rendered_size(packet) <= RECALL_METADATA_BUDGET_BYTES
+    assert rendered_size(packet) <= RECALL_METADATA_TARGET_BYTES
 
 
-def test_origin_attribution_gives_way_to_the_metadata_budget():
-    """Twenty memories each saved from 64 workspaces cannot all name them; recall leaves the
-    attribution out and says so instead of refusing every result."""
+def test_origin_attribution_keeps_a_bounded_list_count_and_recovery_route():
+    """Many origins remain visible without dropping whole attribution fields."""
     origins = ['ws-' + base64.b32encode(index.to_bytes(16)).decode().rstrip('=').lower() for index in range(64)]
     items = [{**atom(index), 'chunk_id': None, 'memory_id': mem_ref(str(index)), 'kind': 'owned_memory',
               'channel': 'memory', 'origin_workspace_ids': origins} for index in range(20)]
     reply = packaged(compose(items))
-    assert len(reply['items']) == 20 and reply['metadata_omitted'] is True
-    assert any('origin_workspaces' not in item for item in reply['items'])
+    assert len(reply['items']) == 20
+    for item in reply['items']:
+        assert len(item['origin_workspaces']) == 4 and item['origin_workspaces_total'] == 64
+        assert item['origin_details'] == {'tool': 'inspect', 'id': item['id'], 'include': ['provenance']}

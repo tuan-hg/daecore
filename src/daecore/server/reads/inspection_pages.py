@@ -30,7 +30,7 @@ class InspectionPager:
         self.sections = sections
         self.document = isinstance(reference, str) and reference.strip().startswith('doc_')
         self.page = _decode(cursor, _DOCUMENT if self.document else _MEMORY)
-        self.active = sections & {'events', 'bodies'}
+        self.active = sections & {'events', 'bodies', 'lineage'}
         if self.page is None:
             return
         request = self.page['request']
@@ -55,6 +55,15 @@ class InspectionPager:
     def include_bodies(self) -> bool:
         return 'bodies' in self.active
 
+    @property
+    def lineage_after(self) -> int | None:
+        if 'lineage' not in self.active:
+            return None
+        value = self.page['after'].get('lineage', '0') if self.page is not None else '0'
+        if not value.isascii() or not value.lstrip('-').isdecimal() or value.count('-') > 1:
+            raise PageError('invalid_continuation', 'invalid relationship position; restart without a cursor')
+        return int(value)
+
     def pack(self, result) -> None:
         """Fit the packet in place; the original shared read stays untouched."""
         payload = result.packet['inspection']
@@ -64,7 +73,7 @@ class InspectionPager:
             self._memory_page(result, payload)
 
     def _bound(self, reference, state):
-        request = {'reference': reference, 'include': sorted(self.sections)}
+        request = {'reference': reference, 'include': sorted(self.sections), 'policy': 'correction-facts-1'}
         if self.page is not None:
             if self.page['request'] != request:
                 raise PageError('invalid_continuation', 'the continuation belongs to another reference or include selection')
@@ -110,9 +119,17 @@ class InspectionPager:
 
     def _memory_page(self, result, payload):
         record = payload['record']
-        state = record['incarnation_id']
+        # Relationship membership is snapshot-bound. Existing body keysets
+        # still skip erased/unavailable entries after rechecking every body.
+        state = digest(payload['read_state']) if 'lineage' in self.sections else record['incarnation_id']
         request = self._bound(record['id'], state)
         pending = {}
+        if 'lineage' in self.active and payload.get('lineage') is not None:
+            after = payload['lineage'].pop('after', None)
+            if after is not None:
+                pending['lineage'] = str(after)
+        elif 'lineage' in self.sections:
+            payload.pop('lineage', None)
         if 'events' in self.active:
             following = payload['events'].pop('continuation', None)
             if following:

@@ -32,9 +32,9 @@ def read_inspection_extras(payload: dict, *, serving) -> InspectionExtras:
     try:
         metadata = (record or {}).get('metadata') or {}
         origins = workspace_origins(named, metadata.get('corroboration_origins')) if record is not None else ()
-        names = workspace_names() if named is not None or len(origins) > 1 else {}
+        names = workspace_names() if named is not None or any(origin is not None for origin in origins) else {}
         names_shown = {'workspace': workspace_name(named, names) if named is not None else None,
-                       'origin_workspaces': tuple(origin_workspace_names(origins, names))}
+                       'origin_workspaces': tuple(origin_workspace_names(origins, names, include_single=named is None))}
     except Exception:  # noqa: BLE001 -- the names are optional enrichment too
         names_shown = {}
     try:

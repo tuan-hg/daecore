@@ -1,0 +1,187 @@
+"""Shared memory meaning for evidence reads, separate from retry receipts.
+
+Readers supply their admitted canonical snapshot. This owner never changes a
+record, renews a citation, or mistakes a past operation for the current route.
+"""
+from __future__ import annotations
+
+from typing import Any, Literal, NotRequired, TypedDict
+
+from daecore.memory.citation_upkeep import CitationSupport
+from daecore.memory.correction_state import resolve_successor
+from daecore.memory.records.schema import workspace_origins
+
+SUMMARY_RELATIONSHIPS = 4
+LINEAGE_RELATIONSHIPS = 32
+SUCCESSOR_HOPS = 256
+
+
+class CorrectionRoute(TypedDict):
+    id: str
+    replaced_by: str
+
+
+class CorrectionGroup(TypedDict):
+    correction_id: str
+    operation: Literal['replace', 'merge', 'retire']
+    at: str
+    reason: str | None
+    replaces: list[str]
+    replacement: NotRequired[str]
+    replacement_unavailable: NotRequired[bool]
+    replaced_forgotten: NotRequired[int]
+    current_replacements: NotRequired[list[CorrectionRoute]]
+
+
+class CorrectionSummary(TypedDict):
+    scope: Literal['direct']
+    resolution: Literal['current', 'retired', 'unavailable', 'cycle', 'limit_reached']
+    replaced_by: NotRequired[str]
+    current_id: NotRequired[str]
+    events: list[CorrectionGroup]
+    events_total: int | None
+    relationships_shown: int
+    relationships_total: int | None
+    complete: bool
+    history: dict[str, Any]
+    links_without_history: NotRequired[list[CorrectionRoute]]
+
+
+class MemoryDecisionFacts(TypedDict, total=False):
+    current: bool
+    corrected: bool
+    correction: CorrectionSummary
+    support: CitationSupport
+    adoption: dict[str, Any]
+
+
+CORRECTION_TIME_PATHS = (('correction', 'events', '[]', 'at'), ('adoption', 'at'))
+
+
+def group_relationships(rows) -> list[CorrectionGroup]:
+    """Group only facts from the same correction; preserve page order."""
+    grouped = {}
+    for row in rows:
+        identity = row['correction_id']
+        if identity is None:
+            continue
+        facts = {key: row[key] for key in ('correction_id', 'operation', 'at', 'reason')}
+        if row['replacement'] is not None:
+            facts['replacement'] = row['replacement']
+        if row['unavailable']:
+            facts['replacement_unavailable'] = True
+        if identity not in grouped:
+            grouped[identity] = {**facts, 'replaces': []}
+        elif {key: value for key, value in grouped[identity].items() if key not in {'replaces', 'current_replacements'}} != facts:
+            raise ValueError('a correction has inconsistent retained descriptors')
+        grouped[identity]['replaces'].append(row['predecessor'])
+        if row['current_replacement'] is not None and row['current_replacement'] != row['replacement']:
+            grouped[identity].setdefault('current_replacements', []).append({
+                'id': row['predecessor'], 'replaced_by': row['current_replacement'],
+            })
+    return list(grouped.values())
+
+
+def _unattributed(rows):
+    return [{'id': row['predecessor'], 'replaced_by': row['current_replacement']}
+            for row in rows if row['correction_id'] is None]
+
+
+class MemoryRead:
+    """One snapshot's cached records and their shared public read facts."""
+
+    def __init__(self, reader, *, admit=lambda record: record.is_owned, citations=None):
+        self.reader = reader
+        self.admit = admit
+        self.citations = citations
+        self._records = {}
+
+    def record(self, identity):
+        if identity not in self._records:
+            record = self.reader.get_record(identity)
+            self._records[identity] = (record if record is not None and not record.pending_winner_for
+                                       and self.admit(record) else None)
+        return self._records[identity]
+
+    def facts(self, observation) -> dict[str, Any]:
+        from daecore.memory.citation_upkeep import citation_support
+
+        record = observation.record
+        origins = sorted(origin for origin in workspace_origins(
+            record.workspace_id, record.metadata.get('corroboration_origins')) if origin is not None)
+        facts = {'current': record.is_current, 'workspace_id': record.workspace_id}
+        if len(origins) > 1 or origins and record.workspace_id is None:
+            facts['origin_workspace_ids'] = origins
+        if record.is_owned:
+            summary = self.summary(record)
+            if summary is not None:
+                facts['correction'] = summary
+                facts['corrected'] = True
+            from daecore.memory.correction_state import adoption_fact
+            from daecore.memory.records.contracts import MemoryEventType
+
+            latest = self.reader.latest_transition_for_record(record.id)
+            if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
+                facts['adoption'] = adoption_fact(latest[1])
+        support = citation_support(observation, self.citations, self.record, self.admit)
+        if support is not None:
+            facts['support'] = support
+        return facts
+
+    def summary(self, record) -> CorrectionSummary | None:
+        rows = self.reader.correction_relationships(record.id, limit=SUMMARY_RELATIONSHIPS, newest=True)
+        resolution = resolve_successor(record, self.record, max_hops=SUCCESSOR_HOPS)
+        if not rows.total and record.is_current:
+            # Privacy removal can leave winner-side provenance after every
+            # predecessor event has gone. It proves a correction, not a list
+            # of missing identities or a complete retained event history.
+            from daecore.memory.correction import correction_summary
+
+            retained = correction_summary(record)
+            if retained is None:
+                return None
+        else:
+            retained = None
+        summary: CorrectionSummary = {
+            'scope': 'direct',
+            'resolution': 'unavailable' if resolution.state == 'pending' else resolution.state,
+            'events': group_relationships(rows.rows), 'events_total': rows.corrections,
+            'relationships_shown': len(rows.rows), 'relationships_total': rows.total,
+            'complete': len(rows.rows) == rows.total,
+            'history': {'tool': 'inspect', 'id': record.id, 'include': ['lineage']},
+        }
+        if missing := _unattributed(rows.rows):
+            summary['links_without_history'] = missing
+        if retained is not None:
+            summary.update(events_total=None, relationships_total=None, complete=False)
+            if retained.get('correction_id') and retained.get('at'):
+                summary['events'] = [{
+                    'correction_id': retained['correction_id'], 'at': retained['at'],
+                    'reason': retained.get('reason'), 'operation': 'merge' if
+                    'corrected_memory_ids' in retained else 'replace', 'replaces': [], 'replacement': record.id,
+                }]
+                if retained.get('forgotten'):
+                    summary['events'][0]['replaced_forgotten'] = retained['forgotten']
+        if record.superseded_by:
+            from daecore.memory.records.succession import successor_matches
+
+            replacement = self.record(record.superseded_by)
+            if replacement is not None and successor_matches(record, replacement):
+                summary['replaced_by'] = record.superseded_by
+        if resolution.state == 'current' and resolution.last_available.id != record.id:
+            summary['current_id'] = resolution.last_available.id
+        return summary
+
+    def lineage(self, record, *, after: int = 0) -> dict[str, Any]:
+        page = self.reader.correction_relationships(record.id, after=after,
+                                                   limit=LINEAGE_RELATIONSHIPS + 1, component=True)
+        rows = page.rows[:LINEAGE_RELATIONSHIPS]
+        more = len(page.rows) > len(rows)
+        return {'scope': 'component', 'events': group_relationships(rows),
+                'relationships_total': page.total, 'relationships_shown': len(rows),
+                'events_total': page.corrections, 'complete': not more,
+                **({'links_without_history': missing} if (missing := _unattributed(rows)) else {}),
+                **({'after': rows[-1]['position']} if more else {})}
+
+
+__all__ = ['MemoryRead', 'MemoryDecisionFacts', 'CorrectionSummary', 'CorrectionGroup', 'CORRECTION_TIME_PATHS']

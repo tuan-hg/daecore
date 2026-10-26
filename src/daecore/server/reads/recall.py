@@ -192,5 +192,5 @@ def _memory_hits_from_rows(rows: list[dict], *, records: dict):
             ) if key in row
         }
         hits.append(MemorySearchHit(record=observation.record, memory_revision=observation.memory_revision,
-                                    score=score, reasons=[f'hybrid={score:.4f}']))
+                                    score=score, reasons=[f'hybrid={score:.4f}'], read_facts=row.get('memory_facts')))
     return hits, rank_metadata

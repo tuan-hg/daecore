@@ -50,50 +50,55 @@ def review_retirement(backend: Any, record_id: str, *, expected_revision: str | 
         require_observed_revision(first.memory_revision if first else None, expected_revision)
         if first is None:
             raise MemoryRevisionError('readoption_unavailable', 'The retained memory is unavailable; inspect its id again.')
-        path = [first]
+        return retirement_review(reader, first)
 
-        def read_next(identity):
-            observed = reader.observe_record(identity)
-            if observed is not None:
-                path.append(observed)
-                return observed.record
-            return None
 
-        record = first.record
-        resolution = resolve_successor(record, read_next, max_hops=READOPTION_MAX_HOPS)
-        facts = {
-            'id': record.id, 'memory_revision': first.memory_revision,
-            'state': _retained_state(record), 'resolution': resolution.state,
-            'history': {'tool': 'inspect', 'id': record.id, 'include': ['events']},
-        }
-        if record.invalid_at is not None:
-            facts['retired_at'] = format_time(record.invalid_at)
-        if record.superseded_by is not None:
-            facts['replaced_by'] = record.superseded_by
-        if resolution.state == 'current' and resolution.last_available.id != record.id:
-            facts['current_id'] = resolution.last_available.id
-        complete_history = True
-        for item in path:
-            closed = item.record
-            if closed.closed_by is None:
-                continue
-            event = reader.retirement_event(closed.id, closed.closed_by)
-            if event is None or not owns_retirement(closed, event):
-                complete_history = False
-            elif closed.id == record.id:
-                facts.update(correction_id=record.closed_by, reason=event.reason)
-        if not complete_history:
-            facts['readoption_blocked'] = 'retirement_history_unavailable'
-        latest = reader.latest_transition_for_record(record.id)
-        if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
-            facts['adoption'] = adoption_fact(latest[1])
-        eligible = (complete_history and resolution.state == 'retired' and all(
-            item.record.is_owned and item.record.invalid_at is not None and not item.record.pending_winner_for
-            for item in path
-        ))
-        if eligible:
-            facts['retirement_revision'] = retirement_revision(tuple(path))
-        return RetirementReview(tuple(path), resolution, facts)
+def retirement_review(reader, first: ObservedMemory) -> RetirementReview:
+    """The same review inside a caller-owned canonical snapshot."""
+    path = [first]
+
+    def read_next(identity):
+        observed = reader.observe_record(identity)
+        if observed is not None:
+            path.append(observed)
+            return observed.record
+        return None
+
+    record = first.record
+    resolution = resolve_successor(record, read_next, max_hops=READOPTION_MAX_HOPS)
+    facts = {
+        'id': record.id, 'memory_revision': first.memory_revision,
+        'state': _retained_state(record), 'resolution': resolution.state,
+        'history': {'tool': 'inspect', 'id': record.id, 'include': ['events']},
+    }
+    if record.invalid_at is not None:
+        facts['retired_at'] = format_time(record.invalid_at)
+    if record.superseded_by is not None:
+        facts['replaced_by'] = record.superseded_by
+    if resolution.state == 'current' and resolution.last_available.id != record.id:
+        facts['current_id'] = resolution.last_available.id
+    complete_history = True
+    for item in path:
+        closed = item.record
+        if closed.closed_by is None:
+            continue
+        event = reader.retirement_event(closed.id, closed.closed_by)
+        if event is None or not owns_retirement(closed, event):
+            complete_history = False
+        elif closed.id == record.id:
+            facts.update(correction_id=record.closed_by, reason=event.reason)
+    if not complete_history:
+        facts['readoption_blocked'] = 'retirement_history_unavailable'
+    latest = reader.latest_transition_for_record(record.id)
+    if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
+        facts['adoption'] = adoption_fact(latest[1])
+    eligible = (complete_history and resolution.state == 'retired' and all(
+        item.record.is_owned and item.record.invalid_at is not None and not item.record.pending_winner_for
+        for item in path
+    ))
+    if eligible:
+        facts['retirement_revision'] = retirement_revision(tuple(path))
+    return RetirementReview(tuple(path), resolution, facts)
 
 
 def adoption_fact(event: MemoryEvent) -> dict[str, Any]:

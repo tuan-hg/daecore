@@ -185,8 +185,7 @@ def workspace_name(workspace_id: str | None, names: Mapping[str, str]) -> str | 
     return workspace_id if is_workspace_id(workspace_id) else None
 
 
-def origin_workspace_names(origin_ids: Iterable[str | None], names: Mapping[str, str]) -> list[str]:
-    """The public names of the workspaces that saved a memory's exact text,
-    sorted, when more than one did; empty otherwise."""
+def origin_workspace_names(origin_ids: Iterable[str | None], names: Mapping[str, str], *, include_single=False) -> list[str]:
+    """Sorted origin labels; include a single label when no primary origin is known."""
     shown = sorted({name for origin in origin_ids if (name := workspace_name(origin, names)) is not None})
-    return shown if len(shown) > 1 else []
+    return shown if len(shown) > 1 or include_single else []

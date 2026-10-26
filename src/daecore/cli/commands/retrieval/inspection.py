@@ -25,20 +25,18 @@ def render_inspection_markdown(payload: dict) -> str:
     peers: list[str] = [str(payload.get('id') or '')]
     peers.extend((payload.get('expanded_bodies') or {}).keys())
     lineage = payload.get('lineage') or {}
+    correction = (payload.get('read_facts') or {}).get('correction') or {}
     peers.extend(
         str(value)
         for value in (
-            lineage.get('chain_head'),
-            lineage.get('superseded_by'),
-            *(lineage.get('merge_of') or []),
+            correction.get('current_id'), correction.get('replaced_by'),
         )
         if value
     )
-    peers.extend(
-        str(prior.get('id'))
-        for prior in (lineage.get('predecessors') or [])
-        if prior.get('id')
-    )
+    for event in [*correction.get('events', ()), *lineage.get('events', ())]:
+        peers.extend([event['correction_id'], *event['replaces']])
+        if event.get('replacement'):
+            peers.append(event['replacement'])
     record = payload.get('record') or {}
     retirement = payload.get('retirement') or {}
     adoption = payload.get('adoption') or retirement.get('adoption') or {}
@@ -185,19 +183,16 @@ def render_inspection_markdown(payload: dict) -> str:
                     f"{(row.get('query') or '')[:120]}"
                 )
             lines.append('')
-        if lineage:
-            lines += ['## Lineage', '', f"- chain_head: `{shown(lineage['chain_head'])}`"]
-            if lineage.get('superseded_by'):
-                lines.append(f"- superseded_by: `{shown(lineage['superseded_by'])}`")
-            for prior in lineage.get('predecessors') or []:
-                lines.append(
-                    f"- predecessor `{shown(prior['id'])}` "
-                    f"invalid_at `{prior['invalid_at']}`"
-                )
-            if lineage.get('merge_of'):
-                lines.append(
-                    f"- merge_of: `{', '.join(shown(item) for item in lineage['merge_of'])}`"
-                )
+        if correction:
+            lines += ['## Corrections', '', f"- successor resolution: {correction['resolution']}"]
+            for key, label in (('replaced_by', 'immediate replacement'), ('current_id', 'current successor')):
+                if correction.get(key):
+                    lines.append(f"- {label}: `{shown(correction[key])}`")
+            for event in (lineage or correction).get('events', ()):
+                lines.append(f"- `{shown(event['correction_id'])}` {event['operation']} at `{event['at']}`: {event['reason']}")
+                lines.append(f"  replaces: {', '.join(shown(item) for item in event['replaces']) or 'unavailable'}")
+            if not (lineage or correction).get('complete', True):
+                lines.append('- More correction relationships remain; use the inspect tool with include=["lineage"].')
             lines.append('')
         elif payload.get('lineage_note'):
             lines += [f"_{payload['lineage_note']}_", '']

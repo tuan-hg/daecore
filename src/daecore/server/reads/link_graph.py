@@ -148,6 +148,9 @@ class IndexGraph:
             memory_selection=memory_selection,
         )
         self._citations = IndexCitationView(conn, self._scopes, history=request.history, roots=roots, documents=self._view)
+        from daecore.memory.read_facts import MemoryRead
+
+        self._memory_read = MemoryRead(store.backend, citations=self._citations, admit=self._admit)
         self._observations = {}
         self._documents: dict[str, _Document | None] = {}
         self._stored: dict[str, StoredDocument | None] = {}
@@ -787,6 +790,7 @@ class IndexGraph:
             record = self._record(reached.item)
             if record is not None:
                 shown['memory_revision'] = self._observations[reached.item].memory_revision
+                shown.update(self._memory_read.facts(self._observations[reached.item]))
             text, cut = excerpt(record.content if record is not None else '')
             if record is not None and not record.is_current:
                 shown['retired'] = True

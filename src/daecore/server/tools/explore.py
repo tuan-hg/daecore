@@ -103,6 +103,7 @@ def explore_link(
     a heading. A citation carries its `status` (`current`,
     `modified` or `stale`, against the indexed source or a memory's current
     revision) and `moved_to` when its file probably moved.
+    Memory nodes also retain correction, citation-support and origin cues.
 
     A page holds at most 20 items. `status` is `partial` with a `cursor`,
     `complete` when the depth is exhausted, or `limit_reached` when the walk's

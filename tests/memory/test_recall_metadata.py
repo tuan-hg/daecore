@@ -14,6 +14,7 @@ from daecore.retrieval.context_composer import (
 from daecore.retrieval.prefix_selection import select_prefix
 from tests._helpers.evidence_ids import mem_ref, shown
 from tests._helpers.memory_store import store_config
+from tests._helpers.read_facts import observed_facts
 from tests._helpers.recall_packet import packaged
 
 
@@ -54,10 +55,9 @@ def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(
 
         monkeypatch.setattr(store, 'subject_events_for_records', unused_events_read)
         memory_context = prepare_memory_context(
-            store,
             'CUDA reranker CPU allowance',
             hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
-                memory_revision=store.observe(record.id).memory_revision,
+                memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
             ) for record in store.list_records(include_inactive=True)],
             now=now,
         )

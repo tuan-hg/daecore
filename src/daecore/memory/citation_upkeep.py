@@ -32,6 +32,14 @@ class CitationRepair(TypedDict):
     citations_revision: NotRequired[str]
     annotation_event_id: NotRequired[str]
     annotation_revision: NotRequired[str]
+    unchecked: NotRequired[bool]
+
+
+class CitationUnchecked(TypedDict):
+    status: Literal['unavailable']
+
+
+CitationSupport = CitationRepair | CitationUnchecked
 
 
 class CitationBacklog(TypedDict):
@@ -58,6 +66,8 @@ def support_state(status: str | None, *, moved: bool = False) -> str:
 def citation_state(entry, view, record_for, admit) -> str:
     """The same cached support judgment for recall and passive backlog reads."""
     if cites_document(entry):
+        if view is None:
+            return 'unavailable'
         reading = view.cached(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
         if reading is None:
             return 'pending'
@@ -88,18 +98,33 @@ def citation_repair(observation, owner: str, entry, status: str, *, more: bool =
     return repair
 
 
-def worst_citation_repair(observation, view, record_for, admit) -> CitationRepair | None:
-    """One worst actionable edge, retaining citation order to break equal ties."""
+def citation_support(observation, view, record_for, admit) -> CitationSupport | None:
+    """Known trouble and unavailable judgments, without claiming live verification."""
     found = []
+    unavailable = False
     record = observation.record
-    for owner, entry in record_citations(record):
-        state = citation_state(entry, view, record_for, admit)
+    entries = tuple(record_citations(record))
+    documents = [entry for _, entry in entries if cites_document(entry)]
+    if documents and view is not None:
+        try:
+            view.prefetch(documents)
+        except Exception:  # noqa: BLE001 -- preserve independent canonical judgments
+            view = None
+    for owner, entry in entries:
+        try:
+            state = citation_state(entry, view, record_for, admit)
+        except Exception:  # noqa: BLE001 -- one unavailable target cannot hide other known problems
+            state = 'unavailable'
+        unavailable |= state == 'unavailable'
         if state in SUPPORT_PRIORITY:
             found.append((SUPPORT_PRIORITY.index(state), owner, entry, state))
     if not found:
-        return None
+        return {'status': 'unavailable'} if unavailable else None
     _, owner, entry, state = min(found, key=lambda item: item[0])
-    return citation_repair(observation, owner, entry, state, more=len(found) > 1)
+    repair = citation_repair(observation, owner, entry, state, more=len(found) > 1)
+    if unavailable:
+        repair['unchecked'] = True
+    return repair
 
 
 def citation_backlog(store_conn, index_conn, *, scopes, roots, consent) -> CitationBacklog:

@@ -1,4 +1,5 @@
 """The composer and JSON package conserve selected identities, words, order and budget."""
+
 import copy
 import hashlib
 import json
@@ -10,6 +11,7 @@ from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES, evidence_reference
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION
+from tests._helpers.read_facts import uncorrected_facts
 from tests._helpers.recall_packet import packaged, rendered_size
 
 
@@ -178,11 +180,11 @@ def test_final_shortening_disclosures_fit_the_metadata_budget(monkeypatch):
     # Leave metadata exactly the room its unshortened form needs (with the
     # clock reserve), so every disclosure the final shortening adds must
     # displace optional metadata.
-    monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES', rendered_size(
+    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES', rendered_size(
         {**whole, 'items': [{**item, 'content': ''} for item in whole['items']]}) + 16)
     packet = packaged(bundle)
     metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
-    assert rendered_size(metadata) <= packets.RECALL_METADATA_BUDGET_BYTES
+    assert rendered_size(metadata) <= packets.RECALL_METADATA_TARGET_BYTES
     assert rendered_size(packet) <= composer.RESPONSE_BUDGET_BYTES
     assert packet['metadata_omitted'] and 'inspect(id)' in packet['inspection_hint']
     assert [item['id'] for item in packet['items']] == [shown(item['chunk_id']) for item in items]
@@ -203,7 +205,7 @@ def test_metadata_removal_can_restore_a_whole_passage_without_a_false_cut_marker
     whole = packets.recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
     metadata = {**whole, 'items': [{**row, 'content': ''} for row in whole['items']]}
     monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', packets.recall_delivery_size(whole) - 50)
-    monkeypatch.setattr(packets, 'RECALL_METADATA_BUDGET_BYTES',
+    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES',
                         packets.serialized_size(metadata) + packets._DURATION_RESERVE_BYTES)
     result = packaged(bundle)
     assert result['metadata_omitted'] and 'inspection_hint' in result
@@ -236,14 +238,17 @@ def test_twenty_shared_passages_keep_text_and_citations_within_the_packet_budget
 
 
 def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatch):
+    from tests._helpers.read_facts import correction_facts
+
     # Force text overflow while keeping correction facts and inspection references.
-    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 12_000)
+    monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 24_000)
     items = [_item(i, f'Useful evidence {i}. ' * 40) for i in range(20)]
     for i, item in enumerate(items):
         item.update(memory_id=mem_ref(f'primary-{i}'), chunk_id=None, channel='generated_memory',
                     kind='owned_memory', origin='owned', source_path=None,
                     created_at='2026-01-01T00:00:00Z',
-                    correction={'corrected_memory_id': mem_ref(f'prior-{i}')},
+                    correction=correction_facts(mem_ref(f'primary-{i}'), [mem_ref(f'prior-{i}')], 'Corrected.'),
+                    corrected=True,
                     lifecycle={'effective_tier': 'long', 'attention': 'active',
                                'credited_deliveries': 23, 'last_credited_at': '2026-09-07T00:00:00Z'})
         item['provenance'] = [
@@ -260,7 +265,7 @@ def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatc
         assert source['text'].startswith(packed['excerpt'])
         assert packed['provenance'] == source['provenance']
         assert 'continuity_cue' not in packed
-        assert packed['presentation']['correction'] == {'replaces': [mem_ref(f'prior-{i}')]}
+        assert packed['presentation']['correction'] == source['correction']
     packet = packaged(bundle)
     assert packet['inspection_hint'].count('inspect(id)') == 1
     assert [item['original_chars'] for item in packet['items']] == [len(item['text']) for item in items]
@@ -318,15 +323,15 @@ def test_excerpts_start_at_the_passage_words_and_name_the_parser_frame_once(monk
         HEADER_LENGTH_KEY: len(frame), SOURCE_RELATIVE_PATH_KEY: 'notes/deploy.md',
         PARSER_SECTION_PATH_KEY: '## Rollback',
     })
-    hit = MemorySearchHit(record=record, score=.5, reasons=['hybrid=0.5000'], memory_revision=ABSENT_REVISION)
+    hit = MemorySearchHit(record=record, score=.5, reasons=['hybrid=0.5000'], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(record))
     monkeypatch.setattr('daecore.memory.consent.consent_state', lambda: {
         'imported:codex': {'enabled': True, 'source_id': record.metadata['_daecore_source_id']},
     })
     owned_hit = MemorySearchHit(record=make_record(frame + body), score=.4, reasons=['hybrid=0.4000'],
-        memory_revision=ABSENT_REVISION,
+        memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(make_record(frame + body)),
     )
     mirrored, owned = composer.prepare_memory_context(
-        SimpleNamespace(), 'query', hits=[hit, owned_hit], now=utc_now(),
+        'query', hits=[hit, owned_hit], now=utc_now(),
     )['items']
     bundle = _compose([source, mirrored, owned])
     # Owned memory has no parser frame: all of its words are its own.

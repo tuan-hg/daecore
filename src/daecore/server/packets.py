@@ -21,6 +21,7 @@ from typing import Any, Literal, NotRequired, TypedDict, get_type_hints
 
 from daecore.documents.excerpts import bounded_prefix
 from daecore.memory.citation_upkeep import CitationBacklog
+from daecore.memory.read_facts import MemoryDecisionFacts
 from daecore.retrieval.presentation import (
     NOTE_PREVIEWS_CHARS_MAX,
     NOTE_TEXT_PER_MEMORY_MAX,
@@ -178,8 +179,8 @@ class PendingToolResult:
 _REFERENCE_FIELDS = frozenset({
     'id', 'reference', 'memory_id', 'record_id', 'event_id', 'edge_id',
     'annotation_event_id', 'basis_event_id', 'correction_id', 'target_id', 'target_ids', 'parent_id',
-    'adoption_event_id', 'current_id',
-    'linked_memory_ids', 'chain_head', 'superseded_by', 'replaced_by', 'replacement_of', 'merge_of', 'replaces',
+    'adoption_event_id', 'current_id', 'replacement',
+    'linked_memory_ids', 'superseded_by', 'replaced_by', 'replaces',
     'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped', 'added', 'removed',
     'reasserted',
     'root', 'via', 'from', 'to', 'item', 'owner', 'passage',
@@ -268,12 +269,14 @@ class EvidenceItem(PresentedEvidence):
     content: str
 
 
-class PendingEvidence(TypedDict):
+class PendingEvidence(MemoryDecisionFacts):
     id: str
     memory_revision: str
     content: str
     shortened: NotRequired[bool]
     original_chars: NotRequired[int]
+    workspace_id: NotRequired[str | None]
+    origin_workspace_ids: NotRequired[list[str]]
 
 
 class RecallPacket(ToolPacket):
@@ -287,9 +290,9 @@ class RecallPacket(ToolPacket):
     inspection_hint: NotRequired[str]
 
 
-# Bounds serialized metadata inside the whole response bound, so metadata
-# cannot crowd out evidence; evidence is never removed to fit metadata.
-RECALL_METADATA_BUDGET_BYTES = 8_000
+# Optional context yields at this target. Required facts use the complete
+# delivery bound; they are never removed to satisfy a smaller metadata quota.
+RECALL_METADATA_TARGET_BYTES = 8_000
 # What the agent reads about ranking: whether relevance was confirmed and, for
 # an installation without a reranker, that this is its normal state. A
 # confident or empty selection carries no label.
@@ -419,6 +422,8 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
     if bundle.get('pending'):
         packet['pending'] = [
             {'id': item['memory_id'], 'content': item['excerpt'], 'memory_revision': item['memory_revision'],
+             **{key: item[key] for key in (*MemoryDecisionFacts.__annotations__, 'workspace_id', 'origin_workspace_ids')
+                if item.get(key) is not None},
              **({'shortened': True, 'original_chars': item['original_length']}
                 if not item.get('excerpt_exact', True) else {})}
             for item in bundle['pending']
@@ -450,13 +455,13 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
         used = _recall_metadata_size(packet, view) + _DURATION_RESERVE_BYTES
         # Note text goes first, one note at a time from the last item back;
         # its exact total and the inspection hint are required.
-        while used > RECALL_METADATA_BUDGET_BYTES and _drop_one_note(annotated):
+        while used > RECALL_METADATA_TARGET_BYTES and _drop_one_note(annotated):
             changed = packet['metadata_omitted'] = True
             point_to_inspection()
             used = _recall_metadata_size(packet, view) + _DURATION_RESERVE_BYTES
         for field in OPTIONAL_METADATA:
             for item in reversed(all_items):
-                if used <= RECALL_METADATA_BUDGET_BYTES:
+                if used <= RECALL_METADATA_TARGET_BYTES:
                     break
                 if field in item:
                     item.pop(field)
@@ -465,9 +470,12 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
                     changed = packet['metadata_omitted'] = True
                     point_to_inspection()
                     used = _recall_metadata_size(packet, view) + _DURATION_RESERVE_BYTES
-        if used > RECALL_METADATA_BUDGET_BYTES:
-            from daecore.retrieval.context_composer import CompositionBudgetExceeded
+        from daecore.retrieval.context_composer import (
+            RESPONSE_BUDGET_BYTES,
+            CompositionBudgetExceeded,
+        )
 
+        if used > RESPONSE_BUDGET_BYTES:
             raise CompositionBudgetExceeded('required recall metadata exceeds the response budget')
         return changed
 
@@ -608,20 +616,20 @@ def _drop_one_note(annotated) -> bool:
 # --------------------------------------------------------------------------- #
 
 
-class BrowseItem(TypedDict, total=False):
+class BrowseItem(MemoryDecisionFacts, total=False):
     id: str
     memory_revision: str
     roles: list[str] | None
     recorded_at: str | None
     time_basis: str
     time_precision: str
-    current: bool
     invalid_at: str | None
     replaced_by: str | None
     content_types: list[str] | None
     content: str
     shortened: bool
     workspace_id: str | None
+    origin_workspace_ids: list[str]
     source_path: str | None
     section_path: str | None
     source_provider: str | None
@@ -827,7 +835,7 @@ ExploreLink = TypedDict('ExploreLink', {
 })
 
 
-class ExploreItem(TypedDict):
+class ExploreItem(MemoryDecisionFacts):
     id: str
     memory_revision: NotRequired[str]
     kind: str
@@ -837,6 +845,7 @@ class ExploreItem(TypedDict):
     links: NotRequired[list[ExploreLink]]
     shortened: NotRequired[bool]
     workspace_id: NotRequired[str | None]
+    origin_workspace_ids: NotRequired[list[str]]
     file: NotRequired[str]
     heading: NotRequired[list[str]]
     outline: NotRequired[ExploreOutline]
@@ -1277,6 +1286,9 @@ class InspectionPayload(TypedDict, total=False):
     adoption: dict[str, Any]
     schema_version: int
     memory_revisions: dict[str, str]
+    read_facts: dict[str, Any]
+    read_state: list[Any]
+    related_bodies_total: int
     kind: str
     lane: str
     record: dict[str, Any]
@@ -1327,7 +1339,7 @@ def inspection_result(*, outcome: str, duration_ms: float, ok: bool = True,
 # --------------------------------------------------------------------------- #
 
 
-class ActivityItem(TypedDict):
+class ActivityItem(MemoryDecisionFacts):
     """One recent change. A memory change carries its words in ``content`` (a
     note's activity, the note); a changed document carries its ``title`` and
     heading ``outline`` instead; a withdrawn note carries no text."""
@@ -1346,6 +1358,7 @@ class ActivityItem(TypedDict):
     origin_subtype: NotRequired[str | None]
     source_path: NotRequired[str | None]
     workspace_id: NotRequired[str | None]
+    origin_workspace_ids: NotRequired[list[str]]
 
 
 class ActivityPacket(ToolPacket):

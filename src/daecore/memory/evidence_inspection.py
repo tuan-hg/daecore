@@ -24,13 +24,8 @@ from enum import Enum
 from typing import Any
 
 from daecore.classifier_inputs import input_digest, memory_input
-from daecore.memory.correction import (
-    SAC_MERGE_MARKER,
-    SAC_REPLACEMENT_MARKER,
-    first_recorded_at,
-)
-from daecore.memory.correction_state import resolve_successor, review_retirement
-from daecore.memory.records.authorship import AUTHORS_KEY
+from daecore.memory.correction import first_recorded_at
+from daecore.memory.correction_state import retirement_review
 from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.records.continuity_provenance import (
     CONTINUITY_PROVENANCE_KEY,
@@ -40,7 +35,6 @@ from daecore.memory.records.continuity_provenance import (
 from daecore.memory.records.contracts import (
     ANNOTATIONS_KEY,
     ANNOTATIONS_STALE_KEY,
-    SAC_CORRECTION_PROVENANCE_KEY,
 )
 from daecore.memory.records.coordinates import governance as _governance
 from daecore.memory.records.lifecycle import (
@@ -52,15 +46,13 @@ from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.database import DB_ERRORS
 from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 11
+INSPECTION_SCHEMA_VERSION = 12
 
 _EVENTS_PAGE_MAX = 200
 _EVENTS_PAGE_DEFAULT = 50
 _SIBLING_LIMIT = 8
 _CONTEXT_EXCERPT_CHARS = 400
 _PARENT_EXCERPT_CHARS = 1200
-_CHAIN_DEPTH_MAX = 256
-_PREDECESSOR_LIMIT = 32
 _QUERY_OCCURRENCE_LIMIT = 50
 _CURSOR_VERSION = 2
 
@@ -311,41 +303,6 @@ def _continuity_payload(record: MemoryRecord, *, show=None) -> dict[str, Any] | 
     }
 
 
-def _lineage_payload(
-    store, record: MemoryRecord, priors: list[MemoryRecord],
-) -> dict[str, Any]:
-    """Typed correction lineage for one owned revision.
-
-    ``priors`` is read once by the caller and shared with the body expansion,
-    so a single inspection never queries the supersession edge twice.
-    """
-    from daecore.memory.records.annotations import active_annotations
-
-    metadata = record.metadata or {}
-    predecessors = [
-        {
-            'id': prior.id,
-            'revision_identity': prior.correction_revision_identity,
-            'invalid_at': _time(prior.invalid_at),
-            # A predecessor keeps its notes; they never move to this record.
-            **({'active_notes': count} if (count := len(active_annotations(prior))) else {}),
-        }
-        for prior in priors[:_PREDECESSOR_LIMIT]
-    ]
-    return {
-        # Inspection's existing schema reports the last reachable id. Keep
-        # that projection separate from the resolver's conclusive state.
-        'chain_head': resolve_successor(record, store.get, max_hops=_CHAIN_DEPTH_MAX).last_available.id,
-        'superseded_by': record.superseded_by,
-        'predecessors': predecessors,
-        'predecessors_total': len(priors),
-        'replacement_of': metadata.get(SAC_REPLACEMENT_MARKER),
-        'merge_of': list(metadata.get(SAC_MERGE_MARKER) or []),
-        'correction': metadata.get(SAC_CORRECTION_PROVENANCE_KEY),
-        'authors': list(metadata.get(AUTHORS_KEY) or []),
-    }
-
-
 def _events_payload(
     events, memory_id: str, *, limit: int, offset: int,
     classifier_installed: bool,
@@ -384,12 +341,12 @@ def _delivered_queries_payload(store, memory_id: str) -> dict[str, Any]:
     a lower-ranked link is retained evidence without credit.
     """
     empty = {'total': 0, 'returned': 0, 'truncated': False, 'rows': []}
-    reader = getattr(store, 'delivered_queries_for', None)
+    reader = getattr(store, 'query_occurrences_for_record', None)
     if not callable(reader):
         return empty
     try:
         rows = reader(memory_id, limit=_QUERY_OCCURRENCE_LIMIT)
-        counter = getattr(store, 'delivered_query_count_for', None)
+        counter = getattr(store, 'query_occurrence_count_for_record', None)
         total = int(counter(memory_id)) if callable(counter) else len(rows)
     except Exception:  # noqa: BLE001 — inspection degrades, never breaks
         return {**empty, 'unavailable': True}
@@ -412,6 +369,8 @@ def _inspect_store_record(
     classifier_installed: bool,
     now,
     show=None,
+    lineage_after: int | None = None,
+    citations=None,
 ) -> dict[str, Any]:
     record = observation.record
     owned = record.is_owned
@@ -439,35 +398,48 @@ def _inspect_store_record(
             record.id, limit=events_limit, offset=events_offset, classifier_installed=classifier_installed,
         ),
     }
+    from daecore.memory.consent import consent_state
+    from daecore.memory.policy import record_is_consented
+    from daecore.memory.read_facts import MemoryRead
+
+    consent = consent_state()
+    read = MemoryRead(store, citations=citations, admit=lambda item: record_is_consented(item, consent))
+    payload['read_facts'] = read.facts(observation)
+    payload['read_state'] = [observation.memory_revision, store.query_revision()]
     payload['annotations'] = _annotations_payload(record)
     if owned:
-        review = review_retirement(store.backend, record.id, expected_revision=observation.memory_revision)
+        review = retirement_review(store, observation)
         if not record.is_current:
             payload['retirement'] = review.facts
         elif review.facts.get('adoption') is not None:
             payload['adoption'] = review.facts['adoption']
         payload['lifecycle'] = _lifecycle_payload(record, now=now, state=state)
         payload['delivered_queries'] = _delivered_queries_payload(store, record.id)
-        priors = sorted(store.predecessors_of(record.id), key=lambda r: r.id)
-        payload['lineage'] = _lineage_payload(store, record, priors)
+        from daecore.memory.records.succession import successor_matches
+
+        count = store.predecessor_count(record.id, consent=consent)
+        successor = store.observe_record(record.superseded_by) if record.superseded_by else None
+        if successor is not None and (not successor_matches(record, successor.record)
+                                      or not read.admit(successor.record) or successor.record.pending_winner_for):
+            successor = None
+        payload['related_bodies_total'] = count + int(successor is not None)
+        if 'retirement' in payload and successor is None:
+            payload['retirement'].pop('replaced_by', None)
+        if lineage_after is not None:
+            payload['lineage'] = read.lineage(record, after=lineage_after)
         if include_bodies:
             # Bodies stay exact for correction and audit diffing. The CLI reads
             # them whole; the MCP adapter pages this fresh set by body identity.
             bodies: dict[str, str] = {}
             revisions: dict[str, str] = {}
-            for prior in priors:
-                observed = store.observe(prior.id)
+            for identity in store.predecessor_ids(record.id, after='', limit=count, consent=consent):
+                observed = store.observe_record(identity)
                 if observed is not None:
-                    bodies[prior.id] = observed.record.content
-                    revisions[prior.id] = observed.memory_revision
-            successor_id = record.superseded_by
-            if successor_id:
-                from daecore.memory.records.succession import successor_matches
-
-                successor = store.observe(successor_id)
-                if successor is not None and successor_matches(record, successor.record):
-                    bodies[successor.record.id] = successor.record.content
-                    revisions[successor.record.id] = successor.memory_revision
+                    bodies[identity] = observed.record.content
+                    revisions[identity] = observed.memory_revision
+            if successor is not None:
+                bodies[successor.record.id] = successor.record.content
+                revisions[successor.record.id] = successor.memory_revision
             payload['expanded_bodies'] = dict(sorted(bodies.items()))
             payload['memory_revisions'] = revisions
     else:
@@ -733,6 +705,8 @@ def inspect_evidence(
     selections=None,
     show=None,
     classifier_installed: bool | None = None,
+    lineage_after: int | None = None,
+    citations=None,
 ) -> dict[str, Any]:
     """Resolve one exact recall reference into its retained evidence.
 
@@ -776,23 +750,23 @@ def inspect_evidence(
     at = now or utc_now()
     events_offset = int(page.get('events_offset', 0) or 0)
     events_limit = _EVENTS_PAGE_DEFAULT
-    if store is not None and reference.startswith(('mem_', 'imp_')):
-        observation = store.observe(reference)
-        if observation is not None:
-            record = observation.record
-            _require_source_consent(record)
-            _require_cursor_reference(page, record.id)
+    def memory_inspection(memory_id):
+        with store.backend.query_snapshot() as reader:
+            observation = reader.observe_record(memory_id)
+            if observation is None:
+                return None
+            _require_source_consent(observation.record)
+            _require_cursor_reference(page, observation.record.id)
             return _inspect_store_record(
-                store,
-                observation,
-                include_bodies=include_bodies,
-                events_limit=events_limit,
-                events_offset=events_offset,
-                contract=contract,
-                classifier_installed=classifier_installed,
-                now=at,
-                show=show,
+                reader, observation, include_bodies=include_bodies, events_limit=events_limit,
+                events_offset=events_offset, contract=contract, classifier_installed=classifier_installed,
+                now=at, show=show, lineage_after=lineage_after, citations=citations,
             )
+
+    if store is not None and reference.startswith(('mem_', 'imp_')):
+        payload = memory_inspection(reference)
+        if payload is not None:
+            return payload
     if index_conn is not None:
         if reference.startswith('doc_'):
             if page:
@@ -802,22 +776,9 @@ def inspect_evidence(
         if row is not None:
             row_memory_id = _row_get(row, 'memory_id')
             if row_memory_id and store is not None:
-                observation = store.observe(str(row_memory_id))
-                if observation is not None:
-                    record = observation.record
-                    _require_source_consent(record)
-                    _require_cursor_reference(page, record.id)
-                    return _inspect_store_record(
-                        store,
-                        observation,
-                        include_bodies=include_bodies,
-                        events_limit=events_limit,
-                        events_offset=events_offset,
-                        contract=contract,
-                        classifier_installed=classifier_installed,
-                        now=at,
-                        show=show,
-                    )
+                payload = memory_inspection(str(row_memory_id))
+                if payload is not None:
+                    return payload
             if page:
                 # A corpus occurrence has no paginated section, so it never
                 # issued a token. Accepting one here would silently ignore it.
