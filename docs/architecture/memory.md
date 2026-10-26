@@ -210,6 +210,9 @@ be inspected or revived by an older backup or transfer. The originals return
 to their prior states, and a minimal undo fact remains. An existing replacement
 is preserved; one that was deliberately reactivated returns to its earlier
 superseded state. Undo takes no reason and has no arbitrary expiry time.
+The canceled correction's original reason and the citations attached to that
+reason are removed from history. Its audit keeps the correction ID, dates and
+the states restored, so an old reason cannot expose a deleted replacement.
 
 The engine refuses an undo that would break saved links or citations, delete
 later authored work, or rely on an incomplete dependency check. Reading alone

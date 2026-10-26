@@ -81,7 +81,7 @@ def _cite(path, quote=None):
 
 @pytest.fixture
 def store(tmp_path):
-    value = MemoryStore(store_config(tmp_path / 'store'), encryption_key=b'I' * 32)
+    value = MemoryStore(store_config(tmp_path / 'store'))
     try:
         yield value
     finally:
@@ -417,6 +417,7 @@ def test_only_the_correction_that_stands_gives_its_reason(tmp_path, store):
         reason_citations=(_cite('docs/deploy.md', 'Rebuild the index before every deploy.'),),
         expected_revisions=reviewed_revisions(store, record.id),
     )
+    first_reason = store.backend.correction_events(first['correction_id'])[0].metadata['reason_citations'][0]['edge_id']
     revert_correction(store, first['correction_id'])
     second = supersede_record(
         store, record.id, reason='Wrong again.', corpus_resolver=_resolve,
@@ -435,7 +436,8 @@ def test_only_the_correction_that_stands_gives_its_reason(tmp_path, store):
     found = {(item.memory_id, item.entry['edge_id']) for item in page}
     assert found == {(record.id, reasons[second['correction_id']])}
     assert after is None and examined == 1, 'a reverted reason must not consume the page budget'
-    assert reasons[first['correction_id']] != reasons[second['correction_id']]
+    assert first['correction_id'] not in reasons
+    assert first_reason != reasons[second['correction_id']]
 
 
 def test_a_page_stops_after_examining_its_share_and_resumes_after_it(tmp_path, store):
@@ -619,7 +621,7 @@ def test_holds_hide_reason_evidence_before_paging_and_release_restores_the_looku
         else:
             assert page == () and examined == 0, 'held sources must not consume even a one-entry page'
     store.close()
-    with closing(MemoryStore(store_config(tmp_path / 'store'), encryption_key=b'I' * 32)) as reopened:
+    with closing(MemoryStore(store_config(tmp_path / 'store'))) as reopened:
         page, after, examined = reason_citation_page(
             reopened, winner.id, consent={}, history=False, after=None, examine=1,
         )

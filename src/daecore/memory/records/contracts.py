@@ -90,6 +90,10 @@ def normalize_correction_reason(value: object) -> str:
 # refused on its own while the rest of the file imports.
 MAX_MEMORY_CONTENT_BYTES = 200 * 1024
 
+# Event-level instants share one presentation contract. Citation and snapshot
+# times remain owned by those nested values; canonical serialization stays UTC.
+EVENT_HEADER_TIME_PATHS = (('created_at',), ('metadata', 'canceled_at'))
+
 
 class MemoryEventType(str, Enum):
     """Current lifecycle and audit events for one memory revision."""
@@ -116,6 +120,8 @@ class MemoryEventType(str, Enum):
     # One retained target of a correction or merge. Its occurrence identifies
     # the decision separately from the target's effective retirement state.
     SUPERSEDED = 'superseded'
+    # A canceled decision retains structural proof but no reason or reason quotes.
+    CANCELED_CORRECTION = 'canceled_correction'
     # Emitted when a record's routing facets are re-derived from its
     # existing content (classifier re-stamp); declared types are preserved
     # as provenance so the rewrite of routing authority is audited.

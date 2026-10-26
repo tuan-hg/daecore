@@ -210,3 +210,5 @@ def write_event_activity(conn, rowid: int, values: Mapping) -> None:
         # A reference scrub amends the same canonical event in place. Its
         # derived activity subject may change without becoming a new event.
         conn.execute('INSERT OR REPLACE INTO event_activity VALUES (?,?,?,?,?)', (rowid, *activity))
+    elif values['event_type'] == 'canceled_correction':
+        conn.execute('DELETE FROM event_activity WHERE rowid=?', (rowid,))

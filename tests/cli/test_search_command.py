@@ -228,13 +228,18 @@ def test_json_search_shows_its_times_in_local_time(monkeypatch, capsys) -> None:
 
 def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_authority, monkeypatch, capsys):
     from contextlib import closing
-    from datetime import UTC, datetime
+    from datetime import UTC, datetime, timedelta
 
+    from daecore.memory.correction import revert_correction, supersede_record
     from daecore.memory.evidence_inspection import inspect_evidence
     from daecore.memory.store import MemoryStore
 
-    with closing(MemoryStore(store_config(tmp_path), encryption_key=b'r' * 32)) as store:
-        record = store.remember('An evening memory.', now=datetime(2026, 10, 22, 2, 52, tzinfo=UTC)).record
+    with closing(MemoryStore(store_config(tmp_path))) as store:
+        at = datetime(2026, 10, 22, 2, 52, tzinfo=UTC)
+        record = store.remember('An evening memory.', now=at).record
+        correction = supersede_record(store, record.id, reason='An accidental retirement.', now=at,
+                                       expected_revisions=reviewed_revisions(store, record.id))
+        revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=1))
         inspection = inspect_evidence(record.id, store=store)
     # A memory carried from another device names when it was first and last seen there.
     inspection['record']['continuity'] = {
@@ -255,6 +260,8 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
     assert cmd_search(_args(query=None, inspect=record.id, json=True)) == 0
     shown = json.loads(capsys.readouterr().out)['inspection']
     assert shown['record']['created_at'] == shown['events']['rows'][0]['created_at'] == evening
+    canceled = next(row for row in shown['events']['rows'] if row['event_type'] == 'canceled_correction')
+    assert canceled['metadata']['canceled_at'] == '2026-10-21T21:52:01-05:00'
     assert 'first seen 2026-10-01T07:00:00-05:00, last seen 2026-10-02T07:00:00-05:00' in (
         shown['record']['continuity']['summary'])
     metadata = shown['record']['metadata']

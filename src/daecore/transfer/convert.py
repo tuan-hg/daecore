@@ -122,6 +122,7 @@ def _owned_state_event_types() -> frozenset[str]:
     return frozenset(event.value for event in ASSERTION_EVENT_TYPES) | frozenset({
         MemoryEventType.CREATED.value,
         MemoryEventType.SUPERSEDED.value,
+        MemoryEventType.CANCELED_CORRECTION.value,
         MemoryEventType.CORRECTION_REVERTED.value,
         MemoryEventType.ANNOTATED.value,
         MemoryEventType.ANNOTATION_EDITED.value,

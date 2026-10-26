@@ -24,6 +24,7 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
     normalize_correction_reason,
 )
+from daecore.memory.records.correction_occurrences import CORRECTION_HISTORY_TYPES
 from daecore.memory.records.schema import MemoryRecord
 from daecore.memory.reference import resolve_correction_reference, resolve_record_reference
 
@@ -265,7 +266,7 @@ def prepare_memory_action(
                 _memory_given_as_correction(store, correction_id.strip()) or f'correction_id: {exc}',
             )
         history = store.backend.correction_events(normalized_correction_id)
-        events = [event for event in history if event.event_type == MemoryEventType.SUPERSEDED]
+        events = [event for event in history if event.event_type in CORRECTION_HISTORY_TYPES]
         if not events:
             return _refuse(
                 intent,

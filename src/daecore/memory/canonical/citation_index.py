@@ -99,9 +99,9 @@ def write_record_citations(conn, payload: Mapping) -> None:
 
 
 def write_event_citations(conn, payload: Mapping) -> None:
-    # Event types never change. Usage and note-version events need no extra
-    # writes: only current record notes are graph citations.
-    if payload.get('event_type') != 'superseded':
+    # Canceling a correction removes its reason's citation candidates too.
+    # Usage and note-version events still have no independent graph citations.
+    if payload.get('event_type') not in {'superseded', 'canceled_correction'}:
         return
     rows = event_citation_rows(payload)
     conn.execute("DELETE FROM canonical_citations WHERE owner_kind = 'event' AND owner_id = ?", (payload['event_id'],))

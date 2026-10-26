@@ -20,6 +20,7 @@
 # SHA-256 identities are stored as 32 bytes and read as hex through virtual
 # columns. Noncurrent layouts are refused; preparation happens outside the runtime.
 #
+# Memory schema 20 distinguishes body-free canceled correction facts from applied decisions.
 # Memory schema 19 records explicit readoption and its reviewed retirement path.
 # Memory schema 18 binds surviving replacement routes to exact saved instances.
 # Memory schema 17 preserves portable authored assertions with explicit local
@@ -44,6 +45,6 @@
 # Index schema 30 retains complete record parser units before search geometry,
 # so source dependency checks cannot lose links crossing an early chunk split.
 INDEX_SCHEMA_VERSION = 30
-MEMORY_SCHEMA_VERSION = 19
+MEMORY_SCHEMA_VERSION = 20
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

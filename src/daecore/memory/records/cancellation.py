@@ -428,6 +428,26 @@ class Cancellation:
     def inverse_event_id(self, participant, *, effect='state'):
         return derive(EvidenceKind.EVENT, f'correction-inverse-v1:{self.correction_id}:{participant.commitment}:{effect}')
 
+    def minimize_event(self, event):
+        """Replace only this decision's target event with a body-free audit fact."""
+        part = next((part for part in self.targets if part.event_id == event.event_id), None)
+        metadata = event.metadata
+        if (part is None or metadata.get('correction_id') != self.correction_id
+                or metadata.get('operation_head') != self.header_id
+                or format_time(event.created_at) != self.original_at
+                or instance_commitment(event.record_id, metadata['snapshot']['incarnation_id']) != part.commitment):
+            raise CorrectionHistoryError('a cancellation cannot minimize another decision or saved instance')
+        if event.event_type is MemoryEventType.CANCELED_CORRECTION:
+            if (metadata['cancellation_commitment'] != self.commitment
+                    or metadata['canceled_at'] not in {audit.at for audit in self.audits}):
+                raise CorrectionHistoryError('the canceled fact disagrees with its authenticated decision')
+            return event
+        if event.event_type is not MemoryEventType.SUPERSEDED:
+            raise CorrectionHistoryError('only a supersession target can become a canceled fact')
+        metadata = {key: deepcopy(value) for key, value in metadata.items() if key != 'reason_citations'}
+        metadata.update(cancellation_commitment=self.commitment, canceled_at=self.canceled_at)
+        return replace(event, event_type=MemoryEventType.CANCELED_CORRECTION, reason=None, metadata=metadata)
+
     def minimize(self, exclusions):
         refs = tuple(item.minimize(exclusions) for item in self.references)
         erased = {item.commitment for item in refs if item.record_id is None}

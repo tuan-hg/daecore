@@ -32,8 +32,13 @@ if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryEvent, MemoryRecord
 
 CORRECTION_OCCURRENCE_SCHEMA_VERSION = 2
+CORRECTION_HISTORY_TYPES = frozenset({MemoryEventType.SUPERSEDED, MemoryEventType.CANCELED_CORRECTION})
 REOPENED_INCARNATION_KEY = 'reopened_incarnation_id'
 _PROVENANCE_FIELDS = ('producer_history', 'corroboration_origins')
+_OCCURRENCE_BINDING_FIELDS = frozenset({
+    'correction_id', 'target_id', 'winner_id', 'winner_incarnation_id', 'winner_disposition',
+    'mode', 'snapshot', 'operation_head', 'operation_head_target',
+})
 
 
 class WinnerDisposition(str, Enum):
@@ -199,9 +204,7 @@ def validate_occurrence_event(metadata: dict, *, subject: str, event_id: str) ->
         SuccessionEndpoint.from_dict(metadata[ERASURE_SUCCESSION_KEY])
     if not ({'operation_head', 'operation', 'mode'} & metadata.keys()):
         return
-    required = {'correction_id', 'target_id', 'winner_id', 'winner_incarnation_id', 'winner_disposition', 'mode', 'snapshot',
-                'operation_head', 'operation_head_target'}
-    if not required <= metadata.keys():
+    if not _OCCURRENCE_BINDING_FIELDS <= metadata.keys():
         raise CorrectionHistoryError('the correction participant is missing its operation binding')
     require_canonical_kind(metadata['correction_id'], EvidenceKind.CORRECTION, operation='correction occurrence')
     require_canonical_kind(metadata['operation_head'], EvidenceKind.EVENT, operation='correction header')
@@ -274,6 +277,24 @@ def validate_occurrence_event(metadata: dict, *, subject: str, event_id: str) ->
                 raise CorrectionHistoryError('the winner snapshot names another saved instance')
             if (before['invalid_at'] is None) != (disposition is WinnerDisposition.REUSED_CURRENT):
                 raise CorrectionHistoryError('the winner disposition disagrees with its prior state')
+
+
+def validate_canceled_correction(event: MemoryEvent) -> None:
+    """A closed, body-free historical fact; never an empty applied correction."""
+    allowed = {'correction_id', 'target_id', 'winner_id', 'winner_incarnation_id', 'winner_disposition',
+               'mode', 'snapshot', 'operation_head', 'operation_head_target', 'operation', 'client', 'model', 'session',
+               'winner_erased', 'operation_head_erased', 'cancellation_commitment', 'canceled_at',
+               ERASURE_SUCCESSION_KEY, MODEL_ATTRIBUTION_KEY}
+    metadata = event.metadata
+    if not _OCCURRENCE_BINDING_FIELDS <= metadata.keys():
+        raise CorrectionHistoryError('a canceled correction requires its current operation binding')
+    if event.reason is not None or metadata.keys() - allowed:
+        raise CorrectionHistoryError('a canceled correction cannot retain text-bearing or unknown fields')
+    _instance(metadata.get('cancellation_commitment'))
+    at = metadata.get('canceled_at')
+    if not isinstance(at, str) or format_time(parse_time(at)) != at or parse_time(at) < event.created_at:
+        raise CorrectionHistoryError('a canceled correction requires its actual cancellation time')
+    validate_occurrence_event(metadata, subject=event.record_id, event_id=event.event_id)
 
 
 def retirement_state(record: MemoryRecord) -> dict[str, Any]:
@@ -370,7 +391,7 @@ def legacy_retirement_owner(record: MemoryRecord, events: list[MemoryEvent]) -> 
 
 def read_occurrence(events: list[MemoryEvent]) -> CorrectionOccurrence:
     """Read one operation's event group; missing inverse facts never become defaults."""
-    targets = tuple(event for event in events if event.event_type is MemoryEventType.SUPERSEDED)
+    targets = tuple(event for event in events if event.event_type in CORRECTION_HISTORY_TYPES)
     if not targets:
         if events and all(event.event_type is MemoryEventType.CORRECTION_REVERTED
                           and event.metadata.get('operation_head_erased') is True
@@ -401,6 +422,13 @@ def read_occurrence(events: list[MemoryEvent]) -> CorrectionOccurrence:
     if any(correction_mode(event.metadata) != mode or event.metadata.get('winner_id') != winner_id for event in targets):
         raise CorrectionHistoryError('the correction participants disagree about their operation')
     canceled = any(event.event_type is MemoryEventType.CORRECTION_REVERTED for event in events)
+    minimized = [event for event in targets if event.event_type is MemoryEventType.CANCELED_CORRECTION]
+    if minimized:
+        commitments = {event.metadata['cancellation_commitment'] for event in minimized}
+        inverses = [event for event in events if event.event_type is MemoryEventType.CORRECTION_REVERTED]
+        if (len(minimized) != len(targets) or len(commitments) != 1 or not canceled
+                or any(event.metadata.get('cancellation_commitment') not in commitments for event in inverses)):
+            raise CorrectionHistoryError('a canceled correction requires its matching complete undo audit')
     current = [event for event in targets if 'operation_head' in event.metadata]
     if not current:
         # These flags were emitted by the earlier producer. They establish a
@@ -617,10 +645,10 @@ def verify_canceled_effects(effects, inverse, winner_history, *, correction_id, 
 
 
 
-__all__ = ['CORRECTION_OCCURRENCE_SCHEMA_VERSION', 'CorrectionHistoryError', 'CorrectionOccurrence',
+__all__ = ['CORRECTION_OCCURRENCE_SCHEMA_VERSION', 'CORRECTION_HISTORY_TYPES', 'CorrectionHistoryError', 'CorrectionOccurrence',
            'REOPENED_INCARNATION_KEY', 'reopening_instance',
            'WinnerDisposition', 'correction_mode', 'read_occurrence', 'retirement_state', 'retirement_snapshot', 'winner_snapshot',
            'legacy_retirement_owner',
            'validate_occurrence_event', 'validate_snapshot', 'validate_adoption_event', 'erased_adoption_metadata',
            'erased_occurrence_metadata', 'owned_winner_effects', 'canceled_operation_effects',
-           'verify_winner_effects', 'verify_canceled_effects']
+           'verify_winner_effects', 'verify_canceled_effects', 'validate_canceled_correction']

@@ -30,6 +30,7 @@ def _write(base, text, *, path='docs/read.md', state='live', records=False, scop
             workspace_id=scope, source_path=path, corpus_state=state, origin=origin, extraction=extraction,
             input_sha256=hashlib.sha256(text.encode()).hexdigest(),
             outline=None if records else outline_document(text, markdown=markdown),
+            record_units=(text,) if records else None,
         ))
         conn.commit()
     return document_id(scope, path)

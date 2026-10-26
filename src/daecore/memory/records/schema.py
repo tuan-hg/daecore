@@ -458,6 +458,10 @@ class MemoryEvent:
             from daecore.memory.records.correction_occurrences import validate_adoption_event
 
             validate_adoption_event(self.metadata, subject=self.record_id)
+        elif self.event_type is MemoryEventType.CANCELED_CORRECTION:
+            from daecore.memory.records.correction_occurrences import validate_canceled_correction
+
+            validate_canceled_correction(self)
         elif self.event_type is MemoryEventType.ARRIVED:
             if set(self.metadata) != {'lifecycle_credit', 'current', 'tier_mode', 'active_annotation_ids'}:
                 raise ValueError('arrived event must contain its received state and lifecycle credit')

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, TypedDict
 
-from daecore.memory.records.contracts import forgotten_count
+from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS, forgotten_count
 from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reads.dating import passage_basis
 from daecore.time_utils import UTC_CALENDAR, shown_times
@@ -40,7 +40,8 @@ _SHOWN_TIMES = (
     ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),
     ('date',), ('corpus_date',),
     ('citations', '[]', 'at'), ('notes', '[]', 'at'), ('notes', '[]', 'citations', '[]', 'at'),
-    ('events', 'rows', '[]', 'created_at'), ('delivered_queries', 'rows', '[]', 'created_at'),
+    *(('events', 'rows', '[]', *path) for path in EVENT_HEADER_TIME_PATHS),
+    ('delivered_queries', 'rows', '[]', 'created_at'),
     # The citations an event keeps whole: one since removed, a past note version's, a correction reason's.
     ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),

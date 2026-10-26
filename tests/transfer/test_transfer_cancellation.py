@@ -8,6 +8,7 @@ import pytest
 from daecore.config import load_config
 from daecore.memory.canonical.erasure_ledger import ErasureAuthority
 from daecore.memory.correction import revert_correction, supersede_record
+from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.store import MemoryStore
 from daecore.time_utils import utc_now
 from tests._helpers.memory_revisions import reviewed_revisions
@@ -58,11 +59,17 @@ def test_destination_cancellations_restore_old_targets_and_remove_only_canceled_
     homes.source = old
     outcome, sent = homes.receive()
     assert outcome.ok and sent['ok'], (outcome.to_dict(), sent)
-    records = homes.read_store(homes.destination, DESTINATION_USER)['records']
+    published = homes.read_store(homes.destination, DESTINATION_USER)
+    records = published['records']
     assert {key: (row.incarnation_id, row.is_current) for key, row in records.items()} == {
         key: (row.incarnation_id, row.is_current) for key, row in expected.items()}
     assert records[a.id].is_current
     assert all(item.id not in records for item in removed)
+    canceled = [event for event in published['event_list']
+                if event.metadata.get('correction_id') in exclusions.cancellations
+                and event.event_type in {MemoryEventType.SUPERSEDED, MemoryEventType.CANCELED_CORRECTION}]
+    assert canceled and all(event.event_type is MemoryEventType.CANCELED_CORRECTION for event in canceled)
+    assert all(event.reason is None and 'reason_citations' not in event.metadata for event in canceled)
     assert outcome.erasure_withheld == len(removed)
     with homes.as_destination(), ErasureAuthority.open(homes.destination, key_config=load_config(), read_only=True) as authority:
         assert authority.pending_cancellations() == ()

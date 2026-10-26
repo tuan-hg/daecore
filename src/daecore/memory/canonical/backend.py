@@ -1253,6 +1253,7 @@ class SqlcipherBackend:
                 for record in records:
                     _rows.upsert_record(writer.connection, record, force_projection=True)
                 _rows.insert_events(writer.connection, events)
+                _erasure.minimize_cancellation(writer.connection, decision)
                 self._rebuild_reference_index_core(writer.connection)
                 erasure = _erasure.prepare(writer.connection, removals)
                 from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
@@ -1330,6 +1331,7 @@ class SqlcipherBackend:
                     _rows.upsert_record(conn, record, force_projection=True)
                     records[record.id] = record
                 _rows.insert_events(conn, added)
+                _erasure.minimize_cancellation(conn, decision)
                 events.extend(added)
                 processed.append(decision)
             remaining = remove({identity: incarnation for identity, incarnation in all_removals.items() if identity not in privacy})
@@ -1764,22 +1766,23 @@ class SqlcipherBackend:
             "SELECT DISTINCT json_extract(payload, '$.metadata.correction_id') AS correction_id "
             "FROM events INDEXED BY idx_events_correction "
             "WHERE json_extract(payload, '$.metadata.correction_id') >= ? "
-            "AND json_extract(payload, '$.metadata.correction_id') < ? AND event_type = ? "
+            "AND json_extract(payload, '$.metadata.correction_id') < ? AND event_type IN (?, ?) "
             f'AND EXISTS (SELECT 1 FROM record_queries r WHERE r.id = events.record_id AND {eligible}) '
             'ORDER BY correction_id LIMIT ?',
-            (prefix, upper, MemoryEventType.SUPERSEDED.value, *parameters, limit),
+            (prefix, upper, MemoryEventType.SUPERSEDED.value, MemoryEventType.CANCELED_CORRECTION.value, *parameters, limit),
         )]
 
     def correction_events(self, correction_id: str) -> list[MemoryEvent]:
-        """The exact operation's supersession and revert events, in append order.
+        """The operation's applied, canceled and undo facts, in append order.
 
         Keep every participant here, including a held merge target: the undo
         must refuse the whole operation if any target cannot be restored.
         """
         rows = self._connection().execute(
             "SELECT payload FROM events WHERE json_extract(payload, '$.metadata.correction_id') = ? "
-            'AND event_type IN (?, ?) ORDER BY rowid',
-            (correction_id, MemoryEventType.SUPERSEDED.value, MemoryEventType.CORRECTION_REVERTED.value),
+            'AND event_type IN (?, ?, ?) ORDER BY rowid',
+            (correction_id, MemoryEventType.SUPERSEDED.value, MemoryEventType.CANCELED_CORRECTION.value,
+             MemoryEventType.CORRECTION_REVERTED.value),
         )
         return [MemoryEvent.from_dict(json.loads(row[0])) for row in rows]
 

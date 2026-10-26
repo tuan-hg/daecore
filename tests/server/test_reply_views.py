@@ -236,7 +236,8 @@ def test_inspect_shows_the_citation_times_retained_events_keep_in_the_request_ca
     assert noted['metadata']['citations'][0]['at'] == corrected['metadata']['reason_citations'][0]['at'] == noon
 
 
-def test_inspect_localizes_correction_prior_states_without_rewriting_the_source_packet():
+@pytest.mark.parametrize('kind', ['superseded', 'canceled_correction'])
+def test_inspect_localizes_correction_prior_states_without_rewriting_the_source_packet(kind):
     from copy import deepcopy
     from datetime import timedelta, timezone
 
@@ -250,8 +251,10 @@ def test_inspect_localizes_correction_prior_states_without_rewriting_the_source_
                 'provenance': {'producer_history': [{'ts': instant}]}}
     metadata = {'snapshot': deepcopy(snapshot), 'operation': {'winner_before': deepcopy(snapshot)},
                 'state_after': {'invalid_at': instant}}
+    if kind == 'canceled_correction':
+        metadata['canceled_at'] = instant
     packet['inspection']['events']['rows'] = [
-        {'event_id': evt_ref('reopened'), 'event_type': 'superseded', 'created_at': instant, 'metadata': metadata},
+        {'event_id': evt_ref('reopened'), 'event_type': kind, 'created_at': instant, 'metadata': metadata},
     ]
     before = deepcopy(packet)
 
@@ -260,6 +263,8 @@ def test_inspect_localizes_correction_prior_states_without_rewriting_the_source_
 
     shown = view['events']['rows'][0]['metadata']
     expected = '2026-01-01T19:00:00-05:00'
+    if kind == 'canceled_correction':
+        assert shown['canceled_at'] == expected
     assert shown['state_after']['invalid_at'] == expected
     for state in (shown['snapshot'], shown['operation']['winner_before']):
         assert state['invalid_at'] == state['authors'][0]['at'] == expected

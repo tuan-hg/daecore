@@ -175,7 +175,7 @@ def _protected_event_metadata(event_type: object, metadata: Any, *, carried: boo
         protected = dict(metadata)
         protected['added'] = _protected_citation_entries(protected.get('added'), carried=carried)
         return protected
-    if str(kind) == 'superseded':
+    if str(kind) in {'superseded', 'canceled_correction'}:
         protected = dict(metadata)
         if 'reason_citations' in protected:
             protected['reason_citations'] = _protected_citation_entries(protected['reason_citations'], carried=carried)
@@ -487,7 +487,7 @@ def scrub_event_fields(event: Any, erased: set[str], *, excluded_instances: Coll
         _scrub_metadata,
     )
     kind = str(getattr(event.event_type, 'value', event.event_type))
-    if kind in {'superseded', 'correction_reverted', 'reaffirmed'}:
+    if kind in {'superseded', 'canceled_correction', 'correction_reverted', 'reaffirmed'}:
         from daecore.memory.records.correction_occurrences import erased_occurrence_metadata
 
         metadata = erased_occurrence_metadata(event.metadata, metadata, erased, kind=kind,

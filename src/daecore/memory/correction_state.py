@@ -255,6 +255,7 @@ def correction_state_conflicts(records: dict[str, MemoryRecord], events: list[Me
     Legacy history keeps its recorded facts; it never gains an invented snapshot.
     """
     from daecore.memory.records.correction_occurrences import (
+        CORRECTION_HISTORY_TYPES,
         WinnerDisposition,
         canceled_operation_effects,
         owned_winner_effects,
@@ -268,7 +269,7 @@ def correction_state_conflicts(records: dict[str, MemoryRecord], events: list[Me
     faults = set()
     for event in events:
         histories.setdefault(event.record_id, []).append(event)
-        if event.event_type not in {MemoryEventType.SUPERSEDED, MemoryEventType.CORRECTION_REVERTED}:
+        if event.event_type not in CORRECTION_HISTORY_TYPES | {MemoryEventType.CORRECTION_REVERTED}:
             continue
         identity = event.metadata.get('correction_id')
         if identity is None and event.event_type is MemoryEventType.SUPERSEDED and not {
@@ -361,7 +362,7 @@ def correction_state_conflicts(records: dict[str, MemoryRecord], events: list[Me
             if occurrence is None:
                 continue
             winner = occurrence.winner_id
-            if event.event_type is MemoryEventType.SUPERSEDED:
+            if event.event_type in CORRECTION_HISTORY_TYPES:
                 before = state(event.metadata['snapshot'])
                 if not before.agrees(current) or event.record_id in expected and not expected[event.record_id].agrees(before):
                     faults.add(identity)

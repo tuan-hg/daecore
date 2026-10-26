@@ -419,3 +419,19 @@ def advance_generation(conn, generation):
         (ERASURE_GENERATION_FLOOR_META_KEY, str(max(0, int(generation)))),
     )
 
+
+def minimize_cancellation(conn, decision):
+    """Remove canceled reasons inside the same transaction as undo or recovery."""
+    for part in decision.targets:
+        row = conn.execute('SELECT rowid,payload FROM events WHERE event_id=?', (part.event_id,)).fetchone()
+        if row is None:
+            continue  # A permanently erased participant has no event to retain.
+        original = MemoryEvent.from_dict(json.loads(row['payload']))
+        event = decision.minimize_event(original)
+        if event == original:
+            continue
+        payload = event.to_dict()
+        conn.execute('UPDATE events SET event_type=?,reason=?,payload=? WHERE event_id=?',
+                     (event.event_type.value, event.reason, json.dumps(payload, sort_keys=True), event.event_id))
+        _rows.write_event_projections(conn, event, row['rowid'], payload)
+

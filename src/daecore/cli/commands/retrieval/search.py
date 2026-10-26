@@ -6,6 +6,7 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import data
+from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS
 
 # ``search --json`` is the daemon's retrieval response with its times in local time, so it carries its
 # own version, not the protocol's.
@@ -18,7 +19,8 @@ INSPECTION_TIMES = (
     ('record', 'continuity', 'first_seen_at'), ('record', 'continuity', 'last_seen_at'),
     ('annotations', 'active', '[]', 'at'), ('annotations', 'active', '[]', 'citations', '[]', 'at'),
     ('annotations', 'stale', '[]', 'at'), ('annotations', 'stale', '[]', 'citations', '[]', 'at'),
-    ('events', 'rows', '[]', 'created_at'), ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
+    *(('events', 'rows', '[]', *path) for path in EVENT_HEADER_TIME_PATHS),
+    ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'reason_citations', '[]', 'at'),
     ('delivered_queries', 'rows', '[]', 'created_at'),

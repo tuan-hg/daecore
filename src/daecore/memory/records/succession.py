@@ -136,7 +136,7 @@ def succession_instances(payload: Mapping[str, Any], *, event: bool = False) -> 
             continue
         if endpoint.target_id is not None:
             found.add((endpoint.target_id, endpoint.target_incarnation_id))
-    if event and payload.get('event_type') == 'superseded' and metadata.get('winner_id') is not None:
+    if event and payload.get('event_type') in {'superseded', 'canceled_correction'} and metadata.get('winner_id') is not None:
         try:
             endpoint = SuccessionEndpoint('successor', metadata['winner_id'], metadata.get('winner_incarnation_id'))
         except (TypeError, ValueError):
