@@ -41,7 +41,9 @@
 # value in its manifest and the destination refuses any other before a member
 # is decoded.
 
-INDEX_SCHEMA_VERSION = 29
+# Index schema 30 retains complete record parser units before search geometry,
+# so source dependency checks cannot lose links crossing an early chunk split.
+INDEX_SCHEMA_VERSION = 30
 MEMORY_SCHEMA_VERSION = 19
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

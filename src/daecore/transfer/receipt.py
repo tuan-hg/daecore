@@ -28,6 +28,7 @@ _IDENTITY_FIELDS = frozenset({
     'index_memory_ids_sha256',
     'exclusion_authority',
     'accepted_exclusions',
+    'cancellation_recovery',
 })
 _RECEIPT_FIELDS = frozenset({
     'schema_version',
@@ -109,13 +110,20 @@ def validate_publication_identity(value: object) -> dict[str, Any]:
         raise TransferRefusal('receipt_invalid', 'served index identities differ from current memory')
     for key in ('exclusion_authority', 'accepted_exclusions'):
         inventory = value[key]
-        if (not isinstance(inventory, dict) or set(inventory) != {'families', 'markers', 'sha256'}
-                or any(type(inventory[field]) is not int or inventory[field] < 0 for field in ('families', 'markers'))
+        if (not isinstance(inventory, dict) or set(inventory) != {'families', 'markers', 'cancellations', 'sha256'}
+                or any(type(inventory[field]) is not int or inventory[field] < 0 for field in ('families', 'markers', 'cancellations'))
                 or inventory['families'] > inventory['markers'] or not is_hex64(inventory['sha256'])):
             raise TransferRefusal('receipt_invalid', 'publication exclusion inventory is invalid')
     if any(value['accepted_exclusions'][field] > value['exclusion_authority'][field]
-           for field in ('families', 'markers')):
+           for field in ('families', 'markers', 'cancellations')):
         raise TransferRefusal('receipt_invalid', 'publication did not retain all accepted exclusions')
+    recovered = value['cancellation_recovery']
+    if (not isinstance(recovered, dict) or set(recovered) != {'events', 'event_ids_sha256'}
+            or type(recovered['events']) is not int or not 0 <= recovered['events'] <= counts['events']
+            or not is_hex64(recovered['event_ids_sha256'])
+            or recovered['events'] == 0 and recovered['event_ids_sha256'] != identity_sha256(())
+            or recovered['events'] > 0 and value['exclusion_authority']['cancellations'] == 0):
+        raise TransferRefusal('receipt_invalid', 'publication cancellation recovery accounting is invalid')
     return value
 
 

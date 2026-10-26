@@ -233,7 +233,7 @@ def test_reopening_undo_preserves_later_authored_work_on_the_reopened_memory(ser
 
 
 @pytest.mark.parametrize('case', ['unsplit', 'split', 'missing_parent', 'independent', 'missing_document',
-                                'missing_children', 'partial_children'])
+                                'missing_children', 'partial_children', 'missing_units'])
 def test_record_source_dependencies_need_whole_retained_text(served, case):
     from contextlib import closing
     from hashlib import sha256
@@ -260,6 +260,7 @@ def test_record_source_dependencies_need_whole_retained_text(served, case):
             write_document(connection, IndexedDocument(
                 workspace_id='ws-test', source_path='docs/policy.json', corpus_state='live',
                 input_sha256=sha256(text.encode()).hexdigest(), outline=None,
+                record_units=(text, 'Other.'),
             ))
         if retain_parent:
             for parent in projection.overflow_parents:
@@ -269,6 +270,11 @@ def test_record_source_dependencies_need_whole_retained_text(served, case):
                                                      or case == 'partial_children' and passage['passage_ordinal'] == 0):
                 continue
             chunk_projection.stage_chunk(connection, chunk=passage, now_epoch=1)
+        if case == 'missing_units':
+            from daecore.storage.index.payloads import payloads
+
+            invalid = payloads(connection).stage(b'{"schema_version":1,"units":[]}')
+            connection.execute("UPDATE documents SET record_units_ref_bytes=? WHERE format='records'", (invalid,))
         connection.commit()
     before = [record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()
 
@@ -278,9 +284,85 @@ def test_record_source_dependencies_need_whole_retained_text(served, case):
         assert result['ok'], result
     else:
         assert not result['ok'], result
-        assert result['code'] == ('correction_has_dependents' if case in {'unsplit', 'split'}
+        # Complete parser units still prove a link when search fragments or an
+        # overflow parent are incomplete. Missing source evidence remains a refusal.
+        assert result['code'] == ('correction_has_dependents' if case in {'unsplit', 'split', 'missing_parent', 'partial_children'}
                                   else 'correction_isolation_unavailable')
         assert ([record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()) == before
+
+
+@pytest.mark.parametrize('suffix', ['.jsonl', '.json', '.csv'])
+def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_path, suffix, index_and_store_write_authority):
+    import csv
+    import json
+    from contextlib import closing
+    from copy import deepcopy
+
+    from daecore.config import Config, LiveReindexConfig, SourceConfig
+    from daecore.documents.identity import document_id
+    from daecore.documents.links import written_links
+    from daecore.parsers import get
+    from daecore.retrieval.build.global_build import build_global_index
+    from daecore.server.lifecycle import get_context
+    from daecore.storage.index import connections
+    from daecore.storage.index.document_state import retained_document_texts
+    from daecore.workspace.registry import Registry, WorkspaceEntry
+    from tests._helpers.chunk_geometry import character_geometry
+    from tests._helpers.model_stubs import model_free_release_stack
+
+    tools, base, store = served
+    original, _replacement, _citing, _retired, _first, second = _return_to_retained(tools, store)
+    geometry = character_geometry(1024)
+    path = tmp_path / ('record' + suffix)
+
+    def names_target(rows):
+        return any(original.id.startswith(link.target) for row in rows
+                   for link in written_links(row['content'], markdown_text=False, id_mentions=True))
+
+    # Exercise the parser's actual framing, then place the reference across a
+    # canonical boundary. Neither resulting unit can resolve the written ID.
+    for padding in range(800, 1040):
+        payload = 'x' * padding + ' ' + shown(original.id) + ' ' + 'z' * 80
+        if suffix == '.csv':
+            with path.open('w', newline='', encoding='utf-8') as handle:
+                csv.writer(handle).writerows([['field'], [payload]])
+        else:
+            path.write_text(json.dumps({'field': payload}), encoding='utf-8')
+        outcome = get('auto')(path, 'records', {}, tmp_path)
+        assert outcome.disposition == 'parsed' and names_target(outcome.chunks)
+        bounded = geometry.canonicalize(deepcopy(outcome.chunks))
+        if not names_target(bounded):
+            break
+    else:
+        pytest.fail('the reference did not cross canonical sizing in the exercised parser output')
+    served_config = get_context().config()
+    config = Config(repo_root=tmp_path, config_path=None, index_path=base,
+                    memory_root=served_config.memory_root, workspace_id='ws-test',
+                    embedder_model=served_config.embedder_model, reranker_model=served_config.reranker_model,
+                    live_reindex=LiveReindexConfig(),
+                    sources=(SourceConfig(name='records', path_glob=path.name, parser='auto'),))
+    registry = Registry(workspaces=(WorkspaceEntry(workspace_id='ws-test', display_name='test', root_path=str(tmp_path)),))
+
+    class Embedder:
+        def embed(self, texts, **_options):
+            return [[1., 0., 0.] for _ in texts]
+
+        def close(self):
+            pass
+
+    from unittest.mock import patch
+
+    with model_free_release_stack(geometry=geometry), patch('daecore.retrieval.embedders.make_embedder', return_value=Embedder()):
+        projected = build_global_index(config, registry, cold=True, workspace_config_overrides={'ws-test': config})
+    assert 'publication_incomplete' not in projected, projected
+    with closing(connections.open_db(base)) as connection:
+        retained = [text for _unit, identity, _format, _digest, text in retained_document_texts(connection)
+                    if identity == document_id('ws-test', path.name)]
+    assert any(shown(original.id) in text for text in retained)
+    before = [record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()
+    result = shown_packet(tools['revert_correction'](correction_id=second['correction_id'], model=None))
+    assert not result['ok'] and result['code'] == 'correction_has_dependents', result
+    assert ([record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()) == before
 
 
 @pytest.mark.parametrize('reject_receipt', [False, True])
@@ -314,8 +396,8 @@ def test_source_publication_stays_pinned_until_the_tool_receipt_finishes(served,
 
     monkeypatch.setattr(PendingToolResult, 'validate', checked)
     if reject_receipt:
-        with pytest.raises(ValueError, match='injected receipt validation failure'):
-            tools['revert_correction'](correction_id=second['correction_id'], model=None)
+        result = shown_packet(tools['revert_correction'](correction_id=second['correction_id'], model=None))
+        assert not result['ok'] and result['code'] == 'correction_recovery_pending', result
         assert attempts == ['held']
     else:
         result = shown_packet(tools['revert_correction'](correction_id=second['correction_id'], model=None))
@@ -325,3 +407,8 @@ def test_source_publication_stays_pinned_until_the_tool_receipt_finishes(served,
     assert publish_attempt() == 'acquired'
     if reject_receipt:
         assert ([record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()) == before
+        monkeypatch.setattr(PendingToolResult, 'validate', validate)
+        recovered = shown_packet(tools['revert_correction'](correction_id=second['correction_id'], model=None))
+        assert recovered['ok'] and recovered['retry']['replayed'], recovered
+        assert store.get(_replacement.id).is_current
+        assert not store.get(_original.id).is_current

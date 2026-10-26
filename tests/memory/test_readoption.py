@@ -235,7 +235,7 @@ def test_retirement_token_survives_restart_but_not_a_new_store_publication(store
     intent = _intent(store, target)
     config = store_config(tmp_path)
     store.close()
-    with closing(MemoryStore(config, encryption_key=b'C' * 32)) as reopened:
+    with closing(MemoryStore(config)) as reopened:
         assert _intent(reopened, target) == intent
         reopened.backend.rotate_publication_epoch()
         with pytest.raises(MemoryRevisionError, match='retirement changed'):

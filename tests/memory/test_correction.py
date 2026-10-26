@@ -157,14 +157,13 @@ def test_replacement_activation_and_revert_are_atomic_as_one_correction(store) -
     reverted = revert_correction(
         store,
         result["correction_id"],
-        reason="The correction was wrong.",
         now=NOW + timedelta(minutes=1),
     )
 
-    assert reverted["replacement_retired"] is True
+    assert reverted['removed_count'] == 1
+    assert reverted["replacement_retired"] is False
     assert store.get(target.id).is_current
-    assert not store.get(winner.id).is_current
-    assert store.get(winner.id).superseded_by is None
+    assert store.get(winner.id) is None
 
 
 def test_revert_is_idempotently_refused(store) -> None:
@@ -296,13 +295,13 @@ def test_undo_refuses_dependents_atomically_and_safe_order_restores_state(store,
     revert_correction(store, later['correction_id'], now=at + timedelta(seconds=2))
     revert_correction(store, correction['correction_id'], now=at + timedelta(seconds=3))
     assert store.get(first.id).is_current and store.get(other.id).is_current
-    assert not store.get(winner.id).is_current
+    assert store.get(winner.id) is None
     if dependent in ('reuse', 'merge_reuse'):
         assert store.get(extra.id).is_current
         if dependent == 'merge_reuse':
             assert store.get(extra_two.id).is_current
     elif dependent == 'replace':
-        assert not store.get(newer.id).is_current
+        assert store.get(newer.id) is None
 
 
 def test_undo_names_transitive_dependencies_in_safe_order_even_at_the_same_time(store):
@@ -328,7 +327,7 @@ def test_undo_names_transitive_dependencies_in_safe_order_even_at_the_same_time(
     for correction in (c3, c2, c1):
         revert_correction(store, correction['correction_id'], now=NOW)
     assert store.get(first.id).is_current
-    assert not store.get(second.id).is_current and not store.get(third.id).is_current
+    assert store.get(second.id) is None and store.get(third.id) is None
 
 
 def test_reused_winners_earlier_merge_marker_does_not_block_valid_undo(store):
@@ -513,8 +512,7 @@ def test_merge_is_all_or_nothing_and_revert_restores_every_target(store) -> None
 
     assert store.get(first.id).is_current
     assert store.get(second.id).is_current
-    assert not store.get(winner.id).is_current
-    assert store.get(winner.id).superseded_by is None
+    assert store.get(winner.id) is None
 
 
 def test_merge_event_references_grow_linearly_and_whole_group_remains_reversible(store):
@@ -540,7 +538,7 @@ def test_merge_event_references_grow_linearly_and_whole_group_remains_reversible
     assert set(reverted['target_ids']) == set(target_ids)
     assert all(store.get(target.id).is_current and store.get(target.id).content == target.content
                for target in targets)
-    assert not store.get(winner.id).is_current
+    assert store.get(winner.id) is None
 
 
 @pytest.mark.parametrize('held_index', [0, 1])
@@ -579,7 +577,7 @@ def test_revert_does_not_partially_restore_a_merge_with_a_held_target(store, hel
     conn.commit()
     revert_correction(store, correction_id)
     assert all(store.get(record.id).is_current for record in targets)
-    assert not store.get(winner.id).is_current
+    assert store.get(winner.id) is None
 
 
 @pytest.mark.parametrize(

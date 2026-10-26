@@ -122,6 +122,32 @@ def test_unavailable_root_is_an_explicit_frozen_exclusion(tmp_path, install_work
         frozen.cleanup()
 
 
+def test_frozen_sources_preserve_the_resolved_discovery_and_archive_options(tmp_path):
+    root = tmp_path / 'workspace'
+    root.mkdir()
+    (root / 'guide.md').write_text('# Guide\n\nA retained statement with sufficient text to index.\n', encoding='utf-8')
+    registry = Registry(workspaces=(WorkspaceEntry('ws-options', 'options', str(root)),))
+    authority = b'''schema_version = 2
+[workspace."ws-options".discovery]
+cascade = false
+[workspace."ws-options".archive]
+sealed_globs = ["guide.md"]
+[[workspace."ws-options".sources]]
+name = "guide"
+path = "guide.md"
+'''
+    frozen = refresh_snapshot.resolve_frozen_refresh_inputs(
+        registry, ('ws-options',), embedder_model=model_policy.DEFAULT_EMBED_MODEL, authority_payload=authority,
+    )
+    try:
+        config = frozen.workspace_configs['ws-options']
+        assert config.discovery.cascade is False
+        assert config.discovery.cascade_explicit is True
+        assert config.archive.sealed_globs == ('guide.md',)
+    finally:
+        frozen.cleanup()
+
+
 def test_admission_codec_round_trips_content_free_refresh_evidence(tmp_path: Path):
     inventory = DiscoveryInventory(
         candidates=(CandidateFingerprint("docs/guide.md", "a" * 64),),
@@ -235,6 +261,8 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
             "workspace_id": "ws-a",
             "root_path": str(workspace),
             "policy_hash": policy_hash,
+            "index_options": {"discovery": {"cascade": True, "cascade_explicit": False},
+                              "archive": {"sealed_globs": [], "live_globs": []}},
             "sources": sources_to_manifest_data((source,)),
             "discovery_inventory": report_to_payload(report)[
                 "discovery_inventory"

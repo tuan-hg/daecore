@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import sys
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import replace
 from typing import TextIO
 
 from daecore import exit_codes, term
 from daecore.cli import machine
+from daecore.cli.commands.memory.common import complete_memory_write
+from daecore.cli.content_output import emit_content
+from daecore.memory.publication import preparation_scope
 from daecore.memory.records.contracts import MAX_MEMORY_CONTENT_BYTES
 from daecore.memory.records.remember import (
     RememberDisposition,
@@ -16,7 +19,7 @@ from daecore.memory.records.remember import (
 )
 from daecore.memory.records.schema import validate_memory_content
 
-REMEMBER_RESULT_SCHEMA_VERSION = 5
+REMEMBER_RESULT_SCHEMA_VERSION = 6
 
 
 def _remember_content(argument: str | None, *, stream: TextIO | None = None) -> str:
@@ -171,31 +174,21 @@ def cmd_remember(args) -> int:
         config = load_config()
         pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
         store = MemoryStore(config)
-        try:
-            result = store.remember(
+
+        def action():
+            preparation.enter_context(preparation_scope(config, store))
+            return store.remember(
                 content,
                 producer_id="cli",
                 workspace_id=scope.workspace_id if scope.resolved else None,
             )
-        except BaseException:
-            # Preserve the write failure; a secondary cleanup error must not
-            # replace the authoritative mutation outcome.
-            try:
-                store.close()
-            except Exception:  # noqa: BLE001 -- best-effort failure cleanup
-                pass
-            raise
-        try:
-            store.close()
-        except Exception:  # noqa: BLE001 -- commit already returned durably
-            return replace(
-                result,
-                warnings=(*result.warnings, "store_close_failed_after_commit"),
-            )
-        return result
+        result, warning = complete_memory_write(store, action)
+        return replace(result, warnings=(*result.warnings, warning)) if warning is not None else result
 
     # The content is read first, so the rail never runs while input is typed.
-    with nullcontext() if json_mode else term.lifecycle('Saving a memory', stream=sys.stdout) as flow:
+    with ExitStack() as preparation, (
+        nullcontext() if json_mode else term.lifecycle('Saving a memory', stream=sys.stdout)
+    ) as flow:
         try:
             with term.loading('Writing to the encrypted store', flow=flow):
                 result = _write()
@@ -229,14 +222,18 @@ def cmd_remember(args) -> int:
             )
         except (TypeError, ValueError) as exc:
             retirement = getattr(exc, 'retirement', None)
-            return _emit_error(
-                _retirement_message(retirement) if retirement is not None else shown_error(exc),
-                json_mode=json_mode,
-                code=getattr(exc, 'code', 'remember.refused'),
-                title="memory write refused",
-                flow=flow,
-                retirement=retirement,
-            )
+            def refused(error=exc):
+                return _emit_error(
+                    _retirement_message(retirement) if retirement is not None else shown_error(error),
+                    json_mode=json_mode, code=getattr(error, 'code', 'remember.refused'),
+                    title="memory write refused", flow=flow, retirement=retirement,
+                )
+            if retirement is None:
+                return refused()
+            return emit_content(refused, lambda: _emit_error(
+                'The memory state changed before its details could be shown. Nothing was written; inspect again.',
+                json_mode=json_mode, code='remember.state_changed', title='Memory write refused', flow=flow,
+            ))
         except (MemoryStoreWriteError, OSError) as exc:
             return _emit_error(
                 str(exc),
@@ -254,7 +251,14 @@ def cmd_remember(args) -> int:
                 code="remember.failed",
                 title="memory write failed",
             )
-        _render_success(result, json_mode=json_mode, flow=flow)
+        def unavailable():
+            if json_mode:
+                machine.emit_success({'disposition': result.disposition.value, 'result_availability': 'unavailable'},
+                                     schema_version=REMEMBER_RESULT_SCHEMA_VERSION)
+            else:
+                flow.finish('complete', title='Memory saved',
+                            detail='Its state changed before the result could be shown; inspect the current memory.')
+        emit_content(lambda: _render_success(result, json_mode=json_mode, flow=flow), unavailable)
     return exit_codes.OK
 
 

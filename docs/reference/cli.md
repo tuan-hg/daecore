@@ -325,5 +325,4 @@ Undo a correction and restore the earlier memory
 |---|---|
 | `-h, --help` | Show help |
 | `CORRECTION_ID` | The correction ID to revert |
-| `--reason REASON` | Reason recorded with the revert |
 | `--json` | Emit a versioned JSON result |

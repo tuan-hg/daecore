@@ -40,7 +40,8 @@ MEMBER_RECORD = 'record'
 MEMBER_EVENT = 'event'
 MEMBER_EXCLUSION_FAMILY = 'exclusion_family'
 MEMBER_EXCLUSION = 'exclusion'
-MEMBER_ORDER = (MEMBER_EXCLUSION_FAMILY, MEMBER_EXCLUSION, MEMBER_RECORD, MEMBER_EVENT)
+MEMBER_CANCELLATION = 'cancellation'
+MEMBER_ORDER = (MEMBER_EXCLUSION_FAMILY, MEMBER_EXCLUSION, MEMBER_CANCELLATION, MEMBER_RECORD, MEMBER_EVENT)
 
 # Reserved native-import metadata about the old machine. Common domain names
 # such as ``source_path`` are intentionally absent: an owned record may use
@@ -108,6 +109,8 @@ def exclusion_members(exclusions):
         yield MEMBER_EXCLUSION_FAMILY, {'family_id': family, 'comparison_key': key.hex()}
     for _identity, proof in sorted(exclusions.proofs.items()):
         yield MEMBER_EXCLUSION, proof.to_dict()
+    for _identity, decision in sorted(exclusions.cancellations.items()):
+        yield MEMBER_CANCELLATION, decision.to_dict()
 
 
 def decode_member(line: bytes) -> tuple[str, dict[str, Any]]:
@@ -383,6 +386,7 @@ class MemberValidator:
         self.request_id = request_id
         self.exclusion_families: dict[str, bytes] = {}
         self.exclusion_proofs: dict[str, Any] = {}
+        self.cancellations: dict[str, Any] = {}
         self.record_ids: set[str] = set()
         self.incarnations: dict[str, str] = {}
         self.record_latest_at: dict[str, datetime] = {}
@@ -421,7 +425,7 @@ class MemberValidator:
         if stage < self._stage:
             raise TransferRefusal('payload_invalid', 'members are not in the canonical order')
         self._stage = stage
-        if kind in {MEMBER_EXCLUSION_FAMILY, MEMBER_EXCLUSION}:
+        if kind in {MEMBER_EXCLUSION_FAMILY, MEMBER_EXCLUSION, MEMBER_CANCELLATION}:
             self._observe_exclusion(kind, data)
             self._add_facts()
             return data
@@ -442,6 +446,7 @@ class MemberValidator:
         return item
 
     def _observe_exclusion(self, kind: str, data: dict) -> None:
+        from daecore.memory.records.cancellation import Cancellation
         from daecore.memory.records.exclusion_identity import comparison_family_id
         from daecore.memory.records.exclusions import ExclusionProof
 
@@ -457,9 +462,17 @@ class MemberValidator:
                 if family != data['family_id'] or family in self.exclusion_families:
                     raise ValueError('invalid or duplicate comparison family')
                 self.exclusion_families[family] = key
+            elif kind == MEMBER_CANCELLATION:
+                decision = Cancellation.from_dict(data)
+                if decision.correction_id in self.cancellations:
+                    raise ValueError('duplicate cancellation decision')
+                self.cancellations[decision.correction_id] = decision
+                self._add_facts(len(decision.participants) + len(decision.references) + len(decision.owned_event_ids)
+                                + len(decision.incoming_before) + sum(1 + len(audit.dependencies) for audit in decision.audits))
             else:
                 proof = ExclusionProof.from_dict(data)
-                if proof.family_id not in self.exclusion_families or proof.fingerprint in self.exclusion_proofs:
+                if (proof.origin == 'forget' and proof.family_id not in self.exclusion_families
+                        or proof.fingerprint in self.exclusion_proofs):
                     raise ValueError('missing family or duplicate exclusion')
                 self.exclusion_proofs[proof.fingerprint] = proof
                 self._add_facts(sum(1 + len(binding.comparisons) for binding in proof.dependencies))
@@ -469,7 +482,12 @@ class MemberValidator:
     def exclusions(self):
         from daecore.memory.records.exclusions import Exclusions
 
-        return Exclusions(self.exclusion_families, self.exclusion_proofs.values())
+        return Exclusions(self.exclusion_families, self.exclusion_proofs.values(), self.cancellations.values())
+
+    @property
+    def has_exclusion_authority(self):
+        """Zero-removal cancellations still carry an irreversible decision."""
+        return bool(self.exclusion_proofs or self.cancellations)
 
     def _observe_record(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
@@ -642,7 +660,7 @@ class MemberValidator:
 
     def finish(self) -> None:
         exclusions = self.exclusions()
-        if {proof.family_id for proof in exclusions.proofs.values()} != exclusions.families.keys():
+        if {proof.family_id for proof in exclusions.proofs.values() if proof.family_id is not None} != exclusions.families.keys():
             raise TransferRefusal('payload_invalid', 'a comparison family has no exclusion proofs')
         if any(exclusions.matching(identity, incarnation) for identity, incarnation in self.incarnations.items()):
             raise TransferRefusal('source_state_inconsistent', 'the source offered an instance it permanently excluded')
@@ -720,6 +738,7 @@ class MemberValidator:
             'combined_native_duplicates': self.combined_native_duplicates_this_request,
             'exclusion_families': len(self.exclusion_families),
             'exclusion_markers': len(self.exclusion_proofs),
+            'cancellations': len(self.cancellations),
         }
         claimed = {key: int(manifest_counts[key]) for key in exact}
         if claimed != exact:

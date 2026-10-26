@@ -42,6 +42,24 @@ def _group(
 
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/indexing/build/test_checked_sources.py', rows={
+            'src/daecore/retrieval/build/source_selection.py:CAPTURED_SOURCES_SCHEMA_VERSION': 'recovery.checked-sources',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/memory/test_cancellation_authority.py', rows={
+            'src/daecore/memory/records/cancellation.py:CANCELLATION_SCHEMA_VERSION': 'memory.cancellation',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility='exact', disposition='current',
+        test_owner='tests/storage/test_documents.py', rows={
+            'src/daecore/documents/record_units.py:RECORD_UNITS_SCHEMA_VERSION': 'documents.record-units',
+        },
+    ),
+    **_group(
         kind='persisted-schema', compatibility='exact-with-explicit-legacy-facts', disposition='current',
         test_owner='tests/memory/test_correction_effects.py', rows={
             'src/daecore/memory/records/correction_occurrences.py:CORRECTION_OCCURRENCE_SCHEMA_VERSION':

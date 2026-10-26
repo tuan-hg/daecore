@@ -4,8 +4,8 @@ from __future__ import annotations
 import hashlib
 import time
 from collections.abc import Callable, Iterator
-from contextlib import closing
-from dataclasses import dataclass, field
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -138,7 +138,6 @@ class _Published:
     record_ids: list[str]
     current_ids: list[str]
     counts: dict[str, int]
-    converted: int = 0
     _record_digest: Any = field(default_factory=hashlib.sha256, repr=False)
     _event_digest: Any = field(default_factory=hashlib.sha256, repr=False)
 
@@ -247,71 +246,51 @@ def _anchor_here(record: Any, arrival: _Arrival) -> None:
     )
 
 
-def _admitted_members(
-    state: ReceiveRequestState,
-    refused: set[str],
-    published: _Published,
-    arrival: _Arrival,
-    *,
-    successions: dict[tuple[str, str], Any],
-    erased_references: set[str],
-) -> Iterator[tuple[str, Any]]:
-    from daecore.memory.canonical.reference_cleanup import scrub_event_fields, scrub_record_fields
-    from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
+def _raw_members(state):
     from daecore.memory.records.schema import MemoryEvent, MemoryRecord
-    from daecore.memory.records.succession import SuccessionNode, annotate_erasure_succession
 
-    closing_routes = {}
-    for kind, data in _staged_members(state):
+    for kind, payload in _staged_members(state):
         if kind == MEMBER_RECORD:
-            record = MemoryRecord.from_dict(data)
-            if record.id in refused:
-                continue
-            if erased_references or successions:
-                prior_route = record.succession
-                scrub_record_fields(record, erased_references, successions=successions)
-                route_changed = record.succession != prior_route
-                if route_changed and record.closed_by is not None:
-                    closing_routes[record.id] = SuccessionNode.from_record(record)
-            _anchor_here(record, arrival)
-            published.record_ids.append(record.id)
-            if record.is_current:
-                published.current_ids.append(record.id)
-            if record.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE:
-                published.converted += 1
-            published.observe('record', record.to_dict())
-            yield ('record', record)
+            yield kind, MemoryRecord.from_dict(payload)
         elif kind == MEMBER_EVENT:
-            event = MemoryEvent.from_dict(data)
-            if event.record_id in refused:
-                continue
-            if erased_references or successions:
-                scrub_event_fields(event, erased_references, excluded_instances=successions)
-                if event.record_id in closing_routes:
-                    annotate_erasure_succession(event, closing_routes[event.record_id])
-            published.observe('event', event.to_dict())
-            yield ('event', event)
-    # Receipt follows the carried history. Re-read only the record prefix,
-    # keeping a single record resident instead of buffering every arrival.
-    # Request/incarnation identity reproduces the event already used to stamp
-    # the record's lifecycle, including after an interrupted publication.
+            yield kind, MemoryEvent.from_dict(payload)
+
+
+def _candidate_members(store, published, arrival, *, arrival_ids=None):
+    """Stream converged records/history, then deterministic local arrivals."""
+    from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
     from daecore.transfer.convert import arrival_is_due
 
-    with closing(_staged_members(state)) as members:
-        for kind, data in members:
+    published.counts = {'records': 0, 'converted_records': 0, 'events': 0}
+    for kind, item in store.backend.iter_transfer_snapshot():
+        if kind == 'meta':
+            continue
+        if kind == MEMBER_RECORD:
+            _anchor_here(item, arrival)
+            published.record_ids.append(item.id)
+            published.counts['records'] += 1
+            if item.is_current:
+                published.current_ids.append(item.id)
+            if item.origin_subtype == CONTINUITY_TRANSFER_SUBTYPE:
+                published.counts['converted_records'] += 1
+        else:
+            published.counts['events'] += 1
+        published.observe(kind, item.to_dict())
+        yield kind, item
+    # The candidate is immutable for this scope; re-read just its record prefix
+    # to avoid retaining bodies while carrying the ordered event history.
+    with closing(store.backend.iter_transfer_snapshot()) as members:
+        for kind, record in members:
             if kind == MEMBER_EVENT:
                 break
-            if kind != MEMBER_RECORD:
+            if kind != MEMBER_RECORD or not arrival_is_due(record.origin):
                 continue
-            if data['id'] in refused:
-                continue
-            record = MemoryRecord.from_dict(data)
-            if erased_references or successions:
-                scrub_record_fields(record, erased_references, successions=successions)
-            if arrival_is_due(record.origin):
-                event = _arrival_event(record, arrival)
-                published.observe('event', event.to_dict())
-                yield ('event', event)
+            event = _arrival_event(record, arrival)
+            if arrival_ids is not None:
+                arrival_ids.add(event.event_id)
+            published.counts['events'] += 1
+            published.observe(MEMBER_EVENT, event.to_dict())
+            yield MEMBER_EVENT, event
 
 
 def _elapsed(started: float) -> float:
@@ -326,13 +305,25 @@ class ValidatedPublicationSource:
 
 
 @dataclass(frozen=True)
-class PreparedPublication:
+class PublicationPlan:
     source: ValidatedPublicationSource
     erasure: Any
     authority_existed: bool
     refused: set[str]
     arrival: _Arrival
-    erased_instances: dict[str, str]
+
+
+@dataclass(frozen=True)
+class PreparedPublication(PublicationPlan):
+    candidate: Any
+    checked_sources: Any
+    converged_exclusions: Any
+    recovery_events: frozenset[str]
+    expected: _Published
+
+    @property
+    def accepts_authority(self):
+        return bool(self.converged_exclusions.proofs or self.converged_exclusions.cancellations)
 
 
 def validate_publication_source(state) -> ValidatedPublicationSource:
@@ -344,9 +335,9 @@ def validate_publication_source(state) -> ValidatedPublicationSource:
     return ValidatedPublicationSource(manifest, digest, validator)
 
 
-def prepare_publication(config, *, home, state, master_key, source: ValidatedPublicationSource,
-                        at: datetime) -> PreparedPublication:
-    """Validate the authority union and admitted graph against a usable destination."""
+def plan_publication(config, *, home, state, master_key, source: ValidatedPublicationSource,
+                     at: datetime) -> PublicationPlan:
+    """Refuse inconsistent authority and source dates before rollback/cutover."""
     from daecore.memory.canonical.erasure_ledger import (
         ErasureAdmissionSnapshot,
         ErasureAuthority,
@@ -367,9 +358,62 @@ def prepare_publication(config, *, home, state, master_key, source: ValidatedPub
     erasure = ErasureAdmissionSnapshot(exclusions=combined, generation=local.generation)
     refused = _plan_admission(validator, erasure)
     arrival = _plan_arrival(validator, refused, now=at, request_id=state.request().request_id)
-    targets = {identity: validator.incarnations[identity] for identity in refused}
-    _validate_admitted_payload(state, validator, erasure, refused, arrival, targets)
-    return PreparedPublication(source, erasure, authority_existed, refused, arrival, targets)
+    return PublicationPlan(source, erasure, authority_existed, refused, arrival)
+
+
+@contextmanager
+def prepare_publication(config, *, home, state, master_key, plan: PublicationPlan):
+    """Prove the whole encrypted candidate before irreversible acceptance."""
+    from daecore.memory.exclusion_recovery import converge_exclusions
+    from daecore.memory.store import MemoryStore
+    from daecore.security.key_material import derive_memory_key
+    from daecore.work import WorkArea
+    from daecore.workspace.registry import load_registry
+
+    source, erasure, refused, arrival = plan.source, plan.erasure, plan.refused, plan.arrival
+    validator, combined = source.validator, erasure.exclusions
+    if state.bound_manifest() != (source.manifest, source.manifest_digest):
+        raise TransferError('the authenticated source changed after preflight')
+    registry = load_registry()
+    if registry is None or not registry.enabled_workspaces():
+        raise TransferRefusal('workspace_required', 'publication needs an enabled workspace', repair=REPAIR_ABSORB)
+    with (state.checked_sources(config, registry) as sources,
+          WorkArea(home).allocate('transfer-candidate', reason='transfer candidate is no longer in use',
+                                  reference=state.request().request_id) as work,
+          closing(MemoryStore(replace(config, memory_root=work.payload / 'memory'),
+                              encryption_key=derive_memory_key(master_key))) as candidate):
+        candidate.backend.publish_transfer(_raw_members(state), erasure_generation=0)
+        converged = combined
+
+        def checked(result):
+            nonlocal converged
+            converged = result
+            return 0  # The unpublished copy cannot claim destination authority.
+
+        with sources.dependency_view() as (references, deadline):
+            converge_exclusions(candidate, combined, source_references=references, deadline=deadline, admit=checked,
+                                 converted_records=validator.converted_record_ids)
+        # No pre-convergence arrival may become later work or grant attention to
+        # the wrong revision. Validate the exact stream that will land instead.
+        expected = _Published(record_ids=[], current_ids=[], counts={})
+        admitted = MemberValidator()
+        arrivals = set()
+        for kind, item in _candidate_members(candidate, expected, arrival, arrival_ids=arrivals):
+            admitted.observe(kind, item.to_dict())
+        admitted.finish()
+        recovered = admitted.event_ids - validator.event_ids - arrivals
+        allowed = {decision.inverse_event_id(part) for decision in converged.cancellations.values()
+                   for part in decision.participants}
+        allowed.update(decision.inverse_event_id(decision.winner, effect='citations')
+                       for decision in converged.cancellations.values() if decision.winner is not None)
+        if not recovered <= allowed or set(expected.record_ids) != validator.record_ids - refused:
+            raise TransferError('cancellation convergence changed an unowned transfer member')
+        expected_events = {item.event_id for kind, item in _raw_members(state)
+                           if kind == MEMBER_EVENT and item.record_id not in refused}
+        if admitted.event_ids - arrivals - recovered != expected_events:
+            raise TransferError('cancellation convergence dropped retained transfer history')
+        yield PreparedPublication(source, erasure, plan.authority_existed, refused, arrival, candidate,
+                                   sources, converged, frozenset(recovered), expected)
 
 
 def recover_admitted_authority(*, home, master_key, admission):
@@ -395,40 +439,38 @@ def complete_publication(
 
     manifest, manifest_digest = prepared.source.manifest, prepared.source.manifest_digest
     validator, erasure, refused = prepared.source.validator, prepared.erasure, prepared.refused
-    arrival, erased_instances = prepared.arrival, prepared.erased_instances
     timings = {}
 
-    if validator.exclusion_proofs:
+    if prepared.accepts_authority:
         admission = state.authority_admission()
         if (admission is None or admission['journal_id'] != journal_id or admission['operation_id'] != operation_id
                 or admission['manifest_digest'] != manifest_digest):
             raise TransferError('permanent exclusion import needs its bound acceptance decision')
         with ErasureAuthority.open(home, master_key=master_key, create=True) as authority:
-            authority.import_exclusions(validator.exclusions())
+            authority.import_exclusions(prepared.converged_exclusions)
         erasure = _destination_erasure(config, home=home, master_key=master_key)
         crashpoint('transfer-authority-imported')
 
-    permission = _admit_successions(
-        validator, erasure, erased_instances, home=home, master_key=master_key,
-    )
-
     publish_started = time.perf_counter()
-    published = _publish_store(
-        config, state=state, master_key=master_key,
-        permission=permission, refused=refused, arrival=arrival,
-        erased_instances=erased_instances, present_ids=validator.record_ids,
-    )
+    published = _publish_store(config, master_key=master_key, prepared=prepared, generation=erasure.generation)
+    if prepared.accepts_authority:
+        from daecore.time_utils import parse_time, utc_now
+
+        with ErasureAuthority.open(home, master_key=master_key) as authority:
+            for identity in authority.pending_cancellations():
+                decision = authority.exclusions().cancellations[identity]
+                authority.complete_cancellation(identity, at=max(utc_now(), parse_time(decision.canceled_at)))
     withheld = len(refused)
     timings['publish'] = _elapsed(publish_started)
     report(
         'published',
         f'{term.count(published.counts["records"], "record")} committed'
-        + (f', {withheld} withheld by permanent erasure' if withheld else ''),
+        + (f', {withheld} withheld by saved exclusion decisions' if withheld else ''),
     )
     crashpoint('transfer-published-pre-index')
 
     index_started = time.perf_counter()
-    index_chunk_count = _rebuild_index(config)
+    index_chunk_count = _rebuild_index(config, checked_sources=prepared.checked_sources)
     timings['index'] = _elapsed(index_started)
     report('indexed', f'{term.count(index_chunk_count, "chunk")} in the rebuilt index')
     crashpoint('transfer-indexed-pre-verify')
@@ -446,6 +488,8 @@ def complete_publication(
         'index_memory_ids_sha256': identity_sha256(published.current_ids),
         'exclusion_authority': _destination_erasure(config, home=home, master_key=master_key).exclusions.inventory(),
         'accepted_exclusions': validator.exclusions().inventory(),
+        'cancellation_recovery': {'events': len(prepared.recovery_events),
+                                  'event_ids_sha256': identity_sha256(prepared.recovery_events)},
     }
     verify_started = time.perf_counter()
     verification.verify_in_fresh_process(
@@ -508,105 +552,24 @@ def _destination_erasure(config: Any, *, home: Path, master_key: bytes) -> Any:
         ) from exc
 
 
-def _observed_successions(validator, erasure, targets):
-    from daecore.memory.records.succession import prepare_surviving_successors
-
-    return prepare_surviving_successors(targets, validator.succession_nodes.get,
-                                       retained=erasure.successions_for(targets))
-
-
-def _validate_admitted_payload(state, validator, erasure, refused, arrival, targets):
-    """Validate the combined candidate before accepting irreversible decisions."""
-    from daecore.memory.canonical.erasure_ledger import ErasurePermission
-
-    updated, routes = erasure.exclusions.extend_successions(targets, _observed_successions(validator, erasure, targets))
-    references = tuple((instance, endpoint) for instance in validator.succession_references
-                       for endpoint in updated.successions_for({instance[0]: instance[1]}).values())
-    permission = _publishable_permission(validator, targets,
-                                        ErasurePermission(erasure.generation, tuple(routes.items()), references))
-    successions = permission.routes_for(targets.items())
-    erased_references = refused | {identity for identity, _ in successions if identity not in validator.record_ids}
-    published = _Published(record_ids=[], current_ids=[], counts={})
-    candidate = MemberValidator()
-    for kind, item in _admitted_members(state, refused, published, arrival,
-                                        successions=successions, erased_references=erased_references):
-        candidate.observe(kind, item.to_dict())
-    candidate.finish()
-
-
-def _admit_successions(validator, erasure, targets, *, home, master_key):
-    """Retain proved routes before publication withholds already-forgotten rows."""
-    from daecore.memory.canonical.erasure_ledger import (
-        ErasureAuthority,
-        ErasurePermission,
-        ErasureTarget,
-    )
-
-    if erasure.marker_count == 0 or not (targets or validator.succession_references):
-        return ErasurePermission(erasure.generation, ())
-    observed = _observed_successions(validator, erasure, targets)
-    with ErasureAuthority.open(home, master_key=master_key) as authority:
-        permission = authority.permission_for(
-            (ErasureTarget(identity, incarnation) for identity, incarnation in targets.items()), observed,
-            referenced_instances=validator.succession_references,
-        )
-    return _publishable_permission(validator, targets, permission)
-
-
-def _publishable_permission(validator, targets, permission):
-    from daecore.memory.canonical.erasure_ledger import ErasurePermission
-    from daecore.memory.records.succession import publishable_successions
-
-    routes = publishable_successions(
-        dict(permission.successions),
-        lambda identity: None if identity in targets else validator.succession_nodes.get(identity),
-    )
-    references = publishable_successions(
-        dict(permission.excluded_successions),
-        lambda identity: None if identity in targets else validator.succession_nodes.get(identity),
-    )
-    return ErasurePermission(permission.generation, tuple(routes.items()), tuple(references.items()))
-
-
-def _publish_store(
-    config: Any,
-    *,
-    state: ReceiveRequestState,
-    master_key: bytes,
-    permission: Any,
-    refused: set[str],
-    arrival: _Arrival,
-    erased_instances: dict[str, str],
-    present_ids: set[str],
-) -> _Published:
+def _publish_store(config, *, master_key, prepared, generation):
     from daecore.memory.canonical.backend import SqlcipherBackend
     from daecore.memory.canonical.location import resolve_memory_store_location
     from daecore.security.key_material import derive_memory_key
 
     location = resolve_memory_store_location(config)
-    backend = SqlcipherBackend(location.store_dir, derive_memory_key(master_key), repo_root=location.repo_root)
-    try:
+    with closing(SqlcipherBackend(location.store_dir, derive_memory_key(master_key), repo_root=location.repo_root)) as backend:
         published = _Published(record_ids=[], current_ids=[], counts={})
-        routes = permission.routes_for(erased_instances.items())
-        erased_references = refused | {identity for identity, _incarnation in routes if identity not in present_ids}
-        counts = backend.publish_transfer(
-            _admitted_members(state, refused, published, arrival,
-                              successions=routes, erased_references=erased_references),
-            erasure_generation=permission.generation,
-        )
-        if counts['records'] != len(published.record_ids):
-            raise TransferError('published record count does not match the admitted members')
-        published.counts = {
-            'records': counts['records'],
-            'converted_records': published.converted,
-            'events': counts['events'],
-        }
+        counts = backend.publish_transfer(_candidate_members(prepared.candidate, published, prepared.arrival),
+                                           erasure_generation=generation)
+        if (counts != {key: published.counts[key] for key in ('records', 'events')}
+                or published.counts != prepared.expected.counts
+                or published.payload_digests() != prepared.expected.payload_digests()):
+            raise TransferError('published payload differs from its checked candidate')
         return published
-    finally:
-        backend.close()
 
 
-def _rebuild_index(config: Any) -> int:
+def _rebuild_index(config: Any, *, checked_sources) -> int:
     from daecore.retrieval.rebuild import rebuild_index
     from daecore.storage.index.generations import manual_build_priority
     from daecore.workspace.registry import load_registry
@@ -622,7 +585,8 @@ def _rebuild_index(config: Any) -> int:
         # This operation owns store/index publication, never configuration.
         # Probe and exclude unavailable roots under its offline fence without
         # changing the destination's registry or granting catch-up completion.
-        result = rebuild_index(config, registry, cold=True, persist_workspace_availability=False)
+        result = rebuild_index(config, registry, cold=True, persist_workspace_availability=False,
+                               checked_sources=checked_sources)
     incomplete = result.get('publication_incomplete')
     if incomplete:
         raise TransferError(f'index publication did not complete: {incomplete}')

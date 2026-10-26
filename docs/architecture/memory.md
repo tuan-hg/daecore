@@ -204,15 +204,25 @@ candidates, but they do not decide that a merge is justified. If one passage
 states a deployment policy and another explains an exception, keeping the
 distinction may be more accurate than combining them into a broader claim.
 
-`revert_correction` can reverse a correction using its retained history. It is
-not permission to overwrite whatever happened afterward. The engine checks
-that the correction can still be replayed safely and refuses when subsequent
-changes make that ambiguous. Inspect the affected records and the reported
-reason before trying another write. A dependency refusal names the later
-corrections and a safe undo order, with nothing changed. Only undo those later
-corrections if they too should be reversed. Undoing a correction that reused an
-existing winner preserves that winner and its pre-existing citations. A refusal
-preserves later work instead of guessing which state you intended to restore.
+`revert_correction` cancels an accidental supersede or merge. If that operation
+created its replacement, undo removes that saved instance completely: it cannot
+be inspected or revived by an older backup or transfer. The originals return
+to their prior states, and a minimal undo fact remains. An existing replacement
+is preserved; one that was deliberately reactivated returns to its earlier
+superseded state. Undo takes no reason and has no arbitrary expiry time.
+
+The engine refuses an undo that would break saved links or citations, delete
+later authored work, or rely on an incomplete dependency check. Reading alone
+does not block it. Later accidental corrections may need to be undone first;
+genuine later decisions must remain. Recovery applies these same checks before
+publishing restored or transferred memory. An interrupted accepted undo finishes
+forward, and ordinary writes cannot proceed until recovery finishes.
+
+When a genuine decision returns from B to A, use a new supersede or merge with
+its own reason and date. Exact wording reuses A's content-derived ID and dated
+context while preserving the earlier decisions. Revert remains the separate
+operation for canceling an accident. If a revert was itself mistaken, make a
+new correction; there is no undo-of-undo operation.
 
 Use `annotate_memory` when the core claim still stands but needs an additional
 condition, qualification or warning. Notes leave the body and its classification,

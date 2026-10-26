@@ -7,6 +7,8 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from types import MappingProxyType
 
+from daecore.evidence_identity import EvidenceKind, require_canonical_kind
+from daecore.memory.records.cancellation import Cancellation, ordered_cancellations
 from daecore.memory.records.exclusion_identity import (
     comparison_family_id,
     instance_commitment,
@@ -41,8 +43,8 @@ class ExclusionBinding:
 
     def __post_init__(self):
         _hex(self.commitment)
-        if not isinstance(self.comparisons, tuple) or not self.comparisons:
-            raise ValueError('an exclusion dependency needs comparison evidence')
+        if not isinstance(self.comparisons, tuple):
+            raise ValueError('exclusion comparison evidence must be a tuple')
         if any(not isinstance(pair, tuple) or len(pair) != 2 for pair in self.comparisons):
             raise ValueError('invalid exclusion comparison evidence')
         for family, fingerprint in self.comparisons:
@@ -77,26 +79,37 @@ class ExclusionBinding:
 @dataclass(frozen=True, slots=True)
 class ExclusionProof:
     fingerprint: str
-    family_id: str
+    family_id: str | None
     kind: str
     request_id: str
-    committed_at: str
+    committed_at: str | None
     succession: SuccessionEndpoint | None
     instance: str | None = None
     dependencies: tuple[ExclusionBinding, ...] = ()
+    origin: str = 'forget'
 
     def __post_init__(self):
         _hex(self.fingerprint)
-        _hex(self.family_id)
+        if self.origin == 'forget':
+            _hex(self.family_id)
+            if not isinstance(self.request_id, str) or _REQUEST.fullmatch(self.request_id) is None:
+                raise ValueError('a forget exclusion must identify its decision')
+        elif self.origin == 'correction_cancel':
+            require_canonical_kind(self.request_id, EvidenceKind.CORRECTION, operation='cancellation exclusion')
+            if self.family_id is not None or self.kind != 'incarnation' or self.fingerprint != self.instance:
+                raise ValueError('cancellation excludes only its portable exact-instance commitment')
+            if self.committed_at is not None:
+                raise ValueError('cancellation times belong to the retained undo audit facts')
+        else:
+            raise ValueError('unknown exclusion origin')
         if self.kind not in {'incarnation', 'identity'}:
             raise ValueError('unknown exclusion marker kind')
-        if not isinstance(self.request_id, str) or _REQUEST.fullmatch(self.request_id) is None:
-            raise ValueError('an exclusion must identify its forget decision')
-        if not isinstance(self.committed_at, str):
+        if self.origin == 'forget' and not isinstance(self.committed_at, str):
             raise ValueError('an exclusion must retain its decision time')
-        at = parse_time(self.committed_at)
-        if at is None or format_time(at) != self.committed_at:
-            raise ValueError('an exclusion decision time must be canonical UTC')
+        if self.committed_at is not None:
+            at = parse_time(self.committed_at)
+            if at is None or format_time(at) != self.committed_at:
+                raise ValueError('an exclusion decision time must be canonical UTC')
         if self.instance is not None:
             _hex(self.instance)
         if (not isinstance(self.dependencies, tuple)
@@ -116,7 +129,7 @@ class ExclusionProof:
     @classmethod
     def from_dict(cls, value):
         if not isinstance(value, dict) or set(value) != {
-            'fingerprint', 'family_id', 'kind', 'request_id', 'committed_at', 'succession', 'instance', 'dependencies',
+            'fingerprint', 'family_id', 'kind', 'request_id', 'committed_at', 'succession', 'instance', 'dependencies', 'origin',
         } or not isinstance(value['dependencies'], list):
             raise ValueError('an exclusion proof has incomplete or unknown fields')
         return cls(**{**value, 'succession': (
@@ -127,16 +140,17 @@ class ExclusionProof:
         return {'fingerprint': self.fingerprint, 'family_id': self.family_id, 'kind': self.kind,
                 'request_id': self.request_id, 'committed_at': self.committed_at, 'instance': self.instance,
                 'succession': self.succession.to_dict() if self.succession is not None else None,
-                'dependencies': [item.to_dict() for item in self.dependencies]}
+                'dependencies': [item.to_dict() for item in self.dependencies], 'origin': self.origin}
 
     def identity(self):
-        return self.fingerprint, self.family_id, self.kind, self.request_id, self.committed_at
+        return self.fingerprint, self.family_id, self.kind, self.request_id, self.committed_at, self.origin
 
 
 class Exclusions:
     """One immutable snapshot shared by authority, restore and transfer admission."""
 
-    def __init__(self, families: Mapping[str, bytes], proofs: Iterable[ExclusionProof]):
+    def __init__(self, families: Mapping[str, bytes], proofs: Iterable[ExclusionProof],
+                 cancellations: Iterable[Cancellation] = ()):
         families = dict(families)
         for identity, key in families.items():
             if identity != comparison_family_id(key):
@@ -144,12 +158,26 @@ class Exclusions:
         self.families = MappingProxyType(families)
         indexed = {}
         for proof in proofs:
-            if proof.family_id not in families:
+            if proof.origin == 'forget' and proof.family_id not in families:
                 raise ValueError('an exclusion has no comparison family')
             if proof.fingerprint in indexed:
                 raise ValueError('duplicate exclusion proof')
             indexed[proof.fingerprint] = proof
         self.proofs = MappingProxyType(indexed)
+        decisions = {}
+        for decision in cancellations:
+            if decision.correction_id in decisions:
+                raise ValueError('duplicate cancellation decision')
+            decisions[decision.correction_id] = decision
+            decision.validate_exclusions(self)
+        ordered_cancellations(tuple(decisions.values()))
+        self.cancellations = MappingProxyType(decisions)
+        for proof in indexed.values():
+            if proof.origin == 'correction_cancel':
+                decision = decisions.get(proof.request_id)
+                if (decision is None or decision.winner_disposition.value != 'created'
+                        or decision.winner.commitment != proof.instance):
+                    raise ValueError('a cancellation exclusion lacks its immutable operation evidence')
         for proof in indexed.values():
             for binding in proof.dependencies:
                 if any(family not in families for family, _ in binding.comparisons):
@@ -200,9 +228,10 @@ class Exclusions:
         import json
 
         payload = {'families': sorted(self.families),
-                   'markers': [self.proofs[key].to_dict() for key in sorted(self.proofs)]}
+                   'markers': [self.proofs[key].to_dict() for key in sorted(self.proofs)],
+                   'cancellations': [self.cancellations[key].to_dict() for key in sorted(self.cancellations)]}
         encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
-        return {'families': len(self.families), 'markers': len(self.proofs),
+        return {'families': len(self.families), 'markers': len(self.proofs), 'cancellations': len(self.cancellations),
                 'sha256': hashlib.sha256(encoded).hexdigest()}
 
     def _routes(self):
@@ -257,7 +286,19 @@ class Exclusions:
                 if prior.instance is not None and prior.instance != binding.commitment:
                     raise ValueError('an exclusion fingerprint disagrees with the supplied instance')
                 proofs[matched] = replace(prior, instance=binding.commitment)
-        return Exclusions(self.families, proofs.values())
+        # A descriptor can supply the still-known raw pair behind a historical
+        # marker. Seal that equality before privacy minimization removes it.
+        for decision in self.cancellations.values():
+            for ref in decision.references:
+                if ref.record_id is not None:
+                    for matched in self.matching(ref.record_id, ref.incarnation_id):
+                        prior = proofs[matched]
+                        if prior.instance is not None and prior.instance != ref.commitment:
+                            raise ValueError('a cancellation reference contradicts exclusion evidence')
+                        proofs[matched] = replace(prior, instance=ref.commitment)
+        state = Exclusions(self.families, proofs.values(), self.cancellations.values())
+        return Exclusions(self.families, proofs.values(),
+                          (decision.minimize(state) for decision in self.cancellations.values()))
 
     def extend_successions(self, targets, observed):
         composed = self.composed_routes(observed=observed)
@@ -268,11 +309,14 @@ class Exclusions:
                    if identity in merged and identity in retained and retained[identity].state == 'terminal'
                    and merged[identity].state == 'successor' for key in self.matching(identity, incarnation)}
         updated = Exclusions(self.families, (replace(proof, succession=changes[key]) if key in changes else proof
-                                           for key, proof in self.proofs.items())).normalized()
+                                           for key, proof in self.proofs.items()), self.cancellations.values()).normalized()
         return updated, reconcile_successions(resolved, updated.successions_for(targets))
 
     def union(self, other):
         families = {**self.families, **other.families}
+        decisions = dict(self.cancellations)
+        for identity, decision in other.cancellations.items():
+            decisions[identity] = decisions[identity].union(decision) if identity in decisions else decision
         all_proofs = dict(self.proofs)
         for key, proof in other.proofs.items():
             prior = all_proofs.get(key)
@@ -281,13 +325,13 @@ class Exclusions:
             if prior is not None and prior.instance is not None and proof.instance not in {None, prior.instance}:
                 raise ValueError('conflicting exact-instance commitment')
             all_proofs.setdefault(key, proof)
-        comparison = Exclusions(families, all_proofs.values())
+        comparison = Exclusions(families, all_proofs.values(), decisions.values())
         # Normalize each copy against the complete marker set before merging
         # alternatives; otherwise raw B and an existing dependency on B differ.
         normalized = []
         for source in (self, other):
             combined = {**all_proofs, **source.proofs}
-            normalized.append(Exclusions(families, combined.values()).normalized())
+            normalized.append(Exclusions(families, combined.values(), decisions.values()).normalized())
         proofs = {}
         for key in comparison.proofs:
             left, right = (state.proofs[key] for state in normalized)
@@ -299,4 +343,4 @@ class Exclusions:
             proofs[key] = replace(left, instance=left.instance or right.instance,
                                   succession=merge_succession_proofs(endpoints) if endpoints else None,
                                   dependencies=tuple(bindings[item] for item in sorted(bindings)))
-        return Exclusions(families, proofs.values()).normalized()
+        return Exclusions(families, proofs.values(), decisions.values()).normalized()

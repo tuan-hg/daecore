@@ -346,18 +346,18 @@ def test_created_replacement_cannot_be_undone_when_alternate_wording_relies_on_i
     assert store.get(holder.id).metadata == holder.metadata
 
 
-@pytest.mark.parametrize(('reason', 'expected'), [(None, None), ('', None), (' \n ', None),
-                                               ('x' * 256, 'x' * 256), ('x' * 257, 'x' * 256),
-                                               ('  ' + 'x' * 300 + '  ', 'x' * 256)])
-def test_every_inverse_participant_keeps_the_same_normalized_reason(store, reason, expected):
+def test_accidental_undo_has_no_authored_reason_and_rejects_one_before_writing(store):
     from daecore.memory.records.contracts import MemoryEventType
 
     target = store.remember('The earlier instruction.', now=NOW).record
     winner = store.remember('An independently retained instruction.', now=NOW).record
     correction = _replace(store, target, winner)
 
-    revert_correction(store, correction['correction_id'], reason=reason, now=NOW)
+    with pytest.raises(TypeError, match='reason'):
+        revert_correction(store, correction['correction_id'], reason='This input no longer exists.', now=NOW)
+    assert not store.get(target.id).is_current
+    revert_correction(store, correction['correction_id'], now=NOW)
 
     inverse = [event for event in store.list_events() if event.event_type is MemoryEventType.CORRECTION_REVERTED]
     assert {event.record_id for event in inverse} == {target.id, winner.id}
-    assert all(event.reason == expected for event in inverse)
+    assert all(event.reason is None for event in inverse)

@@ -130,6 +130,7 @@ class PendingToolResult:
     on_serialized: Callable[[str], None] | None = None
     audit: dict | None = None
     view: ReplyView | None = None
+    publication_stamp: object | None = None
 
     def __post_init__(self) -> None:
         self.view = capture_view(self.view)
@@ -143,7 +144,38 @@ class PendingToolResult:
         """Stamp processing time immediately before producing the single JSON body."""
         self.packet['duration_ms'] = round((time.perf_counter() - started) * 1000, 1)
         body = reply_body(self.packet, self.view)
-        result = _text_tool_result(body, ok=self.packet['ok'], meta=self.meta)
+        from daecore.server.publication import PUBLICATION_META_KEY, issue_ticket
+        from daecore.server.tool_inventory import write_audit_tools
+
+        if self.packet.get('code') == 'correction_recovery_pending':
+            fallback = envelope(self.packet['tool'], outcome='error', ok=False, code='correction_recovery_pending',
+                                retryable=True, error='The cancellation was accepted and requires forward recovery.',
+                                action='Retry the identical cancellation; if recovery fails again, run `daecore doctor`.',
+                                duration_ms=self.packet['duration_ms'])
+        elif self.packet.get('outcome') == 'refused' and self.packet['tool'] in write_audit_tools():
+            fallback = envelope(self.packet['tool'], outcome='refused', ok=False,
+                                code=self.packet.get('code'), retryable=self.packet.get('retryable', False),
+                                error='The request was refused. Its details are no longer available for publication.',
+                                action='Inspect current state before changing the request.',
+                                by=self.packet.get('by'), duration_ms=self.packet['duration_ms'])
+            if 'retry' in self.packet:
+                fallback['retry'] = {'replayed': self.packet['retry']['replayed'], 'result_availability': 'unavailable'}
+        elif self.packet.get('ok') and 'retry' in self.packet:
+            fallback = envelope(self.packet['tool'], outcome=self.packet['outcome'], duration_ms=self.packet['duration_ms'])
+            fallback['retry'] = {'replayed': self.packet['retry']['replayed'], 'result_availability': 'unavailable'}
+        elif self.packet['tool'] in write_audit_tools():
+            fallback = envelope(self.packet['tool'], outcome='error', ok=False, code='mutation_outcome_unconfirmed',
+                                retryable=True, error='The prepared response cannot be disclosed. A write may have committed.',
+                                action='Retry the identical call within its one-hour retry window; afterward, inspect current state first.',
+                                duration_ms=self.packet['duration_ms'])
+        else:
+            fallback = envelope(self.packet['tool'], outcome='error', ok=False, code='content_publication_changed',
+                                retryable=True, error='The prepared evidence is no longer available for publication.',
+                                action='Repeat the read to obtain current evidence.', duration_ms=self.packet['duration_ms'])
+        ticket = issue_ticket(body, reply_body(fallback), stamp=self.publication_stamp,
+                              replacement_is_error=not fallback['ok'])
+        meta = {**(self.meta or {}), PUBLICATION_META_KEY: ticket} if ticket is not None else self.meta
+        result = _text_tool_result(body, ok=self.packet['ok'], meta=meta)
         if self.on_serialized is not None:
             self.on_serialized(body)
         return result
@@ -1091,6 +1123,7 @@ class CorrectionPacket(MutationPacket):
     retired: NotRequired[list[str]]
     notes_left: NotRequired[dict[str, int]]
     restored: NotRequired[list[str]]
+    removed_count: NotRequired[int]
     citations_removed: NotRequired[list[str]]
     citations_carried: NotRequired[list[str]]
     citations_dropped: NotRequired[list[str]]
@@ -1168,7 +1201,7 @@ def memory_neighbors(records, closeness=(), *, calendar: Calendar | None = None)
 def correction_packet(tool: str, *, correction_id: str | None = None, target_ids=(),
                       memory_id: str | None = None, citations_revision: str | None = None, restored=(),
                       retired=(), citations_removed=(), notes_left=None, notices=(), carried=None,
-                      memory_revisions=None, **status) -> CorrectionPacket:
+                      memory_revisions=None, removed_count=None, **status) -> CorrectionPacket:
     packet = envelope(tool, **status)
     if correction_id is not None:
         packet['correction_id'] = correction_id
@@ -1188,6 +1221,8 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
             packet['notes_left'] = dict(notes_left)
     if restored:
         packet['restored'] = list(restored)
+    if removed_count is not None:
+        packet['removed_count'] = removed_count
     if retired:
         packet['retired'] = list(retired)
     if citations_removed:

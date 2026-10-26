@@ -24,10 +24,10 @@ def _isolate_daecore_home(checked_daecore_home):
 
 @pytest.fixture
 def store(tmp_path):
-    """A canonical store under ``tmp_path``, opened with a fixed test key."""
+    """A canonical store and its governed exclusion key under ``tmp_path``."""
     from daecore.memory.store import MemoryStore
 
-    value = MemoryStore(store_config(tmp_path), encryption_key=b'C' * 32)
+    value = MemoryStore(store_config(tmp_path))
     try:
         yield value
     finally:

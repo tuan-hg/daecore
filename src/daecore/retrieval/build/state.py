@@ -96,6 +96,7 @@ class PublicationState:
     inventory_sha256: str | None
     captured_at: float | None
     completed_at: float | None
+    source_basis: str = 'live'
 
 
 
@@ -123,7 +124,8 @@ CREATE TABLE IF NOT EXISTS build_publication (
     inventory_sha256 TEXT,
     inventory_json TEXT,
     captured_at REAL,
-    completed_at REAL
+    completed_at REAL,
+    source_basis TEXT NOT NULL CHECK (source_basis IN ('live', 'captured'))
 );
 """
 
@@ -135,6 +137,7 @@ _BUILD_PUBLICATION_COLUMNS = (
     'inventory_json',
     'captured_at',
     'completed_at',
+    'source_basis',
 )
 
 
@@ -483,6 +486,10 @@ def _has_table(conn: sqlite3.Connection, name: str) -> bool:
     )
 
 
+def _publication_columns(conn):
+    return tuple(str(row[1]) for row in conn.execute('PRAGMA table_info(build_publication)').fetchall())
+
+
 def _ensure_publication_table(conn: sqlite3.Connection) -> None:
     """Create ``build_publication``, discarding a foreign-shaped predecessor.
 
@@ -492,10 +499,7 @@ def _ensure_publication_table(conn: sqlite3.Connection) -> None:
     generation mismatch does (no attestation) instead of leaving a row that can
     be neither written nor trusted.
     """
-    columns = tuple(
-        str(row[1])
-        for row in conn.execute("PRAGMA table_info(build_publication)").fetchall()
-    )
+    columns = _publication_columns(conn)
     if columns and columns != _BUILD_PUBLICATION_COLUMNS:
         conn.execute("DROP TABLE build_publication")
     # A single execute() -- NOT executescript(), which would implicitly COMMIT
@@ -512,6 +516,7 @@ def record_publication_phase(
     inventory_json: str | None = None,
     captured_at: float | None = None,
     completed_at: float | None = None,
+    source_basis: str | None = None,
 ) -> None:
     """Record the singleton publication phase. Caller owns the transaction.
 
@@ -531,6 +536,8 @@ def record_publication_phase(
     """
     if not phase:
         raise ValueError("publication phase must not be empty")
+    if source_basis is not None and source_basis not in {'live', 'captured'}:
+        raise ValueError('publication source basis must be live or captured')
     if inventory_sha256 is not None and not _is_sha256(inventory_sha256):
         raise ValueError(
             "publication inventory_sha256 must be 64 lowercase hexadecimal characters"
@@ -552,15 +559,16 @@ def record_publication_phase(
     conn.execute(
         "INSERT INTO build_publication("
         "singleton, phase, generation, inventory_sha256, inventory_json, "
-        "captured_at, completed_at"
-        ") VALUES (1, ?, ?, ?, ?, ?, ?) "
+        "captured_at, completed_at, source_basis"
+        ") VALUES (1, ?, ?, ?, ?, ?, ?, COALESCE(?, 'live')) "
         "ON CONFLICT(singleton) DO UPDATE SET "
         "phase = excluded.phase, "
         "generation = COALESCE(excluded.generation, build_publication.generation), "
         "inventory_sha256 = COALESCE(excluded.inventory_sha256, build_publication.inventory_sha256), "
         "inventory_json = COALESCE(excluded.inventory_json, build_publication.inventory_json), "
         "captured_at = COALESCE(excluded.captured_at, build_publication.captured_at), "
-        "completed_at = COALESCE(excluded.completed_at, build_publication.completed_at)",
+        "completed_at = COALESCE(excluded.completed_at, build_publication.completed_at), "
+        "source_basis = COALESCE(?, build_publication.source_basis)",
         (
             phase,
             None if generation is None else int(generation),
@@ -568,6 +576,7 @@ def record_publication_phase(
             inventory_json,
             None if captured_at is None else float(captured_at),
             None if completed_at is None else float(completed_at),
+            source_basis, source_basis,
         ),
     )
 
@@ -580,10 +589,10 @@ def read_publication_state(conn: sqlite3.Connection) -> PublicationState | None:
     returned as stored -- see :func:`read_earned_publication_state` for the
     question "did THIS generation earn it".
     """
-    if not _has_table(conn, "build_publication"):
+    if _publication_columns(conn) != _BUILD_PUBLICATION_COLUMNS:
         return None
     row = conn.execute(
-        "SELECT phase, generation, inventory_sha256, captured_at, completed_at "
+        "SELECT phase, generation, inventory_sha256, captured_at, completed_at, source_basis "
         "FROM build_publication WHERE singleton = 1"
     ).fetchone()
     if row is None:
@@ -594,6 +603,7 @@ def read_publication_state(conn: sqlite3.Connection) -> PublicationState | None:
         inventory_sha256=None if row[2] is None else str(row[2]),
         captured_at=None if row[3] is None else float(row[3]),
         completed_at=None if row[4] is None else float(row[4]),
+        source_basis=str(row[5]),
     )
 
 
@@ -623,7 +633,7 @@ def read_publication_inventory_json(conn: sqlite3.Connection) -> str | None:
     An absent, torn, or mismatched pair reads as no baseline rather than as
     something a reconcile could diff against.
     """
-    if not _has_table(conn, "build_publication"):
+    if _publication_columns(conn) != _BUILD_PUBLICATION_COLUMNS:
         return None
     row = conn.execute(
         "SELECT inventory_sha256, inventory_json FROM build_publication "

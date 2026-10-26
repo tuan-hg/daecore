@@ -61,6 +61,7 @@ from daecore.memory.canonical.erasure_ledger import (
 )
 from daecore.memory.canonical.errors import (
     MAX_PROJECTION_ATTEMPTS,
+    CancellationRecoveryPending,
     MemoryStoreIntegrityError,
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
@@ -76,10 +77,12 @@ from daecore.memory.canonical.reference_cleanup import (
 from daecore.memory.canonical.retry_outcomes import (
     current_invocation,
     mutation_transaction,
+    mutation_writer,
 )
 from daecore.memory.canonical.store_schema import (
     EncryptedSchemaMismatchError,
     init_encrypted_schema,
+    open_store_snapshot,
     validate_encrypted_schema,
 )
 from daecore.memory.records.contracts import MemoryEventType
@@ -1230,6 +1233,118 @@ class SqlcipherBackend:
             revisions = receipt_revisions(conn, revision_ids)
         return revisions
 
+    @_requires_store_effect(Effect.MUTATE)
+    def commit_cancellation(self, prepare, admit, complete):
+        """Validate and stage a full inverse before sealing irreversible authority.
+
+        The domain preparation runs inside the actual writer snapshot. The
+        existing erasure owner removes only the proved exact instance. Authority
+        is committed before the canonical action and its invocation receipt;
+        any failure after that boundary requires forward recovery.
+        """
+        generation = None
+        committed = False
+        decision = None
+        invocation = current_invocation(self)
+        try:
+            with mutation_writer(self) as writer:
+                decision, records, events, removals, result = prepare()
+                writer.set_changes(records, events)
+                for record in records:
+                    _rows.upsert_record(writer.connection, record, force_projection=True)
+                _rows.insert_events(writer.connection, events)
+                self._rebuild_reference_index_core(writer.connection)
+                erasure = _erasure.prepare(writer.connection, removals)
+                from daecore.memory.records.succession import UNAVAILABLE_SUCCESSION
+
+                erasure = replace(erasure, admitted_successions=tuple(
+                    (pair, UNAVAILABLE_SUCCESSION) for pair in erasure.targets))
+                counts = _erasure.apply(writer.connection, erasure, erasure_generation=None)
+                from daecore.testing.crashpoints import crashpoint
+
+                crashpoint('correction-cancel-before-intent')
+                generation = admit(decision)
+                if invocation is not None:
+                    invocation.retain_cancellation(decision.correction_id, generation, complete)
+                crashpoint('correction-cancel-intent-committed')
+                _erasure.advance_generation(writer.connection, generation)
+                from daecore.memory.canonical._revisions import receipt_revisions
+
+                result['memory_revisions'] = receipt_revisions(writer.connection, tuple(record.id for record in records))
+                result['removed_count'] = counts.records_deleted
+                crashpoint('correction-cancel-before-canonical-commit')
+            if invocation is None:
+                committed = True
+                crashpoint('correction-cancel-canonical-committed')
+                try:
+                    complete()
+                except Exception:  # noqa: BLE001 - a committed cancellation cannot become a failed write
+                    result['completion_pending'] = True
+            return result
+        except Exception as exc:
+            if generation is not None and not committed:
+                raise CancellationRecoveryPending(decision.correction_id, generation) from exc
+            raise
+
+    @_requires_store_effect(Effect.MUTATE)
+    def converge_exclusions(self, exclusions, prepare_inverse, admit, *, converted_records=()):
+        """Apply privacy exclusions and composed inverses as one unpublished transition.
+
+        Existing intermediates may be read to prove their dependencies, but a
+        missing body is never reconstructed and no intermediate state commits.
+        The caller pins source evidence and holds store/publication coordination.
+        """
+        from daecore.evidence_identity import EvidenceKind
+        from daecore.memory.records.cancellation import ordered_cancellations
+
+        with mutation_writer(self) as writer:
+            conn = writer.connection
+            self._rebuild_reference_index_core(conn)
+            instances = {identity: incarnation for identity, incarnation in self.record_erasure_target_rows()
+                         if identity.startswith(EvidenceKind.MEMORY.prefix)}
+            converted_refusals = {identity for identity in converted_records if exclusions.matching(identity)}
+            all_removals = {identity: incarnation for identity, incarnation in instances.items()
+                            if exclusions.matching(identity, incarnation) or identity in converted_refusals}
+            privacy = {identity: incarnation for identity, incarnation in all_removals.items()
+                       if identity in converted_refusals or any(exclusions.proofs[key].origin == 'forget'
+                              for key in exclusions.matching(identity, incarnation))}
+            state = exclusions
+
+            def remove(targets):
+                nonlocal state
+                prepared = _erasure.prepare(conn, targets, retained_successions=state.successions_for(targets))
+                state, routes = state.extend_successions(dict(prepared.targets), dict(prepared.successions))
+                referenced = state.successions_for(dict(prepared.referenced_instances))
+                permission = ErasurePermission(0, tuple(routes.items()), tuple(
+                    (pair, referenced[pair[0]]) for pair in prepared.referenced_instances if pair[0] in referenced))
+                prepared = replace(prepared, admitted_successions=tuple(permission.routes_for(prepared.targets).items()))
+                return _erasure.apply(conn, prepared, erasure_generation=None)
+
+            counts = remove(privacy)
+            records, events, processed = {}, [], []
+            for decision in ordered_cancellations(tuple(state.cancellations.values())):
+                changed, added = prepare_inverse(decision, state, tuple(processed), frozenset(all_removals.items()))
+                if writer.invocation is not None:
+                    writer.invocation.attribute_events(added)
+                for record in changed:
+                    _rows.upsert_record(conn, record, force_projection=True)
+                    records[record.id] = record
+                _rows.insert_events(conn, added)
+                events.extend(added)
+                processed.append(decision)
+            remaining = remove({identity: incarnation for identity, incarnation in all_removals.items() if identity not in privacy})
+            counts.records_deleted += remaining.records_deleted
+            counts.events_deleted += remaining.events_deleted
+            writer.set_changes([record for identity, record in records.items() if identity not in all_removals],
+                               [event for event in events if event.record_id not in all_removals])
+            from daecore.memory.canonical.retry_outcomes import recover_cancellation_outcome
+
+            for decision in processed:
+                recover_cancellation_outcome(self, conn, decision)
+            generation = admit(state)
+            _erasure.advance_generation(conn, generation)
+        return counts
+
     def read_mirror_presence_states(self) -> dict[str, Any]:
         """Read durable native-mirror absence evidence."""
 
@@ -1338,6 +1453,11 @@ class SqlcipherBackend:
             raise MemoryStoreIntegrityError(
                 'the stored erasure-generation floor is malformed'
             ) from exc
+
+    def publication_generation_floor(self) -> int:
+        """Read the live file without reopening or extending this backend's lifetime."""
+        with open_store_snapshot(self.store_path, self._key) as connection:
+            return self.erasure_generation_floor(connection=connection)
 
     # ------------------------------------------------------------------
     # Completed response writes and encrypted query history

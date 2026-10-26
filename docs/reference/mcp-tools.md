@@ -1688,22 +1688,22 @@ Undo a mistaken supersede or merge, restoring what it retired.
 
 Use for an accidental correction. A genuine later policy change, including
 returning to old wording, needs a new supersede. Undo restores every target
-of a merge. A created replacement is retired; a reopened older replacement
+of a merge. A created replacement is removed; a reopened older replacement
 returns to its prior retirement; a reused current replacement stays current.
 Only the selected correction's citations, provenance and attention effects
 are undone. Independent later work and actual delivery history are preserved.
 
 Later corrections, authored edits, citations or written references that rely
-on a replacement being retired block undo as `correction_has_dependents`.
+on a replacement being removed or made noncurrent block undo.
 Read or delivery alone does not. A complete check covers retained memory,
 note history and indexed sources; incomplete or busy evidence refuses with
 `correction_isolation_unavailable` and a repair or retry action. There is no
 expiry time. It cannot undo erasure, remove a note, or undo another undo.
 
-Returns `outcome` `reverted`, the `restored` targets, the `retired`
-replacement if there was one, `citations_removed`, and bounded `referrers`
-of a retired replacement. Reverting an
-already reverted correction is refused, except that an identical retry
+Returns `outcome` `reverted`, the `restored` targets, `removed_count`, any
+retained replacement returned to its prior retirement, and `citations_removed`.
+Removed instances cannot be inspected or revived by an old backup or transfer.
+Reverting an already reverted correction is refused, except that an identical retry
 within an hour replays the committed result (`retry.replayed`); errors
 and refusals say whether to retry or what to fix.
 ```
@@ -1729,18 +1729,6 @@ and refusals say whether to retry or what to fix.
         }
       ],
       "description": "Required: the exact ID of the model making this change. Check current-request or session model metadata first; pass null only when that evidence is missing or ambiguous, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
-    },
-    "reason": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Optional note on why the correction is undone."
     }
   },
   "required": [

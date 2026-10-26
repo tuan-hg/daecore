@@ -177,6 +177,7 @@ def rebuild_index(
     workspace_config_overrides=None, precommit_validator=None,
     yield_to_manual_priority=False,
     persist_workspace_availability=True,
+    checked_sources=None,
 ):
     """Select one full or scoped rebuild of the same kernel.
 
@@ -190,7 +191,7 @@ def rebuild_index(
     if workspace_id is not None:
         if not persist_workspace_availability:
             raise ValueError('read-only workspace observations require a fenced whole-index rebuild')
-        if cold or precommit_validator is not None:
+        if cold or precommit_validator is not None or checked_sources is not None:
             raise ValueError('workspace rebuild received whole-index publication options')
         options = {}
         if workspace_config_overrides is not None:
@@ -202,6 +203,7 @@ def rebuild_index(
     for name, value in (
         ('workspace_config_overrides', workspace_config_overrides),
         ('precommit_validator', precommit_validator),
+        ('checked_sources', checked_sources),
     ):
         if value is not None:
             options[name] = value

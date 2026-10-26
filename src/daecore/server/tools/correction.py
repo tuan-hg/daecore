@@ -9,7 +9,11 @@ from typing import Annotated, get_args
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from daecore.memory.canonical.errors import MemoryStoreWriteError, MemoryWriteTimeError
+from daecore.memory.canonical.errors import (
+    CancellationRecoveryPending,
+    MemoryStoreWriteError,
+    MemoryWriteTimeError,
+)
 from daecore.memory.correction import CorrectionTargetChangedError
 from daecore.memory.correction_dependencies import CorrectionIsolationError
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
@@ -321,7 +325,7 @@ def supersede_memory(
         # Mirror remember's content-addressed id to detect (a) new_content identical
         # to the target and (b) fresh mint vs collapse onto an existing record.
         # winner_created binds ownership, so it must be true ONLY for a
-        # genuinely new record — never a collapse, or revert would retire a bystander.
+        # genuinely new record — never a collapse, or revert would remove a bystander.
         # Mirror remember's exact-content validation and identity before minting
         # the pending winner. Both paths share one global safety ceiling.
         from daecore.memory.records.contracts import memory_id
@@ -547,7 +551,7 @@ def merge_memories(
     # new_content collapsing onto one of the targets and (b) fresh mint vs collapse
     # onto a pre-existing record. winner_created binds replacement ownership,
     # so it must be true ONLY for a genuinely new record — never a collapse, or a
-    # revert would retire a bystander. Both paths share the exact-content
+    # revert would remove a bystander. Both paths share the exact-content
     # validation and identity contract.
     from daecore.memory.records.contracts import memory_id
     from daecore.memory.records.schema import validate_memory_content
@@ -630,29 +634,28 @@ def revert_correction(
         "result was lost, inspect a target's retained history for it."
     ))],
     model: Model,
-    reason: Annotated[str | None, Field(description='Optional note on why the correction is undone.')] = None,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
     """Undo a mistaken supersede or merge, restoring what it retired.
 
     Use for an accidental correction. A genuine later policy change, including
     returning to old wording, needs a new supersede. Undo restores every target
-    of a merge. A created replacement is retired; a reopened older replacement
+    of a merge. A created replacement is removed; a reopened older replacement
     returns to its prior retirement; a reused current replacement stays current.
     Only the selected correction's citations, provenance and attention effects
     are undone. Independent later work and actual delivery history are preserved.
 
     Later corrections, authored edits, citations or written references that rely
-    on a replacement being retired block undo as `correction_has_dependents`.
+    on a replacement being removed or made noncurrent block undo.
     Read or delivery alone does not. A complete check covers retained memory,
     note history and indexed sources; incomplete or busy evidence refuses with
     `correction_isolation_unavailable` and a repair or retry action. There is no
     expiry time. It cannot undo erasure, remove a note, or undo another undo.
 
-    Returns `outcome` `reverted`, the `restored` targets, the `retired`
-    replacement if there was one, `citations_removed`, and bounded `referrers`
-    of a retired replacement. Reverting an
-    already reverted correction is refused, except that an identical retry
+    Returns `outcome` `reverted`, the `restored` targets, `removed_count`, any
+    retained replacement returned to its prior retirement, and `citations_removed`.
+    Removed instances cannot be inspected or revived by an old backup or transfer.
+    Reverting an already reverted correction is refused, except that an identical retry
     within an hour replays the committed result (`retry.replayed`); errors
     and refusals say whether to retry or what to fix.
     """
@@ -698,8 +701,9 @@ def revert_correction(
             runtime=client,
             session=agent_session,
             model=model,
-            reason=reason,
         )
+    except CancellationRecoveryPending:
+        raise
     except CorrectionDependencyError as exc:
         return _failed(packet, exc.code, str(exc), refused=True)
     except (CitationError, MemoryWriteTimeError, CorrectionIsolationError) as exc:
@@ -712,6 +716,7 @@ def revert_correction(
     restored_ids = result.get('target_ids') or [result['target_id']]
     return _finish(packet, outcome='reverted', restored=list(restored_ids),
                    memory_revisions=result['memory_revisions'],
+                   removed_count=result['removed_count'],
                    retired=[result['winner_id']] if result.get('replacement_retired') else [],
                    citations_removed=list(result.get('citations_removed') or []))
 

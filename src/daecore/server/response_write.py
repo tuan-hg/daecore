@@ -209,13 +209,29 @@ class _WrittenStdout:
         self.stream, self.requests = stream, requests
         self.completions = completions
         self.line = None
+        self.publication_lease = None
+
+    def close(self):
+        if self.publication_lease is not None:
+            self.publication_lease.release()
+            self.publication_lease = None
 
     async def write(self, line):
+        from daecore.server.publication import handoff_bytes
+
         self.line = None
-        if await self.stream.write(line) != len(line):
-            raise OSError("incomplete MCP stdout write")
+        if self.publication_lease is not None:
+            raise RuntimeError('a content publication must flush before the next write')
+        checked, self.publication_lease = await handoff_bytes(line.encode('utf-8'))
+        publication = checked.decode('utf-8')
+        try:
+            if await self.stream.write(publication) != len(publication):
+                raise OSError("incomplete MCP stdout write")
+        except BaseException:
+            self.close()
+            raise
         if self.requests.pending:
-            encoded = line.encode("utf-8")
+            encoded = checked
             if len(encoded) <= _MAX_WIRE_BYTES:
                 self.line = encoded
             else:
@@ -225,7 +241,10 @@ class _WrittenStdout:
         return len(line)
 
     async def flush(self):
-        await self.stream.flush()
+        try:
+            await self.stream.flush()
+        finally:
+            self.close()
         line, self.line = self.line, None
         if line is None:
             return
@@ -257,19 +276,23 @@ async def serve_stdio(server, *, stdin=None, stdout=None):
     )
 
     restore = None
+    written_stdout = None
     requests = _StdioRequests(None)
     try:
         if stdout is None:
             buffer, restore = _claim_fd(1, sys.stdout, "wb", _open_stdout_diversion)
             stdout = anyio.wrap_file(_UnownedTextWrapper(buffer, encoding="utf-8"))
         async with anyio.create_task_group() as completions:
+            written_stdout = _WrittenStdout(stdout, requests, completions)
             async with stdio_server(
-                stdin=stdin, stdout=_WrittenStdout(stdout, requests, completions)
+                stdin=stdin, stdout=written_stdout,
             ) as (reader, writer):
                 requests.stream = reader
                 lowlevel = server._lowlevel_server
                 await lowlevel.run(requests, writer, lowlevel.create_initialization_options())
     finally:
+        if written_stdout is not None:
+            written_stdout.close()
         requests.close()
         if restore is not None:
             try:

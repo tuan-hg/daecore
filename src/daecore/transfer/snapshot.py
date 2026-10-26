@@ -414,6 +414,36 @@ def _refuse_unapplied_erasure(config: Any, store: Any) -> None:
         )
 
 
+def _complete_source_cancellations(config, master_key):
+    """Finish admitted cancellations through normal active-store admission.
+
+    Recovery-only homes may still export already-converged state. They cannot
+    export an unresolved cancellation or silently authorize active writes.
+    Scheduled privacy forgetting retains its separate wait/undo boundary.
+    """
+    from contextlib import closing
+
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority, daecore_home_for
+    from daecore.memory.forget import erasure_convergence_required
+    from daecore.memory.store import MemoryStore, StoreNotProvisionedError
+    from daecore.storage.database import StoreFsUnsafeError
+
+    with ErasureAuthority.open(daecore_home_for(config), master_key=master_key, read_only=True) as authority:
+        if not authority.exclusions().cancellations:
+            return
+    try:
+        with closing(MemoryStore(config, create=False, recovery_ro=True)) as observed:
+            if not erasure_convergence_required(config, store=observed):
+                return
+        with closing(MemoryStore(config, create=False)) as recovered:
+            _refuse_unapplied_erasure(config, recovered)
+    except (StoreFsUnsafeError, StoreNotProvisionedError) as exc:
+        raise TransferRefusal('source_erasure_pending',
+                              'the source has unfinished cancellation recovery and cannot be opened actively; '
+                              'restore it to a supported local home and complete recovery before exporting',
+                              repair=REPAIR_DOCTOR) from exc
+
+
 def capture_source_snapshot(
     config: Any,
     *,
@@ -447,6 +477,7 @@ def capture_source_snapshot(
         ) from exc
 
     _refuse_scheduled_erasure(config)
+    _complete_source_cancellations(config, master_key)
     staging_path = Path(staging_path)
     if file_probe.path_exists(staging_path):
         raise TransferRefusal(
@@ -537,6 +568,7 @@ def capture_source_snapshot(
                 'events': counts['events'],
                 'exclusion_families': len(validator.exclusion_families),
                 'exclusion_markers': len(validator.exclusion_proofs),
+                'cancellations': len(validator.cancellations),
             },
             chunks=tuple(chunks),
             payload_sha256=payload_hash.hexdigest(),

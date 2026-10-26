@@ -19,7 +19,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any, TypeVar
 
@@ -108,11 +108,21 @@ def mcp_tool_guard(
             outcome = 'completed'
             try:
                 def execute():
-                    if mutating:
-                        from daecore.server.mutations import run_memory_mutation
+                    from daecore.memory.publication import current_stamp, preparation_scope
 
-                        return run_memory_mutation(fn, args, kwargs, tool_name=tool_name, ctx=ctx)
-                    return fn(*args, **kwargs)
+                    serving = get_context()
+                    publication = (preparation_scope(serving.config(), serving.memory_store(prepare=False))
+                                   if tool_name != 'health' else nullcontext())
+                    with publication:
+                        if mutating:
+                            from daecore.server.mutations import run_memory_mutation
+
+                            result = run_memory_mutation(fn, args, kwargs, tool_name=tool_name, ctx=ctx)
+                        else:
+                            result = fn(*args, **kwargs)
+                        if isinstance(result, PendingToolResult):
+                            result.publication_stamp = current_stamp()
+                        return result
 
                 result = run_mcp_tool(
                     tool_name,

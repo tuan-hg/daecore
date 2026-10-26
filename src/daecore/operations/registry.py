@@ -449,7 +449,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     "search": _READ,
     # Live canonical-store writers.
     "remember": _STORE_WRITE,
-    "memory revert": _STORE_WRITE,
+    "memory revert": {**_STORE_WRITE, "recovery": RecoveryKind.CHECKPOINT_RESUME, "recovery_owner": "memory.forget"},
     # Final erasure. Scheduling resolves the approved impact (a store read) and
     # writes encrypted request state; undo mutates only that authority.
     # Neither deletes anything — canonical deletion belongs exclusively to
@@ -741,6 +741,8 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             initiator=Initiator.MCP,
             claims=claims,
             safe=safe,
+            recovery=RecoveryKind.CHECKPOINT_RESUME if name == 'revert_correction' else RecoveryKind.NONE,
+            recovery_owner='memory.forget' if name == 'revert_correction' else None,
             idempotency=(
                 Idempotency.READ_ONLY
                 if name in {"health", "inspect", "browse", "explore_link", "fetch_stats"}

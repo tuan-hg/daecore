@@ -430,21 +430,19 @@ def _dispatch_autonomous_forget_sweep(serving, config) -> None:
     """Converge due erasure before the current MCP tool may read content."""
     from daecore.memory.forget import (
         due_forget_mutation_unit,
-        forget_watermark,
-        maybe_sweep_due,
+        ensure_erasure_ready,
+        erasure_convergence_required,
     )
 
-    if not forget_watermark(config):
+    store = serving.memory_store(prepare=False)
+    if not erasure_convergence_required(config, store=store):
         return
     with due_forget_mutation_unit() as admitted:
         if not admitted:
             raise RuntimeError(
                 'permanent erasure cannot converge while content mutation is paused'
             )
-        swept = maybe_sweep_due(
-            config,
-            store_factory=serving.memory_store,
-        )
+        swept = ensure_erasure_ready(config, store=store)
     if swept:
         serving.notify_projection()
 

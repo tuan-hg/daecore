@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import shutil
 from contextlib import contextmanager
-from types import SimpleNamespace
 
 import pytest
 
@@ -38,24 +37,32 @@ def _project_with(monkeypatch, tmp_path, rebuild=None, *, workspaces: bool = Tru
     registry = Registry(workspaces=(
         WorkspaceEntry(workspace_id="ws-restore", display_name="restore", root_path=str(root)),
     ) if workspaces else ())
+    from tests._authority_fixtures import docs_source_stanza, write_stanzas
+
+    write_stanzas({'ws-restore': docs_source_stanza('ws-restore')} if workspaces else {})
     monkeypatch.setattr("daecore.workspace.registry.load_registry", lambda: registry)
 
-    def rebuild_index(config, observed, *, cold, persist_workspace_availability):
+    def rebuild_index(config, observed, *, cold, persist_workspace_availability, checked_sources):
         assert observed is registry
         assert cold is True and persist_workspace_availability is False
+        checked_sources.validate(registry)
         return {"chunk_count": rebuild(config) if rebuild is not None else 0}
 
     monkeypatch.setattr("daecore.retrieval.rebuild.rebuild_index", rebuild_index)
 
 
 def _config(home):
-    from daecore.config import ResourcesConfig
+    from daecore.config import Config
+    from daecore.storage.index.model_policy import DEFAULT_EMBED_MODEL, DEFAULT_RERANKER_MODEL
 
-    return SimpleNamespace(
+    return Config(
+        config_path=None,
         repo_root=home / "workspace",
         memory_root=home / "memory",
         index_path=home / "index.db",
-        resources=ResourcesConfig(),
+        embedder_model=DEFAULT_EMBED_MODEL,
+        reranker_model=DEFAULT_RERANKER_MODEL,
+        sources=(),
     )
 
 

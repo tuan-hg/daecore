@@ -38,8 +38,11 @@ class ForgetPlan:
     shared_origin_count: int | None
     quarantined_count: int = 0
     unattributable_held_count: int = 0
+    exclusion_generation: int = 0
 
     def __post_init__(self):
+        if type(self.exclusion_generation) is not int or self.exclusion_generation < 0:
+            raise ValueError('forget plan exclusion generation is invalid')
         if len(self.record_ids) != len(self.incarnation_ids) or len(set(self.record_ids)) != len(self.record_ids):
             raise ValueError('forget plan identities and incarnations differ or repeat')
         if not 0 < self.direct_match_count <= self.record_count:

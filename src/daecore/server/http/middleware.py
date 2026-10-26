@@ -178,8 +178,7 @@ class RequestSpanASGI:
             if registry is not None:
                 registry.end_request()
 
-        async def _send(message):
-            nonlocal response_status, content_type
+        async def _transport_send(message):
             if 'frozen' in span:
                 if written is not None:
                     written.close()
@@ -189,6 +188,9 @@ class RequestSpanASGI:
                 elif message.get('type') == 'http.response.start':
                     span['frozen'].admit('health')
             await send(message)
+
+        async def _observe_send(message):
+            nonlocal response_status, content_type
             if written is not None:
                 if message.get('type') == 'http.response.start':
                     response_status = message['status']
@@ -202,6 +204,17 @@ class RequestSpanASGI:
                 if written is not None:
                     await written.finish(content_type=content_type, status=response_status)
                 _end_span()
+
+        from daecore.server.publication import ASGIContentHandoff
+
+        publication = ASGIContentHandoff(_transport_send, _observe_send, retrieval=scope.get('path') == '/retrieval')
+
+        async def _send(message):
+            if scope.get('path') in (MCP_ROUTE, '/retrieval'):
+                await publication.forward(message)
+            else:
+                await _transport_send(message)
+                await _observe_send(message)
 
         try:
             await self._app(scope, receive, _send)

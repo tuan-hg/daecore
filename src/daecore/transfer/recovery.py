@@ -358,6 +358,7 @@ class _TransferPublicationRecoveryAdapter:
     def apply(config, plan, *, operation_context, recovery_fence=None) -> None:
         del recovery_fence
         from daecore.memory.canonical.access_lock import store_access
+        from daecore.memory.publication import exclusive_publication
         from daecore.operations.contract import Authority, Effect
         from daecore.operations.errors import OperationAuthorityError
         from daecore.operations.recovery_contracts import OperationRecoveryError
@@ -375,6 +376,7 @@ class _TransferPublicationRecoveryAdapter:
                     from daecore.time_utils import parse_time
                     from daecore.transfer.publication import (
                         complete_publication,
+                        plan_publication,
                         prepare_publication,
                         recover_admitted_authority,
                         validate_publication_source,
@@ -384,7 +386,7 @@ class _TransferPublicationRecoveryAdapter:
                     operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
                     operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
                     master_key = bytes(resolve_master(config=config, home=home).key)
-                    with (store_access(home, operation='memory receive forward recovery'),
+                    with (exclusive_publication(), store_access(home, operation='memory receive forward recovery'),
                           ROLLBACK_FAMILY.read(home, plan.request.journal_id),
                           ReceiveRequestState.open(home, derive_transfer_key(master_key), manifest['request_id']) as state):
                         admission = state.authority_admission()
@@ -395,13 +397,15 @@ class _TransferPublicationRecoveryAdapter:
                         # exclusion authority and the maintenance fence intact.
                         restore_publication_targets(rollback_dir, journal_id=plan.request.journal_id)
                         recover_admitted_authority(home=home, master_key=master_key, admission=admission)
-                        prepared = prepare_publication(config, home=home, state=state, master_key=master_key,
-                                                       source=source, at=parse_time(admission['arrival_at']))
-                        complete_publication(
-                            config, home=home, state=state, master_key=master_key,
-                            journal_id=plan.request.journal_id, operation_id=admission['operation_id'],
-                            prepared=prepared, report=lambda *_: None,
-                        )
+                        publication_plan = plan_publication(config, home=home, state=state, master_key=master_key,
+                                                            source=source, at=parse_time(admission['arrival_at']))
+                        with prepare_publication(config, home=home, state=state, master_key=master_key,
+                                                  plan=publication_plan) as prepared:
+                            complete_publication(
+                                config, home=home, state=state, master_key=master_key,
+                                journal_id=plan.request.journal_id, operation_id=admission['operation_id'],
+                                prepared=prepared, report=lambda *_: None,
+                            )
                 return
             operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
             operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)

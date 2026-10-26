@@ -18,6 +18,31 @@ class MemoryStoreWriteError(RuntimeError):
     """The canonical memory store could not confirm persistence."""
 
 
+class MemoryRecoveryRequired(MemoryStoreWriteError):
+    """This ordinary write was refused before an unfinished exclusion could race it."""
+
+    code = 'memory_recovery_required'
+    retryable = True
+
+    def __init__(self):
+        super().__init__('Memory exclusion recovery is required before another write; this attempt changed no memory.')
+
+
+class CancellationRecoveryPending(MemoryStoreWriteError):
+    """A durable cancellation decision must finish before ordinary work resumes."""
+
+    code = 'correction_recovery_pending'
+    retryable = True
+
+    def __init__(self, correction_id: str, generation: int):
+        super().__init__(
+            'The correction cancellation was accepted and must finish recovery. '
+            'Retry the identical call; a different correction cannot bypass the pending decision.'
+        )
+        self.correction_id = correction_id
+        self.generation = generation
+
+
 class MemoryWriteTimeError(ValueError):
     """A local change would precede the retained state it changes."""
 
@@ -94,12 +119,14 @@ class MemoryStoreLockError(OSError):
 
 
 __all__ = [
+    "CancellationRecoveryPending",
     "DEFAULT_LOCK_RETRY_INTERVAL_SECONDS",
     "DEFAULT_LOCK_TIMEOUT_SECONDS",
     "MAX_PROJECTION_ATTEMPTS",
     "MemoryStoreIntegrityError",
     "MemoryStoreReadError",
     "MemoryQueryChanged",
+    "MemoryRecoveryRequired",
     "MemoryRetiredError",
     "MemoryStoreLockError",
     "MemoryStoreLockTimeout",

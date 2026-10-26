@@ -61,6 +61,7 @@ def document_for_file(
         input_sha256=input_sha256,
         outline=outline,
         extraction=extraction,
+        record_units=tuple(chunk['content'] for chunk in outcome.chunks) if outline is None else None,
     )
 
 

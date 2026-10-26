@@ -536,13 +536,13 @@ def test_canceling_a_created_replacement_removes_its_owned_citation_effects(stor
         expected_revisions=reviewed_revisions(store, target.id, winner=winner, winner_created=True),
     )
 
-    edge = store.get(winner.id).citations[0]['edge_id']
+    assert store.get(winner.id).citations
     reverted = revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=2))
 
-    retired = store.get(winner.id)
-    assert reverted['replacement_retired'] is True and reverted['citations_removed'] == [edge]
-    assert not retired.is_current and _targets(retired) == []
-    assert [e.metadata['operation'] for e in _citation_events(store, winner.id)] == ['correction', 'revert']
+    assert reverted['removed_count'] == 1 and reverted['citations_removed'] == []
+    assert store.get(winner.id) is None
+    assert _citation_events(store, winner.id) == []
+    assert store.get(b.id).is_current
 
 
 def test_a_merge_cites_its_winner_and_its_reason_and_revert_spares_a_bystander(store) -> None:

@@ -212,6 +212,10 @@ class MemoryStore:
         self._lock_handle = None
         # Home for the installation-wide access lease (see access_lock).
         self._access_home = location.home
+        self.authority_config = config
+        # Explicit-key staged/test stores already belong to their recovery
+        # owner. Ordinary active facades must also gate each warm writer.
+        self._check_exclusions_on_write = not recovery_ro and not injected_encryption_key
         # Correction isolation also covers the installation's retained source
         # snapshot. Minimal memory-only configs still check the fixed location.
         self.correction_index_path = Path(getattr(config, 'index_path', location.home / 'index.db'))
@@ -246,10 +250,6 @@ class MemoryStore:
     def _converge_erasure_before_use(self, config) -> None:
         """Apply durable erasure state before this live store escapes."""
 
-        from daecore.memory.canonical.erasure_ledger import erasure_ledger_path
-
-        if not file_probe.path_exists(erasure_ledger_path(self._access_home)):
-            return
         from daecore.memory.forget import (
             due_forget_mutation_unit,
             ensure_erasure_ready,
@@ -349,8 +349,8 @@ class MemoryStore:
     def _locked(self, *, timeout_seconds: float | None = None):
         """Serialize this canonical mutation against writers and replacers.
 
-        Two authorities, always in this order. The installation-wide access
-        lease comes first: it lives at the home root, outside the store
+        Publication admission comes before the installation-wide access
+        lease, which lives at the home root, outside the store
         directory a restore/import replaces, and is what makes a write either
         complete before the replacement starts or refuse outright instead of
         landing in a window where nothing preserves it. The store lock then
@@ -363,8 +363,12 @@ class MemoryStore:
             return None if deadline is None else max(0.0, deadline - time.monotonic())
 
         from daecore.memory.canonical.access_lock import store_access
+        from daecore.memory.publication import mutation_publication
 
-        with store_access(
+        publication = (mutation_publication(self.authority_config, self._backend,
+                                            timeout_seconds=self.lock_timeout_seconds if deadline is None else remaining())
+                       if self._check_exclusions_on_write else nullcontext())
+        with publication, store_access(
             self._access_home,
             operation='memory write',
             timeout_seconds=self.lock_timeout_seconds if deadline is None else remaining(),

@@ -74,7 +74,7 @@ def _mark(home, *targets: ErasureTarget) -> int:
 
 
 def test_absent_ledger_is_empty_only_at_generation_zero(tmp_path):
-    assert ERASURE_LEDGER_SCHEMA_VERSION == 6
+    assert ERASURE_LEDGER_SCHEMA_VERSION == 7
     home = tmp_path / 'home'
     home.mkdir()
     snapshot = erasure_admission(home, generation_floor=0, master_key=_MASTER)

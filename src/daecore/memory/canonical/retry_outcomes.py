@@ -28,7 +28,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 
 from daecore._exclusive_lock import LockHeldError, acquire_lease
-from daecore.memory.canonical.errors import MemoryStoreLockError
+from daecore.memory.canonical.errors import CancellationRecoveryPending, MemoryStoreLockError
 from daecore.memory.canonical.reference_cleanup import (
     durable_event_references,
     durable_record_references,
@@ -109,16 +109,38 @@ def current_invocation(backend=None):
     return invocation if invocation is not None and (backend is None or invocation.backend is backend) else None
 
 
+class _MutationWrite:
+    """One writer view, with changes declared before their rows are inserted."""
+
+    def __init__(self, connection, invocation):
+        self.connection = connection
+        self.invocation = invocation
+        self._changes = None
+
+    def set_changes(self, records, events):
+        if self._changes is not None:
+            raise RuntimeError('one mutation batch declares its changes once')
+        if self.invocation is not None:
+            self.invocation.attribute_events(events)
+        self._changes = records, events
+
+    def finish(self):
+        if self._changes is None:
+            raise RuntimeError('a mutation writer must declare its changed records and events')
+        if self.invocation is not None:
+            self.invocation.bind_changes(*self._changes)
+
+
 @contextmanager
-def mutation_transaction(backend, records, events, *, expected_revisions=None):
-    """The three memory-write owners join the admitted invocation transaction."""
+def mutation_writer(backend, *, expected_revisions=None):
+    """Own the writer snapshot before a compound operation prepares its changes."""
     invocation = current_invocation(backend)
     if invocation is not None:
         invocation.begin_write(expected_revisions=expected_revisions)
         try:
-            invocation.attribute_events(events)
-            yield invocation.connection
-            invocation.bind_changes(records, events)
+            writer = _MutationWrite(invocation.connection, invocation)
+            yield writer
+            writer.finish()
         except BaseException:
             invocation.failed = True
             raise
@@ -129,11 +151,79 @@ def mutation_transaction(backend, records, events, *, expected_revisions=None):
         from daecore.memory.canonical._revisions import require_revisions
 
         require_revisions(connection, expected_revisions)
-        yield connection
+        writer = _MutationWrite(connection, None)
+        yield writer
+        writer.finish()
         connection.commit()
     except BaseException:
         connection.rollback()
         raise
+
+
+@contextmanager
+def mutation_transaction(backend, records, events, *, expected_revisions=None):
+    """Ordinary mutations retain the same transaction and attribution boundary."""
+    with mutation_writer(backend, expected_revisions=expected_revisions) as writer:
+        writer.set_changes(records, events)
+        yield writer.connection
+
+
+def _recover_cancellation_audit(backend, connection, decision, audit):
+    """Complete an interrupted retry receipt in the same recovered canonical write.
+
+    The permanent intent can outlive the bounded request slot. An expired or
+    absent slot is not recreated, and an already committed outcome is retained.
+    """
+    if audit.retry_digest is None:
+        return
+    row = connection.execute(
+        'SELECT operation,created_ms,outcome FROM mutation_invocations WHERE request_digest=?',
+        (audit.retry_digest,),
+    ).fetchone()
+    if (row is None or row['operation'] != 'revert_correction' or row['outcome'] is not None
+            or _now_ms() - int(row['created_ms']) >= RETRY_WINDOW_MS):
+        return
+    from daecore.memory.canonical._revisions import receipt_revisions
+    from daecore.memory.consent import imported_record_is_eligible
+    from daecore.memory.records.correction_occurrences import WinnerDisposition
+
+    refs, retained, restored, retired, positions = decision.reference_map, [], [], [], {}
+    available = True
+    for part in decision.participants:
+        if part.role == 'winner' and decision.winner_disposition is WinnerDisposition.CREATED:
+            continue
+        ref = refs[part.commitment]
+        record = backend.get_record(ref.record_id) if ref.record_id is not None else None
+        if record is None or record.incarnation_id != ref.incarnation_id or not imported_record_is_eligible(record):
+            available = False
+            break
+        retained.append(record)
+        if part.role == 'target':
+            restored.append(record.id)
+        elif decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED:
+            retired.append(record.id)
+        latest = backend.latest_transition_for_record(record.id)
+        positions[record.id] = latest[0] if latest else 0
+    packet = {'tool': 'revert_correction', 'ok': True, 'outcome': 'reverted', 'duration_ms': 0.0,
+              'correction_id': decision.correction_id, 'restored': restored,
+              'removed_count': int(decision.winner_disposition is WinnerDisposition.CREATED),
+              'memory_revisions': receipt_revisions(connection, tuple(record.id for record in retained)),
+              '_correction_positions': positions, '_authoring_notices': []}
+    if retired:
+        packet['retired'] = retired
+    connection.execute('UPDATE mutation_invocations SET outcome=?,result_json=? WHERE request_digest=?',
+                       ('reverted', canonical_json(packet) if available else None, audit.retry_digest))
+    if available:
+        connection.executemany(
+            'INSERT INTO mutation_invocation_references(request_digest,record_id,incarnation_id,revision) VALUES (?,?,?,?)',
+            [(audit.retry_digest, record.id, record.incarnation_id, MutationInvocation._revision(record))
+             for record in retained],
+        )
+
+
+def recover_cancellation_outcome(backend, connection, decision):
+    for audit in decision.audits:
+        _recover_cancellation_audit(backend, connection, decision, audit)
 
 
 class MutationInvocation:
@@ -171,6 +261,9 @@ class MutationInvocation:
         self._expected_absent: frozenset[str] = frozenset()
         self._checked_revisions: dict[str, str] = {}
         self.started = self.finished = self.failed = False
+        self._pending_cancellation = None
+        self._complete_cancellation = None
+        self.cancellation_completion_pending = False
         self._resources = ExitStack()
 
     def __enter__(self):
@@ -196,10 +289,31 @@ class MutationInvocation:
 
     def __exit__(self, *exception):
         try:
-            if not self.finished and self.connection is not None:
-                self.connection.rollback()
-        finally:
-            self._resources.close()
+            try:
+                if not self.finished and self.connection is not None:
+                    self.connection.rollback()
+            finally:
+                self._resources.close()
+        except Exception as cleanup:
+            if self._pending_cancellation is not None and not self.finished:
+                raise self._pending_cancellation from cleanup
+            raise
+        if self._pending_cancellation is not None and not self.finished:
+            # Every ordinary failure after intent discloses accepted recovery,
+            # including an expired receipt window or renderer refusal.
+            kind, error = exception[:2]
+            if kind is None:
+                raise self._pending_cancellation
+            if issubclass(kind, Exception):
+                raise self._pending_cancellation from error
+
+    def retain_cancellation(self, correction_id, generation, complete):
+        """Pair a sealed cross-store intent with this invocation's actual commit."""
+        if (current_invocation() is not self or self.finished or self.failed or self.replay is not None
+                or self._pending_cancellation is not None or not callable(complete)):
+            raise RuntimeError('cancellation intent requires one active unfinished invocation')
+        self._pending_cancellation = CancellationRecoveryPending(correction_id, generation)
+        self._complete_cancellation = complete
 
     def on_rollback(self, callback):
         """Discard caller-owned temporary state unless this invocation commits."""
@@ -431,3 +545,10 @@ class MutationInvocation:
             self.availability = 'unavailable'
         self.connection.commit()
         self.finished = True
+        if self._complete_cancellation is not None:
+            try:
+                self._complete_cancellation()
+            except Exception:  # noqa: BLE001 - warm admission retries post-commit authority bookkeeping
+                # The canonical action and receipt are already committed.
+                # Warm admission will retry this authority bookkeeping.
+                self.cancellation_completion_pending = True

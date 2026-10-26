@@ -554,7 +554,15 @@ class CanonicalCheckpointEngine:
         checkpoint_id: str | None = None,
         created_at: datetime | None = None,
     ) -> CheckpointResult | None:
+        from daecore.memory.publication import checked_handoff, exclusion_generation
         from daecore.testing.crashpoints import crashpoint
+
+        def current_content():
+            try:
+                for project in source.projects:
+                    exclusion_generation(self.home, project.erasure_generation_floor, master_key=self.master_key)
+            except RuntimeError as exc:
+                raise CheckpointError('memory exclusion state changed; create a new checkpoint from current state') from exc
 
         target_parent = target.parent
         target_parent.mkdir(parents=True, exist_ok=True)
@@ -603,7 +611,7 @@ class CanonicalCheckpointEngine:
                 # published. Dying here must leave the previous ring intact and the
                 # stage reclaimable, never a half-visible checkpoint.
                 crashpoint('checkpoint-verified-pre-publish')
-                with self._home_lease():
+                with checked_handoff(current_content), self._home_lease():
                     # Another creator may have finished while this private copy
                     # was checked. Never publish an older managed snapshot over it.
                     if trigger is CheckpointTrigger.MANAGED and not self._managed_due(

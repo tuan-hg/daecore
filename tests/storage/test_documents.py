@@ -45,6 +45,7 @@ def _document(
         corpus_state=state,
         input_sha256=hashlib.sha256(raw).hexdigest(),
         outline=outline_document(text, markdown=markdown) if text is not None else None,
+        record_units=('record bytes',) if text is None else None,
     )
 
 

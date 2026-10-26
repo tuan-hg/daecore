@@ -144,6 +144,7 @@ def _require_exact_publication(snapshot: Any, summary: Any) -> dict[str, int]:
         summary.withheld_record_bitmap,
         withheld,
     )
+    expected_counts['events'] += summary.receipt.publication_identity['cancellation_recovery']['events']
     if not (
         published_counts == expected_counts
         and summary.receipt.publication_identity['record_ids_sha256']
@@ -274,19 +275,17 @@ def _send_snapshot(
         _stream_chunks(tls, request, manifest, snapshot, resume_from, report,
                        before_send=erasure_unchanged)
         timings['stream'] = _elapsed(first_frame)
-        refuse_erasure_after_snapshot(
-            config,
-            snapshot,
-            master_key=master_key,
-        )
-        write_frame(
-            tls, 'complete', request.request_id,
-            chunk_count=manifest.chunk_count,
-            total_bytes=manifest.total_bytes,
-            payload_sha256=manifest.payload_sha256,
-            manifest_digest=str(session['manifest_digest']),
-            deadline=io_deadline(tls, request.expires_at),
-        )
+        from daecore.memory.publication import checked_handoff
+
+        with checked_handoff(lambda: refuse_erasure_after_snapshot(config, snapshot, master_key=master_key)):
+            write_frame(
+                tls, 'complete', request.request_id,
+                chunk_count=manifest.chunk_count,
+                total_bytes=manifest.total_bytes,
+                payload_sha256=manifest.payload_sha256,
+                manifest_digest=str(session['manifest_digest']),
+                deadline=io_deadline(tls, request.expires_at),
+            )
         report('complete', 'waiting for the destination to publish and verify')
         # Once the destination has the complete payload, publication is an
         # offline operation. The invitation expiry no longer cancels it.
@@ -436,6 +435,8 @@ def _stream_chunks(
     *,
     before_send: Callable[[], None],
 ) -> None:
+    from daecore.memory.publication import checked_handoff
+
     total = manifest.chunk_count
     in_flight: list[int] = []
     next_index = resume_from
@@ -446,8 +447,8 @@ def _stream_chunks(
             index, body = next(chunk_source)
             if index != next_index:
                 raise TransferRefusal('payload_invalid', 'staged chunks are not contiguous')
-            before_send()
-            write_chunk(tls, request.request_id, index, body, deadline=io_deadline(tls, request.expires_at))
+            with checked_handoff(before_send):
+                write_chunk(tls, request.request_id, index, body, deadline=io_deadline(tls, request.expires_at))
             in_flight.append(index)
             next_index += 1
             sent += 1

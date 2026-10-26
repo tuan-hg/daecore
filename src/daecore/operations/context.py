@@ -37,6 +37,7 @@ class OperationContext:
     _preparing_checkpoint: bool = field(default=False, init=False, repr=False)
     deadline_monotonic: float | None = None
     cli_exit_code: int | None = None
+    _content_commit: tuple[str, int, int] | None = field(default=None, init=False, repr=False)
     _capability: object = field(default_factory=object, repr=False)
     _nonce: str = field(default_factory=lambda: secrets.token_hex(16), repr=False)
     _lease: OperationAdmissionLease | None = field(default=None, repr=False)
@@ -55,6 +56,17 @@ class OperationContext:
 
     def __reduce__(self):
         raise TypeError("operation contexts are process-local and cannot be serialized")
+
+    @property
+    def content_commit(self):
+        """The last content-generation commit this operation actually completed."""
+        return self._content_commit
+
+    def note_content_commit(self, home: str, generation: int):
+        # This is post-commit result bookkeeping, never admission authority.
+        # Publication snapshots copy the marker before leaving preparation.
+        sequence = self._content_commit[2] + 1 if self._content_commit is not None else 1
+        self._content_commit = home, generation, sequence
 
     @property
     def active(self) -> bool:

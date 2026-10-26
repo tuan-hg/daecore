@@ -95,6 +95,7 @@ DOCUMENT_DDL = (
     corpus_state TEXT NOT NULL CHECK (corpus_state IN ('live', 'sealed')),
     {_digest_ddl('input_sha256_bytes')},
     {_digest_ddl('text_sha256_bytes', nullable=True)},
+    {_digest_ddl('record_units_ref_bytes', nullable=True)},
     text_length INTEGER CHECK (text_length IS NULL OR text_length >= 0),
     declared_name TEXT CHECK (declared_name IS NULL OR length(declared_name) > 0),
     extraction_json TEXT CHECK (extraction_json IS NULL OR (
@@ -105,6 +106,7 @@ DOCUMENT_DDL = (
         AND format = 'markdown' AND origin = 'corpus'
     )),
     CHECK ((format = 'records') = (text_sha256_bytes IS NULL)),
+    CHECK ((format = 'records') = (record_units_ref_bytes IS NOT NULL)),
     CHECK ((text_sha256_bytes IS NULL) = (text_length IS NULL)),
     CHECK (format = 'markdown' OR declared_name IS NULL),
     CHECK ((declared_name IS NULL) = (declared_name_key IS NULL)),
@@ -584,48 +586,18 @@ def read_document_text(conn, doc_id: str) -> str | None:
 
 
 def _record_document_texts(conn, document: StoredDocument) -> Iterator[tuple[str, str, str]]:
-    """Exact retained parser units for a record file, including overflow parents.
-
-    Return identity, text digest and text. Child passages cannot prove that a
-    written reference did not cross a split boundary. Missing parents or partial
-    passage groups therefore refuse this complete read instead of skipping text.
-    The caller may hold a larger snapshot; payload protection spans iteration.
-    """
+    """Read complete parser units, never infer missing text from search fragments."""
+    from daecore.documents.record_units import decode_record_units, record_dependency_texts
     from daecore.storage.index.payloads import read_text_payloads
 
     if document.format != 'records':
         raise ValueError('record text requires a records document')
     with _one_snapshot(conn, protect_payloads=True):
-        rows = conn.execute(
-            'SELECT parent_id, passage_count, passage_ordinal, parent_content_hash_bytes, '
-            'passage_content_hash_bytes, content_ref_bytes FROM chunks '
-            'WHERE memory_id IS NULL AND workspace_id = ? AND source_path = ? '
-            'ORDER BY parent_id, passage_ordinal', (document.workspace_id, document.source_path),
-        )
-        found = False
-        for identity, grouped in groupby(rows, key=lambda row: row[0]):
-            found = True
-            children = list(grouped)
-            first, count = children[0], children[0][1]
-            if (len(children) != count or [row[2] for row in children] != list(range(count))
-                    or any(row[1] != count or row[3] != first[3] for row in children)):
-                raise ValueError('a retained record has incomplete passage geometry')
-            if count == 1:
-                if first[3] != first[4]:
-                    raise ValueError('a retained record does not contain its whole parser unit')
-                reference = bytes(first[5])
-            else:
-                parent = conn.execute(
-                    'SELECT content_ref_bytes, passage_content_hash_bytes FROM chunk_parents '
-                    'WHERE id = ? AND workspace_id = ? AND source_path = ? AND memory_id IS NULL',
-                    (identity, document.workspace_id, document.source_path),
-                ).fetchone()
-                if parent is None or parent[1] != first[3]:
-                    raise ValueError('a split record has no matching retained parent')
-                reference = bytes(parent[0])
-            yield str(identity), reference.hex(), read_text_payloads(conn, [reference])[0]
-        if not found:
-            raise ValueError('a record document has no retained passages')
+        row = conn.execute('SELECT record_units_ref_bytes FROM documents WHERE id=?', (document.id,)).fetchone()
+        if row is None or row[0] is None:
+            raise ValueError('a record document has no complete parser-unit text')
+        units = decode_record_units(read_text_payloads(conn, [bytes(row[0])])[0])
+        yield from record_dependency_texts(document.id, units)
 
 
 def retained_document_texts(conn) -> Iterator[tuple[str, str, StoredFormat, str, str]]:
@@ -682,7 +654,8 @@ def document_payload_membership(conn):
     anchors and links."""
     for row in conn.execute(
         'SELECT id, workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
-        'text_sha256_bytes, text_length, declared_name, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key, extraction_json '
+        'text_sha256_bytes, text_length, declared_name, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key, '
+        'extraction_json, record_units_ref_bytes '
         "FROM documents WHERE origin = 'corpus' ORDER BY id"
     ):
         doc_id = str(row[0])

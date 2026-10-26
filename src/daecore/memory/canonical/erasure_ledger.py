@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 from daecore import exception_text, file_probe
 from daecore.evidence_identity import EvidenceKind, require_canonical_kind
+from daecore.memory.records.cancellation import Cancellation
 from daecore.memory.records.exclusion_identity import (
     comparison_family_id,
     instance_commitment,
@@ -58,7 +59,7 @@ from daecore.time_utils import parse_time
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryRecord
 
-ERASURE_LEDGER_SCHEMA_VERSION = 6
+ERASURE_LEDGER_SCHEMA_VERSION = 7
 ERASURE_LEDGER_FILENAME = 'erasure.enc'
 ERASURE_GENERATION_FLOOR_META_KEY = 'erasure_generation_floor'
 ERASURE_REQUEST_ID_PATTERN = re.compile(r'fg_[0-9a-f]{32}')
@@ -156,7 +157,8 @@ CREATE TABLE erasure_markers (
         length(fingerprint) = 64
         AND fingerprint NOT GLOB '*[^0-9a-f]*'
     ),
-    comparison_family_id TEXT NOT NULL REFERENCES erasure_comparison_families(family_id),
+    comparison_family_id TEXT REFERENCES erasure_comparison_families(family_id),
+    origin TEXT NOT NULL DEFAULT 'forget' CHECK (origin IN ('forget', 'correction_cancel')),
     instance_commitment TEXT CHECK (instance_commitment IS NULL OR (
         length(instance_commitment) = 64 AND instance_commitment NOT GLOB '*[^0-9a-f]*'
     )),
@@ -164,11 +166,13 @@ CREATE TABLE erasure_markers (
         marker_kind IN ('incarnation', 'identity')
     ),
     generation   INTEGER NOT NULL CHECK (generation > 0),
-    committed_at TEXT NOT NULL,
+    committed_at TEXT,
     request_id   TEXT NOT NULL CHECK (
-        length(request_id) = 35
+        (origin = 'forget' AND committed_at IS NOT NULL AND comparison_family_id IS NOT NULL AND length(request_id) = 35
         AND substr(request_id, 1, 3) = 'fg_'
-        AND substr(request_id, 4) NOT GLOB '*[^0-9a-f]*'
+        AND substr(request_id, 4) NOT GLOB '*[^0-9a-f]*')
+        OR (origin = 'correction_cancel' AND committed_at IS NULL AND comparison_family_id IS NULL
+            AND marker_kind = 'incarnation' AND fingerprint = instance_commitment)
     )
 )
 """
@@ -179,6 +183,17 @@ CREATE TABLE erasure_comparison_families (
         length(family_id) = 64 AND family_id NOT GLOB '*[^0-9a-f]*'
     ),
     comparison_key BLOB NOT NULL CHECK (typeof(comparison_key) = 'blob' AND length(comparison_key) = 32)
+)
+"""
+
+_CANCELLATIONS_DDL = """
+CREATE TABLE correction_cancellations (
+    correction_id TEXT PRIMARY KEY,
+    commitment TEXT NOT NULL,
+    descriptor TEXT NOT NULL,
+    generation INTEGER NOT NULL CHECK (generation > 0),
+    updated_generation INTEGER NOT NULL CHECK (updated_generation >= generation),
+    completed_at TEXT
 )
 """
 
@@ -217,6 +232,7 @@ _TABLE_DDL = {
     'erasure_comparison_families': _FAMILIES_DDL,
     'erasure_markers': _MARKERS_DDL,
     'erasure_successions': _SUCCESSIONS_DDL,
+    'correction_cancellations': _CANCELLATIONS_DDL,
 }
 _INDEX_NAMES = frozenset(
     statement.split(' ON ', 1)[0].rsplit(' ', 1)[-1]
@@ -382,16 +398,22 @@ def _read_exclusions(conn) -> Exclusions:
     proofs = []
     for row in conn.execute(
         'SELECT m.fingerprint,m.comparison_family_id,m.marker_kind,m.request_id,m.committed_at,m.instance_commitment,'
-        'r.state,r.target_id,r.target_incarnation_id,r.dependencies FROM erasure_markers m '
+        'r.state,r.target_id,r.target_incarnation_id,r.dependencies,m.origin FROM erasure_markers m '
         'LEFT JOIN erasure_successions r ON r.fingerprint=m.fingerprint',
     ):
         endpoint = SuccessionEndpoint(row[6], row[7], row[8]) if row[6] not in {None, 'derived'} else None
         bindings = json.loads(row[9]) if row[9] is not None else []
         if not isinstance(bindings, list):
             raise ValueError('invalid exclusion dependency set')
-        proofs.append(ExclusionProof(str(row[0]), str(row[1]), str(row[2]), str(row[3]), str(row[4]),
-                                     endpoint, row[5], tuple(ExclusionBinding.from_dict(item) for item in bindings)))
-    return Exclusions(families, proofs)
+        proofs.append(ExclusionProof(str(row[0]), row[1], str(row[2]), str(row[3]), row[4],
+                                     endpoint, row[5], tuple(ExclusionBinding.from_dict(item) for item in bindings), row[10]))
+    decisions = []
+    for row in conn.execute('SELECT correction_id,commitment,descriptor FROM correction_cancellations'):
+        decision = Cancellation.from_dict(json.loads(row[2]))
+        if decision.correction_id != row[0] or decision.commitment != row[1]:
+            raise ValueError('a cancellation does not match its sealed operation identity')
+        decisions.append(decision)
+    return Exclusions(families, proofs, decisions)
 
 
 def _validate_request_markers(requests, marker_facts):
@@ -528,6 +550,7 @@ class ErasureAuthority:
                     ('incarnation_marker_count', '0'),
                     ('identity_marker_count', '0'),
                     ('comparison_family_count', '0'),
+                    ('cancellation_count', '0'),
                 ),
             )
             ErasureAuthority._validate(conn)
@@ -609,6 +632,7 @@ class ErasureAuthority:
             'incarnation_marker_count',
             'identity_marker_count',
             'comparison_family_count',
+            'cancellation_count',
         }:
             raise ErasureAuthorityError(
                 'the erasure ledger metadata inventory is incomplete or unknown'
@@ -624,6 +648,7 @@ class ErasureAuthority:
             declared_incarnations = int(meta['incarnation_marker_count'])
             declared_identities = int(meta['identity_marker_count'])
             declared_families = int(meta['comparison_family_count'])
+            declared_cancellations = int(meta['cancellation_count'])
         except ValueError as exc:
             raise ErasureAuthorityError(
                 'the erasure ledger generation metadata is malformed'
@@ -636,6 +661,7 @@ class ErasureAuthority:
                 declared_incarnations,
                 declared_identities,
                 declared_families,
+                declared_cancellations,
             )
         ):
             raise ErasureAuthorityError(
@@ -657,7 +683,8 @@ class ErasureAuthority:
         ):
             raise ErasureAuthorityError('the exclusion comparison families do not match their sealed inventory')
         referenced_families = {str(row[0]) for row in conn.execute(
-            'SELECT comparison_family_id FROM erasure_markers UNION SELECT comparison_family_id FROM erasure_requests',
+            'SELECT comparison_family_id FROM erasure_markers WHERE comparison_family_id IS NOT NULL '
+            'UNION SELECT comparison_family_id FROM erasure_requests',
         )}
         if referenced_families != families.keys():
             raise ErasureAuthorityError('exclusion markers and comparison families do not match')
@@ -679,7 +706,8 @@ class ErasureAuthority:
             )
         max_marker_generation = conn.execute(
             'SELECT MAX(value) FROM (SELECT COALESCE(MAX(generation), 0) AS value FROM erasure_markers '
-            'UNION ALL SELECT COALESCE(MAX(generation), 0) FROM erasure_successions)'
+            'UNION ALL SELECT COALESCE(MAX(generation), 0) FROM erasure_successions '
+            'UNION ALL SELECT COALESCE(MAX(updated_generation), 0) FROM correction_cancellations)'
         ).fetchone()[0]
         if int(max_marker_generation) != generation:
             raise ErasureAuthorityError(
@@ -747,13 +775,21 @@ class ErasureAuthority:
             if kind != _MARKER_INCARNATION or not marker_generation <= route_generation <= generation:
                 raise ErasureAuthorityError('a surviving succession proof has invalid authority ownership')
         for row in conn.execute(
-            'SELECT committed_at FROM erasure_markers'
+            'SELECT committed_at FROM erasure_markers WHERE committed_at IS NOT NULL'
         ):
             _strict_time(row[0], field='marker committed_at')
         try:
             exclusions = _read_exclusions(conn)
-            if exclusions.proofs != exclusions.normalized().proofs:
+            normalized = exclusions.normalized()
+            if exclusions.proofs != normalized.proofs or exclusions.cancellations != normalized.cancellations:
                 raise ValueError('an erased raw route has not been minimized')
+            if len(exclusions.cancellations) != declared_cancellations:
+                raise ValueError('the cancellation count disagrees with its sealed inventory')
+            for row in conn.execute('SELECT correction_id,generation,updated_generation,completed_at FROM correction_cancellations'):
+                if not 0 < row[1] <= row[2] <= generation:
+                    raise ValueError('a cancellation has invalid authority generation')
+                if row[3] is not None:
+                    _strict_time(row[3], field='cancellation completion')
         except (ValueError, TypeError, KeyError) as exc:
             raise ErasureAuthorityError('the retained exclusion dependencies are invalid') from exc
         require_database_integrity(conn)
@@ -822,7 +858,7 @@ class ErasureAuthority:
         """Check the same full authority candidate that the writer will admit."""
         with read_snapshot(self._conn) if self._conn is not None else nullcontext():
             combined = self.exclusions().union(incoming)
-            used = {proof.family_id for proof in combined.proofs.values()}
+            used = {proof.family_id for proof in combined.proofs.values() if proof.family_id is not None}
             if used != combined.families.keys():
                 raise ErasureAuthorityError('a transferred comparison family has no exclusion proofs')
             if self._conn is not None:
@@ -849,10 +885,10 @@ class ErasureAuthority:
         try:
             prior = self.exclusions()
             combined = self.preview_exclusions(incoming)
-            used = {proof.family_id for proof in combined.proofs.values()}
+            used = {proof.family_id for proof in combined.proofs.values() if proof.family_id is not None}
             if used != combined.families.keys():
                 raise ErasureAuthorityError('a transferred comparison family has no exclusion proofs')
-            if combined.proofs == prior.proofs:
+            if combined.proofs == prior.proofs and combined.cancellations == prior.cancellations:
                 generation = self.generation()
                 self._conn.rollback()
                 return generation
@@ -866,16 +902,20 @@ class ErasureAuthority:
                     continue
                 self._conn.execute(
                     'INSERT OR IGNORE INTO erasure_markers('
-                    'fingerprint,comparison_family_id,marker_kind,generation,committed_at,request_id) VALUES (?,?,?,?,?,?)',
-                    (identity, proof.family_id, proof.kind, generation, proof.committed_at, proof.request_id),
+                    'fingerprint,comparison_family_id,marker_kind,generation,committed_at,request_id,origin) VALUES (?,?,?,?,?,?,?)',
+                    (identity, proof.family_id, proof.kind, generation, proof.committed_at, proof.request_id, proof.origin),
                 )
                 if proof.kind == _MARKER_INCARNATION:
                     self._store_route_proof(proof, generation=generation)
+            for identity, decision in combined.cancellations.items():
+                if decision != prior.cancellations.get(identity):
+                    self._store_cancellation(decision, generation=generation)
             family_count = int(self._conn.execute('SELECT COUNT(*) FROM erasure_comparison_families').fetchone()[0])
             counts = {'generation': generation, 'comparison_family_count': family_count,
                       'marker_count': len(combined.proofs),
                       'incarnation_marker_count': sum(p.kind == 'incarnation' for p in combined.proofs.values()),
-                      'identity_marker_count': sum(p.kind == 'identity' for p in combined.proofs.values())}
+                      'identity_marker_count': sum(p.kind == 'identity' for p in combined.proofs.values()),
+                      'cancellation_count': len(combined.cancellations)}
             self._conn.executemany('UPDATE erasure_meta SET value=? WHERE key=?',
                                    [(str(value), key) for key, value in counts.items()])
             self._validate(self._conn)
@@ -927,6 +967,53 @@ class ErasureAuthority:
         for key, proof in normalized.proofs.items():
             if proof != prior.proofs[key]:
                 self._store_route_proof(proof, generation=generation)
+        for identity, decision in normalized.cancellations.items():
+            if decision != prior.cancellations[identity]:
+                self._store_cancellation(decision, generation=generation)
+
+    def _store_cancellation(self, decision, *, generation):
+        self._conn.execute(
+            'INSERT INTO correction_cancellations(correction_id,commitment,descriptor,generation,updated_generation) '
+            'VALUES (?,?,?,?,?) ON CONFLICT(correction_id) DO UPDATE SET descriptor=excluded.descriptor,'
+            'updated_generation=excluded.updated_generation',
+            (decision.correction_id, decision.commitment,
+             json.dumps(decision.to_dict(), sort_keys=True, separators=(',', ':')), generation, generation),
+        )
+
+    def pending_cancellations(self):
+        if self._conn is None:
+            return ()
+        return tuple(str(row[0]) for row in self._conn.execute(
+            'SELECT correction_id FROM correction_cancellations WHERE completed_at IS NULL ORDER BY generation,correction_id',
+        ))
+
+    def begin_cancellation(self, decision: Cancellation) -> int:
+        """Seal one proven inverse and its optional removal, without a forget request."""
+        proofs = []
+        if decision.winner_disposition.value == 'created':
+            commitment = decision.winner.commitment
+            proofs.append(ExclusionProof(commitment, None, 'incarnation', decision.correction_id,
+                                         None, UNAVAILABLE_SUCCESSION, commitment,
+                                         origin='correction_cancel'))
+        # Dependencies are existing authenticated cancellation decisions. Keep
+        # them in the union used by the shared preflight and admission owner.
+        current = self.exclusions()
+        incoming = Exclusions(current.families, [*current.proofs.values(), *proofs],
+                              [*current.cancellations.values(), decision]).normalized()
+        return self.import_exclusions(incoming)
+
+    def complete_cancellation(self, correction_id, *, at):
+        require_operation_authority(Authority.CANONICAL_STORE, Effect.MUTATE)
+        self._conn.execute('BEGIN IMMEDIATE')
+        try:
+            if correction_id not in self.exclusions().cancellations:
+                raise ErasureAuthorityError('cancellation completion requires its durable intent')
+            self._conn.execute('UPDATE correction_cancellations SET completed_at=COALESCE(completed_at,?) '
+                               'WHERE correction_id=?', (format_time(at), correction_id))
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
 
     def permission_for(
         self, targets: Iterable[ErasureTarget], observed: dict[str, SuccessionEndpoint],

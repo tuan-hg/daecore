@@ -30,6 +30,8 @@ _LOCK_NAMES = {
     "operation-admission.lock": "operation admission lock",
     "operation-writes-gate.lock": "operation writer gate",
     "operation-writes.lock": "operation writer lock",
+    "content-publication-gate.lock": "content publication gate",
+    "content-publication.lock": "content publication lock",
 }
 
 
@@ -162,6 +164,26 @@ def acquire_operation_admission_lease(
     except BaseException:
         main.release()
         raise
+
+
+def acquire_content_publication_lease(
+    *, exclusive: bool, timeout_sec: float = 5.0,
+    on_poll: Callable[[], None] | None = None,
+) -> OperationAdmissionLease | None:
+    """Serialize content handoff with exclusions across serving processes.
+
+    Publishers share the short handoff lease. Exclusion admission holds it
+    exclusively before taking index or canonical writer locks. Keeping these
+    files in the existing control directory also covers a home relocation.
+    """
+    if timeout_sec < 0:
+        raise ValueError('content publication timeout must be non-negative')
+    root = operation_admission_lock_path().parent
+    return _acquire_gate(
+        root / 'content-publication.lock', root / 'content-publication-gate.lock',
+        exclusive=exclusive, deadline=time.monotonic() + timeout_sec,
+        on_wait=None, on_poll=on_poll,
+    )
 
 
 def _acquire_gate(

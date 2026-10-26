@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +32,7 @@ from daecore.transfer.members import (
 )
 from daecore.transfer.publication import (
     complete_publication,
+    plan_publication,
     prepare_publication,
     validate_publication_source,
 )
@@ -299,11 +301,13 @@ def _publish_fenced(
 ) -> PublicationReceipt:
     from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
     from daecore.memory.canonical.errors import MemoryStoreLockError
+    from daecore.memory.publication import exclusive_publication
     from daecore.operations.contract import Authority, Effect
     from daecore.testing.crashpoints import crashpoint
 
     try:
-        with store_access(home, operation='memory receive'), ROLLBACK_FAMILY.allocate(home, journal_id) as rollback_work:
+        with (exclusive_publication(), store_access(home, operation='memory receive'),
+              ROLLBACK_FAMILY.allocate(home, journal_id) as rollback_work, ExitStack() as resources):
             crashpoint('transfer-before-snapshot')
             refusal = destination_emptiness_refusal(config)
             if refusal is not None:
@@ -312,8 +316,7 @@ def _publish_fenced(
             if refusal is not None:
                 raise refusal
             source = validate_publication_source(state)
-            prepared = prepare_publication(config, home=home, state=state, master_key=master_key,
-                                           source=source, at=utc_now())
+            plan = plan_publication(config, home=home, state=state, master_key=master_key, source=source, at=utc_now())
             if source.manifest != manifest or source.manifest_digest != manifest_digest:
                 raise TransferError('the authenticated manifest changed during preparation')
             snapshot_publication_targets(
@@ -327,7 +330,11 @@ def _publish_fenced(
                 fence.operation_context.require(Authority.CANONICAL_STORE, Effect.REPLACE)
                 fence.operation_context.require(Authority.INDEX_GENERATION, Effect.REPLACE)
 
-                if source.validator.exclusion_proofs:
+                prepared = resources.enter_context(prepare_publication(
+                    config, home=home, state=state, master_key=master_key, plan=plan,
+                ))
+
+                if prepared.accepts_authority:
                     state.begin_authority_admission(operation_id=fence.manifest.operation_id,
                                                     journal_id=journal_id, arrival_at=prepared.arrival.at,
                                                     authority_existed=prepared.authority_existed,

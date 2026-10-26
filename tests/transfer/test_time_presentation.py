@@ -30,7 +30,7 @@ def test_publication_clock_check_retains_the_instants_for_display(monkeypatch, t
     manifest = TransferManifest(
         'a' * 64, 'b' * 64, MEMORY_SCHEMA_VERSION, ENCRYPTED_SCHEMA_VERSION,
         dict(records=1, preserved_records=1, converted_native_records=0, combined_native_duplicates=0,
-             events=1, exclusion_families=0, exclusion_markers=0),
+             events=1, exclusion_families=0, exclusion_markers=0, cancellations=0),
         (ChunkEntry(0, len(body), sha256_hex(body)),), sha256_hex(body),
     )
     state = SimpleNamespace(

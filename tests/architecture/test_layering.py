@@ -164,6 +164,7 @@ ALLOWED: dict[str, set[str]] = {
     # operations: resource posture rewrites a refresh that does not fit the
     # live lane to the offline operation type from the operation registry.
     "retrieval": {
+        "admission",  # Resolved source snapshots retain the admission evidence they checked.
         "assurance",
         "config",
         "document_extraction",  # Source resolution must propagate decoder faults, preserving membership.
@@ -193,6 +194,7 @@ ALLOWED: dict[str, set[str]] = {
     },
     # operations: host/configuration mutation guards on setup writers.
     "setup": {
+        "retrieval",  # Install refresh and recovery share the resolved source snapshot codec.
         "_atomic_file",
         "agent_use",
         "assurance",

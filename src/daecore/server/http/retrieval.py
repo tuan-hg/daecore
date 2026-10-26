@@ -98,24 +98,38 @@ async def retrieval(request):
         from daecore.server.reads.service import execute_retrieval
 
         check_content_access('retrieval', breach_check=True, content_readiness=parsed.mode == 'search')
-        execution = execute_retrieval(parsed)
-        from daecore.server.response_write import prepare_return
+        from daecore.memory.publication import preparation_scope
+        from daecore.server.lifecycle import get_context
+        from daecore.server.publication import PUBLICATION_HEADER, issue_ticket
 
-        response_payload = prepare_return(
-            execution.response.to_payload(), bundle=execution.bundle,
-            request=request, requester='cli',
-            retrieval_identity=(execution.response.ranking or {}).get('identity'),
-            eligible=(execution.response.ok and parsed.mode == 'search'
-                      and execution.bundle is not None
-                      and execution.bundle['selection']['status'] == 'confident'),
-        )
-        # JSONResponse encodes here, inside the same timed and admitted worker.
-        status = 200
-        if not execution.response.ok:
-            status = 503 if execution.response.retryable else 500
-            if execution.response.code == 'invalid_request':
-                status = 400
-        return JSONResponse(response_payload, status_code=status)
+        serving = get_context()
+        with preparation_scope(serving.config(), serving.memory_store(prepare=False)):
+            execution = execute_retrieval(parsed)
+            from daecore.server.response_write import prepare_return
+
+            response_payload = prepare_return(
+                execution.response.to_payload(), bundle=execution.bundle,
+                request=request, requester='cli',
+                retrieval_identity=(execution.response.ranking or {}).get('identity'),
+                eligible=(execution.response.ok and parsed.mode == 'search'
+                          and execution.bundle is not None
+                          and execution.bundle['selection']['status'] == 'confident'),
+            )
+            # JSONResponse encodes here, inside the same timed and admitted worker.
+            status = 200
+            if not execution.response.ok:
+                status = 503 if execution.response.retryable else 500
+                if execution.response.code == 'invalid_request':
+                    status = 400
+            response = JSONResponse(response_payload, status_code=status)
+            fallback = JSONResponse(RetrievalResponse.failure(
+                parsed, mode=parsed.mode, error='The prepared evidence is no longer available for publication.',
+                code='content_publication_changed', retryable=True,
+            ).to_payload())
+            ticket = issue_ticket(response.body.decode('utf-8'), fallback.body.decode('utf-8'))
+            if ticket is not None:
+                response.headers[PUBLICATION_HEADER.decode('ascii')] = ticket
+            return response
 
     try:
         return await run_http_tool('/retrieval', _execute_retrieval)

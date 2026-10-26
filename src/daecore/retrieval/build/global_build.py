@@ -10,10 +10,15 @@ from pathlib import Path
 from daecore import envconf, file_probe, term
 from daecore.config import Config
 from daecore.inference import residency
-from daecore.retrieval import embedders, freshness, workspace_resolution
+from daecore.retrieval import embedders, freshness
 from daecore.retrieval.build import discovery
 from daecore.retrieval.build import publication as build_publication
 from daecore.retrieval.build import residency as build_residency
+from daecore.retrieval.build.source_selection import (
+    CapturedSources,
+    prepare_workspaces,
+    release_sources,
+)
 from daecore.storage.index import connections, ingestion_reports, metadata, model_policy
 
 LAST_INDEX_DURATION_MS_META = 'last_index_duration_ms'
@@ -96,6 +101,7 @@ def build_global_index(
     precommit_validator: Callable[[Path], None] | None = None,
     target_encryption_key: bytes | None = None,
     yield_to_manual_priority: bool = False,
+    checked_sources: CapturedSources | None = None,
 ) -> dict:
     """Build and publish one global generation under the lifecycle lease.
 
@@ -119,6 +125,7 @@ def build_global_index(
             precommit_validator=precommit_validator,
             target_encryption_key=target_encryption_key,
             yield_to_manual_priority=yield_to_manual_priority,
+            checked_sources=checked_sources,
         )
     if 'publication_incomplete' not in result:
         duration_ms = (time.perf_counter() - started) * 1000
@@ -155,6 +162,7 @@ def build_global_index_leased(
     precommit_validator: Callable[[Path], None] | None = None,
     target_encryption_key: bytes | None = None,
     yield_to_manual_priority: bool = False,
+    checked_sources: CapturedSources | None = None,
 ) -> dict:
     """Atomic global rebuild from the registry. Used by `daecore add` /
     `daecore refresh`.
@@ -205,22 +213,27 @@ def build_global_index_leased(
 
     resolved_workspace_configs: dict[str, Config] = {}
     try:
-        from daecore.retrieval.build.capture import start_hint_capture
+        from daecore.retrieval.build.capture import HintCaptureSession, start_hint_capture
         from daecore.retrieval.build.metrics import BuildMetrics
         from daecore.retrieval.build.pipeline import run_candidate_pipeline
 
         build_metrics = BuildMetrics()
         admit_started = time.perf_counter()
-        registry, prepared, skipped, unavailable = _prepare_workspaces(
-            config,
-            registry,
-            cold=cold,
-            allow_empty=allow_empty,
-            persist_workspace_availability=persist_workspace_availability,
-            workspace_config_overrides=workspace_config_overrides,
-            embed_lease=embed_lease,
-            resolved_workspace_configs=resolved_workspace_configs,
-        )
+        if checked_sources is None:
+            registry, prepared, skipped, unavailable = prepare_workspaces(
+                config, registry, cold=cold, allow_empty=allow_empty,
+                persist_workspace_availability=persist_workspace_availability,
+                workspace_config_overrides=workspace_config_overrides, embed_lease=embed_lease,
+                resolved_workspace_configs=resolved_workspace_configs,
+            )
+        else:
+            if not isinstance(checked_sources, CapturedSources) or workspace_config_overrides is not None:
+                raise ValueError('checked source publication requires one captured population')
+            if persist_workspace_availability:
+                raise ValueError('checked source publication cannot change workspace configuration')
+            checked_sources.validate(registry)
+            prepared, skipped, unavailable = checked_sources.workspaces, checked_sources.skipped, checked_sources.unavailable
+            resolved_workspace_configs.update((item.entry.workspace_id, item.config) for item in prepared)
         build_metrics.add_stage("admit", time.perf_counter() - admit_started)
         admit_started = time.perf_counter()
         sealed = _seal_build_contract(config, prepared, embed_lease)
@@ -254,7 +267,8 @@ def build_global_index_leased(
         # File-system hints are captured from here — after the candidate target
         # is owned — so events observed during the build are available as replay
         # and liveness evidence. They never decide what is read or published.
-        hint_session = start_hint_capture(item.config for item in prepared)
+        hint_session = (start_hint_capture(item.config for item in prepared)
+                        if checked_sources is None else HintCaptureSession())
         try:
             result = run_candidate_pipeline(
                 config,
@@ -298,6 +312,7 @@ def build_global_index_leased(
                     # without it a workspace root that vanished mid-build fails
                     # the capture closed instead of applying as deletions.
                     allow_empty=allow_empty,
+                    checked_sources=checked_sources,
                 )
 
             if (
@@ -363,6 +378,7 @@ def build_global_index_leased(
                     # would have been refused for producing.
                     allow_empty=allow_empty,
                     result=result,
+                    checked_sources=checked_sources,
                 )
             if not publication.complete:
                 result['publication_incomplete'] = publication.reason
@@ -385,8 +401,8 @@ def build_global_index_leased(
         try:
             embed_lease.release()
         finally:
-            for pcfg in resolved_workspace_configs.values():
-                discovery.release_discovery_content_snapshot(pcfg)
+            if checked_sources is None:
+                release_sources(resolved_workspace_configs.values())
 
 
 def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
@@ -416,147 +432,6 @@ def _plan_build_residency(config: Config, serving: Path, *, cold: bool):
         cpu_batch_cap=residency_decision.batch_cap,
     )
     return residency_decision, embed_lease
-
-
-def _prepare_workspaces(
-    config: Config,
-    registry,
-    *,
-    cold: bool,
-    allow_empty: bool,
-    persist_workspace_availability: bool,
-    workspace_config_overrides: dict[str, Config | None] | None,
-    embed_lease,
-    resolved_workspace_configs: dict[str, Config],
-):
-    """Resolve, admit and freeze every enabled workspace for the build.
-
-    Returns the registry (availability may replace it), the prepared workspaces, the workspaces skipped, and
-    the unavailable ones with their reasons. Each resolved config is registered in
-    ``resolved_workspace_configs`` as soon as it exists, so the caller's release sees every snapshot store
-    even when preparation raises midway.
-    """
-    from daecore.retrieval.build.pipeline import PreparedWorkspace
-
-    prepared: list[PreparedWorkspace] = []
-    skipped: list[str] = []
-    disabled_entries = registry.disabled_workspaces()
-    if disabled_entries:
-        term.step(
-            'skip',
-            'Disabled workspaces excluded',
-            detail=(
-                f"{term.count(len(disabled_entries), 'workspace')} left out of this "
-                "build: "
-                + ", ".join(e.display_name for e in disabled_entries)
-                + "; re-enable with `daecore enable <workspace>`"
-            ),
-            stream=sys.stderr,
-        )
-        if not registry.enabled_workspaces():
-            # A registry whose every workspace is disabled must not
-            # publish: the zero-membership build below would replace the
-            # served generation with an empty one. (A registry with zero
-            # REGISTERED workspaces keeps its existing semantics — the
-            # empty-install paths pin them.)
-            raise discovery.EmptyRebuildError(
-                "every registered workspace is disabled — refusing to "
-                "publish an empty index. Re-enable one with "
-                "`daecore enable <workspace>`."
-            )
-    unavailable = {}
-    if config.authority_geometry_hash is not None:
-        from daecore.workspace.availability import prepare_refresh
-
-        registry, unavailable = prepare_refresh(registry, persist=persist_workspace_availability)
-    for entry in registry.enabled_workspaces():
-        if entry.workspace_id in unavailable:
-            continue
-        if (workspace_config_overrides is not None
-                and entry.workspace_id in workspace_config_overrides
-                and workspace_config_overrides[entry.workspace_id] is None):
-            unavailable[entry.workspace_id] = 'unavailable when sources were approved'
-            continue
-        pcfg = (
-            workspace_config_overrides.get(entry.workspace_id)
-            if workspace_config_overrides is not None
-            else None
-        )
-        if pcfg is None:
-            # --cold re-derives EVERYTHING from scratch, admission
-            # verdicts included: the flag's contract is a trust-nothing
-            # rebuild, so it must not read the decision cache even though
-            # re-scoring identical content is expensive (Stage-3 runs
-            # deliberate batch-1 CPU forwards for determinism).
-            pcfg = workspace_resolution.resolve_workspace_config(
-                entry,
-                embedder_model=config.embedder_model,
-                embed_for_admission=True,
-                scope_label='all workspaces',
-                reuse_admission_decisions=not cold,
-                embed_lease=embed_lease,
-            )
-        if pcfg is None:
-            skipped.append(entry.workspace_id)
-            continue
-        # Register for the finally-release IMMEDIATELY: the identity check,
-        # snapshot admission, and source-plan freeze below can all raise
-        # while pcfg's discovery_content_snapshot_store is already live —
-        # an unregistered raise would leak its transient on-disk copies on
-        # every retried build. Re-registered after each transform so the
-        # release always sees the current store.
-        resolved_workspace_configs[entry.workspace_id] = pcfg
-        configured_workspace_id = str(pcfg.workspace_id or "")
-        if configured_workspace_id and configured_workspace_id != entry.workspace_id:
-            raise ValueError(
-                "workspace config identity does not match its registry entry"
-            )
-        if not configured_workspace_id:
-            pcfg = dataclasses.replace(
-                pcfg,
-                workspace_id=entry.workspace_id,
-            )
-            resolved_workspace_configs[entry.workspace_id] = pcfg
-        discovery.require_complete_discovery_snapshot(pcfg)
-        if pcfg.discovery_content_snapshot_store is None:
-            from daecore.admission.discovery import DiscoveryContentSnapshotStore
-
-            pcfg = dataclasses.replace(
-                pcfg,
-                discovery_content_snapshot_store=DiscoveryContentSnapshotStore(),
-            )
-            resolved_workspace_configs[entry.workspace_id] = pcfg
-        pcfg = discovery.freeze_build_source_plan(pcfg)
-        resolved_workspace_configs[entry.workspace_id] = pcfg
-        prepared.append(PreparedWorkspace(
-            entry=entry,
-            config=pcfg,
-        ))
-    # Admission uses a deterministic CPU-only session shared across the
-    # workspace loop. Drop it before any dense-provider session can be
-    # constructed by the pipeline.
-    embed_lease.release_admission()
-    if skipped and not allow_empty:
-        raise discovery.EmptyRebuildError(
-            "registered workspace(s) could not be resolved completely; "
-            "refusing to publish an index that would remove their content: "
-            f"{skipped}. Restore the workspace roots or set "
-            "DAECORE_ALLOW_EMPTY_REBUILD=1 to authorize destructive removal."
-        )
-    if skipped:
-        term.step(
-            'warn',
-            'Registered workspaces skipped',
-            detail=(
-                f'{term.count(len(skipped), "missing or unbuildable workspace")}: {skipped}'
-            ),
-            stream=sys.stderr,
-        )
-    if unavailable:
-        term.step('skip', 'Unavailable workspace roots excluded',
-                  detail='; '.join(f'{key} ({registry.get(key).root_path}): {reason}' for key, reason in unavailable.items()),
-                  stream=sys.stderr)
-    return registry, prepared, skipped, unavailable
 
 
 @dataclasses.dataclass(frozen=True)

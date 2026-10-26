@@ -123,6 +123,7 @@ class ReconcileOutcome:
     hints_observed: int
     hint_coverage: bool
     drift: str | None = None
+    source_basis: str = 'live'
 
 
 @dataclass(frozen=True)
@@ -145,12 +146,15 @@ class PublicationOutcome:
     hint_coverage: bool = False
     requires_rebuild: bool = False
     drift: str | None = None
+    source_basis: str = 'live'
 
     @property
     def summary(self) -> str:
         """One factual receipt shared by the maintenance journal and command."""
         if not self.complete:
             return str(self.reason or 'the sources did not settle')
+        if self.source_basis == 'captured':
+            return 'published the checked source snapshot'
         return (
             f'reconciled in {term.count(self.rounds, "round")} '
             f'({self.applied_created} created, {self.applied_changed} '
@@ -314,6 +318,7 @@ def _record_settled_inventory(
     inventory: SourceInventory,
     captured_at: float | None = None,
     completed_at: float | None = None,
+    source_basis: str = 'live',
 ) -> None:
     record_publication_phase(
         conn,
@@ -323,7 +328,30 @@ def _record_settled_inventory(
         inventory_json=_canonical_inventory_json(inventory),
         captured_at=captured_at,
         completed_at=completed_at,
+        source_basis=source_basis,
     )
+
+
+def attest_captured_inventory(conn, captured, *, generation, after_flip=False):
+    """Bind publication to checked bytes without claiming the live files settled."""
+    if after_flip:
+        state = read_earned_publication_state(conn, generation=generation)
+        payload = read_publication_inventory_json(conn)
+        if (state is None or state.source_basis != 'captured' or payload is None
+                or _inventory_from_canonical_json(payload) != captured):
+            raise ValueError('the generation no longer matches its checked source snapshot')
+    else:
+        baseline, _sealed = _sealed_inventory(conn)
+        if baseline != captured:
+            raise ValueError('the candidate was built from a different source snapshot')
+    _record_settled_inventory(conn, phase=PUBLICATION_COMPLETE if after_flip else PRE_FLIP_COMPLETE,
+                              generation=generation, inventory=captured, source_basis='captured',
+                              **({'completed_at': time.time()} if after_flip else {'captured_at': time.time()}))
+    if after_flip:
+        return PublicationOutcome(complete=True, inventory_sha256=captured.sha256, source_basis='captured')
+    return ReconcileOutcome(rounds=0, quiescent=False, inventory_sha256=captured.sha256,
+                            applied_created=0, applied_changed=0, applied_deleted=0,
+                            hints_observed=0, hint_coverage=False, source_basis='captured')
 
 
 def _seal_publication(
@@ -632,6 +660,10 @@ def reconcile_after_flip(
         raise ValueError("reconcile requires at least one round")
     configs = list(configs)
     attested = read_earned_publication_state(conn, generation=generation)
+    if attested is not None and attested.source_basis == 'captured':
+        return PublicationOutcome(complete=False,
+                                  reason='The checked source publication must be completed by its restore or transfer owner.',
+                                  source_basis='captured')
     if attested is None:
         return PublicationOutcome(
             complete=False,

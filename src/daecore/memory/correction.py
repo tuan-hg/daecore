@@ -6,7 +6,8 @@ prior retired period. Effective retirement ownership stays separate from that
 history, so returning to the same content ID does not create a pointer cycle.
 
 Undo restores only the selected operation's effects, with complete dependency
-proof before retiring a created or reopened replacement. Source-owned records
+proof before removing a newly created replacement or restoring an older one's
+prior superseded state. Source-owned records
 must instead be repaired at their source. Annotation is additive context.
 """
 from __future__ import annotations
@@ -16,7 +17,6 @@ from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime
 from functools import cache
-from hashlib import sha256
 from typing import Any
 
 from daecore.evidence_identity import EvidenceKind, mint
@@ -30,11 +30,9 @@ from daecore.memory.correction_dependencies import (
     canonical_dependencies,
     dependency_scope,
     encode_dependencies,
-    prove_inverse_isolation,
     require_proof_budget,
 )
 from daecore.memory.correction_state import (
-    matches_correction_revision,
     resolve_successor,
     review_retirement,
 )
@@ -66,7 +64,6 @@ from daecore.memory.records.contracts import (
     ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
     ASSERTION_EVENT_TYPES,
-    CORRECTION_REASON_MAX,
     SAC_CORRECTION_PROVENANCE_KEY,
     SAC_FIRST_RECORDED_KEY,
     MemoryEventType,
@@ -94,7 +91,6 @@ from daecore.memory.records.remember import (
     RememberDisposition,
     RememberWriteResult,
 )
-from daecore.memory.records.revisions import semantic_state
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
@@ -375,7 +371,7 @@ def _restore_snapshot(record: MemoryRecord, snapshot: dict[str, Any], *, now: da
         parse_time(snapshot['invalid_at']) if snapshot.get('invalid_at') else None
     )
     record.closed_by = snapshot['closed_by']
-    record.updated_at = now
+    record.updated_at = max(record.updated_at, now)
 
 
 # --------------------------------------------------------------------------
@@ -1017,13 +1013,14 @@ def _read_correction(store, correction_id):
     return occurrence
 
 
-def _restore_winner_provenance(store, winner, before, history, assertions):
+def _restore_winner_provenance(store, winner, before, history, assertions, *, exclusions):
     """Recompute from before the earliest canceled assertion, in append order.
 
     Restoring a later snapshot verbatim could reintroduce an earlier cancellation.
     A retained earlier descriptor supplies that base; missing evidence refuses.
     """
     from daecore.memory.records.continuity_provenance import is_native_absorption
+    from daecore.memory.records.exclusion_identity import instance_commitment
 
     if not assertions:
         return
@@ -1032,12 +1029,23 @@ def _restore_winner_provenance(store, winner, before, history, assertions):
     boundary = min(positions[identity] for identity in canceled)
     first = history[boundary]
     if first.event_id not in {event.event_id for event in assertions}:
-        earlier = read_occurrence(store.backend.correction_events(first.metadata['correction_id']))
-        if (earlier.header is None or earlier.winner_before is None
-                or earlier.winner_incarnation_id != winner.incarnation_id
-                or first.event_id not in {effect.event_id for effect in owned_winner_effects(earlier, history)}):
+        identity = first.metadata['correction_id']
+        decision = exclusions.cancellations.get(identity)
+        if decision is not None:
+            part = decision.winner
+            if part is None or part.commitment != instance_commitment(winner.id, winner.incarnation_id):
+                raise CorrectionDependencyError('An earlier cancellation belongs to another winner instance.')
+            before = decision.snapshot(part, exclusions=exclusions)
+            effects = decision.winner_effects(history, winner=winner)
+        else:
+            # Undos completed before durable cancellation retain their original
+            # header as the only supported restoration basis.
+            earlier = read_occurrence(store.backend.correction_events(identity))
+            before = earlier.winner_before
+            effects = (owned_winner_effects(earlier, history)
+                       if earlier.header is not None and earlier.winner_incarnation_id == winner.incarnation_id else [])
+        if before is None or first.event_id not in {effect.event_id for effect in effects}:
             raise CorrectionDependencyError('An earlier canceled assertion lacks its retained provenance basis.')
-        before = earlier.winner_before
     for key in ('producer_history', 'corroboration_origins'):
         if key in before['provenance']:
             winner.metadata[key] = deepcopy(before['provenance'][key])
@@ -1055,127 +1063,270 @@ def _restore_winner_provenance(store, winner, before, history, assertions):
         reaffirm_provenance(winner, evidence=None, created_at=event.created_at, **fields)
 
 
-def revert_correction(
-    store: Any,
-    correction_id: str,
-    *,
-    runtime: str | None = None,
-    session: str | None = None,
-    model: str | None = None,
-    reason: str | None = None,
-    now: datetime | None = None,
-) -> dict[str, Any]:
-    """Cancel one mistaken correction without overwriting independent work.
+def prepare_cancellation_inverse(
+    store, decision, participants, *, exclusions, source_references, proof_deadline,
+    runtime=None, session=None, model=None, recovery=False, applied_cancellations=(), removing_instances=frozenset(),
+):
+    """Prepare one sealed inverse in the caller's canonical writer snapshot.
 
-    Each original target restores its exact prior retirement ownership. A
-    retained winner survives: reopening restores its prior retirement, while
-    reuse preserves its later state. Only this operation's owned effects leave.
+    Recovery restores only retirement still owned by this exact occurrence.
+    Missing instances require exclusion evidence; independently saved copies
+    never stand in for a participant. No body is reconstructed from a snapshot.
     """
-    reason = (reason or '').strip()[:CORRECTION_REASON_MAX] or None
-    prepared = _read_correction(store, correction_id)
-    retires_winner = prepared.winner_disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}
-    scope = dependency_scope(store) if retires_winner else nullcontext((None, None))
+    from daecore.memory.correction_dependencies import prove_winner_isolation
+    from daecore.memory.records.exclusion_identity import instance_commitment
 
-    def _mutate(get_record, now):
-        occurrence = _read_correction(store, correction_id)
-        _refuse_undo_dependencies(store, correction_id, occurrence.targets[0])
-        targets = []
-        for event in occurrence.targets:
-            target = get_record(event.record_id)
-            snapshot = event.metadata['snapshot']
-            if (target is None or target.incarnation_id != snapshot['incarnation_id']
-                    or not matches_correction_revision(target, event, occurrence.winner_id)):
-                raise CorrectionDependencyError('This correction no longer owns every target; inspect their current states.')
-            targets.append(target)
-        winner = get_record(occurrence.winner_id) if occurrence.winner_id is not None else None
-        if occurrence.winner_id is not None and (winner is None or winner.incarnation_id != occurrence.winner_incarnation_id):
-            raise CorrectionDependencyError('The correction winner is unavailable or belongs to another saved instance.')
-        history = store.subject_events_for_record(winner.id) if winner is not None else []
-        effects = owned_winner_effects(occurrence, history)
-        assertions = [event for event in effects if event.event_type is MemoryEventType.REAFFIRMED]
-        target_ids = {target.id for target in targets}
-        if retires_winner:
-            if proof_deadline is None:
-                raise CorrectionDependencyError('The correction changed after preparation; inspect it again.')
-            try:
-                prove_inverse_isolation(store, occurrence, winner, effects, source_references, proof_deadline)
-            except CorrectionIsolationError as exc:
-                if exc.code == 'correction_isolation_unavailable':
-                    raise
-                raise CorrectionDependencyError(str(exc)) from exc
+    now = parse_time(decision.canceled_at)
+    if recovery:
+        runtime, model, session = decision.actor
+    refs = decision.reference_map
+    record_cache = {record.id: record for record in participants.values() if record is not None}
 
-        changed = list(targets)
-        events_out = []
-        for event, target in zip(occurrence.targets, targets, strict=True):
-            _restore_snapshot(target, event.metadata['snapshot'], now=now)
-            target.metadata[AUTHORS_KEY] = deepcopy(event.metadata['snapshot']['authors'])
-            append_author(target, build_author_entry(runtime=runtime, session=session, model=model,
-                                                    action='reverted', now=now, correction_id=correction_id))
-            events_out.append(MemoryEvent(
-                record_id=target.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=now,
-                reason=reason,
-                metadata={'correction_id': correction_id, 'target_id': target.id, 'winner_id': occurrence.winner_id,
-                          'operation_head': occurrence.header.event_id, 'mode': occurrence.mode,
-                          'operation_head_target': occurrence.header.record_id,
-                          'state_after': retirement_state(target),
-                          'client': runtime, 'model': model, 'session': session},
-            ))
-        removed = []
-        if winner is not None:
-            citation_effects = [event for event in effects if event.event_type is MemoryEventType.CITATIONS_CHANGED]
-            citation_events, removed = _uncite_winner(store, winner, correction_id=correction_id,
-                                                     effect_ids=frozenset(event.event_id for event in citation_effects),
-                                                     runtime=runtime, session=session, model=model, now=now)
-            events_out.extend(citation_events)
-            if occurrence.winner_before is not None:
-                before = occurrence.winner_before
-                _restore_winner_provenance(store, winner, before, history, assertions)
-                added_links = target_ids - set(before['linked_memory_ids'])
-                winner.linked_memory_ids = [identity for identity in winner.linked_memory_ids if identity not in added_links]
-                if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED:
-                    _restore_snapshot(winner, before, now=now)
-                    winner.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
-            else:
-                apply_supersession_fields([winner], None, now=now, closed_by=None)
-                append_author(winner, build_author_entry(runtime=runtime, session=session, model=model,
-                                                        action='reverted', now=now, correction_id=correction_id))
-            canceled = MemoryEvent(
-                record_id=winner.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=now,
-                reason=reason,
-                metadata={'correction_id': correction_id, 'winner_id': winner.id, 'role': 'winner',
-                          'operation_head': occurrence.header.event_id,
-                          'operation_head_target': occurrence.header.record_id, 'mode': occurrence.mode,
-                          'winner_disposition': occurrence.winner_disposition.value,
-                          'state_after': retirement_state(winner),
-                          'canceled_assertions': {'operation_head': occurrence.header.event_id,
-                                                  'event_ids': [event.event_id for event in assertions]},
-                          'canceled_citations': {'operation_head': occurrence.header.event_id,
-                                                 'event_ids': [event.event_id for event in citation_effects]},
-                          'client': runtime, 'model': model, 'session': session},
+    def get_record(identity):
+        if identity not in record_cache:
+            record_cache[identity] = store.backend.get_record(identity)
+        return record_cache[identity]
+
+    targets = []
+    unexplained = []
+    for part in decision.targets:
+        record = participants.get(part.commitment)
+        if record is None:
+            if part.commitment not in exclusions.instances:
+                if recovery and not store.backend.correction_events(decision.correction_id):
+                    unexplained.append(part.commitment)
+                    continue
+                raise CorrectionDependencyError('This correction no longer owns every target; a target is unavailable without an exclusion proof.')
+            continue
+        if instance_commitment(record.id, record.incarnation_id) != part.commitment:
+            raise CorrectionDependencyError('A cancellation target belongs to another saved instance.')
+        owns = record.closed_by == decision.correction_id and format_time(record.invalid_at) == decision.original_at
+        if owns:
+            route = record.succession
+            expected = decision.winner.commitment if decision.winner is not None else None
+            actual = (instance_commitment(route.target_id, route.target_incarnation_id)
+                      if route is not None and route.target_id is not None else None)
+            owned_route = actual == expected
+            if recovery and expected is not None and expected in exclusions.instances:
+                owned_route = owned_route or route is not None and route.state == 'unavailable' and actual is None
+            owns = owned_route
+        if not owns:
+            if recovery:
+                continue  # An already restored or later independently changed state wins.
+            raise CorrectionDependencyError('This correction no longer owns every target; inspect their current states.')
+        targets.append((part, record))
+
+    winner_part = decision.winner
+    winner = participants.get(winner_part.commitment) if winner_part is not None else None
+    winner_ref = refs[winner_part.commitment] if winner_part is not None else None
+    history = store.subject_events_for_record(winner.id) if winner is not None else []
+    applied = {event.event_id for event in history} & set(decision.owned_event_ids)
+    removal = decision.winner_disposition is WinnerDisposition.CREATED
+    if unexplained and (targets or applied or removal and winner is not None):
+        raise CorrectionDependencyError('A cancellation target is missing from a snapshot that contains its correction.')
+    closing_winner = removal or decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED
+    operation_history = store.backend.correction_events(decision.correction_id)
+    inverse_ids = {decision.inverse_event_id(part) for part in decision.participants}
+    already_canceled = any(event.event_id in inverse_ids for event in operation_history)
+    if recovery and already_canceled:
+        if removal and winner is not None:
+            raise CorrectionDependencyError('A completed cancellation still retains its removed instance.')
+        return [], [], {}, set()
+    if recovery and not targets and not applied and not (removal and winner is not None):
+        return [], [], {}, set()
+    if winner_part is not None and winner is None and winner_part.commitment not in exclusions.instances:
+        raise CorrectionDependencyError('The cancellation winner is unavailable without an exclusion proof.')
+    effects = decision.winner_effects(history, winner=winner) if winner is not None else []
+    dependencies = set()
+    if closing_winner and winner is not None:
+        try:
+            dependencies = prove_winner_isolation(
+                store, winner, correction_id=decision.correction_id,
+                owned_events={part.event_id for part in decision.targets} | set(decision.owned_event_ids),
+                restored_targets={record.id for _part, record in targets}, incoming_before=decision.incoming_before,
+                source_references=source_references, deadline=proof_deadline,
+                exclusions=exclusions, applied_cancellations=applied_cancellations, removing_instances=removing_instances,
             )
-            events_out.append(canceled)
-            materialize_lifecycle(winner, events=[*history, canceled], now=now)
-            if _take_back_first_recorded(winner, correction_id):
-                changed.extend(_refresh_carried_dates(store, get_record, canceled={correction_id}))
-            changed.append(winner)
-            winner.updated_at = now
-            events_out[0].metadata['winner_after'] = {
-                'incarnation_id': winner.incarnation_id,
-                'semantic_digest': sha256(semantic_state(winner.to_dict()).encode('utf-8')).hexdigest(),
-            }
+        except CorrectionIsolationError as exc:
+            if exc.code == 'correction_isolation_unavailable':
+                raise
+            raise CorrectionDependencyError(str(exc)) from exc
+    changed, events_out = [], []
+    head_target = refs[decision.targets[0].commitment].record_id
+    base = {'correction_id': decision.correction_id, 'operation_head': decision.header_id,
+            'operation_head_target': head_target, 'mode': decision.mode,
+            'cancellation_commitment': decision.commitment,
+            'client': runtime, 'model': model, 'session': session}
+    if head_target is None:
+        base['operation_head_erased'] = True
+    for part, target in targets:
+        if part.before is None:
+            continue  # The complete transition removes this explained intermediate.
+        before = decision.snapshot(part, exclusions=exclusions)
+        _restore_snapshot(target, before, now=now)
+        target.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
+        append_author(target, build_author_entry(runtime=runtime, session=session, model=model,
+                                                action='reverted', now=now, correction_id=decision.correction_id))
+        changed.append(target)
+        events_out.append(MemoryEvent(
+            record_id=target.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=now,
+            event_id=decision.inverse_event_id(part),
+            metadata={**base, 'target_id': target.id, 'winner_id': winner_ref.record_id if winner_ref and not removal else None,
+                      'state_after': retirement_state(target)},
+        ))
+    citations_removed = []
+    if winner is not None and not removal:
+        citation_effects = [event for event in effects if event.event_type is MemoryEventType.CITATIONS_CHANGED]
+        assertions = [event for event in effects if event.event_type is MemoryEventType.REAFFIRMED]
+        citation_events, citations_removed = _uncite_winner(
+            store, winner, correction_id=decision.correction_id,
+            effect_ids=frozenset(event.event_id for event in citation_effects),
+            runtime=runtime, session=session, model=model, now=now,
+        )
+        for event in citation_events:
+            event.event_id = decision.inverse_event_id(winner_part, effect='citations')
+        events_out.extend(citation_events)
+        before = decision.snapshot(winner_part, exclusions=exclusions)
+        _restore_winner_provenance(store, winner, before, history, assertions, exclusions=exclusions)
+        added_links = {refs[part.commitment].record_id for part in decision.targets} - set(before['linked_memory_ids'])
+        winner.linked_memory_ids = [identity for identity in winner.linked_memory_ids if identity not in added_links]
+        if decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED:
+            _restore_snapshot(winner, before, now=now)
+            winner.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
+        canceled = MemoryEvent(
+            record_id=winner.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=now,
+            event_id=decision.inverse_event_id(winner_part),
+            metadata={**base, 'winner_id': winner.id, 'role': 'winner',
+                      'winner_disposition': decision.winner_disposition.value, 'state_after': retirement_state(winner),
+                      'canceled_assertions': {'operation_head': decision.header_id,
+                                             'event_ids': [event.event_id for event in assertions]},
+                      'canceled_citations': {'operation_head': decision.header_id,
+                                            'event_ids': [event.event_id for event in citation_effects]}},
+        )
+        events_out.append(canceled)
+        # A received cancellation can predate independent later work on a
+        # surviving winner. Retain that work's clock and lifecycle credit;
+        # the undo audit itself still records its actual original instant.
+        horizon = max(now, winner.updated_at, *(event.created_at for event in history))
+        materialize_lifecycle(winner, events=[*history, canceled], now=horizon)
+        _take_back_first_recorded(winner, decision.correction_id)
+        changed.append(winner)
+        winner.updated_at = max(winner.updated_at, now)
+    changed.extend(_refresh_carried_dates(
+        store, get_record, canceled={decision.correction_id, *(item.correction_id for item in applied_cancellations)},
+    ))
+    if removal and winner is not None:
+        changed = [record for record in changed if record.id != winner.id]
+    if events_out:
         events_out[0].metadata['inverse_effect_ids'] = [event.event_id for event in events_out
                                                       if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
-        first = targets[0]
-        attention = first.attention_state(now)
-        result = {'correction_id': correction_id, 'target_id': first.id,
-                  'restored_attention': attention.value if attention else None, 'restored_current': first.is_current,
-                  'replacement_retired': retires_winner, 'winner_id': occurrence.winner_id, 'citations_removed': removed}
-        if occurrence.mode == 'merge':
-            result.update(target_ids=[target.id for target in targets], mode='merge')
-        return events_out, result, changed
+    first = targets[0][1] if targets else None
+    attention = first.attention_state(now) if first else None
+    result = {'correction_id': decision.correction_id, 'target_id': first.id if first else None,
+              'restored_attention': attention.value if attention else None, 'restored_current': bool(first and first.is_current),
+              'replacement_retired': decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED,
+              'winner_id': winner.id if winner and not removal else None, 'citations_removed': citations_removed}
+    if decision.mode == 'merge':
+        result.update(target_ids=[target.id for _part, target in targets], mode='merge')
+    return list({record.id: record for record in changed}.values()), events_out, result, dependencies
 
-    with scope as (source_references, proof_deadline):
-        return _commit_correction_under_lock(store, _mutate, now=now, proof_deadline=proof_deadline)
+
+def revert_correction(
+    store: Any, correction_id: str, *, runtime: str | None = None,
+    session: str | None = None, model: str | None = None, now: datetime | None = None,
+) -> dict[str, Any]:
+    """Cancel an isolated accidental correction; never author a later policy change.
+
+    A replacement created by this correction is removed. A retained winner
+    survives, with only this operation's effects undone. The durable decision
+    also governs older backups and explicit device transfers.
+    """
+    from contextlib import ExitStack
+
+    from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
+    from daecore.memory.canonical.errors import CancellationRecoveryPending
+    from daecore.memory.canonical.retry_outcomes import current_invocation
+    from daecore.memory.correction_dependencies import decode_dependencies
+    from daecore.memory.publication import exclusive_publication
+    from daecore.memory.records.cancellation import Cancellation
+    from daecore.memory.records.validation import validate_record
+
+    prepared = _read_correction(store, correction_id)
+    closing_winner = prepared.winner_disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}
+    invocation = current_invocation(store.backend)
+    at = now or utc_now()
+    with ExitStack() as resources:
+        publication = exclusive_publication(timeout_seconds=store.lock_timeout_seconds)
+        try:
+            if invocation is None:
+                resources.enter_context(publication)
+            else:
+                invocation.retain_before_write(publication)
+        except TimeoutError as exc:
+            raise CorrectionIsolationError('Content publication is busy; retry cancellation.',
+                                           unavailable=True, retryable=True) from exc
+        proof = dependency_scope(store) if closing_winner else nullcontext((None, None))
+        source_references, deadline = resources.enter_context(proof)
+        with store._locked():
+            authority_resource = ErasureAuthority.open(store._access_home, key_config=store.authority_config, create=True)
+            authority = (resources.enter_context(authority_resource) if invocation is None
+                         else invocation.retain_before_write(authority_resource))
+            pending = authority.pending_cancellations()
+            if pending:
+                raise CancellationRecoveryPending(pending[0], authority.generation())
+            if store.backend.erasure_generation_floor() < authority.generation():
+                raise CorrectionDependencyError('Apply pending exclusion recovery before canceling another correction.')
+            before = authority.exclusions()
+            sealed = None
+            admitted_generation = None
+
+            def prepare():
+                nonlocal sealed
+                occurrence = _read_correction(store, correction_id)
+                _refuse_undo_dependencies(store, correction_id, occurrence.targets[0])
+                prior = (decode_dependencies(occurrence.header.metadata['operation']['incoming_before'])
+                         if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED else ())
+                decision = Cancellation.capture(
+                    occurrence, canceled_at=at, incoming_before=prior,
+                    retry_digest=invocation.request_digest if invocation else None, actor=(runtime, model, session),
+                )
+                participants = {ref.commitment: store.backend.get_record(ref.record_id) for ref in decision.references}
+                authority.require_available(ErasureTarget(ref.record_id, ref.incarnation_id)
+                                            for ref in decision.references)
+                records, events, result, dependencies = prepare_cancellation_inverse(
+                    store, decision, participants, exclusions=before,
+                    source_references=source_references, proof_deadline=deadline,
+                    runtime=runtime, session=session, model=model,
+                )
+                sealed = decision.with_dependencies(dependencies & before.cancellations.keys())
+                for event in events:
+                    if 'cancellation_commitment' in event.metadata:
+                        event.metadata['cancellation_commitment'] = sealed.commitment
+                store.backend.require_write_time((record.id for record in records), at)
+                for record in records:
+                    validate_record(record)
+                if deadline is not None:
+                    require_proof_budget(deadline)
+                removals = {}
+                if decision.winner_disposition is WinnerDisposition.CREATED:
+                    ref = decision.reference_map[decision.winner.commitment]
+                    removals[ref.record_id] = ref.incarnation_id
+                return sealed, records, events, removals, result
+
+            def admit(decision):
+                nonlocal admitted_generation
+                admitted_generation = authority.begin_cancellation(decision)
+                return admitted_generation
+
+            def complete():
+                from daecore.operations.context import current_operation_context
+
+                context = current_operation_context()
+                if context is not None:
+                    context.note_content_commit(str(store._access_home.resolve()), admitted_generation)
+                authority.complete_cancellation(sealed.correction_id, at=at)
+
+            return store.backend.commit_cancellation(prepare, admit, complete)
 
 
 # --------------------------------------------------------------------------

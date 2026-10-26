@@ -21,6 +21,7 @@ from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
+from daecore.cli.content_output import emit_content
 from daecore.config import load_config
 from daecore.evidence_identity import (
     EvidenceIdentityError,
@@ -41,6 +42,7 @@ from daecore.memory.forget import (
     schedule_forget,
     undo_forget,
 )
+from daecore.memory.publication import PublicationStamp
 
 FORGET_RESULT_SCHEMA_VERSION = 3
 """Stable machine-output schema for every `forget` action's --json result."""
@@ -278,10 +280,10 @@ def _schedule(args, show) -> int:
                 fix='daecore forget --help', json_mode=json_mode,
                 flow=flow, verdict='Nothing scheduled',
             )
-        if not json_mode:
-            _render_impact(plan)
-        if args.dry_run:
-            if json_mode:
+        def preview():
+            if not json_mode:
+                _render_impact(plan)
+            elif args.dry_run:
                 machine.emit_success({
                     'action': 'preview', 'scope': dict(plan.scope), 'record_count': plan.record_count,
                     **_impact_counts(plan), 'record_ids': list(plan.record_ids),
@@ -290,7 +292,18 @@ def _schedule(args, show) -> int:
                                 'Undo until execution begins; Daecore cannot restore them afterward. '
                                 'For corrections, supersede the memory instead.'),
                 }, schema_version=FORGET_RESULT_SCHEMA_VERSION)
-            else:
+            return True
+
+        from daecore.memory.canonical.erasure_ledger import daecore_home_for
+
+        stamp = PublicationStamp(config, daecore_home_for(config).resolve(), plan.exclusion_generation,
+                                 lambda: plan.exclusion_generation)
+        if not emit_content(preview, lambda: False, stamp=stamp):
+            return _render_failure('erasure preview changed', ForgetError('inspect the current memory and preview again'),
+                                   fix='daecore forget --help', json_mode=json_mode, flow=flow,
+                                   verdict='Nothing scheduled')
+        if args.dry_run:
+            if not json_mode:
                 flow.finish('complete', title='Preview only', detail='nothing scheduled')
             return exit_codes.OK
         if flow is not None:

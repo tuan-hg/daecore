@@ -545,20 +545,29 @@ def erased_occurrence_metadata(
 
 def owned_winner_effects(occurrence: CorrectionOccurrence, history: list[MemoryEvent]) -> list[MemoryEvent]:
     """Require exact effect identity, subject, operation and producer semantics."""
+    return verify_winner_effects(
+        history, correction_id=occurrence.correction_id, winner_id=occurrence.winner_id,
+        winner_incarnation_id=occurrence.winner_incarnation_id, disposition=occurrence.winner_disposition,
+        header_id=occurrence.header.event_id, owned_event_ids=occurrence.owned_event_ids,
+    )
+
+
+def verify_winner_effects(history, *, correction_id, winner_id, winner_incarnation_id,
+                         disposition, header_id, owned_event_ids):
+    """Verify the same owned effects from retained history or sealed inverse evidence."""
     by_id = {event.event_id: event for event in history}
     effects = []
-    for identity in occurrence.owned_event_ids:
+    for identity in owned_event_ids:
         event = by_id.get(identity)
-        if (event is None or event.record_id != occurrence.winner_id
-                or event.metadata.get('correction_id') != occurrence.correction_id
+        if (event is None or event.record_id != winner_id
+                or event.metadata.get('correction_id') != correction_id
                 or event.event_type not in {MemoryEventType.REAFFIRMED, MemoryEventType.CITATIONS_CHANGED}):
             raise CorrectionHistoryError('the correction cannot account for all of its winner effects')
         if (event.event_type is MemoryEventType.REAFFIRMED
-                and event.metadata.get('operation_head') != occurrence.header.event_id):
+                and event.metadata.get('operation_head') != header_id):
             raise CorrectionHistoryError('the correction does not own this retained assertion')
         if event.event_type is MemoryEventType.REAFFIRMED:
-            expected = (occurrence.winner_incarnation_id
-                        if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED else None)
+            expected = winner_incarnation_id if disposition is WinnerDisposition.REOPENED_RETIRED else None
             if reopening_instance(event) != expected:
                 raise CorrectionHistoryError('the assertion disagrees with the winner opening')
         if event.event_type is MemoryEventType.CITATIONS_CHANGED and event.metadata.get('operation') != 'correction':
@@ -574,23 +583,35 @@ def canceled_operation_effects(occurrence: CorrectionOccurrence, operation_event
     effects = owned_winner_effects(occurrence, winner_history)
     inverse = [event for event in operation_events if event.event_type is MemoryEventType.CORRECTION_REVERTED]
     omitted = {event.event_id for event in (*operation_events, *effects)}
+    return omitted | verify_canceled_effects(
+        effects, inverse, winner_history, correction_id=occurrence.correction_id,
+        winner_id=occurrence.winner_id, header_id=occurrence.header.event_id,
+    )
+
+
+def verify_canceled_effects(effects, inverse, winner_history, *, correction_id, winner_id, header_id,
+                            compensating_ids=()):
+    """Verify compensating events against already proven operation-owned effects."""
+    omitted = set()
+    compensating = set(compensating_ids)
     by_id = {event.event_id: event for event in winner_history}
     for event in inverse:
-        for identity in event.metadata.get('inverse_effect_ids', ()):
-            effect = by_id.get(identity)
-            if (effect is None or effect.record_id != occurrence.winner_id
-                    or effect.event_type is not MemoryEventType.CITATIONS_CHANGED
-                    or effect.metadata.get('correction_id') != occurrence.correction_id
-                    or effect.metadata.get('operation') != 'revert'):
-                raise CorrectionHistoryError('a cancellation names an unrelated inverse effect')
-            omitted.add(identity)
+        compensating.update(event.metadata.get('inverse_effect_ids', ()))
         if event.metadata.get('role') == 'winner':
             for key, kind in (('canceled_assertions', MemoryEventType.REAFFIRMED),
                               ('canceled_citations', MemoryEventType.CITATIONS_CHANGED)):
                 bound = event.metadata.get(key)
-                if (not isinstance(bound, dict) or bound.get('operation_head') != occurrence.header.event_id
+                if (not isinstance(bound, dict) or bound.get('operation_head') != header_id
                         or set(bound.get('event_ids', ())) != {effect.event_id for effect in effects if effect.event_type is kind}):
                     raise CorrectionHistoryError('a cancellation does not account for its exact owned effects')
+    for identity in compensating:
+        effect = by_id.get(identity)
+        if (effect is None or effect.record_id != winner_id
+                or effect.event_type is not MemoryEventType.CITATIONS_CHANGED
+                or effect.metadata.get('correction_id') != correction_id
+                or effect.metadata.get('operation') != 'revert'):
+            raise CorrectionHistoryError('a cancellation names an unrelated inverse effect')
+        omitted.add(identity)
     return omitted
 
 
@@ -601,4 +622,5 @@ __all__ = ['CORRECTION_OCCURRENCE_SCHEMA_VERSION', 'CorrectionHistoryError', 'Co
            'WinnerDisposition', 'correction_mode', 'read_occurrence', 'retirement_state', 'retirement_snapshot', 'winner_snapshot',
            'legacy_retirement_owner',
            'validate_occurrence_event', 'validate_snapshot', 'validate_adoption_event', 'erased_adoption_metadata',
-           'erased_occurrence_metadata', 'owned_winner_effects', 'canceled_operation_effects']
+           'erased_occurrence_metadata', 'owned_winner_effects', 'canceled_operation_effects',
+           'verify_winner_effects', 'verify_canceled_effects']

@@ -7,6 +7,8 @@ from dataclasses import replace
 
 from daecore.memory.canonical.access_lock import StoreAccessBusyError
 from daecore.memory.canonical.errors import (
+    CancellationRecoveryPending,
+    MemoryRecoveryRequired,
     MemoryStoreLockError,
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
@@ -45,6 +47,7 @@ MEMORY_STORE_ACQUISITION_ERRORS = (StoreAccessBusyError, MemoryStoreLockTimeout,
 # separately so replay cannot describe a different writer. A new result field
 # requires an explicit disclosure decision.
 _OUTCOME_FIELDS = frozenset({
+    'removed_count',
     'tool', 'ok', 'outcome', 'id', 'citations_revision', 'added', 'removed', 'reasserted',
     'correction_id', 'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped',
     'annotation_event_id', 'annotation_revision', 'active_notes', 'notes_left',
@@ -228,6 +231,12 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
 
         add_mutation_link_summary(result.packet, store=store, context=get_context(), cwd=request_cwd(ctx))
         return audited(result)
+    except CancellationRecoveryPending as exc:
+        return audited(PendingToolResult(envelope(
+            tool_name, outcome='error', ok=False, code=exc.code, error=str(exc), retryable=True,
+            action='Retry the identical cancellation. If recovery fails again, the operator runs `daecore doctor`.',
+            duration_ms=0.0,
+        )))
     except MemoryRevisionError as exc:
         # Only this boundary, after invocation rollback, can describe the
         # attempt's effects. An earlier identical action may have succeeded.
@@ -258,6 +267,12 @@ def run_memory_mutation(function, args, kwargs, *, tool_name, ctx):
             tool_name, outcome='error', ok=False, code='memory_store_busy', retryable=True,
             error=f'{busy}. This attempt did not apply the requested change. Retry the identical call.',
             action='Retry the identical call once. If it fails again, the operator runs `daecore doctor`.',
+            duration_ms=0.0,
+        )))
+    except MemoryRecoveryRequired as exc:
+        return audited(PendingToolResult(envelope(
+            tool_name, outcome='error', ok=False, code=exc.code, retryable=True, error=str(exc),
+            action='Retry the identical call after recovery. If recovery fails again, the operator runs `daecore doctor`.',
             duration_ms=0.0,
         )))
     except (MemoryStoreWriteError, OSError):

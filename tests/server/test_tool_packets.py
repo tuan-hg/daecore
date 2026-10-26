@@ -480,10 +480,12 @@ def test_correction_packets_on_every_branch(harness):
     assert merged['id'].startswith('mem_') and merged['correction_id'].startswith('corr_')
     assert merged['citations_revision'] == citations_revision_for(store.get(stored(store, merged['id'])))
 
+    merged_record_id = stored(store, merged['id'])
     merge_reverted = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test',
         correction_id=merged['correction_id']), tool='revert_correction')
     assert merge_reverted['outcome'] == 'reverted' and set(merge_reverted['restored']) == {shown(second.id), shown(third.id)}
-    assert merge_reverted['retired'] == [merged['id']]
+    assert merge_reverted['removed_count'] == 1 and 'retired' not in merge_reverted
+    assert store.get(merged_record_id) is None
 
 
 def test_annotation_packets_on_every_branch(harness):

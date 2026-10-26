@@ -19,6 +19,7 @@ from daecore.memory.canonical.reference_cleanup import (
     structural_reference_signatures,
     written_body_parts,
 )
+from daecore.memory.records.cancellation import dependency_commitments
 from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES, MemoryEventType
 from daecore.memory.records.correction_occurrences import (
     WinnerDisposition,
@@ -27,6 +28,7 @@ from daecore.memory.records.correction_occurrences import (
 )
 from daecore.memory.records.revisions import semantic_state
 from daecore.operations.context import current_operation_context
+from daecore.time_utils import format_time
 
 
 class CorrectionIsolationError(ValueError):
@@ -40,7 +42,7 @@ class CorrectionIsolationError(ValueError):
 
 def require_proof_budget(deadline):
     context = current_operation_context()
-    if time.monotonic() >= deadline or context is not None and not context.active:
+    if (deadline is not None and time.monotonic() >= deadline) or context is not None and not context.active:
         raise CorrectionIsolationError('The dependency check did not complete before its deadline; retry it.',
                                        unavailable=True, retryable=True)
 
@@ -95,6 +97,18 @@ def decode_dependencies(entries):
     return found
 
 
+def source_dependencies(texts, *, deadline):
+    """Collect complete parser-unit references from either a retained or staged source view."""
+    references = []
+    for unit, document_id, source_format, digest, content in texts:
+        require_proof_budget(deadline)
+        for reference, signature in _written_memory_references(content, markdown=source_format == 'markdown'):
+            references.append((reference, ('document', unit, document_id,
+                                           sha256((digest + signature).encode()).hexdigest())))
+    require_proof_budget(deadline)
+    return lambda target: {entry for reference, entry in references if target.startswith(reference)}
+
+
 @contextmanager
 def _pinned_sources(store):
     """Pin source publication before entering the canonical writer boundary.
@@ -116,15 +130,11 @@ def _pinned_sources(store):
                 else time.monotonic() + store.lock_timeout_seconds)
     try:
         with generation_lease(store.correction_index_path):
-            references = []
+            references = source_dependencies((), deadline=deadline)
             try:
                 if index_exists(store.correction_index_path):
                     with closing(open_db_readonly(store.correction_index_path, allow_wal=True, deadline=deadline)) as connection:
-                        for unit, document_id, source_format, digest, content in retained_document_texts(connection):
-                            require_proof_budget(deadline)
-                            for reference, signature in _written_memory_references(content, markdown=source_format == 'markdown'):
-                                references.append((reference, ('document', unit, document_id,
-                                                               sha256((digest + signature).encode()).hexdigest())))
+                        references = source_dependencies(retained_document_texts(connection), deadline=deadline)
             except CorrectionIsolationError:
                 raise
             except Exception as exc:
@@ -135,7 +145,7 @@ def _pinned_sources(store):
                     unavailable=True,
                 ) from exc
             require_proof_budget(deadline)
-            yield lambda target: {entry for reference, entry in references if target.startswith(reference)}, deadline
+            yield references, deadline
     except GenerationLeaseHeldError as exc:
         raise CorrectionIsolationError('Source publication is busy; retry the dependency check when it finishes.',
                                        unavailable=True, retryable=True) from exc
@@ -223,7 +233,7 @@ _AUTOMATIC_EVENTS = frozenset({
 })
 
 
-def _canceled_bookkeeping(store, target_id, later, source_references, deadline):
+def _canceled_bookkeeping(store, target_id, later, source_references, deadline, exclusions):
     """Prove the closure of canceled descendants instead of exempting labels."""
     pending = [event.metadata.get('correction_id') for event in later]
     from daecore.memory.records.schema import MemoryEvent
@@ -231,7 +241,7 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline):
     for payload in store.backend.correction_reference_events(target_id):
         require_proof_budget(deadline)
         pending.append(MemoryEvent.from_dict(json.loads(payload)).metadata.get('correction_id'))
-    visited, omitted, detours = set(), set(), set()
+    visited, omitted, detours, cancellations = set(), set(), set(), set()
     while pending:
         require_proof_budget(deadline)
         correction_id = pending.pop()
@@ -240,6 +250,20 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline):
         visited.add(correction_id)
         history = store.backend.correction_events(correction_id)
         if not history:
+            continue
+        decision = exclusions.cancellations.get(correction_id)
+        if decision is not None:
+            ref = decision.reference_map[decision.winner.commitment] if decision.winner is not None else None
+            winner_history = store.subject_events_for_record(ref.record_id) if ref and ref.record_id else []
+            effects = decision.canceled_effects(history, winner_history)
+            if effects is None:
+                continue
+            omitted.update(effects)
+            cancellations.add(correction_id)
+            if ref and ref.record_id:
+                pending.extend(event.metadata.get('correction_id') for event in store.backend.subject_events_after_correction(
+                    ref.record_id, correction_id, applied_only=True,
+                ))
             continue
         occurrence = read_occurrence(history)
         if not occurrence.canceled or occurrence.legacy or occurrence.header is None:
@@ -251,6 +275,7 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline):
         inverse = [event for event in history if event.event_type is MemoryEventType.CORRECTION_REVERTED]
         winner_history = store.subject_events_for_record(occurrence.winner_id) if occurrence.winner_id is not None else []
         omitted.update(canceled_operation_effects(occurrence, history, winner_history))
+        cancellations.add(correction_id)
         if occurrence.winner_id is None:
             continue
         winner = store.get(occurrence.winner_id)
@@ -279,29 +304,45 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline):
         if not blocked:
             break
         detours -= blocked
-    return omitted, detours
+    return omitted, detours, cancellations
 
 
-def prove_inverse_isolation(store, occurrence, winner, effects, source_references, deadline):
-    """Prove that restoring retirement cannot invalidate independent saved work."""
+def prove_winner_isolation(store, winner, *, correction_id, owned_events, restored_targets,
+                          incoming_before, source_references, deadline, exclusions, applied_cancellations=(),
+                          removing_instances=frozenset()):
+    """One dependency proof for retained occurrences and authenticated inverses."""
     require_proof_budget(deadline)
-    if not winner.is_current:
+    from daecore.memory.records.exclusion_identity import instance_commitment
+
+    winner_instance = instance_commitment(winner.id, winner.incarnation_id)
+    canceled_period = any(
+        winner.closed_by == item.correction_id and format_time(winner.invalid_at) == item.original_at
+        and winner_instance in {target.commitment for target in item.targets}
+        for item in applied_cancellations
+    )
+    if not winner.is_current and not canceled_period:
         raise CorrectionIsolationError('The winner is no longer in the current period this correction created.')
-    later = store.backend.subject_events_after_correction(winner.id, occurrence.correction_id)
-    omitted, detours = _canceled_bookkeeping(store, winner.id, later, source_references, deadline)
+    later = store.backend.subject_events_after_correction(winner.id, correction_id)
+    omitted, detours, cancellations = _canceled_bookkeeping(store, winner.id, later, source_references, deadline, exclusions)
+    for item in applied_cancellations:
+        omitted.update(target.event_id for target in item.targets)
+        omitted.update(item.owned_event_ids)
+        omitted.update(item.inverse_event_id(part) for part in item.participants)
+        if item.winner is not None:
+            omitted.add(item.inverse_event_id(item.winner, effect='citations'))
+    detours.update(removing_instances)
     if any(event.event_id not in omitted and event.event_type not in _AUTOMATIC_EVENTS for event in later):
         raise CorrectionIsolationError('Later authored work on the winner must be preserved; this accident cannot be undone cleanly.')
-    omitted.update(event.event_id for event in (*occurrence.targets, *effects))
+    omitted.update(owned_events)
     references = source_references(winner.id) | canonical_dependencies(
         store, winner.id, omitted_events=omitted, omitted_records=detours,
-        restored_targets={event.record_id for event in occurrence.targets}, deadline=deadline,
+        restored_targets=restored_targets, deadline=deadline,
     )
-    prior = (decode_dependencies(occurrence.header.metadata['operation']['incoming_before'])
-             if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED else set())
-    if references - prior:
+    if set(dependency_commitments(references)) - set(incoming_before):
         raise CorrectionIsolationError('Other retained work depends on the winner; undo would invalidate that work.')
     require_proof_budget(deadline)
+    return cancellations
 
 
 __all__ = ['CorrectionIsolationError', 'canonical_dependencies', 'decode_dependencies',
-           'dependency_scope', 'encode_dependencies', 'prove_inverse_isolation', 'require_proof_budget']
+           'dependency_scope', 'encode_dependencies', 'prove_winner_isolation', 'require_proof_budget']

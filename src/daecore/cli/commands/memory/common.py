@@ -10,3 +10,20 @@ def _memory_store():
     config = load_config()
     pin_gpu_reserve_mb(config.resources.gpu_reserve_mb)
     return MemoryStore(config)
+
+
+def complete_memory_write(store, action):
+    """Close the store without turning a committed action into a failed write."""
+    try:
+        result = action()
+    except BaseException:
+        try:
+            store.close()
+        except Exception:  # noqa: BLE001 - the original action failure remains authoritative
+            pass
+        raise
+    try:
+        store.close()
+    except Exception:  # noqa: BLE001 - the action returned its durable outcome
+        return result, 'store_close_failed_after_commit'
+    return result, None

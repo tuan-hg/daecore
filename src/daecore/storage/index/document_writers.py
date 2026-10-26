@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from daecore.documents.identity import document_id, heading_id, normalize_path
 from daecore.documents.outline import DocumentOutline
+from daecore.documents.record_units import encode_record_units
 from daecore.documents.resolution import LinkSource, fold_path, link_keys
 from daecore.storage.index.document_state import (
     DocumentOrigin,
@@ -35,6 +36,9 @@ class IndexedDocument:
     # The original native format and source locations, separate from the
     # outline's Markdown representation. None for ordinary text and records.
     extraction: dict | None = None
+    # Full parser units precede both canonical sizing and passage projection.
+    # Search fragments cannot prove that a written reference was absent.
+    record_units: tuple[str, ...] | None = None
 
     @property
     def id(self) -> str:
@@ -125,11 +129,16 @@ def write_document(conn, document: IndexedDocument) -> bool:
     input_digest = bytes.fromhex(document.input_sha256)
     text = document.outline.text.encode('utf-8') if document.outline is not None else None
     text_digest = hashlib.sha256(text).digest() if text is not None else None
+    units = encode_record_units(document.record_units) if document.format == 'records' else None
+    if document.format != 'records' and document.record_units is not None:
+        raise ValueError('only a records document can carry parser-unit text')
+    units_digest = hashlib.sha256(units).digest() if units is not None else None
     extraction = (json.dumps(document.extraction, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
                   if document.extraction is not None else None)
     existing = conn.execute(
         'SELECT workspace_id, source_path, format, corpus_state, input_sha256_bytes, '
-        'text_sha256_bytes, origin, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key, extraction_json '
+        'text_sha256_bytes, origin, source_path_key, file_name_key, file_stem_key, declared_name_key, folder_key, extraction_json, '
+        'record_units_ref_bytes '
         'FROM documents WHERE id = ?',
         (doc_id,),
     ).fetchone()
@@ -145,10 +154,13 @@ def write_document(conn, document: IndexedDocument) -> bool:
         and existing[3] == document.corpus_state
         and bytes(existing[4]) == input_digest
         and (bytes(existing[5]) if existing[5] is not None else None) == text_digest
+        and (bytes(existing[13]) if existing[13] is not None else None) == units_digest
     ):
         return False
     if text is not None and payloads(conn).stage(text) != text_digest:
         raise ValueError('document text payload identity does not match its bytes')
+    if units is not None and payloads(conn).stage(units) != units_digest:
+        raise ValueError('record dependency text does not match its payload identity')
     previous = _file_words(conn, doc_id) if existing is not None else None
     _delete_children(conn, doc_id)
     values = (
@@ -165,6 +177,7 @@ def write_document(conn, document: IndexedDocument) -> bool:
         len(text) if text is not None else None,
         declared,
         extraction,
+        units_digest,
     )
     # A plain update, never an upsert: an upsert's conflict handling would
     # override the retention trigger's, and a text withdrawn again while its
@@ -173,8 +186,8 @@ def write_document(conn, document: IndexedDocument) -> bool:
         conn.execute(
             'INSERT INTO documents(workspace_id, source_path, source_path_key, folder_key, file_name_key, file_stem_key, declared_name_key, '
             'origin, format, corpus_state, '
-            'input_sha256_bytes, text_sha256_bytes, text_length, declared_name, extraction_json, id) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            'input_sha256_bytes, text_sha256_bytes, text_length, declared_name, extraction_json, record_units_ref_bytes, id) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
             (*values, doc_id),
         )
     else:
@@ -182,7 +195,7 @@ def write_document(conn, document: IndexedDocument) -> bool:
             'UPDATE documents SET workspace_id = ?, source_path = ?, source_path_key = ?, folder_key = ?, '
             'file_name_key = ?, file_stem_key = ?, declared_name_key = ?, origin = ?, format = ?, '
             'corpus_state = ?, input_sha256_bytes = ?, text_sha256_bytes = ?, text_length = ?, '
-            'declared_name = ?, extraction_json = ? WHERE id = ?',
+            'declared_name = ?, extraction_json = ?, record_units_ref_bytes = ? WHERE id = ?',
             (*values, doc_id),
         )
     if document.outline is None:

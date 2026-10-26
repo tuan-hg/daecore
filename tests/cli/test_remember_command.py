@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -16,7 +17,19 @@ from daecore.memory.records.remember import (
     RememberDisposition,
     RememberWriteResult,
 )
+from daecore.memory.store import MemoryStore
+from tests._helpers.memory_store import store_config
 from tests._helpers.records import make_record
+
+
+@pytest.fixture
+def cli_config(tmp_path, monkeypatch, canonical_store_authority):
+    config = store_config(tmp_path)
+    config.resources = ResourcesConfig()
+    monkeypatch.setattr('daecore.config.load_config', lambda: config)
+    monkeypatch.setattr('daecore.workspace.registry.current_process_scope',
+                        lambda: SimpleNamespace(resolved=False, workspace_id=None))
+    return config
 
 
 def _render_human(result):
@@ -148,7 +161,7 @@ def test_human_and_json_render_the_same_typed_disposition_and_full_reference(
     assert payload['workspace_id'] is None
     assert payload['origin_subtype'] == 'cli'
     assert 'classification' not in payload and 'Classification' not in human
-    assert payload['schema_version'] == 5
+    assert payload['schema_version'] == 6
     assert payload['ok'] is True
     assert 'similar_memory_id' not in payload
     assert 'adoption_event_id' not in payload
@@ -171,36 +184,18 @@ def test_optional_similar_memory_hint_preserves_the_saved_identity(capsys) -> No
 
 
 def test_command_stamps_cli_provenance_and_returns_the_typed_result(
-    monkeypatch, capsys,
+    cli_config, capsys,
 ) -> None:
-    record = make_record('trusted CLI provenance', origin_subtype='cli')
-    calls = []
-
-    class Store:
-        def __init__(self, _config):
-            pass
-
-        def remember(self, content, **kwargs):
-            calls.append((content, kwargs))
-            return RememberWriteResult(record, RememberDisposition.CREATED, memory_revision='mrv1_' + '0' * 64)
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
-    monkeypatch.setattr('daecore.config.load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
-    monkeypatch.setattr(
-        'daecore.workspace.registry.current_process_scope',
-        lambda: SimpleNamespace(resolved=False, workspace_id=None),
-    )
-
     code = command.cmd_remember(SimpleNamespace(content='trusted body', json=True))
     payload = json.loads(capsys.readouterr().out)
 
     assert code == exit_codes.OK
-    assert calls == [('trusted body', {'producer_id': 'cli', 'workspace_id': None})]
-    assert payload['memory_id'] == record.id
     assert payload['disposition'] == 'created'
+    with closing(MemoryStore(cli_config)) as store:
+        record = store.get(payload['memory_id'])
+        assert record.content == 'trusted body'
+        assert record.origin_subtype == 'cli'
+        assert record.workspace_id is None
 
 
 @pytest.mark.parametrize(
@@ -254,27 +249,20 @@ def test_store_open_failure_is_one_contracted_json_error(monkeypatch, capsys) ->
 @pytest.mark.parametrize('json_mode', [False, True])
 @pytest.mark.parametrize('failure', ['busy', 'fault'])
 def test_an_unacquired_store_is_a_typed_failure(
-    json_mode, failure, monkeypatch, capsys,
+    json_mode, failure, monkeypatch, capsys, cli_config,
 ) -> None:
     import errno
 
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
     from daecore.memory.canonical.errors import MemoryStoreLockError
 
-    class Store:
-        def __init__(self, _config):
-            pass
-
+    class Store(MemoryStore):
         def remember(self, _content, **_kwargs):
             if failure == 'fault':
                 raise MemoryStoreLockError(errno.EIO, 'the store lease failed')
             raise StoreAccessBusyError('replacement owns the store lease')
 
-        def close(self):
-            pass
-
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
-    monkeypatch.setattr('daecore.config.load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
     monkeypatch.setattr(
         'daecore.workspace.registry.current_process_scope',
         lambda: SimpleNamespace(resolved=False, workspace_id=None),
@@ -321,7 +309,7 @@ def test_a_failure_quoting_a_busy_store_shows_the_quote_in_local_time(monkeypatc
 
 
 @pytest.mark.parametrize('failure', ['busy', 'clock'])
-def test_a_refusal_names_its_times_in_local_time(failure, monkeypatch, capsys) -> None:
+def test_a_refusal_names_its_times_in_local_time(failure, monkeypatch, capsys, cli_config) -> None:
     from datetime import UTC, datetime, timedelta, timezone
 
     from daecore import time_utils
@@ -332,20 +320,13 @@ def test_a_refusal_names_its_times_in_local_time(failure, monkeypatch, capsys) -
 
     at = datetime(2026, 10, 22, 2, 52, tzinfo=UTC)
 
-    class Store:
-        def __init__(self, _config):
-            pass
-
+    class Store(MemoryStore):
         def remember(self, _content, **_kwargs):
             if failure == 'busy':
                 raise StoreAccessBusyError.held('waited 1 s for the store lease', LockHolder(4242, at, 'memory receive'))
             raise MemoryWriteTimeError.precedes('mem_x', at, at + timedelta(minutes=8))
 
-        def close(self):
-            pass
-
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
-    monkeypatch.setattr('daecore.config.load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
     monkeypatch.setattr(
         'daecore.workspace.registry.current_process_scope',
         lambda: SimpleNamespace(resolved=False, workspace_id=None),
@@ -361,21 +342,13 @@ def test_a_refusal_names_its_times_in_local_time(failure, monkeypatch, capsys) -
         'the clock time 2026-10-21T21:52:00-05:00 precedes retained state at 2026-10-21T22:00:00-05:00')
 
 
-def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys) -> None:
-    record = make_record('committed before close failure', origin_subtype='cli')
-
-    class Store:
-        def __init__(self, _config):
-            pass
-
-        def remember(self, _content, **_kwargs):
-            return RememberWriteResult(record, RememberDisposition.CREATED, memory_revision='mrv1_' + '0' * 64)
-
+def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys, cli_config) -> None:
+    class Store(MemoryStore):
         def close(self):
+            super().close()
             raise ValueError('synthetic close failure')
 
     monkeypatch.setattr('daecore.memory.store.MemoryStore', Store)
-    monkeypatch.setattr('daecore.config.load_config', lambda: SimpleNamespace(resources=ResourcesConfig()))
     monkeypatch.setattr(
         'daecore.workspace.registry.current_process_scope',
         lambda: SimpleNamespace(resolved=False, workspace_id=None),

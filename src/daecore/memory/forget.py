@@ -11,8 +11,8 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
-from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from contextlib import ExitStack, closing, contextmanager, nullcontext
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -25,7 +25,6 @@ from daecore.memory.canonical.erasure_ledger import (
     ErasureAuthorityError,
     ErasureRequest,
     ErasureRequestCollisionError,
-    ErasureTarget,
     daecore_home_for,
     erasure_admission,
     erasure_ledger_path,
@@ -188,7 +187,7 @@ def plan_forget(config, *, reference=None, workspace=None, all_records=False, fi
                 authority.require_available(plan.targets)
             if time.monotonic() >= deadline:
                 raise ForgetError('erasure selection exceeded its time budget; no complete plan was produced')
-            return plan
+            return replace(plan, exclusion_generation=floor)
     except StoreNotProvisionedError as exc:
         raise ForgetError('no owned memory store exists; nothing can be selected') from exc
     except TimeoutError as exc:
@@ -341,7 +340,7 @@ def forget_watermark(config, *, now: datetime | None = None) -> bool:
             # lifetime is not mistaken for a newly requested erasure.
             observed_stamp = _ledger_stamp(path)
             requests = authority.requests()
-            executing = any(request.status == 'executing' for request in requests)
+            executing = bool(authority.pending_cancellations()) or any(request.status == 'executing' for request in requests)
             deadlines = [
                 request.execute_after
                 for request in requests
@@ -366,16 +365,14 @@ def forget_watermark(config, *, now: datetime | None = None) -> bool:
 def erasure_convergence_required(
     config,
     *,
-    store: MemoryStore,
+    store: MemoryStore | None,
     now: datetime | None = None,
 ) -> bool:
     """Whether a live store needs mutation before it may escape."""
 
-    if not file_probe.path_exists(erasure_ledger_path(_home(config))):
-        return False
+    floor = store.backend.erasure_generation_floor() if store is not None else 0
     if forget_watermark(config, now=now):
         return True
-    floor = store.backend.erasure_generation_floor()
     try:
         snapshot = erasure_admission(
             _home(config), generation_floor=floor, key_config=config,
@@ -391,70 +388,81 @@ def execute_due_forgets(
     now: datetime | None = None,
     store: MemoryStore | None = None,
 ) -> list[ForgetExecutionResult]:
+    from daecore.memory.publication import exclusive_publication
+
     at = now or _utc_now()
     owned_store = store is None
     store = store or _open_store(config)
     results: list[ForgetExecutionResult] = []
     first_error: Exception | None = None
     try:
-        with store._locked():
-            with _open_authority(config) as authority:
-                for request in authority.due_requests(at=at):
-                    try:
-                        targets = authority.targets(request.request_id)
+        with _open_authority(config) as observer:
+            pending_cancellations = observer.pending_cancellations()
+        if pending_cancellations:
+            reconcile_erasure_publication(config, store=store)
+        with ExitStack() as resources:
+            try:
+                resources.enter_context(exclusive_publication(timeout_seconds=store.lock_timeout_seconds))
+            except TimeoutError as exc:
+                raise ForgetError('content publication is busy; retry permanent erasure') from exc
+            with store._locked():
+                with _open_authority(config) as authority:
+                    for request in authority.due_requests(at=at):
+                        try:
+                            targets = authority.targets(request.request_id)
 
-                        def admit(prepared, request_id=request.request_id, targets=targets):
-                            observed = dict(prepared.successions)
-                            executing, _targets = authority.begin_execution(
-                                request_id, at=at, successions=observed,
+                            def admit(prepared, request_id=request.request_id, targets=targets):
+                                observed = dict(prepared.successions)
+                                executing, _targets = authority.begin_execution(
+                                    request_id, at=at, successions=observed,
+                                )
+                                if executing.generation is None:
+                                    raise ForgetError(f'{request_id} has no erasure generation')
+                                return authority.permission_for(targets, observed,
+                                                                referenced_instances=prepared.referenced_instances)
+
+                            counts = store.backend.commit_erasure(
+                                {
+                                    target.record_id: target.incarnation_id
+                                    for target in targets
+                                },
+                                retained_successions=authority.successions_for(targets),
+                                admit=admit,
                             )
-                            if executing.generation is None:
-                                raise ForgetError(f'{request_id} has no erasure generation')
-                            return authority.permission_for(targets, observed,
-                                                            referenced_instances=prepared.referenced_instances)
-
-                        counts = store.backend.commit_erasure(
-                            {
-                                target.record_id: target.incarnation_id
-                                for target in targets
-                            },
-                            retained_successions=authority.successions_for(targets),
-                            admit=admit,
-                        )
-                    except Exception as exc:  # noqa: BLE001 - the sweep raises its first failure after the rest run
-                        _record_request_error(authority, request.request_id, exc)
+                        except Exception as exc:  # noqa: BLE001 - the sweep raises its first failure after the rest run
+                            _record_request_error(authority, request.request_id, exc)
+                            _invalidate_watermark(config)
+                            if first_error is None:
+                                first_error = exc
+                            continue
+                        try:
+                            authority.complete_request(request.request_id, at=at)
+                        except Exception as exc:  # noqa: BLE001 - erasure is committed; its receipt is retried
+                            # The irreversible marker and canonical deletion are
+                            # already committed. A receipt-finalization failure is
+                            # retryable housekeeping, not grounds to expose a
+                            # deleted incarnation or wedge every unrelated read.
+                            _record_request_error(authority, request.request_id, exc)
+                            _invalidate_watermark(config)
+                            continue
                         _invalidate_watermark(config)
-                        if first_error is None:
-                            first_error = exc
-                        continue
-                    try:
-                        authority.complete_request(request.request_id, at=at)
-                    except Exception as exc:  # noqa: BLE001 - erasure is committed; its receipt is retried
-                        # The irreversible marker and canonical deletion are
-                        # already committed. A receipt-finalization failure is
-                        # retryable housekeeping, not grounds to expose a
-                        # deleted incarnation or wedge every unrelated read.
-                        _record_request_error(authority, request.request_id, exc)
-                        _invalidate_watermark(config)
-                        continue
-                    _invalidate_watermark(config)
-                    results.append(
-                        ForgetExecutionResult(
-                            request_id=request.request_id,
-                            records_erased=request.record_count,
-                            events_deleted=counts.events_deleted,
+                        results.append(
+                            ForgetExecutionResult(
+                                request_id=request.request_id,
+                                records_erased=request.record_count,
+                                events_deleted=counts.events_deleted,
+                            )
                         )
+            if first_error is not None:
+                if results:
+                    raise ForgetSweepPartialError(
+                        f'{len(results)} due erasure(s) completed before one '
+                        f'failed: {first_error}',
+                        results=results,
+                        cause=first_error,
                     )
-        if first_error is not None:
-            if results:
-                raise ForgetSweepPartialError(
-                    f'{len(results)} due erasure(s) completed before one '
-                    f'failed: {first_error}',
-                    results=results,
-                    cause=first_error,
-                )
-            raise first_error
-        return results
+                raise first_error
+            return results
     except ErasureAuthorityError as exc:
         raise ForgetError(str(exc)) from exc
     finally:
@@ -463,41 +471,53 @@ def execute_due_forgets(
 
 
 def reconcile_erasure_publication(
-    config,
-    *,
-    store: MemoryStore | None = None,
-    store_factory: Callable[[], MemoryStore] | None = None,
+    config, *, store: MemoryStore | None = None,
+    store_factory: Callable[[], MemoryStore] | None = None, dependency_view=None,
 ) -> int:
-    """Apply permanent markers to a restored or externally replaced store."""
+    """Converge durable exclusions and inverses before any candidate is published.
+
+    A restore supplies its unpublished source view. An ordinary live store pins
+    the currently published source generation. Both use the same canonical
+    dependency proof, inverse and erasure writer.
+    """
+    from daecore.memory.correction_dependencies import CorrectionIsolationError, dependency_scope
+    from daecore.memory.exclusion_recovery import converge_exclusions
+    from daecore.memory.publication import exclusive_publication
+    from daecore.time_utils import parse_time
 
     path = erasure_ledger_path(_home(config))
     if not file_probe.path_exists(path):
+        if store is not None and store.backend.erasure_generation_floor():
+            raise ForgetError('The exclusion authority is missing; restore its protected state before serving content.')
         return 0
     owned_store = store is None and store_factory is None
     if store is None:
         store = store_factory() if store_factory else _open_store(config)
     try:
-        with store._locked():
-            floor = store.backend.erasure_generation_floor()
-            snapshot = erasure_admission(
-                _home(config), generation_floor=floor, key_config=config,
-            )
-            if snapshot.generation == 0:
-                return 0
-            refused = {
-                record_id: incarnation_id
-                for record_id, incarnation_id
-                in store.backend.record_erasure_target_rows()
-                if snapshot.is_refused(record_id, incarnation_id)
-            }
-            targets = tuple(ErasureTarget(identity, incarnation) for identity, incarnation in refused.items())
-            with _open_authority(config) as authority:
-                counts = store.backend.commit_erasure(
-                    refused, retained_successions=snapshot.successions_for(refused),
-                    admit=lambda prepared: authority.permission_for(targets, dict(prepared.successions),
-                                                                    referenced_instances=prepared.referenced_instances),
-                )
-            return counts.records_deleted
+        with ExitStack() as resources:
+            try:
+                resources.enter_context(exclusive_publication(timeout_seconds=store.lock_timeout_seconds))
+            except TimeoutError as exc:
+                raise CorrectionIsolationError('Content publication is busy; retry exclusion recovery.',
+                                               unavailable=True, retryable=True) from exc
+            with _open_authority(config) as observer:
+                has_cancellations = bool(observer.exclusions().cancellations)
+            proof = (dependency_view if dependency_view is not None else dependency_scope(store)) if has_cancellations else nullcontext((None, None))
+            source_references, deadline = resources.enter_context(proof)
+            with store._locked(), _open_authority(config) as authority:
+                floor = store.backend.erasure_generation_floor()
+                if authority.generation() < floor:
+                    raise ForgetError('The exclusion authority is older than the canonical store; restore its protected state.')
+                if authority.generation() == 0:
+                    return 0
+                exclusions = authority.exclusions()
+                counts = converge_exclusions(store, exclusions, source_references=source_references,
+                                             deadline=deadline, admit=authority.import_exclusions)
+                for identity in authority.pending_cancellations():
+                    decision = authority.exclusions().cancellations[identity]
+                    authority.complete_cancellation(identity, at=max(_utc_now(), parse_time(decision.canceled_at)))
+                _invalidate_watermark(config)
+                return counts.records_deleted
     finally:
         if owned_store:
             store.close()

@@ -7,8 +7,9 @@ import sys
 import anyio
 import pytest
 
-from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite, serve_stdio
+from daecore.server.response_write import RESPONSE_WRITE_SCOPE_KEY, ResponseWrite
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
+from tests.server._stdio import exchange
 
 
 def _frame(body="evidence", request_id=7, **extra):
@@ -151,37 +152,6 @@ def test_cancelled_request_rejects_a_late_worker(monkeypatch):
     assert credits == []
 
 
-async def _stdio_exchange(monkeypatch, stream, exercise):
-    from contextlib import asynccontextmanager
-    from types import SimpleNamespace
-
-    from mcp import types
-    from mcp.server import stdio
-    from mcp.shared.message import SessionMessage
-
-    class Reader:
-        async def receive(self):
-            return SessionMessage(types.JSONRPCRequest(
-                jsonrpc='2.0', id=7, method='tools/call', params={'name': 'recall'},
-            ))
-
-    @asynccontextmanager
-    async def sdk_stdio(*, stdin, stdout):
-        yield Reader(), stdout
-
-    async def run(requests, output, _options):
-        message = await requests.receive()
-        write = message.metadata.request_context.scope[RESPONSE_WRITE_SCOPE_KEY]
-        write.prepare(7, 'evidence', 'written')
-        await exercise(requests, output, write)
-
-    monkeypatch.setattr(stdio, 'stdio_server', sdk_stdio)
-    server = SimpleNamespace(_lowlevel_server=SimpleNamespace(
-        run=run, create_initialization_options=lambda: None,
-    ))
-    await serve_stdio(server, stdin=object(), stdout=stream)
-
-
 @pytest.mark.parametrize("failure", ["write", "flush", None])
 def test_stdio_handoff_and_failed_flush_never_credit(monkeypatch, failure):
     from daecore.server import return_credit
@@ -212,7 +182,7 @@ def test_stdio_handoff_and_failed_flush_never_credit(monkeypatch, failure):
         else:
             await send()
 
-    asyncio.run(_stdio_exchange(monkeypatch, Stream(), exercise))
+    asyncio.run(exchange(monkeypatch, Stream(), exercise))
     assert credits == ([] if failure else ["written"])
 
 
@@ -272,5 +242,5 @@ def test_oversized_stdout_releases_pending_credit_without_retaining_the_frame(
         replacement = await requests.receive()
         assert replacement.metadata.request_context.scope[RESPONSE_WRITE_SCOPE_KEY] is not write
 
-    anyio.run(_stdio_exchange, monkeypatch, Stream(), exercise)
+    anyio.run(exchange, monkeypatch, Stream(), exercise)
     assert credits == []

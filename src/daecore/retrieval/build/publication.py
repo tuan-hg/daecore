@@ -156,6 +156,7 @@ def _reconcile_candidate_before_flip(
     target_encryption_key: bytes | None,
     result: dict,
     allow_empty: bool = False,
+    checked_sources=None,
 ):
     """Converge the built candidate onto current sources, then finalize it.
 
@@ -167,7 +168,7 @@ def _reconcile_candidate_before_flip(
     build to adopt. ``allow_empty`` carries the operator's destructive
     override into the capture, exactly as the post-flip pass threads it.
     """
-    from daecore.retrieval.build.reconcile import reconcile_before_flip
+    from daecore.retrieval.build.reconcile import attest_captured_inventory, reconcile_before_flip
     from daecore.retrieval.build.state import (
         finalize_build_state,
         record_publication_evidence,
@@ -200,16 +201,13 @@ def _reconcile_candidate_before_flip(
 
     conn = connections.open_db(target, encryption_key=target_encryption_key)
     try:
-        outcome = reconcile_before_flip(
-            conn,
-            [item.config for item in prepared],
-            generation=_generation_number(target),
-            session=session,
-            apply_delta=_apply_delta,
-            allow_empty=allow_empty,
-        )
+        outcome = (attest_captured_inventory(conn, checked_sources.inventory(), generation=_generation_number(target))
+                   if checked_sources is not None else reconcile_before_flip(
+                       conn, [item.config for item in prepared], generation=_generation_number(target),
+                       session=session, apply_delta=_apply_delta, allow_empty=allow_empty))
         _report_drift(outcome.drift)
         record_publication_evidence(conn, {
+            'source_basis': outcome.source_basis,
             'rounds': outcome.rounds,
             'inventory_sha256': outcome.inventory_sha256,
             'applied_created': outcome.applied_created,
@@ -264,6 +262,7 @@ def _post_flip_delta_applier(
 
 def _publication_completion_evidence(config: Config, outcome) -> dict:
     return {
+        'source_basis': outcome.source_basis,
         'complete': outcome.complete,
         'reason': outcome.reason,
         'rounds': outcome.rounds,
@@ -288,6 +287,7 @@ def _complete_publication_after_flip(
     target_encryption_key: bytes | None = None,
     allow_empty: bool = False,
     result: dict | None = None,
+    checked_sources=None,
 ):
     """Reconcile the now-served generation and attest its publication complete.
 
@@ -307,6 +307,7 @@ def _complete_publication_after_flip(
     """
     from daecore.retrieval.build.reconcile import (
         PublicationOutcome,
+        attest_captured_inventory,
         reconcile_after_flip,
     )
     from daecore.retrieval.build.state import (
@@ -317,7 +318,8 @@ def _complete_publication_after_flip(
     try:
         conn = connections.open_db(served, encryption_key=target_encryption_key)
         try:
-            outcome = reconcile_after_flip(
+            outcome = (attest_captured_inventory(conn, checked_sources.inventory(), generation=generation, after_flip=True)
+                       if checked_sources is not None else reconcile_after_flip(
                 conn,
                 configs,
                 generation=generation,
@@ -326,7 +328,7 @@ def _complete_publication_after_flip(
                     resolved_workspace_configs, served=served,
                 ),
                 allow_empty=allow_empty,
-            )
+            ))
             record_publication_evidence(
                 conn,
                 _publication_completion_evidence(config, outcome),
@@ -342,6 +344,7 @@ def _complete_publication_after_flip(
     except Exception as exc:  # noqa: BLE001 - a served generation is never unwound
         return PublicationOutcome(
             complete=False,
+            source_basis='captured' if checked_sources is not None else 'live',
             reason=(
                 f'publication could not be completed against generation '
                 f'{generation}: {term.reason(exc)}'

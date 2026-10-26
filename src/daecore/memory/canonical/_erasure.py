@@ -404,14 +404,18 @@ def apply(conn, prepared: PreparedErasure, *, erasure_generation) -> ErasureComm
         conn, memory_ids=ordered_erased,
     )
     if erasure_generation is not None:
-        conn.execute(
-            'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
-            'ON CONFLICT(key) DO UPDATE SET value = excluded.value '
-            'WHERE CAST(excluded.value AS INTEGER) > '
-            'CAST(daecore_meta.value AS INTEGER)',
-            (ERASURE_GENERATION_FLOOR_META_KEY, str(max(0, int(erasure_generation)))),
-        )
+        advance_generation(conn, erasure_generation)
     if erased:
         _rows.advance_record_revision(conn)
     return counts
+
+
+def advance_generation(conn, generation):
+    """Record the authority generation whose complete transition this writer applied."""
+    conn.execute(
+        'INSERT INTO daecore_meta(key, value) VALUES (?, ?) '
+        'ON CONFLICT(key) DO UPDATE SET value = excluded.value '
+        'WHERE CAST(excluded.value AS INTEGER) > CAST(daecore_meta.value AS INTEGER)',
+        (ERASURE_GENERATION_FLOOR_META_KEY, str(max(0, int(generation)))),
+    )
 

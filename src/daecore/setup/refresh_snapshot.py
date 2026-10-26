@@ -6,18 +6,23 @@ import hashlib
 import json
 import os
 import weakref
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
 from daecore.paths import home
+from daecore.retrieval.source_snapshots import (
+    export_workspace_snapshot,
+    load_workspace_snapshot,
+    root_exclusion,
+)
 from daecore.subprocesses import python_module_command, run_captured
 from daecore.work import WorkArea
 
 # Root exclusions are explicit approved inputs, never an absent source plan.
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 
 
 def _sha256_bytes(payload: bytes) -> str:
@@ -47,35 +52,10 @@ def _registry_from_payload(payload: dict[str, Any]):
     )
 
 
-def _discovery_payload(inventory: Any | None) -> dict[str, Any] | None:
-    from daecore.admission.report_codec import inventory_to_payload
-
-    return inventory_to_payload(inventory)
-
-
-def _discovery_from_payload(payload: object):
-    from daecore.admission.report_codec import inventory_from_payload
-
-    return inventory_from_payload(payload)
-
-
-def _admission_payload(report: Any | None) -> dict[str, Any] | None:
-    from daecore.admission.report_codec import report_to_payload
-
-    return report_to_payload(report)
-
-
-def _admission_from_payload(payload: dict[str, Any] | None, *, root: Path):
-    from daecore.admission.report_codec import report_from_payload
-
-    return report_from_payload(payload, root=root)
-
-
 def _resolve_request(request_path: Path, output_root: Path) -> None:
     """Child-process resolver: freeze model-gated membership and exact bytes."""
     from daecore.retrieval.workspace_resolution import (
         resolve_workspace_config,
-        sources_to_manifest_data,
     )
 
     request = json.loads(request_path.read_text(encoding='utf-8'))
@@ -127,23 +107,7 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
             raise RuntimeError(
                 f'source snapshot is unavailable for {entry.workspace_id}'
             )
-        workspace_dir = hashlib.sha256(
-            entry.workspace_id.encode('utf-8')
-        ).hexdigest()[:24]
-        exported = store.export_to(output_root / workspace_dir)
-        workspaces.append({
-            'workspace_id': entry.workspace_id,
-            'root_path': entry.root_path,
-            # The workspace's corpus policy lives in the configuration
-            # authority; its canonical hash is the approved-config preimage
-            # (repository-local daecore.toml files are inert).
-            'policy_hash': getattr(config, 'policy_hash', None),
-            'sources': sources_to_manifest_data(config.sources),
-            'discovery_inventory': _discovery_payload(config.discovery_inventory),
-            'admission_report': _admission_payload(config.admission_report),
-            'snapshot_dir': workspace_dir,
-            'snapshot': exported,
-        })
+        workspaces.append(export_workspace_snapshot(config, output_root, entry=entry))
         store.close()
     if {item['workspace_id'] for item in workspaces} != requested:
         missing = sorted(requested - {item['workspace_id'] for item in workspaces})
@@ -232,7 +196,7 @@ class FrozenRefreshInputs:
                         f'{workspace_id}: workspace config changed'
                     )
                 config = self.workspace_configs.get(workspace_id)
-                if _root_exclusion(item):
+                if root_exclusion(item):
                     if workspace_id not in self.workspace_configs or config is not None:
                         raise ValueError('approved root exclusion changed')
                     continue
@@ -253,15 +217,6 @@ class FrozenRefreshInputs:
                 f'approved refresh inputs are not verifiable: '
                 f'{exception_text.reason(exc)}'
             ) from exc
-
-
-def _root_exclusion(item: dict) -> bool:
-    if 'excluded' not in item:
-        return False
-    if (set(item) != {'workspace_id', 'root_path', 'policy_hash', 'excluded'}
-            or item['excluded'] != 'root-unavailable'):
-        raise ValueError('invalid approved root exclusion')
-    return True
 
 
 def load_frozen_refresh_inputs(
@@ -302,11 +257,7 @@ def _load_frozen_refresh_inputs(
     embedder_model = str(manifest['embedder_model'])
     root = manifest_path.parent
     configs: dict[str, Any] = {}
-    from daecore.config import (
-        config_from_authority,
-        parse_authority_document,
-        resolve_workspace_policy,
-    )
+    from daecore.config import parse_authority_document
 
     authority_text = manifest.get('authority')
     if not isinstance(authority_text, str):
@@ -316,73 +267,10 @@ def _load_frozen_refresh_inputs(
     )
     for item in manifest['workspaces']:
         workspace_id = str(item['workspace_id'])
-        # Registered roots are already canonical. Loading approved inputs must
-        # not contact an offline filesystem just to compare their spelling.
-        repo_root = Path(str(item['root_path']))
-        entry = registry.get(workspace_id)
-        if entry is None or workspace_id in configs or Path(entry.root_path) != repo_root:
+        if workspace_id in configs:
             raise ValueError('approved refresh workspace identity does not match its registry')
-        policy = resolve_workspace_policy(authority_doc, workspace_id)
-        if policy.policy_hash != item.get('policy_hash'):
-            raise ValueError(f'{workspace_id}: workspace corpus policy changed after approval')
-        if _root_exclusion(item):
-            configs[workspace_id] = None
-            continue
-        snapshot_dir = hashlib.sha256(workspace_id.encode('utf-8')).hexdigest()[:24]
-        snapshot_root = root / snapshot_dir
-        if item['snapshot_dir'] != snapshot_dir or snapshot_root.resolve().parent != root:
-            raise ValueError('approved source snapshots are outside their workspace work directory')
-        # The manifest's registry is the approval-time context; the top-level
-        # bijection gate belongs to bare installation loads, not here.
-        base = config_from_authority(
-            authority_doc, repo_root, validate_registry=False,
-        )
-        from daecore.config import SOURCE_CONFIG_SCHEMA_VERSION, config_from_source_payload
-
-        # The frozen manifest is the internal trusted path: it carries the
-        # RESOLVED provenance facts (origin/origin_subtype) the serializer
-        # stamped, which the user-config parser would otherwise refuse.
-        source_data = item['sources']
-        if (
-            not isinstance(source_data, dict) or set(source_data) != {'schema_version', 'sources'}
-            or type(source_data['schema_version']) is not int
-            or source_data['schema_version'] != SOURCE_CONFIG_SCHEMA_VERSION
-            or not isinstance(source_data['sources'], list)
-        ):
-            raise ValueError('approved source declarations have an invalid format or version')
-        # The resolved format permits a genuinely empty source plan. The
-        # user-source parser requires at least one declaration, so recognize
-        # only this exact producer shape before parsing populated plans.
-        frozen_sources = (
-            () if not source_data['sources']
-            else config_from_source_payload(
-                source_data, repo_root=repo_root, trusted_provenance=True,
-            ).sources
-        )
-        from daecore.admission.discovery import DiscoveryContentSnapshotStore
-
-        snapshot_store = DiscoveryContentSnapshotStore.from_export(
-            snapshot_root,
-            item['snapshot'],
-        )
-        configs[workspace_id] = replace(
-            base,
-            sources=frozen_sources,
-            repo_root=repo_root,
-            workspace_id=workspace_id,
-            embedder_model=embedder_model,
-            is_global=False,
-            ignore_patterns=policy.ignore_patterns,
-            policy_hash=policy.policy_hash,
-            discovery_inventory=_discovery_from_payload(
-                item.get('discovery_inventory')
-            ),
-            admission_report=_admission_from_payload(
-                item.get('admission_report'),
-                root=repo_root,
-            ),
-            discovery_content_snapshot_store=snapshot_store,
-        )
+        configs[workspace_id] = load_workspace_snapshot(item, root=root, registry=registry,
+                                                       authority_doc=authority_doc, embedder_model=embedder_model)
     return FrozenRefreshInputs(
         root=root,
         manifest_path=manifest_path,

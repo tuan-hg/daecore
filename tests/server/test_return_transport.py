@@ -147,7 +147,7 @@ store = MemoryStore(SimpleNamespace(repo_root=home, memory_root=home/'memory'))
 record = store.remember('a response through the authenticated daemon').record
 weak_record = store.remember('best available evidence below the cutoff').record
 serving = get_context()
-serving.memory_store = lambda: store
+serving.memory_store = lambda *, prepare=True: store
 serving.config = lambda: SimpleNamespace(index_path=home/'index.db')
 registry = install_registry(AttachmentRegistry())
 registry.install_attach_token('test-token')
