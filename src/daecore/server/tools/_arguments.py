@@ -19,6 +19,7 @@ from typing import Annotated, Literal, NotRequired, TypedDict
 from pydantic import AfterValidator, ConfigDict, Field, with_config
 
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
+from daecore.server.reply_contracts import BrowseSection, InspectSection, StatsSection
 
 IdPrefix = Literal['mem_', 'imp_', 'corp_']
 RecordState = Literal['current', 'retired', 'all']
@@ -36,13 +37,6 @@ GroupDimension = Literal[
     'contributor_action', 'source_provider', 'facet', 'strict_facet', 'lifecycle', 'tier', 'origin_workspace',
 ]
 Focus = Literal['general', 'decision', 'constraint', 'mechanism', 'procedure', 'trap']
-BrowseSection = Literal['record_facts', 'full_text', 'totals']
-StatsSection = Literal['attribution', 'classification', 'citations', 'facets', 'links', 'snapshot']
-# Inspect's sections for either lane; the tool refuses a name from the other one.
-InspectSection = Literal[
-    'events', 'delivered_queries', 'scores', 'lineage', 'lifecycle', 'hashes', 'bodies', 'provenance',
-    'context', 'occurrence',
-]
 AnnotationOperation = Literal['add', 'edit', 'withdraw']
 
 

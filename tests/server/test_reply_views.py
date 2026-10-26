@@ -26,14 +26,12 @@ from daecore.server.packets import (
     stats_packet,
 )
 from daecore.server.rendering import ReplyView, render
+from daecore.server.reply_contracts import IncludeError, include_sections, validate_include
 from daecore.server.reply_views import (
-    IncludeError,
     InspectionExtras,
     browse_view,
-    include_sections,
     inspection_view,
     stats_view,
-    validate_include,
 )
 from tests._helpers.evidence_ids import corp_ref, evt_ref, imp_ref, mem_ref
 from tests._helpers.inspection import CurrentInspectionStore

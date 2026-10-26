@@ -120,7 +120,7 @@ def inspect(
     from daecore.server.reads.inspection_pages import InspectionPager
     from daecore.server.reads.pagination import PageError
     from daecore.server.reads.service import InspectionUnavailable, execute_inspection
-    from daecore.server.reply_views import IncludeError, validate_include
+    from daecore.server.reply_contracts import IncludeError, validate_include
     t0 = time.perf_counter()
 
     def refused(error: str, action: str):

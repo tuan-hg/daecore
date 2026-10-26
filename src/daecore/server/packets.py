@@ -30,6 +30,7 @@ from daecore.retrieval.presentation import (
 )
 from daecore.server.notices import tool_notices
 from daecore.server.rendering import ReplyView, capture_view, render
+from daecore.server.reply_contracts import validate_result
 from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
 
 CHRONOLOGY_EXCERPT_CHARS = 800
@@ -106,13 +107,6 @@ def envelope(tool: str, *, outcome: str, duration_ms: float, ok: bool = True, co
     return packet
 
 
-@lru_cache(maxsize=16)
-def _packet_validator(packet_type):
-    from pydantic import TypeAdapter
-
-    return TypeAdapter(packet_type)
-
-
 @dataclass
 class PendingToolResult:
     """Worker result awaiting final timing and serialization by the tool guard.
@@ -136,9 +130,7 @@ class PendingToolResult:
         self.view = capture_view(self.view)
 
     def validate(self, function) -> None:
-        validated = _packet_validator(get_type_hints(function)['return']).validate_python(self.packet, strict=True)
-        if validated != self.packet:
-            raise ValueError('Tool response contains fields outside its declared contract')
+        validate_result(self.packet, get_type_hints(function)['return'], label='Tool response')
 
     def serialize(self, started: float):
         """Stamp processing time immediately before producing the single JSON body."""

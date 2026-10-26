@@ -17,18 +17,26 @@ from __future__ import annotations
 from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass
-from functools import lru_cache
-from typing import Any, TypedDict
 
 from daecore.memory.records.contracts import EVENT_HEADER_TIME_PATHS, forgotten_count
 from daecore.retrieval.presentation import evidence_roles
 from daecore.server.reads.dating import passage_basis
+from daecore.server.reply_contracts import (
+    BROWSE_DETAIL,
+    ENVELOPE_FIELDS,
+    MEMORY_DETAIL,
+    PASSAGE_DETAIL,
+    STATS_DETAIL,
+    BrowseView,
+    DocumentPageView,
+    MemoryInspectionView,
+    PassageInspectionView,
+    StatsView,
+    select_details,
+    validate_result,
+)
 from daecore.time_utils import UTC_CALENDAR, shown_times
 
-_ENVELOPE = ('tool', 'ok', 'outcome', 'duration_ms', 'code', 'error', 'retryable', 'notices')
-_MEMORY_SECTIONS = ('events', 'delivered_queries', 'scores', 'lineage', 'lifecycle', 'hashes', 'bodies', 'provenance')
-_PASSAGE_SECTIONS = ('context', 'hashes', 'occurrence', 'scores')
-_STATS_SECTIONS = ('attribution', 'classification', 'citations', 'facets', 'links', 'snapshot')
 _SCORE_FIELDS = ('facet_posteriors', 'classifier_version', 'tau_version', 'content_types', 'classification')
 _CITATION_FIELDS = ('edge_id', 'target_id', 'source_quote', 'source_span', 'target_quote', 'target_span', 'at')
 MEMORY_STATE_TIME_PATHS = (('retired_at',), ('adoption', 'at'))
@@ -79,181 +87,9 @@ class InspectionExtras:
     origin_workspaces: tuple[str, ...] = ()
 
 
-class IncludeError(ValueError):
-    """The requested detail is outside this tool or reference lane."""
-
-
-def include_sections(tool: str, reference: str | None = None) -> tuple[str, ...]:
-    if tool == 'inspect':
-        if isinstance(reference, str) and reference.startswith(('mem_', 'imp_')):
-            return _MEMORY_SECTIONS
-        if isinstance(reference, str) and reference.startswith('corp_'):
-            return _PASSAGE_SECTIONS
-        return ()
-    if tool == 'fetch_stats':
-        return _STATS_SECTIONS
-    if tool == 'browse':
-        return ('record_facts', 'full_text', 'totals')
-    return ()
-
-
-def validate_include(tool: str, include, reference: str | None = None) -> frozenset[str]:
-    allowed = include_sections(tool, reference)
-    if include is None:
-        return frozenset()
-    valid = (isinstance(include, list) and all(isinstance(name, str) for name in include)
-             and len(set(include)) == len(include) and all(name in allowed for name in include))
-    if not valid:
-        lane = f' ({reference.split("_", 1)[0]} reference)' if tool == 'inspect' and isinstance(reference, str) else ''
-        raise IncludeError(f'{tool}{lane} include must be a list of distinct section names; '
-                           f'accepted: {", ".join(allowed) or "none for this reference"}')
-    return frozenset(include)
-
-
-class _EvidenceView(TypedDict):
-    id: str
-    content: str
-    roles: list[str] | None
-
-
-class MemoryInspectionView(_EvidenceView, total=False):
-    memory_revision: str
-    memory_revisions: dict[str, str]
-    retirement: dict[str, Any]
-    adoption: dict[str, Any]
-    created_by: dict[str, str]
-    source_provider: str
-    workspace: str
-    created_at: str
-    first_recorded_at: str
-    updated_at: str
-    tier: str | None
-    attention: str | None
-    classification: str
-    current: bool
-    invalid_at: str
-    origin_workspaces: list[str]
-    linked_memory_ids: list[str]
-    citations: list[dict[str, Any]]
-    citations_revision: str
-    notes: list[dict[str, Any]]
-    replaces: list[str]
-    replaced_forgotten: int
-    replaced_by: str
-    corrected: bool
-    events: dict[str, Any]
-    delivered_queries: dict[str, Any]
-    scores: dict[str, Any]
-    lineage: dict[str, Any]
-    lifecycle: dict[str, Any]
-    hashes: dict[str, Any]
-    bodies: dict[str, str]
-    continuation: str
-    provenance: dict[str, Any]
-    more: dict[str, int]
-
-
-class PassageInspectionView(_EvidenceView, total=False):
-    workspace: str
-    source_path: str
-    section_path: str
-    source_document: dict[str, Any]
-    archived: bool
-    date: str
-    date_basis: str
-    corpus_date: str
-    corpus_date_basis: str
-    revision_first_seen_at: str
-    context: dict[str, Any]
-    hashes: dict[str, Any]
-    occurrence: dict[str, Any]
-    scores: dict[str, Any]
-    more: dict[str, int]
-
-
-class DocumentInspectionView(TypedDict):
-    id: str
-    source_path: str
-    section_path: str
-    content: str
-    offset_chars: int
-    original_chars: int
-    shortened: bool
-
-
-class DocumentPageView(DocumentInspectionView, total=False):
-    workspace: str
-    source_document: dict[str, Any]
-    archived: bool
-    continuation: str
-
-
-class BrowseItemView(TypedDict, total=False):
-    id: str
-    memory_revision: str
-    recorded_at: str | None
-    time_basis: str
-    time_precision: str
-    roles: list[str] | None
-    content: str
-    shortened: bool
-    source_path: str
-    section_path: str
-    created_by: dict[str, str]
-    source_provider: str
-    archived: bool
-    workspace_id: str | None
-    current: bool
-    invalid_at: str
-    replaced_by: str
-
-
-class BrowseFullTextView(TypedDict, total=False):
-    id: str
-    content: str
-    shortened: bool
-    original_chars: int
-
-
-class BrowseView(TypedDict, total=False):
-    items: list[BrowseItemView]
-    count: int
-    cursor: str
-    population: dict[str, Any]
-    record_facts: list[dict[str, Any]]
-    full_text: list[BrowseFullTextView]
-    totals: dict[str, Any]
-    more: dict[str, int]
-    next: str
-
-
-class StatsView(TypedDict, total=False):
-    totals: dict[str, Any]
-    groups: dict[str, Any]
-    complete: bool
-    reason: str
-    population: dict[str, Any]
-    attribution: dict[str, Any]
-    classification: dict[str, Any]
-    citations: dict[str, Any]
-    facets: dict[str, Any]
-    links: dict[str, Any]
-    snapshot: dict[str, Any]
-    more: list[str]
-
-
-@lru_cache(maxsize=4)
-def _validator(schema):
-    from pydantic import TypeAdapter
-
-    return TypeAdapter(schema)
-
-
 def _result(packet: dict, view: dict, schema) -> dict:
-    checked = _validator(schema).validate_python(view, strict=True)
-    if checked != view:
-        raise ValueError('reply view contains fields outside its declared contract')
-    return deepcopy({**{key: value for key, value in packet.items() if key in _ENVELOPE}, **checked})
+    checked = validate_result(view, schema, label='reply view')
+    return deepcopy({**{key: value for key, value in packet.items() if key in ENVELOPE_FIELDS}, **checked})
 
 
 def _known_creator(value: dict) -> dict[str, str]:
@@ -273,20 +109,6 @@ def _same_second(first: str | None, second: str | None, calendar) -> bool:
     if first_at is None or second_at is None:
         return first == second
     return calendar.show(first_at) == calendar.show(second_at)
-
-
-def _sections(view: dict, sections: dict, include: frozenset[str], *, counts: dict | None = None) -> None:
-    more = {}
-    for name, value in sections.items():
-        if name in include:
-            if value is not None:
-                view[name] = value
-        else:
-            size = counts[name] if counts is not None and name in counts else len(value) if value is not None else 0
-            if size:
-                more[name] = size
-    if more:
-        view['more'] = more
 
 
 def inspection_roles(payload: dict) -> list[str] | None:
@@ -429,7 +251,7 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     body_ids = {prior['id'] for prior in predecessors}
     if successor and (successor == record['id'] or lineage.get('chain_head') != record['id']):
         body_ids.add(successor)
-    _sections(view, sections, include, counts={
+    select_details(MEMORY_DETAIL, view, sections, include, counts={
         'events': len(events.get('rows', [])) if events else 0,
         'delivered_queries': len((payload.get('delivered_queries') or {}).get('rows', [])),
         'bodies': len(payload['expanded_bodies']) if 'expanded_bodies' in payload else
@@ -466,7 +288,7 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
         detail['workspace'] = extras.workspace
     if 'workspace_root' in occurrence:
         detail['workspace_root'] = occurrence['workspace_root']
-    _sections(view, {
+    select_details(PASSAGE_DETAIL, view, {
         'context': payload.get('context'), 'hashes': occurrence.get('identities'),
         'occurrence': detail,
         'scores': {key: occurrence[key] for key in _SCORE_FIELDS if key in occurrence},
@@ -530,10 +352,8 @@ def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mappin
     # Explanatory strings have known locations. Bucket keys and retained data
     # are opaque; a field called "note" inside a grouping key is still data.
     sections = {key: {field: value for field, value in packet[key].items() if field not in {'unit', 'note'}}
-                for key in _STATS_SECTIONS if key in packet}
-    view.update({key: value for key, value in sections.items() if key in include})
-    if available := [key for key in _STATS_SECTIONS if key not in include]:
-        view['more'] = available
+                for key in STATS_DETAIL.sections if key in packet}
+    select_details(STATS_DETAIL, view, sections, include)
     return _result(packet, view, StatsView)
 
 
@@ -579,6 +399,6 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
     if population := _population(packet):
         view['population'] = population
     # Totals exist only when asked for, so they never count as more to ask for.
-    _sections(view, {'record_facts': facts, 'full_text': packet.get('full_text'), 'totals': packet.get('totals')},
+    select_details(BROWSE_DETAIL, view, {'record_facts': facts, 'full_text': packet.get('full_text'), 'totals': packet.get('totals')},
               include)
     return _result(packet, view, BrowseView)

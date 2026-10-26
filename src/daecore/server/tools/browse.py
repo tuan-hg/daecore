@@ -209,7 +209,7 @@ def browse(
     from daecore.server.reads.browse import browse_projection, browse_request
     from daecore.server.reads.exact import read_exact_page
     from daecore.server.reads.pagination import PageError
-    from daecore.server.reply_views import IncludeError, validate_include
+    from daecore.server.reply_contracts import IncludeError, validate_include
     from daecore.time_utils import calendar as process_calendar
 
     started = time.perf_counter()
@@ -301,7 +301,7 @@ def fetch_stats(
     from daecore.server.reads.exact import compile_group_by
     from daecore.server.reads.exact import fetch_stats as _fetch_stats
     from daecore.server.reads.pagination import PageError
-    from daecore.server.reply_views import IncludeError, validate_include
+    from daecore.server.reply_contracts import IncludeError, validate_include
 
     started = time.perf_counter()
 

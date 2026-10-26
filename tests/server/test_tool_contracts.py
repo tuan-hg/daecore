@@ -24,8 +24,11 @@ guard does not consume the critical tools' combined strict-schema allowance.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 
+from daecore.agent_use.features import AgentFeatures
+from daecore.server.application import create_application
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES, STRICT_MCP_TOOL_NAMES
 from daecore.server.tools._arguments import Workspaces
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -158,10 +161,17 @@ def test_the_strict_tools_meet_both_providers_strict_mode():
     assert optional == 0 and unions <= STRICT_UNIONS_MAX, (optional, unions)
 
 
-def test_a_tool_outside_strict_mode_keeps_its_optional_arguments():
-    for tool in _served_tools():
-        if tool.name not in STRICT_MCP_TOOL_NAMES and tool.input_schema['properties']:
-            assert set(tool.input_schema.get('required', ())) < set(tool.input_schema['properties']), tool.name
+def test_non_strict_tools_keep_their_declared_required_and_optional_arguments():
+    for installed in (False, True):
+        application = create_application(AgentFeatures(classifier_installed=installed))
+        functions = {tool.name: tool.fn for tool in application._tool_manager.list_tools()}
+        for tool in asyncio.run(application.list_tools()):
+            if tool.name in STRICT_MCP_TOOL_NAMES:
+                continue
+            parameters = inspect.signature(functions[tool.name]).parameters
+            required = {name for name in tool.input_schema['properties']
+                        if parameters[name].default is inspect.Parameter.empty}
+            assert set(tool.input_schema.get('required', ())) == required, (tool.name, installed)
 
 
 def test_annotations_tell_a_host_which_tools_change_memory():

@@ -19,7 +19,7 @@ from pydantic import ConfigDict, with_config
 from daecore.memory import filtering
 from daecore.memory.records.citations import _CITATION_INPUT_FIELDS
 from daecore.retrieval.presentation import FOCUS_VALUES
-from daecore.server import reply_views, tool_requests
+from daecore.server import reply_contracts, tool_requests
 from daecore.server.reads import exact
 
 
@@ -67,8 +67,8 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
         (served['recall']['properties']['focus'], FOCUS_VALUES),
         (served['recall']['properties']['id_prefix'], filtering.ID_PREFIXES),
         (served['browse']['properties']['order'], exact.ORDERS),
-        (served['browse']['properties']['include'], reply_views.include_sections('browse')),
-        (served['fetch_stats']['properties']['include'], reply_views.include_sections('fetch_stats')),
+        (served['browse']['properties']['include'], reply_contracts.include_sections('browse')),
+        (served['fetch_stats']['properties']['include'], reply_contracts.include_sections('fetch_stats')),
         (served['fetch_stats']['properties']['group_by'], exact.GROUP_DIMENSIONS),
         (filters['id_prefix'], filtering.ID_PREFIXES),
         (filters['state'], filtering.STATES),
@@ -83,7 +83,7 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
     ):
         assert _values(schema) == tuple(owner), schema
     # Inspect publishes both lanes' sections and refuses a name from the other one.
-    lanes = {*reply_views.include_sections('inspect', 'mem_'), *reply_views.include_sections('inspect', 'corp_')}
+    lanes = {*reply_contracts.include_sections('inspect', 'mem_'), *reply_contracts.include_sections('inspect', 'corp_')}
     assert set(_values(served['inspect']['properties']['include'])) == lanes
 
 
