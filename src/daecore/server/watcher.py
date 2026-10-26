@@ -22,7 +22,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from daecore import exception_text
+from daecore import exception_text, file_watch
 from daecore.config import Config
 from daecore.document_formats import ADMISSION_ELIGIBLE_SUFFIXES
 from daecore.relay_support.diagnostics import stderr_note
@@ -1139,7 +1139,7 @@ class WatcherService:
             if not specs:
                 return
             try:
-                observer = watch_events.create_observer()
+                observer = file_watch.create_observer()
                 handler = self._make_native_watcher_handler()
             except Exception as exc:  # noqa: BLE001 - periodic reconciliation remains alive
                 self._native_failed(f'native watcher could not be constructed: {exc}')
@@ -1260,7 +1260,7 @@ class WatcherService:
                 return
 
             try:
-                observer = watch_events.create_observer()
+                observer = file_watch.create_observer()
                 handler = self._make_watcher_handler()
             except Exception as exc:  # noqa: BLE001 — record the enabled boot failure
                 watch_events._append_watcher_failed(

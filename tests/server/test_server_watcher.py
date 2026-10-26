@@ -475,10 +475,10 @@ class WindowsNotifyMaskTests:
     def test_observer_mask_reports_edits_creations_and_renames_only(self):
         from watchdog.observers import winapi
 
-
+        from daecore import file_watch
         original = winapi.WATCHDOG_FILE_NOTIFY_FLAGS
         try:
-            watch_events.narrow_windows_notify_flags()
+            file_watch.narrow_windows_notify_flags()
             mask = winapi.WATCHDOG_FILE_NOTIFY_FLAGS
             for name in (
                 'FILE_NOTIFY_CHANGE_LAST_ACCESS',

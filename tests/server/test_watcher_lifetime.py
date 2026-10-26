@@ -152,10 +152,10 @@ def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline
     if native:
         from watchdog.observers.read_directory_changes import WindowsApiObserver
 
-        from daecore.server import watch_events
+        from daecore import file_watch
 
         closed_handles = _record_native_closes(monkeypatch)
-        create_observer = watch_events.create_observer
+        create_observer = file_watch.create_observer
 
         def observer_factory():
             observer = create_observer()
@@ -163,7 +163,7 @@ def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline
             return observer
 
         monkeypatch.setattr(watchdog.observers, 'Observer', WindowsApiObserver)
-        monkeypatch.setattr(watch_events, 'create_observer', observer_factory)
+        monkeypatch.setattr(file_watch, 'create_observer', observer_factory)
         harness.restart()
     observer = harness.observers[-1]
     entered, release = threading.Event(), threading.Event()
@@ -200,9 +200,9 @@ def test_windows_cleanup_retries_failure_and_serializes_concurrent_stops(monkeyp
     from watchdog.events import FileSystemEventHandler
     from watchdog.observers import read_directory_changes
 
-    from daecore.server import watch_events
+    from daecore import file_watch
 
-    observer = watch_events.create_observer()
+    observer = file_watch.create_observer()
     observer.schedule(FileSystemEventHandler(), str(tmp_path))
     observer.start()
     emitter, = observer.emitters

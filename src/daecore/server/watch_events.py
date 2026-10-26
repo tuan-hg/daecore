@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import threading
 import time
 from pathlib import Path
@@ -11,20 +10,6 @@ from daecore import exception_text
 from daecore.observability import query_log
 from daecore.observability.semconv import validate_event_record
 from daecore.relay_support.diagnostics import stderr_note
-
-# watchdog's default Windows mask also reports last-access, attribute, and
-# security changes as modifications; an ACL change on a workspace root then
-# arrives as an edit of every file under it. The mask is a module global read
-# at every directory read, so narrowing it before an observer starts covers
-# every watch of every observer in this process, including the build's
-# hint-capture observer, which wants the same edits and nothing more.
-_WINDOWS_EDIT_NOTIFY_FLAGS = (
-    'FILE_NOTIFY_CHANGE_FILE_NAME',
-    'FILE_NOTIFY_CHANGE_DIR_NAME',
-    'FILE_NOTIFY_CHANGE_SIZE',
-    'FILE_NOTIFY_CHANGE_LAST_WRITE',
-    'FILE_NOTIFY_CHANGE_CREATION',
-)
 
 
 def _append_watcher_failed(error: str) -> None:
@@ -140,55 +125,6 @@ class _ModificationGate:
         with self._lock:
             for key in [key for key in self._seen if key.startswith(prefix)]:
                 del self._seen[key]
-
-
-def narrow_windows_notify_flags() -> None:
-    """Subscribe Windows observers to edits, creations, and renames only."""
-    if sys.platform != 'win32':
-        return
-    try:
-        from watchdog.observers import winapi
-
-        mask = 0
-        for name in _WINDOWS_EDIT_NOTIFY_FLAGS:
-            mask |= int(getattr(winapi, name))
-    except Exception:  # noqa: BLE001 - an unknown backend keeps its own mask
-        return
-    winapi.WATCHDOG_FILE_NOTIFY_FLAGS = mask
-
-
-def create_observer():
-    """Construct a service observer whose native cleanup tolerates retries."""
-    from watchdog.observers import Observer
-
-    narrow_windows_notify_flags()
-    if sys.platform != 'win32':
-        return Observer()
-
-    # Observer already selected and imported its backend. Preserve polling
-    # fallback and replacement factories without importing a failed backend.
-    windows = sys.modules.get('watchdog.observers.read_directory_changes')
-    if windows is None or Observer is not windows.WindowsApiObserver:
-        return Observer()
-
-    from watchdog.observers.api import BaseObserver
-
-    class CloseOnceWindowsEmitter(windows.WindowsApiEmitter):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            self._close_lock = threading.Lock()
-            self._close_completed = False
-
-        def on_thread_stop(self):
-            # watchdog keeps the closed HANDLE and calls this hook on every
-            # stop. A later stop must not close a reused OS handle. Leave its
-            # read-side fields alone; serialize only the native cleanup hook.
-            with self._close_lock:
-                if not self._close_completed:
-                    super().on_thread_stop()
-                    self._close_completed = True
-
-    return BaseObserver(CloseOnceWindowsEmitter)
 
 
 def _native_sync_event(report, source_path: str, duration_ms: int) -> dict:

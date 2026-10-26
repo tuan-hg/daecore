@@ -167,6 +167,7 @@ ALLOWED: dict[str, set[str]] = {
         "assurance",
         "config",
         "document_extraction",  # Source resolution must propagate decoder faults, preserving membership.
+        "file_watch",  # Build and daemon observers share native handle ownership.
         "inference",
         "memory",
         "observability",
@@ -179,6 +180,7 @@ ALLOWED: dict[str, set[str]] = {
         "classifier_installation",  # Select the advertised application at startup.
         "agent_use",  # Immutable capabilities select registration and request-local guidance.
         "enablement",  # Frozen reads revoke on the live operator kill switch.
+        "file_watch",  # The same observer constructor serves live and build watchers.
         "operations",  # The frozen facade consumes the negotiated read capability.
         "config",
         "daemon",

@@ -80,9 +80,12 @@ def _offline_session(configs, monkeypatch):
     return start_hint_capture(configs)
 
 
-def test_absent_watchdog_yields_an_inert_session_not_an_error(repo, monkeypatch):
+@pytest.mark.parametrize('events_absent', [False, True])
+def test_absent_watchdog_yields_an_inert_session_not_an_error(repo, monkeypatch, events_absent):
     # Fault model: raising (or returning None) when watchdog is missing would
     # make watcher availability gate publication.
+    if events_absent:
+        monkeypatch.setitem(sys.modules, 'watchdog.events', None)
     session = _offline_session([_config("ws-a", repo)], monkeypatch)
     try:
         assert session.alive is False
@@ -177,3 +180,34 @@ def test_capture_writes_no_files_beside_the_candidate(repo, monkeypatch):
     finally:
         session.close()
     assert {p for p in repo.rglob("*")} == before
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows directory handle ownership')
+def test_deleted_watch_root_closes_each_native_handle_once(tmp_path, monkeypatch):
+    import threading
+
+    from watchdog.observers import read_directory_changes
+
+    root = tmp_path / 'watched'
+    root.mkdir()
+    closed, released, lock = [], threading.Event(), threading.Lock()
+    close = read_directory_changes.close_directory_handle
+
+    def record_close(handle):
+        with lock:
+            closed.append(handle)
+            # Observe a duplicate without closing an unrelated OS resource
+            # that could already have received the same numeric handle.
+            if closed.count(handle) == 1:
+                close(handle)
+            released.set()
+
+    monkeypatch.setattr(read_directory_changes, 'close_directory_handle', record_close)
+    session = start_hint_capture([_config('ws-deleted', root)])
+    try:
+        assert session.alive
+        root.rmdir()
+        assert released.wait(5), 'the native reader did not stop after its root disappeared'
+    finally:
+        session.close()
+    assert closed and len(closed) == len(set(closed))

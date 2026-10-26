@@ -8,21 +8,8 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterable
 
-from daecore import file_probe
+from daecore import file_probe, file_watch
 from daecore.retrieval.watch_specs import derive_watch_specs
-
-
-def _observer_class():
-    """Return the watchdog ``Observer`` class, or None when it is unavailable.
-
-    A missing or broken watchdog installation removes watcher evidence;
-    authoritative inventory reconciliation can still complete the build.
-    """
-    try:
-        from watchdog.observers import Observer
-    except ImportError:
-        return None
-    return Observer
 
 
 class HintCaptureSession:
@@ -132,9 +119,6 @@ def start_hint_capture(configs: Iterable[object]) -> HintCaptureSession:
     evidence, not failures.
     """
     configs = list(configs)
-    observer_factory = _observer_class()
-    if observer_factory is None:
-        return HintCaptureSession()
     specs = [
         (directory, recursive)
         for directory, recursive in derive_watch_specs(configs)
@@ -144,8 +128,11 @@ def start_hint_capture(configs: Iterable[object]) -> HintCaptureSession:
         return HintCaptureSession()
 
     session = HintCaptureSession()
+    try:
+        observer = file_watch.create_observer()
+    except ImportError:
+        return session  # Missing watcher evidence never decides publication.
     handler = _make_handler(session)
-    observer = observer_factory()
     scheduled = 0
     for directory, recursive in specs:
         try:
