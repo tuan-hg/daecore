@@ -33,7 +33,7 @@ def _codex_ctx():
 
 
 @pytest.fixture
-def tools():
+def tools(manual_memory_projection):
     server, _ = configured_server(_BASIC_TOML)
     serving_context().memory_store().list_events()
     return {tool.name: tool for tool in server.mcp._tool_manager.list_tools()}
