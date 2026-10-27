@@ -6,7 +6,12 @@ import pytest
 from jsonschema import Draft202012Validator, ValidationError
 from pydantic import Field
 
-from daecore.server.reply_contracts import result_schema, validate_result
+from daecore.server.reply_contracts import (
+    public_names,
+    public_schema_names,
+    result_schema,
+    validate_result,
+)
 
 
 class Entry(TypedDict):
@@ -40,3 +45,43 @@ def test_schema_generation_preserves_examples_and_does_not_expose_shared_mutable
     schema['properties']['metadata']['examples'].clear()
     schema['additionalProperties'] = True
     assert result_schema(Result) == before
+
+
+def test_public_names_rename_server_fields_and_leave_stored_data_exact():
+    stored = {'by': 'user', 'roles': ['mine'], 'origin_subtype': 'kept', 'code': 'similar_memory'}
+    reply = {'neighbors': [{'id': 'mem_1', 'closeness': 0.5}], 'notices': [{'code': 'similar_memory'}],
+             'error': {'by': 'agent'}, 'items': [{'origin': 'authored', 'origin_subtype': 'cli', 'roles': None},
+                                                {'origin': 'imported', 'origin_subtype': 'codex'}],
+             'metadata': deepcopy(stored)}
+    assert public_names(reply, 'remember') == {
+        'related_memories': [{'id': 'mem_1', 'similarity': 0.5}], 'notices': [{'code': 'near_duplicate'}],
+        'error': {'action_by': 'agent'}, 'items': [{'origin': 'authored', 'client': 'cli', 'labels': None},
+                                                   {'origin': 'imported', 'source_provider': 'codex'}],
+        'metadata': stored}
+    # A passage's own `source` survives beside how its file was discovered.
+    occurrence = {'origin': 'discovered', 'origin_subtype': 'cascade', 'source': 'docs'}
+    assert public_names({'occurrence': occurrence}, 'inspect') == {
+        'occurrence': {'origin': 'discovered', 'discovered_by': 'cascade', 'source': 'docs'}}
+    # Inspect's provenance section is built by the server; the stored provenance
+    # and metadata inside it are not.
+    section = {'origin': 'authored', 'origin_subtype': 'cli', 'provenance': deepcopy(stored), 'metadata': deepcopy(stored)}
+    assert public_names({'provenance': section}, 'inspect') == {
+        'provenance': {'origin': 'authored', 'client': 'cli', 'provenance': stored, 'metadata': stored}}
+    assert public_names({'provenance': deepcopy(stored)}, 'recall') == {'provenance': stored}
+
+
+def test_public_schema_names_publish_every_origin_detail_and_skip_stored_data():
+    class Item(TypedDict, total=False):
+        origin: str
+        origin_subtype: str | None
+        invalid_at: str
+
+    class Reply(TypedDict):
+        items: list[Item]
+        metadata: dict[str, Any]
+
+    schema = public_schema_names(result_schema(Reply))
+    item = schema['$defs']['Item']
+    assert set(item['properties']) == {'origin', 'client', 'source_provider', 'discovered_by', 'retired_at'}
+    Draft202012Validator(schema).validate({'items': [{'origin': 'discovered', 'discovered_by': None}],
+                                           'metadata': {'invalid_at': 'stored'}})

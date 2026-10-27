@@ -39,7 +39,7 @@ def test_a_competing_retirement_is_a_request_conflict(served, monkeypatch, merge
     tool = tools['merge_memories' if merge else 'supersede_memory']
     reply = rendered(tool(**arguments, new_content='The slower correction.',
                           correction_reason='Update.', model=None))
-    assert (reply['outcome'], reply['error']['code'], reply['error']['by']) == (
+    assert (reply['outcome'], reply['error']['code'], reply['error']['action_by']) == (
         'refused', 'correction_target_changed', 'agent')
     assert reply['error']['retryable'] is False
     assert 'read' in reply['error']['action'].lower()
@@ -74,7 +74,7 @@ def test_a_retirement_race_is_checked_again_under_the_correction_lock(served, mo
         id=target.id, new_content=None, correction_reason='A slower retirement.', model=None,
         **tool_revision_arguments(target.id, None),
     ))
-    assert (reply['outcome'], reply['error']['code'], reply['error']['by']) == (
+    assert (reply['outcome'], reply['error']['code'], reply['error']['action_by']) == (
         'refused', 'correction_target_changed', 'agent')
     assert not store.get(target.id).is_current
 
@@ -91,6 +91,6 @@ def test_a_persistence_fault_still_needs_the_operator(served, monkeypatch):
         id=target.id, new_content='A proposed replacement.', correction_reason='Update.', model=None,
         **tool_revision_arguments(target.id, 'A proposed replacement.'),
     ))
-    assert (reply['outcome'], reply['error']['code'], reply['error']['by']) == (
+    assert (reply['outcome'], reply['error']['code'], reply['error']['action_by']) == (
         'error', 'correction_failed', 'operator')
     assert store.get(target.id).is_current

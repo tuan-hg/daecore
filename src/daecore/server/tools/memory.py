@@ -85,13 +85,14 @@ def remember(
 
     Returns outcome created, reaffirmed or readopted, short id,
     memory_revision and citations_revision. Readoption adds adoption_event_id:
-    an audit handle, not an undo target. Outgoing lists up to five citations
+    an audit handle, not an undo target. outgoing_links lists up to five citations
     and written links, with more and an inspection route; mentions are not
-    evidence. New memories list up to three neighbors for comparison;
-    similar_memory marks a nearly identical one without merging. Neither
-    establishes duplication. Notices report attention needed. An identical
-    retry within an hour replays the commit (retry.replayed) with current
-    link visibility. Errors say whether to retry or what to fix.
+    evidence. New memories list up to three related_memories, with their
+    similarity, for comparison; a near_duplicate notice flags a nearly
+    identical one without merging. Neither establishes duplication.
+    Notices report attention needed. An identical retry within an hour
+    replays the commit (retry.replayed) with current link visibility.
+    Errors say whether to retry or what to fix.
     """
 
     from daecore.memory.action_preflight import (

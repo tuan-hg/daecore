@@ -43,7 +43,7 @@ def _pages(inspect, reference, **options):
         page = rendered(reply)
         assert page['outcome'] == 'served', page
         yield page, reply.content[0].text
-        cursor = page.get('continuation')
+        cursor = page.get('cursor')
         if cursor is None:
             return
     pytest.fail('inspection continuation did not finish')
@@ -82,7 +82,7 @@ def test_document_cursor_binds_text_but_survives_an_unchanged_rewrite(served):
     reference = _write(base, text)
     first = rendered(tools['inspect'](id=reference))
     assert first['outcome'] == 'served', first
-    cursor = first['continuation']
+    cursor = first['cursor']
     with closing(connections.open_db(base)) as conn:
         assert delete_document(conn, 'ws-test', 'docs/read.md')
         conn.commit()
@@ -165,8 +165,8 @@ def test_composite_cursor_does_not_repeat_a_finished_section(served, event_count
     assert len(events) == len(set(events)) == len(store.subject_events_for_record(winner.id))
     finished = 'bodies' if event_count else 'events'
     assert finished not in pages[-1][0]
-    assert all('continuation' not in page.get('events', {}) for page, _ in pages)
-    assert all(len(page.get('continuation', '')) <= 2048 for page, _ in pages)
+    assert all('cursor' not in page.get('events', {}) for page, _ in pages)
+    assert all(len(page.get('cursor', '')) <= 2048 for page, _ in pages)
 
 
 def test_composite_cursor_refuses_different_sections_or_reference(served):
@@ -174,11 +174,11 @@ def test_composite_cursor_refuses_different_sections_or_reference(served):
     winner, _ = _family(store, [f'Prior statement {index}.' for index in range(35)])
     first = rendered(tools['inspect'](id=winner.id, include=['events', 'bodies']))
     assert first['outcome'] == 'served', first
-    cursor = first['continuation']
+    cursor = first['cursor']
     other = store.remember('An unrelated record.').record
     for reference, include in ((winner.id, ['bodies']), (other.id, ['events', 'bodies'])):
         page = rendered(tools['inspect'](id=reference, include=include, cursor=cursor))
-        assert page['outcome'] == 'refused' and page['error']['code'] == 'invalid_continuation'
+        assert page['outcome'] == 'refused' and page['error']['code'] == 'invalid_cursor'
 
 
 @pytest.mark.parametrize('access', ['disabled', 'unregistered', 'unreadable'])
@@ -191,7 +191,7 @@ def test_document_pages_recheck_workspace_access_and_recover(served, access):
     reference = _write(base, '# Private\n' + 'Retained workspace text.\n' * 2000)
     first = rendered(tools['inspect'](id=reference))
     assert first['outcome'] == 'served', first
-    cursor = first['continuation']
+    cursor = first['cursor']
     path = registry_path()
     original = path.read_bytes()
     registry = load_registry()
@@ -230,7 +230,7 @@ def test_imported_document_pages_recheck_source_consent(served, tmp_path):
                        path='notes.md', scope=scope, origin='imported')
     first = rendered(tools['inspect'](id=reference))
     assert first['outcome'] == 'served', first
-    cursor = first['continuation']
+    cursor = first['cursor']
     _revoke_consent(source)
     for value in (reference, reference[:20]):
         for continuation in (None, cursor):
@@ -256,11 +256,11 @@ def test_bodies_keyset_survives_erasure_and_skips_unavailable_bodies(served):
     create_hold(conn, record_id=held.id, raw_payload=raw,
                 failure=PayloadFailure('payload_schema_invalid', held.schema_version), current_runtime_identity='test-held')
     conn.commit()
-    continued = rendered(tools['inspect'](id=winner.id, include=['bodies'], cursor=first['continuation']))
+    continued = rendered(tools['inspect'](id=winner.id, include=['bodies'], cursor=first['cursor']))
     assert continued['outcome'] == 'served', continued
     assert continued['bodies'] == {shown(record.id): record.content for record in targets[32:]
                                   if record not in [*erased, held]}
-    assert 'continuation' not in continued
+    assert 'cursor' not in continued
 
 
 def test_bodies_cursor_refuses_a_recreated_root(served):
@@ -271,7 +271,7 @@ def test_bodies_cursor_refuses_a_recreated_root(served):
         store.backend.commit_erasure({winner.id: winner.incarnation_id})
     recreated = store.remember(winner.content).record
     assert recreated.id == winner.id and recreated.incarnation_id != winner.incarnation_id
-    refused = rendered(tools['inspect'](id=winner.id, include=['bodies'], cursor=first['continuation']))
+    refused = rendered(tools['inspect'](id=winner.id, include=['bodies'], cursor=first['cursor']))
     assert refused['outcome'] == 'refused' and refused['error']['code'] == 'cursor_stale'
     assert 'bodies' not in refused
 
@@ -282,7 +282,7 @@ def test_body_page_target_counts_json_escapes_and_continuation(served):
     pages = list(_pages(tools['inspect'], winner.id, include=['bodies']))
     assert len(pages) > 1
     for page, _ in pages:
-        selected = {key: page[key] for key in ('bodies', 'continuation') if key in page}
+        selected = {key: page[key] for key in ('bodies', 'cursor') if key in page}
         assert len(json.dumps(selected, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) <= 24_000
     assert {key: value for page, _ in pages for key, value in page['bodies'].items()} == {
         shown(record.id): record.content for record in targets}
@@ -307,7 +307,7 @@ def test_imported_memory_has_no_related_bodies_to_page(served, tmp_path):
     set_exact_record_state(store, [record])
     page = rendered(tools['inspect'](id=record.id, include=['bodies', 'events']))
     assert page['outcome'] == 'served', page
-    assert page['content'] == record.content and 'bodies' not in page and 'continuation' not in page
+    assert page['content'] == record.content and 'bodies' not in page and 'cursor' not in page
 
 
 def test_shared_inspection_keeps_cli_document_text_and_bodies_unbounded(served, monkeypatch):
@@ -325,7 +325,7 @@ def test_shared_inspection_keeps_cli_document_text_and_bodies_unbounded(served, 
     assert response.inspection['document']['content'] == text
     assert text in render_inspection_markdown(response.inspection)
     page = rendered(tools['inspect'](id=reference))
-    assert len(page['content']) < len(text) and page['continuation']
+    assert len(page['content']) < len(text) and page['cursor']
     winner, targets = _family(store, [f'Prior statement {index}.' for index in range(35)])
     payload = execute_inspection(RetrievalRequest.inspect(winner.id, include_bodies=True)).response.inspection
     assert payload['expanded_bodies'] == {record.id: record.content for record in targets}

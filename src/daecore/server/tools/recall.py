@@ -144,10 +144,10 @@ def recall(
     focus: Annotated[Focus, Field(description=(
         'Presentation only: changes neither the ranking nor source wording, so do not repeat a '
         'query under other focuses. `general` (default) or one of `decision`, `constraint`, `mechanism`, '
-        "`procedure`, `trap`. Each item's `roles` are the classifier's labels, strongest first: "
+        "`procedure`, `trap`. Each item's `labels` come from the classifier, strongest first: "
         '`observation` when none applies, null when the current classifier has not scored it (unknown, '
         "not absent). A focus adds `focus_strength`, its label's stored score, where the classifier's "
-        'broader label names the focus; without that label in `roles` it is a possible match. A label marks '
+        'broader label names the focus; without that label in `labels` it is a possible match. A label marks '
         'what a passage does, not that it is true or complete. How to read each: '
         + ' '.join(f'`{name}`: {profile["guide"]}' for name, profile in FOCUS_PROFILES.items())
     ))] = 'general',
@@ -189,7 +189,7 @@ def recall(
     means the lookup could not establish support). Check the
     source, then repair that body or note's citations, or correct a wrong claim.
     `links` names a memory's `cites` and `links_to`; `file_links` names links in
-    a passage's file. `selection` appears when relevance is unconfirmed or
+    a passage's file. `relevance` appears when the match is unconfirmed or
     `low_confidence`, and `next` (then, except without a reranker, or after an
     empty result) names an exact `browse` search; `pending` marks a just-saved memory not yet searchable. An
     empty result does not prove absence.

@@ -186,7 +186,7 @@ def test_one_recalled_memory_leads_to_its_evidence_trail_and_back(world):
         assert sorted((link['type'], link['direction'], link['item'])
                       for link in listed['inspection']['links']['items']) == [
             ('cites', 'in', saved['id']), ('links_to', 'out', shown(document_id(WS, 'docs/restore.md')))]
-        assert listed['inspection']['links']['continuation'] is None
+        assert listed['inspection']['links']['cursor'] is None
 
         # The full record names the token a citation change needs.
         detail = await call('inspect', id=memory['id'])
@@ -303,7 +303,7 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         dated = await call('browse', filters={'contains': 'cache rebuild', 'state': 'all'}, order='oldest_first')
         entries = {item['id']: item for item in dated['items']}
         assert entries[first['id']]['current'] is False and entries[first['id']]['replaced_by'] == merged['id']
-        assert entries[first['id']]['invalid_at'] and 'cursor' not in dated
+        assert entries[first['id']]['retired_at'] and 'cursor' not in dated
 
     _run(scenario, SCENARIO_TOOLS['corrections'])
 

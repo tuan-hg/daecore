@@ -20,10 +20,107 @@ INTERNAL_FIELDS = ('tool', 'ok')
 FAILURE_DETAIL_FIELDS = ('notices', 'notes', 'retirement')
 # Stored-text lanes receive the evidence boundary and public workspace names.
 EVIDENCE_FIELDS = {'recall': ('items', 'pending'), 'recent_context': ('items',), 'browse': ('items',),
-                   'explore_link': ('items',), 'remember': ('neighbors',)}
+                   'explore_link': ('items',), 'remember': ('neighbors',)}  # internal names
 # Only lists whose absence means empty are omitted. Write-list omission remains
 # derived from the operation registry, including saved outcomes from older calls.
 EMPTY_READ_LISTS = {tool: ('items', 'notices') for tool in ('recall', 'recent_context', 'explore_link', 'browse')}
+# Retained data, including arbitrary user metadata. Its keys and values stay
+# exact even when they reuse a navigation field's name or a renamed key.
+RETAINED_FIELDS = frozenset({'metadata', 'provenance', 'target_binding', 'revision_identity'})
+# Public names that differ from internal packet keys. Agents read Daecore as a
+# shared memory, so replies name memory concepts rather than storage internals.
+# Packets, saved retry results and the memory layer keep the internal names;
+# final rendering and the generated result schemas apply these tables once.
+PUBLIC_FIELD_NAMES = {
+    'neighbors': 'related_memories', 'closeness': 'similarity', 'outgoing': 'outgoing_links',
+    'roles': 'labels', 'continuation': 'cursor', 'invalid_at': 'retired_at', 'by': 'action_by',
+    'selection': 'relevance', 'of': 'root',
+}
+# Renames that apply only to a tool's own top-level fields, where the
+# internal name means something else elsewhere.
+PUBLIC_TOP_LEVEL_NAMES: dict[str, dict[str, str]] = {}
+# Who produced a record depends on how it arrived; an unknown origin keeps the
+# internal name, which no published schema accepts.
+PUBLIC_ORIGIN_DETAIL = {'authored': 'client', 'imported': 'source_provider',
+                        'declared': 'discovered_by', 'discovered': 'discovered_by'}
+PUBLIC_NOTICE_CODES = {'similar_memory': 'near_duplicate'}
+# Server-built top-level sections that share a retained field's name; only the
+# stored data nested inside them stays exact.
+_BUILT_SECTIONS = {'inspect': frozenset({'provenance'})}
+
+
+def public_names(value, tool: str | None = None):
+    """Rename internal keys in a server-built reply to their public names."""
+    top = PUBLIC_TOP_LEVEL_NAMES.get(tool, {}) if tool is not None else {}
+    sections = _BUILT_SECTIONS.get(tool, frozenset())
+
+    def rename(node, depth):
+        if isinstance(node, list):
+            return [rename(item, depth + 1) for item in node]
+        if not isinstance(node, dict):
+            return node
+        renamed = {}
+        for key, item in node.items():
+            if key == 'origin_subtype':
+                key = PUBLIC_ORIGIN_DETAIL.get(node.get('origin'), key)
+            elif depth == 0 and key in top:
+                key = top[key]
+            else:
+                key = PUBLIC_FIELD_NAMES.get(key, key)
+            if key == 'code' and isinstance(item, str):
+                item = PUBLIC_NOTICE_CODES.get(item, item)
+            retained = key in RETAINED_FIELDS and not (depth == 0 and key in sections)
+            renamed[key] = item if retained else rename(item, depth + 1)
+        return renamed
+
+    return rename(value, 0)
+
+
+def public_schema_names(schema: dict, tool: str | None = None) -> dict:
+    """Apply :func:`public_names` to a generated result schema, in place.
+
+    Each object schema's properties and required names are renamed. An
+    origin detail depends on the record's origin, so it is published as one
+    optional field per public name."""
+    top = PUBLIC_TOP_LEVEL_NAMES.get(tool, {}) if tool is not None else {}
+
+    def public(key, root):
+        return top[key] if root and key in top else PUBLIC_FIELD_NAMES.get(key, key)
+
+    def rename_object(node, *, root):
+        properties = node.get('properties')
+        if isinstance(properties, dict):
+            renamed = {}
+            for key, item in properties.items():
+                if key == 'origin_subtype':
+                    for name in dict.fromkeys(PUBLIC_ORIGIN_DETAIL.values()):
+                        renamed[name] = item
+                    continue
+                renamed[public(key, root)] = item
+            node['properties'] = renamed
+            if 'required' in node:
+                node['required'] = [public(key, root) for key in node['required'] if key != 'origin_subtype']
+
+    def walk(node, *, root):
+        if isinstance(node, list):
+            for item in node:
+                walk(item, root=root)
+        elif isinstance(node, dict):
+            rename_object(node, root=root)
+            for key, item in node.items():
+                if key == 'anyOf' and root:
+                    walk(item, root=True)
+                elif key == 'properties' and isinstance(item, dict):
+                    for name, child in item.items():
+                        if name not in RETAINED_FIELDS:
+                            walk(child, root=False)
+                elif key not in {'const', 'enum', 'default', 'examples'}:
+                    walk(item, root=False)
+
+    walk(schema, root=True)
+    return schema
+
+
 # Only these structural fields belong to the optional classifier. The same
 # paths govern rendering and public schemas; opaque retained data is untouched.
 _CLASSIFIED_ITEMS = tuple((field, '[]', name) for field in ('items', 'pending')

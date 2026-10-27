@@ -177,18 +177,18 @@ def browse(
     workspaces' passages; archived documents require `archived`. `contains`
     searches each record's own text. For a topic's history, use
     order="oldest_first", filters={"contains":"retry limit","state":"all"}.
-    Superseded memories show current:false, invalid_at and an available immediate
+    Superseded memories show current:false, retired_at and an available immediate
     replaced_by. `correction` separates recorded decisions from the current
     replacement; `support` gives known citation problems and repair handles.
 
-    Items carry a short id, memory_revision for edits, content preview, roles,
+    Items carry a short id, memory_revision for edits, content preview, labels,
     and recorded_at with time_basis: memory save time, imported source write time,
     passage/document date, or first_indexed fallback (last, outside date filters).
     time_precision:day marks day-only dates. `shortened` marks a cut preview;
     inspect reads it whole. Passages name source_path and section_path; owned
     memory names its known created_by, imports their source_provider. Workspace
     labels attribute origin, never applicability. Partial origin lists give a
-    total and inspection route. Roles are classifier labels, strongest first;
+    total and inspection route. Labels come from the classifier, strongest first;
     observation when none clears the cut, null when unscored.
 
     Short bodies may arrive whole when they fit the page. `more` names remaining

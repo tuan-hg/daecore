@@ -118,7 +118,7 @@ def test_lineage_continuation_binds_the_relationship_snapshot(served):
     additional = store.remember('Another prior wording.').record
     supersede_record(store, additional.id, winner=store.get(winner.id), reason='Another correction.',
                       expected_revisions=reviewed_revisions(store, additional.id, winner=store.get(winner.id)))
-    second = rendered(tools['inspect'](id=winner.id, include=['lineage'], cursor=first['continuation']))
+    second = rendered(tools['inspect'](id=winner.id, include=['lineage'], cursor=first['cursor']))
     assert second['outcome'] == 'refused' and second['error']['code'] == 'cursor_stale'
 
 

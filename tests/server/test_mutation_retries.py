@@ -149,7 +149,7 @@ def test_an_unacquired_store_changes_nothing_and_identical_retry_runs_once(
     wire = json.loads(reply.content[0].text)
     assert wire['outcome'] == 'error'
     assert wire['error']['code'] == ('memory_store_lock_failed' if faulted else 'memory_store_busy')
-    assert (wire['error']['retryable'], wire['error']['by']) == ((False, 'operator') if faulted else (True, 'agent'))
+    assert (wire['error']['retryable'], wire['error']['action_by']) == ((False, 'operator') if faulted else (True, 'agent'))
     assert 'This attempt did not apply the requested change' in wire['error']['message']
     # The request calendar shows the holder's start; the tests pin it to UTC.
     recorded = 'last recorded holder: memory receive in process 4242 since 2026-10-22T12:00:03+00:00'
@@ -335,7 +335,7 @@ def test_a_timed_out_write_commits_once_and_its_retry_reports_that_commit(harnes
         call(manager, 'remember', content=BODY, model=None)
     assert timed_out.value.code == MCP_TOOL_TIMEOUT_ERROR_CODE
     assert 'identical retry within the hour is safe' in timed_out.value.message
-    assert timed_out.value.data['by'] == 'agent'
+    assert timed_out.value.data['action_by'] == 'agent'
     release.set()
     settle = time.monotonic() + 10
     while tool_runtime._active_worker_count() and time.monotonic() < settle:

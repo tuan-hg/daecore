@@ -725,7 +725,7 @@ def _timeout_error(
                 'duration_ms': round(elapsed_ms, 1),
                 'retryable': True,
                 'action': action,
-                'by': 'agent',
+                'action_by': 'agent',
             },
         )
 
@@ -746,7 +746,7 @@ def _busy_error(tool_name: str, client_id: str) -> MCPError:
                 'retryable': True,
                 'retry_after_class': 'short_backoff',
                 'action': action,
-                'by': 'agent',
+                'action_by': 'agent',
             },
         )
 

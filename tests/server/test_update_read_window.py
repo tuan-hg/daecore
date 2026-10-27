@@ -679,7 +679,7 @@ def test_a_failed_ownership_probe_closes_the_view_as_daecores_own_error(window, 
     response = asyncio.run(window.post(frame, route=protocol.MCP_ROUTE))
     error = response.json()['error']
     assert response.status_code == 500
-    assert (error['code'], error['data']['code'], error['data']['retryable'], error['data']['by']) == (
+    assert (error['code'], error['data']['code'], error['data']['retryable'], error['data']['action_by']) == (
         -32040, {'admission': 'operation_lock_failed', 'lifecycle': 'lifecycle_lock_failed'}[probe], False, 'operator')
     # The view stays closed once the probe works again.
     monkeypatch.setattr(update_window, name, working)

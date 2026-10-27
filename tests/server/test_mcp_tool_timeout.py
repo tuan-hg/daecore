@@ -378,8 +378,8 @@ def test_a_failed_operation_lock_is_an_operator_error_and_the_tool_never_runs(mo
     assert raised.value.code == MCP_TOOL_LOCK_FAULT_ERROR_CODE
     # The message is the fault's own text, which names the repair the data also carries.
     assert raised.value.message == f"Daecore could not acquire its operation lock (EACCES); {raised.value.data['action']}."
-    assert {key: raised.value.data[key] for key in ('code', 'retryable', 'by')} == {
-        'code': 'operation_lock_failed', 'retryable': False, 'by': 'operator'}
+    assert {key: raised.value.data[key] for key in ('code', 'retryable', 'action_by')} == {
+        'code': 'operation_lock_failed', 'retryable': False, 'action_by': 'operator'}
     assert 'daecore doctor' in raised.value.data['action']
     _await_released_slots()
 
@@ -404,8 +404,8 @@ def test_a_failed_model_execution_lock_is_the_same_operator_error(monkeypatch, t
         tool_runtime.mcp_tool_guard('recall')(body)()
     assert caught.value.code == MCP_TOOL_LOCK_FAULT_ERROR_CODE
     assert caught.value.message == f"Daecore could not acquire its model execution lock (EACCES); {caught.value.data['action']}."
-    assert {key: caught.value.data[key] for key in ('code', 'retryable', 'by')} == {
-        'code': 'execution_queue_lock_failed', 'retryable': False, 'by': 'operator'}
+    assert {key: caught.value.data[key] for key in ('code', 'retryable', 'action_by')} == {
+        'code': 'execution_queue_lock_failed', 'retryable': False, 'action_by': 'operator'}
     _await_released_slots()
 
 

@@ -100,9 +100,9 @@ def _checked(fn, result, *, tool: str) -> dict:
         assert body['outcome'] in ('refused', 'error')
         assert set(body) <= {'duration_ms', 'outcome', 'error', 'notices'}, body
         error = body['error']
-        assert set(error) <= {'code', 'message', 'retryable', 'action', 'by'}, error
+        assert set(error) <= {'code', 'message', 'retryable', 'action', 'action_by'}, error
         assert error['code'] and error['message'] and isinstance(error['retryable'], bool)
-        assert error['by'] in ('agent', 'operator')
+        assert error['action_by'] in ('agent', 'operator')
     assert body['duration_ms'] == packet['duration_ms']
     assert list(body)[:2] == ['duration_ms', 'outcome']
     assert len(result.content) == 1 and result.content[0].type == 'text'
@@ -187,7 +187,7 @@ def test_guard_outcome_reads_the_packet(harness):
     created = harness['remember'](model='claude-test', content='guard outcome reads the packet', ctx=None)
     assert result_outcome(created) == 'completed'
     assert MCP_CALLS.entries()[-1]['outcome'] == 'completed'
-    rendered = {'outcome': 'refused', 'error': {'code': 'x', 'message': 'y', 'retryable': False, 'by': 'agent'}}
+    rendered = {'outcome': 'refused', 'error': {'code': 'x', 'message': 'y', 'retryable': False, 'action_by': 'agent'}}
     assert result_outcome(SimpleNamespace(is_error=True, content=[SimpleNamespace(text=json.dumps(rendered))])) == 'refused:x'
 
 
@@ -677,7 +677,7 @@ def test_inspection_packets_on_every_branch(harness):
     assert served['outcome'] == 'served' and not {'requested_id', 'reference', 'id'} & served.keys()
     assert 'id' not in served['inspection'] and served['inspection']['lane'] == 'owned_memory'
     assert served['inspection']['kind'] == 'evidence_inspection' and 'action' not in served
-    assert not {'stale_id', 'invalid_id', 'invalid_continuation'} & served.keys()
+    assert not {'stale_id', 'invalid_id', 'invalid_cursor'} & served.keys()
     text = _text(result)
     assert text.count(record.content) == 1 and served['inspection']['record']['content'] == record.content
     assert served['inspection']['record']['id'] == shown(record.id)
@@ -698,11 +698,11 @@ def test_inspection_packets_on_every_branch(harness):
 
     eventless = _checked(harness['inspect'], harness['inspect'](id=record.id, cursor='not-a-cursor'),
                          tool='inspect')
-    assert eventless['outcome'] == 'refused' and eventless['code'] == 'invalid_continuation'
+    assert eventless['outcome'] == 'refused' and eventless['code'] == 'invalid_cursor'
     assert eventless['action'] == 'call inspect again without a cursor'
     continuation = _checked(harness['inspect'], harness['inspect'](id=record.id, include=['events'],
                                                                    cursor='not-a-cursor'), tool='inspect')
-    assert continuation['outcome'] == 'refused' and continuation['code'] == 'invalid_continuation'
+    assert continuation['outcome'] == 'refused' and continuation['code'] == 'invalid_cursor'
     assert 'requested_id' not in continuation
 
 
@@ -972,7 +972,7 @@ def test_recall_execution_failures_keep_their_coded_text(stubbed_recall, monkeyp
     # The reply carries no empty result, only the failure.
     assert json.loads(_text(result)) == {
         'duration_ms': packet['duration_ms'], 'outcome': 'error',
-        'error': {'code': 'retrieval_busy', 'message': 'readers saturated', 'retryable': True, 'by': 'agent'},
+        'error': {'code': 'retrieval_busy', 'message': 'readers saturated', 'retryable': True, 'action_by': 'agent'},
     }
 
 

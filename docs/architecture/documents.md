@@ -224,7 +224,7 @@ revision history remains source-owned.
 An agent without file access can pass a returned `doc_` id to `inspect` to read
 that indexed file or heading subtree as text. MCP pages stay within 24,000
 rendered UTF-8 bytes; concatenate their `content` in `offset_chars` order and
-use `continuation` as the next request's `cursor`. `original_chars` describes
+use `cursor` as the next request's `cursor`. `original_chars` describes
 the selected text's full length, and `shortened` marks a fragment. The cursor
 binds the text revision: changed indexed text requires a restart rather than
 joining fragments from different texts. The command line reads the same text whole.

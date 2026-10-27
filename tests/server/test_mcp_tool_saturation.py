@@ -81,7 +81,7 @@ def test_saturated_worker_pool_refuses_fast_with_the_short_backoff_class(
         # Four calls still inside their deadlines fill the pool: the refusal names
         # the full pool, never a timeout that did not happen.
         assert 'all 4 tool workers are in use' in err.message and 'timed out' not in err.message
-        assert err.data['by'] == 'agent' and 'daecore restart' in err.data['action']
+        assert err.data['action_by'] == 'agent' and 'daecore restart' in err.data['action']
         assert err.data['tool'] == 'browse'
         assert err.data['retryable'] is True
         assert err.data['retry_after_class'] == 'short_backoff'

@@ -28,7 +28,7 @@ from daecore.retrieval.presentation import (
 )
 from daecore.server.notices import tool_notices
 from daecore.server.rendering import ReplyView, capture_view, render
-from daecore.server.reply_contracts import validate_result
+from daecore.server.reply_contracts import RETAINED_FIELDS, validate_result
 from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
 
 CHRONOLOGY_EXCERPT_CHARS = 800
@@ -188,9 +188,6 @@ _REFERENCE_FIELDS = frozenset({
 })
 # Maps keyed by the ids of the records they describe.
 _REFERENCE_KEYED_FIELDS = frozenset({'expanded_bodies', 'bodies', 'notes_left', 'memory_revisions'})
-# These are retained data, including arbitrary user metadata. Their keys and
-# values stay exact even when they reuse a navigation field's name.
-_RETAINED_FIELDS = frozenset({'metadata', 'provenance', 'target_binding', 'revision_identity'})
 
 
 @lru_cache(maxsize=1)
@@ -217,7 +214,7 @@ def shortened_references(packet: dict) -> dict:
     found: set[str] = set()
 
     def collect(value, field=None):
-        if field in _RETAINED_FIELDS:
+        if field in RETAINED_FIELDS:
             return
         if isinstance(value, str):
             if field in _REFERENCE_FIELDS and pattern.fullmatch(value):
@@ -238,7 +235,7 @@ def shortened_references(packet: dict) -> dict:
     short = dict(zip(ordered, abbreviate_many(ordered, minimum=DISPLAY_BODY_LENGTH), strict=True))
 
     def rewrite(value, field=None):
-        if field in _RETAINED_FIELDS:
+        if field in RETAINED_FIELDS:
             return value
         if isinstance(value, str):
             return short.get(value, value) if field in _REFERENCE_FIELDS else value
@@ -313,7 +310,7 @@ def reply_body(packet: dict, view: ReplyView | None = None, *, fields: tuple[str
                automatic: bool = True) -> str:
     """The exact JSON text the agent receives: the rendering, references shortened."""
     from daecore.server.rendering import detail_units, note_disclosure
-    from daecore.server.reply_contracts import admit_details
+    from daecore.server.reply_contracts import admit_details, public_names
 
     view = capture_view(view)
     body = note_disclosure(render(packet, view), packet)
@@ -326,7 +323,7 @@ def reply_body(packet: dict, view: ReplyView | None = None, *, fields: tuple[str
 
         def fits(candidate):
             note_disclosure(candidate, packet)
-            measured = shortened_references({**candidate, 'duration_ms': 0})
+            measured = public_names(shortened_references({**candidate, 'duration_ms': 0}), packet['tool'])
             text = json.dumps(measured, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
             size = (_text_result_overhead(packet['ok'], publication=bool(view.publication_ticket)) +
                     len(json.dumps(text, ensure_ascii=False).encode('utf-8'))
@@ -344,7 +341,7 @@ def reply_body(packet: dict, view: ReplyView | None = None, *, fields: tuple[str
     body = shortened_references(body)
     if fields is not None:
         body = {key: body[key] for key in fields if key in body}
-    return json.dumps(body, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+    return json.dumps(public_names(body, packet['tool']), ensure_ascii=False, separators=(',', ':'), allow_nan=False)
 
 
 def _text_tool_result(body: str, *, ok: bool, meta: dict | None = None):

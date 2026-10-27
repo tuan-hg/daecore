@@ -66,11 +66,11 @@ def test_focused_recall_labels_classified_passages_and_marks_the_rest(monkeypatc
     assert set(items) == set(ids.values()) and 'focus_map' not in packet
     # The contract cut confirms the label; the broader one makes a possible
     # match; an unscored passage is unknown, never a weak match.
-    assert items[ids['strict']]['roles'] == ['constraint']
+    assert items[ids['strict']]['labels'] == ['constraint']
     assert items[ids['strict']]['focus_strength'] == round(strict['constraint'], 2)
-    assert items[ids['broader']]['roles'] == ['observation']
+    assert items[ids['broader']]['labels'] == ['observation']
     assert items[ids['broader']]['focus_strength'] == round(broader['constraint'], 2)
-    assert items[ids['unscored']]['roles'] is None and 'focus_strength' not in items[ids['unscored']]
+    assert items[ids['unscored']]['labels'] is None and 'focus_strength' not in items[ids['unscored']]
     # The query log still counts the delivered positions by role, as before the reply dropped the map.
     assert logged['strict_role_inventory'] == {'constraint': 1, 'possible': 1, 'unlabeled': 1}
     assert logged['inspection_hint_reasons'] == []

@@ -41,7 +41,7 @@ def inspect(
     include: Annotated[Sequence[InspectSection], Field(description=(
         'Distinct requested sections; [] requests no explicit expansion. Small useful context may appear '
         'automatically; more names available omitted sections. Memory: events (this page\'s '
-        'projected history, total and continuation); delivered_queries (recent completed response deliveries, '
+        'projected history, total and cursor); delivered_queries (recent completed response deliveries, '
         'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and '
         'classifier identities); lineage (paged correction relationships across the retained component, '
         'including merge branches, reasons and dates, plus archived notes); '
@@ -53,8 +53,8 @@ def inspect(
         'other lane are invalid_request.'
     ))] = (),
     cursor: Annotated[str | None, Field(description=(
-        'The preceding reply\'s continuation; with links: true, links.continuation. Keep id and include unchanged. '
-        'Null to start. Events, lineage and bodies share one continuation; finished sections do not restart.'
+        'The preceding reply\'s cursor; with links: true, links.cursor. Keep id and include unchanged. '
+        'Null to start. Events, lineage and bodies share one cursor; finished sections do not restart.'
     ))] = None,
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
@@ -72,7 +72,7 @@ def inspect(
     """Read exact evidence and state by id.
 
     A retained memory returns its full body even when superseded; no include
-    or cursor needed. It shows origin, dates, roles, citations and active notes.
+    or cursor needed. It shows origin, dates, labels, citations and active notes.
     Copy `memory_revision` into edits; notes also use
     `annotation_event_id` and `annotation_revision`, citations use
     `citations_revision`. Owned memory adds tier and attention.
@@ -84,11 +84,11 @@ def inspect(
     Correction/source context may appear automatically when it fits.
     `more` lists omitted sections. include=["bodies"] expands related records,
     also directly inspectable by id. These page
-    up to 32 whole bodies toward 24,000 bytes including continuation;
+    up to 32 whole bodies toward 24,000 bytes including the cursor;
     an oversized body comes alone. Additions may require a restart.
-    Events, lineage and bodies share one continuation; keep include unchanged
+    Events, lineage and bodies share one cursor; keep include unchanged
     until it is absent. Lineage pages include merge branches; changed relationships
-    refuse continuation. Imported history is source-owned.
+    refuse the cursor. Imported history is source-owned.
 
     A `corp_` shows its indexed text and source dates. A `doc_` pages the indexed
     file or heading subtree within 24,000 bytes: concatenate content in
@@ -97,7 +97,7 @@ def inspect(
     text: inspect their passages instead.
 
     Sources are snapshots; check live files when currency matters.
-    Archived sources say archived: true. Dates, hashes and roles establish
+    Archived sources say archived: true. Dates, hashes and labels establish
     neither currency nor truth; unknown facts stay absent or null.
 
     With links: true, instead page through up to 32 connections with citation
@@ -181,7 +181,7 @@ def inspect(
         failure = ('document_text_unavailable', str(exc), 'inspect a returned passage from this file')
         hits = 0
     except InvalidContinuation as exc:
-        failure = ('invalid_continuation', str(exc), 'call inspect again without a cursor')
+        failure = ('invalid_cursor', str(exc), 'call inspect again without a cursor')
         hits = 0
     except AmbiguousEvidenceReference as exc:
         failure = ('ambiguous_id', str(exc), _AMBIGUOUS_ACTION)

@@ -215,9 +215,9 @@ Read publication and pending-work notices. Fix an invalid settings file before
 requesting document work; ordinary reads can retain the accepted settings while
 strict setup and rebuild operations refuse the invalid file.
 
-### Content roles are missing or pending
+### Content labels are missing or pending
 
-The passage classifier is optional. When it is absent, tools omit role fields
+The passage classifier is optional. When it is absent, tools omit label fields
 and filters. Install it with `daecore update --models --classifier install`.
 `daecore status` shows the installed models and background labeling progress;
 Doctor reports failed labeling or inputs waiting to retry.
@@ -225,7 +225,7 @@ Doctor reports failed labeling or inputs waiting to retry.
 When installed, role labels, such as decision or procedure, are added in the background after
 text is saved, imported or indexed. A restore or a classifier upgrade makes
 existing text owed again. Until labeling reaches a text, inspection reports its
-classification as `pending` and role filters do not match it. Run
+classification as `pending` and label filters do not match it. Run
 `daecore memory reclassify --dry-run` to count what is owed, or
 `daecore memory reclassify` to label it now. While background labeling is
 running, the command shows that progress instead of labeling twice.
@@ -300,7 +300,7 @@ a full worker pool returns `operation_refused`. Human CLI output says
 `Search failed`; JSON output keeps the error envelope, and the command exits `1`.
 An agent host can impose its own shorter timeout. Failed Daecore tool results use
 `outcome: "refused"` for a request that must change or `"error"` for a Daecore
-failure. Read `error.code`, `message`, `retryable`, `by` and any `action` to tell
+failure. Read `error.code`, `message`, `retryable`, `action_by` and any `action` to tell
 whether the agent can retry or the operator must act.
 
 A timed-out worker may finish later. If it remains running beyond the configured

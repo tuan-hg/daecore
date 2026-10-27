@@ -455,7 +455,7 @@ def lock_fault_refusal(tool_name: str | None, fault: LockFault) -> dict:
     """
     return {
         'code': MCP_TOOL_LOCK_FAULT_ERROR_CODE, 'message': str(fault),
-        'data': {'tool': tool_name, 'code': fault.code, 'retryable': fault.retryable, 'by': 'operator',
+        'data': {'tool': tool_name, 'code': fault.code, 'retryable': fault.retryable, 'action_by': 'operator',
                  'action': fault.action},
     }
 

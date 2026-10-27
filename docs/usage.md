@@ -38,7 +38,7 @@ use these arguments:
 ```
 
 The default order is `newest_first` and the default memory state is `current`.
-Retired revisions show `invalid_at` and, when present, `replaced_by`. Add
+Retired revisions show `retired_at` and, when present, `replaced_by`. Add
 `filters.archived: true` when archived documents are relevant. Continue with
 the returned `cursor` and unchanged options, even after a short or empty page.
 If a cursor is stale, restart without it. An empty listing's `next` suggests
@@ -80,7 +80,7 @@ text; it never reads the live file. Records files have no document text to page
 through: inspect their returned passages instead.
 
 For document text, collect pages in `offset_chars` order using the returned
-`continuation` as the next call's `cursor`. Keep the id and `include` unchanged;
+`cursor` as the next call's `cursor`. Keep the id and `include` unchanged;
 an indexed text change invalidates the cursor. For a memory's earlier and
 replacement wording, request `include: ["bodies"]`. Related bodies page whole, with an
 oversized body alone; if `events` is requested too, one continuation advances
@@ -167,8 +167,8 @@ explains how to stop future query-log writes.
 
 Successful outcomes are specific to each tool. A failed Daecore tool result has `outcome`
 `refused` when the request must change, or `error` when Daecore failed. Its
-`error` object carries `code`, `message`, `retryable` and `by`, plus `action`
-when supplied. `by` names the agent or operator responsible for the next step.
+`error` object carries `code`, `message`, `retryable` and `action_by`, plus `action`
+when supplied. `action_by` names the agent or operator responsible for the next step.
 Follow those fields and any `notices`; an error does not establish an empty
 population or prove that an uncertain write did nothing. Connection and protocol
 errors can arrive without this object; retain their diagnostic details.

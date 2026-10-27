@@ -111,7 +111,7 @@ repopulating those tables. Saved text, history and backups remain intact.
 When absent, tools omit classifier parameters, fields and historical
 classification events. Those events remain retained history.
 
-The `roles` field uses labels under the current classifier contract.
+The `labels` field lists labels under the current classifier contract.
 Inspection also shows the stored scores, the classifier identity and a
 `classification` state, when installed: `complete` when the exact text is labeled, `pending`
 while labeling has not reached it, and `unavailable` when no classifier is

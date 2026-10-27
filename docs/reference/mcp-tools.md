@@ -193,18 +193,18 @@ Defaults to current eligible memory across the installation and selected
 workspaces' passages; archived documents require `archived`. `contains`
 searches each record's own text. For a topic's history, use
 order="oldest_first", filters={"contains":"retry limit","state":"all"}.
-Superseded memories show current:false, invalid_at and an available immediate
+Superseded memories show current:false, retired_at and an available immediate
 replaced_by. `correction` separates recorded decisions from the current
 replacement; `support` gives known citation problems and repair handles.
 
-Items carry a short id, memory_revision for edits, content preview, roles,
+Items carry a short id, memory_revision for edits, content preview, labels,
 and recorded_at with time_basis: memory save time, imported source write time,
 passage/document date, or first_indexed fallback (last, outside date filters).
 time_precision:day marks day-only dates. `shortened` marks a cut preview;
 inspect reads it whole. Passages name source_path and section_path; owned
 memory names its known created_by, imports their source_provider. Workspace
 labels attribute origin, never applicability. Partial origin lists give a
-total and inspection route. Roles are classifier labels, strongest first;
+total and inspection route. Labels come from the classifier, strongest first;
 observation when none clears the cut, null when unscored.
 
 Short bodies may arrive whole when they fit the page. `more` names remaining
@@ -1013,7 +1013,7 @@ Description:
 Read exact evidence and state by id.
 
 A retained memory returns its full body even when superseded; no include
-or cursor needed. It shows origin, dates, roles, citations and active notes.
+or cursor needed. It shows origin, dates, labels, citations and active notes.
 Copy `memory_revision` into edits; notes also use
 `annotation_event_id` and `annotation_revision`, citations use
 `citations_revision`. Owned memory adds tier and attention.
@@ -1025,11 +1025,11 @@ problems and their repair route, or says the lookup was unavailable.
 Correction/source context may appear automatically when it fits.
 `more` lists omitted sections. include=["bodies"] expands related records,
 also directly inspectable by id. These page
-up to 32 whole bodies toward 24,000 bytes including continuation;
+up to 32 whole bodies toward 24,000 bytes including the cursor;
 an oversized body comes alone. Additions may require a restart.
-Events, lineage and bodies share one continuation; keep include unchanged
+Events, lineage and bodies share one cursor; keep include unchanged
 until it is absent. Lineage pages include merge branches; changed relationships
-refuse continuation. Imported history is source-owned.
+refuse the cursor. Imported history is source-owned.
 
 A `corp_` shows its indexed text and source dates. A `doc_` pages the indexed
 file or heading subtree within 24,000 bytes: concatenate content in
@@ -1038,7 +1038,7 @@ fragment. Changed text refuses the cursor. Records files have no document
 text: inspect their passages instead.
 
 Sources are snapshots; check live files when currency matters.
-Archived sources say archived: true. Dates, hashes and roles establish
+Archived sources say archived: true. Dates, hashes and labels establish
 neither currency nor truth; unknown facts stay absent or null.
 
 With links: true, instead page through up to 32 connections with citation
@@ -1066,7 +1066,7 @@ No lifecycle credit or model.
         }
       ],
       "default": null,
-      "description": "The preceding reply's continuation; with links: true, links.continuation. Keep id and include unchanged. Null to start. Events, lineage and bodies share one continuation; finished sections do not restart."
+      "description": "The preceding reply's cursor; with links: true, links.cursor. Keep id and include unchanged. Null to start. Events, lineage and bodies share one cursor; finished sections do not restart."
     },
     "history": {
       "default": false,
@@ -1079,7 +1079,7 @@ No lifecycle credit or model.
     },
     "include": {
       "default": [],
-      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and continuation); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates, plus archived notes); lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
+      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates, plus archived notes); lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
       "items": {
         "enum": [
           "events",
@@ -1366,7 +1366,7 @@ and revision token; `more` means further flagged citations; `unavailable`
 means the lookup could not establish support). Check the
 source, then repair that body or note's citations, or correct a wrong claim.
 `links` names a memory's `cites` and `links_to`; `file_links` names links in
-a passage's file. `selection` appears when relevance is unconfirmed or
+a passage's file. `relevance` appears when the match is unconfirmed or
 `low_confidence`, and `next` (then, except without a reranker, or after an
 empty result) names an exact `browse` search; `pending` marks a just-saved memory not yet searchable. An
 empty result does not prove absence.
@@ -1385,7 +1385,7 @@ or proof.
   "properties": {
     "focus": {
       "default": "general",
-      "description": "Presentation only: changes neither the ranking nor source wording, so do not repeat a query under other focuses. `general` (default) or one of `decision`, `constraint`, `mechanism`, `procedure`, `trap`. Each item's `roles` are the classifier's labels, strongest first: `observation` when none applies, null when the current classifier has not scored it (unknown, not absent). A focus adds `focus_strength`, its label's stored score, where the classifier's broader label names the focus; without that label in `roles` it is a possible match. A label marks what a passage does, not that it is true or complete. How to read each: `general`: Use the evidence and its source; labels and past use do not establish truth. `decision`: Read for the choice, stated reasons and alternatives. `corrected` marks memories that replaced earlier ones; their `correction` names what they replace and any recorded reason, and inspect shows the history. `constraint`: Check what the requirement applies to, its source and exceptions before treating it as binding. `mechanism`: Trace inputs, behavior and dependencies. Trap labels point to passages that may describe failure conditions. `procedure`: Read prerequisites, steps, checks and recovery in each source's own order: a section path places a passage in its file, and passages from different files form no sequence. Constraint and trap labels flag related conditions, not verified instructions. `trap`: Separate trigger, symptom and cause from the documented fix. Mechanism and procedure labels mark related explanations or actions, not a verified cause or fix.",
+      "description": "Presentation only: changes neither the ranking nor source wording, so do not repeat a query under other focuses. `general` (default) or one of `decision`, `constraint`, `mechanism`, `procedure`, `trap`. Each item's `labels` come from the classifier, strongest first: `observation` when none applies, null when the current classifier has not scored it (unknown, not absent). A focus adds `focus_strength`, its label's stored score, where the classifier's broader label names the focus; without that label in `labels` it is a possible match. A label marks what a passage does, not that it is true or complete. How to read each: `general`: Use the evidence and its source; labels and past use do not establish truth. `decision`: Read for the choice, stated reasons and alternatives. `corrected` marks memories that replaced earlier ones; their `correction` names what they replace and any recorded reason, and inspect shows the history. `constraint`: Check what the requirement applies to, its source and exceptions before treating it as binding. `mechanism`: Trace inputs, behavior and dependencies. Trap labels point to passages that may describe failure conditions. `procedure`: Read prerequisites, steps, checks and recovery in each source's own order: a section path places a passage in its file, and passages from different files form no sequence. Constraint and trap labels flag related conditions, not verified instructions. `trap`: Separate trigger, symptom and cause from the documented fix. Mechanism and procedure labels mark related explanations or actions, not a verified cause or fix.",
       "enum": [
         "general",
         "decision",
@@ -1571,13 +1571,14 @@ tags or calls made just to earn credit are needed.
 
 Returns outcome created, reaffirmed or readopted, short id,
 memory_revision and citations_revision. Readoption adds adoption_event_id:
-an audit handle, not an undo target. Outgoing lists up to five citations
+an audit handle, not an undo target. outgoing_links lists up to five citations
 and written links, with more and an inspection route; mentions are not
-evidence. New memories list up to three neighbors for comparison;
-similar_memory marks a nearly identical one without merging. Neither
-establishes duplication. Notices report attention needed. An identical
-retry within an hour replays the commit (retry.replayed) with current
-link visibility. Errors say whether to retry or what to fix.
+evidence. New memories list up to three related_memories, with their
+similarity, for comparison; a near_duplicate notice flags a nearly
+identical one without merging. Neither establishes duplication.
+Notices report attention needed. An identical retry within an hour
+replays the commit (retry.replayed) with current link visibility.
+Errors say whether to retry or what to fix.
 ```
 
 <details>

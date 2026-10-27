@@ -63,7 +63,7 @@ def _unavailable():
     # An unknown/expired ticket no longer proves whether a write committed. It
     # must not claim either success or rollback, or repeat the original content.
     return json.dumps({'duration_ms': 0.0, 'outcome': 'error',
-                       'error': {'code': 'publication_unavailable', 'retryable': True, 'by': 'agent',
+                       'error': {'code': 'publication_unavailable', 'retryable': True, 'action_by': 'agent',
                                  'message': 'The prepared response is no longer available. A write may have committed.',
                                  'action': 'Inspect the current memory state before deciding whether to retry.'}},
                        separators=(',', ':'))

@@ -224,7 +224,7 @@ def test_argument_refusal_survives_sdk_transport_and_valid_retry(monkeypatch, tm
                 body = json.loads(text)
                 assert body['outcome'] == 'refused'
                 assert body['error']['code'] == 'invalid_arguments'
-                assert (body['error']['retryable'], body['error']['by']) == (False, 'agent')
+                assert (body['error']['retryable'], body['error']['action_by']) == (False, 'agent')
                 assert body['error']['message'].startswith(f'value: {rule}'), body
                 assert not reached
 

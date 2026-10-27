@@ -23,7 +23,7 @@ def test_unreadable_event_history_returns_a_safe_operator_error(served):
     assert reply['outcome'] == 'error'
     assert reply['error'] == {
         'code': 'memory_store_integrity', 'message': 'Stored memory history could not be read.',
-        'retryable': False, 'action': 'run daecore doctor', 'by': 'operator',
+        'retryable': False, 'action': 'run daecore doctor', 'action_by': 'operator',
     }
     assert set(reply) == {'outcome', 'duration_ms', 'error'}
 

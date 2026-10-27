@@ -71,16 +71,16 @@ _ARGUMENT_TEXT = {
 _TOOL_TEXT = {
     'browse': (
         ('origin, labels, lifecycle or\nlinks.', 'origin, lifecycle or\nlinks.'),
-        ('content preview, roles,\nand recorded_at', 'content preview,\nand recorded_at'),
-        ('Roles are classifier labels, strongest first;\nobservation when none clears the cut, null when unscored.', ''),
+        ('content preview, labels,\nand recorded_at', 'content preview,\nand recorded_at'),
+        ('Labels come from the classifier, strongest first;\nobservation when none clears the cut, null when unscored.', ''),
     ),
     'fetch_stats': (
         ('by facet, lifecycle,', 'by lifecycle,'),
         ('Overlapping labels or contributions', 'Overlapping contributions'),
     ),
     'inspect': (
-        ('dates, roles, citations', 'dates, citations'),
-        ('Dates, hashes and roles establish', 'Dates and hashes establish'),
+        ('dates, labels, citations', 'dates, citations'),
+        ('Dates, hashes and labels establish', 'Dates and hashes establish'),
     ),
     'remember': (('Daecore classifies saved text and manages lifecycle; no type\n'
                   'tags or calls made just to earn credit are needed.',

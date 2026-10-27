@@ -225,7 +225,7 @@ def test_reply_capability_is_captured_and_preserves_user_data(installed):
     assert shown['items'][0]['metadata'] == metadata
     assert shown['items'][0]['content'] == before['items'][0]['content']
     assert [row['id'] for row in shown['items']] == [row['id'] for row in before['items']]
-    assert ('roles' in shown['items'][0]) is installed
+    assert ('labels' in shown['items'][0]) is installed
     assert ('classification' in shown['pending'][0]) is installed
     assert ('focus_strength' in shown['items'][0]) is installed
     assert len(shown['notices']) == (2 if installed else 1)

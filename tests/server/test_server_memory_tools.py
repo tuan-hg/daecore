@@ -206,7 +206,7 @@ class RecallSurfaceTests(unittest.TestCase):
         self.assertNotIn('inspect(id)', body)
         # Without a reranker the selection is not confident, by design rather than
         # failure; that is the profile's normal ranking, so results offer no exact search.
-        self.assertEqual(json.loads(body)['selection'], 'unconfirmed_no_reranker')
+        self.assertEqual(json.loads(body)['relevance'], 'unconfirmed_no_reranker')
         self.assertNotIn('next', json.loads(body))
         # An empty result still names it. The acronym is the query's distinctive
         # spelling, so it alone anchors the search.

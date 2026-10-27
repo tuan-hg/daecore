@@ -2,7 +2,7 @@
 
 Bodies are whole records, with one oversized body allowed alone. Documents
 are exact character slices fitted to the complete rendered reply. A single
-continuation advances only the sections that still have something to read.
+cursor advances only the sections that still have something to read.
 """
 from __future__ import annotations
 
@@ -15,27 +15,19 @@ _MEMORY = 'inspection'
 _DOCUMENT = 'inspection_document'
 
 
-def _decode(cursor, kind):
-    try:
-        return decode_cursor(cursor, kind=kind, opaque_position=True)
-    except PageError as exc:
-        code = 'invalid_continuation' if exc.code == 'invalid_cursor' else exc.code
-        raise PageError(code, str(exc)) from exc
-
-
 class InspectionPager:
     """The requested sections and their positions, before and after one read."""
 
     def __init__(self, reference: str, sections: frozenset[str], cursor: str | None):
         self.sections = sections
         self.document = isinstance(reference, str) and reference.strip().startswith('doc_')
-        self.page = _decode(cursor, _DOCUMENT if self.document else _MEMORY)
+        self.page = decode_cursor(cursor, kind=_DOCUMENT if self.document else _MEMORY, opaque_position=True)
         self.active = sections & {'events', 'bodies', 'lineage'}
         if self.page is None:
             return
         request = self.page['request']
         if not isinstance(request, dict) or request.get('include') != sorted(sections):
-            raise PageError('invalid_continuation', 'continue with the same include sections')
+            raise PageError('invalid_cursor', 'continue with the same include sections')
         after = self.page['after']
         if self.document:
             valid = type(after) is int and after > 0
@@ -43,7 +35,7 @@ class InspectionPager:
             valid = (isinstance(after, dict) and bool(after) and set(after) <= self.active
                      and all(isinstance(value, str) and value for value in after.values()))
         if not valid:
-            raise PageError('invalid_continuation', 'invalid inspection position; restart without a cursor')
+            raise PageError('invalid_cursor', 'invalid inspection position; restart without a cursor')
         if not self.document:
             self.active = frozenset(after)
 
@@ -61,7 +53,7 @@ class InspectionPager:
             return None
         value = self.page['after'].get('lineage', '0') if self.page is not None else '0'
         if not value.isascii() or not value.lstrip('-').isdecimal() or value.count('-') > 1:
-            raise PageError('invalid_continuation', 'invalid relationship position; restart without a cursor')
+            raise PageError('invalid_cursor', 'invalid relationship position; restart without a cursor')
         return int(value)
 
     def pack(self, result) -> None:
@@ -76,7 +68,7 @@ class InspectionPager:
         request = {'reference': reference, 'include': sorted(self.sections), 'policy': 'adaptive-detail-1'}
         if self.page is not None:
             if self.page['request'] != request:
-                raise PageError('invalid_continuation', 'the continuation belongs to another reference or include selection')
+                raise PageError('invalid_cursor', 'the cursor belongs to another reference or include selection')
             if self.page['state'] != state:
                 raise PageError('cursor_stale', 'the inspected text or memory incarnation changed; restart without a cursor')
         return request
@@ -90,7 +82,7 @@ class InspectionPager:
         request = self._bound(document['id'], state)
         offset = self.page['after'] if self.page is not None else 0
         if offset >= len(content) and offset != 0:
-            raise PageError('invalid_continuation', 'the document offset is outside its text')
+            raise PageError('invalid_cursor', 'the document offset is outside its text')
         document.update(offset_chars=offset, original_chars=len(content))
 
         def take(end):
