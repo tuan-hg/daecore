@@ -30,6 +30,27 @@ def test_disk_counts_hardlinks_and_overlapping_roots_once(tmp_path):
     assert result['files'] == 2
 
 
+def test_a_link_count_change_during_the_walk_is_counted_once_and_reported(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    (tmp_path / 'a').write_bytes(b'x' * 10)
+    (tmp_path / 'b').write_bytes(b'x' * 10)
+    lstat = Path.lstat
+
+    def linked_to_a(path):
+        info = lstat(path)
+        if path.name != 'b':
+            return info
+        first = lstat(path.with_name('a'))
+        fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+        return SimpleNamespace(**{**fields, 'st_dev': first.st_dev, 'st_ino': first.st_ino, 'st_nlink': 2})
+
+    monkeypatch.setattr(Path, 'lstat', linked_to_a)
+    result, _ = resources.measure_resources((('Models', tmp_path),))
+    assert result['unique_file_bytes'] == 10
+    assert result['state'] == 'partial' and 'files changed during measurement' in result['issues']
+
+
 def test_budget_exhaustion_is_partial_and_does_not_visit_the_remaining_tree(tmp_path, monkeypatch):
     (tmp_path / 'large').mkdir()
     (tmp_path / 'large' / 'file').write_bytes(b'abc')

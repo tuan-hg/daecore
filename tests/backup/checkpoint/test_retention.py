@@ -173,6 +173,20 @@ def test_expiring_copies_never_displace_durable_anchors() -> None:
         'cp-recent', 'cp-previous', 'cp-durable-month', 'cp-durable-week'}
 
 
+def test_expiring_copies_in_a_new_period_keep_the_durable_anchors() -> None:
+    from daecore.backup.checkpoint.contracts import retained_checkpoint_ids
+
+    now = datetime(2026, 6, 1, 12, tzinfo=UTC)  # a Monday: a new week and a new month
+    entries = (
+        _entry('cp-month', datetime(2026, 5, 2, tzinfo=UTC)),
+        _entry('cp-week', datetime(2026, 5, 25, tzinfo=UTC)),
+        _entry('cp-sunday', datetime(2026, 5, 31, tzinfo=UTC)),
+        _entry('cp-expiring-1', datetime(2026, 6, 1, 1, tzinfo=UTC), expires_at=now + timedelta(days=3)),
+        _entry('cp-expiring-2', datetime(2026, 6, 1, 2, tzinfo=UTC), expires_at=now + timedelta(days=3)),
+    )
+    assert retained_checkpoint_ids(entries, now=now) == {'cp-expiring-1', 'cp-expiring-2', 'cp-week', 'cp-month'}
+
+
 def test_a_schema_change_keeps_one_unrestorable_copy_for_a_week() -> None:
     from daecore.backup.checkpoint.contracts import UNRESTORABLE_COPY_AGE, retained_checkpoint_ids
 

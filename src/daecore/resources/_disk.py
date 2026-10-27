@@ -195,6 +195,10 @@ def measure(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pa
                 key = _key(path)
                 logical += info.st_size
                 file_paths += 1
+                if identity in (linked if info.st_nlink == 1 else counted):
+                    # Its link count changed during the walk; its bytes are already counted.
+                    issues.add('files changed during measurement')
+                    continue
                 if info.st_nlink == 1:
                     if identity in counted:
                         logical -= info.st_size

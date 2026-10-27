@@ -488,6 +488,25 @@ def test_unchanged_overdue_state_is_inspected_once_until_a_write(tmp_path, monke
     assert len(captures) == 2
 
 
+def test_a_lost_checkpoint_is_replaced_while_the_store_is_unchanged(tmp_path) -> None:
+    import shutil
+
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+
+    home = tmp_path / "home"
+    seed_governed_state(home)
+    _seed_project(home).close()
+    current = [datetime(2026, 1, 1, tzinfo=UTC)]
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
+    assert engine.maybe_create_managed(idle=True) is not None
+    current[0] += timedelta(hours=7)
+    assert engine.maybe_create_managed(idle=True) is None, 'unchanged state needs no new copy'
+    for checkpoint in [path for path in engine.managed_root.iterdir() if path.is_dir()]:
+        shutil.rmtree(checkpoint)
+    current[0] += timedelta(minutes=1)
+    assert engine.maybe_create_managed(idle=True) is not None, 'nothing protects the unchanged store any more'
+
+
 def test_schema_cut_replaces_unrestorable_checkpoint_inside_six_hours(tmp_path) -> None:
     from daecore.backup.checkpoint.contracts import canonical_json_bytes
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine

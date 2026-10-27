@@ -224,10 +224,11 @@ def retained_checkpoint_ids(
     """Select two recent captures, rotating UTC week/month anchors, and one
     way back across a storage schema change.
 
-    Anchors come only from durable captures this runtime can restore, so an
-    expiring or unrestorable copy never displaces periodic coverage. The
-    earliest such capture in each period stays until a newer capture reaches
-    the next period. Roles may share a copy; idle time alone never rotates
+    Anchors come only from durable captures this runtime can restore, and the
+    newest of them sets the periods, so an expiring or unrestorable copy never
+    displaces periodic coverage. The earliest such capture in each period
+    stays until a newer durable capture reaches the next period. Roles may
+    share a copy; idle time alone never rotates
     anchors away from the latest available protection. A capture this runtime
     cannot restore stays while it is one of the two most recent; beyond that,
     only the newest such capture stays, for a week, as the way back from a
@@ -246,13 +247,12 @@ def retained_checkpoint_ids(
     if not eligible:
         return set()
     ring = list(eligible[:2])
-    captured = require_aware(eligible[0].created_at, field='latest checkpoint capture')
-    day = captured.replace(hour=0, minute=0, second=0, microsecond=0)
     durable = [item for item in reversed(eligible) if item.expires_at is None and item.declared_compatible]
-    for start in (day - timedelta(days=day.weekday()), day.replace(day=1)):
-        anchor = next((item for item in durable if item.created_at >= start), None)
-        if anchor is not None:
-            ring.append(anchor)
+    if durable:
+        captured = require_aware(durable[-1].created_at, field='latest durable checkpoint capture')
+        day = captured.replace(hour=0, minute=0, second=0, microsecond=0)
+        for start in (day - timedelta(days=day.weekday()), day.replace(day=1)):
+            ring.append(next(item for item in durable if item.created_at >= start))
     kept = {item.checkpoint_id for item in ring[:MAX_MANAGED_CHECKPOINTS]}
     unrestorable = next((item for item in eligible if not item.declared_compatible), None)
     if unrestorable is not None and current - unrestorable.created_at < UNRESTORABLE_COPY_AGE:

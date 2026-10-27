@@ -185,7 +185,8 @@ class CanonicalCheckpointEngine:
         on_manifest_sealed: Callable[[], None] | None = None,
     ) -> None:
         self.home = Path(home)
-        # The source files last fully inspected and found unchanged.
+        # The source files last fully inspected and found identical to a
+        # verified checkpoint, with that checkpoint's id.
         self._unchanged_source: tuple | None = None
         self.master_key = None if master_key is None else bytes(master_key)
         if self.master_key is not None and len(self.master_key) != 32:
@@ -759,10 +760,11 @@ class CanonicalCheckpointEngine:
                 results.append(WorkResult(source, 'failed', str(exc)))
         return tuple(results)
 
-    def _managed_due(self, now: datetime, source_digest: str | None = None) -> bool:
+    def _newest_verified(self, now: datetime):
+        """The newest recovery candidate the assurance ledger verified, or None."""
         inventory = checkpoint_inventory.recovery_candidates(self.managed_inventory(), now=now)
         if not inventory:
-            return True
+            return None
         store = open_meta_store(self.home, self.master_key, allow_provision=False, read_only=True)
         try:
             proof = store.assurance_ledger().checkpoint_status(
@@ -770,13 +772,17 @@ class CanonicalCheckpointEngine:
         finally:
             store.close()
         verified_ids = {event.payload['checkpoint_id'] for event in proof.verified}
-        newest = next((entry for entry in inventory if entry.checkpoint_id in verified_ids), None)
-        if newest is None:
-            return True
-        return (
+        return next((entry for entry in inventory if entry.checkpoint_id in verified_ids), None)
+
+    @staticmethod
+    def _capture_due(newest, now: datetime, source_digest: str | None = None) -> bool:
+        return newest is None or (
             now - newest.created_at >= MANAGED_MIN_INTERVAL
             and (source_digest is None or newest.source_digest != source_digest)
         )
+
+    def _managed_due(self, now: datetime, source_digest: str | None = None) -> bool:
+        return self._capture_due(self._newest_verified(now), now, source_digest)
 
     def _source_change_token(self) -> tuple:
         """A cheap fingerprint of what a capture reads.
@@ -807,7 +813,7 @@ class CanonicalCheckpointEngine:
 
         A full capture copies and inspects every canonical store, so state an
         earlier capture already found unchanged is not inspected again until
-        a write changes the source files."""
+        a write changes the source files or that checkpoint stops protecting them."""
         with domain_authority_scope(
             internal_operation_type=_CREATE_OPERATION,
             authority=Authority.CANONICAL_STORE,
@@ -818,15 +824,20 @@ class CanonicalCheckpointEngine:
                 return None
             with self._home_lease():
                 now = self._now()
-                if not self._managed_due(now):
+                newest = self._newest_verified(now)
+                if not self._capture_due(newest, now):
                     return None
                 token = self._source_change_token()
-                if token == self._unchanged_source:
+                # Skip only while the same verified checkpoint still matches
+                # the same source files; a lost checkpoint is replaced.
+                if newest is not None and (token, newest.checkpoint_id) == self._unchanged_source:
                     return None
             with self._source_snapshot() as source:
                 with self._home_lease():
-                    if not self._managed_due(now, source.source_digest):
-                        self._unchanged_source = token
+                    newest = self._newest_verified(now)
+                    if not self._capture_due(newest, now, source.source_digest):
+                        if newest.source_digest == source.source_digest:
+                            self._unchanged_source = (token, newest.checkpoint_id)
                         return None
                 self._unchanged_source = None
                 self.managed_root.mkdir(parents=True, exist_ok=True)
