@@ -744,9 +744,15 @@ def test_cmd_uninstall_self_delete_failure_degrades_to_warning(
     runtime_dir = fake_home / '.daecore' / 'runtime' / 'daecore-0.1.0'
     runtime_dir.mkdir(parents=True)
     (runtime_dir / 'python.exe').write_text('busy', encoding='utf-8')
-    # Simulate `shutil.rmtree(ignore_errors=True)` silently skipping a
-    # locked file -- nothing actually goes away.
-    monkeypatch.setattr('daecore.daemon.update.remove_runtime_tree', lambda path: True)
+    real_unlink = os.unlink
+
+    def busy_interpreter(path, *args, **kwargs):
+        # Windows refuses to delete the interpreter of a running process.
+        if os.fspath(path).endswith('python.exe'):
+            raise PermissionError(13, 'in use', os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, 'unlink', busy_interpreter)
 
     rc = cmd_uninstall(_uninstall_args())
 

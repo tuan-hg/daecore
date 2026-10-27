@@ -624,6 +624,29 @@ def test_reduce_linked_projects_child_removes_link_only(tmp_path):
     assert (home / 'projects' / 'default' / 'store.enc').exists()
 
 
+def test_cmd_uninstall_removes_a_linked_runtime_root_as_a_link(tmp_path, monkeypatch):
+    from daecore.cli.commands import setup as setup_commands
+
+    home = _make_home(tmp_path)
+    shutil.rmtree(home / 'runtime')
+    external = tmp_path / 'runtime-elsewhere'
+    (external / 'daecore-1').mkdir(parents=True)
+    (external / 'daecore-1' / 'python.exe').write_text('venv', encoding='utf-8')
+    if not _make_link(home / 'runtime', external):
+        pytest.skip('platform cannot create directory links')
+    monkeypatch.setattr('daecore.paths.home', lambda: home)
+    import daecore.daemon.activation as _act
+    monkeypatch.setattr(_act, 'request_daemon_stop', lambda: True)
+    _stub_bundle_proof(monkeypatch)
+
+    rc = setup_commands.cmd_uninstall(_uninstall_args(purge=False, yes=True, tmp=tmp_path))
+
+    # The link is removed; the runtime it pointed at, outside the home, is untouched.
+    assert rc == 0
+    assert not os.path.lexists(home / 'runtime')
+    assert (external / 'daecore-1' / 'python.exe').exists()
+
+
 def test_reduce_linked_store_child_is_preserved(tmp_path):
     # A store the operator relocated by link is still a recognised store —
     # the shared truth-set resolves through the link on both sides, so the

@@ -485,8 +485,29 @@ def _remove_runtime_root(runtime_root: Path, *, dry_run: bool):
         return UninstallReport(
             item=item, status='removed', detail=f'dry-run: would remove {runtime_root}',
         )
-    from daecore.daemon.update import remove_runtime_tree
-    remove_runtime_tree(runtime_root)
+    import os
+    import shutil
+    import stat
+
+    from daecore.filesystem_walk import physical_path
+
+    def keep_going(function, failed, _exc):
+        # A read-only entry is made writable and retried; one still in use stays for the report below.
+        if function in (os.unlink, os.rmdir):
+            try:
+                os.chmod(failed, stat.S_IWRITE)
+                function(failed)
+            except OSError:
+                pass
+
+    # Uninstall removes every runtime, including one without use tracking that retirement would keep.
+    try:
+        if file_probe.path_is_symlink(runtime_root) or file_probe.path_is_junction(runtime_root):
+            runtime_root.unlink()  # A linked root is removed as a link; its target is never entered.
+        else:
+            shutil.rmtree(physical_path(runtime_root), onexc=keep_going)
+    except OSError:
+        pass  # Whatever survives is reported below.
     if not file_probe.path_exists(runtime_root):
         return UninstallReport(item=item, status='removed', detail=f'removed {runtime_root}')
     return UninstallReport(
