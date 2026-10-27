@@ -82,7 +82,6 @@ from daecore.memory.canonical.retry_outcomes import (
 from daecore.memory.canonical.store_schema import (
     EncryptedSchemaMismatchError,
     init_encrypted_schema,
-    open_store_snapshot,
     validate_encrypted_schema,
 )
 from daecore.memory.records.contracts import MemoryEventType
@@ -816,7 +815,7 @@ class SqlcipherBackend:
         conn = open_encrypted_db(self.store_path, self._key, mode='recovery-ro', deadline=deadline)
         try:
             conn.execute('BEGIN')
-            self._admission.verify(conn, identity)
+            self._admission.verify(conn, identity, deadline=deadline)
             yield conn
             if file_identity(self.store_path) != identity:
                 raise MemoryStoreIntegrityError('memory store changed during observation')
@@ -1457,8 +1456,13 @@ class SqlcipherBackend:
             ) from exc
 
     def publication_generation_floor(self) -> int:
-        """Read the live file without reopening or extending this backend's lifetime."""
-        with open_store_snapshot(self.store_path, self._key) as connection:
+        """Read fresh publication state using this owner's file/schema admission.
+
+        No generation value or connection is retained. Reusing the existing
+        integrity proof avoids a whole-store scan at preparation and handoff;
+        a replacement or schema change still requires full validation.
+        """
+        with self.metadata_snapshot() as connection:
             return self.erasure_generation_floor(connection=connection)
 
     # ------------------------------------------------------------------

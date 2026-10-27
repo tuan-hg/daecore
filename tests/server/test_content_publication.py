@@ -65,6 +65,22 @@ def test_oversized_prepared_stdio_response_is_replaced_before_stream_write(prepa
     assert json.loads(sent[0])['result']['isError'] is True
 
 
+def test_a_prepared_response_cannot_reuse_proof_after_the_store_disappears(prepared):
+    from daecore.server.publication import prepare_handoff
+
+    store, _correction, frame, replacement, secret = prepared
+    path = store.backend.store_path
+    store.close()
+    path.unlink()
+    body, lease = prepare_handoff(json.dumps(frame).encode('utf-8'))
+    try:
+        assert secret.encode('utf-8') not in body
+        assert json.loads(body)['result']['content'][0]['text'] == replacement
+        assert not path.exists()
+    finally:
+        lease.release()
+
+
 @pytest.mark.parametrize('committed', [False, True])
 def test_a_known_mutation_outcome_survives_revoked_details(prepared, committed):
     import time

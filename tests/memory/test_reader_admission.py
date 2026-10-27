@@ -1,6 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
-from threading import Barrier
+from threading import Barrier, Event
 
 import pytest
 
@@ -58,6 +58,61 @@ def test_writer_preflight_and_readers_share_one_integrity_admission(store, integ
         assert len(integrity_checks) == 1
 
 
+def test_publication_checks_share_admission_but_read_each_committed_floor(store, integrity_checks):
+    from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
+
+    assert store.health_counts()['current_memories'] == 1
+    assert len(integrity_checks) == 1
+    for generation in (0, 1, 2):
+        with closing(open_encrypted_db(store.store_path, KEY)) as writer:
+            writer.execute('INSERT OR REPLACE INTO daecore_meta(key,value) VALUES (?,?)',
+                           (ERASURE_GENERATION_FLOOR_META_KEY, str(generation)))
+            writer.commit()
+        assert store.publication_generation_floor() == generation
+        assert len(integrity_checks) == 1
+    store.close()
+    assert store.publication_generation_floor() == 2
+    assert len(integrity_checks) == 2
+
+
+@pytest.mark.parametrize('corrupt', [False, True])
+def test_publication_rechecks_replaced_file_without_retaining_a_handle(store, integrity_checks, tmp_path, corrupt):
+    from daecore.memory.canonical.erasure_ledger import ERASURE_GENERATION_FLOOR_META_KEY
+    from daecore.sqlite_identity import DatabaseIntegrityError
+
+    assert store.publication_generation_floor() == 0
+    replacement = tmp_path / 'replacement'
+    with closing(SqlcipherBackend(replacement, KEY)) as writer:
+        record = make_record('replacement population')
+        writer.commit_remember(record, make_created_event(record.id))
+        connection = writer._connection()
+        connection.execute('INSERT OR REPLACE INTO daecore_meta(key,value) VALUES (?,?)',
+                           (ERASURE_GENERATION_FLOOR_META_KEY, '1'))
+        if corrupt:
+            connection.execute('PRAGMA ignore_check_constraints=ON')
+            connection.execute("INSERT INTO projection_outbox(record_id,op,enqueued_at) VALUES ('untyped','upsert','t')")
+        connection.commit()
+    checks_before = len(integrity_checks)
+    # Replacement succeeds even on Windows: publication kept no old handle.
+    (replacement / 'store.enc').replace(store.store_path)
+    if corrupt:
+        with pytest.raises(DatabaseIntegrityError, match='CHECK constraint failed'):
+            store.publication_generation_floor()
+    else:
+        assert store.publication_generation_floor() == 1
+    assert len(integrity_checks) == checks_before + 1
+
+
+@pytest.mark.parametrize('stamp', ['encrypted_schema_version', 'memory_schema_version'])
+def test_publication_refuses_a_changed_schema_stamp(store, stamp):
+    assert store.publication_generation_floor() == 0
+    with closing(open_encrypted_db(store.store_path, KEY)) as writer:
+        writer.execute("UPDATE daecore_meta SET value='0' WHERE key=?", (stamp,))
+        writer.commit()
+    with pytest.raises(EncryptedSchemaMismatchError, match='schema version mismatch'):
+        store.publication_generation_floor()
+
+
 def test_schema_change_rechecks_even_a_reused_reader(store, integrity_checks):
     assert store.health_counts()['current_memories'] == 1
     assert len(integrity_checks) == 1
@@ -99,6 +154,38 @@ def test_concurrent_first_readers_do_not_duplicate_verification(store, integrity
         assert store.health_counts()['current_memories'] == 1
         assert all(future.result(timeout=5) for future in futures)
     assert len(integrity_checks) == 1
+
+
+def test_metadata_deadline_includes_waiting_for_another_integrity_check(store, monkeypatch):
+    entered, release = Event(), Event()
+    original = sqlite_identity.require_database_integrity
+
+    def slow_first_check(connection):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(3)
+        original(connection)
+
+    monkeypatch.setattr(sqlite_identity, 'require_database_integrity', slow_first_check)
+
+    def count(timeout):
+        with store.metadata_snapshot(timeout_seconds=timeout) as connection:
+            return connection.execute('SELECT COUNT(*) FROM records').fetchone()[0]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(count, 2.0)
+        assert entered.wait(3)
+        second = pool.submit(count, .05)
+        try:
+            # Future.result's own timeout has no message and must not count as
+            # the database observer honoring its much shorter deadline.
+            with pytest.raises(TimeoutError, match='canonical admission deadline'):
+                second.result(timeout=.5)
+            assert second.done() and not first.done()
+        finally:
+            release.set()
+        assert first.result(timeout=3) == 1
+    assert count(.5) == 1
 
 
 @pytest.mark.parametrize('corrupt', [False, True])
