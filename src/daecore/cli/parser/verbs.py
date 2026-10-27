@@ -31,7 +31,7 @@ def _wire_workspace_verbs(sub):
         'source_ref',
         nargs='?',
         metavar='SOURCE',
-        help='Source reference exactly as `daecore sources` shows it',
+        help='Source reference exactly as `daecore sources -v` shows it',
     )
     sync_mode = sync_p.add_mutually_exclusive_group()
     sync_mode.add_argument(

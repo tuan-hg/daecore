@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from daecore import exit_codes, term
 from daecore.cli import machine
@@ -15,22 +16,21 @@ from daecore.status.sources import (
 from daecore.workspace.scope import WorkspaceSelectorError
 
 
-def _state(row):
-    if row['consent'] == 'unconsented':
-        return 'info', 'needs your approval' if row['availability'] == 'available' else 'not connected'
-    if row['consent'] == 'revoked' or row['lifecycle'] == 'disconnected':
-        return 'info', 'not connected'
+def _state(row) -> str:
+    """A connected source's state; folders that are not connected are listed apart."""
+    if row['lifecycle'] == 'disconnected':
+        return 'not connected'
     if row['enabled'] == 'disabled':
-        return 'info', 'disabled'
+        return 'disabled'
     return {
-        'current': ('ok', 'connected'),
-        'pending': ('info', 'catch-up pending'),
-        'stale': ('warn', 'catch-up needed'),
-        'disconnecting': ('warn', 'disconnection pending'),
-        'unavailable': ('warn', 'unavailable'),
-        'invalid': ('warn', 'source identity needs attention'),
-        'unknown': ('warn', 'state unavailable'),
-    }.get(row['lifecycle'], ('info', 'not connected'))
+        'current': 'connected',
+        'pending': 'catch-up pending',
+        'stale': 'catch-up needed',
+        'disconnecting': 'disconnection pending',
+        'unavailable': 'unavailable',
+        'invalid': 'source identity needs attention',
+        'unknown': 'state unavailable',
+    }.get(row['lifecycle'], 'not connected')
 
 
 def _admission_phrase(item) -> str:
@@ -43,7 +43,7 @@ def _admission_phrase(item) -> str:
     if item['stage'] == 'stage2':
         return 'structural document'
     if item['flagged']:
-        return 'uncertain, kept for review'
+        return 'low confidence'
     if item['stage'] == 'stage3':
         return 'like your useful documents' if item['verdict'] == 'admit' else 'like noise'
     return reason
@@ -59,61 +59,118 @@ def _decision(item) -> tuple[str, str]:
     return (item['parser_disposition'] or 'recorded'), reason
 
 
+def _app(row) -> str:
+    """The agent app whose memory a source holds."""
+    from daecore.memory.native_providers import NATIVE_MEMORY_PROVIDERS
+
+    return next((provider.display_name for provider in NATIVE_MEMORY_PROVIDERS
+                 if provider.family == row['family']), row['family'])
+
+
+def _name(row, dot) -> str:
+    """What a person calls a source; its id stays in JSON and in the commands that act on it."""
+    if row['kind'] != 'native':
+        return row['display_attribution']
+    app = _app(row)
+    return app if row['display_attribution'] == app else f"{app} {dot} {row['display_attribution']}"
+
+
+def _source_rows(row, dot, *, verbose):
+    """One panel row per source; -v adds its folders and low-confidence files."""
+    details = [_state(row)]
+    if row['kind'] == 'corpus' and row['searchable_files'] is not None:
+        details.append(f"{term.count(row['searchable_files'], 'file')} {dot} "
+                       f"{term.count(row['indexed_count'], 'chunk')}")
+    elif row['kind'] == 'native' and row['imported_count'] is not None:
+        details.append(f"{row['imported_count']:,} imported")
+    folders = [str(Path(path)) for path in row['paths']] if verbose else []
+    if row['kind'] == 'corpus':
+        details.extend(folders)
+        folders = []
+    elif verbose:
+        # What `daecore sync disconnect` takes.
+        folders.append(f"reference: {row['source_ref']}")
+    rows = [(_name(row, dot), f' {dot} '.join(details)), *(('', folder) for folder in folders)]
+    # Files the intake classifier kept although it was unsure; nobody is asked to review them.
+    unsure = ((row['decisions'] or {}).get('summary') or {}).get('flagged_files')
+    if verbose and unsure:
+        rows.append(('', f"{term.count(unsure, 'file')} kept with low confidence"))
+    if row['repair'] and row['lifecycle'] != 'current':
+        rows.append(('', f"fix: {row['repair']}"))
+    return rows
+
+
+def _render_unconnected(found, dot, *, verbose, listed) -> None:
+    """Memory folders agent apps keep that Daecore does not read: one line, or each with its command."""
+    if verbose:
+        rows = []
+        for row in found:
+            folders = [str(Path(path)) for path in row['paths']] or ['folder unknown']
+            if row['availability'] != 'available':
+                folders[-1] += ' (folder unavailable)'
+            rows.extend([(_app(row), folders[0]), *(('', folder) for folder in folders[1:])])
+            if row['repair']:
+                rows.append(('', f"connect: {row['repair']}"))
+        term.panel('Found, not connected', rows, stream=sys.stdout)
+        return
+    apps: dict[str, int] = {}
+    for row in found:
+        apps[_app(row)] = apps.get(_app(row), 0) + 1
+    for app, count in apps.items():
+        noun = f"{'more ' if listed else ''}{app} memory folder"
+        term.step('info', f'{term.count(count, noun)} found, not connected',
+                  detail='daecore sources -v lists them', stream=sys.stdout)
+
+
+def _render_decisions(row, dot, *, verbose) -> None:
+    """A workspace's stored file decisions that need attention, or the ones asked for."""
+    if row['decisions_error']:
+        term.step('warn', f"File decisions unavailable for {row['display_attribution']}",
+                  detail=row['decisions_error'], stream=sys.stdout)
+    decisions = row['decisions']
+    if not decisions or not (decisions['entries'] or decisions['entries_truncated']):
+        return
+    term.section(f"Files in {row['display_attribution']}", stream=sys.stdout)
+    for item in decisions['entries']:
+        state, phrase = _decision(item)
+        detail = f'{state}: {phrase}'
+        if item['chunk_count'] is not None:
+            detail += f" {dot} {term.count(item['chunk_count'], 'chunk')}"
+        if verbose and item['entry_kind'] == 'admission' and phrase != item['reason']:
+            detail += f" {dot} {item['reason']}"
+        if verbose and item['margin'] is not None:
+            detail += f" {dot} classifier margin {item['margin']}"
+        term.step('warn' if item['needs_attention'] else 'info',
+                  item['source_path'], detail=detail, stream=sys.stdout)
+    if decisions['entries_truncated']:
+        from daecore.workspace.scope import command_argument
+
+        term.step('info', 'More file decisions available',
+                  detail=f"daecore sources -w {command_argument(row['source_ref'])} --all",
+                  stream=sys.stdout)
+
+
 def render_sources(payload, *, verbose=False):
     dot = term.glyph('·', sys.stdout)
     term.header('Sources', stream=sys.stdout)
-    automatic = payload['policy']['automatic']
-    term.step('info' if automatic is not None else 'warn', 'Automatic sync',
-              detail='on' if automatic is True else 'off' if automatic is False else 'unavailable',
-              stream=sys.stdout)
-    for family, label in (('corpus', 'Workspaces'), ('native', 'Agent memory')):
-        rows = [row for row in payload['sources'] if row['kind'] == family]
+    corpus = [row for row in payload['sources'] if row['kind'] == 'corpus']
+    native = [row for row in payload['sources'] if row['kind'] == 'native']
+    connected = [row for row in native if row['consent'] == 'consented']
+    found = [row for row in native if row['consent'] != 'consented']
+    for label, rows, sections in (('Workspaces', corpus, ('workspaces',)),
+                                  ('Agent memory', connected, ('consent', 'discovery'))):
+        if rows:
+            term.panel(label, [line for row in rows for line in _source_rows(row, dot, verbose=verbose)],
+                       stream=sys.stdout)
+            continue
+        incomplete = any(not payload['sections'].get(name, {'complete': True})['complete'] for name in sections)
         term.section(label, stream=sys.stdout)
-        if not rows:
-            sections = ('workspaces',) if family == 'corpus' else ('consent', 'discovery')
-            incomplete = any(not payload['sections'].get(name, {'complete': True})['complete'] for name in sections)
-            term.step('warn' if incomplete else 'info',
-                      'Source list unavailable' if incomplete else 'None recorded', stream=sys.stdout)
-        for row in rows:
-            marker, state = _state(row)
-            decisions = row['decisions']
-            details = [state]
-            if decisions:
-                summary = decisions['summary']
-                if row['searchable_files'] is not None:
-                    details.append(f"{term.count(row['searchable_files'], 'file')} {dot} "
-                                   f"{term.count(row['indexed_count'], 'chunk')}")
-                if summary.get('flagged_files'):
-                    details.append(f"{summary['flagged_files']:,} kept for review")
-            elif row['kind'] == 'native' and row['imported_count'] is not None:
-                details.append(f"{row['imported_count']:,} mirrored at last sync")
-            term.step(marker, row['source_ref'], detail=f' {dot} '.join(details), stream=sys.stdout)
-            if verbose:
-                term.step('info', f"workspace: {row['display_attribution']}",
-                          detail='\n'.join(row['paths']), stream=sys.stdout)
-            if row['repair'] and row['lifecycle'] != 'current':
-                term.fix_hint(row['repair'], stream=sys.stdout)
-            if row['decisions_error']:
-                term.step('warn', 'File decisions unavailable', detail=row['decisions_error'], stream=sys.stdout)
-            if not decisions:
-                continue
-            for item in decisions['entries']:
-                state, phrase = _decision(item)
-                detail = f'{state}: {phrase}'
-                if item['chunk_count'] is not None:
-                    detail += f" {dot} {term.count(item['chunk_count'], 'chunk')}"
-                if verbose and item['entry_kind'] == 'admission' and phrase != item['reason']:
-                    detail += f" {dot} {item['reason']}"
-                if verbose and item['margin'] is not None:
-                    detail += f" {dot} classifier margin {item['margin']}"
-                term.step('warn' if item['needs_attention'] else 'info',
-                          item['source_path'], detail=detail, stream=sys.stdout)
-            if decisions['entries_truncated']:
-                from daecore.workspace.scope import command_argument
-
-                term.step('info', 'More file decisions available',
-                          detail=f"daecore sources -w {command_argument(row['source_ref'])} --all",
-                          stream=sys.stdout)
+        term.step('warn' if incomplete else 'info',
+                  'Source list unavailable' if incomplete else 'None connected', stream=sys.stdout)
+    if found:
+        _render_unconnected(found, dot, verbose=verbose, listed=bool(connected))
+    for row in corpus:
+        _render_decisions(row, dot, verbose=verbose)
     for name, section in payload['sections'].items():
         if not section['complete'] and name != 'file_decisions':
             term.step('warn', f"{name.replace('_', ' ').capitalize()} unavailable",
@@ -121,10 +178,12 @@ def render_sources(payload, *, verbose=False):
     if payload['scope']['workspace_id'] and (payload['watcher'] or payload['pending_unknown']):
         term.section('Installation updates', stream=sys.stdout)
     render_watcher(payload['watcher'], pending_unknown=payload['pending_unknown'])
-    total = len(payload['sources'])
+    automatic = payload['policy']['automatic']
+    summary = (f"automatic sync {'on' if automatic is True else 'off' if automatic is False else 'unavailable'} "
+               f"{dot} {term.count(len(corpus), 'workspace')} {dot} "
+               f"{term.count(len(connected), 'agent memory source')}")
     suffix = f' {dot} incomplete' if not payload['complete'] else f' {dot} needs attention' if payload['needs_action'] else ''
-    term.summary(f"{total:,} {'source' if total == 1 else 'sources'}{suffix}",
-                 ok=True if payload['complete'] and not payload['needs_action'] else None,
+    term.summary(summary + suffix, ok=True if payload['complete'] and not payload['needs_action'] else None,
                  stream=sys.stdout)
 
 

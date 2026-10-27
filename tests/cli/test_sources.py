@@ -125,8 +125,46 @@ def test_human_sources_preserves_the_saved_sync_policy(source_home, capsys):
     for automatic, expected in ((True, 'on'), (False, 'off'), (None, 'unavailable')):
         payload['policy']['automatic'] = automatic
         render_sources(payload)
-        output = capsys.readouterr().out
-        assert any('Automatic sync' in line and expected in line for line in output.splitlines())
+        closing = capsys.readouterr().out.strip().splitlines()[-1]
+        # The closing line carries the sync setting beside what is connected.
+        assert f'automatic sync {expected}' in closing and '1 workspace' in closing
+
+
+def _row(kind, family, display, **changes):
+    return {'kind': kind, 'family': family, 'display_attribution': display, 'source_ref': f'{family}:{display}@1a2b',
+            'consent': 'consented' if kind == 'native' else 'not_applicable', 'enabled': 'enabled',
+            'availability': 'available', 'lifecycle': 'current', 'paths': [f'C:/data/{display}'],
+            'imported_count': None, 'indexed_count': None, 'searchable_files': None, 'repair': None,
+            'decisions': None, 'decisions_error': None, **changes}
+
+
+def test_sources_name_each_source_plainly_and_keep_ids_for_commands(capsys):
+    from pathlib import Path
+
+    from daecore.cli.commands.sources import render_sources
+
+    rows = [_row('corpus', 'workspace', 'Atlas', searchable_files=124, indexed_count=986,
+                 decisions={'summary': {'flagged_files': 3}, 'entries': [], 'entries_truncated': False}),
+            _row('native', 'claude', 'Atlas', imported_count=424),
+            _row('native', 'codex', 'Codex', imported_count=309),
+            _row('native', 'claude', 'Claude Code', consent='unconsented', enabled='disabled', lifecycle='available',
+                 repair='daecore sync connect claude:unregistered@08a8ee61')]
+    payload = {'policy': {'automatic': True}, 'sources': rows, 'sections': {}, 'scope': {'workspace_id': None},
+               'watcher': None, 'pending_unknown': False, 'complete': True, 'needs_action': False}
+    render_sources(payload)
+    plain = ' '.join(capsys.readouterr().out.split())
+    assert 'Atlas connected · 124 files · 986 chunks' in plain
+    assert 'Claude Code · Atlas connected · 424 imported' in plain and 'Codex connected · 309 imported' in plain
+    # A folder nobody connected is one quiet line, not a demand for approval.
+    assert '1 more Claude Code memory folder found, not connected' in plain
+    assert 'low confidence' not in plain and '@' not in plain
+    assert 'automatic sync on · 1 workspace · 2 agent memory sources' in plain
+    render_sources(payload, verbose=True)
+    detailed = ' '.join(capsys.readouterr().out.split())
+    assert f"986 chunks · {Path('C:/data/Atlas')}" in detailed and str(Path('C:/data/Codex')) in detailed
+    assert '3 files kept with low confidence' in detailed
+    assert 'reference: claude:Atlas@1a2b' in detailed  # what sync disconnect takes
+    assert 'connect: daecore sync connect claude:unregistered@08a8ee61' in detailed
 
 
 def test_scoped_unreadable_registry_is_a_failure_not_bad_user_input(source_home, capsys):

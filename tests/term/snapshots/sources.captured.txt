@@ -1,12 +1,14 @@
 Sources
-  · Automatic sync — on
 
 Workspaces
-  Atlas — connected · 124 files · 986 chunks · 3 kept for review
-  ▲ notes/scan.pdf — unsupported: no extractable text
+  Atlas  connected · 124 files · 986 chunks
 
 Agent memory
-  · codex:notes@example — needs your approval · 0 mirrored at last sync
-    fix: daecore sync connect codex:notes@example
+  Claude Code · Atlas  connected · 200 imported
+                Codex  connected · 66 imported
+  · 1 more Claude Code memory folder found, not connected — daecore sources -v lists them
 
-▲ 2 sources · needs attention · <t>
+Files in Atlas
+  ▲ notes/scan.pdf — unsupported: no extractable text
+
+▲ automatic sync on · 1 workspace · 2 agent memory sources · needs attention · <t>

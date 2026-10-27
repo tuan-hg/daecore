@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -316,15 +317,18 @@ def test_sources_lists_newly_detected_source_with_copyable_connect_action(
         generated_at='2026-08-30T00:00:00+00:00',
     )
     with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):
+        assert cmd_sources(SimpleNamespace(json=False)) == exit_codes.OK
+        plain = ' '.join(capsys.readouterr().out.split())
         rc = cmd_sources(SimpleNamespace(json=False, verbose=True))
 
+    # One quiet line by default; -v names each folder and the command that connects it.
+    assert '1 Claude Code memory folder found, not connected' in plain and 'sources -v lists them' in plain
+    assert source_ref not in plain
     rendered = capsys.readouterr()
     assert rc == exit_codes.OK
-    assert 'needs your approval' in rendered.out
-    assert source_ref in rendered.out
-    assert 'workspace: workspace' in rendered.out
-    assert 'C:/workspace' in rendered.out
-    assert f'daecore sync connect {source_ref}' in rendered.out
+    assert 'Found, not connected' in rendered.out
+    assert str(Path('C:/workspace')) in rendered.out
+    assert f'connect: daecore sync connect {source_ref}' in rendered.out
 
 
 def test_unreadable_unconnected_source_is_informational_not_drift(capsys):
@@ -352,13 +356,17 @@ def test_unreadable_unconnected_source_is_informational_not_drift(capsys):
     )
     with patch('daecore.status.sources.load_source_snapshot', return_value=snapshot):
         rc = cmd_sources(SimpleNamespace(json=False))
+        plain = capsys.readouterr()
+        assert cmd_sources(SimpleNamespace(json=False, verbose=True)) == exit_codes.OK
+        detailed = capsys.readouterr().out
 
-    rendered = capsys.readouterr()
     assert rc == exit_codes.OK
     assert record.lifecycle == LIFECYCLE_UNAVAILABLE
     assert record.repair is None
-    assert source_ref in rendered.out
-    assert 'daecore sync' not in rendered.err
+    assert '1 Claude Code memory folder found, not connected' in ' '.join(plain.out.split())
+    assert 'daecore sync' not in plain.err
+    # An unreadable folder cannot be connected, so -v offers no command for it.
+    assert '(folder unavailable)' in detailed and 'connect:' not in detailed
 
 
 def test_persisted_missing_workspace_is_reported_without_probing_its_root(tmp_path, monkeypatch):

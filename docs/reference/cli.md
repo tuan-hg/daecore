@@ -24,7 +24,7 @@ Catch up sources or control automatic syncing
 |---|---|
 | `-h, --help` | Show help |
 | `connect\|disconnect` | Connect or disconnect an agent memory source |
-| `SOURCE` | Source reference exactly as `daecore sources` shows it |
+| `SOURCE` | Source reference exactly as `daecore sources -v` shows it |
 | `--auto` | Catch up every source, then enable automatic synchronization |
 | `--off` | Turn off automatic source synchronization; Daecore keeps running |
 | `--dry-run` | Preview the connect or disconnect plan without making changes |

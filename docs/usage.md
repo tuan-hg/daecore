@@ -222,10 +222,10 @@ scope before continuing. Previous disconnections are respected. In unattended
 setup, `--yes` alone does not select new sources. See
 [setup approvals](reference/approvals.md#setup-and-unattended-runs).
 
-Later, inspect the source list and copy the exact source reference it shows:
+Later, list the sources in detail and copy the exact source reference shown:
 
 ```bash
-daecore sources
+daecore sources -v
 daecore sync connect SOURCE --dry-run
 daecore sync connect SOURCE
 daecore sync disconnect SOURCE --dry-run
@@ -246,7 +246,7 @@ Claude Code imports `feedback_*.md`, `user_*.md`, `reference_*.md` and
 `project_*.md`; Codex imports `memory_summary.md` and `raw_memories.md`.
 Index files such as `MEMORY.md`,
 rollout summaries, skills and extensions are excluded; Daecore does not import
-arbitrary directories as agent memory. `daecore sources` shows the actual
+arbitrary directories as agent memory. `daecore sources -v` shows the actual
 paths and any unavailable sources.
 
 After consent, changed supported files update the mirror. An unavailable source

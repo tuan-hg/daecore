@@ -121,7 +121,7 @@ window. Neither a saved filter nor a successful preview is approval to erase.
 
 ## Source connections
 
-Use the exact source reference printed by `daecore sources`. `sync connect` and
+Use the exact source reference printed by `daecore sources -v`. `sync connect` and
 `sync disconnect` support `--dry-run`, then ask you to approve their resolved
 scope. For a non-interactive change, including JSON output, provide `--yes`:
 

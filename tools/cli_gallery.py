@@ -43,12 +43,17 @@ def sources():
     from daecore.cli.commands.sources import render_sources
 
     rows = []
-    for kind, name, consent, count in [('corpus', 'Atlas', 'consented', None),
-                                        ('native', 'codex:notes@example', 'unconsented', 0)]:
-        rows.append({'kind': kind, 'source_ref': name, 'consent': consent,
-                     'availability': 'available', 'lifecycle': 'current' if kind == 'corpus' else 'pending',
-                     'enabled': 'enabled', 'imported_count': count, 'decisions_error': None,
-                     'repair': f'daecore sync connect {name}' if kind == 'native' else None,
+    for kind, family, display, ref, consent, count in [
+            ('corpus', 'workspace', 'Atlas', 'atlas@1a2b3c4d', 'not_applicable', None),
+            ('native', 'claude', 'Atlas', 'claude:atlas@5e6f7a8b', 'consented', 200),
+            ('native', 'codex', 'Codex', 'codex:global@9c0d1e2f', 'consented', 66),
+            ('native', 'claude', 'Claude Code', 'claude:unregistered@08a8ee61', 'unconsented', None)]:
+        rows.append({'kind': kind, 'family': family, 'display_attribution': display, 'source_ref': ref,
+                     'consent': consent, 'availability': 'available', 'paths': [f'/_/data/{ref.partition("@")[0]}'],
+                     'lifecycle': 'available' if consent == 'unconsented' else 'current',
+                     'enabled': 'disabled' if consent == 'unconsented' else 'enabled',
+                     'imported_count': count, 'decisions_error': None,
+                     'repair': f'daecore sync connect {ref}' if consent == 'unconsented' else None,
                      'indexed_count': 986 if kind == 'corpus' else count, 'searchable_files': 124,
                      'decisions': {'summary': {'parser_files': 124, 'emitted_chunks': 986, 'flagged_files': 3},
                                    'entries': [{'entry_kind': 'parser', 'source_path': 'notes/scan.pdf',
