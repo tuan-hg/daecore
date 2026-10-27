@@ -220,6 +220,7 @@ class MemoryBudget:
             return Capacity(provider, None, None, None, None, 0, reserve, None, None, None, 'unknown', now)
         key = ('ram:' if provider == CPU_PROVIDER else 'vram:') + reading.adapter
         device = state['devices'].setdefault(key, {'owners': {}, 'peaks': [], 'unknown_until': 0})
+        device['total'] = reading.total_bytes
         owner_key = f'{identity[0]}:{identity[1]}'
         owner = device['owners'].setdefault(owner_key, {'identity': identity, 'used': None, 'models': {}, 'observed': 0})
         if reading.observed_at_ns < owner['observed']:
@@ -356,6 +357,32 @@ def model_identity(path):
 
 
 MEMORY_BUDGET = MemoryBudget()
+
+
+def recorded_gpu_use(identities) -> dict | None:
+    """GPU memory these processes last recorded holding, read without the native lease.
+
+    Every executor records its own reading after building a session and after
+    each batch, so an idle worker's figure stays current; on Windows it is what
+    DXGI says that process holds, and elsewhere it is unknown. ``identities``
+    are ``(pid, create_time)`` pairs. ``total_bytes`` is the adapter's capacity
+    once one adapter has recorded it. None when none of them holds GPU memory.
+    """
+    from daecore.inference._memory_state import read_journal
+    from daecore.lifecycle_gate import lifecycle_control_dir
+
+    state = read_journal(lifecycle_control_dir()) or {'devices': {}}
+    wanted = {(int(pid), float(created)) for pid, created in identities}
+    used, totals = 0, set()
+    for key, device in state['devices'].items():
+        rows = [row for row in device['owners'].values() if tuple(row['identity']) in wanted]
+        if key.startswith('vram:') and rows:
+            totals.add(device.get('total'))
+            for row in rows:
+                used = None if used is None or row['used'] is None else used + row['used']
+    if not totals:
+        return None
+    return {'used_bytes': used, 'total_bytes': totals.pop() if len(totals) == 1 else None}
 
 
 def _unknown_capacity_failure(provider, operation: str, exc: BaseException) -> AcceleratorError:

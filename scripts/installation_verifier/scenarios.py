@@ -110,12 +110,11 @@ def published_index_chunks(outcome: runner.Outcome) -> int | None:
     if not isinstance(data, dict) or type(data.get('generation')) is not int or data['generation'] <= 0:
         return None
     chunks = data.get('chunks')
-    # This qualification read precedes promotion: the explicit predecessor may
-    # still emit schemas 13–15. Their corpus-count contract matches schema 16.
-    # These are rehearsal inputs, not runtime recovery-format compatibility.
+    from daecore.status.snapshot import STATUS_SCHEMA_VERSION
+
     if (
         type(payload.get("schema_version")) is int
-        and payload["schema_version"] in {13, 14, 15, 16}
+        and payload["schema_version"] == STATUS_SCHEMA_VERSION
         and payload.get("ok") is True
         and type(chunks) is int
         and chunks > 0

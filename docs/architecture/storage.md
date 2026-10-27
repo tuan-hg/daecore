@@ -445,7 +445,7 @@ to reopen partially replaced data.
 Temporary operation files use [leased work areas](https://github.com/tuan-hg/daecore/blob/main/src/daecore/work.py).
 The operation decides when a retained dependency ends; the collector performs
 bounded, restartable removal only within the owned area. It does not infer that
-recovery evidence expired because its process disappeared. Use `daecore status -v`
-to distinguish active work, retained recovery evidence and failed verification.
-Its report guides the next supported action; it is not permission to remove
-files named in an error.
+recovery evidence expired because its process disappeared. `daecore status -v`
+names retained files that need attention, and `daecore status --json -v` lists
+each one with what was checked. These reports guide the next supported action;
+they are not permission to remove files named in an error.

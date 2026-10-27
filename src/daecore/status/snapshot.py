@@ -8,7 +8,7 @@ from typing import Any
 from daecore import exception_text, file_probe
 from daecore.artifact_observation import ARTIFACT_TIMES
 
-STATUS_SCHEMA_VERSION = 16
+STATUS_SCHEMA_VERSION = 17
 
 # The instants in the daemon's watcher snapshot, as key paths for ``time_utils.shown_times``: status
 # carries the snapshot as ``live_updates``, and sources and sync as ``watcher``.
@@ -52,11 +52,8 @@ class DaemonStatus:
     started_at: float | None = None
     device: str | None = None
     uptime_sec: float | None = None
-    rss_bytes: int | None = None
-    # Model inference runs in processes the daemon starts.
-    worker_rss_bytes: int | None = None
-    worker_count: int | None = None
-    committed_bytes: int | None = None
+    # RAM of the service, its workers and agent connections; see status.process_memory.
+    process_memory: dict[str, Any] | None = None
     labeling: dict[str, Any] | None = None
 
 
@@ -231,8 +228,9 @@ def build_status_snapshot(
     from daecore.enablement import status as lifecycle_status
     from daecore.observability.operation_status import read_operation_status
     from daecore.observability.usage import read_usage
-    from daecore.resources import process_memory, read_resources
+    from daecore.resources import read_resources
     from daecore.status.inventory import read_inventory
+    from daecore.status.process_memory import measure_process_memory
     from daecore.time_utils import utc_now
 
     try:
@@ -280,7 +278,9 @@ def build_status_snapshot(
     )
     # Only the readiness block decides; a reply without one stays unknown.
     recall_ready = readiness_phase == "ready" if readiness_phase is not None else None
-    memory = process_memory(daemon_raw.get('pid'), daemon_raw.get('started_at')) if alive else None
+    # Agent connections can outlive a stopped service, so they are measured either way.
+    memory = measure_process_memory(daemon_raw.get('pid') if alive else None, daemon_raw.get('started_at'),
+                                    Path(lifecycle.daecore_home))
     daemon = DaemonStatus(
         state="running" if alive else "starting" if daemon_raw.get("starting") else "stopped",
         host=str(daemon_raw.get("host")) if alive and daemon_raw.get("host") else None,
@@ -303,10 +303,7 @@ def build_status_snapshot(
         started_at=daemon_raw.get('started_at'),
         device=accelerator_raw.get('device') if alive and isinstance(accelerator_raw, dict) else None,
         uptime_sec=daemon_raw.get('uptime_sec') if alive else None,
-        rss_bytes=memory.daemon_bytes if memory is not None else None,
-        worker_rss_bytes=memory.worker_bytes if memory is not None else None,
-        worker_count=memory.workers if memory is not None else None,
-        committed_bytes=memory.committed_bytes if memory is not None else None,
+        process_memory=memory,
         labeling=daemon_raw.get('labeling') if alive else None,
     )
 

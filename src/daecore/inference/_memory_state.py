@@ -13,6 +13,7 @@ import weakref
 import zlib
 
 _SCHEMA = 1
+_FILENAME = 'model-memory.state'
 _SLOT_BYTES = 2 * 1024 * 1024
 _HEADER = struct.Struct('<QII')
 _ADMISSION_ROWS = 128
@@ -25,10 +26,49 @@ def _release(mapping, descriptor):
     os.close(descriptor)
 
 
+def _newest(read):
+    """The newest slot whose checksum matches, as (sequence, slot, body), or None.
+
+    A writer fills the other slot before its header, so a reader racing it
+    sees that slot fail its checksum and keeps the previous record.
+    """
+    slots = []
+    for slot in range(2):
+        offset = slot * _SLOT_BYTES
+        sequence, length, checksum = _HEADER.unpack(read(offset, _HEADER.size))
+        if sequence and 0 < length <= _SLOT_BYTES - _HEADER.size:
+            body = read(offset + _HEADER.size, length)
+            if zlib.crc32(body) == checksum:
+                slots.append((sequence, slot, body))
+    return max(slots) if slots else None
+
+
+def _decode(body):
+    state = json.loads(body)
+    if (not isinstance(state, dict) or state.get('schema') != _SCHEMA
+            or not isinstance(state.get('devices'), dict) or not isinstance(state.get('estimates'), dict)):
+        raise RuntimeError('Invalid model memory journal')
+    return state
+
+
+def read_journal(directory):
+    """The newest published state, or None before any; never creates, maps or changes the file."""
+    try:
+        with open(directory / _FILENAME, 'rb') as handle:
+            def read(offset, size):
+                handle.seek(offset)
+                return handle.read(size)
+
+            newest = _newest(read)
+    except FileNotFoundError:
+        return None
+    return None if newest is None else _decode(newest[2])
+
+
 class MemoryState:
     def __init__(self, directory):
         directory.mkdir(parents=True, exist_ok=True)
-        self._descriptor = os.open(directory / 'model-memory.state',
+        self._descriptor = os.open(directory / _FILENAME,
                                    os.O_RDWR | os.O_CREAT | getattr(os, 'O_BINARY', 0), 0o600)
         try:
             size = os.fstat(self._descriptor).st_size
@@ -44,26 +84,15 @@ class MemoryState:
         weakref.finalize(self, _release, self._mapping, self._descriptor)
 
     def read(self):
-        slots = []
-        for slot in range(2):
-            offset = slot * _SLOT_BYTES
-            sequence, length, checksum = _HEADER.unpack_from(self._mapping, offset)
-            if sequence and 0 < length <= _SLOT_BYTES - _HEADER.size:
-                body = self._mapping[offset + _HEADER.size:offset + _HEADER.size + length]
-                if zlib.crc32(body) == checksum:
-                    slots.append((sequence, slot, body))
-        if not slots:
+        newest = _newest(lambda offset, size: self._mapping[offset:offset + size])
+        if newest is None:
             for slot in (1, 0):
                 if not any(self._mapping[slot * _SLOT_BYTES:(slot + 1) * _SLOT_BYTES]):
                     self._sequence, self._slot = 0, slot
                     return {'schema': _SCHEMA, 'devices': {}, 'estimates': {}}
             raise RuntimeError('Model memory journal has no complete record')
-        self._sequence, self._slot, body = max(slots)
-        state = json.loads(body)
-        if (not isinstance(state, dict) or state.get('schema') != _SCHEMA
-                or not isinstance(state.get('devices'), dict) or not isinstance(state.get('estimates'), dict)):
-            raise RuntimeError('Invalid model memory journal')
-        return state
+        self._sequence, self._slot, body = newest
+        return _decode(body)
 
     def write(self, state):
         body = json.dumps(state, separators=(',', ':'), allow_nan=False).encode()

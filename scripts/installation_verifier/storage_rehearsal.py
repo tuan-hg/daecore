@@ -151,7 +151,8 @@ def _restart_due(drive):
     _require(started.ok, 'sandbox daemon did not restart for scheduled cleanup')
     deadline = time.monotonic() + 120
     while True:
-        outcome = drive.run('status', '--json', timeout=60)
+        # -v keeps the per-file list of retained files in the JSON result.
+        outcome = drive.run('status', '--json', '-v', timeout=60)
         try:
             status = json.loads(outcome.stdout)
             resources = status['resources']

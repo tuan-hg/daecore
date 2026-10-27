@@ -61,6 +61,33 @@ def test_reused_pid_does_not_keep_a_dead_footprint():
     assert MEMORY_BUDGET.snapshot()['devices'] == {}
 
 
+def test_status_reads_what_named_processes_recorded_without_changing_the_journal():
+    from daecore.inference.memory_budget import recorded_gpu_use
+
+    state = MEMORY_BUDGET.snapshot()
+    me = [os.getpid(), psutil.Process().create_time()]
+    stranger = [os.getpid(), me[1] - 1]
+
+    def owner(identity, used):
+        return {'identity': identity, 'used': used, 'models': {}, 'observed': 0}
+
+    state['devices']['vram:test'] = {'owners': {'me': owner(me, 1000), 'stranger': owner(stranger, 7000)},
+                                     'peaks': [], 'unknown_until': 0, 'total': 8000}
+    state['devices']['ram:system RAM'] = {'owners': {'me': owner(me, 50)}, 'peaks': [], 'unknown_until': 0}
+    publish(state)
+    path = lifecycle_control_dir() / 'model-memory.state'
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    assert recorded_gpu_use([tuple(me)]) == {'used_bytes': 1000, 'total_bytes': 8000}
+    assert recorded_gpu_use([(os.getpid(), 1.0)]) is None
+    assert (path.read_bytes(), path.stat().st_mtime_ns) == before
+    # A torn write keeps the last complete record; an unmeasured process makes the total unknown.
+    publish(dict(state, schema=999), torn=True)
+    assert recorded_gpu_use([tuple(me)]) == {'used_bytes': 1000, 'total_bytes': 8000}
+    state['devices']['vram:test']['owners']['stranger']['used'] = None
+    publish(state)
+    assert recorded_gpu_use([tuple(me), tuple(stranger)]) == {'used_bytes': None, 'total_bytes': 8000}
+
+
 def test_two_processes_share_footprints_and_dead_owners_are_pruned(tmp_path):
     children = []
     try:

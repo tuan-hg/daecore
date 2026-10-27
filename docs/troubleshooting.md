@@ -100,8 +100,9 @@ Owned host launch settings move with the home and share its rollback. Customized
 or unowned references remain unchanged and keep the old copy protected. After
 verified completion, automatic cleanup retires redundant copies when their
 running processes and remaining references are gone. Changed or damaged copies
-remain available for review. `daecore status -v` includes these external copies,
-their measured storage and the reason cleanup is waiting. Relocation checks
+remain available for review. `daecore status -v` lists copies whose cleanup is
+waiting, with their size and the reason; `daecore status --json -v` lists every
+copy. Relocation checks
 additional copy and recovery-metadata space before cutover; unavailable or
 insufficient capacity leaves the original files intact.
 
@@ -340,10 +341,11 @@ force-clear recovery command.
 
 ### Understanding disk use
 
-`daecore status -v` separates file sizes from allocated disk space. Hardlinks are
-multiple names for the same file; the total counts that file once. Allocation
-shared with names outside the measured folders is reported separately. Removing
-one name may free no space, so these measurements are not cleanup savings.
+`daecore status` shows the size of Daecore's files and `daecore status -v` splits
+it by category. Hardlinks are multiple names for the same file; the total counts
+that file once. `daecore status --json` adds the allocated disk space, with
+allocation shared with names outside the measured folders reported separately.
+Removing one name may free no space, so these measurements are not cleanup savings.
 
 The daemon refreshes these bounded observations in the background. Status reads
 the saved result, shows when it was measured, and discloses stale or incomplete
@@ -368,8 +370,9 @@ more space. Input capture retains its bounded storage budget and ongoing disk
 reserve. A later shortage fails that stage while its recovery material remains
 protected; a successful preflight does not reserve space against other programs.
 
-Database files can retain free pages for later writes. `daecore status -v`
-shows dated page counts and separate main, WAL and SHM sizes; reusable pages are not necessarily allocated bytes that can be freed.
+Database files can retain free pages for later writes. `daecore status --json -v`
+lists dated page counts and separate main, WAL and SHM sizes for each database;
+reusable pages are not necessarily allocated bytes that can be freed.
 Only shared payload catalogs and supported admission caches shrink automatically,
 in small maintenance steps with reusable headroom. Readers, writers, an unusually
 large write log or an oversized payload can defer those steps; housekeeping logs
@@ -407,9 +410,9 @@ observations.
 
 ## Restoring from a checkpoint
 
-Run `daecore status -v` to inspect retained recovery artifacts, their declared
-versions, what was checked, and why cleanup is blocked. `status --json` includes
-the full bounded inventory. A supported
+Run `daecore status -v` to see retained files that need attention and why;
+`daecore status --json -v` lists every retained file with its declared version,
+what was checked and why cleanup is blocked. A supported
 manifest is not proof that a checkpoint can restore today's installation. Unknown
 artifacts remain protected for review. Restore with
 no argument offers only authenticated checkpoints with supported declarations;

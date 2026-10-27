@@ -35,14 +35,18 @@ class InventoryReader:
             try:
                 data = read()
                 result[section] = {'state': 'available', 'observed_at': observed_at,
-                                   'data': data, 'error': None}
+                                   'data': data, 'error': None, 'interrupted': False}
             except Exception as exc:  # noqa: BLE001 - independent observation boundary
+                from daecore.storage.database import is_database_interruption
+
                 previous = self._snapshot.get(section, {})
                 result[section] = {
                     'state': 'retained' if previous.get('data') is not None else 'unavailable',
                     'observed_at': previous.get('observed_at'),
                     'data': previous.get('data'),
                     'error': exception_text.reason(exc),
+                    # Ran out of time or met other work holding the database; a later read can succeed.
+                    'interrupted': isinstance(exc, TimeoutError) or is_database_interruption(exc),
                 }
                 if section == 'memory':
                     self.close()

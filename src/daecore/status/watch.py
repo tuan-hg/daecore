@@ -58,11 +58,12 @@ def merge_operations(previous, current):
 
 
 def comparison_value(value):
-    """Aging an unchanged observation must not create a new piped event."""
+    """Aging an unchanged observation, or memory use that moves on every reading,
+    must not create a new piped event."""
     if isinstance(value, dict):
         return {key: comparison_value(item) for key, item in value.items()
-                if key not in {'observed_at', 'generated_at', 'age_seconds',
-                               'oldest_pending_seconds', 'oldest_deferred_age_seconds', 'uptime_sec'}}
+                if key not in {'observed_at', 'generated_at', 'age_seconds', 'oldest_pending_seconds',
+                               'oldest_deferred_age_seconds', 'uptime_sec', 'process_memory'}}
     if isinstance(value, list | tuple):
         return [comparison_value(item) for item in value]
     return value

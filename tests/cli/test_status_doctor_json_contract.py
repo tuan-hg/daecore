@@ -26,7 +26,7 @@ def _status_args(**overrides):
     return Namespace(**values)
 
 
-def test_status_json_is_one_schema_sixteen_snapshot() -> None:
+def test_status_json_is_one_schema_seventeen_snapshot() -> None:
     snapshot = status_snapshot()
     with mock.patch(
         'daecore.cli.commands.status.build_status_snapshot',
@@ -39,7 +39,7 @@ def test_status_json_is_one_schema_sixteen_snapshot() -> None:
     expected = json.loads(json.dumps(time_utils.shown_times(snapshot.as_dict(), STATUS_TIMES, time_utils.calendar())))
     assert payload == {
         **expected,
-        "schema_version": 16,
+        "schema_version": 17,
         "ok": True,
     }
     assert payload['live_updates'] == {}
@@ -52,6 +52,29 @@ def test_status_json_is_one_schema_sixteen_snapshot() -> None:
         'settings',
     }
     assert payload['workspaces'] == []
+
+
+def test_status_json_lists_each_retained_file_only_with_verbose(tmp_path) -> None:
+    from dataclasses import replace
+
+    from daecore.artifact_observation import ArtifactObservation
+
+    blocked, kept = (ArtifactObservation(
+        path=str(tmp_path / name), owner='runtimes', role='retained_runtime', identity=name, purpose='Environment',
+        compatibility_reason='No code was executed.', retention_reason='Selected by a rollback pointer.',
+        next_action='Review it.', blockers=blockers).as_dict()
+        for name, blockers in (('old', ('Reader held.',)), ('current', ())))
+    artifacts = {'state': 'available', 'observed_at': '2026-10-20T10:00:00+00:00',
+                 'items': [blocked, kept], 'issues': []}
+    snapshot = replace(status_snapshot(), resources={'artifacts': artifacts})
+    with mock.patch('daecore.cli.commands.status.build_status_snapshot', return_value=snapshot):
+        _, compact = _run_json(status_command.cmd_status, _status_args())
+        _, detailed = _run_json(status_command.cmd_status, _status_args(verbose=True))
+    # Agents reading status pay for every byte; the per-file list waits for -v.
+    assert compact['resources']['artifacts'] == {
+        'state': 'available', 'observed_at': compact['resources']['artifacts']['observed_at'], 'issues': [],
+        'files': 2, 'needs_attention': 1}
+    assert [row['identity'] for row in detailed['resources']['artifacts']['items']] == ['old', 'current']
 
 
 def test_status_json_includes_the_recorded_failure_reason(tmp_path) -> None:
@@ -144,7 +167,7 @@ def test_status_json_failure_stays_one_parseable_object() -> None:
     assert payload == {
         "error": "workspace registry unreadable",
         "ok": False,
-        "schema_version": 16,
+        "schema_version": 17,
     }
 
 
@@ -160,14 +183,12 @@ def test_status_human_view_uses_the_same_snapshot(capsys) -> None:
         code = status_command.cmd_status(_status_args(json=False, verbose=True))
 
     output = capsys.readouterr().out
+    text = ' '.join(output.split())
     assert code == exit_codes.OK
     assert "Daecore status" in output
-    assert "127.0.0.1:7424" in output
-    assert "repo" in output
-    assert "index generation" in output
-    assert "index rebuild" in output
-    assert "pending" in output
-    assert "cpu.r3" in output
+    assert "address 127.0.0.1:7424" in text
+    assert "search index rebuild pending" in text
+    assert "workspace here repo · enabled" in text
     assert "usable memories" in output
     assert summary.call_args.kwargs["ok"] is True
 
@@ -198,8 +219,9 @@ def test_status_human_view_does_not_call_an_unreadable_sentinel_enabled(
         code = status_command.cmd_status(_status_args(json=False, verbose=True))
 
     output = capsys.readouterr().out
+    text = ' '.join(output.split())
     assert code == exit_codes.OK
-    assert "indeterminate" in output
+    assert "scope unavailable" in text and "repo · on/off state unknown" in text
     assert "the on/off state cannot be read" in output
     assert "usable memories" in output
     assert summary.call_args.kwargs["ok"] is None

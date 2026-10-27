@@ -63,7 +63,7 @@ def sources():
 
 def status(*, verbose=False):
     from daecore.cli.commands.status import render_status
-    from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
+    from daecore.model_ids import CLASSIFIER_MODEL_ID, EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
     from tests._helpers.recovery_gallery import recovery_gallery
     from tests._helpers.status import status_snapshot
 
@@ -81,21 +81,35 @@ def status(*, verbose=False):
                            'codex': {'name': 'Codex', 'usable': 66, 'retained': 66}}
     memory['usable'] = 1248
     # Relative times only, so the screen reads the same in every time zone.
+    tools = [{'name': name, 'calls': calls, 'duration_ms': calls * average} for name, calls, average in (
+        ('inspect', 38, 51.0), ('recall', 21, 2900.0), ('remember', 16, 759.0))]
     usage = {'state': 'available', 'observed_at': 1_760_000_000.0, 'started_at': 1_759_000_000.0,
              'coverage': 'Recorded MCP calls only.',
-             'recent': {'calls': 75, 'tools': 8, 'complete_window': True, 'errors': 0, 'recall_ms': None,
+             'recent': {'calls': 75, 'tools': 8, 'complete_window': True, 'errors': 0,
+                        'recall_ms': {'calls': 14, 'median': 3010.0, 'slowest': 10200.0},
                         'last_call': {'at': 1_760_000_000.0 - 120, 'tool': 'recall'}},
-             'all_time': {'calls': 75, 'duration_ms': 7500, 'by_tool': [], 'by_outcome': [], 'by_agent': []}}
+             'all_time': {'calls': 75, 'duration_ms': sum(row['duration_ms'] for row in tools), 'by_tool': tools,
+                          'by_outcome': [{'name': 'served', 'calls': 70}, {'name': 'refused', 'calls': 4},
+                                         {'name': 'error', 'calls': 1}],
+                          'by_agent': [{'name': 'claude-code', 'calls': 52}, {'name': 'codex-mcp-client', 'calls': 23}]}}
     operations = {'recent': [], 'gaps': False, 'active': None,
                   'last': {'daecore.cli.update': {'outcome': 'succeeded', 'recorded_at': None}}}
     roles = tuple({'role': role, 'model_id': model_id, 'state': 'ready'} for role, model_id in (
-        ('embedder', EMBEDDER_MODEL_ID), ('reranker', RERANKER_MODEL_ID),
-        ('classifier', 'Daecore/gliclass-knowledge-classifier-v2')))
+        ('embedder', EMBEDDER_MODEL_ID), ('reranker', RERANKER_MODEL_ID), ('classifier', CLASSIFIER_MODEL_ID)))
+    gpu = {'provider': 'CUDAExecutionProvider'}
+    profile = {'mode': 'cuda', 'roles': {job: gpu for job in (
+        'corpus_embedding', 'query_embedding', 'reranking', 'bulk_classification')}}
+    # Figures measured on a reference installation with three agent apps open.
+    memory = {'service': {'processes': 1, 'private_bytes': 341 << 20, 'peak_bytes': 1024 << 20},
+              'workers': {'processes': 2, 'private_bytes': 60 << 20, 'peak_bytes': 1229 << 20},
+              'connections': {'processes': 3, 'private_bytes': 58 << 20, 'peak_bytes': 126 << 20},
+              'gpu': {'used_bytes': 1843 << 20, 'total_bytes': 16 << 30}, 'committed_bytes': 6 << 30}
     recovery = recovery_gallery()
     render_status(replace(snapshot, version='0.2.0', tool_usage=usage, operations=operations,
                           resources=recovery.resources, daecore_home=recovery.home.as_posix(),
-                          daemon=replace(snapshot.daemon, execution_profile={'mode': 'cuda'}, device='NVIDIA GeForce RTX 4080',
-                                         attachments={'attachments': {'conversation': 2, 'operation': 0}}),
+                          daemon=replace(snapshot.daemon, execution_profile=profile, device='NVIDIA GeForce RTX 4080',
+                                         attachments={'attachments': {'conversation': 2, 'operation': 0}},
+                                         uptime_sec=18_840, process_memory=memory),
                           models=replace(snapshot.models, posture='ready', roles=roles),
                           live_updates={'corpus': {'state': 'active', 'queue_depth': 2, 'inflight': 1}}),
                   verbose=verbose)

@@ -1,0 +1,101 @@
+"""Daecore's own memory: the service, the workers it starts and each agent app's connection."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import psutil
+
+from daecore.paths import relay_script_path
+from daecore.status.process_memory import measure_process_memory
+from daecore.subprocesses import no_window_kwargs
+
+
+def _started(pid, script):
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            if str(script) in psutil.Process(pid).cmdline():
+                return
+        except psutil.Error:
+            pass
+        time.sleep(0.05)
+    raise AssertionError('the relay never started')
+
+
+def test_status_measures_the_service_its_workers_and_the_relays_agent_apps_start(tmp_path):
+    script = relay_script_path(tmp_path)
+    script.parent.mkdir(parents=True)
+    script.write_text('import time\ntime.sleep(60)\n', encoding='utf-8')
+    # Hosts start the relay with a base interpreter; a venv launcher would add a second process.
+    interpreter = getattr(sys, '_base_executable', sys.executable)
+    children = []
+    try:
+        children.append(subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)'],
+                                         **no_window_kwargs()))
+        children.append(subprocess.Popen([interpreter, '-I', str(script)], **no_window_kwargs()))
+        _started(children[-1].pid, script)
+        stopped = measure_process_memory(None, None, tmp_path)
+        assert stopped['service']['processes'] == stopped['workers']['processes'] == 0
+        assert stopped['connections']['processes'] == 1 and stopped['connections']['private_bytes'] > 0
+        assert stopped['gpu'] is None
+        running = measure_process_memory(os.getpid(), time.time(), tmp_path)
+        service = running['service']
+        assert service['processes'] == 1 and service['private_bytes'] > 0
+        # Here the relay is this process's child too; a real relay belongs to its agent app.
+        assert running['workers']['processes'] >= 2 and running['workers']['private_bytes'] > 0
+        if os.name == 'nt' or sys.platform.startswith('linux'):
+            assert service['peak_bytes'] >= service['private_bytes']
+        assert (running['committed_bytes'] is not None) is (os.name == 'nt')
+        assert measure_process_memory(os.getpid(), 1, tmp_path)['service']['processes'] == 0  # a recycled PID
+    finally:
+        for child in children:
+            child.kill()
+            child.wait()
+
+
+def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(monkeypatch, tmp_path):
+    import daecore.inference.memory_budget as budget
+
+    class Fake:
+        def __init__(self, pid, name, *, cmdline=(), children=()):
+            self.pid, self._name, self._cmdline, self._children = pid, name, list(cmdline), list(children)
+            self.info = {'name': name}
+
+        def name(self):
+            return self._name
+
+        def cmdline(self):
+            return self._cmdline
+
+        def children(self, recursive=False):
+            return self._children
+
+        def create_time(self):
+            return 10.0 + self.pid
+
+        def memory_info(self):
+            return SimpleNamespace(rss=self.pid << 20, peak_wset=self.pid << 21, private=self.pid << 20)
+
+        def is_running(self):
+            return True
+
+    worker, console = Fake(2, 'python.exe'), Fake(3, 'conhost.exe')
+    service = Fake(1, 'pythonw.exe', children=[worker, console])
+    relay = Fake(4, 'pythonw.exe', cmdline=['pythonw.exe', str(relay_script_path(tmp_path))])
+    elsewhere = Fake(5, 'python.exe', cmdline=['python.exe', str(tmp_path / 'other' / 'mcp_relay.py')])
+    monkeypatch.setattr(psutil, 'Process', {fake.pid: fake for fake in (service, worker, console)}.__getitem__)
+    monkeypatch.setattr(psutil, 'process_iter', lambda attrs=None: [relay, elsewhere, Fake(6, 'chrome.exe')])
+    monkeypatch.setattr(budget, 'private_resident_bytes', lambda pid: pid << 20)
+    asked = []
+    monkeypatch.setattr(budget, 'recorded_gpu_use',
+                        lambda identities: asked.append(sorted(identities)) or {'used_bytes': 5, 'total_bytes': 8})
+    memory = measure_process_memory(1, 100.0, tmp_path)
+    assert memory['workers'] == {'processes': 1, 'private_bytes': 2 << 20, 'peak_bytes': 2 << 21}
+    assert memory['connections'] == {'processes': 1, 'private_bytes': 4 << 20, 'peak_bytes': 4 << 21}
+    # Only the service and its worker hold Daecore's GPU memory.
+    assert asked == [[(1, 11.0), (2, 12.0)]] and memory['gpu'] == {'used_bytes': 5, 'total_bytes': 8}
+    assert memory['committed_bytes'] == 3 << 20

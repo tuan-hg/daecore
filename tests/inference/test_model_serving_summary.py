@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from daecore.inference import model_status, profile
 from daecore.inference.model_status import RoleServingState, serving_summary
-from daecore.model_ids import EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
+from daecore.model_ids import CLASSIFIER_MODEL_ID, EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
 
 
 class _Bundle:
@@ -52,7 +52,6 @@ def _summary(embedder_state, reranker_state, classifier_state):
         ) as classifier_bundle,
     ):
         classifier_bundle.managed_bundle.return_value = _Bundle('classifier')
-        classifier_bundle.hf_repo = 'classifier-test'
         return serving_summary()
 
 
@@ -60,7 +59,15 @@ def test_all_roles_stamp_trusted_is_ready():
     summary = _summary('ready', 'ready', 'ready')
     assert summary.posture == 'ready'
     assert summary.detail == ''
-    assert [role.model_id for role in summary.roles] == [EMBEDDER_MODEL_ID, RERANKER_MODEL_ID, 'classifier-test']
+    assert [role.model_id for role in summary.roles] == [EMBEDDER_MODEL_ID, RERANKER_MODEL_ID, CLASSIFIER_MODEL_ID]
+
+
+def test_the_classifier_is_named_like_the_other_release_models():
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
+
+    # Status and health name it by the repository its pinned files come from.
+    assert CLASSIFIER_MODEL_ID == CLASSIFIER_BUNDLE.hf_repo.casefold()
+    assert all(name.startswith('daecore/') for name in (EMBEDDER_MODEL_ID, RERANKER_MODEL_ID, CLASSIFIER_MODEL_ID))
 
 
 def test_missing_embedder_is_unavailable():
@@ -117,14 +124,13 @@ def test_summary_survives_a_raising_probe():
         ) as classifier_bundle,
     ):
         classifier_bundle.managed_bundle.side_effect = RuntimeError('boom')
-        classifier_bundle.hf_repo = 'classifier-test'
         with patch.object(
             model_status, 'bundle_quick_state', return_value='ready',
         ):
             summary = serving_summary()
     assert summary.posture == 'unavailable'
     assert RoleServingState('embedder', 'unknown', EMBEDDER_MODEL_ID) in summary.roles
-    assert RoleServingState('classifier', 'unknown', 'classifier-test') in summary.roles
+    assert RoleServingState('classifier', 'unknown', CLASSIFIER_MODEL_ID) in summary.roles
 
 
 def test_quick_reranker_state_uses_the_persisted_profile_without_provider_probe():

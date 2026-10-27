@@ -281,7 +281,7 @@ def _wire_versioning_verbs(sub):
     status_p.add_argument('--watch', action='store_true',
                           help='Watch until Ctrl-C; stopping this view leaves ongoing work running')
     status_p.add_argument('-v', '--verbose', action='store_true',
-                          help='Also show storage, resources, tool use and recent work')
+                          help='Also show models, memory and disk use, tool use and retained files')
     status_p.add_argument(
         '--json',
         action='store_true',

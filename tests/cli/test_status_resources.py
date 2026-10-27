@@ -10,6 +10,30 @@ import pytest
 from daecore.cli.commands.status import render_status
 from tests._helpers.status import status_snapshot
 
+_MIB = 1024**2
+
+
+def _memory(*, service=1, workers=2, connections=3, gpu=None):
+    """Process memory as status measures it: private RAM and peak per part."""
+    return {
+        'service': {'processes': service, 'private_bytes': 256 * _MIB * service, 'peak_bytes': 1024 * _MIB * service},
+        'workers': {'processes': workers, 'private_bytes': 768 * _MIB if workers else 0,
+                    'peak_bytes': 1536 * _MIB if workers else 0},
+        'connections': {'processes': connections, 'private_bytes': 20 * _MIB * connections,
+                        'peak_bytes': 40 * _MIB * connections},
+        'gpu': gpu, 'committed_bytes': 3 * 1024 * _MIB,
+    }
+
+
+class _Utf8(io.StringIO):
+    encoding = 'utf-8'
+
+
+def _flat(snapshot, *, verbose=False):
+    stream = _Utf8()
+    render_status(snapshot, verbose=verbose, stream=stream)
+    return ' '.join(stream.getvalue().split())
+
 
 @pytest.mark.parametrize('width', [32, 60, 100])
 @pytest.mark.parametrize('encoding', ['ascii', 'utf-8'])
@@ -17,8 +41,7 @@ def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width
     monkeypatch.setenv('COLUMNS', str(width))
     snapshot = status_snapshot()
     snapshot = replace(snapshot, version='0.2.0',
-        daemon=replace(snapshot.daemon, execution_profile={'mode': 'cpu'}, uptime_sec=3600, rss_bytes=256 * 1024**2,
-                       worker_rss_bytes=768 * 1024**2, worker_count=2, committed_bytes=3 * 1024**3),
+        daemon=replace(snapshot.daemon, execution_profile={'mode': 'cpu'}, uptime_sec=3600, process_memory=_memory()),
         models=replace(snapshot.models, roles=(
             {'role': 'embedder', 'model_id': 'EmbeddingGemma', 'state': 'ready'},
             {'role': 'reranker', 'model_id': 'Ettin', 'state': 'not-applicable'},
@@ -36,11 +59,111 @@ def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width
     flattened = ' '.join(text.split())
     assert 'disabled for this profile' in flattened
     assert 'not yet measured' in flattened and 'not yet recorded' in flattened
-    assert 'daemon uptime 1 h ' in flattened
-    # Model workers run outside the daemon process; their memory counts too.
-    assert '1.0 GiB in use' in flattened and 'daemon 256 MiB' in flattened and '2 workers 768 MiB' in flattened
-    assert '3.0 GiB committed' in flattened
+    assert 'running for 1 h ' in flattened
+    # Workers run outside the service process, and agent apps start the connections.
+    assert 'Daecore 1.0 GiB' in flattened and '3 agent connections 60 MiB' in flattened
+    assert 'peak 1.0 GiB' in flattened and '2 processes' in flattened and '3 connected' in flattened
+    # Committed memory is a promise, not RAM in use; JSON keeps it.
+    assert 'committed' not in flattened and '3.0 GiB' not in flattened
+    assert 'GPU memory' not in flattened  # a CPU profile holds none
     assert '\x1b' not in text
+
+
+@pytest.mark.parametrize(('gpu', 'shown'), [
+    ({'used_bytes': 1843 * _MIB, 'total_bytes': 8192 * _MIB}, 'GPU memory 1.8 GiB of 8.0 GiB'),
+    ({'used_bytes': 1843 * _MIB, 'total_bytes': None}, 'GPU memory 1.8 GiB disk'),
+    ({'used_bytes': None, 'total_bytes': None}, 'GPU memory not measured'),
+    (None, 'GPU memory none in use'),
+])
+def test_resources_show_what_daecore_holds_on_a_gpu_profile(gpu, shown):
+    snapshot = status_snapshot()
+    snapshot = replace(snapshot, daemon=replace(snapshot.daemon, execution_profile={'mode': 'cuda'},
+                                                process_memory=_memory(gpu=gpu)), resources={'disk': {
+        'state': 'available', 'observed_at': '2026-10-14T00:00:00+00:00', 'unique_file_bytes': 2048,
+        'allocated_bytes': 8192, 'categories': {'Models': 2048}, 'roots': [], 'issues': []}})
+    text = _flat(snapshot)
+    assert 'RAM 1.1 GiB · Daecore 1.0 GiB · 3 agent connections 60 MiB' in text
+    assert shown in text
+    # The size of Daecore's files, not the disk blocks they occupy.
+    assert 'disk 2 KiB · measured' in text and '8 KiB' not in text and 'allocated' not in text
+
+
+@pytest.mark.parametrize(('memory', 'shown'), [
+    (_memory(service=0, workers=0, connections=2), 'RAM service stopped · 2 agent connections 40 MiB'),
+    (_memory(service=0, workers=0, connections=0), 'RAM none while Daecore is stopped'),
+    (_memory(connections=0), 'RAM 1.0 GiB · no agent connections'),
+])
+def test_ram_counts_agent_connections_apart_from_the_service(memory, shown):
+    snapshot = status_snapshot()
+    assert shown in _flat(replace(snapshot, daemon=replace(snapshot.daemon, process_memory=memory)))
+
+
+@pytest.mark.parametrize(('states', 'shown'), [
+    (('ready', 'unverified', 'ready'), 'compute CUDA · 3 models ready'),
+    (('ready', 'not-applicable', 'missing'), 'compute CUDA · 1 of 2 models ready · classifier missing'),
+])
+def test_compute_counts_the_ready_models_and_only_verbose_names_them(states, shown):
+    snapshot = status_snapshot()
+    roles = tuple({'role': role, 'model_id': f'daecore/{role}', 'state': state}
+                  for role, state in zip(('embedder', 'reranker', 'classifier'), states, strict=True))
+    snapshot = replace(snapshot, daemon=replace(snapshot.daemon, execution_profile={'mode': 'cuda'}),
+                       models=replace(snapshot.models, roles=roles, detail='classifier missing'))
+    plain = _flat(snapshot)
+    assert shown in plain
+    assert 'Local models' not in plain and 'daecore/embedder' not in plain
+    assert 'daecore/embedder' in _flat(snapshot, verbose=True)
+
+
+@pytest.mark.parametrize(('labeling', 'shown'), [
+    ({'state': 'idle', 'owed': {'inputs': 0, 'retrying': 0}}, False),
+    ({'state': 'unavailable', 'detail': 'no classifier'}, False),
+    ({'state': 'labeling', 'owed': {'inputs': 1, 'retrying': 0}}, True),
+    ({'state': 'waiting', 'owed': {'inputs': 0, 'retrying': 2}}, True),
+    ({'state': 'failed', 'detail': 'model unavailable'}, True),
+])
+def test_labeling_shows_only_work_that_waits_retries_or_failed(labeling, shown):
+    snapshot = status_snapshot()
+    text = _flat(replace(snapshot, daemon=replace(snapshot.daemon, labeling=labeling)))
+    assert ('Labeling' in text) is shown
+    if labeling.get('owed', {}).get('inputs') == 1:
+        assert '1 text remaining' in text
+
+
+@pytest.mark.parametrize('interrupted', [True, False])
+def test_a_count_that_ran_out_of_time_asks_for_a_rerun_not_doctor(interrupted):
+    snapshot = status_snapshot()
+    memory = {'state': 'retained', 'observed_at': '2026-10-14T00:00:00+00:00', 'error': 'interrupted',
+              'data': snapshot.inventory['memory']['data'], 'interrupted': interrupted}
+    text = _flat(replace(snapshot, inventory={**snapshot.inventory, 'memory': memory}))
+    assert 'Memory totals from ' in text and ' ago' in text
+    assert ('counting took too long, run status again' in text) is interrupted
+    assert ('fix: daecore doctor' in text) is not interrupted
+    assert text.endswith(text[text.rindex('incomplete'):])  # the summary still says the totals are old
+
+
+def test_verbose_memory_use_lists_each_part_and_its_peak():
+    snapshot = status_snapshot()
+    snapshot = replace(snapshot, daemon=replace(snapshot.daemon, execution_profile={'mode': 'cuda'}, process_memory=_memory(
+        gpu={'used_bytes': 1843 * _MIB, 'total_bytes': None})))
+    text = _flat(snapshot, verbose=True)
+    assert 'service 256 MiB · peak 1.0 GiB' in text
+    assert 'workers 768 MiB · peak 1.5 GiB · 2 processes · 1.8 GiB GPU memory' in text
+    assert 'agent connections 60 MiB · peak 120 MiB · 3 connected' in text
+    assert 'Private memory' in text and 'shared memory included' in text
+
+
+@pytest.mark.parametrize(('index', 'shown'), [
+    ({'generation': 7, 'last_flip': None, 'rebuild_deferred': True}, 'search index rebuild pending'),
+    ({'generation': None, 'last_flip': None, 'rebuild_deferred': False}, 'search index not built yet'),
+    ({'generation': 7, 'last_flip': 1_760_000_000.0, 'rebuild_deferred': False}, 'search index rebuilt '),
+])
+def test_verbose_service_names_its_address_search_index_and_this_workspace(index, shown):
+    from daecore.status.snapshot import IndexStatus
+
+    text = _flat(replace(status_snapshot(), index=IndexStatus(**index)), verbose=True)
+    assert 'Service address 127.0.0.1:7424' in text and shown in text
+    assert 'workspace here repo · enabled' in text
+    assert 'Serving' not in text and 'Recent work' not in text and 'Outcomes' not in text
 
 
 def test_status_shows_the_newest_automatic_checkpoint_apart_from_manual_backups(capsys):
@@ -60,8 +183,17 @@ def test_status_shows_the_newest_automatic_checkpoint_apart_from_manual_backups(
         'state': 'available', 'observed_at': newest, 'items': items, 'issues': []}})
     render_status(snapshot, verbose=False)
     flattened = ' '.join(capsys.readouterr().out.split())
-    assert f'last checkpoint {term.format_when(parse_time(newest))}' in flattened
-    assert 'last manual backup' in flattened
+    assert f'automatic backup {term.format_when(parse_time(newest))}' in flattened
+    assert 'manual backup none yet' in flattened
+
+
+@pytest.mark.parametrize(('artifacts', 'shown'), [
+    ({'state': 'available', 'observed_at': '2026-10-14T00:00:00+00:00', 'items': [], 'issues': []}, 'none yet'),
+    ({'state': 'unavailable', 'detail': 'Not yet measured by Daecore.'}, 'not yet checked'),
+    ({'state': 'unavailable', 'detail': 'invalid artifact observation'}, 'unavailable'),
+])
+def test_automatic_backup_says_none_only_once_the_backups_were_read(artifacts, shown):
+    assert f'automatic backup {shown} ' in _flat(replace(status_snapshot(), resources={'artifacts': artifacts}))
 
 
 def test_usage_window_and_lifetime_are_distinct_and_unnamed_clients_say_so(capsys):
@@ -115,33 +247,32 @@ def test_failure_alert_discloses_details_omitted_from_the_bounded_summary(capsys
     assert '2 more failed calls (details omitted)' in text
 
 
-def test_verbose_lists_the_busiest_first_and_the_newest_work_first(capsys):
+@pytest.mark.parametrize(('outcomes', 'total'), [
+    ({'served': 14}, 'total 14 calls since '),
+    ({'served': 9, 'error': 2, 'refused': 3}, ' · 2 errors · 3 refused'),
+])
+def test_verbose_ranks_tools_busiest_first_and_totals_errors_and_refusals(outcomes, total, capsys):
     snapshot = status_snapshot()
     rows = [{'name': name, 'calls': calls, 'duration_ms': 2500.0 * calls} for name, calls in
             (('annotate_memory', 3), ('browse', 1), ('inspect', 3), ('recall', 7))]
     snapshot = replace(snapshot, tool_usage={
         'state': 'available', 'started_at': 1700000000, 'coverage': 'Recorded MCP calls only.',
         'recent': {'calls': 0, 'tools': 0, 'complete_window': True},
-        'all_time': {'calls': 14, 'duration_ms': 35000.0, 'by_tool': rows, 'by_outcome': rows, 'by_agent': rows},
-    }, operations={'gaps': False, 'active': None, 'last': {}, 'recent': [
-        {'operation': 'daecore.cli.store.prune', 'outcome': 'succeeded', 'recorded_at': None},
-        {'operation': 'daecore.cli.update', 'outcome': 'succeeded', 'recorded_at': None},
-        {'operation': 'daecore.cli.serve', 'outcome': 'running', 'recorded_at': None}]})
+        'all_time': {'calls': 14, 'duration_ms': 35000.0, 'by_tool': rows, 'by_agent': rows,
+                     'by_outcome': [{'name': name, 'calls': calls} for name, calls in outcomes.items()]},
+    })
     render_status(snapshot, verbose=True)
     lines = [' '.join(line.split()) for line in capsys.readouterr().out.splitlines()]
     tools = [line for line in lines if line.endswith('2.5s avg.')]
     # The read keeps name order; the screen ranks by calls, equal counts by name.
     assert [line.split()[0] for line in tools] == ['recall', 'annotate_memory', 'inspect', 'browse']
-    outcomes = lines[lines.index('Outcomes') + 1:lines.index('Outcomes') + 5]
-    assert [line.split()[0] for line in outcomes] == ['recall', 'annotate_memory', 'inspect', 'browse']
-    # The background service is not work a reader looks back on; Serving shows it.
-    work = lines[lines.index('Recent work') + 1:]
-    assert work[:2] == ['update — succeeded', 'store prune — succeeded'] and 'serve' not in ' '.join(work)
+    assert any(line.startswith('total 14 calls since ') and total in line for line in lines)
+    assert 'Outcomes' not in lines
 
 
 @pytest.mark.parametrize(('providers', 'expected'), [
-    (('CUDAExecutionProvider', 'CUDAExecutionProvider'), 'on CUDAExecutionProvider'),
-    (('CUDAExecutionProvider', 'CPUExecutionProvider'), 'corpus on CUDAExecutionProvider; queries on CPUExecutionProvider'),
+    (('CUDAExecutionProvider', 'CUDAExecutionProvider'), 'on GPU (CUDA)'),
+    (('CUDAExecutionProvider', 'CPUExecutionProvider'), 'corpus on GPU (CUDA); queries on CPU'),
     ((None, None), 'placement unavailable'),
 ])
 def test_verbose_names_one_provider_when_a_models_jobs_agree(providers, expected, capsys):
@@ -164,7 +295,7 @@ def test_verbose_names_where_the_classifier_labels(capsys):
             'mode': 'cuda', 'roles': {'bulk_classification': {'provider': 'CUDAExecutionProvider'}}}))
     render_status(snapshot, verbose=True)
     row = next(line for line in capsys.readouterr().out.splitlines() if 'GLiClass' in line)
-    assert row.endswith('ready · on CUDAExecutionProvider')
+    assert row.endswith('ready · on GPU (CUDA)')
 
 
 @pytest.mark.parametrize(('roots', 'expected'), [
@@ -179,28 +310,32 @@ def test_verbose_disk_note_names_only_folders_counted_on_their_own(roots, expect
     assert f'{expected} — shared files counted once' in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(('state', 'stored'), [('available', '2 KiB unique file bytes'), ('partial', 'at least 2 KiB unique file bytes (incomplete)')])
-def test_verbose_disk_and_tool_use_each_open_with_a_bold_total(monkeypatch, state, stored):
+@pytest.mark.parametrize(('state', 'stored'), [('available', 'disk 2 KiB · measured'),
+                                               ('partial', 'disk at least 2 KiB (incomplete) · measured')])
+def test_verbose_tool_use_opens_with_a_bold_total_and_disk_use_lists_its_parts(monkeypatch, state, stored):
     monkeypatch.delenv('NO_COLOR', raising=False)
     monkeypatch.setenv('FORCE_COLOR', '1')
     rows = [{'name': 'recall', 'calls': 14, 'duration_ms': 1400.0}]
     snapshot = replace(status_snapshot(), daecore_home='/home/a/.daecore', resources={'disk': {
         'state': state, 'observed_at': '2026-10-14T00:00:00+00:00', 'unique_file_bytes': 2048,
-        'categories': {'Models': 1024, 'Memory': 1024}, 'roots': ['/home/a/.daecore'], 'issues': []}},
+        'categories': {'Models': 1536, 'Memory': 512}, 'roots': ['/home/a/.daecore'], 'issues': []}},
         tool_usage={'state': 'available', 'started_at': 1700000000, 'coverage': 'Recorded MCP calls only.',
                     'recent': {'calls': 0, 'tools': 0, 'complete_window': True},
                     'all_time': {'calls': 14, 'duration_ms': 1400.0, 'by_tool': rows, 'by_outcome': rows,
                                  'by_agent': rows}})
-    stream = io.StringIO()
+    stream = _Utf8()
     render_status(snapshot, verbose=True, stream=stream)
     lines = stream.getvalue().splitlines()
     plain = [' '.join(re.sub(r'\x1b\[[0-9;]*m', '', line).split()) for line in lines]
-    for title, total in (('Disk use', f'total {stored}'), ('MCP tool use', 'total 14 calls since ')):
-        first = next(index for index, line in enumerate(plain) if line.startswith(title)) + 1
-        assert plain[first].startswith(total)
-        # A bold label and value set the whole apart from its dim parts.
-        assert re.search(r'\x1b\[1m\s*total\s*\x1b\[0m\x1b\[1m', lines[first])
-        assert '\x1b[1m' not in lines[first + 1]
+    # The Resources row carries the whole; Disk use lists its parts, largest first.
+    assert any(line.startswith(stored) for line in plain)
+    disk = plain.index('Disk use') + 1
+    assert plain[disk:disk + 2] == ['Models 2 KiB', 'Memory 512 B']
+    first = next(index for index, line in enumerate(plain) if line.startswith('MCP tool use')) + 1
+    assert plain[first].startswith('total 14 calls since ')
+    # A bold label and value set the whole apart from its dim parts.
+    assert re.search(r'\x1b\[1m\s*total\s*\x1b\[0m\x1b\[1m', lines[first])
+    assert '\x1b[1m' not in lines[first + 1]
 
 
 @pytest.mark.parametrize(('scope', 'runtime', 'daemon', 'expected'), [

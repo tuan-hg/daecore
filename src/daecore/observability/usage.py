@@ -127,11 +127,6 @@ def _record(conn: sqlite3.Connection, row: dict, duration: float) -> None:
                 if statement.strip():
                     conn.execute(statement)
             conn.execute('INSERT INTO tracking VALUES (?, NULL)', (now,))
-        elif version == 2:
-            # Preserve the installed counter's history. Earlier rows never
-            # retained a reason; NULL says so without replaying audit logs.
-            conn.execute('ALTER TABLE recent ADD COLUMN code TEXT')
-            conn.execute(f'PRAGMA user_version = {_SCHEMA_VERSION}')
         elif version != _SCHEMA_VERSION:
             raise ValueError('unsupported usage schema')
         for dimension, raw in (('tool', row['tool']), ('outcome', row['outcome']),
@@ -181,8 +176,7 @@ def read_usage(home: Path) -> dict:
         with closing(sqlite3.connect(path.absolute().as_uri() + '?mode=ro', uri=True, timeout=0.05)) as conn:
             conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
             conn.execute('BEGIN')
-            version = conn.execute('PRAGMA user_version').fetchone()[0]
-            if version not in {2, _SCHEMA_VERSION}:
+            if conn.execute('PRAGMA user_version').fetchone()[0] != _SCHEMA_VERSION:
                 raise ValueError('unsupported usage schema')
             started, evicted = conn.execute('SELECT started, evicted_through FROM tracking').fetchone()
             totals = conn.execute('SELECT dimension, name, calls, duration_ms FROM totals ORDER BY dimension, name').fetchall()
@@ -195,13 +189,10 @@ def read_usage(home: Path) -> dict:
                 "SELECT duration_ms FROM recent WHERE tool = 'recall' AND at >= ? AND at <= ?", (now - _WINDOW, now)))
             errors = conn.execute("SELECT COUNT(*) FROM recent WHERE outcome = 'error' AND at >= ? AND at <= ?",
                                   (now - _WINDOW, now)).fetchone()[0]
-            # Status remains read-only before the first schema-3 writer runs.
-            # Both versions count the same rows; schema 2 has no saved reason.
-            code_column = 'code' if version == _SCHEMA_VERSION else 'NULL'
             failures = conn.execute(
-                f'''SELECT tool, {code_column} AS reason, COUNT(*) AS calls FROM recent
-                    WHERE outcome = 'error' AND at >= ? AND at <= ?
-                    GROUP BY tool, reason ORDER BY calls DESC, tool, reason LIMIT ?''',
+                '''SELECT tool, code, COUNT(*) AS calls FROM recent
+                   WHERE outcome = 'error' AND at >= ? AND at <= ?
+                   GROUP BY tool, code ORDER BY calls DESC, tool, code LIMIT ?''',
                 (now - _WINDOW, now, _ERROR_GROUP_LIMIT)).fetchall()
         groups = {dimension: [] for dimension in ('tool', 'outcome', 'agent')}
         for dimension, name, calls, elapsed in totals:
@@ -211,6 +202,11 @@ def read_usage(home: Path) -> dict:
         counts = [sum(item['calls'] for item in rows) for rows in groups.values()]
         if len(set(counts)) != 1 or not math.isfinite(started) or not 0 <= started <= now:
             raise ValueError('inconsistent usage counters or clock')
+        from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
+
+        # Totals keep every recorded call; a tool that no longer exists is not listed.
+        elapsed = round(sum(item['duration_ms'] for item in groups['tool']), 1)
+        groups['tool'] = [row for row in groups['tool'] if row['name'] in MCP_ENTRYPOINT_OPERATION_TYPES]
         return {
             'state': 'available', 'started_at': started, 'observed_at': now,
             'coverage': 'Recorded MCP calls only; earlier history, frozen reads and failed telemetry are excluded.',
@@ -222,7 +218,7 @@ def read_usage(home: Path) -> dict:
                        'errors': errors,
                        'error_groups': [{'tool': tool, 'code': code, 'calls': calls} for tool, code, calls in failures],
                        'errors_omitted': errors - sum(calls for _, _, calls in failures)},
-            'all_time': {'calls': counts[0], 'duration_ms': round(sum(item['duration_ms'] for item in groups['tool']), 1),
+            'all_time': {'calls': counts[0], 'duration_ms': elapsed,
                          **{'by_' + key: value for key, value in groups.items()}},
         }
     except (OSError, sqlite3.Error, TypeError, ValueError) as exc:

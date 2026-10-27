@@ -61,8 +61,9 @@ def test_watch_emits_only_changed_states_and_keeps_watching_after_completion(mon
                     maintenance={**first.maintenance, 'age_seconds': 1})
     # Tick aging is excluded even when the producer starts including its age.
     first = replace(first, maintenance={**first.maintenance, 'age_seconds': 0})
-    done = replace(aging, operations={'recent': [{'operation': 'daecore.cli.sync.manual',
-                                               'correlation_id': 'one', 'outcome': 'succeeded', 'exit_code': 0}]})
+    done = replace(aging, operations={'recent': [{'operation': 'daecore.cli.update',
+                                               'correlation_id': 'one', 'outcome': 'succeeded', 'exit_code': 0}],
+                                      'last': {'daecore.cli.update': {'outcome': 'succeeded', 'recorded_at': None}}})
     later = replace(done, daemon=replace(done.daemon, pid=987, started_at=100.0))
     closed = []
 
@@ -87,7 +88,7 @@ def test_watch_emits_only_changed_states_and_keeps_watching_after_completion(mon
         assert rows[2]['daemon']['pid'] == 987
     else:
         assert output.out.count('Daecore status') == 3
-        assert 'succeeded' in output.out and '\x1b' not in output.out
+        assert 'last update  succeeded' in output.out and '\x1b' not in output.out
     assert output.err == '' and closed == [True]
 
 

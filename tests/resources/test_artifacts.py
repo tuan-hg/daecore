@@ -15,7 +15,7 @@ from daecore.artifact_observation import ArtifactObservation, ObservationBudget
 from daecore.backup.checkpoint.inventory import observe_managed
 from daecore.daemon.resource_observation import collect_artifacts, refresh_resources
 from daecore.resources import FILENAME, read_resources
-from daecore.resources.artifacts import render_artifacts, validate_observation
+from daecore.resources.artifacts import render_retained, validate_observation
 from tests._helpers.checkpoints import write_empty_managed_checkpoint
 
 
@@ -116,9 +116,8 @@ def test_background_observation_never_opens_storage_or_resolves_keys(tmp_path, m
     assert items[str(config.index_path)]['role'] == 'active_index'
     assert items[str(update)]['cleanup'] == 'protected'
     rendered = io.StringIO()
-    render_artifacts(value, stream=rendered)
-    assert '2 runtime environments recorded' in rendered.getvalue()
-    assert 'Declared versions: 1.0' in rendered.getvalue()
+    render_retained(value, stream=rendered)
+    assert 'unrecognized file' in rendered.getvalue() and 'unsupported format' in rendered.getvalue()
     assert _snapshot(home) == before
 
 
@@ -286,26 +285,32 @@ def test_registered_external_work_is_observed_and_measured_without_collecting(tm
 
 
 @pytest.mark.parametrize('encoding', ['ascii', 'utf-8'])
-@pytest.mark.parametrize('verbose', [False, True])
-def test_dated_disclosure_is_plain_terminal_safe_and_cannot_claim_recovery(tmp_path, monkeypatch, encoding, verbose):
+def test_retained_files_needing_attention_read_plainly_on_any_terminal(tmp_path, monkeypatch, encoding):
+    from daecore.artifact_observation import ArtifactSize
+
     monkeypatch.setenv('COLUMNS', '32')
-    artifact = ArtifactObservation(
-        path=str(tmp_path / 'old-runtime'), owner='runtimes', role='retained_runtime', identity='old-runtime',
-        purpose='Executable environment', compatibility='incompatible', compatibility_reason='Schema mismatch.',
-        retention_reason='A reader still holds this environment.', cleanup='deferred', blockers=('Reader held.',),
-        next_action='Retry after the reader exits.',
-    )
-    value = {'state': 'available', 'observed_at': '2026-01-01T12:00:00+00:00',
-             'items': [artifact.as_dict()], 'issues': []}
+
+    def artifact(name, **changes):
+        return ArtifactObservation(**{
+            'path': str(tmp_path / name), 'owner': 'runtimes', 'role': 'retained_runtime', 'identity': name,
+            'purpose': 'Executable environment', 'compatibility_reason': 'Schema mismatch.',
+            'retention_reason': 'A reader still holds this environment.', 'next_action': 'Retry after the reader exits.',
+            'size': ArtifactSize(logical=256 << 20, unique=256 << 20), **changes}).as_dict()
+
+    value = {'state': 'available', 'observed_at': '2026-01-01T12:00:00+00:00', 'issues': [], 'items': [
+        artifact('old-a', compatibility='incompatible', cleanup='deferred'),
+        artifact('old-b', compatibility='incompatible'),
+        artifact('held', blockers=('Active process use is unknown; automatic cleanup is blocked.',)),
+        artifact('current', role='active_runtime'),
+    ]}
     buffer = io.BytesIO()
     with io.TextIOWrapper(buffer, encoding=encoding, errors='strict') as stream:
-        render_artifacts(value, verbose=verbose, stream=stream)
+        render_retained(value, stream=stream)
         stream.flush()
         text = ' '.join(buffer.getvalue().decode(encoding).split())
-    assert 'Observed' in text and '(stale)' in text
-    if verbose:
-        assert 'incompatible with this runtime' in text
-        assert 'do not authorize restore or deletion' in text
-        assert 'A reader still holds this environment' in text
-    else:
-        assert 'recorded for review' in text and 'status -v' in text
+    # One row per kind and reason, with how many and how much; the full list stays in JSON.
+    dot = '·' if encoding == 'utf-8' else '-'
+    assert f'retained runtime 2 {dot} 512 MiB {dot} incompatible with this runtime' in text
+    assert f'retained runtime 256 MiB {dot} active process use is unknown' in text
+    assert '1 more retained file listed in status --json -v' in text
+    assert 'current' not in text and 'reader still holds' not in text

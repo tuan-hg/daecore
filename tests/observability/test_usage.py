@@ -274,53 +274,17 @@ def test_many_failure_reasons_keep_the_total_and_disclose_omitted_details(tmp_pa
     assert sum(row['calls'] for row in recent['error_groups']) + recent['errors_omitted'] == 8
 
 
-@pytest.mark.parametrize('interrupt_upgrade', [False, True])
-def test_schema_two_counts_survive_reason_tracking_without_read_side_writes(tmp_path, monkeypatch, interrupt_upgrade):
-    monkeypatch.setattr(usage.time, 'time', lambda: 100_001.0)
-    path = tmp_path / usage.FILENAME
-    with sqlite3.connect(path) as conn:
-        conn.executescript('''
-            CREATE TABLE tracking (started REAL NOT NULL, evicted_through REAL);
-            CREATE TABLE totals (dimension TEXT NOT NULL, name TEXT NOT NULL, calls INTEGER NOT NULL,
-                                 duration_ms REAL NOT NULL, PRIMARY KEY (dimension, name));
-            CREATE TABLE recent (id INTEGER PRIMARY KEY, at REAL NOT NULL, tool TEXT NOT NULL,
-                                 duration_ms REAL NOT NULL, outcome TEXT);
-            CREATE INDEX recent_at ON recent(at);
-            INSERT INTO tracking VALUES (100000, NULL);
-            INSERT INTO totals VALUES ('tool', 'inspect', 1, 6.2), ('outcome', 'error', 1, 6.2),
-                                      ('agent', 'mcp', 1, 6.2);
-            INSERT INTO recent VALUES (1, 100000, 'inspect', 6.2, 'error');
-            PRAGMA user_version = 2;
-        ''')
-        if interrupt_upgrade:
-            conn.executescript("CREATE TRIGGER fail_record BEFORE INSERT ON recent BEGIN SELECT RAISE(ABORT, 'disk failure'); END;")
-    before = path.read_bytes()
-    legacy = usage.read_usage(tmp_path)
-    assert legacy['recent']['error_groups'] == [{'tool': 'inspect', 'code': None, 'calls': 1}]
-    assert path.read_bytes() == before
-    if interrupt_upgrade:
-        _call(tmp_path, outcome='error', code='timeout')
-        with sqlite3.connect(path) as conn:
-            assert conn.execute('PRAGMA user_version').fetchone()[0] == 2
-            assert 'code' not in {row[1] for row in conn.execute('PRAGMA table_info(recent)')}
-            assert conn.execute('SELECT COUNT(*) FROM recent').fetchone()[0] == 1
-            conn.execute('DROP TRIGGER fail_record')
-        assert usage.read_usage(tmp_path) == legacy
-    _call(tmp_path, outcome='error', code='timeout')
-    result = usage.read_usage(tmp_path)
-    assert result['started_at'] == legacy['started_at']
-    assert result['all_time']['calls'] == result['recent']['calls'] == 2
-    assert result['all_time']['duration_ms'] == 18.7
-    assert result['recent']['error_groups'] == [
-        {'tool': 'inspect', 'code': None, 'calls': 1},
-        {'tool': 'recall', 'code': 'timeout', 'calls': 1},
-    ]
-    with sqlite3.connect(path) as conn:
-        assert conn.execute('PRAGMA user_version').fetchone()[0] == 3
-        assert conn.execute('SELECT * FROM recent WHERE id = 1').fetchone() == (1, 100000, 'inspect', 6.2, 'error', None)
+def test_a_tool_that_no_longer_exists_is_never_listed_but_its_calls_stay_counted(tmp_path):
+    _call(tmp_path, tool='timeline', duration_ms=4.0)
+    _call(tmp_path)
+    lifetime = usage.read_usage(tmp_path)['all_time']
+    assert [row['name'] for row in lifetime['by_tool']] == ['recall']
+    assert lifetime['calls'] == 2 and lifetime['duration_ms'] == 16.5
+    assert sum(row['calls'] for row in lifetime['by_agent']) == 2
 
 
-def test_an_older_usage_store_is_refused_and_left_unchanged(tmp_path):
+@pytest.mark.parametrize('version', [1, 2])
+def test_an_older_usage_store_is_refused_and_left_unchanged(tmp_path, version):
     path = tmp_path / usage.FILENAME
     with sqlite3.connect(path) as conn:
         conn.executescript(
@@ -331,10 +295,10 @@ def test_an_older_usage_store_is_refused_and_left_unchanged(tmp_path):
             ' duration_ms REAL NOT NULL);'
             'CREATE INDEX recent_at ON recent(at);'
             'INSERT INTO tracking VALUES (0, NULL);'
-            'PRAGMA user_version = 1;')
+            f'PRAGMA user_version = {version};')
     _call(tmp_path)  # Recording refuses rather than migrating.
     assert usage.read_usage(tmp_path) == {'state': 'unavailable', 'detail': 'unsupported usage schema'}
     with sqlite3.connect(path) as conn:
-        assert conn.execute('PRAGMA user_version').fetchone()[0] == 1
+        assert conn.execute('PRAGMA user_version').fetchone()[0] == version
         assert conn.execute('SELECT started, evicted_through FROM tracking').fetchall() == [(0.0, None)]
         assert 'outcome' not in {row[1] for row in conn.execute('PRAGMA table_info(recent)')}

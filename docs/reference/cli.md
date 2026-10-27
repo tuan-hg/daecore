@@ -167,7 +167,7 @@ Show installation and workspace status
 |---|---|
 | `-h, --help` | Show help |
 | `--watch` | Watch until Ctrl-C; stopping this view leaves ongoing work running |
-| `-v, --verbose` | Also show storage, resources, tool use and recent work |
+| `-v, --verbose` | Also show models, memory and disk use, tool use and retained files |
 | `--json` | Emit a versioned JSON result; --watch emits one object per changed state |
 
 ```bash

@@ -53,6 +53,27 @@ def test_inventory_refresh_is_cached_then_recovers_from_a_real_store_failure(tmp
     assert len(calls) == 3
 
 
+def test_a_count_that_runs_out_of_time_is_marked_for_a_rerun(tmp_path, monkeypatch, canonical_store_authority):
+    from daecore.config import load_config, packaged_authority_template_bytes
+    from daecore.memory.canonical.backend import SqlcipherBackend
+    from daecore.memory.store import MemoryStore
+    from tests._helpers.records import commit_test_records, make_record
+
+    home = tmp_path / 'home'
+    home.mkdir()
+    monkeypatch.setenv('DAECORE_HOME', str(home))
+    (home / 'daecore.toml').write_bytes(packaged_authority_template_bytes())
+    count = SqlcipherBackend.inventory_counts
+    # The real deadline, already spent: the snapshot's own time limit stops the count.
+    monkeypatch.setattr(SqlcipherBackend, 'inventory_counts',
+                        lambda backend, **kwargs: count(backend, **kwargs, timeout_seconds=0))
+    with closing(MemoryStore(load_config())) as writer, closing(InventoryReader()) as observer:
+        commit_test_records(writer.backend, [make_record('first memory')])
+        memory = observer.sample()['memory']
+    assert memory['state'] == 'unavailable' and memory['data'] is None
+    assert memory['interrupted'] is True, memory['error']
+
+
 def test_corpus_counts_keep_archived_passages_out_of_the_searchable_counts(tmp_path, monkeypatch):
     from daecore.status.inventory import read_corpus_inventory
     from daecore.storage.index import chunk_projection, connections

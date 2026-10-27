@@ -378,10 +378,10 @@ def serving_summary(config=None) -> ServingSummary:
 
     roles = (replace(embedder, model_id=embedder_model), replace(reranker, model_id=reranker_model))
     if installed():
-        from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
+        from daecore.model_ids import CLASSIFIER_MODEL_ID
 
         classifier = _quick_role_state("classifier", _classifier_bundle)
-        roles = (*roles, replace(classifier, model_id=CLASSIFIER_BUNDLE.hf_repo))
+        roles = (*roles, replace(classifier, model_id=CLASSIFIER_MODEL_ID))
 
     servable = ("ready", "unverified", "not-applicable")
     if embedder.state in ("missing", "staging", "unknown"):

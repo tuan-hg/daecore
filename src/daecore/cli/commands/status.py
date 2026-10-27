@@ -19,6 +19,10 @@ _MODEL_JOBS = {'embedder': ('corpus_embedding', 'query_embedding'), 'reranker': 
                'classifier': ('bulk_classification',)}
 _JOBS = {'corpus_embedding': 'corpus', 'query_embedding': 'queries', 'reranking': 'reranking',
          'bulk_classification': 'labeling'}
+# Execution profiles that place models on a GPU, and where each runtime provider runs.
+_GPU_MODES = {'cuda', 'vulkan'}
+_PLACES = {'CUDAExecutionProvider': 'GPU (CUDA)', 'WebGpuExecutionProvider': 'GPU (Vulkan)',
+           'CPUExecutionProvider': 'CPU'}
 # Degradation codes in the words a person would use; JSON keeps the codes.
 _DEGRADATION = {
     'workspace_registry_unreadable': 'the workspace list cannot be read',
@@ -90,10 +94,23 @@ def _incomplete(snapshot):
         section['state'] != 'available' for section in snapshot.inventory.values())
 
 
-def _payload(snapshot):
+def _only_interrupted(snapshot):
+    """Every missing total ran out of time or met other work; running status again is the fix."""
+    gaps = [section for section in snapshot.inventory.values() if section['state'] != 'available']
+    return set(snapshot.inventory) == {'memory', 'corpus'} and all(section.get('interrupted') for section in gaps)
+
+
+def _payload(snapshot, *, verbose=False):
+    """The JSON result; the per-file list of retained files only with -v."""
+    from daecore.resources.artifacts import artifact_counts
+
     complete = not _incomplete(snapshot)
-    return {**snapshot.as_dict(), 'schema_version': STATUS_SCHEMA_VERSION, 'ok': complete,
-            **({'error': 'some installation totals are unavailable'} if not complete else {})}
+    payload = {**snapshot.as_dict(), 'schema_version': STATUS_SCHEMA_VERSION, 'ok': complete,
+               **({'error': 'some installation totals are unavailable'} if not complete else {})}
+    resources = payload['resources']
+    if not verbose and 'artifacts' in resources:
+        payload['resources'] = {**resources, 'artifacts': artifact_counts(resources['artifacts'])}
+    return payload
 
 
 def _shown(payload):
@@ -132,29 +149,49 @@ def _last_outcome(snapshot, operation_type: str, *, never: str, dot: str) -> str
     return f'{when} {dot} {_outcome_label(entry["outcome"])}' if when else _outcome_label(entry['outcome'])
 
 
-def _last_checkpoint(snapshot) -> str:
-    """The newest automatic checkpoint in the dated recovery inventory."""
+def _automatic_backup(snapshot) -> str:
+    """The newest automatic checkpoint in the dated recovery inventory; "none" only once it was read."""
     from daecore.time_utils import parse_time
 
-    items = (snapshot.resources.get('artifacts') or {}).get('items') or []
-    moments = [moment for item in items
+    artifacts = snapshot.resources.get('artifacts') or {}
+    moments = [moment for item in artifacts.get('items') or ()
                if item.get('owner') == 'checkpoints' and item.get('role') == 'managed_backup'
                and (moment := parse_time(item.get('created_at'))) is not None]
-    return term.format_when(max(moments)) if moments else 'none recorded'
+    if moments:
+        return term.format_when(max(moments))
+    if artifacts.get('state') == 'available':
+        return 'none yet'
+    return 'not yet checked' if 'Not yet' in (artifacts.get('detail') or '') else 'unavailable'
 
 
-def _memory_label(daemon, dot: str) -> str:
-    """The daemon and the model workers it started, with committed memory when known."""
-    if daemon.rss_bytes is None:
-        return 'unavailable'
-    workers = daemon.worker_rss_bytes or 0
-    parts = [f'{term.format_bytes(daemon.rss_bytes + workers)} in use', f'daemon {term.format_bytes(daemon.rss_bytes)}']
-    if daemon.worker_count:
-        noun = 'worker' if daemon.worker_count == 1 else 'workers'
-        parts.append(f'{daemon.worker_count} {noun} {term.format_bytes(workers)}')
-    if daemon.committed_bytes is not None:
-        parts.append(f'{term.format_bytes(daemon.committed_bytes)} committed')
-    return f' {dot} '.join(parts)
+def _bytes(value) -> str:
+    return term.format_bytes(value) if value is not None else 'unknown'
+
+
+def _plus(*values):
+    return None if None in values else sum(values)
+
+
+def _ram_label(memory, dot) -> str:
+    """The service and its workers as Daecore, then the agent apps' connections to it."""
+    connections = memory['connections']
+    linked = f"{term.count(connections['processes'], 'agent connection')} {_bytes(connections['private_bytes'])}"
+    if not memory['service']['processes']:
+        return f'service stopped {dot} {linked}' if connections['processes'] else 'none while Daecore is stopped'
+    own = _plus(memory['service']['private_bytes'], memory['workers']['private_bytes'])
+    if not connections['processes']:
+        return f'{_bytes(own)} {dot} no agent connections'
+    return f"{_bytes(_plus(own, connections['private_bytes']))} {dot} Daecore {_bytes(own)} {dot} {linked}"
+
+
+def _gpu_label(gpu) -> str:
+    """GPU memory the service and its workers recorded holding, and the adapter's size."""
+    if gpu is None:
+        return 'none in use'
+    if gpu['used_bytes'] is None:
+        return 'not measured'
+    total = gpu['total_bytes']
+    return term.format_bytes(gpu['used_bytes']) + (f' of {term.format_bytes(total)}' if total else '')
 
 
 def _disk_label(disk, dot):
@@ -164,12 +201,41 @@ def _disk_label(disk, dot):
     from daecore.time_utils import parse_time, utc_now
 
     age = max(0, int((utc_now() - parse_time(disk['observed_at'])).total_seconds()))
-    allocated = disk.get('allocated_bytes')
-    label = (term.format_bytes(allocated) + ' allocated' if allocated is not None else
-             term.format_bytes(disk['unique_file_bytes']) + ' file bytes')
+    # The size of Daecore's files, each counted once; the categories in -v add up to it.
+    label = term.format_bytes(disk['unique_file_bytes'])
     if disk['state'] == 'partial':
         label = 'at least ' + label + ' (incomplete)'
     return f'{label} {dot} measured {term.format_ago(age)}' + (' (stale)' if age > 2 * REFRESH_SECONDS else '')
+
+
+def _resource_rows(snapshot, dot):
+    """What Daecore holds: RAM, GPU memory on a GPU profile, and disk."""
+    memory = snapshot.daemon.process_memory
+    rows = [('RAM', _ram_label(memory, dot) if memory is not None else 'unavailable')]
+    if (snapshot.daemon.execution_profile or {}).get('mode') in _GPU_MODES:
+        rows.append(('GPU memory', _gpu_label(memory['gpu']) if memory is not None else 'unavailable'))
+    rows.append(('disk', _disk_label(snapshot.resources.get('disk', {}), dot)))
+    return rows
+
+
+def _memory_use_rows(memory, dot):
+    """Each part's private RAM and the most it has held since it started."""
+    def detail(part, *extra):
+        peak = f"peak {term.format_bytes(part['peak_bytes'])}" if part['peak_bytes'] is not None else None
+        return f' {dot} '.join(item for item in (_bytes(part['private_bytes']), peak, *extra) if item)
+
+    service, workers, connections = memory['service'], memory['workers'], memory['connections']
+    rows = []
+    if service['processes']:
+        rows.append(('service', detail(service)))
+    if workers['processes']:
+        gpu = memory['gpu']
+        held = None if gpu is None else ('GPU memory not measured' if gpu['used_bytes'] is None
+                                         else f"{term.format_bytes(gpu['used_bytes'])} GPU memory")
+        rows.append(('workers', detail(workers, term.count(workers['processes'], 'process', 'processes'), held)))
+    if connections['processes']:
+        rows.append(('agent connections', detail(connections, f"{connections['processes']:,} connected")))
+    return rows
 
 
 def _busiest_first(rows):
@@ -191,13 +257,35 @@ def _measured_roots(roots, home) -> list[str]:
 
 
 def _placement(jobs) -> str:
-    """Where a model runs: one provider when all its jobs agree, otherwise each job's."""
-    providers = {provider for _job, provider in jobs}
-    if len(providers) == 1:
-        provider = providers.pop()
-        return f'on {provider}' if provider else 'placement unavailable'
-    return '; '.join(f'{_JOBS[job]} on {provider}' if provider else f'{_JOBS[job]} placement unavailable'
-                     for job, provider in jobs)
+    """Where a model runs: one place when all its jobs agree, otherwise each job's."""
+    places = {_PLACES.get(provider, provider) if provider else None for _job, provider in jobs}
+    if len(places) == 1:
+        place = places.pop()
+        return f'on {place}' if place else 'placement unavailable'
+    return '; '.join(f'{_JOBS[job]} on {_PLACES.get(provider, provider)}' if provider
+                     else f'{_JOBS[job]} placement unavailable' for job, provider in jobs)
+
+
+def _compute_label(snapshot, dot) -> str:
+    """The device models run on and how many are ready; -v names each model."""
+    import re
+
+    daemon = snapshot.daemon
+    mode = (daemon.execution_profile or {}).get('mode')
+    compute = mode.upper() if mode else 'unavailable'
+    if mode in _GPU_MODES and daemon.device:
+        device = re.sub(r'^GPU \d+: ', '', daemon.device).partition(' (UUID:')[0]
+        compute = f'{device} {dot} {compute}'
+    models = snapshot.models
+    if models is None:
+        return f'{compute} {dot} model status unavailable'
+    applicable = [role for role in models.roles if role['state'] != 'not-applicable']
+    # Unverified bytes still serve, as the serving posture counts them.
+    ready = sum(role['state'] in {'ready', 'unverified'} for role in applicable)
+    if ready == len(applicable):
+        return f"{compute} {dot} {term.count(ready, 'model')} ready"
+    return (f"{compute} {dot} {ready:,} of {term.count(len(applicable), 'model')} ready"
+            + (f' {dot} {models.detail}' if models.detail else ''))
 
 
 def _uptime(seconds: float) -> str:
@@ -210,8 +298,8 @@ def _uptime(seconds: float) -> str:
     return f'{hours} h {minutes} min' if minutes else f'{hours} h'
 
 
-def _agent_rows(snapshot, dot):
-    """Live sessions, the latest tool call and the last day's calls."""
+def _agent_rows(snapshot, dot, *, verbose=False):
+    """Live sessions, the latest tool call and the last day's calls; -v adds recall speed."""
     from daecore.operations.registry import MCP_ENTRYPOINT_OPERATION_TYPES
 
     daemon, usage = snapshot.daemon, snapshot.tool_usage
@@ -231,10 +319,16 @@ def _agent_rows(snapshot, dot):
     calls = (f"{term.count(recent['calls'], 'recorded MCP call')} {dot} "
              f"{recent['tools']:,} of {term.count(len(MCP_ENTRYPOINT_OPERATION_TYPES), 'tool')}")
     rows.append(('last 24 hours', calls + ('' if recent['complete_window'] else ' (partial coverage)')))
+    recall = recent.get('recall_ms')
+    if verbose and recall:
+        rows.append(('recall speed', f"median {term.format_duration_ms_with_seconds(recall['median'])} {dot} slowest "
+                                     f"{term.format_duration_ms_with_seconds(recall['slowest'])} {dot} "
+                                     f"{term.count(recall['calls'], 'recall')}"))
     return rows
 
 
-def _render_resource_details(snapshot, stream):
+def _render_details(snapshot, stream):
+    """The -v panels: this computer, each part's memory and disk use, tool use and the service."""
     daemon = snapshot.daemon
     dot = term.glyph('·', stream)
     hardware = [(row.partition(': ')[0], row.partition(': ')[2].replace('·', dot))
@@ -244,87 +338,100 @@ def _render_resource_details(snapshot, stream):
     hardware = [(name, detail.split(f' {dot} ')[0] if name == 'Memory' else detail) for name, detail in hardware]
     if not hardware:
         hardware.append(('hardware', 'not yet measured'))
-    hardware.extend([
-        ('daemon uptime', _uptime(daemon.uptime_sec) if daemon.uptime_sec is not None else 'unavailable'),
-        ('RAM', _memory_label(daemon, dot)),
-    ])
-    term.panel('Resources', hardware, stream=stream)
+    hardware.append(('running for', _uptime(daemon.uptime_sec) if daemon.uptime_sec is not None else 'not running'))
+    term.panel('System', hardware, stream=stream)
+    rows = _memory_use_rows(daemon.process_memory, dot) if daemon.process_memory is not None else []
+    if rows:
+        term.panel('Memory use', rows, stream=stream)
+        term.step('info', 'Private memory' + (', as Task Manager shows it' if sys.platform == 'win32' else ''),
+                  detail='a peak is the most held since start, shared memory included', stream=stream)
     disk = snapshot.resources.get('disk', {})
     if disk.get('categories'):
         largest_first = sorted(disk['categories'].items(), key=lambda item: -item[1])
-        total = term.format_bytes(disk['unique_file_bytes']) + ' unique file bytes'
-        term.panel('Disk use', [_total_row(f'at least {total} (incomplete)' if disk['state'] == 'partial' else total),
-                                *[(name, term.format_bytes(size)) for name, size in largest_first]], stream=stream)
-        if disk.get('allocated_bytes') is not None:
-            term.report([('info', 'file allocation', term.format_bytes(disk['allocated_bytes'])),
-                         ('info', 'shared outside measured roots', term.format_bytes(disk.get('shared_allocated_bytes')))], stream=stream)
+        term.panel('Disk use', [(name, term.format_bytes(size)) for name, size in largest_first], stream=stream)
         roots = _measured_roots(disk.get('roots') or (), snapshot.daecore_home)
         if roots:
             term.step('info', 'Measured in ' + ' and '.join(roots), detail='shared files counted once', stream=stream)
         else:
             term.step('info', 'Shared files counted once', stream=stream)
-    if disk.get('detail') or disk.get('issues'):
-        term.step('warn', 'Disk measurement incomplete', detail=disk.get('detail') or '; '.join(disk['issues']), stream=stream)
+    if disk.get('issues'):
+        term.step('warn', 'Disk measurement incomplete', detail='; '.join(disk['issues']), stream=stream)
+    elif disk.get('state') == 'unavailable' and 'Not yet' not in disk.get('detail', ''):
+        term.step('warn', 'Disk use unavailable', detail=disk.get('detail'), stream=stream)
     usage = snapshot.tool_usage
     if usage.get('state') != 'available':
         term.step('info', 'Tool use unavailable', detail=usage.get('detail'), stream=stream)
+    else:
+        lifetime = usage['all_time']
+        outcomes = {row['name']: row['calls'] for row in lifetime['by_outcome']}
+        total = f"{term.count(lifetime['calls'], 'call')} since {term.format_when(usage['started_at'])}"
+        if outcomes.get('error'):
+            total += f" {dot} {term.count(outcomes['error'], 'error')}"
+        if outcomes.get('refused'):
+            total += f" {dot} {outcomes['refused']:,} refused"
+        term.panel(f'MCP tool use {dot} all time', [_total_row(total), *[
+            (row['name'], f"{term.count(row['calls'], 'call')} {dot} "
+                          f"{term.format_duration_ms_with_seconds(row['duration_ms'] / row['calls'])} avg.")
+            for row in _busiest_first(lifetime['by_tool'])]], stream=stream)
+        from daecore.cli.client_names import client_label
+
+        term.panel('Agent apps', [(client_label(row['name']), term.count(row['calls'], 'call'))
+                                  for row in _busiest_first(lifetime['by_agent'])], stream=stream)
+        # JSON keeps the full coverage statement; the screen keeps what changes a reading.
+        term.step('info', 'Recorded MCP calls only', detail='times exclude network delivery', stream=stream)
+    term.panel('Service', [
+        ('address', f'{daemon.host}:{daemon.port}' if daemon.host and daemon.port else 'not running'),
+        ('search index', _index_label(snapshot.index)),
+        ('workspace here', _workspace_here(snapshot.workspace, dot)),
+    ], stream=stream)
+
+
+def _index_label(index) -> str:
+    if index.rebuild_deferred:
+        return 'rebuild pending'
+    if index.generation is None:
+        return 'not built yet'
+    return f'rebuilt {term.format_when(index.last_flip)}' if index.last_flip is not None else 'built'
+
+
+def _workspace_here(workspace, dot) -> str:
+    """The workspace for this folder and whether Daecore works in it, as both on/off switches decide."""
+    if workspace.name is None:
+        return 'not registered here'
+    if workspace.user_disabled or workspace.workspace_disabled:
+        state = 'disabled'
+    elif workspace.user_sentinel_state == workspace.workspace_sentinel_state == 'enabled':
+        state = 'enabled'
+    else:
+        state = 'on/off state unknown'
+    return f'{workspace.name} {dot} {state}'
+
+
+def _labeling_shown(labeling) -> bool:
+    """Only work waiting, retrying or failed needs a reader's eye."""
+    owed = labeling.get('owed') or {}
+    return labeling['state'] == 'failed' or bool(owed.get('inputs') or owed.get('retrying'))
+
+
+def _inventory_notes(section, totals: str, *, settings, stream) -> None:
+    """Beneath its block: why its totals are missing, or how old the earlier ones shown are."""
+    if section is None or not section['error']:
         return
-    recall = usage['recent'].get('recall_ms')
-    if recall:
-        term.panel('Last 24 hours', [('recall speed', (
-            f"median {term.format_duration_ms_with_seconds(recall['median'])} {dot} slowest "
-            f"{term.format_duration_ms_with_seconds(recall['slowest'])} {dot} {term.count(recall['calls'], 'recall')}"))],
-            stream=stream)
-    lifetime = usage['all_time']
-    since = term.format_when(usage['started_at'])
-    term.panel(f'MCP tool use {dot} all time', [_total_row(f"{term.count(lifetime['calls'], 'call')} since {since}"),
-        *[(row['name'], f"{term.count(row['calls'], 'call')} {dot} "
-                        f"{term.format_duration_ms_with_seconds(row['duration_ms'] / row['calls'])} avg.")
-          for row in _busiest_first(lifetime['by_tool'])]], stream=stream)
-    term.panel('Outcomes', [(row['name'], f"{row['calls']:,}") for row in _busiest_first(lifetime['by_outcome'])],
-               stream=stream)
-    from daecore.cli.client_names import client_label
-
-    term.panel('Agent apps', [(client_label(row['name']), term.count(row['calls'], 'call'))
-                              for row in _busiest_first(lifetime['by_agent'])], stream=stream)
-    # JSON keeps the full coverage statement; the screen keeps what changes a reading.
-    term.step('info', 'Recorded MCP calls only', detail='times exclude network delivery', stream=stream)
-
-
-def _inventory_notes(section, counted: str, totals: str, *, settings, verbose: bool, stream) -> None:
-    """Beneath its block: when a count was taken (-v), and why its totals are retained or missing."""
-    if section is None:
-        return
-    if verbose and section['observed_at']:
+    if section['data'] is not None and section['observed_at']:
         from daecore.time_utils import parse_time, utc_now
 
         age = max(0, int((utc_now() - parse_time(section['observed_at'])).total_seconds()))
-        term.step('info', f'{counted} counted {term.format_ago(age)}', stream=stream)
-    if section['error']:
+        headline = f'{totals} totals from {term.format_ago(age)}'
+    else:
+        headline = f'{totals} totals unavailable'
+    if section.get('interrupted'):
+        detail = 'counting took too long, run status again'
+    else:
         # The settings row already gives an invalid file's reason, with or without its path.
         reason = settings.get('error')
         shared = reason and section['error'] in {reason, reason.removeprefix(f"{settings['path']}: ")}
-        term.step('warn', f"{totals} totals {'retained from an earlier observation' if section['data'] else 'unavailable'}",
-                  detail='the settings file is invalid' if shared else section['error'], stream=stream)
-
-
-def _render_recent_work(snapshot, stream, dot):
-    # The background service runs as long as Daecore does; Serving and Resources show it.
-    work = [operation for operation in snapshot.operations.get('recent', ())
-            if _operation_name(operation['operation']) != 'serve']
-    if work:
-        term.section('Recent work', stream=stream)
-    # The record keeps the oldest first; the newest is what a reader looks for.
-    for operation in reversed(work):
-        marker = 'ok' if operation['outcome'] == 'succeeded' else 'info' if operation['outcome'] == 'running' else 'warn'
-        when = _when(operation.get('recorded_at'))
-        outcome = _outcome_label(operation['outcome']) + (f' {dot} {when}' if when else '')
-        name = _operation_name(operation['operation'])
-        if operation.get('evidence') == 'maintenance':
-            name += ' window'
-        term.step(marker, name, detail=outcome, stream=stream)
-    if snapshot.operations.get('gaps'):
-        term.step('warn', 'Some recent command records are unreadable', stream=stream)
+        detail = 'the settings file is invalid' if shared else section['error']
+    term.step('warn', headline, detail=detail, stream=stream)
 
 
 def _sync_label(snapshot, corpus, dot):
@@ -363,27 +470,20 @@ def render_status(snapshot, *, verbose=False, stream=None):
     term.header('Daecore' + (f' {dot} {snapshot.version}' if snapshot.version else ' status'),
                 snapshot.daecore_home if verbose else None, stream=stream)
     profile = daemon.execution_profile or {}
-    mode = profile.get('mode')
-    compute = mode.upper() if mode else 'unavailable'
-    if mode in {'cuda', 'vulkan'} and daemon.device:
-        import re
-
-        device = re.sub(r'^GPU \d+: ', '', daemon.device).partition(' (UUID:')[0]
-        compute = f'{device} {dot} {compute}'
     corpus = (snapshot.live_updates or {}).get('corpus') or {}
     rebuild = corpus.get('index_rebuild')
     term.panel('Installation', [
         ('state', _installation_state(snapshot).replace('·', dot)),
         ('last update', _last_outcome(snapshot, _LAST_UPDATE, never='none recorded', dot=dot)),
-        ('last checkpoint', _last_checkpoint(snapshot)),
-        ('last manual backup', _last_outcome(snapshot, _LAST_BACKUP, dot=dot,
-                                             never=f'none yet {dot} daecore memory backup <path>')),
+        ('automatic backup', _automatic_backup(snapshot)),
+        ('manual backup', _last_outcome(snapshot, _LAST_BACKUP, dot=dot,
+                                        never=f'none yet {dot} daecore memory backup <path>')),
         ('automatic sync', _sync_label(snapshot, corpus, dot)),
         *((('index rebuild', _rebuild_label(rebuild, dot)),) if isinstance(rebuild, dict) else ()),
-        ('compute', compute),
-        ('disk use', _disk_label(snapshot.resources.get('disk', {}), dot)),
+        ('compute', _compute_label(snapshot, dot)),
     ], stream=stream)
-    term.panel('Agents', _agent_rows(snapshot, dot), stream=stream)
+    term.panel('Resources', _resource_rows(snapshot, dot), stream=stream)
+    term.panel('Agents', _agent_rows(snapshot, dot, verbose=verbose), stream=stream)
     errors = snapshot.tool_usage.get('recent', {}).get('errors') if snapshot.tool_usage.get('state') == 'available' else None
     if errors:
         term.step('warn', 'Agent tool errors in the last 24 hours', detail=term.count(errors, 'failed call'), stream=stream)
@@ -394,27 +494,24 @@ def render_status(snapshot, *, verbose=False, stream=None):
         omitted = snapshot.tool_usage['recent']['errors_omitted']
         if omitted:
             term.paragraph(f"{term.count(omitted, 'more failed call')} (details omitted)", indent=4, stream=stream)
-    if snapshot.models:
+    if verbose and snapshot.models:
         labels = {'embedder': 'Embedding', 'reranker': 'Reranking', 'classifier': 'Classification'}
         rows = []
         for model in snapshot.models.roles:
-            label = labels[model['role']]
             state = 'disabled for this profile' if model['state'] == 'not-applicable' else model['state']
-            detail = f"{model.get('model_id') or 'identity unavailable'} {dot} {state}"
-            if verbose:
-                jobs = [(job, ((profile.get('roles') or {}).get(job) or {}).get('provider'))
-                        for job in _MODEL_JOBS[model['role']]]
-                detail += f' {dot} ' + _placement(jobs)
-            rows.append((label, detail))
+            jobs = [(job, ((profile.get('roles') or {}).get(job) or {}).get('provider'))
+                    for job in _MODEL_JOBS[model['role']]]
+            rows.append((labels[model['role']],
+                         f"{model.get('model_id') or 'identity unavailable'} {dot} {state} {dot} {_placement(jobs)}"))
         term.panel('Local models', rows, stream=stream)
-    if daemon.labeling is not None:
+    if daemon.labeling is not None and _labeling_shown(daemon.labeling):
         labeling = daemon.labeling
         owed = labeling.get('owed') or {}
         detail = labeling['state']
         if owed.get('inputs') is not None:
-            detail += f" {dot} {owed['inputs']} texts remaining"
+            detail += f" {dot} {term.count(owed['inputs'], 'text')} remaining"
             if owed.get('retrying'):
-                detail += f" {dot} {owed['retrying']} waiting to retry"
+                detail += f" {dot} {owed['retrying']:,} waiting to retry"
         if labeling.get('detail'):
             detail += f" {dot} {labeling['detail']}"
         term.panel('Labeling', [('background', detail)], stream=stream)
@@ -429,26 +526,10 @@ def render_status(snapshot, *, verbose=False, stream=None):
                       f"{saved['short_term']:,} short-term"),
             ('imported', f"{imported['usable']:,}{by_agent}"),
         ], stream=stream)
-        if verbose:
-            changes = counts['changes_24h']
-            term.panel('Retained storage', [
-                ('saved revisions', f"{saved['retained']:,}"),
-                ('active / dormant', f"{saved['active']:,} / {saved['dormant']:,}"),
-                ('changes in 24 hours', f"{changes['saved']:,} saved {dot} {changes['corrected']:,} corrected "
-                                        f"{dot} {changes['annotated']:,} annotated {dot} {changes['readopted']:,} readopted"),
-                ('imported revisions', f"{imported['retained']:,}"),
-                ('withheld imports', f"{imported['withheld']:,}"),
-                ('other revisions', f"{counts['retired']:,}"),
-                ('held records', f"{counts['held']:,}"),
-                ('database file', term.format_bytes(counts['bytes'])),
-                *[(provider['name'], f"{provider['usable']:,} usable {dot} {provider['retained']:,} retained")
-                  for provider in counts['providers'].values()],
-            ], stream=stream)
     elif not memory.get('error'):
         # With an error, the notes below name the same gap and its reason.
         term.step('warn', 'Memory totals unavailable', stream=stream)
-    _inventory_notes(snapshot.inventory.get('memory'), 'Memory', 'Memory', settings=snapshot.settings,
-                     verbose=verbose, stream=stream)
+    _inventory_notes(snapshot.inventory.get('memory'), 'Memory', settings=snapshot.settings, stream=stream)
     corpus = snapshot.inventory.get('corpus', {}).get('data')
     by_workspace = {row['workspace_id']: row for row in corpus['workspaces']} if corpus else {}
     rows = []
@@ -469,26 +550,12 @@ def render_status(snapshot, *, verbose=False, stream=None):
         rows.append((workspace['name'], detail))
     if rows:
         term.panel('Workspaces', rows, stream=stream)
-    _inventory_notes(snapshot.inventory.get('corpus'), 'Workspace files', 'Workspace file', settings=snapshot.settings,
-                     verbose=verbose, stream=stream)
+    _inventory_notes(snapshot.inventory.get('corpus'), 'Workspace file', settings=snapshot.settings, stream=stream)
     if verbose:
-        _render_resource_details(snapshot, stream)
-        term.panel('Serving', [
-            ('daemon', daemon.state),
-            ('runtime', snapshot.runtime.state),
-            ('scope', snapshot.workspace.user_sentinel_state.replace('_', ' ')),
-            ('bind', f'{daemon.host}:{daemon.port}' if daemon.host and daemon.port else 'unavailable'),
-            ('accelerator', daemon.accelerator or 'unknown'),
-            ('models', snapshot.models.posture if snapshot.models else 'unavailable'),
-            ('execution profile', str((daemon.execution_profile or {}).get('label') or (daemon.execution_profile or {}).get('active_profile') or 'unknown')),
-            ('index generation', str(snapshot.index.generation) if snapshot.index.generation is not None else 'not published'),
-            *((('index rebuild', 'pending'),) if snapshot.index.rebuild_deferred else ()),
-            ('workspace here', snapshot.workspace.name or 'not registered here'),
-            ('workspace scope', (snapshot.workspace.workspace_sentinel_state or 'not applicable').replace('_', ' ')),
-        ], stream=stream)
-    from daecore.resources.artifacts import render_artifacts
+        from daecore.resources.artifacts import render_retained
 
-    render_artifacts(snapshot.resources.get('artifacts', {}), verbose=verbose, stream=stream)
+        _render_details(snapshot, stream)
+        render_retained(snapshot.resources.get('artifacts', {}), stream=stream)
     if snapshot.runtime.rollback_error:
         term.step('warn', 'Rollback evidence unavailable',
                   detail=f'{snapshot.runtime.rollback_error}; model cleanup paused', stream=stream)
@@ -511,8 +578,6 @@ def render_status(snapshot, *, verbose=False, stream=None):
             term.step('info', _operation_name(active['operation']), detail='in progress', stream=stream)
         else:
             term.step('warn', 'Operation state unavailable', stream=stream)
-    if verbose:
-        _render_recent_work(snapshot, stream, dot)
     settings = snapshot.settings
     if settings.get('error'):
         # The reason opens with the file; the path gets its own line, as below.
@@ -545,7 +610,7 @@ def render_status(snapshot, *, verbose=False, stream=None):
         if others:
             term.step('warn', 'Needs attention', detail='; '.join(
                 _DEGRADATION.get(item, item.replace('_', ' ')) for item in others), stream=stream)
-        if others or _incomplete(snapshot):
+        if others or not _only_interrupted(snapshot):
             term.fix_hint('daecore doctor', stream=stream)
     summary = ('workspace total unavailable' if 'workspace_registry_unreadable' in snapshot.degradation
                else term.count(len(snapshot.workspaces), 'workspace'))
@@ -566,10 +631,11 @@ def cmd_status(args):
     )
     if not ok or snapshot is None:
         return exit_codes.FAILED
+    verbose = bool(getattr(args, 'verbose', False))
     if as_json:
-        machine.emit_document(_shown(_payload(snapshot)))
+        machine.emit_document(_shown(_payload(snapshot, verbose=verbose)))
     else:
-        render_status(snapshot, verbose=bool(getattr(args, 'verbose', False)))
+        render_status(snapshot, verbose=verbose)
     return exit_codes.PARTIAL if _incomplete(snapshot) else exit_codes.OK
 
 
@@ -597,6 +663,7 @@ def _watch(args):
     from daecore.time_utils import utc_now
 
     json_mode = bool(getattr(args, 'json', False))
+    verbose = bool(getattr(args, 'verbose', False))
     terminal = not json_mode and sys.stdout.isatty()
     previous = None
     feed = observations()
@@ -605,7 +672,7 @@ def _watch(args):
             for snapshot in feed:
                 payload = ({'schema_version': STATUS_SCHEMA_VERSION, 'ok': False, 'error': str(snapshot),
                             'observed_at': utc_now().isoformat()}
-                           if isinstance(snapshot, Exception) else _payload(snapshot))
+                           if isinstance(snapshot, Exception) else _payload(snapshot, verbose=verbose))
                 compared = comparison_value(payload)
                 changed = compared != previous
                 if not terminal and not changed:
@@ -620,7 +687,7 @@ def _watch(args):
                 if isinstance(snapshot, Exception):
                     term.step('warn', 'Status unavailable', detail=str(snapshot), stream=stream)
                 else:
-                    render_status(snapshot, verbose=bool(getattr(args, 'verbose', False)), stream=stream)
+                    render_status(snapshot, verbose=verbose, stream=stream)
                 if terminal:
                     redraw(stream.getvalue(), changed=changed)
     except KeyboardInterrupt:

@@ -133,11 +133,9 @@ def test_saved_database_evidence_is_strict_and_never_repaired_on_read(tmp_path, 
     assert path.read_bytes() == body
 
 
-def test_unknown_database_allocation_is_never_rendered_as_zero(tmp_path):
-    import io
-
+def test_unknown_database_allocation_is_never_recorded_as_zero(tmp_path):
     from daecore.artifact_observation import ArtifactSize, DatabaseObservation
-    from daecore.resources.artifacts import build_observation, render_artifacts
+    from daecore.resources.artifacts import build_observation
     from daecore.sqlite_space import PageUsage
 
     item = ArtifactObservation(
@@ -146,7 +144,6 @@ def test_unknown_database_allocation_is_never_rendered_as_zero(tmp_path):
         database=DatabaseObservation(PageUsage(4096, 10, 2, 0), 'reuse-only', 'retained',
                                      main=ArtifactSize(logical=40960, unique=40960)),
     )
-    output = io.StringIO()
-    render_artifacts(build_observation((item,), budget=ObservationBudget()), verbose=True, stream=output)
-    assert '40 KiB file bytes; allocation unknown' in output.getvalue()
-    assert '0 B allocated' not in output.getvalue()
+    # status --json -v carries this record; an unmeasured allocation stays unknown, not zero.
+    main = build_observation((item,), budget=ObservationBudget())['items'][0]['database']['main']
+    assert main['logical'] == 40960 and main['allocated'] is None

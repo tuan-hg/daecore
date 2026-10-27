@@ -47,3 +47,11 @@ def test_both_live_queue_ages_are_ignored_but_real_changes_remain_visible():
     assert comparison_value(first) == comparison_value(later)
     later['live_updates']['native_memory']['queue_depth'] = 2
     assert comparison_value(first) != comparison_value(later)
+
+
+def test_memory_use_that_moves_on_every_reading_is_not_a_new_state():
+    def reading(private, state='running'):
+        return {'daemon': {'state': state, 'process_memory': {'service': {'processes': 1, 'private_bytes': private}}}}
+
+    assert comparison_value(reading(400 << 20)) == comparison_value(reading(401 << 20))
+    assert comparison_value(reading(400 << 20)) != comparison_value(reading(400 << 20, 'stopped'))
