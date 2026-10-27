@@ -1244,7 +1244,7 @@ def revert_correction(
     from contextlib import ExitStack
 
     from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
-    from daecore.memory.canonical.errors import CancellationRecoveryPending
+    from daecore.memory.canonical.errors import CancellationRecoveryPending, MemoryWriteTimeError
     from daecore.memory.canonical.retry_outcomes import current_invocation
     from daecore.memory.correction_dependencies import decode_dependencies
     from daecore.memory.publication import exclusive_publication
@@ -1283,6 +1283,10 @@ def revert_correction(
             def prepare():
                 nonlocal sealed
                 occurrence = _read_correction(store, correction_id)
+                header = occurrence.header
+                if at < header.created_at:
+                    # A clock behind the correction is the operator's to fix, as for any other write.
+                    raise MemoryWriteTimeError.precedes(header.record_id, at, header.created_at)
                 _refuse_undo_dependencies(store, correction_id, occurrence.targets[0])
                 prior = (decode_dependencies(occurrence.header.metadata['operation']['incoming_before'])
                          if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED else ())

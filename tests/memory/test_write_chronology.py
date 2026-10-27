@@ -20,13 +20,6 @@ EARLY = datetime(2026, 1, 1, tzinfo=UTC)
 LATE = EARLY + timedelta(seconds=1)
 
 
-@pytest.fixture
-def store(tmp_path):
-    value = MemoryStore(store_config(tmp_path), encryption_key=b't' * 32)
-    yield value
-    value.close()
-
-
 def test_independent_backdated_write_is_allowed_but_annotating_future_state_is_not(store):
     latest = store.remember('Created under the later clock.', now=LATE).record
     independent = store.remember('Independent earlier-clock write.', now=EARLY).record
@@ -78,7 +71,7 @@ def test_revert_cannot_rewrite_a_period_from_before_its_correction(store):
     )
     before = store.get(target.id).to_dict(), len(store.list_events())
     with pytest.raises(ValueError, match='clock'):
-        revert_correction(store, correction['correction_id'], reason='Undo.', now=EARLY)
+        revert_correction(store, correction['correction_id'], now=EARLY)
     assert (store.get(target.id).to_dict(), len(store.list_events())) == before
 
 
@@ -187,7 +180,7 @@ def test_concurrent_exact_winner_ignores_the_unused_suggested_candidate_clock(st
     from contextlib import closing
 
     candidate = store.remember('The probe candidate has a later clock.', now=LATE).record
-    with closing(MemoryStore(store_config(tmp_path), encryption_key=b't' * 32)) as concurrent:
+    with closing(MemoryStore(store_config(tmp_path))) as concurrent:
         def probe(content):
             # The exact record appears after the optimistic lookup but before
             # admission. It alone owns the ensuing reaffirmation.
