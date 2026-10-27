@@ -384,7 +384,7 @@ def collect_roots(catalog: SharedObjects, key: bytes, *, limit: int = _ROOT_WIND
     return RootCollection(retired, removed, checked, roots_removed, tuple(failures), tuple(deferred))
 
 
-def _rotation_start(count: int) -> int:
+def rotation_start(count: int) -> int:
     """The catalog a pass starts with; it advances every five minutes."""
     return int(time.time() // 300) % count
 
@@ -414,7 +414,7 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
     # catalog rotates with each five-minute pass, so a slow catalog cannot
     # starve the catalogs after it.
     if catalogs:
-        start = _rotation_start(len(catalogs))
+        start = rotation_start(len(catalogs))
         catalogs = catalogs[start:] + catalogs[:start]
     for position, path in enumerate(catalogs):
         now = time.monotonic()

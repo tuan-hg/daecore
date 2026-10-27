@@ -676,7 +676,7 @@ def test_a_slow_catalog_cannot_starve_the_catalogs_after_it(tmp_path, monkeypatc
 
     monkeypatch.setattr(index_key, 'key_for_open', lambda **_: KEY)
     monkeypatch.setattr(pointer, 'catalog_paths', lambda _base: iter(catalogs))
-    monkeypatch.setattr(shared_generations, '_rotation_start', lambda count: rotation % count)
+    monkeypatch.setattr(shared_generations, 'rotation_start', lambda count: rotation % count)
     monkeypatch.setattr(shared_generations, 'remove_empty_catalog', first_spends_its_whole_share)
 
     outcomes = list(shared_generations.collect_shared_storage(tmp_path / 'index.db', seconds=0.3))
