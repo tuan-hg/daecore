@@ -123,10 +123,11 @@ Workspaces = Annotated[
 ]
 
 Model = Annotated[str | None, Field(description=(
-    'Required: the exact ID of the model making this change. Check current-request or session model '
-    'metadata first; pass null only when that evidence is missing or ambiguous, never a guess from the '
-    'host name, a default setting or another agent. A supported host may attach call-bound model '
-    'evidence; both are kept as provenance, never treated as verified identity.'
+    'Required: the model making this change, as your request, session or instructions name it. A '
+    'display name such as "Claude Opus 5.5" counts; case, spaces, dots and dashes do not matter. Pass '
+    'null only when nothing names it, never a guess from the host name, a default setting or another '
+    'agent. A supported host may attach call-bound model evidence; both are kept as provenance, never '
+    'treated as verified identity.'
 ))]
 
 MemoryRevision = Annotated[str, Field(description=(

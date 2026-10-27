@@ -368,7 +368,8 @@ def test_host_evidence_cannot_repair_an_invalid_required_declaration(tools):
 
 
 def test_model_spellings_meet_in_filters_and_groups_but_stay_as_declared(tools):
-    spellings = ('Claude Opus 5.5', 'claude-opus-5.5', 'claude_opus 5.5')
+    # A display name from an agent's instructions and the API's dashed ID are one model.
+    spellings = ('Claude Opus 5.5', 'claude-opus-5.5', 'claude_opus 5.5', 'claude-opus-5-5')
     for index, model in enumerate((*spellings, 'gpt-6.1-sol')):
         packet = _packet(tools['remember'].fn(content=f'Settled decision number {index} for the queue.',
                                               model=model, ctx=_codex_ctx()))
@@ -381,4 +382,4 @@ def test_model_spellings_meet_in_filters_and_groups_but_stay_as_declared(tools):
     buckets = {bucket['key']['creator_model']: bucket['records'] for bucket in stats['groups']['buckets']}
     # One model in several spellings is one group, shown in its first-sorting
     # spelling when no spelling is the most frequent.
-    assert buckets == {'Claude Opus 5.5': 3, 'gpt-6.1-sol': 1}
+    assert buckets == {'Claude Opus 5.5': 4, 'gpt-6.1-sol': 1}

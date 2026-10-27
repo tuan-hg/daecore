@@ -8,10 +8,11 @@ MODEL_ATTRIBUTION_KEY = 'model_attribution'
 MODEL_NAME_MAX = 200
 
 # Filters and groups compare models by this key: ASCII case and the separators
-# `-`, `_` and space are ignored, so one model declared in several spellings
-# meets itself. Stored values keep the spelling they were declared with.
+# `-`, `_`, `.` and space are ignored, so one model declared in several
+# spellings, such as "Claude Opus 5.5" and "claude-opus-5-5", meets itself.
+# Stored values keep the spelling they were declared with.
 _MODEL_KEY_TABLE = str.maketrans(
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz', '-_ ',
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz', '-_. ',
 )
 
 
@@ -21,7 +22,7 @@ def model_key(value: str) -> str:
 
 def model_key_sql(expression: str) -> str:
     """The same key in SQL; SQLite's ``lower`` folds ASCII case only, as ``model_key`` does."""
-    return f"lower(replace(replace(replace({expression}, '-', ''), '_', ''), ' ', ''))"
+    return f"lower(replace(replace(replace(replace({expression}, '-', ''), '_', ''), '.', ''), ' ', ''))"
 
 
 def model_name(value: object) -> str | None:

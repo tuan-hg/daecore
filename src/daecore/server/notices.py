@@ -10,7 +10,7 @@ _MESSAGES = {
     'authoring_model_evidence_unavailable': (
         'Host model evidence could not be matched to this call. The supplied model declaration was retained.'
     ),
-    'authoring_model_unknown': 'Model unknown; pass the exact model ID when you know it.',
+    'authoring_model_unknown': 'Model unknown; pass its name as your instructions give it, such as "Claude Opus 5.5".',
     'projection_wakeup_deferred': 'Saved durably; search publication will resume on the next background retry.',
     'similar_memory_probe_unavailable': 'Saved without the similarity check; an existing memory may express the same claim.',
     'corpus_index_unavailable': 'No verified retrieval index could be read; coverage from the affected channels is unavailable.',
