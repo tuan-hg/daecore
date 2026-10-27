@@ -490,7 +490,8 @@ def _capture_preimage(config, request, directory, state, fence, *, next_phase) -
         shutil.rmtree(directory / "preimage")
     from daecore.storage.index.snapshots import protect_snapshot_move
 
-    with protect_snapshot_move(staging, directory / "preimage"):
+    index_items = _FAMILY.load_manifest_header(staging, journal_id=request['id'])['index']
+    with protect_snapshot_move(staging, directory / "preimage", items=index_items):
         staging.rename(directory / "preimage")
     with measure_update_step('preimage_digest', update_id=request['id']):
         preimage_sha256 = _FAMILY.snapshot_sha256(directory / "preimage")

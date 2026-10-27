@@ -96,7 +96,7 @@ def retention_schema_faults(conn) -> list[str]:
     return faults
 
 
-def _require_current_references(conn) -> None:
+def require_current_references(conn) -> None:
     """Recovery and reclamation must not guess an unsupported reference layout."""
     for table, name in (('search_atoms', 'text_sha256'), ('chunk_parents', 'content_ref'),
                         ('documents', 'text_sha256'), ('documents', 'record_units_ref')):
@@ -111,7 +111,7 @@ def unreferenced_payloads(conn, keys: list[bytes]) -> set[bytes]:
         return set()
     if len(keys) > BATCH_ROWS:
         raise ValueError('payload inspection requires a bounded batch')
-    _require_current_references(conn)
+    require_current_references(conn)
     values = ','.join('(?)' for _ in keys)
     rows = conn.execute(
         f'WITH requested(reference) AS (VALUES {values}) SELECT reference FROM requested r '
@@ -374,7 +374,7 @@ def reference_batches(conn):
     the catalog's indexed insertion deduplicates them without a corpus-sized
     Python set or SQL temporary sort.
     """
-    _require_current_references(conn)
+    require_current_references(conn)
     tables = (
         ('search_atoms', 'text_sha256_bytes', False),
         ('chunk_parents', 'content_ref_bytes', False),

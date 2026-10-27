@@ -13,23 +13,26 @@ from daecore.storage.index.connections import open_db_readonly, snapshot_index_c
 
 
 @contextmanager
-def protect_snapshot_move(source: Path, target: Path):
+def protect_snapshot_move(source: Path, target: Path, *, items: list[dict]):
     """Protect rollback descriptors before sealing their containing folder.
 
     Sibling folders preserve the descriptors' relative catalog locations.
-    Catalog ownership must name the final files before the rename can land.
+    Catalog ownership must name the final metadata files before the rename can
+    land. Opaque file copies keep their exact bytes and original bindings; the
+    caller's offline fence retains the original payloads until recovery ends.
     """
     from daecore.storage.index.shared_generations import protect_index_move
 
     if source.parent.resolve() != target.parent.resolve():
         raise ValueError('snapshot sealing requires sibling directories')
     with ExitStack() as lifetime:
-        for section in ('index', 'index-generations'):
-            directory = source / section
-            if file_probe.path_is_dir(directory):
-                for path in directory.iterdir():
-                    if not path.name.endswith(('-wal', '-shm')):
-                        lifetime.enter_context(protect_index_move(path, target / section / path.name))
+        for item in items:
+            name = item['name']
+            if (not name or name in {'.', '..'} or '/' in name or '\\' in name
+                    or Path(name).name != name or item['format'] not in {'metadata', 'file'}):
+                raise ValueError('invalid index snapshot member')
+            if item['existed'] and item['format'] == 'metadata':
+                lifetime.enter_context(protect_index_move(source / 'index' / name, target / 'index' / name))
         yield
 
 
@@ -37,14 +40,15 @@ def snapshot_family(source: Path, directory: Path) -> list[dict]:
     from daecore.storage.database import EncryptedDbUnavailable
     from daecore.storage.index.errors import SchemaMismatchError
     from daecore.storage.index.key import IndexKeyUnavailable, PlaintextIndexAfterEncryptionError
+    from daecore.storage.index.payloads import require_current_references
 
     source = Path(source)
     present = file_probe.path_is_file(source)
     metadata = present
     if present:
         try:
-            with closing(open_db_readonly(source, allow_wal=True)):
-                pass
+            with closing(open_db_readonly(source, allow_wal=True)) as conn:
+                require_current_references(conn)
         except (EncryptedDbUnavailable, IndexKeyUnavailable, PlaintextIndexAfterEncryptionError, SchemaMismatchError):
             # Canonical restore must also recover from an unreadable derived
             # index. Preserve those opaque bytes; do not pretend they are a

@@ -42,8 +42,12 @@ def test_snapshot_and_reclamation_preserve_every_current_reference(tmp_path, mon
                     ddl += f', {name} TEXT GENERATED ALWAYS AS (lower(hex({stored}))) VIRTUAL'
                 conn.execute(f'CREATE TABLE {table} ({ddl})')
                 conn.execute(f'INSERT INTO {table} ({stored}) VALUES (?)', (key.hex() if hexadecimal else key,))
-            conn.execute('CREATE TABLE documents(text_sha256_bytes BLOB)')
-            conn.execute('INSERT INTO documents VALUES(NULL)')
+            conn.execute('CREATE TABLE documents(text_sha256_bytes BLOB, record_units_ref_bytes BLOB)')
+            record_units = owner.stage(b'retained record units')
+            owner.flush()
+            keys.append(record_units)
+            bodies.append(b'retained record units')
+            conn.execute('INSERT INTO documents VALUES(NULL, ?)', (record_units,))
             conn.execute('CREATE TABLE payload_withdrawals (reference TEXT PRIMARY KEY)')
             conn.commit()
             assert {key for batch in reference_batches(conn) for key in batch} == set(keys)
@@ -81,3 +85,37 @@ def test_recovery_refuses_retired_descriptor_layouts(layout):
             list(reference_batches(conn))
         with pytest.raises(errors.SchemaMismatchError, match='current'):
             unreferenced_payloads(conn, [b'x' * 32])
+
+
+def test_older_index_is_preserved_through_snapshot_sealing_and_rollback(tmp_path, monkeypatch):
+    from daecore.storage.index.snapshots import (
+        protect_snapshot_move,
+        restore_families,
+        snapshot_family,
+    )
+
+    source = tmp_path / 'index.db'
+    monkeypatch.setattr(index_key, 'key_for_open', lambda **_: KEY)
+    with closing(open_encrypted_db(source, KEY, durability='full')) as conn:
+        with IndexPayloads(conn, source, KEY, initialize=True) as owner:
+            reference = owner.stage(b'original indexed evidence')
+            owner.flush()
+            conn.execute('CREATE TABLE search_atoms(text_sha256_bytes BLOB)')
+            conn.execute('INSERT INTO search_atoms VALUES(?)', (reference,))
+            conn.execute('CREATE TABLE chunk_parents(content_ref_bytes BLOB)')
+            # The predecessor has document text, but no record-unit references.
+            conn.execute('CREATE TABLE documents(text_sha256_bytes BLOB)')
+            conn.commit()
+    before = source.read_bytes()
+    staging, sealed = tmp_path / '.preimage-stage', tmp_path / 'preimage'
+    items = snapshot_family(source, staging / 'index')
+    assert all(item['format'] == 'file' for item in items)
+    assert (staging / 'index' / source.name).read_bytes() == before
+    with protect_snapshot_move(staging, sealed, items=items):
+        staging.rename(sealed)
+    assert (sealed / 'index' / source.name).read_bytes() == before
+    source.write_bytes(b'failed replacement')
+    restore_families(items, sealed / 'index')
+    assert source.read_bytes() == before
+    with closing(connections.open_db_readonly(source, encryption_key=KEY, allow_wal=True)) as restored:
+        assert restored.payloads.read([reference]) == [b'original indexed evidence']

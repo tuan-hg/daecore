@@ -570,8 +570,8 @@ def test_sealed_update_snapshot_keeps_its_payloads_after_source_retirement(gener
     path, catalog_path, _ = generation
     staging = path.parent / 'recovery' / '.preimage-stage'
     final = staging.with_name('preimage')
-    snapshot_family(path, staging / 'index')
-    with protect_snapshot_move(staging, final):
+    items = snapshot_family(path, staging / 'index')
+    with protect_snapshot_move(staging, final, items=items):
         staging.rename(final)
     path.unlink()
     with SharedObjects(catalog_path, KEY) as catalog:

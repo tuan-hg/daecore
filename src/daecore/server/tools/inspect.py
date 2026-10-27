@@ -69,23 +69,26 @@ def inspect(
     ))] = 'current',
     ctx: Context | None = None,
 ) -> InspectionPacket:
-    """Read an exact returned id for full evidence, correction details or revision tokens.
+    """Read exact evidence and state by id.
 
-    Memory shows its body, origin, dates, roles, citations and active notes.
-    Copy `memory_revision` into edits; notes also carry `annotation_event_id`
-    and `annotation_revision`, citations their `citations_revision`. Owned memory
-    adds tier and attention. `current` describes retained state, not truth.
+    A retained memory returns its full body even when superseded; no include
+    or cursor needed. It shows origin, dates, roles, citations and active notes.
+    Copy `memory_revision` into edits; notes also use
+    `annotation_event_id` and `annotation_revision`, citations use
+    `citations_revision`. Owned memory adds tier and attention.
+    `current` describes retained state, not truth.
     `correction` separates immediate `replaced_by` from resolved `current_id`;
-    reasons and dates identify exact events. `support` names known citation
+    reasons and dates identify events. `support` names known citation
     problems and their repair route, or says the lookup was unavailable.
 
-    Short correction/source context may appear automatically when it fits.
-    `more` names remaining sections for `include`. Bodies page by id, up to 32
-    whole related bodies and a 24,000-byte target for bodies plus continuation;
-    an oversized body comes alone. Concurrent additions may need a restart.
+    Correction/source context may appear automatically when it fits.
+    `more` lists omitted sections. include=["bodies"] expands related records,
+    also directly inspectable by id. These page
+    up to 32 whole bodies toward 24,000 bytes including continuation;
+    an oversized body comes alone. Additions may require a restart.
     Events, lineage and bodies share one continuation; keep include unchanged
     until it is absent. Lineage pages include merge branches; changed relationships
-    refuse continuation. Imported content history belongs to its provider.
+    refuse continuation. Imported history is source-owned.
 
     A `corp_` shows its indexed text and source dates. A `doc_` pages the indexed
     file or heading subtree within 24,000 bytes: concatenate content in
@@ -93,15 +96,15 @@ def inspect(
     fragment. Changed text refuses the cursor. Records files have no document
     text: inspect their passages instead.
 
-    Sources are indexed snapshots. Archived sources say archived: true.
-    Dates, hashes and roles establish neither currency nor truth;
-    unknown facts stay absent or null. Check live sources when currency matters.
+    Sources are snapshots; check live files when currency matters.
+    Archived sources say archived: true. Dates, hashes and roles establish
+    neither currency nor truth; unknown facts stay absent or null.
 
     With links: true, instead page through up to 32 connections with citation
     status and unavailable-target reasons; citations name their body or note
     owner. history=true admits retired roots and archived sources for this view.
     explore_link follows the connections.
-    stale_id means obtain a current id; similar content is never substituted.
+    Missing or removed ids refuse; similar content is never substituted.
     No lifecycle credit or model.
     """
 

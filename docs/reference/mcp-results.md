@@ -56,10 +56,13 @@ saved text or edit tokens.
 
 `more` lists available sections that were omitted; it is not a set of object-key
 counts. Follow it with the tool's `include` parameter. `include: []` makes no
-explicit expansion request, but still permits useful automatic detail. Hashes,
-raw scores, delivery logs and old memory bodies require an explicit request,
-even in a small reply. A known empty source neighborhood adds no context block;
-a failed lookup is reported as unknown.
+explicit expansion request, but still permits useful automatic detail. Diagnostic
+hashes, raw scores and delivery logs require their `include` sections even in a
+small reply. Inspecting any retained memory directly returns its own full body,
+including superseded wording, without `include` or a continuation.
+`include=["bodies"]` only adds other related records to that inspection; those
+records can also be inspected directly by their own IDs. A known empty source
+neighborhood adds no context block; a failed lookup is reported as unknown.
 
 ## Follow corrections without treating old wording as current
 
