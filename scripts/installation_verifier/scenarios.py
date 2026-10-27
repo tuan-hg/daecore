@@ -7,6 +7,7 @@ import os
 import re
 import time
 import tomllib
+from datetime import datetime
 from pathlib import Path
 
 from installation_verifier import equivalence, runner, sandbox, storage_rehearsal
@@ -639,6 +640,54 @@ def _wait_for_daemon_readiness(
         time.sleep(0.25)
 
 
+_STARTUP_PASS_EVENT = 'daecore.background.daemon_scheduler'
+
+
+def _wait_for_startup_maintenance(drive: runner.Runner, *, timeout: float = 60.0) -> dict:
+    """Wait for a resident daemon to finish its startup maintenance pass.
+
+    An installed predecessor proves the daemon's identity with a one-second
+    health read before restarting it, which a daemon still running that pass
+    can miss. An operator restarts a settled daemon, so this waits for
+    readiness and then for the pass, sharing one ``timeout``. A daemon with
+    nothing due logs no pass, so the wait is bounded and its evidence names
+    what ended it.
+    """
+    started = time.monotonic()
+    deadline = started + timeout
+    status, ready, _readiness = _wait_for_daemon_readiness(drive, require_resident=True, timeout=timeout)
+    try:
+        since = datetime.fromisoformat(json.loads(status.stdout)['daemon']['started_at'])
+    except (ValueError, KeyError, TypeError):
+        since = None
+    completed = False
+    while ready and since is not None and time.monotonic() < deadline:
+        completed = _startup_pass_completed(drive.box.home / 'daemon_events.jsonl', since=since)
+        if completed:
+            break
+        time.sleep(0.5)
+    return {'ready': ready, 'startup_pass_completed': completed,
+            'waited_ms': round((time.monotonic() - started) * 1000, 1)}
+
+
+def _startup_pass_completed(events: Path, *, since: datetime) -> bool:
+    """Whether the daemon event log records a completed scheduler pass at or after ``since``."""
+    try:
+        lines = events.read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            event = json.loads(line)
+            if (event.get('kind') == 'operation.completed'
+                    and event.get('operation_type') == _STARTUP_PASS_EVENT
+                    and datetime.fromisoformat(event['timestamp']) >= since):
+                return True
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return False
+
+
 def _bank_recall_cold(drive, *, exact: bool, payload: dict | None) -> dict:
     """Record the cold recall: the probe's first tools/call through the real relay.
 
@@ -1020,6 +1069,7 @@ def _seed_update_baseline(
     # staging, daemon replacement, and relay continuity are exercised instead
     # of bypassed with --no-restart. The daemon must run from the managed
     # runtime, as the operator's does.
+    settled = _wait_for_startup_maintenance(drive)
     restarted = drive.run('restart', timeout=900)
     port_bound = _port_settles(drive.box.port, expected=True)
     status, ready, readiness = _wait_for_daemon_readiness(
@@ -1041,6 +1091,7 @@ def _seed_update_baseline(
             else 'the isolated predecessor was not resident and ready before update'
         ),
         data={
+            'settled_before_restart': settled,
             'restart': restarted.receipt_evidence(),
             'status': readiness,
             'port_bound': port_bound,

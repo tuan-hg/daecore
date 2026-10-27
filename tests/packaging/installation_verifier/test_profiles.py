@@ -223,6 +223,77 @@ def test_daemon_readiness_polls_status_until_recall_is_ready(monkeypatch) -> Non
     assert evidence["recall_ready"] is True
 
 
+def _settling_drive(home: Path):
+    status = json.dumps({"daemon": {
+        "state": "running", "recall_ready": True, "runtime_fingerprint": "a" * 32,
+        "attachments": {"keep_running": True}, "started_at": "2026-10-27T16:09:19-05:00",
+    }})
+
+    class Drive:
+        box = SimpleNamespace(home=home)
+
+        def run(self, *args, **_kwargs):
+            return runner.Outcome(command=("daecore", *args), returncode=0, stdout=status, stderr="", duration_ms=1.0)
+
+    return Drive()
+
+
+def _scheduler_pass(timestamp: str) -> str:
+    return json.dumps({"timestamp": timestamp, "kind": "operation.completed",
+                       "operation_type": "daecore.background.daemon_scheduler"})
+
+
+def test_restart_waits_for_the_predecessor_to_finish_its_startup_pass(monkeypatch, tmp_path) -> None:
+    events = tmp_path / "daemon_events.jsonl"
+    polls = []
+
+    def sleep(_seconds):
+        polls.append(1)
+        if len(polls) == 2:
+            # A pass logged before this daemon started does not count.
+            events.write_text("\n".join([_scheduler_pass("2026-10-27T21:09:10+00:00"),
+                                         _scheduler_pass("2026-10-27T21:09:28+00:00")]), encoding="utf-8")
+
+    monkeypatch.setattr(scenarios.time, "sleep", sleep)
+
+    evidence = scenarios._wait_for_startup_maintenance(_settling_drive(tmp_path), timeout=30.0)
+
+    assert evidence["ready"] is True and evidence["startup_pass_completed"] is True
+    assert len(polls) == 2
+
+
+def test_a_daemon_with_no_startup_pass_is_waited_for_only_until_the_bound(monkeypatch, tmp_path) -> None:
+    (tmp_path / "daemon_events.jsonl").write_text(_scheduler_pass("2026-10-27T21:09:10+00:00"), encoding="utf-8")
+    monkeypatch.setattr(scenarios.time, "sleep", lambda _seconds: None)
+
+    evidence = scenarios._wait_for_startup_maintenance(_settling_drive(tmp_path), timeout=0.05)
+
+    assert evidence["ready"] is True and evidence["startup_pass_completed"] is False
+
+
+def test_readiness_and_the_startup_pass_share_one_bound(monkeypatch, tmp_path) -> None:
+    now = [0.0]
+
+    def spend(seconds):
+        now[0] += seconds
+
+    monkeypatch.setattr(scenarios, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=spend))
+    drive = _settling_drive(tmp_path)
+    status = drive.run
+
+    def slow_status(*args, **kwargs):
+        spend(30.0)  # a status read slowed by a busy host
+        return status(*args, **kwargs)
+
+    drive.run = slow_status
+
+    evidence = scenarios._wait_for_startup_maintenance(drive, timeout=60.0)
+
+    assert evidence["ready"] is True and evidence["startup_pass_completed"] is False
+    # The last poll pause may end just past the bound.
+    assert evidence["waited_ms"] <= 60_500
+
+
 def test_mcp_failure_preserves_a_started_but_incomplete_first_call() -> None:
     progress = mcp_probe._initial_result('recall')
     progress['initialized'] = True
