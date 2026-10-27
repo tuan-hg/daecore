@@ -173,6 +173,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
         write_document(conn, IndexedDocument(
             workspace_id='ws-test', source_path='data/records.jsonl', corpus_state='live',
             input_sha256=hashlib.sha256(records_bytes).hexdigest(), outline=None,
+            record_units=('{"id": 1}',),
         ))
         conn.commit()
     with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):

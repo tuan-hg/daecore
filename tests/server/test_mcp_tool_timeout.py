@@ -23,6 +23,7 @@ from daecore.server.tool_codes import (
     MCP_TOOL_TIMEOUT_ERROR_CODE,
     MCP_TOOL_TIMEOUT_HARD_EXIT_CODE,
 )
+from tests._helpers.search_membership import memory_store_stub
 
 
 def _events(tmp_path):
@@ -744,7 +745,8 @@ def test_guard_rechecks_active_filesystems_on_every_tool_operation(
 
     monkeypatch.setattr(serving_context(), 'config', lambda: config)
     monkeypatch.setattr('daecore.paths.home', lambda: system_home)
-    monkeypatch.setattr('daecore.memory.forget.forget_watermark', lambda _config: False)
+    monkeypatch.setattr('daecore.memory.forget.forget_watermark', lambda _config, **_kwargs: False)
+    monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
 
     def guard(checked):
         probes.append(checked)

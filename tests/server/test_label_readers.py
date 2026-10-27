@@ -11,7 +11,11 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.classifier_inputs import input_digest
-from daecore.memory.evidence_inspection import classification_state, inspect_evidence
+from daecore.memory.evidence_inspection import (
+    INSPECTION_SCHEMA_VERSION,
+    classification_state,
+    inspect_evidence,
+)
 from daecore.memory.filtering import FilterError, compile_filters, label_filter_sql
 from daecore.retrieval.context_composer import compose_context_bundle
 from daecore.retrieval.presentation import attach_label, evidence_roles
@@ -24,6 +28,7 @@ from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.labels import CONTRACT, OLD_CONTRACT, label
 from tests._helpers.memory_revisions import observation_fixture
 from tests._helpers.records import make_record
+from tests._helpers.search_membership import StoreReaderStub
 
 
 def policy():
@@ -104,7 +109,7 @@ def rows(monkeypatch, tmp_path):
     store_path = tmp_path / 'store.enc'
     store_path.touch()
 
-    class Reader:
+    class Reader(StoreReaderStub):
         def __init__(self):
             self.store_path = store_path
 
@@ -298,7 +303,7 @@ def test_corpus_inspection_reads_labels_without_reading_a_memory_record(rows, re
     for index in (0, 1):
         payload = inspect_evidence(rows.passages[index], index_conn=rows.conn, store=store, classifier_installed=True)
         occurrence = payload['occurrence']
-        assert payload['schema_version'] == 11
+        assert payload['schema_version'] == INSPECTION_SCHEMA_VERSION
         assert occurrence['content'] == rows.records[index].content
         assert occurrence['content_types'] == (['decision'] if readable and index == 0 else None)
         assert occurrence['classification'] == (('complete' if index == 0 else 'pending') if readable else None)

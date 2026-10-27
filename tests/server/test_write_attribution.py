@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
+from daecore.evidence_identity import UnknownEvidenceReference
 from daecore.memory.records.contracts import memory_id
 from daecore.server.attribution import (
     InvalidModelDeclaration,
@@ -219,7 +220,9 @@ def test_merge_and_revert_keep_their_own_attribution_on_every_target(tools) -> N
         event = _events(store, record_id, 'correction_reverted')[-1]
         assert event.metadata['client'] is None and event.metadata['model'] == 'reviewer'
         assert store.get(stored(store, record_id)).metadata['authors'][-1]['model'] == 'reviewer'
-    assert store.get(stored(store, merged['id'])).metadata['authors'][-1]['model'] == 'reviewer'
+    # The replacement the merge created is removed; only its targets carry the undo's author.
+    with pytest.raises(UnknownEvidenceReference):
+        stored(store, merged['id'])
 
 
 EPISODE = '7f8c2f0e-6a6b-4c5e-9d3f-2b7a1c9e4d10'

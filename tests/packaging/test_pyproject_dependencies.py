@@ -137,27 +137,28 @@ def test_release_wheel_artifacts_cover_setup_and_launcher() -> None:
     assert not any('/ui/' in artifact for artifact in artifacts)
 
 
-# The real pyproject runs the relay freshness hook, so a build needs the generator and the relay's sources.
-RELAY_BUILD_INPUTS = (
-    'scripts/relay_build_hook.py', 'scripts/relay_bundle.py', 'src/_daecore_entry.py',
-    'src/daecore/_error_mode.py', 'src/daecore/file_probe.py', 'src/daecore/relay.py',
-    *(f'src/daecore/relay_support/{name}.py'
-      for name in ('__init__', 'environment', 'diagnostics', 'protocol', 'custody', 'identity', 'startup', 'transport')),
-)
+def _copy_relay_build_inputs(root: Path, bundle) -> set[str]:
+    """Copy the relay generator and every source it names, with their exact bytes.
 
-
-def _copy_relay_build_inputs(root: Path) -> set[str]:
-    """Copy the exact bytes; the generator refuses the carriage returns text mode would add."""
-    for name in RELAY_BUILD_INPUTS:
+    The real pyproject runs the relay freshness hook, so a build needs all of
+    them; the generator refuses the carriage returns text mode would add.
+    """
+    names = set((
+        'scripts/relay_build_hook.py', 'scripts/relay_bundle.py', 'src/_daecore_entry.py',
+        'src/daecore/relay_support/__init__.py', bundle.ARTIFACT, bundle.BOOTSTRAP, bundle.FILE_PROBE,
+        bundle.RUNTIME_USE, *(source for source, _names, _prefix in bundle.RUNTIME_CONTROL_SOURCES),
+        *bundle.SOURCES,
+    ))
+    for name in names:
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes((ROOT / name).read_bytes())
-    return set(RELAY_BUILD_INPUTS)
+    return names
 
 
 @pytest.mark.parametrize("vcs_ignore_available", [True, False])
 def test_release_sdist_selects_public_roots_without_nested_namesakes(
-    tmp_path: Path, vcs_ignore_available: bool,
+    tmp_path: Path, vcs_ignore_available: bool, relay_bundle,
 ) -> None:
     """Use the real backend: a README pattern can also match private READMEs."""
     public = {
@@ -201,7 +202,7 @@ def test_release_sdist_selects_public_roots_without_nested_namesakes(
     local_excludes = tmp_path / '.git/info/exclude'
     local_excludes.parent.mkdir(parents=True)
     local_excludes.write_text('/tools/\n/private/\n', encoding='utf-8')
-    relay = _copy_relay_build_inputs(tmp_path)
+    relay = _copy_relay_build_inputs(tmp_path, relay_bundle)
 
     archive, = SdistBuilder(str(tmp_path)).build(directory=str(tmp_path / 'dist'))
     with tarfile.open(archive) as sdist:
@@ -214,7 +215,7 @@ def test_release_sdist_selects_public_roots_without_nested_namesakes(
     assert members == set(public) | relay | {'PKG-INFO'}
 
 
-def test_distributions_leave_out_the_evaluation_package(tmp_path: Path) -> None:
+def test_distributions_leave_out_the_evaluation_package(tmp_path: Path, relay_bundle) -> None:
     """Evaluation code serves source-tree development, so neither archive carries it."""
     files = {
         'src/daecore/__init__.py': '',
@@ -233,7 +234,7 @@ def test_distributions_leave_out_the_evaluation_package(tmp_path: Path) -> None:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding='utf-8')
-    _copy_relay_build_inputs(tmp_path)
+    _copy_relay_build_inputs(tmp_path, relay_bundle)
 
     wheel, = WheelBuilder(str(tmp_path)).build(directory=str(tmp_path / 'dist'))
     sdist, = SdistBuilder(str(tmp_path)).build(directory=str(tmp_path / 'dist'))

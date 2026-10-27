@@ -30,7 +30,9 @@ _MUTATION_UNITS = {
     },
     # The boot drift snapshot enters the package-convergence lane's unit: a
     # second admission site for the unit the scheduler owns, not a new lane.
+    # Boot also finishes an interrupted classifier removal before serving.
     "src/daecore/server/boot.py": {
+        "classifier-installation",
         "memory-store-initialize",
         "package-convergence",
     },

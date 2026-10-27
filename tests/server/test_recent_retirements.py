@@ -21,7 +21,7 @@ NOW = datetime(2026, 10, 20, tzinfo=UTC)
 
 @pytest.fixture
 def recent(tmp_path, native_text_searcher):
-    store = MemoryStore(store_config(tmp_path), encryption_key=b'R' * 32)
+    store = MemoryStore(store_config(tmp_path))
 
     def read(cursor=None):
         page = recent_context_snapshot(searcher=native_text_searcher, memory_backend=store.backend,

@@ -128,7 +128,7 @@ def channel_boundary(monkeypatch, request):
         )
         monkeypatch.setattr(serving_context(), 'query_searcher', lambda: stub)
         request.addfinalizer(stub.conn.close)
-        monkeypatch.setattr(serving_context(), 'memory_store', lambda: memory_store_stub(get=lambda _id: None))
+        monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: memory_store_stub(get=lambda _id: None))
         return stub
 
     return _install
@@ -474,7 +474,7 @@ def test_recall_hands_scored_hits_to_the_store_side_stages(fused_recall, monkeyp
     srv, _reranker = fused_recall()
     seen = {}
 
-    def _capture(_store, _query, **kwargs):
+    def _capture(_query, **kwargs):
         seen.update(kwargs)
         return {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
 
@@ -852,7 +852,11 @@ def test_recall_still_degrades_visibly_when_the_store_is_unavailable(
     """A broken store is a fact about ONE channel; the corpus survives it."""
     srv, reranker = fused_recall()
 
-    def _broken():
+    def _broken(*, prepare=True, **_kwargs):
+        # Content access checks erasure with an unprepared open first; the
+        # store then fails when recall opens it for the memory channel.
+        if not prepare:
+            return memory_store_stub()
         raise PermissionError('store lock denied')
 
     monkeypatch.setattr(serving_context(), 'memory_store', _broken)
@@ -877,7 +881,11 @@ def test_recall_store_outage_is_not_reported_as_an_absent_projection(
     """
     srv, _reranker = fused_recall()
 
-    def _broken():
+    def _broken(*, prepare=True, **_kwargs):
+        # Content access checks erasure with an unprepared open first; the
+        # store then fails when recall opens it for the memory channel.
+        if not prepare:
+            return memory_store_stub()
         raise PermissionError('store lock denied')
 
     monkeypatch.setattr(serving_context(), 'memory_store', _broken)

@@ -8,6 +8,7 @@ import pytest
 
 from daecore.daemon import retrieval_client
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
+from tests._helpers.memory_revisions import ABSENT_REVISION
 
 
 def _response(request: RetrievalRequest) -> RetrievalResponse:
@@ -18,6 +19,7 @@ def _response(request: RetrievalRequest) -> RetrievalResponse:
                    'depth': 1, 'calibration_id': None, 'estimated_precision': None},
         items=[{
             'reference': 'corp_' + 'a' * 64,
+            'memory_revision': None,
             'kind': 'corpus',
             'channel': 'corpus',
             'rank': 1,
@@ -112,7 +114,8 @@ def test_search_delivers_ten_whole_memories_even_when_json_escaping_exceeds_eigh
     for text in texts:
         validate_memory_content(text)
     payload['items'] = [
-        {**template, 'reference': f'mem_{index:064x}', 'kind': 'owned_memory', 'channel': 'memory',
+        {**template, 'reference': f'mem_{index:064x}', 'memory_revision': ABSENT_REVISION,
+         'kind': 'owned_memory', 'channel': 'memory',
          'rank': index + 1, 'excerpt': text, 'original_length': len(text)}
         for index, text in enumerate(texts)
     ]

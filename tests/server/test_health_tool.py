@@ -469,21 +469,17 @@ def test_health_counts_archived_source_per_workspace(indexed):
     and not among the current passages; live source is not archive, a
     workspace holding none is not listed, and neither is one a history read
     cannot reach."""
-    import hashlib
     from dataclasses import replace
 
-    from daecore.storage.index.document_writers import IndexedDocument, write_document
     from daecore.workspace.registry import load_registry, load_registry_cached, save_registry
-    from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 
     assert surfaces()[0]['archive'] == []
     with closing(connections.open_db(indexed.index_path)) as conn:
         for workspace, path, state in (('ws-test', 'archive/a.md', 'sealed'), ('ws-test', 'archive/b.md', 'sealed'),
                                        ('ws-test', 'docs/live.md', 'live'), ('ws-unregistered', 'archive/c.md', 'sealed')):
-            write_document(conn, IndexedDocument(
-                workspace_id=workspace, source_path=path, corpus_state=state,
-                input_sha256=hashlib.sha256(path.encode()).hexdigest(), outline=None,
-            ))
+            write_source_document(conn, workspace_id=workspace, source_path=path, text=f'Text of {path}.',
+                                  corpus_state=state)
         chunks = [
             # A file under an archive folder is sealed as it is projected.
             *project_chunks([make_chunk(f'Passage {number}.', source_path='archive/a.md') for number in range(3)]),
@@ -504,19 +500,14 @@ def test_health_counts_archived_source_per_workspace(indexed):
 
 
 def test_health_archive_counts_do_not_include_shadowed_parent_copies(indexed):
-    import hashlib
-
-    from daecore.storage.index.document_writers import IndexedDocument, write_document
     from daecore.workspace.identity import mint_workspace_source_ref
     from daecore.workspace.registry import load_registry, save_registry
-    from tests._helpers.chunks import make_chunk, project_chunks
+    from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 
     path = 'nested/archive/old.md'
     with closing(connections.open_db(indexed.index_path)) as conn:
-        write_document(conn, IndexedDocument(
-            workspace_id='ws-test', source_path=path, corpus_state='sealed',
-            input_sha256=hashlib.sha256(b'Old reference.').hexdigest(), outline=None,
-        ))
+        write_source_document(conn, workspace_id='ws-test', source_path=path, text='Old reference.',
+                              corpus_state='sealed')
         (chunk,) = project_chunks([make_chunk('Old reference.', source_path=path, corpus_state='sealed')])
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
         conn.commit()

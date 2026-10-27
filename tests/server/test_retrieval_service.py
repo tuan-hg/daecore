@@ -10,6 +10,7 @@ from daecore.server.lifecycle import get_context
 from tests._helpers.evidence_ids import corp_ref
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.memory_store import store_config
+from tests._helpers.search_membership import memory_store_stub
 
 
 def _config():
@@ -63,7 +64,7 @@ def test_ranking_describes_the_operation_after_scored_memory_is_filtered(monkeyp
     )
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace' if served else 'off')
     monkeypatch.setattr(get_context(), 'config', _config)
-    monkeypatch.setattr(get_context(), 'memory_store', lambda: object())
+    monkeypatch.setattr(get_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
     monkeypatch.setattr(get_context(), 'embed', lambda query: [(query, [.1])])
     monkeypatch.setattr(service, 'resolve_workspace_selection',
                         lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
@@ -220,7 +221,7 @@ def test_cli_keeps_whole_selected_passages_and_pending_memory(monkeypatch, capsy
     ], calibration_binding=binding)
     monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration', lambda _binding: calibration)
     monkeypatch.setattr(get_context(), 'config', _config)
-    monkeypatch.setattr(get_context(), 'memory_store', lambda: object())
+    monkeypatch.setattr(get_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
     monkeypatch.setattr(service, 'resolve_workspace_selection',
                         lambda *_a, **_kw: SimpleNamespace(state='pinned', workspace_ids=('test',)))
     monkeypatch.setattr(service, 'search_channels', lambda *_a, **_kw: (results, [], {}))
@@ -374,7 +375,7 @@ def test_reranker_failure_marks_each_attempted_ranking_channel(monkeypatch) -> N
     )
     monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
     monkeypatch.setattr(get_context(), 'config', _config)
-    monkeypatch.setattr(get_context(), 'memory_store', lambda: object())
+    monkeypatch.setattr(get_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
     monkeypatch.setattr(
         'daecore.server.reads.service.resolve_workspace_selection',
         lambda *_args, **_kwargs: SimpleNamespace(state='pinned', workspace_ids=('test',)),

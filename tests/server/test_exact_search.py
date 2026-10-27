@@ -118,8 +118,9 @@ def test_growing_batches_resume_after_the_last_delivered_position(exact_populati
     for _ in range(20):
         page = read_exact_page(request, **deps, cursor=cursor, limits=PageLimits(2))
         if cursor is None:
+            # Only the candidate page query; each delivered memory's own reads are separate.
             sizes = [int(found.group(1)) for sql in statements
-                     if (found := re.search(r'LIMIT (\d+)\) SELECT', sql))]
+                     if (found := re.search(r'WITH page AS MATERIALIZED .*?LIMIT (\d+)\) SELECT', sql, re.S))]
             assert sizes == [3, 6, 12] and len(page.matches) == 2
         prefix = page.prefix(min(1, len(page.matches)))
         seen.extend(match.id for match in prefix.matches)

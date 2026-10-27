@@ -195,7 +195,7 @@ def test_optional_wait_is_bounded_and_reserves_the_write_budget(warming, monkeyp
         clock[0] += step
 
     if mode == 'direct':
-        monkeypatch.setattr(content_access.time, 'monotonic', lambda: clock[0])
+        monkeypatch.setattr(content_access, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
         monkeypatch.setattr(warming.serving.readiness, 'wait', advance)
         content_access.wait_similarity_ready(remaining)
     else:
@@ -216,7 +216,7 @@ def test_optional_wait_is_bounded_and_reserves_the_write_budget(warming, monkeyp
 
 def test_a_wait_limit_keeps_the_unavailable_notice(warming, monkeypatch):
     clock = [0.0]
-    monkeypatch.setattr(content_access.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(content_access, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(warming.serving.readiness, 'wait', lambda step: clock.__setitem__(0, clock[0] + step))
     packet = json.loads(text_of(remember('the optional wait expired', model='fixture-model')))
     assert clock[0] == pytest.approx(10)

@@ -353,7 +353,8 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         assert len(store.get(rec.id).metadata['annotations']) == 2, 'the retired memory keeps its notes'
         assert 'annotations' not in winner.metadata, 'no note moves to the replacement'
         inspected = json.loads(_text(server_tools_inspect.inspect(id=winner.id, include=['lineage'])))
-        assert [prior.get('active_notes') for prior in inspected['lineage']['predecessors']] == [2]
+        (event,) = inspected['lineage']['events']
+        assert (event['replacement'], event['replaces']) == (shown(winner.id), [shown(rec.id)])
 
     def test_projection_wakeup_failure_does_not_recast_a_committed_correction(self):
         from unittest import mock
@@ -470,8 +471,9 @@ class RevertToolTests(_CorrectionToolCase):
 
         store = self._fresh_store()
         assert store.get(rec.id).is_current
-        assert not store.get(winner_id).is_current
-        assert json.loads(result)['retired'] == [shown(winner_id)]
+        assert store.get(winner_id) is None, 'the replacement this correction created is removed'
+        reply = json.loads(result)
+        assert (reply['restored'], reply['removed_count']) == ([shown(rec.id)], 1)
 
     def test_revert_rejects_empty_id(self):
         result = _text(server_tools_correction.revert_correction(model='claude-test', correction_id=''))
@@ -1151,7 +1153,7 @@ class MergeToolTests(_CorrectionToolCase):
         after = self._fresh_store()
         assert after.get(a.id).is_current
         assert after.get(b.id).is_current
-        assert not after.get(winner_id).is_current
+        assert after.get(winner_id) is None, 'the merged replacement is removed'
         assert json.loads(result)['outcome'] == 'reverted'
 
     def test_merge_rejects_fewer_than_two_distinct(self):

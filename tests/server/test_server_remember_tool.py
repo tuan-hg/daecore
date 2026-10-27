@@ -237,13 +237,12 @@ def test_changed_replay_names_a_correction_that_reused_its_still_current_winner(
     assert current['state'] == 'current'
     assert current['correction_id'] == changed['correction_id']
     assert current['reason'] == arguments['correction_reason']
-    undone = shown_packet(correction.revert_correction(
-        correction_id=changed['correction_id'], reason='These were independent claims.', model='claude-test'))
+    undone = shown_packet(correction.revert_correction(correction_id=changed['correction_id'], model='claude-test'))
     assert undone['ok'], undone
     (current,) = write(body)['retry']['current']
     assert current['state'] == 'current' and current['correction_action'] == 'reverted'
     assert current['correction_id'] == changed['correction_id']
-    assert current['reason'] == 'These were independent claims.'
+    assert current['reason'] is None  # An undo records no reason of its own.
 
 
 @pytest.mark.usefixtures('canonical_store_authority')

@@ -1,5 +1,6 @@
 """SQLite membership fixtures for server adapter tests that supply ranked output."""
 import sqlite3
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 
@@ -20,7 +21,26 @@ def membership_connection(corpus=(), memory=(), sealed=()):
     return conn
 
 
-def memory_store_stub(**kwargs):
+class StoreReaderStub:
+    """A canonical snapshot whose memories were never corrected and hold no pending write."""
+
+    def pending_projection_observations(self, *, limit):
+        return []
+
+    def correction_relationships(self, _record_id, **_page):
+        return SimpleNamespace(rows=(), total=0, corrections=0)
+
+    def latest_transition_for_record(self, _record_id, **_kwargs):
+        return None
+
+
+def memory_store_stub(*, reader=None, **kwargs):
+    """A store with records and no erasures, read through ``reader``."""
+    reader = StoreReaderStub() if reader is None else reader
     return SimpleNamespace(
-        backend=SimpleNamespace(has_records=lambda: True), **kwargs,
+        backend=SimpleNamespace(
+            has_records=lambda: True, erasure_generation_floor=lambda: 0,
+            publication_generation_floor=lambda: 0, query_snapshot=lambda: nullcontext(reader),
+        ),
+        **kwargs,
     )

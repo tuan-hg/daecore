@@ -190,7 +190,15 @@ def lifecycle_events_for(records: list[MemoryRecord]) -> list[MemoryEvent]:
 
 def commit_test_records(backend, records, events=()) -> None:
     """Persist test records, with the history they imply, in one transaction."""
-    values = list(records.values() if isinstance(records, dict) else records)
+    from dataclasses import replace
+
+    values = [
+        # A retirement without a replacement ends the record's succession, as a real one does.
+        replace(record, succession=TERMINAL_SUCCESSION)
+        if record.is_owned and record.invalid_at is not None and record.superseded_by is None
+        and record.succession is None else record
+        for record in (records.values() if isinstance(records, dict) else records)
+    ]
     backend.commit_record_events(values, [*lifecycle_events_for(values), *events])
 
 

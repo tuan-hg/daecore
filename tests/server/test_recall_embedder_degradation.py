@@ -12,8 +12,6 @@ channel-status telemetry, and it is never cached.
 """
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 
 import daecore.server.reads.service as server_search_service
@@ -21,6 +19,7 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.search_membership import memory_store_stub
 from tests._server_test_helpers import text_of as _text
 
 
@@ -62,7 +61,7 @@ def recall_boundary(monkeypatch):
         server_search_service, 'resolve_workspace_selection',
         lambda *_a, **_kw: CorpusWorkspaceSelection.pinned('test'),
     )
-    monkeypatch.setattr(serving_context(), 'memory_store', lambda: SimpleNamespace(backend=SimpleNamespace(has_records=lambda: True)))
+    monkeypatch.setattr(serving_context(), 'memory_store', lambda **_kwargs: memory_store_stub())
     monkeypatch.setattr(
         "daecore.observability.event_log.append_mcp_event",
         lambda *_a, **_kw: None,

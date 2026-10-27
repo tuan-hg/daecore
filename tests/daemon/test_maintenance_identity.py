@@ -80,7 +80,7 @@ def test_index_snapshot_binds_pointer_generation_rows_and_watermark(
     monkeypatch.setattr(
         index_key,
         "resolve_index_key",
-        lambda *, index_path=None, home_dir=None: TEST_KEY,
+        lambda **_kwargs: TEST_KEY,
     )
     base = tmp_path / "index.db"
     generation = tmp_path / "index.db.gen-0001"

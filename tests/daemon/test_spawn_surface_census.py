@@ -96,8 +96,10 @@ def _assert_guard_precedes_action(
 
 def test_process_spawn_site_census_is_exact() -> None:
     """A new process-creation site must be classified before it can ship."""
-    assert _qualified_popen_sites() == {
-        'src/daecore/daemon/relocation.py::restart_daemon',
+    # Every child process starts through the runtime-use owner, which holds its
+    # runtime through child startup and exit.
+    assert _qualified_popen_sites() == {'src/daecore/runtime_use.py::runtime_popen'}
+    assert _qualified_named_call_sites('runtime_popen') == {
         f'{RELAY_STARTUP}::tracked_daemon_popen',
         # Synchronous native probes retain admission until confirmed child
         # exit; tests/inference/test_probe_process.py covers their OS lifetime.
@@ -142,11 +144,14 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
         f'{RELAY_STARTUP}::_run_daemon_spawn_broker',
         f'{RELAY_STARTUP}::spawn_daemon_process',
     }
+    # Relocation restarts through the shared selected-runtime owner, which
+    # refuses before it can start a daemon.
+    assert 'restart_current()' in _function_source('src/daecore/daemon/relocation.py', 'restart_daemon')
     _assert_guard_precedes_action(
-        'src/daecore/daemon/relocation.py',
+        'src/daecore/daemon/fence.py',
         'restart_daemon',
         'daemon_spawn_refusal()',
-        'subprocess.Popen',
+        'spawn_and_wait(',
     )
     serve = _function_source('src/daecore/daemon/serve.py', 'run_daemon')
     assert 'acquire_lifecycle_lease' in serve

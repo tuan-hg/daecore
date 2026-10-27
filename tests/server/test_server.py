@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.agent_use.capabilities import RESULT_CONTRACTS_URI
 from daecore.server import application, lifecycle, model_residency
 from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
 from tests._helpers.serving_index import config_for_index
@@ -43,7 +44,8 @@ def test_source_configuration_cannot_change_the_tool_inventory(toml):
             assert not {'include_candidates', 'include_dormant', 'attention'} & set(tool.input_schema['properties'])
     assert asyncio.run(server.mcp.list_prompts()) == []
     assert {str(resource.uri) for resource in asyncio.run(server.mcp.list_resources())} == {
-        'daecore://capabilities', 'daecore://sources', 'daecore://index/stats', 'daecore://memory/stats',
+        'daecore://capabilities', RESULT_CONTRACTS_URI, 'daecore://sources', 'daecore://index/stats',
+        'daecore://memory/stats',
     }
 
 

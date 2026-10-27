@@ -75,6 +75,8 @@ def _resolve(root, version, **kwargs):
 
 
 def test_candidate_target_reclaims_an_abandoned_attempt(tmp_path):
+    from daecore.daemon.runtime import enroll_runtime
+
     # An interrupted or failed install leaves its directory behind; the next
     # attempt removes it and builds under the plain name instead of adding a
     # suffix that pushes the deepest installed file past the Windows limit.
@@ -82,6 +84,8 @@ def test_candidate_target_reclaims_an_abandoned_attempt(tmp_path):
     stale = root / 'daecore-0.2.0+srcabc.cuda'
     (stale / 'Lib').mkdir(parents=True)
     (stale / 'Lib' / 'left.py').write_text('x', encoding='utf-8')
+    # Every attempt enrolls its environment before installing into it.
+    enroll_runtime(stale)
 
     version, notes = _resolve(
         root, '0.2.0+srcabc.cuda', current_runtime=root / 'daecore-0.2.0+srcold',
@@ -199,8 +203,12 @@ def test_suspect_runtime_requires_a_fresh_proof(tmp_path, monkeypatch):
     )
 
 
-def test_classifier_ledger_degradation_requires_fresh_update_proof(tmp_path, monkeypatch):
+def test_classifier_ledger_degradation_requires_fresh_update_proof(tmp_path, monkeypatch, configuration_authority):
+    from daecore.classifier_installation import publish_installation
+
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    # Only an installed classifier's faults can degrade the selected profile.
+    publish_installation(True)
     selected = profile.get_profile('cuda-hybrid.r3')
     profile.write_activation(
         requested_mode='cuda', requested_source='explicit', profile=selected,

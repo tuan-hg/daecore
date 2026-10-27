@@ -286,10 +286,10 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
 
         # The correction was the mistake: its short id undoes it.
         undone = await call('revert_correction', correction_id=replaced['correction_id'], model=MODEL)
-        assert (undone['outcome'], undone['restored'], undone['retired']) == ('reverted', [wrong['id']], [replaced['id']])
-        again = await call('revert_correction', correction_id=replaced['correction_id'], model=MODEL,
-                           reason='A second, different attempt.')
-        assert 'code' in again
+        # The replacement the mistaken correction created is removed.
+        assert (undone['outcome'], undone['restored'], undone['removed_count']) == ('reverted', [wrong['id']], 1)
+        again = await call('revert_correction', correction_id=replaced['correction_id'], model='another-model')
+        assert (again['outcome'], again['code']) == ('refused', 'action_preflight.correction_inactive')
 
         merged = await call('merge_memories', ids=[first['id'], second['id']], model=MODEL,
                             memory_revisions={item['id']: item['memory_revision'] for item in (first, second)},
