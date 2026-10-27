@@ -1,0 +1,164 @@
+"""`daecore memory health`: memories that need an agent's attention, and how
+saved memory is made up. Read-only; agents make the repairs it points to."""
+from __future__ import annotations
+
+import sys
+
+from daecore import exit_codes, term
+from daecore.cli import machine
+from daecore.status.memory_health import (
+    MEMORY_HEALTH_SCHEMA_VERSION,
+    build_memory_health,
+    report_complete,
+)
+
+# The plain view lists this many flagged memories; -v lists every one.
+_SHOWN = 3
+# What happened to a listed memory's source, in one column-width word.
+_REASONS = {'gone': 'removed', 'changed': 'changed', 'moved': 'moved'}
+# Kinds of recent change in reading order, as people say them.
+_CHANGES = (('created', 'saved'), ('superseded', 'corrected'), ('cited', 'cited'), ('annotated', 'annotated'),
+            ('reaffirmed', 'saved again'), ('readopted', 'readopted'), ('reverted', 'corrections undone'),
+            ('reinforced', 'arrived again'))
+_AGES = ('past week', '1–4 weeks', '1–3 months', 'older')
+
+
+def cmd_health(args) -> int:
+    from daecore.status.snapshot import setup_absent
+
+    as_json = bool(getattr(args, 'json', False))
+    if setup_absent():
+        missing = 'Daecore is not set up for this account yet'
+        if as_json:
+            machine.emit_error(missing, schema_version=MEMORY_HEALTH_SCHEMA_VERSION, code='not_set_up')
+        else:
+            term.precondition(missing, 'setup', stream=sys.stdout)
+        return exit_codes.FAILED
+    ok, report = machine.guard_json_call(build_memory_health, enabled=as_json,
+                                         schema_version=MEMORY_HEALTH_SCHEMA_VERSION)
+    if not ok or report is None:
+        return exit_codes.FAILED
+    complete = report_complete(report)
+    if as_json:
+        machine.emit_document({'schema_version': MEMORY_HEALTH_SCHEMA_VERSION, 'ok': complete,
+                               **({} if complete else {'error': 'some sections could not be read'}), **report})
+    else:
+        render_memory_health(report, verbose=bool(getattr(args, 'verbose', False)))
+    return exit_codes.OK if complete else exit_codes.PARTIAL
+
+
+def _nonzero(parts, dot: str) -> str:
+    """The parts worth saying: a zero count is left out."""
+    return f' {dot} '.join(f'{count:,} {label}' for count, label in parts if count)
+
+
+def _render_attention(citations, *, verbose: bool, stream, dot: str) -> int:
+    if citations['state'] == 'unavailable':
+        term.step('warn', 'Citations could not be checked', detail=citations['error'], stream=stream)
+        return 0
+    if citations['state'] != 'available':
+        return 0
+    counts = citations['counts']
+    attention = counts['needs_rechecking']
+    if attention:
+        term.section('Needs attention', stream=stream)
+        term.step('warn', f"{term.count(attention, 'citation')} to recheck",
+                  detail=_nonzero(((counts['changed'], 'with a changed source'),
+                                   (counts['gone'], 'with a removed source'),
+                                   (counts['moved'], 'with a moved source')), dot), stream=stream)
+        from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
+
+        memories = citations['memories']
+        shown = memories if verbose else memories[:_SHOWN]
+        # The ids agents see in tool replies, so a listed memory can be handed
+        # to one; lengthened only where two listed memories would collide.
+        ids = dict(zip((item['id'] for item in memories),
+                       abbreviate_many([item['id'] for item in memories], minimum=DISPLAY_BODY_LENGTH), strict=True))
+        for item in shown:
+            term.paragraph(f"{ids[item['id']]}  {_REASONS[item['status']]:<7}  {item['opening']}", indent=4,
+                           stream=stream)
+        if len(memories) > len(shown):
+            term.paragraph(f'… {len(memories) - len(shown):,} more {dot} daecore memory health -v lists every one',
+                           indent=4, stream=stream)
+        term.paragraph('next: ask your agent to recheck the citations Daecore flagged', indent=4, stream=stream)
+    if counts['pending']:
+        term.step('info', f"{term.count(counts['pending'], 'citation')} not checked yet", stream=stream)
+    return attention
+
+
+def _render_creators(section, title: str, noun: str, label, *, stream, dot: str) -> None:
+    if section['state'] != 'available':
+        term.step('warn', f'{title} unavailable', detail=section['error'], stream=stream)
+        return
+    counts = sorted(section['counts'], key=lambda item: (-item['count'], item['name']))
+    known = sum(item['count'] for item in counts)
+    if counts:
+        term.distribution(f"{title} {dot} {term.count(known, 'memory', 'memories')} with a recorded {noun}",
+                          [(label(item['name']), item['count']) for item in counts], total=known, stream=stream)
+    elif section['unknown']:
+        term.section(title, stream=stream)
+    if section['unknown']:
+        term.step('info', f"{section['unknown']:,} saved without a recorded {noun}", stream=stream)
+
+
+def render_memory_health(report, *, verbose: bool = False, stream=None) -> None:
+    from daecore.cli.client_names import client_label
+
+    stream = stream or sys.stdout
+    dot = term.glyph('·', stream)
+    term.header('Memory health', stream=stream)
+    attention = _render_attention(report['citations'], verbose=verbose, stream=stream, dot=dot)
+
+    composition = report['composition']
+    if composition['state'] == 'available':
+        saved = composition['saved']
+        rows = [('saved', f"{saved['current']:,} {dot} " + _nonzero(
+            ((saved['long_term'], 'long-term'), (saved['short_term'], 'short-term')), dot)
+            if saved['current'] else 'none yet')]
+        if composition['imported']:
+            rows.append(('imported', f' {dot} '.join(
+                (f"{composition['imported']:,}",
+                 *(f"{provider['name']} {provider['count']:,}" for provider in composition['providers'])))))
+        if saved['current']:
+            rows.append(('in use', _nonzero(((saved['active'], 'active'), (saved['dormant'], 'dormant')), dot)
+                         + (' (still searchable)' if saved['dormant'] else '')))
+            share = round(100 * composition['cited'] / saved['current'])
+            rows.append(('cite a source', f"{composition['cited']:,} of {saved['current']:,} saved ({share}%)"))
+        term.panel('Composition', rows, stream=stream)
+    else:
+        term.step('warn', 'Memory totals unavailable', detail=composition['error'], stream=stream)
+
+    age = report['age']
+    if age['state'] == 'available':
+        total = sum(bucket['count'] for bucket in age['buckets'])
+        term.distribution('Age of saved memories', [(label, bucket['count']) for label, bucket
+                                                        in zip(_AGES, age['buckets'], strict=True) if bucket['count']],
+                          total=total, stream=stream)
+    else:
+        term.step('warn', 'Ages unavailable', detail=age['error'], stream=stream)
+
+    # The client a memory arrived through and the model that wrote it are
+    # separate facts; each is listed exactly as it was recorded.
+    _render_creators(report['clients'], 'Saved from', 'client', client_label, stream=stream, dot=dot)
+    _render_creators(report['models'], 'Written by', 'model', str, stream=stream, dot=dot)
+
+    changes = report['changes']
+    if changes['state'] == 'available':
+        said = _nonzero(((changes['actions'].get(action, 0), label) for action, label in _CHANGES), dot)
+        if said:
+            term.panel(f"Last {changes['days']} days", [('changes', said)], stream=stream)
+    else:
+        term.step('warn', 'Recent changes unavailable', detail=changes['error'], stream=stream)
+
+    parts = []
+    if composition['state'] == 'available':
+        parts.append(term.count(composition['usable'], 'usable memory', 'usable memories'))
+    if report['citations']['state'] == 'available':
+        parts.append(f"{term.count(attention, 'citation')} to recheck" if attention else 'nothing to recheck')
+    complete = report_complete(report)
+    if not complete:
+        parts.append('incomplete')
+    term.summary(f' {dot} '.join(parts), ok=None if attention or not complete else True, stream=stream)
+
+
+__all__ = ['cmd_health', 'render_memory_health']

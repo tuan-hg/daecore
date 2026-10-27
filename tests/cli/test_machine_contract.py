@@ -72,7 +72,7 @@ def test_manifest_has_no_stale_entries():
 def test_all_operational_surfaces_are_contracted():
     assert machine.CONTRACTED == {
         'status', 'sources',
-        'remember', 'forget', 'memory reclassify', 'memory revert',
+        'remember', 'forget', 'memory health', 'memory reclassify', 'memory revert',
         'sync', 'add', 'remove',
     }
     assert machine.DIRECT_CONTRACTED == {

@@ -23,6 +23,7 @@ from daecore.term.live_region import (
     _stop_renderer,
 )
 from daecore.term.rendering import (
+    _bar,
     _emit_text,
     _fmt_eta_coarse,
     _fmt_secs,
@@ -184,30 +185,6 @@ def _is_tty(stream) -> bool:
         return bool(stream.isatty())
     except Exception:  # noqa: BLE001 - a stream without isatty is captured
         return False
-
-
-# Progress-bar cells — statusline-matched: binary ▮/▯ cells, no partials,
-# no caps. Fill carries the cyan accent (green is outcomes-only); the
-# remainder is dim.
-_BAR_FILLED = '▮'
-_BAR_EMPTY = '▯'
-
-
-def _bar(done: int, total: int, width: int, *, stream=None) -> str:
-    """A proportional bar of visible width ``width``.
-
-    Capable UTF-8 terminals get statusline-style cells — accent-tinted ``▮``
-    fill, dim ``▯`` remainder. Legacy encodings use ``[####....]``;
-    pipes and NO_COLOR omit color while retaining supported glyphs, so the width
-    is stable and nothing leaks escape codes."""
-    frac = max(0.0, min(1.0, (done / total) if total > 0 else 0.0))
-    if use_unicode(stream):
-        whole = min(width, int(round(frac * width)))
-        filled = style(_BAR_FILLED * whole, 'cyan', stream=stream)
-        rest = style(_BAR_EMPTY * (width - whole), 'dim', stream=stream)
-        return f'{filled}{rest}'
-    filled = int(frac * width)
-    return f"[{'#' * filled}{'.' * (width - filled)}]"
 
 
 def _bar_row(

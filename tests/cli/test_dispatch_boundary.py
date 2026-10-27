@@ -31,6 +31,7 @@ from daecore.cli.commands.remove import REMOVE_SCHEMA_VERSION
 from daecore.cli.commands.retrieval.search import SEARCH_JSON_SCHEMA_VERSION
 from daecore.daemon.relocation import RELOCATE_SCHEMA_VERSION
 from daecore.doctor.contracts import DOCTOR_JSON_SCHEMA_VERSION
+from daecore.status.memory_health import MEMORY_HEALTH_SCHEMA_VERSION
 from daecore.status.snapshot import STATUS_SCHEMA_VERSION
 from daecore.status.sources import SOURCES_SCHEMA_VERSION
 from daecore.sync.result import SYNC_RESULT_SCHEMA_VERSION
@@ -192,7 +193,8 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
 @pytest.mark.parametrize(('route', 'version'), [
     ('add', ADD_SCHEMA_VERSION), ('remember', REMEMBER_RESULT_SCHEMA_VERSION),
     ('forget', FORGET_RESULT_SCHEMA_VERSION), ('memory reclassify', RECLASSIFY_RESULT_SCHEMA_VERSION),
-    ('memory revert', REVERT_RESULT_SCHEMA_VERSION), ('status', STATUS_SCHEMA_VERSION),
+    ('memory revert', REVERT_RESULT_SCHEMA_VERSION), ('memory health', MEMORY_HEALTH_SCHEMA_VERSION),
+    ('status', STATUS_SCHEMA_VERSION),
     ('sources', SOURCES_SCHEMA_VERSION), ('sync', SYNC_RESULT_SCHEMA_VERSION), ('remove', REMOVE_SCHEMA_VERSION),
     ('doctor', DOCTOR_JSON_SCHEMA_VERSION), ('search', SEARCH_JSON_SCHEMA_VERSION),
     ('memory backup', BACKUP_SCHEMA_VERSION), ('memory restore', RESTORE_SCHEMA_VERSION),

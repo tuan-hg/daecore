@@ -276,6 +276,21 @@ Back up, transfer and correct saved memories
 |---|---|
 | `-h, --help` | Show help |
 
+## `daecore memory health`
+
+Show which memories need attention and how memory is made up
+
+| Argument | Meaning |
+|---|---|
+| `-h, --help` | Show help |
+| `-v, --verbose` | List every memory that needs attention |
+| `--json` | Emit a versioned JSON result |
+
+```bash
+daecore memory health
+daecore memory health -v
+```
+
 ## `daecore memory backup`
 
 Back up saved memories and their history

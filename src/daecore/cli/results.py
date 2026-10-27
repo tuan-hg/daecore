@@ -25,6 +25,10 @@ def _shared_version(route: str) -> int | None:
             from daecore.cli.commands.forget import FORGET_RESULT_SCHEMA_VERSION
 
             return FORGET_RESULT_SCHEMA_VERSION
+        case 'memory health':
+            from daecore.status.memory_health import MEMORY_HEALTH_SCHEMA_VERSION
+
+            return MEMORY_HEALTH_SCHEMA_VERSION
         case 'memory reclassify':
             from daecore.cli.commands.memory.reclassify import RECLASSIFY_RESULT_SCHEMA_VERSION
 

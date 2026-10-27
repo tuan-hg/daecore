@@ -111,7 +111,7 @@ def test_default_memory_help_lists_every_operator_subcommand(configuration_autho
 
     assert result.returncode == 0
     commands = _screen_commands(result.stdout)
-    assert commands == {'revert', 'send', 'receive', 'backup'} | ({'reclassify'} if installed else set())
+    assert commands == {'health', 'revert', 'send', 'receive', 'backup'} | ({'reclassify'} if installed else set())
 
 
 def test_add_has_no_config_selector() -> None:

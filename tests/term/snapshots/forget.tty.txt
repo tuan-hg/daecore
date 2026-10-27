@@ -9,9 +9,9 @@
 │    mem_10a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3,
 │    mem_20a1b2c3d0a1b2c3d0a1b2c3d0a1b2c3
 │  · Erasure waits 24 hours — undo is available until execution begins
-│  · Execution is permanent: Daecore prevents its own restore, import,
-│    replay, and rebuild paths from reviving erased memory, and no recovery
-│    snapshot is kept. Copies managed outside Daecore are not affected.
+│  · Execution is permanent: Daecore prevents its own restore, import, replay,
+│    and rebuild paths from reviving erased memory, and no recovery snapshot
+│    is kept. Copies managed outside Daecore are not affected.
 │  · For corrections, supersede the memory instead
 │  · Approval — typed confirmation matched
 │

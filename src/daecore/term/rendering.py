@@ -18,7 +18,15 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from daecore.term.capabilities import _resolve, glyph, live_width, style, term_width, use_color
+from daecore.term.capabilities import (
+    _resolve,
+    glyph,
+    live_width,
+    style,
+    term_width,
+    use_color,
+    use_unicode,
+)
 from daecore.term.live_region import (
     _active_lifecycle_rail,
     _resume_lifecycle_rail,
@@ -70,10 +78,21 @@ def _timed(text: str, elapsed: str, stream) -> str:
 
 
 def _wrap_row(text: str, width: int, *, prefix: str = '', hang: str = '') -> str:
-    """Wrap one complete styled row, keeping its continuation indentation."""
-    room = max(1, width - max(_visible_len(prefix), _visible_len(hang)))
-    chunks = [chunk for line in text.split('\n') for chunk in _wrap_text(line, room)]
-    return '\n'.join([prefix + chunks[0], *(hang + chunk for chunk in chunks[1:])])
+    """Wrap one complete styled row.
+
+    The first line keeps the row's own leading margin and all of the width
+    after ``prefix``; every later line starts under ``hang``. A row that fits
+    the width is never wrapped.
+    """
+    first, *lines = text.split('\n')
+    body = first.lstrip(' ')
+    lead = prefix + first[:len(first) - len(body)]
+    head = _wrap_text(body, max(1, width - _visible_len(lead)))[0]
+    # The words after the first line continue under the hang.
+    rest = body[len(head):].lstrip(' ')
+    room = max(1, width - _visible_len(hang))
+    tail = [hang + chunk for line in ([rest] if rest else []) + lines for chunk in _wrap_text(line, room)]
+    return '\n'.join([lead + head, *tail])
 
 
 def _cell_width(char: str) -> int:
@@ -667,6 +686,61 @@ def panel(
             values = _wrap_text(v, tw - prefix_width) if is_tty else [v]
             out.append(style(prefix, *kstyles, stream=s) + _marked(values[0], vstyles, s))
             out.extend(' ' * prefix_width + _marked(chunk, vstyles, s) for chunk in values[1:])
+    lines = [connector + line for line in out]
+    _emit_text(s, '\n'.join(_opening(s, lines, style(glyph('│', s), 'dim', stream=s))) + '\n')
+
+
+# Bar cells, shared by progress rows and distributions: binary ▮/▯ cells, no
+# partials, no caps. Fill carries the cyan accent (green is outcomes-only);
+# the remainder is dim.
+_BAR_FILLED = '▮'
+_BAR_EMPTY = '▯'
+_DISTRIBUTION_CELLS = 12
+
+
+def _bar(done: int, total: int, width: int, *, stream=None) -> str:
+    """A proportional bar of visible width ``width``.
+
+    Capable UTF-8 terminals get statusline-style cells — accent-tinted ``▮``
+    fill, dim ``▯`` remainder. Legacy encodings use ``[####....]``;
+    pipes and NO_COLOR omit color while retaining supported glyphs, so the width
+    is stable and nothing leaks escape codes."""
+    frac = max(0.0, min(1.0, (done / total) if total > 0 else 0.0))
+    if use_unicode(stream):
+        whole = min(width, int(round(frac * width)))
+        filled = style(_BAR_FILLED * whole, 'cyan', stream=stream)
+        rest = style(_BAR_EMPTY * (width - whole), 'dim', stream=stream)
+        return f'{filled}{rest}'
+    filled = int(frac * width)
+    return f"[{'#' * filled}{'.' * (width - filled)}]"
+
+
+def distribution(title: str, rows, *, total: int, subtitle: str | None = None, stream=None) -> None:
+    """A titled share of a whole: each part's bar cells, percentage and count.
+
+    ``rows`` holds ``(label, count)`` pairs in display order and ``total`` is
+    the whole they share. Labels align like a :func:`panel`'s; the bar is the
+    progress row's own cells, so colour reaches only a capable terminal and a
+    pipe keeps the same glyphs without escape codes. A part under one percent
+    reads ``<1%`` rather than an empty-looking ``0%``.
+    """
+    s = _resolve(stream)
+    norm = [(safe_text(label), int(count)) for label, count in rows]
+    if not norm:
+        return
+    label_w = max(_visible_len(label) for label, _ in norm)
+    count_w = max(len(f'{count:,}') for _, count in norm)
+    rail = _active_lifecycle_rail(s)
+    connector = style(glyph('│', s), 'dim', stream=s) + '  ' if rail is not None else ''
+    out = ['', style(safe_text(title), 'bold', stream=s)]
+    if subtitle:
+        out.append(style(safe_text(subtitle), 'dim', stream=s))
+    for label, count in norm:
+        share = 100 * count / total if total > 0 else 0.0
+        shown = '<1%' if 0 < share < 0.5 else f'{round(share)}%'
+        prefix = '  ' + ' ' * (label_w - _visible_len(label)) + label + '  '
+        out.append(style(prefix, 'dim', stream=s) + _bar(count, total, _DISTRIBUTION_CELLS, stream=s)
+                   + f'  {shown:>4}  {count:>{count_w},}')
     lines = [connector + line for line in out]
     _emit_text(s, '\n'.join(_opening(s, lines, style(glyph('│', s), 'dim', stream=s))) + '\n')
 

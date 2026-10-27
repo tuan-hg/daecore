@@ -11,7 +11,20 @@ from daecore.cli.handlers import LazyHandler as lazy
 
 
 def _wire_memory(memory_sub):
-    """Wire backup, transfer, correction and exact memory recovery."""
+    """Wire memory health, backup, transfer, correction and exact memory recovery."""
+    # --- What needs attention, and how memory is made up ----------------------
+    health_p = memory_sub.add_parser(
+        'health',
+        help='Show which memories need attention and how memory is made up',
+        description='Show which memories need attention and how memory is made up',
+        examples=('daecore memory health', 'daecore memory health -v'),
+    )
+    health_p.set_defaults(_skip_autonomous_housekeeping=True)
+    health_p.add_argument('-v', '--verbose', action='store_true',
+                          help='List every memory that needs attention')
+    health_p.add_argument('--json', action='store_true', help='Emit a versioned JSON result')
+    health_p.set_defaults(memory_func=lazy('commands.memory.health', 'cmd_health'))
+
     # --- Backup and its recovery ---------------------------------------------
     backup_p = memory_sub.add_parser(
         'backup',

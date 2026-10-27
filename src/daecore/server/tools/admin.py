@@ -31,35 +31,13 @@ def _number(value, convert):
 
 def _citation_backlog(resolved_index_path) -> dict | None:
     """Current visible citation support needing attention; unavailable is unknown."""
-    from daecore.memory.citation_upkeep import citation_backlog
-    from daecore.memory.consent import consent_state
-    from daecore.memory.policy import consented_source_ids
-    from daecore.storage.index import connections
-    from daecore.workspace.registry import load_registry_cached
+    from daecore.memory.citation_upkeep import read_citation_upkeep
 
     try:
-        consent = consent_state()
-        registry = load_registry_cached()
-        admitted = frozenset((*consented_source_ids(consent),
-                              *(entry.workspace_id for entry in registry.workspaces if not entry.disabled)))
         with get_context().inspection_store() as store:
             if store is None:
                 return None
-            with store.backend.query_snapshot() as reader:
-                conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
-                try:
-                    conn.execute('BEGIN')
-                    # The citing memory must be visible, and so must the scope it
-                    # cites: a disconnected source's files are not this reader's.
-                    report = citation_backlog(
-                        reader._connection(), conn, scopes=admitted, consent=consent,
-                        roots={entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path},
-                    )
-                finally:
-                    try:
-                        conn.rollback()
-                    finally:
-                        conn.close()
+            report = read_citation_upkeep(store.backend, resolved_index_path)
     except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
         if not read_posture.active():
             logger.warning('citation upkeep could not be read', exc_info=True)

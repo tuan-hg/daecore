@@ -1,0 +1,37 @@
+Memory health
+
+Needs attention
+  ▲ 5 citations to recheck — 4 with a changed source · 1 with a removed source
+    mem_c7a484ff0e3e668b  removed  The retry budget for writes is three…
+    mem_140a31f66892265a  changed  Recall reads the published index…
+    mem_17e75f6206207ad8  changed  Workspaces are added explicitly; setup…
+    … 1 more · daecore memory health -v lists every one
+    next: ask your agent to recheck the citations Daecore flagged
+
+Composition
+          saved  982 · 24 long-term · 958 short-term
+       imported  266 · Claude Code 200 · Codex 66
+         in use  800 active · 182 dormant (still searchable)
+  cite a source  64 of 982 saved (7%)
+
+Age of saved memories
+   past week  ▮▯▯▯▯▯▯▯▯▯▯▯   12%  120
+   1–4 weeks  ▮▮▮▮▯▯▯▯▯▯▯▯   32%  310
+  1–3 months  ▮▮▮▮▮▮▮▯▯▯▯▯   56%  552
+
+Saved from · 580 memories with a recorded client
+       claude-code  ▮▮▮▮▮▮▮▯▯▯▯▯   55%  320
+  codex-mcp-client  ▮▮▮▮▯▯▯▯▯▯▯▯   33%  190
+               CLI  ▮▯▯▯▯▯▯▯▯▯▯▯   11%   61
+     cursor-vscode  ▯▯▯▯▯▯▯▯▯▯▯▯    2%    9
+  · 402 saved without a recorded client
+
+Written by · 372 memories with a recorded model
+  claude-opus-5-5  ▮▮▮▮▮▮▮▮▯▯▯▯   67%  251
+      gpt-6-astra  ▮▮▮▮▯▯▯▯▯▯▯▯   33%  121
+  · 610 saved without a recorded model
+
+Last 7 days
+  changes  140 saved · 31 corrected · 22 cited · 18 annotated · 3 saved again
+
+▲ 1,248 usable memories · 5 citations to recheck · <t>

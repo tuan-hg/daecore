@@ -19,9 +19,6 @@ _MODEL_JOBS = {'embedder': ('corpus_embedding', 'query_embedding'), 'reranker': 
                'classifier': ('bulk_classification',)}
 _JOBS = {'corpus_embedding': 'corpus', 'query_embedding': 'queries', 'reranking': 'reranking',
          'bulk_classification': 'labeling'}
-# MCP client names, as the agent apps people know.
-_AGENT_APPS = (('claude-code', 'Claude Code'), ('codex', 'Codex'), ('cursor', 'Cursor'),
-               ('github-copilot', 'GitHub Copilot'), ('copilot', 'GitHub Copilot'))
 # Degradation codes in the words a person would use; JSON keeps the codes.
 _DEGRADATION = {
     'workspace_registry_unreadable': 'the workspace list cannot be read',
@@ -175,11 +172,6 @@ def _disk_label(disk, dot):
     return f'{label} {dot} measured {term.format_ago(age)}' + (' (stale)' if age > 2 * REFRESH_SECONDS else '')
 
 
-def _agent_app(name: str) -> str:
-    return next((label for prefix, label in _AGENT_APPS if name.startswith(prefix)),
-                'unknown agent' if name == 'unknown' else name)
-
-
 def _busiest_first(rows):
     """Usage rows by call count, highest first; equal counts by name."""
     return sorted(rows, key=lambda row: (-row['calls'], row['name']))
@@ -291,7 +283,9 @@ def _render_resource_details(snapshot, stream):
           for row in _busiest_first(lifetime['by_tool'])]], stream=stream)
     term.panel('Outcomes', [(row['name'], f"{row['calls']:,}") for row in _busiest_first(lifetime['by_outcome'])],
                stream=stream)
-    term.panel('Agent apps', [(_agent_app(row['name']), term.count(row['calls'], 'call'))
+    from daecore.cli.client_names import client_label
+
+    term.panel('Agent apps', [(client_label(row['name']), term.count(row['calls'], 'call'))
                               for row in _busiest_first(lifetime['by_agent'])], stream=stream)
     # JSON keeps the full coverage statement; the screen keeps what changes a reading.
     term.step('info', 'Recorded MCP calls only', detail='times exclude network delivery', stream=stream)

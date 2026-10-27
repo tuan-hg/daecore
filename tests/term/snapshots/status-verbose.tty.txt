@@ -102,7 +102,7 @@ Retained artifacts
                         backup for explicit offline recovery or conversion
     · next              Preserve this artifact for an explicit recovery or
                         retirement review.
-▲ index.db.gen-0001.quarantined-dddddddddddddddddddddddddddddddd:
+  ▲ index.db.gen-0001.quarantined-dddddddddddddddddddddddddddddddd:
     quarantined index; version 1
     supported metadata; 256 MiB unique file bytes; 256 MiB allocated
     /state/daecore/index.db.gen-0001.quarantined-dddddddddddddddddddddddddddddddd
@@ -115,7 +115,7 @@ Retained artifacts
                         diagnostic data remains protected.
     · next              Complete a verified index rebuild before diagnostic
                         expiry can begin.
-▲ aaaaaaaaaaaa-60cf0232e99d-private: retained model; version
+  ▲ aaaaaaaaaaaa-60cf0232e99d-private: retained model; version
     aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     supported metadata; 256 MiB unique file bytes; 256 MiB allocated
     /state/daecore/models/managed/retained-model/aaaaaaaaaaaa-60cf0232e99d-private
@@ -172,7 +172,7 @@ Retained artifacts
     · database SHM      0 B file bytes; 0 B allocated
     · next              The owning collector checks eligibility before
                         incremental work.
-· index.db.gen-0001.quarantined-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:
+  · index.db.gen-0001.quarantined-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:
     quarantined index; version 1
     supported metadata; 256 MiB unique file bytes; 256 MiB allocated
     /state/daecore/index.db.gen-0001.quarantined-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
@@ -193,7 +193,7 @@ Retained artifacts
     · next              Verified independent serving copies allow optional cache
                         removal. Repair may need network; source availability is
                         not checked here.
-· aaaaaaaaaaaa-60cf0232e99d-private: retained model; version
+  · aaaaaaaaaaaa-60cf0232e99d-private: retained model; version
     aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     supported metadata; 256 MiB unique file bytes; 256 MiB allocated
     /state/daecore/models/managed/embedder/aaaaaaaaaaaa-60cf0232e99d-private

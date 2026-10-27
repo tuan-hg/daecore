@@ -64,7 +64,7 @@ def test_status_shows_the_newest_automatic_checkpoint_apart_from_manual_backups(
     assert 'last manual backup' in flattened
 
 
-def test_usage_window_and_lifetime_are_distinct_and_unattributed_calls_stay_unknown(capsys):
+def test_usage_window_and_lifetime_are_distinct_and_unnamed_clients_say_so(capsys):
     snapshot = status_snapshot()
     snapshot = replace(snapshot, tool_usage={
         'state': 'available', 'started_at': 1700000000, 'coverage': 'Recorded MCP calls only.',
@@ -80,7 +80,8 @@ def test_usage_window_and_lifetime_are_distinct_and_unattributed_calls_stay_unkn
     assert '100 calls' not in ordinary
     render_status(snapshot, verbose=True)
     detailed = capsys.readouterr().out
-    assert '100 calls' in detailed and '2 ms avg.' in detailed and 'unknown' in detailed
+    # A client that sent no name is recorded as unknown and shown as unnamed.
+    assert '100 calls' in detailed and '2 ms avg.' in detailed and 'unnamed client' in detailed
 
 
 @pytest.mark.parametrize('errors', [0, 1, 2])

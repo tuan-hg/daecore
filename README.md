@@ -195,6 +195,8 @@ Agents can replace an outdated memory with `supersede_memory` and record why it 
 add context, merge duplicates, retire information or undo a mistaken correction.
 Earlier versions remain available for inspection. Imported notes keep their
 source ownership, so a correction does not silently rewrite an external file.
+`daecore memory health` lists the memories whose citations point at changed or
+removed sources, ready to hand to an agent, and shows how saved memory is made up.
 
 ### Retrieve evidence, then inspect it
 
@@ -221,6 +223,7 @@ provides automatic synchronization between machines.
 |---|---|
 | Check service and indexing state | `daecore status` |
 | Diagnose a problem | `daecore doctor` |
+| See which memories need attention | `daecore memory health` |
 | Update a published installation | `daecore update` |
 | Check managed host configuration | `daecore setup --check` |
 | Preview removal | `daecore uninstall --dry-run` |

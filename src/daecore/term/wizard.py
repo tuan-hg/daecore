@@ -3,8 +3,7 @@ from __future__ import annotations
 
 from daecore.term._console import console_for
 from daecore.term.capabilities import glyph, use_unicode
-from daecore.term.progress import _bar
-from daecore.term.rendering import _fmt_secs, _visible_len
+from daecore.term.rendering import _bar, _fmt_secs, _visible_len
 
 
 def literal_transcript_line(line):

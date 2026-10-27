@@ -256,7 +256,8 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
     assert surfaces()[0]['citations'] == _backlog()
     observed = []
 
-    def count(store_conn, index_conn, *, scopes, roots, consent):
+    def count(store_conn, index_conn, *, scopes, roots, consent, flagged=None):
+        assert flagged is None  # health counts; it lists no memories
         assert roots['ws-test'] == (indexed.repo_root / 'workspace').as_posix()
         assert 'ws-test' in scopes and 'src_' + '0' * 32 not in scopes
         observed.append((store_conn, index_conn))

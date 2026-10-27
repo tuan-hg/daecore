@@ -36,6 +36,7 @@ APPROVED_NORMAL_HELP: frozenset[str] = frozenset({
     'restart',
     'uninstall',
     # Memory rights and controls
+    'memory health',
     'memory revert',
     # Reports
     'sources',

@@ -132,6 +132,40 @@ def doctor(*, verbose=False):
             render_human(result, rail=rail, stream=sys.stdout, seconds=seconds, verbose=verbose)
 
 
+def memory_health():
+    from daecore.cli.commands.memory.health import render_memory_health
+    from tests._helpers.evidence_ids import mem_ref
+
+    flagged = [{'id': mem_ref(f'flagged-{index}'), 'status': status, 'opening': opening}
+               for index, (status, opening) in enumerate((
+                   ('gone', 'The retry budget for writes is three…'),
+                   ('changed', 'Recall reads the published index…'),
+                   ('changed', 'Workspaces are added explicitly; setup…'),
+                   ('changed', 'Backups are encrypted with the store key')))]
+    render_memory_health({
+        'observed_at': '2026-10-24T09:00:00-05:00',
+        'citations': {'state': 'available', 'memories': flagged,
+                      'counts': {'needs_rechecking': 5, 'gone': 1, 'changed': 4, 'moved': 0, 'pending': 0,
+                                 'current': 40, 'checked': 45}},
+        'composition': {'state': 'available',
+                        'saved': {'current': 982, 'long_term': 24, 'short_term': 958, 'active': 800, 'dormant': 182},
+                        'imported': 266, 'providers': [{'name': 'Claude Code', 'count': 200},
+                                                       {'name': 'Codex', 'count': 66}],
+                        'usable': 1248, 'cited': 64},
+        'age': {'state': 'available', 'buckets': [{'from_days': 0, 'to_days': 7, 'count': 120},
+                                                  {'from_days': 7, 'to_days': 30, 'count': 310},
+                                                  {'from_days': 30, 'to_days': 90, 'count': 552},
+                                                  {'from_days': 90, 'to_days': None, 'count': 0}]},
+        'clients': {'state': 'available', 'unknown': 402,
+                    'counts': [{'name': 'claude-code', 'count': 320}, {'name': 'codex-mcp-client', 'count': 190},
+                               {'name': 'operator', 'count': 61}, {'name': 'cursor-vscode', 'count': 9}]},
+        'models': {'state': 'available', 'unknown': 610,
+                   'counts': [{'name': 'claude-opus-5-5', 'count': 251}, {'name': 'gpt-6-astra', 'count': 121}]},
+        'changes': {'state': 'available', 'days': 7,
+                    'actions': {'created': 140, 'superseded': 31, 'cited': 22, 'annotated': 18, 'reaffirmed': 3}},
+    })
+
+
 def restore():
     """The real non-interactive picker: retained exclusions and selectable metadata."""
     import io
@@ -375,7 +409,8 @@ def live():
 SCREENS = {'front': render_front_door,
            'help': lambda: build_parser().print_help(), 'search': search,
            'sources': sources, 'status': status, 'status-verbose': lambda: status(verbose=True),
-           'doctor': doctor, 'doctor-verbose': lambda: doctor(verbose=True), 'restore': restore,
+           'doctor': doctor, 'doctor-verbose': lambda: doctor(verbose=True), 'memory-health': memory_health,
+           'restore': restore,
            'preview': preview, 'forget': forget, 'sync': sync, 'errors': errors, 'prompts': prompts,
            'lifecycle': lifecycle, 'update': update, 'recovery': recovery, 'failure': failure,
            'refused': refused, 'capacity': capacity, 'progress': progress, 'setup': setup}

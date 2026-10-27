@@ -78,6 +78,7 @@ _TOP_LEVEL_VISIBILITY: dict[str, VisibilityClass] = {
 }
 
 _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
+    'health': VisibilityClass.OPERATOR,
     'backup': VisibilityClass.OPERATOR,
     'restore': VisibilityClass.INTERNAL,
     'send': VisibilityClass.OPERATOR,

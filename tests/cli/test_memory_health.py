@@ -1,0 +1,168 @@
+"""`daecore memory health` says what needs an agent's attention and how memory is made up."""
+from __future__ import annotations
+
+import copy
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from daecore import exit_codes
+from daecore.cli.commands.memory import health
+from daecore.cli.commands.memory.health import render_memory_health
+from daecore.evidence_identity import DISPLAY_BODY_LENGTH, abbreviate_many
+from daecore.status.memory_health import MEMORY_HEALTH_SCHEMA_VERSION
+from tests._helpers.evidence_ids import mem_ref
+from tests.term.streams import Utf8Pipe
+
+FLAGGED = [{'id': mem_ref(f'flagged-{index}'), 'status': 'gone' if index < 2 else 'changed',
+            'opening': f'Memory number {index} opens like this…'} for index in range(5)]
+SHOWN_IDS = dict(zip((item['id'] for item in FLAGGED),
+                     abbreviate_many([item['id'] for item in FLAGGED], minimum=DISPLAY_BODY_LENGTH), strict=True))
+
+REPORT = {
+    'observed_at': '2026-10-27T17:00:00-05:00',
+    'citations': {'state': 'available', 'memories': FLAGGED,
+                  'counts': {'needs_rechecking': 6, 'gone': 2, 'changed': 4, 'moved': 0, 'pending': 0,
+                             'current': 20, 'checked': 26}},
+    'composition': {'state': 'available',
+                    'saved': {'current': 40, 'long_term': 10, 'short_term': 30, 'active': 25, 'dormant': 15},
+                    'imported': 12, 'providers': [{'name': 'Claude Code', 'count': 12}], 'usable': 52, 'cited': 6},
+    'age': {'state': 'available', 'buckets': [{'from_days': 0, 'to_days': 7, 'count': 10},
+                                              {'from_days': 7, 'to_days': 30, 'count': 0},
+                                              {'from_days': 30, 'to_days': 90, 'count': 20},
+                                              {'from_days': 90, 'to_days': None, 'count': 10}]},
+    'clients': {'state': 'available', 'unknown': 4,
+                'counts': [{'name': 'codex', 'count': 10}, {'name': 'codex-mcp-client', 'count': 6},
+                           {'name': 'operator', 'count': 12}, {'name': 'mcp', 'count': 8}]},
+    'models': {'state': 'available', 'unknown': 22,
+               'counts': [{'name': 'claude-opus-5-5', 'count': 14}, {'name': 'gpt-6-astra', 'count': 4}]},
+    'changes': {'state': 'available', 'days': 7,
+                'actions': {'created': 9, 'superseded': 2, 'reaffirmed': 1}},
+}
+
+
+@pytest.fixture(autouse=True)
+def _plain(monkeypatch):
+    monkeypatch.setenv('NO_COLOR', '1')
+    monkeypatch.setenv('COLUMNS', '100')
+
+
+def _screen(report=REPORT, **kwargs) -> list[str]:
+    stream = Utf8Pipe()
+    render_memory_health(report, stream=stream, **kwargs)
+    return [line.rstrip() for line in stream.getvalue().splitlines()]
+
+
+def _changed(**sections) -> dict:
+    report = copy.deepcopy(REPORT)
+    for name, value in sections.items():
+        report[name] = value
+    return report
+
+
+def test_the_worklist_comes_first_and_lists_a_few_memories_by_their_opening():
+    lines = _screen()
+    start = lines.index('Needs attention')
+    assert lines[start + 1] == '  ▲ 6 citations to recheck — 4 with a changed source · 2 with a removed source'
+    # Worst first, each under the id agents see in tool replies.
+    assert len(SHOWN_IDS[FLAGGED[0]['id']]) == len('mem_') + DISPLAY_BODY_LENGTH
+    assert lines[start + 2] == f"    {SHOWN_IDS[FLAGGED[0]['id']]}  removed  Memory number 0 opens like this…"
+    assert lines[start + 4] == f"    {SHOWN_IDS[FLAGGED[2]['id']]}  changed  Memory number 2 opens like this…"
+    assert lines[start + 5] == '    … 2 more · daecore memory health -v lists every one'
+    assert lines[start + 6] == '    next: ask your agent to recheck the citations Daecore flagged'
+    assert lines[-1].startswith('▲ 52 usable memories · 6 citations to recheck')
+
+
+def test_verbose_lists_every_memory_that_needs_attention():
+    lines = _screen(verbose=True)
+    assert sum(line.startswith('    mem_') for line in lines) == 5
+    assert not any('more · daecore memory health -v' in line for line in lines)
+
+
+def test_zero_counts_are_never_mentioned():
+    import re
+
+    text = '\n'.join(_screen())
+    # No moved citations, no 1–4 week memories, nothing readopted or reverted.
+    assert re.search(r'\bmoved\b', text) is None and '1–4 weeks' not in text
+    assert 'readopted' not in text and 'undone' not in text
+    assert '  changes  9 saved · 2 corrected · 1 saved again' in text
+
+
+def test_composition_reads_as_plain_counts():
+    lines = _screen()
+    assert '          saved  40 · 10 long-term · 30 short-term' in lines
+    assert '       imported  12 · Claude Code 12' in lines
+    assert '         in use  25 active · 15 dormant (still searchable)' in lines
+    assert '  cite a source  6 of 40 saved (15%)' in lines
+
+
+def test_clients_are_listed_as_they_named_themselves_and_the_cli_by_name():
+    lines = _screen()
+    start = lines.index('Saved from · 36 memories with a recorded client')
+    # Each recorded client stays separate, under its own name; operator saves are the CLI.
+    assert [line.split()[0] for line in lines[start + 1:start + 5]] == ['CLI', 'codex', 'mcp', 'codex-mcp-client']
+    assert lines[start + 1].endswith('33%  12')
+    assert lines[start + 5] == '  · 4 saved without a recorded client'
+
+
+def test_the_writing_model_is_its_own_distribution():
+    lines = _screen()
+    start = lines.index('Written by · 18 memories with a recorded model')
+    assert [line.split()[0] for line in lines[start + 1:start + 3]] == ['claude-opus-5-5', 'gpt-6-astra']
+    assert lines[start + 1].endswith('78%  14')
+    assert lines[start + 3] == '  · 22 saved without a recorded model'
+
+
+def test_a_clean_memory_closes_green_without_a_worklist():
+    clean = _changed(citations={'state': 'available', 'memories': [],
+                                'counts': dict.fromkeys(REPORT['citations']['counts'], 0)})
+    lines = _screen(clean)
+    assert 'Needs attention' not in lines
+    assert lines[-1].startswith('✓ 52 usable memories · nothing to recheck')
+
+
+def test_memory_without_an_index_reports_no_citation_line():
+    lines = _screen(_changed(citations={'state': 'not_applicable', 'reason': 'no search index has been built yet'}))
+    assert 'Needs attention' not in lines and 'recheck' not in lines[-1]
+    assert lines[-1].startswith('✓ 52 usable memories')
+
+
+def test_an_unreadable_section_is_named_and_the_report_is_incomplete():
+    lines = _screen(_changed(models={'state': 'unavailable', 'error': 'the store is busy'}))
+    assert '  ▲ Written by unavailable — the store is busy' in lines
+    assert lines[-1].startswith('▲ 52 usable memories · 6 citations to recheck · incomplete')
+
+
+def _run(monkeypatch, capsys, report, **arguments):
+    monkeypatch.setattr('daecore.status.snapshot.setup_absent', lambda: False)
+    monkeypatch.setattr(health, 'build_memory_health', lambda: report)
+    code = health.cmd_health(SimpleNamespace(**{'json': False, 'verbose': False, **arguments}))
+    return code, capsys.readouterr().out
+
+
+def test_json_carries_every_section_and_a_complete_report_exits_zero(monkeypatch, capsys):
+    code, out = _run(monkeypatch, capsys, REPORT, json=True)
+    document = json.loads(out)
+    assert code == exit_codes.OK
+    assert (document['schema_version'], document['ok']) == (MEMORY_HEALTH_SCHEMA_VERSION, True)
+    # JSON keeps the full id agents and scripts can resolve exactly.
+    assert document['citations']['memories'][0]['id'] == FLAGGED[0]['id']
+    assert set(document) >= {'citations', 'composition', 'age', 'clients', 'models', 'changes', 'observed_at'}
+
+
+def test_an_incomplete_report_exits_partial_in_both_forms(monkeypatch, capsys):
+    report = _changed(changes={'state': 'unavailable', 'error': 'the count did not finish'})
+    code, out = _run(monkeypatch, capsys, report, json=True)
+    document = json.loads(out)
+    assert code == exit_codes.PARTIAL and document['ok'] is False and document['error']
+    code, _ = _run(monkeypatch, capsys, report)
+    assert code == exit_codes.PARTIAL
+
+
+def test_before_setup_nothing_is_read(monkeypatch, capsys):
+    monkeypatch.setattr('daecore.status.snapshot.setup_absent', lambda: True)
+    monkeypatch.setattr(health, 'build_memory_health', lambda: pytest.fail('read before setup'))
+    assert health.cmd_health(SimpleNamespace(json=False, verbose=False)) == exit_codes.FAILED
+    assert 'Daecore is not set up for this account yet' in capsys.readouterr().out

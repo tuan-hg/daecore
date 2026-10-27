@@ -31,7 +31,6 @@ from daecore.term.lifecycle import (  # noqa: F401
 from daecore.term.live_region import screen as screen
 from daecore.term.progress import (  # noqa: F401
     Progress,
-    _bar,
     observe_progress,
     task,
 )
@@ -39,6 +38,7 @@ from daecore.term.prompts import confirm  # noqa: F401
 from daecore.term.rendering import (  # noqa: F401
     _ANSI_RE,
     _STATUS,
+    _bar,
     _fmt_eta_coarse,
     _fmt_secs,
     _visible_len,
@@ -46,6 +46,7 @@ from daecore.term.rendering import (  # noqa: F401
     block,
     command_timing,
     count,
+    distribution,
     emit_line,
     excerpt,
     fix_hint,

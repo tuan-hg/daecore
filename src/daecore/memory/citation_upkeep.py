@@ -52,6 +52,14 @@ class CitationBacklog(TypedDict):
     checked: int
 
 
+class FlaggedMemory(TypedDict):
+    """A memory with citations needing rechecking, under its worst state."""
+
+    id: str
+    status: Literal['gone', 'changed', 'moved']
+    content: str
+
+
 def support_state(status: str | None, *, moved: bool = False) -> str:
     """Translate an admitted citation judgment into its upkeep state."""
     if status is None:
@@ -137,8 +145,13 @@ def citation_support(observation, view, record_for, admit) -> CitationSupport | 
     return repair
 
 
-def citation_backlog(store_conn, index_conn, *, scopes, roots, consent) -> CitationBacklog:
-    """Current visible bodies and notes, in bounded pages under held snapshots."""
+def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
+                     flagged: list[FlaggedMemory] | None = None) -> CitationBacklog:
+    """Current visible bodies and notes, in bounded pages under held snapshots.
+
+    ``flagged``, when given, receives each memory holding a citation that
+    needs rechecking, once, with the worst state among its citations.
+    """
     from daecore.memory.policy import canonical_selection_sql, record_is_consented
     from daecore.memory.records.schema import MemoryRecord
     from daecore.storage.index.citation_reading import IndexCitationView
@@ -171,6 +184,7 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent) -> Citat
             record = MemoryRecord.from_dict(json.loads(payload))
             citations = record_citations(record)
             view.prefetch(entry for _, entry in citations if cites_document(entry))
+            found = []
             for _, entry in citations:
                 state = citation_state(entry, view, record_for, lambda target: record_is_consented(target, consent))
                 if state == 'unavailable':
@@ -178,5 +192,41 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent) -> Citat
                 counts[state] += 1
                 counts['checked'] += int(state != 'pending')
                 counts['needs_rechecking'] += int(state in SUPPORT_PRIORITY)
+                if state in SUPPORT_PRIORITY:
+                    found.append(state)
+            if flagged is not None and found:
+                worst = min(found, key=SUPPORT_PRIORITY.index)
+                flagged.append({'id': record.id, 'status': worst, 'content': record.content})
             after = str(reference)
     return counts
+
+
+def read_citation_upkeep(backend, index_path, *, flagged: list[FlaggedMemory] | None = None) -> CitationBacklog:
+    """The visible citation backlog in one canonical snapshot and one index read.
+
+    The citing memory must be visible, and so must the scope it cites: a
+    disconnected source's files are not this reader's. ``backend`` is an open
+    canonical store backend and ``index_path`` the index holding the support
+    judgments. Errors propagate so each caller keeps its own read policy.
+    """
+    from daecore.memory.consent import consent_state
+    from daecore.memory.policy import consented_source_ids
+    from daecore.storage.index import connections
+    from daecore.workspace.registry import load_registry_cached
+
+    consent = consent_state()
+    registry = load_registry_cached()
+    scopes = frozenset((*consented_source_ids(consent),
+                        *(entry.workspace_id for entry in registry.workspaces if not entry.disabled)))
+    roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
+    with backend.query_snapshot() as reader:
+        conn = connections.open_db_readonly(index_path, allow_wal=True, metadata_only=True)
+        try:
+            conn.execute('BEGIN')
+            return citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
+                                    consent=consent, flagged=flagged)
+        finally:
+            try:
+                conn.rollback()
+            finally:
+                conn.close()

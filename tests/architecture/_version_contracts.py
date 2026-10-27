@@ -352,6 +352,12 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='machine-output', compatibility='exact', disposition='current',
+        test_owner='tests/cli/test_memory_health.py', rows={
+            'src/daecore/status/memory_health.py:MEMORY_HEALTH_SCHEMA_VERSION': 'cli.memory-health-result',
+        },
+    ),
+    **_group(
         kind='semantic-identity', compatibility='digest-identity', disposition='current',
         test_owner='tests/agent_use/test_capabilities.py', rows={
             'src/daecore/agent_use/capabilities.py:'

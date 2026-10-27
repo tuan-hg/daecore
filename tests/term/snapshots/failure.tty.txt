@@ -4,5 +4,4 @@
 │    C:/Users/person/.daecore/models/managed
 │    fix: remove other accounts' write access to that folder, then run daecore update
 │    fix: daecore enable
-└  ✗ Update failed · <t> — Previous version restored · Daecore stays
-   disabled
+└  ✗ Update failed · <t> — Previous version restored · Daecore stays disabled
