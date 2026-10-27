@@ -116,7 +116,7 @@ def test_explicit_and_managed_checkpoints_prove_their_copy_independently(
     if trigger == 'explicit':
         result = owner.create_explicit(tmp_path / 'explicit-checkpoint')
     else:
-        result = owner.maybe_create_managed(changed=True, idle=True)
+        result = owner.maybe_create_managed(idle=True)
     assert result is not None
     # The private source snapshot's inspection and the copy's verification
     # each prove the ledger chain with its projection replay.

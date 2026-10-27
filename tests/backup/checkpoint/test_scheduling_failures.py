@@ -41,7 +41,7 @@ def test_new_backup_survives_an_unusable_historical_neighbor(history, fault):
         (previous / 'manifest.json').write_bytes(b'{"schema_version":0}')
     before = {path: path.read_bytes() for path in previous.iterdir()}
 
-    created = engine.maybe_create_managed(changed=True, idle=True)
+    created = engine.maybe_create_managed(idle=True)
 
     assert created is not None and created.meta_included
     assert all(path.read_bytes() == body for path, body in before.items())
@@ -53,7 +53,7 @@ def test_new_backup_survives_an_unusable_historical_neighbor(history, fault):
     finally:
         store.close()
     clock[0] += timedelta(minutes=1)
-    assert engine.maybe_create_managed(changed=True, idle=True) is None
+    assert engine.maybe_create_managed(idle=True) is None
     assert all(path.read_bytes() == body for path, body in before.items())
 
 
@@ -72,7 +72,7 @@ def test_invalid_manifest_fields_are_isolated_before_authentication(history, fie
     (old / 'manifest.json').write_bytes(body)
     (old / 'manifest.sha256').write_text(hashlib.sha256(body).hexdigest(), encoding='ascii')
 
-    assert engine.maybe_create_managed(changed=True, idle=True) is not None
+    assert engine.maybe_create_managed(idle=True) is not None
     assert (old / 'manifest.json').read_bytes() == body
     census = engine.artifact_census()
     assert any(item.path == old and item.status == 'failed' for item in census.outcomes)
@@ -81,28 +81,28 @@ def test_invalid_manifest_fields_are_isolated_before_authentication(history, fie
 
 def test_known_failed_copy_is_replaced_inside_the_interval_even_when_data_is_unchanged(history):
     engine, clock = history
-    first = engine.maybe_create_managed(changed=True, idle=True)
+    first = engine.maybe_create_managed(idle=True)
     before = (first.path / 'manifest.json').read_bytes()
     engine._append_checkpoint_event(AssuranceEventType.CHECKPOINT_FAILED,
                                    checkpoint_id=first.checkpoint_id, state='failed', reason_code='checkpoint_restore_failed')
     clock[0] += timedelta(minutes=1)
 
-    replacement = engine.maybe_create_managed(changed=True, idle=True)
+    replacement = engine.maybe_create_managed(idle=True)
 
     assert replacement is not None and replacement.checkpoint_id != first.checkpoint_id
     assert replacement.source_digest == first.source_digest
     assert (first.path / 'manifest.json').read_bytes() == before
-    assert engine.maybe_create_managed(changed=True, idle=True) is None
+    assert engine.maybe_create_managed(idle=True) is None
 
 
 def test_bounded_inventory_does_not_guess_the_creation_interval(history, monkeypatch):
     engine, clock = history
-    first = engine.maybe_create_managed(changed=True, idle=True)
+    first = engine.maybe_create_managed(idle=True)
     before = (first.path / 'manifest.json').read_bytes()
     monkeypatch.setattr(checkpoint_engine, '_MAX_CHECKPOINT_CENSUS', 0)
     clock[0] += timedelta(hours=7)
     with pytest.raises(CheckpointError, match='census budget exhausted'):
-        engine.maybe_create_managed(changed=True, idle=True)
+        engine.maybe_create_managed(idle=True)
     assert (first.path / 'manifest.json').read_bytes() == before
     assert tuple(engine.managed_root.iterdir()) == (first.path,)
 
@@ -112,17 +112,17 @@ def test_unsafe_managed_root_still_refuses_creation(history):
     engine.managed_root.parent.mkdir(parents=True)
     engine.managed_root.write_bytes(b'not a managed directory')
     with pytest.raises(CheckpointError, match='boundary is linked or not a directory'):
-        engine.maybe_create_managed(changed=True, idle=True)
+        engine.maybe_create_managed(idle=True)
     assert engine.managed_root.read_bytes() == b'not a managed directory'
 
 
 def test_wrong_live_key_cannot_turn_unreadable_history_into_a_new_backup(history):
     engine, clock = history
-    first = engine.maybe_create_managed(changed=True, idle=True)
+    first = engine.maybe_create_managed(idle=True)
     before = (first.path / 'manifest.json').read_bytes()
     owner = checkpoint_engine.CanonicalCheckpointEngine(engine.home, b'x' * 32, clock=lambda: clock[0])
     with pytest.raises(EncryptedDbUnavailable):
-        owner.maybe_create_managed(changed=True, idle=True)
+        owner.maybe_create_managed(idle=True)
     assert tuple(engine.managed_root.iterdir()) == (first.path,)
     assert (first.path / 'manifest.json').read_bytes() == before
 

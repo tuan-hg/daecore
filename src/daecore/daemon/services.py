@@ -402,10 +402,7 @@ def start_assurance_monitor(
                                     idle = active == ((ASSURANCE_MONITOR_UNIT, 1),)
                                     if idle:
                                         checkpoint_changed = (
-                                            checkpoint_engine.maybe_create_managed(
-                                                changed=True,
-                                                idle=True,
-                                            )
+                                            checkpoint_engine.maybe_create_managed(idle=True)
                                             is not None
                                         )
                                 except Exception as exc:  # noqa: BLE001 - checkpoint failure records backoff and retries

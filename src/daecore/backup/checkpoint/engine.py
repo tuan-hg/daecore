@@ -185,6 +185,8 @@ class CanonicalCheckpointEngine:
         on_manifest_sealed: Callable[[], None] | None = None,
     ) -> None:
         self.home = Path(home)
+        # The source files last fully inspected and found unchanged.
+        self._unchanged_source: tuple | None = None
         self.master_key = None if master_key is None else bytes(master_key)
         if self.master_key is not None and len(self.master_key) != 32:
             raise ValueError("master_key must be exactly 32 bytes")
@@ -776,29 +778,57 @@ class CanonicalCheckpointEngine:
             and (source_digest is None or newest.source_digest != source_digest)
         )
 
-    def maybe_create_managed(
-        self,
-        *,
-        changed: bool,
-        idle: bool,
-    ) -> CheckpointResult | None:
-        """Create at the first changed-and-idle opportunity after six hours."""
+    def _source_change_token(self) -> tuple:
+        """A cheap fingerprint of what a capture reads.
+
+        Each database's and write log's size and modification time, plus the
+        key envelope and identity evidence. Shared-memory files are left out
+        because readers change them. Any committed write changes the token; a
+        changed token only leads to a full inspection, never to a skipped one.
+        """
+        files = inspection._source_files(self.home, self.master_key)
+        stamps = []
+        for path in (*((files.meta,) if files.meta is not None else ()), *(path for _project, path in files.projects)):
+            for candidate in (path, path.with_name(path.name + '-wal')):
+                try:
+                    info = candidate.stat()
+                except FileNotFoundError:
+                    info = None
+                # Opening a store creates an empty write log and closing it may
+                # remove the log; an empty log holds no data either way.
+                if info is None or (candidate != path and info.st_size == 0):
+                    stamps.append((str(candidate), 0, None))
+                else:
+                    stamps.append((str(candidate), info.st_size, info.st_mtime_ns))
+        return tuple(stamps), files.envelopes, files.identity
+
+    def maybe_create_managed(self, *, idle: bool) -> CheckpointResult | None:
+        """Create at the first idle opportunity after six hours once state changed.
+
+        A full capture copies and inspects every canonical store, so state an
+        earlier capture already found unchanged is not inspected again until
+        a write changes the source files."""
         with domain_authority_scope(
             internal_operation_type=_CREATE_OPERATION,
             authority=Authority.CANONICAL_STORE,
             effect=Effect.MUTATE,
         ):
             applicable = self.refresh_applicability()
-            if not applicable or not changed or not idle:
+            if not applicable or not idle:
                 return None
             with self._home_lease():
                 now = self._now()
                 if not self._managed_due(now):
                     return None
+                token = self._source_change_token()
+                if token == self._unchanged_source:
+                    return None
             with self._source_snapshot() as source:
                 with self._home_lease():
                     if not self._managed_due(now, source.source_digest):
+                        self._unchanged_source = token
                         return None
+                self._unchanged_source = None
                 self.managed_root.mkdir(parents=True, exist_ok=True)
                 checkpoint_id = _checkpoint_id(
                     CheckpointTrigger.MANAGED, now, source.source_digest

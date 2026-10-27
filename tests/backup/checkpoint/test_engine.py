@@ -126,7 +126,7 @@ def test_checkpoint_verification_does_not_block_a_memory_write(tmp_path, monkeyp
         monkeypatch.setattr(owner, name, held_verification)
         with ThreadPoolExecutor(max_workers=1) as workers:
             checkpoint = workers.submit(
-                copy_context().run, engine.maybe_create_managed, changed=True, idle=True,
+                copy_context().run, engine.maybe_create_managed, idle=True,
             )
             try:
                 assert entered.wait(10), 'checkpoint did not reach independent verification'
@@ -173,10 +173,10 @@ def test_competing_managed_checkpoints_publish_only_one_snapshot(tmp_path, monke
 
     monkeypatch.setattr(checkpoint_verify, 'checkpoint_access', concurrent_verification)
     with ThreadPoolExecutor(max_workers=2) as workers:
-        older = workers.submit(copy_context().run, first.maybe_create_managed, changed=True, idle=True)
+        older = workers.submit(copy_context().run, first.maybe_create_managed, idle=True)
         try:
             assert ready.wait(10)
-            newer = second.maybe_create_managed(changed=True, idle=True)
+            newer = second.maybe_create_managed(idle=True)
             assert newer is not None
         finally:
             resume.set()
@@ -326,7 +326,7 @@ def test_first_governed_state_without_memory_sets_latch_and_managed_checkpoint(
     engine = CanonicalCheckpointEngine(home, MASTER_KEY)
 
     assert engine.refresh_applicability() is True
-    result = engine.maybe_create_managed(changed=True, idle=True)
+    result = engine.maybe_create_managed(idle=True)
 
     assert result is not None
     assert result.record_count == 0
@@ -448,18 +448,44 @@ def test_managed_checkpoint_requires_change_idle_and_six_hour_boundary(tmp_path)
     current = [datetime(2026, 1, 1, tzinfo=UTC)]
     engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
 
-    assert engine.maybe_create_managed(changed=True, idle=False) is None
-    first = engine.maybe_create_managed(changed=True, idle=True)
+    assert engine.maybe_create_managed(idle=False) is None
+    first = engine.maybe_create_managed(idle=True)
     assert first is not None
 
     current[0] += timedelta(hours=6)
-    assert engine.maybe_create_managed(changed=True, idle=True) is None
+    assert engine.maybe_create_managed(idle=True) is None
 
     backend = _seed_project(home, "memory-2")
     backend.close()
-    second = engine.maybe_create_managed(changed=True, idle=True)
+    second = engine.maybe_create_managed(idle=True)
     assert second is not None
     assert second.checkpoint_id != first.checkpoint_id
+
+
+def test_unchanged_overdue_state_is_inspected_once_until_a_write(tmp_path, monkeypatch) -> None:
+    from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
+
+    home = tmp_path / "home"
+    seed_governed_state(home)
+    backend = _seed_project(home)
+    backend.close()
+    current = [datetime(2026, 1, 1, tzinfo=UTC)]
+    engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
+    assert engine.maybe_create_managed(idle=True) is not None
+    captures = []
+    capture = engine._source_snapshot
+    monkeypatch.setattr(engine, '_source_snapshot', lambda: captures.append(current[0]) or capture())
+
+    current[0] += timedelta(hours=7)
+    for _poll in range(5):
+        assert engine.maybe_create_managed(idle=True) is None
+        current[0] += timedelta(minutes=1)
+    assert len(captures) == 1, 'an unchanged store is copied and inspected once, not on every poll'
+
+    backend = _seed_project(home, "memory-2")
+    backend.close()
+    assert engine.maybe_create_managed(idle=True) is not None
+    assert len(captures) == 2
 
 
 def test_schema_cut_replaces_unrestorable_checkpoint_inside_six_hours(tmp_path) -> None:
@@ -472,7 +498,7 @@ def test_schema_cut_replaces_unrestorable_checkpoint_inside_six_hours(tmp_path) 
     _seed_project(home).close()
     current = [datetime(2026, 1, 1, tzinfo=UTC)]
     engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
-    first = engine.maybe_create_managed(changed=True, idle=True)
+    first = engine.maybe_create_managed(idle=True)
     assert first is not None
 
     # Model a checkpoint honestly created by the immediately preceding
@@ -500,7 +526,7 @@ def test_schema_cut_replaces_unrestorable_checkpoint_inside_six_hours(tmp_path) 
 
     current[0] += timedelta(hours=1)
     _seed_project(home, "memory-after-schema-cut").close()
-    replacement = engine.maybe_create_managed(changed=True, idle=True)
+    replacement = engine.maybe_create_managed(idle=True)
 
     assert replacement is not None
     assert replacement.checkpoint_id != first.checkpoint_id
@@ -545,7 +571,7 @@ def test_heartbeat_anchor_does_not_force_an_unchanged_full_checkpoint(
 
     current = [datetime(2026, 1, 1, tzinfo=UTC)]
     engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
-    assert engine.maybe_create_managed(changed=True, idle=True) is not None
+    assert engine.maybe_create_managed(idle=True) is not None
 
     monkeypatch.setattr(ledger_module, "MAX_HEARTBEAT_JOURNAL_ROWS", 1)
     store = open_meta_store(home, MASTER_KEY)
@@ -563,7 +589,7 @@ def test_heartbeat_anchor_does_not_force_an_unchanged_full_checkpoint(
         store.close()
 
     current[0] += timedelta(hours=6)
-    assert engine.maybe_create_managed(changed=True, idle=True) is None
+    assert engine.maybe_create_managed(idle=True) is None
 
 
 def test_checkpoint_creation_survives_a_ledger_heartbeat_anchor(
@@ -634,7 +660,7 @@ def test_managed_checkpoint_identity_is_minted_exactly_once(tmp_path) -> None:
         clock=lambda: base + timedelta(seconds=next(ticks)),
     )
 
-    result = engine.maybe_create_managed(changed=True, idle=True)
+    result = engine.maybe_create_managed(idle=True)
 
     assert result is not None
     manifest = json.loads((result.path / "manifest.json").read_text(encoding="utf-8"))
@@ -661,7 +687,7 @@ def test_failed_source_snapshot_never_rotates_verified_managed_checkpoint(
     backend.close()
     current = [datetime(2026, 1, 1, tzinfo=UTC)]
     engine = CanonicalCheckpointEngine(home, MASTER_KEY, clock=lambda: current[0])
-    first = engine.maybe_create_managed(changed=True, idle=True)
+    first = engine.maybe_create_managed(idle=True)
     assert first is not None
 
     current[0] += timedelta(hours=6)
@@ -673,7 +699,7 @@ def test_failed_source_snapshot_never_rotates_verified_managed_checkpoint(
         lambda *_args, **_kwargs: (_ for _ in ()).throw(CheckpointError("corrupt source")),
     )
     with pytest.raises(CheckpointError, match="corrupt source"):
-        engine.maybe_create_managed(changed=True, idle=True)
+        engine.maybe_create_managed(idle=True)
 
     inventory = engine.managed_inventory()
     assert [item.checkpoint_id for item in inventory] == [first.checkpoint_id]
