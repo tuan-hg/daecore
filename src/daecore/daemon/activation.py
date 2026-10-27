@@ -115,7 +115,7 @@ def request_daemon_stop() -> bool:
                 "run `daecore restart` and try again"
             )
         return False
-    health = control.daemon_health(host, port)
+    health = control.proof_health(host, port)
     if not identity.health_identifies_daecore(health):
         raise RuntimeError(
             f"{host}:{port} is live but does not prove Daecore identity; no "

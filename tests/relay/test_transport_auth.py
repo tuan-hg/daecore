@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import io
 import json
+import time
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 import pytest
 
@@ -304,6 +306,18 @@ def test_a_draining_pidfile_still_grants_no_lease_credentials(relay, monkeypatch
 
     assert relay.attachment_credentials(LOOPBACK, 7424) is None
     assert relay.daemon_secret_for(LOOPBACK, 7424) == TOKEN
+
+
+def test_a_busy_daemon_proves_its_secret_within_a_destructive_budget(relay, monkeypatch, tmp_path):
+    """One late health answer leaves a daemon unproven; a stopping caller's budget waits it out."""
+    write_pidfile(tmp_path, current_pidfile_document())
+    answers = iter([None, None, {"pid": 4321, "version": "0.0.0-test", "drain": {}}])
+    monkeypatch.setattr(relay, "read_daemon_health", lambda *_a, **_k: next(answers))
+    monkeypatch.setattr(relay, "tcp_alive", lambda *_a, **_k: True)
+    monkeypatch.setattr(relay, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda _s: None))
+
+    assert relay.daemon_secret_for(LOOPBACK, 7424) is None
+    assert relay.daemon_secret_for(LOOPBACK, 7424, timeout=5.0) == TOKEN
 
 
 def test_acquire_ticket_detail_names_why_a_listener_is_unproven(relay, monkeypatch):

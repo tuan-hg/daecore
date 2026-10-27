@@ -127,7 +127,7 @@ def test_daemon_identity_never_treats_refused_selection_as_unknown(admitted_home
     ))
     monkeypatch.setattr(relay_identity, 'tcp_alive', lambda *_a: True)
     monkeypatch.setattr(process_control, 'process_alive', lambda _pid: True)
-    monkeypatch.setattr(process_control, 'daemon_health', lambda *_a: {
+    monkeypatch.setattr(process_control, 'daemon_health', lambda *_a, **_k: {
         'pid': 4321, 'version': '1.0.0', 'drain': {}, 'runtime_fingerprint': fingerprint,
     })
     assert process_control.daemon_trusted('127.0.0.1', 12345, explicit_url=False)

@@ -68,7 +68,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         )
         render_daemon_spawn_refusal(refusal)
         return exit_codes.FAILED
-    old_health = None if peer_starting else control.daemon_health(host, port)
+    old_health = None if peer_starting else control.proof_health(host, port)
     flow.stage(
         'resolved',
         'Resolved the Daecore endpoint',

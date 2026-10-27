@@ -12,6 +12,7 @@ import os
 import socket
 import sys
 import threading
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -454,3 +455,57 @@ class EndpointTests:
             assert result is None
             assert listener.served == [7431]
             assert 'invalid environment variable' not in capsys.readouterr().err
+
+
+class ProofHealthTests:
+    """Destructive control waits out a busy daemon before deciding it is unproven."""
+
+    @pytest.fixture(autouse=True)
+    def _instant_pauses(self, monkeypatch):
+        monkeypatch.setattr(identity, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda _s: None))
+
+    def test_a_late_answer_is_waited_for_within_the_proof_budget(self, monkeypatch):
+        answers = iter([None, None, {"service": "daecore", "pid": 4321}])
+        budgets = []
+
+        def busy_health(_host, _port, *, timeout, secret=None):
+            budgets.append(timeout)
+            return next(answers)
+
+        monkeypatch.setattr(control, "daemon_health", busy_health)
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: True)
+
+        assert control.proof_health(HOST, PORT) == {"service": "daecore", "pid": 4321}
+        assert len(budgets) == 3
+        assert budgets[0] == pytest.approx(control.IDENTITY_PROOF_TIMEOUT_SEC, abs=0.5)
+
+    def test_a_closed_port_ends_the_wait_at_once(self, monkeypatch):
+        reads = []
+        monkeypatch.setattr(control, "daemon_health", lambda *_a, **_k: reads.append(1))
+        monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
+
+        assert control.proof_health(HOST, PORT) is None
+        assert reads == [1]
+
+    def test_a_slow_liveness_probe_stays_within_the_proof_budget(self, monkeypatch):
+        now = [0.0]
+
+        def spend(seconds):
+            now[0] += seconds
+
+        def refused_health(_host, _port, *, timeout, secret=None):
+            spend(0.1)
+            return None
+
+        def slow_accept(_host, _port, timeout=2.0):
+            # The listener accepts a connection only after two seconds.
+            spend(min(timeout, 2.0))
+            return timeout >= 2.0
+
+        monkeypatch.setattr(identity, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=spend))
+        monkeypatch.setattr(control, "daemon_health", refused_health)
+        monkeypatch.setattr(identity, "tcp_alive", slow_accept)
+
+        assert control.proof_health(HOST, PORT) is None
+        # A last read may still use its 0.1-second minimum.
+        assert now[0] <= control.IDENTITY_PROOF_TIMEOUT_SEC + 0.1

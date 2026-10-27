@@ -39,9 +39,11 @@ from daecore.relay_support.environment import child_environment
 
 # Replacement waits for accepted calls within the daemon's 30 s force-close
 # budget. A caller must allow that whole interval before termination.
-# The credential challenge keeps a separate short wait.
 REPLACE_REQUEST_TIMEOUT_SEC = 35.0
-_REPLACE_CHALLENGE_TIMEOUT_SEC = 5.0
+# Destructive control proves a daemon's identity before asking it to stop:
+# both health observations and the credential challenge get this short budget,
+# so a daemon busy with startup work is waited out rather than left unproven.
+IDENTITY_PROOF_TIMEOUT_SEC = 5.0
 
 _HEALTH_TIMEOUT_SEC = 2.0
 
@@ -146,6 +148,11 @@ def daemon_health(
     secret the relay mints a ticket and the full document is served.
     """
     return identity.read_daemon_health(host, port, timeout=timeout, secret=secret)
+
+
+def proof_health(host: str, port: int) -> dict | None:
+    """``/health`` for an identity proof that may stop the daemon, waiting out a busy one."""
+    return identity.await_daemon_health(host, port, timeout=IDENTITY_PROOF_TIMEOUT_SEC, read=daemon_health)
 
 
 def _env_get(name: str):
@@ -695,12 +702,11 @@ def request_replacement(
     # is a per-request ticket minted from the secret the daemon published,
     # after that daemon proved the secret through the challenge; a listener
     # that fails the proof is not one this owner may ask to drain.
-    secret = identity.daemon_secret_for(host, port, expected_pid=expected_pid)
+    budget = min(timeout, IDENTITY_PROOF_TIMEOUT_SEC)
+    secret = identity.daemon_secret_for(host, port, expected_pid=expected_pid, timeout=budget)
     if secret is None:
         return "unproven"
-    credential = identity.credential_header(
-        host, port, secret, timeout=min(timeout, _REPLACE_CHALLENGE_TIMEOUT_SEC),
-    )
+    credential = identity.credential_header(host, port, secret, timeout=budget)
     if credential is None:
         return "unproven"
     payload: dict = {"schema": REPLACEMENT_REQUEST_SCHEMA}
@@ -802,7 +808,7 @@ def recover_untrusted_daemon(host: str, port: int) -> bool:
     replacement as a downgrade is left untouched; converging the pointer is
     the update owner's job.
     """
-    health = daemon_health(host, port)
+    health = proof_health(host, port)
     if not identity.health_identifies_daecore(health):
         return False
 

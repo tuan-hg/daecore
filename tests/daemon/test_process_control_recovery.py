@@ -290,6 +290,18 @@ class ReplacementRequestTests:
 
         assert [request.get_header("Authorization") for request in sent] == ["Bearer v1.ticket"]
 
+    def test_proves_identity_within_the_shared_proof_budget(self, monkeypatch):
+        """A busy daemon gets the whole proof budget, not a lone frame read's second."""
+        _pin_replace_transport(monkeypatch, 200)
+        proofs = []
+        monkeypatch.setattr(
+            identity, "daemon_secret_for",
+            lambda _host, _port, **kwargs: proofs.append(kwargs) or "secret",
+        )
+
+        assert control.request_replacement(HOST, PORT, expected_pid=4321) == "accepted"
+        assert proofs == [{"expected_pid": 4321, "timeout": control.IDENTITY_PROOF_TIMEOUT_SEC}]
+
     def test_is_unproven_without_a_secret(self, monkeypatch):
         """No proved secret, no request: a squatter must never be asked to drain."""
         sent = _pin_replace_transport(monkeypatch, 200)

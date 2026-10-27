@@ -1256,9 +1256,9 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
     health = iter((None, {"runtime_fingerprint": "new-runtime", "version": "1.2.3"}))
     monkeypatch.setattr(
         "daecore.daemon.process_control.daemon_health",
-        lambda *_args: next(health),
+        lambda *_args, **_kwargs: next(health),
     )
-    monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a: False)
+    monkeypatch.setattr("daecore.relay_support.identity.tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(
         "daecore.daemon.process_control.spawn_and_wait",
         lambda *_a: True,

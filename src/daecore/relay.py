@@ -2245,6 +2245,36 @@ def read_daemon_health(
     return payload if isinstance(payload, dict) else None
 
 
+# A failed identity-proof read is retried after this pause while its budget lasts.
+_PROOF_RETRY_PAUSE_SEC = 0.2
+
+
+def await_daemon_health(
+    host: str,
+    port: int,
+    *,
+    timeout: float,
+    read: Callable[..., dict | None] | None = None,
+) -> dict | None:
+    """The health document for an identity proof that may stop the daemon.
+
+    A daemon busy with startup work answers ``/health`` late, so a failed read
+    is retried until ``timeout`` passes instead of reading one late answer as a
+    listener that never proves itself. A port nobody listens on ends the wait
+    at once. ``read`` is the single-attempt reader, ``read_daemon_health`` by
+    default.
+    """
+    read = read_daemon_health if read is None else read
+    deadline = time.monotonic() + timeout
+    while True:
+        health = read(host, port, timeout=max(0.1, deadline - time.monotonic()))
+        # The liveness probe and the pause before the next read spend the same budget.
+        spare = deadline - time.monotonic() - _PROOF_RETRY_PAUSE_SEC
+        if health is not None or spare <= 0 or not tcp_alive(host, port, timeout=spare):
+            return health
+        time.sleep(_PROOF_RETRY_PAUSE_SEC)
+
+
 def health_identifies_daecore(payload: dict | None) -> bool:
     """Whether a ``/health`` document names a Daecore daemon.
 
@@ -2340,6 +2370,7 @@ def attachment_credentials(
     *,
     states: tuple[str, ...] = (PIDFILE_STATE_RUNNING,),
     expected_pid: int | None = None,
+    timeout: float | None = None,
 ) -> tuple[str, int, str] | None:
     """Return credentials only for the daemon named by one pidfile snapshot.
 
@@ -2347,7 +2378,8 @@ def attachment_credentials(
     listener's health PID against the PID from this same document before any
     ticket derived from the secret can leave the relay. ``states`` is the set
     of pidfile states the caller accepts: leases need a running daemon, while
-    frame credentials also cover a draining one.
+    frame credentials also cover a draining one. With ``timeout`` the health
+    read waits out a busy daemon for that long; without it one read answers.
     """
     record = _read_pidfile_record()
     if (
@@ -2380,7 +2412,11 @@ def attachment_credentials(
         return None
     if expected_pid is not None and raw_pid != expected_pid:
         return None
-    health = read_daemon_health(published_host, published_port)
+    health = (
+        read_daemon_health(published_host, published_port)
+        if timeout is None
+        else await_daemon_health(published_host, published_port, timeout=timeout)
+    )
     if not health_identifies_daecore(health) or health.get("pid") != raw_pid:
         return None
     return published_host, published_port, token
@@ -2397,7 +2433,7 @@ _SECRET_STATES = (PIDFILE_STATE_RUNNING, PIDFILE_STATE_DRAINING)
 
 
 def daemon_secret_for(
-    host: str, port: int, *, expected_pid: int | None = None,
+    host: str, port: int, *, expected_pid: int | None = None, timeout: float | None = None,
 ) -> str | None:
     """The attach secret for the running or draining daemon proven at ``host:port``.
 
@@ -2405,10 +2441,11 @@ def daemon_secret_for(
     their tickets from this; it applies the same pidfile-to-health identity
     proof the relay applies before any credential leaves the process.
     Destructive callers supply ``expected_pid`` to bind that proof to the
-    process they captured before asking it to drain.
+    process they captured before asking it to drain, and their proof budget
+    as ``timeout`` so a busy daemon is waited out rather than left unproven.
     """
     credentials = attachment_credentials(
-        host, port, states=_SECRET_STATES, expected_pid=expected_pid,
+        host, port, states=_SECRET_STATES, expected_pid=expected_pid, timeout=timeout,
     )
     return None if credentials is None else credentials[2]
 

@@ -123,7 +123,7 @@ def stop_disabled_daemon() -> DaemonControlResult:
             _drop_stale_pidfile(control)
             return DaemonControlResult('absent', f'{host}:{port} was not running')
 
-        health = control.daemon_health(host, port)
+        health = control.proof_health(host, port)
         health_owned = identity.health_identifies_daecore(health)
         pid = (
             control.owned_daemon_pid(host, port, health=health)
