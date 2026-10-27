@@ -242,7 +242,7 @@ def test_absent_browse_does_not_offer_classification_only_facts():
     absent = AgentFeatures(classifier_installed=False)
     default = render(packet, ReplyView(features=absent))
     full = render(packet, ReplyView(features=absent, include=frozenset({'record_facts'})))
-    assert default['more']['record_facts'] == len(full['record_facts']) == 1
+    assert default['more'] == ['record_facts'] and len(full['record_facts']) == 1
     assert full['record_facts'] == [{'id': 'mem_12345678', 'citations': 0}]
     assert all('roles' not in row for row in full['items'])
 

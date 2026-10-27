@@ -7,12 +7,7 @@ import pytest
 
 from daecore.memory.records.annotations import MORE_NOTES_HINT
 from daecore.retrieval import context_composer as composer
-from daecore.retrieval.presentation import (
-    NOTE_PREVIEWS_CHARS_MAX,
-    NOTE_TEXT_PER_MEMORY_MAX,
-    NOTES_PER_MEMORY_MAX,
-)
-from daecore.server.packets import RECALL_METADATA_TARGET_BYTES
+from daecore.server import packets
 from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.recall_packet import packaged, rendered_size
 
@@ -38,13 +33,13 @@ def _blocks(packet) -> list[dict]:
     return [item['annotations'] for item in packet['items'] if 'annotations' in item]
 
 
-def test_at_most_two_whole_notes_per_memory_in_latest_change_order_with_an_exact_total():
+def test_all_short_notes_fit_in_latest_change_order_with_an_exact_total():
     packet = packaged(_bundle([_item(1, ['first', 'second', 'third'])]))
     (block,) = _blocks(packet)
     assert block == {'total': 3, 'items': [{'content': 'third', 'at': '2026-09-03T00:00:00Z'},
-                                           {'content': 'second', 'at': '2026-09-02T00:00:00Z'}],
-                     'hint': MORE_NOTES_HINT}
-    assert len(block['items']) <= NOTES_PER_MEMORY_MAX
+                                           {'content': 'second', 'at': '2026-09-02T00:00:00Z'},
+                                           {'content': 'first', 'at': '2026-09-01T00:00:00Z'}]}
+    assert 'metadata_omitted' not in packet and 'inspection_hint' not in packet
 
     packet = packaged(_bundle([_item(1, ['only one'])]))
     (block,) = _blocks(packet)
@@ -53,15 +48,23 @@ def test_at_most_two_whole_notes_per_memory_in_latest_change_order_with_an_exact
     assert 'annotations' not in packaged(_bundle([_item(1, [])]))['items'][0]
 
 
-def test_note_text_per_memory_is_bounded_by_whole_notes_never_fragments():
-    long_note = 'x' * (NOTE_TEXT_PER_MEMORY_MAX - 10)
-    packet = packaged(_bundle([_item(1, ['a short earlier note', long_note])]))
+def test_note_text_is_bounded_by_whole_notes_never_fragments(monkeypatch):
+    from types import SimpleNamespace
+
+    long_note = 'x' * 500
+    bundle = _bundle([_item(1, ['y' * 500, long_note])])
+    core = packets.recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
+    baseline = json.loads(packets.reply_body(core, automatic=False))
+    baseline['items'][0]['content'] = ''
+    baseline['items'][0]['annotations']['items'] = []
+    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES', rendered_size(baseline) + 650)
+    packet = packaged(bundle)
     (block,) = _blocks(packet)
-    assert block['items'] == [{'content': long_note, 'at': '2026-09-02T00:00:00Z'}], \
-        'the second whole note would exceed 512 characters'
+    assert block['items'] == [{'content': long_note, 'at': '2026-09-02T00:00:00Z'}]
     assert block['total'] == 2 and block['hint'] == MORE_NOTES_HINT
 
-    packet = packaged(_bundle([_item(1, ['y' * (NOTE_TEXT_PER_MEMORY_MAX + 1)])]))
+    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES', rendered_size(baseline) + 100)
+    packet = packaged(_bundle([_item(1, [long_note])]))
     (block,) = _blocks(packet)
     assert block == {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT}, 'a note is shown whole or not at all'
 
@@ -72,8 +75,8 @@ def test_response_wide_note_budget_is_admitted_round_robin_and_the_header_always
     packet = packaged(_bundle(items))
     blocks = _blocks(packet)
     assert len(blocks) == 12 and all(block['total'] == 2 for block in blocks)
-    serialized = sum(len(json.dumps(block['items'], ensure_ascii=False)) for block in blocks if block['items'])
-    assert serialized <= NOTE_PREVIEWS_CHARS_MAX
+    metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
+    assert rendered_size(metadata) <= packets.RECALL_METADATA_TARGET_BYTES
     shown = [len(block['items']) for block in blocks]
     assert max(shown) - min(shown) <= 1, 'one note per memory per pass, in result order'
     assert shown[0] >= shown[-1] and sum(shown) >= 1
@@ -89,13 +92,12 @@ def test_note_dates_are_measured_as_the_widest_offset_shows_them():
 
     # A historical offset keeps its seconds, the widest a shown time can be.
     wide = LocalCalendar(tzinfo_zone(timezone(-timedelta(hours=5, seconds=21))))
-    # Four such previews fit with UTC dates (2,032 characters) but not with these (2,064).
     note = 'n' * 461
-    blocks = _blocks(packaged(_bundle([_item(index, [note, note]) for index in range(12)]), calendar=wide))
+    packet = packaged(_bundle([_item(index, [note, note]) for index in range(12)]), calendar=wide)
+    blocks = _blocks(packet)
     assert {entry['at'][-9:] for block in blocks for entry in block['items']} == {'-05:00:21'}
-    serialized = sum(len(json.dumps(block['items'], ensure_ascii=False)) for block in blocks if block['items'])
-    assert serialized <= NOTE_PREVIEWS_CHARS_MAX
-    assert sum(len(block['items']) for block in blocks) == 3
+    metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
+    assert rendered_size(metadata) <= packets.RECALL_METADATA_TARGET_BYTES
 
 
 def test_packet_budget_trims_note_text_before_labels_and_never_the_disclosure():
@@ -104,13 +106,14 @@ def test_packet_budget_trims_note_text_before_labels_and_never_the_disclosure():
     assert packet['metadata_omitted'] is True
     for item in packet['items']:
         assert item['annotations']['total'] == 4 and item['annotations']['hint'] == MORE_NOTES_HINT
+        assert item['source_path'].startswith('docs/source-')
     for item in packet['items']:
         item['content'] = ''
-    assert rendered_size(packet) <= RECALL_METADATA_TARGET_BYTES
+    assert rendered_size(packet) <= packets.RECALL_METADATA_TARGET_BYTES
 
 
 def test_required_note_headers_survive_an_exhausted_preview_budget(monkeypatch):
-    monkeypatch.setattr('daecore.server.packets.NOTE_PREVIEWS_CHARS_MAX', 20)
+    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES', 20)
     packet = packaged(_bundle([_item(1, ['retained note'])]))
     assert packet['items'][0]['annotations'] == {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT}
     assert packet['items'][0]['content'] == 'Exact body 1.'

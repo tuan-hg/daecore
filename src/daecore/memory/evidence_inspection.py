@@ -43,10 +43,11 @@ from daecore.memory.records.lifecycle import (
     stamp_lifecycle,
 )
 from daecore.memory.records.schema import MemoryRecord
-from daecore.storage.database import DB_ERRORS
+from daecore.storage.database import DB_ERRORS, is_database_interruption
 from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 12
+INSPECTION_SCHEMA_VERSION = 13
+SOURCE_CONTEXT_UNAVAILABLE = 'Source context could not be read; surrounding passages are unknown here, not absent.'
 
 _EVENTS_PAGE_MAX = 200
 _EVENTS_PAGE_DEFAULT = 50
@@ -506,6 +507,16 @@ def _row_instant(row, key) -> str | None:
 
 
 def _corpus_context(index_conn, row) -> dict[str, Any]:
+    """Optional context may be unknown without retracting the exact passage."""
+    try:
+        return _read_corpus_context(index_conn, row)
+    except DB_ERRORS as exc:
+        if is_database_interruption(exc):
+            raise
+        return {'unavailable': True}
+
+
+def _read_corpus_context(index_conn, row) -> dict[str, Any]:
     """Current surrounding source context for one exact occurrence."""
     from daecore.storage.index.payloads import hydrate_text_rows, read_texts
 
@@ -516,13 +527,10 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
     source_uid = bytes.fromhex(source_uid) if source_uid else None
     chunk_id = str(row['id'])
     if parent_id and str(parent_id) != chunk_id:
-        try:
-            parent = index_conn.execute(
-                'SELECT content_ref FROM chunk_parents WHERE id = ?',
-                (str(parent_id),),
-            ).fetchone()
-        except Exception:  # noqa: BLE001 — retained parents are optional
-            parent = None
+        parent = index_conn.execute(
+            'SELECT content_ref FROM chunk_parents WHERE id = ?',
+            (str(parent_id),),
+        ).fetchone()
         if parent is not None and (shown := _shown_text(
                 read_texts(index_conn, [parent['content_ref']])[0], _PARENT_EXCERPT_CHARS)):
             context['parent'] = shown
@@ -531,17 +539,14 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
         # restore reading order for presentation. Ordering by ordinal alone
         # would hand back the parent's opening passages every time.
         ordinal = _row_get(row, 'passage_ordinal')
-        try:
-            siblings = index_conn.execute(
-                'SELECT id, passage_ordinal, content_ref FROM chunks '
-                'WHERE parent_id = ? AND workspace_id IS ? AND source_uid_bytes IS ? '
-                'AND id != ? AND memory_id IS NULL '
-                'ORDER BY (passage_ordinal IS NULL), '
-                'ABS(passage_ordinal - ?), passage_ordinal LIMIT ?',
-                (str(parent_id), workspace_id, source_uid, chunk_id, ordinal or 0, _SIBLING_LIMIT),
-            ).fetchall()
-        except DB_ERRORS:
-            siblings = []
+        siblings = index_conn.execute(
+            'SELECT id, passage_ordinal, content_ref FROM chunks '
+            'WHERE parent_id = ? AND workspace_id IS ? AND source_uid_bytes IS ? '
+            'AND id != ? AND memory_id IS NULL '
+            'ORDER BY (passage_ordinal IS NULL), '
+            'ABS(passage_ordinal - ?), passage_ordinal LIMIT ?',
+            (str(parent_id), workspace_id, source_uid, chunk_id, ordinal or 0, _SIBLING_LIMIT),
+        ).fetchall()
         siblings = sorted(
             hydrate_text_rows(index_conn, siblings),
             key=lambda sibling: (
@@ -566,16 +571,13 @@ def _corpus_context(index_conn, row) -> dict[str, Any]:
         # Same rule as the parented branch: centre the window on this row's
         # document position rather than returning the document's opening.
         target_rowid = _row_get(row, 'rowid') or 0
-        try:
-            neighbors = index_conn.execute(
-                'SELECT rowid, id, section_path, content_ref FROM chunks '
-                'WHERE source_path = ? AND workspace_id IS ? AND source_uid_bytes IS ? '
-                'AND id != ? AND memory_id IS NULL '
-                'ORDER BY ABS(rowid - ?), rowid LIMIT ?',
-                (str(source_path), workspace_id, source_uid, chunk_id, target_rowid, _SIBLING_LIMIT),
-            ).fetchall()
-        except DB_ERRORS:
-            neighbors = []
+        neighbors = index_conn.execute(
+            'SELECT rowid, id, section_path, content_ref FROM chunks '
+            'WHERE source_path = ? AND workspace_id IS ? AND source_uid_bytes IS ? '
+            'AND id != ? AND memory_id IS NULL '
+            'ORDER BY ABS(rowid - ?), rowid LIMIT ?',
+            (str(source_path), workspace_id, source_uid, chunk_id, target_rowid, _SIBLING_LIMIT),
+        ).fetchall()
         neighbors = sorted(hydrate_text_rows(index_conn, neighbors), key=lambda neighbor: neighbor['rowid'])
         context['siblings'] = [
             {
@@ -809,6 +811,7 @@ def _require_source_consent(record) -> None:
 
 __all__ = [
     'INSPECTION_SCHEMA_VERSION',
+    'SOURCE_CONTEXT_UNAVAILABLE',
     'ClassificationState',
     'classification_state',
     'DocumentTextUnavailable',

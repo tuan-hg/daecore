@@ -36,7 +36,8 @@ class ReplyView:
     gives every registered workspace's public name by id, so items name
     theirs the same way. ``inspection`` holds the facts an inspection read
     beside the shared inspection payload, and ``calendar`` the request's
-    calendar, which shows the times Daecore wrote in it.
+    calendar, which shows the times Daecore wrote in it. ``publication_ticket``
+    preserves the final metadata framing after the read context closes.
     """
 
     include: frozenset[str] = frozenset()
@@ -45,15 +46,19 @@ class ReplyView:
     inspection: Any = None
     calendar: Any = None
     features: AgentFeatures | None = None
+    publication_ticket: bool | None = None
 
 
 _PLAIN = ReplyView()
 
 
 def capture_view(view: ReplyView | None = None) -> ReplyView:
-    """Freeze request capabilities before response work crosses a thread boundary."""
+    """Freeze capabilities and delivery framing before crossing a thread boundary."""
+    from daecore.memory.publication import current_stamp
+
     view = view or _PLAIN
-    return view if view.features is not None else replace(view, features=current_features())
+    return replace(view, features=view.features if view.features is not None else current_features(),
+                   publication_ticket=view.publication_ticket if view.publication_ticket is not None else current_stamp() is not None)
 
 
 def reply_view(workspaces, workspace_ids, **fields) -> ReplyView:
@@ -76,7 +81,7 @@ def reply_view(workspaces, workspace_ids, **fields) -> ReplyView:
 
 
 def render(packet: dict, view: ReplyView | None = None) -> dict:
-    """The agent-visible body of ``packet``; the packet itself is left as it was."""
+    """Required and requested public facts; serialization may admit useful detail."""
     from daecore.server.tool_inventory import write_audit_tools
 
     view = view or _PLAIN
@@ -95,7 +100,8 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
         body = _after_envelope(body, 'workspace', view.workspace[1])
     for field in EVIDENCE_FIELDS.get(tool, ()):
         if body.get(field):
-            body[field] = [_item_workspace(item, view) for item in body[field]]
+            body[field] = [_item_workspace({key: value for key, value in item.items() if key != 'details'}, view)
+                           for item in body[field]]
     from daecore.memory.read_facts import CORRECTION_TIME_PATHS
     from daecore.time_utils import UTC_CALENDAR, shown_times
 
@@ -107,6 +113,135 @@ def render(packet: dict, view: ReplyView | None = None) -> dict:
     if line is not None:
         body['evidence_policy'] = line
     return _selected_features(body, tool, view)
+
+
+def detail_units(packet: dict, view: ReplyView, body: dict):
+    """Pure candidates from captured facts; no diagnostics or additional reads."""
+    from daecore.memory.read_facts import CORRECTION_TIME_PATHS
+    from daecore.server.reply_contracts import DetailUnit
+    from daecore.time_utils import UTC_CALENDAR, shown_times
+
+    tool = packet['tool']
+    if not packet['ok'] or tool not in {'recall', 'browse', 'recent_context', 'explore_link', 'inspect'}:
+        return []
+    units = []
+    calendar = view.calendar or UTC_CALENDAR
+    holders = []
+    for field in ('items', 'pending'):
+        raw = {item['id']: item for item in packet.get(field, ())}
+        for position, item in enumerate(body.get(field, ())):
+            if item['id'] in raw:
+                holders.append((item['id'], raw[item['id']], lambda result, f=field, p=position: result[f][p]))
+    payload = packet.get('inspection') or {}
+    if tool == 'inspect' and payload.get('record'):
+        holders.append((body['id'], payload.get('read_facts', {}), lambda result: result))
+
+    for identity, raw, target in holders:
+        detail = raw.get('details') or {}
+        if tool == 'recall':
+            shown_notes = len(target(body).get('annotations', {}).get('items', ()))
+            for number, note in enumerate(detail.get('notes', ())[shown_notes:], start=shown_notes):
+                def add_note(result, target=target, note=note):
+                    block = target(result)['annotations']
+                    block['items'].append({'content': note['content'], 'at': note['at']})
+                    _note_header(block)
+                units.append(DetailUnit(0, identity, add_note, round=number))
+        if correction := detail.get('correction'):
+            shown = shown_times({'correction': correction}, CORRECTION_TIME_PATHS, calendar)['correction']
+            units.append(DetailUnit(1, identity, lambda result, value=shown, target=target:
+                                    target(result).update(correction=value)))
+        from daecore.server.scoping import origin_workspace_names
+
+        origins = (list(view.inspection.origin_workspaces) if tool == 'inspect' and view.inspection is not None else
+                   origin_workspace_names(raw.get('origin_workspace_ids', ()), view.workspace_names or {},
+                                          include_single=raw.get('workspace_id') is None))
+        if len(origins) > len(target(body).get('origin_workspaces', ())):
+            def add_origins(result, target=target, origins=origins):
+                item = target(result)
+                item['origin_workspaces'] = origins
+                item.pop('origin_workspaces_total', None)
+                item.pop('origin_details', None)
+            units.append(DetailUnit(2, identity, add_origins))
+
+    if tool == 'browse' and 'full_text' not in view.include:
+        bodies = {item['id']: item for item in packet.get('full_text', ())}
+        for position, item in enumerate(body.get('items', ())):
+            whole = bodies.get(item['id'])
+            if whole is None or whole.get('shortened') or whole['content'] == item.get('content'):
+                continue
+            def complete_text(result, position=position, whole=whole):
+                item = result['items'][position]
+                item['content'] = whole['content']
+                item.pop('shortened', None)
+                item.pop('original_chars', None)
+                if all(row.get('content') == bodies.get(row['id'], {}).get('content') for row in result['items']):
+                    _remove_more(result, 'full_text')
+            units.append(DetailUnit(3, item['id'], complete_text))
+    if tool == 'inspect' and 'context' in body.get('more', ()):
+        expanded = render(packet, replace(view, include=view.include | {'context'}))
+        if expanded.get('context'):
+            def source_context(result):
+                result['context'] = expanded['context']
+                _remove_more(result, 'context')
+            units.append(DetailUnit(3, body['id'], source_context))
+    return units
+
+
+def seed_note_previews(packet: dict, view: ReplyView) -> None:
+    """Use the shared policy for the existing baseline, before evidence fitting."""
+    from daecore.server.reply_contracts import admit_details, baseline_notes_fit
+
+    body = render(packet, view)
+    units = [unit for unit in detail_units(packet, view, body) if unit.priority == 0]
+    selected = admit_details(body, units, fits=baseline_notes_fit)
+    for item, shown in zip(packet['items'], selected.get('items', ()), strict=True):
+        if 'annotations' in shown:
+            item['annotations'] = shown['annotations']
+
+
+def trim_note_preview(packet: dict) -> bool:
+    """Retain baseline metadata-pressure behavior and every omission header."""
+    for item in reversed(packet['items']):
+        block = item.get('annotations')
+        if block and block['items']:
+            block['items'].pop()
+            _note_header(block)
+            return True
+    return False
+
+
+def _note_header(block: dict) -> None:
+    from daecore.memory.records.annotations import MORE_NOTES_HINT
+
+    if len(block['items']) < block['total']:
+        block['hint'] = MORE_NOTES_HINT
+    else:
+        block.pop('hint', None)
+
+
+def _remove_more(result: dict, section: str) -> None:
+    if section in result.get('more', ()):
+        result['more'].remove(section)
+        if not result['more']:
+            result.pop('more')
+
+
+def note_disclosure(body: dict, packet: dict) -> dict:
+    """Keep omissions truthful after each candidate without altering saved facts."""
+    if packet['tool'] != 'recall':
+        return body
+    omitted = any(item.get('annotations', {}).get('total', 0) >
+                  len(item.get('annotations', {}).get('items', ())) for item in body.get('items', ()))
+    if omitted:
+        body['metadata_omitted'] = True
+    elif not packet.get('metadata_omitted'):
+        body.pop('metadata_omitted', None)
+    if not omitted and not body.get('metadata_omitted') and not any(
+        item.get('corrected') or item.get('shortened') or item.get('metadata_omitted')
+        for item in (*body.get('items', ()), *body.get('pending', ()))
+    ):
+        body.pop('inspection_hint', None)
+    return body
 
 
 def _selected_features(body: dict, tool: str, view: ReplyView) -> dict:
@@ -131,10 +266,10 @@ def _selected_features(body: dict, tool: str, view: ReplyView) -> dict:
             shown.pop(key, None)
     if tool == 'health' and 'models' in shown:
         shown['models'] = {key: value for key, value in shown['models'].items() if key != 'classifier'}
-    if isinstance(shown.get('more'), dict):
-        shown['more'] = {key: value for key, value in shown['more'].items() if key != 'scores'}
-    elif isinstance(shown.get('more'), list):
+    if isinstance(shown.get('more'), list):
         shown['more'] = [key for key in shown['more'] if key not in {'classification', 'facets', 'scores'}]
+        if not shown['more']:
+            shown.pop('more')
     if 'notices' in shown:
         shown['notices'] = [notice for notice in shown['notices']
                             if notice.get('code') not in {'labels_unavailable', 'classification_unavailable'}]
@@ -228,4 +363,5 @@ def _after_envelope(body: dict, key: str, value) -> dict:
     return {**head, key: value, **{name: item for name, item in body.items() if name not in head}}
 
 
-__all__ = ['EVIDENCE_LINE', 'SOURCE_EVIDENCE_LINE', 'ReplyView', 'capture_view', 'render']
+__all__ = ['EVIDENCE_LINE', 'SOURCE_EVIDENCE_LINE', 'ReplyView', 'capture_view', 'render',
+           'detail_units', 'note_disclosure', 'seed_note_previews', 'trim_note_preview']

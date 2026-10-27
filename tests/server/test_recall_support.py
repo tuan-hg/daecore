@@ -182,6 +182,26 @@ def test_every_returned_memory_flagged_still_fits_the_response(served):
                and item['support']['memory_id'] == item['id'] for item in packet['items'])
 
 
+def test_failed_later_support_lookup_keeps_independently_known_warning(served, monkeypatch):
+    from daecore.memory.correction import supersede_record
+
+    tools, base, store = served
+    evidence = store.remember('The installer evidence was superseded.').record
+    memory = _remember(store, base, 'The installer depends on that evidence.', CitationInput(evidence.id))
+    supersede_record(store, evidence.id, reason='The requirement changed.',
+                     expected_revisions=reviewed_revisions(store, evidence.id))
+
+    def unavailable(*_args, **_kwargs):
+        raise RuntimeError('The later source-support lookup failed.')
+
+    monkeypatch.setattr('daecore.server.reads.links.recall_support', unavailable)
+    packet = _recall(tools['recall'])
+    item = next(item for item in packet['items'] if item['id'] == shown(memory))
+    assert item['support']['status'] == 'gone'
+    notice = next(notice for notice in packet['notices'] if notice['code'] == 'link_support_unavailable')
+    assert 'Independently known support warnings remain visible' in notice['message']
+
+
 def test_note_support_carries_its_own_repair_token_and_repairs_in_one_call(served):
     from daecore.memory.correction import annotate_record
 

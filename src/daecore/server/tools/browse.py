@@ -170,8 +170,8 @@ def browse(
 ) -> BrowsePacket:
     """List exact matches by words, author, date, origin, labels, lifecycle or
     links. Use when every match matters, to trace a topic over time, or when
-    recall falls short. Nothing is ranked by relevance. `fetch_stats` counts
-    the same population; include=["totals"] adds its exact size.
+    recall falls short. No relevance ranking. `fetch_stats` counts the same
+    population; include=["totals"] adds its size.
 
     Defaults to current eligible memory across the installation and selected
     workspaces' passages; archived documents require `archived`. `contains`
@@ -191,7 +191,8 @@ def browse(
     total and inspection route. Roles are classifier labels, strongest first;
     observation when none clears the cut, null when unscored.
 
-    `more` names optional record_facts and full_text. A full body too large for
+    Short bodies may arrive whole when they fit the page. `more` names remaining
+    record_facts and full_text. A requested full body too large for
     a page is shortened with original_chars. Pages hold at most 20 items.
     A `cursor` means more may remain, even after a short or empty page.
     Keep selection and order unchanged when continuing. No cursor ends the scan;

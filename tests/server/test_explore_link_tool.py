@@ -132,7 +132,8 @@ def test_archived_passage_root_walks_with_history_and_keeps_archive_state(tool, 
         rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
         passage = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
         write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='sealed',
-                                            input_sha256='b' * 64, outline=None))
+                                            input_sha256=hashlib.sha256(b'Old evidence.').hexdigest(),
+                                            outline=outline_document('Old evidence.', markdown=True)))
         conn.commit()
     root = shown(passage) if short else passage
     assert not _packet(tool, root=root)['ok']
@@ -194,7 +195,8 @@ def test_record_files_return_a_path_and_passage_roots_return_the_named_content(t
     passages = []
     with closing(connections.open_db(tool.base)) as conn:
         write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='live',
-                                             input_sha256=hashlib.sha256(b'events').hexdigest(), outline=None))
+                                             input_sha256=hashlib.sha256(b'events').hexdigest(), outline=None,
+                                             record_units=tuple(contents)))
         for content in contents:
             (chunk,) = project_chunks([make_chunk(content, source_path=path, workspace_id=WS)])
             rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)

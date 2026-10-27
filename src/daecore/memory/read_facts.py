@@ -5,6 +5,7 @@ record, renews a citation, or mistakes a past operation for the current route.
 """
 from __future__ import annotations
 
+import json
 from typing import Any, Literal, NotRequired, TypedDict
 
 from daecore.memory.citation_upkeep import CitationSupport
@@ -31,6 +32,10 @@ class CorrectionGroup(TypedDict):
     replacement_unavailable: NotRequired[bool]
     replaced_forgotten: NotRequired[int]
     current_replacements: NotRequired[list[CorrectionRoute]]
+    reason_citations_total: NotRequired[int]
+    reason_evidence: NotRequired[dict[str, Any]]
+    reason_support: NotRequired[dict[str, Any]]
+    reason_citations: NotRequired[list[dict[str, str]]]
 
 
 class CorrectionSummary(TypedDict):
@@ -55,7 +60,17 @@ class MemoryDecisionFacts(TypedDict, total=False):
     adoption: dict[str, Any]
 
 
-CORRECTION_TIME_PATHS = (('correction', 'events', '[]', 'at'), ('adoption', 'at'))
+class MemoryReadDetails(TypedDict, total=False):
+    correction: CorrectionSummary
+    notes: list[dict[str, Any]]
+
+
+class MemoryReadFacts(MemoryDecisionFacts, total=False):
+    details: MemoryReadDetails
+
+
+CORRECTION_TIME_PATHS = (('correction', 'events', '[]', 'at'), ('adoption', 'at'),
+                         ('details', 'correction', 'events', '[]', 'at'))
 
 
 def group_relationships(rows) -> list[CorrectionGroup]:
@@ -95,6 +110,42 @@ class MemoryRead:
         self.admit = admit
         self.citations = citations
         self._records = {}
+        self._reason_facts = {}
+
+    def _reason_evidence(self, row):
+        """Historical reason support is distinct from editable body/note citations."""
+        from daecore.memory.citation_upkeep import SUPPORT_PRIORITY, citation_states
+
+        identity = row['correction_id']
+        if identity not in self._reason_facts:
+            entries = json.loads(row.get('reason_citations') or '[]')
+            facts, references = {}, []
+            if entries:
+                states = citation_states(entries, self.citations, self.record, self.admit)
+                # Event citations have no guaranteed status-cache projection.
+                # Missing judgments remain unknown, never implicitly current.
+                states = ['unavailable' if state == 'pending' else state for state in states]
+                references = [{'target_id': entry['target_id'], 'status': state}
+                              for entry, state in zip(entries, states, strict=True)]
+                facts = {'reason_citations_total': len(entries),
+                         'reason_evidence': {'tool': 'inspect', 'id': row['predecessor'], 'include': ['events']}}
+                problems = [reference for reference in references if reference['status'] != 'current']
+                if problems:
+                    order = (*SUPPORT_PRIORITY, 'unavailable')
+                    worst = min(problems, key=lambda item: order.index(item['status']))
+                    facts['reason_support'] = {**worst, 'more': len(problems) > 1}
+            self._reason_facts[identity] = facts, references
+        return self._reason_facts[identity]
+
+    def _relationships(self, rows, *, references=False):
+        events = group_relationships(rows)
+        by_id = {row['correction_id']: row for row in rows if row['correction_id'] is not None}
+        for event in events:
+            facts, citations = self._reason_evidence(by_id[event['correction_id']])
+            event.update(facts)
+            if references and citations:
+                event['reason_citations'] = citations
+        return events
 
     def record(self, identity):
         if identity not in self._records:
@@ -113,10 +164,18 @@ class MemoryRead:
         if len(origins) > 1 or origins and record.workspace_id is None:
             facts['origin_workspace_ids'] = origins
         if record.is_owned:
-            summary = self.summary(record)
+            rows = self.reader.correction_relationships(record.id, limit=LINEAGE_RELATIONSHIPS, newest=True)
+            summary = self._summary(record, rows)
             if summary is not None:
                 facts['correction'] = summary
                 facts['corrected'] = True
+                if rows.total <= LINEAGE_RELATIONSHIPS and (rows.total > SUMMARY_RELATIONSHIPS or
+                        any(event.get('reason_citations_total') for event in summary['events'])):
+                    expanded = {**summary, 'events': self._relationships(rows.rows, references=True),
+                                'relationships_shown': len(rows.rows), 'complete': True}
+                    if missing := _unattributed(rows.rows):
+                        expanded['links_without_history'] = missing
+                    facts['details'] = {'correction': expanded}
             from daecore.memory.correction_state import adoption_fact
             from daecore.memory.records.contracts import MemoryEventType
 
@@ -130,6 +189,10 @@ class MemoryRead:
 
     def summary(self, record) -> CorrectionSummary | None:
         rows = self.reader.correction_relationships(record.id, limit=SUMMARY_RELATIONSHIPS, newest=True)
+        return self._summary(record, rows)
+
+    def _summary(self, record, rows) -> CorrectionSummary | None:
+        selected = rows.rows[:SUMMARY_RELATIONSHIPS]
         resolution = resolve_successor(record, self.record, max_hops=SUCCESSOR_HOPS)
         if not rows.total and record.is_current:
             # Privacy removal can leave winner-side provenance after every
@@ -145,12 +208,12 @@ class MemoryRead:
         summary: CorrectionSummary = {
             'scope': 'direct',
             'resolution': 'unavailable' if resolution.state == 'pending' else resolution.state,
-            'events': group_relationships(rows.rows), 'events_total': rows.corrections,
-            'relationships_shown': len(rows.rows), 'relationships_total': rows.total,
-            'complete': len(rows.rows) == rows.total,
+            'events': self._relationships(selected), 'events_total': rows.corrections,
+            'relationships_shown': len(selected), 'relationships_total': rows.total,
+            'complete': len(selected) == rows.total,
             'history': {'tool': 'inspect', 'id': record.id, 'include': ['lineage']},
         }
-        if missing := _unattributed(rows.rows):
+        if missing := _unattributed(selected):
             summary['links_without_history'] = missing
         if retained is not None:
             summary.update(events_total=None, relationships_total=None, complete=False)
@@ -177,11 +240,12 @@ class MemoryRead:
                                                    limit=LINEAGE_RELATIONSHIPS + 1, component=True)
         rows = page.rows[:LINEAGE_RELATIONSHIPS]
         more = len(page.rows) > len(rows)
-        return {'scope': 'component', 'events': group_relationships(rows),
+        return {'scope': 'component', 'events': self._relationships(rows, references=True),
                 'relationships_total': page.total, 'relationships_shown': len(rows),
                 'events_total': page.corrections, 'complete': not more,
                 **({'links_without_history': missing} if (missing := _unattributed(rows)) else {}),
                 **({'after': rows[-1]['position']} if more else {})}
 
 
-__all__ = ['MemoryRead', 'MemoryDecisionFacts', 'CorrectionSummary', 'CorrectionGroup', 'CORRECTION_TIME_PATHS']
+__all__ = ['MemoryRead', 'MemoryDecisionFacts', 'MemoryReadFacts', 'CorrectionSummary', 'CorrectionGroup',
+           'CORRECTION_TIME_PATHS']

@@ -61,6 +61,7 @@ def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
                               AND COALESCE(json_extract(e.payload,'$.metadata.winner_erased'),0)<>1 THEN 'retire'
                          ELSE 'replace' END) AS operation,
                 json_extract(e.payload,'$.created_at') AS at,e.reason AS reason,
+                json_extract(e.payload,'$.metadata.reason_citations') AS reason_citations,
                 w.id AS replacement,
                 route.id AS current_replacement,
                 CASE WHEN json_extract(e.payload,'$.metadata.winner_id') IS NOT NULL AND w.id IS NULL
@@ -84,7 +85,7 @@ def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
         ), relations AS NOT MATERIALIZED (
             SELECT * FROM event_relations
             UNION ALL
-            SELECT -p.rowid,p.id,NULL,NULL,NULL,NULL,NULL,w.id,1
+            SELECT -p.rowid,p.id,NULL,NULL,NULL,NULL,NULL,NULL,w.id,1
             FROM visible p JOIN visible w ON p.superseded_by=w.id AND p.successor_incarnation_id=w.incarnation_id
             WHERE NOT EXISTS (SELECT 1 FROM event_relations e WHERE e.predecessor=p.id AND e.current_replacement=w.id)
                 {route_scope}

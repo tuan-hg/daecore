@@ -223,7 +223,7 @@ class ServingContext:
 
     @contextmanager
     def inspection_index(self):
-        """Open only an existing read-only index, never a model or rebuild."""
+        """Hold one existing index snapshot, never starting a model or rebuild."""
         from daecore.storage.index import connections
         from daecore.storage.index.generations import index_exists
 
@@ -233,6 +233,7 @@ class ServingContext:
             return
         connection = connections.open_db_readonly(base, allow_wal=True)
         try:
+            connection.execute('BEGIN')
             yield connection
         finally:
             connection.close()

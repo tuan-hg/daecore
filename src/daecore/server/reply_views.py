@@ -1,16 +1,13 @@
 """Pure MCP detail views; shared read payloads and saved outcomes stay intact.
 
-``more`` measures the rendered section: list entries, text characters, or
-object fields. Events and delivered queries count the rows the section would
-carry, not its envelope or total history. Browse's ``record_facts`` is a list of rows keyed by item id,
-in item order; its count is the number of nonempty fact rows, including neither
-bare ids nor the number of individual facts. Its ``full_text`` holds one whole
-body per item, in item order, and replaces the previews. Hidden pages expose no cursor.
+``more`` names available omitted sections; meaningful totals stay with their
+data. Browse's ``record_facts`` holds nonempty rows keyed by item id in result
+order. Explicit ``full_text`` replaces previews with whole bodies in that
+same order. Hidden pages expose no cursor.
 
-Body availability is the one lazy section: the producer's already-bounded
-predecessor list plus its successor supplies the count without reading bodies.
-An unchanged chain head proves a non-self successor no longer resolves. When
-expanded bodies are present, their actual size is the authority.
+Body availability comes from the producer's admitted snapshot without loading
+the bodies. The count describes visible, instance-matched predecessors and
+successors; unavailable records are never inferred from a dangling pointer.
 """
 from __future__ import annotations
 
@@ -239,11 +236,11 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
         'lineage': lineage, 'lifecycle': payload.get('lifecycle'), 'hashes': hashes,
         'bodies': payload.get('expanded_bodies'), 'provenance': provenance,
     }
-    select_details(MEMORY_DETAIL, view, sections, include, counts={
-        'events': len(events.get('rows', [])) if events else 0,
-        'delivered_queries': len((payload.get('delivered_queries') or {}).get('rows', [])),
-        'bodies': len(payload['expanded_bodies']) if 'expanded_bodies' in payload else payload.get('related_bodies_total', 0),
-        'lineage': (payload.get('read_facts', {}).get('correction') or {}).get('relationships_total') or int(bool(lineage)),
+    select_details(MEMORY_DETAIL, view, sections, include, availability={
+        'events': bool(events and events.get('rows')),
+        'delivered_queries': bool((payload.get('delivered_queries') or {}).get('rows')),
+        'bodies': bool(payload.get('expanded_bodies') or payload.get('related_bodies_total')),
+        'lineage': bool(payload.get('read_facts', {}).get('correction') or annotations.get('stale') or lineage),
     })
     if payload.get('continuation'):
         view['continuation'] = payload['continuation']
@@ -276,11 +273,12 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
         detail['workspace'] = extras.workspace
     if 'workspace_root' in occurrence:
         detail['workspace_root'] = occurrence['workspace_root']
+    context = payload.get('context') or {}
     select_details(PASSAGE_DETAIL, view, {
-        'context': payload.get('context'), 'hashes': occurrence.get('identities'),
+        'context': context, 'hashes': occurrence.get('identities'),
         'occurrence': detail,
         'scores': {key: occurrence[key] for key in _SCORE_FIELDS if key in occurrence},
-    }, include)
+    }, include, availability={'context': bool(context.get('parent') or context.get('siblings'))})
     return view
 
 
@@ -341,7 +339,8 @@ def stats_view(packet: dict, *, include: frozenset[str], workspace_names: Mappin
     # are opaque; a field called "note" inside a grouping key is still data.
     sections = {key: {field: value for field, value in packet[key].items() if field not in {'unit', 'note'}}
                 for key in STATS_DETAIL.sections if key in packet}
-    select_details(STATS_DETAIL, view, sections, include)
+    select_details(STATS_DETAIL, view, sections, include,
+                   availability=dict.fromkeys(STATS_DETAIL.sections, True))
     return _result(packet, view, StatsView)
 
 
@@ -391,5 +390,8 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
         view['population'] = population
     # Totals exist only when asked for, so they never count as more to ask for.
     select_details(BROWSE_DETAIL, view, {'record_facts': facts, 'full_text': packet.get('full_text'), 'totals': packet.get('totals')},
-              include)
+                   include, availability={'full_text': any(
+                       body['content'] != next((item.get('content') for item in items if item['id'] == body['id']), None)
+                       for body in packet.get('full_text', ())
+                   )})
     return _result(packet, view, BrowseView)

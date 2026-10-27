@@ -1,5 +1,7 @@
 """Shared agent-facing meanings for tool notice codes."""
 
+from daecore.memory.evidence_inspection import SOURCE_CONTEXT_UNAVAILABLE
+
 _MESSAGES = {
     'authoring_model_conflict': (
         'The host model report differs from the supplied model. The write records the host-reported '
@@ -34,9 +36,10 @@ _MESSAGES = {
     ),
     'delivered_queries_unavailable': 'Delivery history could not be read; it is unknown here, not empty.',
     'labels_unavailable': 'Classifier labels could not be read; each role is unknown here, not absent.',
+    'source_context_unavailable': SOURCE_CONTEXT_UNAVAILABLE,
     'link_support_unavailable': (
-        'Cited support could not be read, so no returned memory carries a support flag; this says nothing '
-        'about whether its support changed.'
+        'Some citation checks could not finish. Independently known support warnings remain visible; '
+        'a missing warning does not establish that support is current.'
     ),
 }
 

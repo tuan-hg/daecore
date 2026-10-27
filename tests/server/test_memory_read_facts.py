@@ -122,6 +122,21 @@ def test_lineage_continuation_binds_the_relationship_snapshot(served):
     assert second['outcome'] == 'refused' and second['error']['code'] == 'cursor_stale'
 
 
+def test_more_names_component_history_without_claiming_a_direct_relationship_count(served):
+    tools, _base, store = served
+    a, b, c = [store.remember(f'Installer decision {letter}.').record for letter in 'ABC']
+    for before, after in ((a, b), (b, c)):
+        supersede_record(store, before.id, winner=store.get(after.id), reason='A later decision.',
+                         expected_revisions=reviewed_revisions(store, before.id, winner=store.get(after.id)))
+    default = rendered(tools['inspect'](id=c.id))
+    assert isinstance(default['more'], list) and 'lineage' in default['more']
+    assert default['correction']['scope'] == 'direct'
+    assert default['correction']['relationships_total'] == 1
+    history = rendered(tools['inspect'](id=c.id, include=['lineage']))
+    assert history['lineage']['relationships_total'] == 2
+    assert 'lineage' not in history.get('more', [])
+
+
 @pytest.mark.parametrize('change', ['annotation', 'supersession'])
 def test_inspection_never_mixes_facts_from_concurrent_memory_states(served, monkeypatch, change):
     from contextvars import copy_context

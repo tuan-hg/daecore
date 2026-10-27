@@ -169,8 +169,7 @@ def recall(
     """Search prior evidence by relevance: indexed source passages and saved memory, ranked together.
 
     Use when prior decisions or lessons matter, including before asking the
-    user to reconstruct them. Skip self-contained or answered questions. Recall
-    saves nothing. Use browse for exact matches, recent_context for changes,
+    user to reconstruct them. Skip answered questions. Use browse for exact matches, recent_context for changes,
     inspect for a full id, and explore_link for connections.
 
     `items`, in rank order, carry a short `id` (`mem_` owned memory, `imp_`
@@ -183,7 +182,8 @@ def recall(
     `shortened` with `original_chars` marks a passage cut to
     fit (inspect reads it whole); `below_relevance_threshold` a weak match.
     Where they apply: `corrected` and `correction` (exact decisions, reasons,
-    current replacement and history completeness), `annotations` (count, dated preview), `support`
+    current replacement and history completeness), `annotations` (count, whole dated
+    notes when space permits), `support`
     (status `changed`, `gone` or probably `moved`, edge id, owner, repair tool
     and revision token; `more` means further flagged citations; `unavailable`
     means the lookup could not establish support). Check the

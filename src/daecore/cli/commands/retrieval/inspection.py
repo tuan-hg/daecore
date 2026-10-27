@@ -233,6 +233,10 @@ def render_inspection_markdown(payload: dict) -> str:
             f"_{payload.get('lineage_note')}_",
         ]
         context = payload.get('context') or {}
+        if context.get('unavailable'):
+            from daecore.memory.evidence_inspection import SOURCE_CONTEXT_UNAVAILABLE
+
+            lines += ['', f'_{SOURCE_CONTEXT_UNAVAILABLE}_']
         siblings = context.get('siblings') or []
         # A preview cut to nothing still exists, so test for the block, not its text.
         parent = context.get('parent') if 'content' in (context.get('parent') or {}) else None

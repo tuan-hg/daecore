@@ -274,7 +274,7 @@ def test_inspect_localizes_correction_prior_states_without_rewriting_the_source_
 
 
 @pytest.mark.parametrize('factory', [memory_packet, passage_packet])
-def test_all_omitted_section_counts_match_the_rendered_section(factory):
+def test_more_names_only_sections_that_can_be_requested(factory):
     packet = factory()
     payload = packet['inspection']
     reference = (payload.get('record') or payload['occurrence'])['id']
@@ -282,10 +282,10 @@ def test_all_omitted_section_counts_match_the_rendered_section(factory):
     hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     full = inspection_view(packet, include=frozenset(include_sections('inspect', reference)), extras=InspectionExtras())
     assert 'more' not in full
-    for section, size in hidden['more'].items():
+    assert isinstance(hidden['more'], list)
+    for section in hidden['more']:
         assert section not in hidden
-        assert size == (full[section]['relationships_total'] if section == 'lineage' else
-                        len(full[section]['rows'] if section == 'events' else full[section]))
+        assert section in full
     assert full['scores']['facet_posteriors']
     assert packet == before
 
@@ -294,7 +294,7 @@ def test_hidden_events_never_expose_a_continuation_and_inclusion_keeps_the_page(
     packet = memory_packet()
     hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
     shown = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras())
-    assert hidden['more']['events'] == 1 and 'events' not in hidden
+    assert 'events' in hidden['more'] and 'events' not in hidden
     assert shown['events']['total'] == 2 and shown['events']['returned'] == 1
     assert shown['events']['continuation'] == packet['inspection']['events']['continuation']
     assert 'schema_version' not in shown['events']['rows'][0]
@@ -304,7 +304,7 @@ def test_bodies_are_disclosed_without_loading_them_and_empty_sections_stay_empty
     packet = memory_packet()
     del packet['inspection']['expanded_bodies']
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
-    assert result['more']['bodies'] == 1
+    assert 'bodies' in result['more']
     packet['inspection']['lineage'] = None
     packet['inspection']['related_bodies_total'] = 0
     packet['inspection']['events'] = {'total': 0, 'returned': 0, 'continuation': None, 'rows': []}
@@ -316,7 +316,7 @@ def test_bodies_are_disclosed_without_loading_them_and_empty_sections_stay_empty
 @pytest.mark.parametrize('expanded', [False, True])
 @pytest.mark.parametrize('successor_exists', [False, True])
 @pytest.mark.usefixtures('canonical_store_authority')
-def test_body_count_uses_the_producers_resolved_lineage(expanded, successor_exists, tmp_path):
+def test_body_availability_uses_the_producers_resolved_lineage(expanded, successor_exists, tmp_path):
     from contextlib import closing
 
     from daecore.memory.records.succession import SuccessionEndpoint
@@ -336,7 +336,7 @@ def test_body_count_uses_the_producers_resolved_lineage(expanded, successor_exis
         payload = inspect_evidence(record.id, store=store, include_bodies=expanded, now=_AT, classifier_installed=False)
     packet = inspection_result(outcome='served', duration_ms=0, inspection=payload).packet
     hidden = inspection_view(packet, include=frozenset(), extras=InspectionExtras())
-    assert hidden.get('more', {}).get('bodies', 0) == int(successor_exists)
+    assert ('bodies' in hidden.get('more', [])) is successor_exists
     if expanded:
         shown = inspection_view(packet, include=frozenset({'bodies'}), extras=InspectionExtras())
         assert shown['bodies'] == ({successor.id: successor.content} if successor_exists else {})
@@ -518,10 +518,10 @@ def test_browse_facts_count_rows_and_keep_item_order_scope_and_unknowns():
     before = copy.deepcopy(packet)
     hidden = browse_view(packet, include=frozenset())
     full = browse_view(packet, include=frozenset({'record_facts'}))
-    assert hidden['more'] == {'record_facts': 2}
+    assert hidden['more'] == ['record_facts']
     assert full['record_facts'] == [{'id': rows[0]['id'], 'classification': 'pending', 'citations': 0},
                                     {'id': rows[1]['id'], 'tier': 'short'}]
-    assert len(full['record_facts']) == hidden['more']['record_facts']
+    assert len(full['record_facts']) == 2
     assert [item['id'] for item in full['items']] == [item['id'] for item in rows]
     assert full['items'][0]['roles'] is None and full['items'][0]['recorded_at'] is None
     assert full['items'][0]['created_by'] == {'client': 'Codex'}

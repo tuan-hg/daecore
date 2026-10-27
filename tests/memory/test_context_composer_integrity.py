@@ -113,7 +113,8 @@ def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
     # Note text goes first, but the disclosure header never leaves.
     assert all(item['annotations']['total'] == 4 for item in packet['items'])
     assert all(item['annotations']['hint'] == 'More notes; inspect.' for item in packet['items'])
-    assert any(item['annotations']['items'] == [] for item in packet['items'])
+    shown = [len(item['annotations']['items']) for item in packet['items']]
+    assert 0 < sum(shown) < 12 and max(shown) - min(shown) <= 1
     assert [item['source_path'] for item in packet['items']] == [item['source_path'] for item in items]
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
     for item in packet['items']:

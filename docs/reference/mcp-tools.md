@@ -184,8 +184,8 @@ Description:
 ```text
 List exact matches by words, author, date, origin, labels, lifecycle or
 links. Use when every match matters, to trace a topic over time, or when
-recall falls short. Nothing is ranked by relevance. `fetch_stats` counts
-the same population; include=["totals"] adds its exact size.
+recall falls short. No relevance ranking. `fetch_stats` counts the same
+population; include=["totals"] adds its size.
 
 Defaults to current eligible memory across the installation and selected
 workspaces' passages; archived documents require `archived`. `contains`
@@ -205,7 +205,8 @@ labels attribute origin, never applicability. Partial origin lists give a
 total and inspection route. Roles are classifier labels, strongest first;
 observation when none clears the cut, null when unscored.
 
-`more` names optional record_facts and full_text. A full body too large for
+Short bodies may arrive whole when they fit the page. `more` names remaining
+record_facts and full_text. A requested full body too large for
 a page is shortened with original_chars. Pages hold at most 20 items.
 A `cursor` means more may remain, even after a short or empty page.
 Keep selection and order unchanged when continuing. No cursor ends the scan;
@@ -1007,8 +1008,7 @@ appear only with `telemetry`.
 Description:
 
 ```text
-Read an exact returned id when its excerpt is insufficient, a correction
-needs checking, or a write needs its revision token.
+Read an exact returned id for full evidence, correction details or revision tokens.
 
 Memory shows its body, origin, dates, roles, citations and active notes.
 Copy `memory_revision` into edits; notes also carry `annotation_event_id`
@@ -1018,7 +1018,8 @@ adds tier and attention. `current` describes retained state, not truth.
 reasons and dates identify exact events. `support` names known citation
 problems and their repair route, or says the lookup was unavailable.
 
-`more` names detail to request with `include`. Bodies page by id, up to 32
+Short correction/source context may appear automatically when it fits.
+`more` names remaining sections for `include`. Bodies page by id, up to 32
 whole related bodies and a 24,000-byte target for bodies plus continuation;
 an oversized body comes alone. Concurrent additions may need a restart.
 Events, lineage and bodies share one continuation; keep include unchanged
@@ -1031,16 +1032,16 @@ offset_chars order; original_chars is the full length and shortened marks a
 fragment. Changed text refuses the cursor. Records files have no document
 text: inspect their passages instead.
 
-Source text is an indexed snapshot, never a live file. Archived sources say
-archived: true. Dates, hashes and roles establish neither currency nor truth;
-unknown facts stay absent or null. Check the source when currency matters.
+Sources are indexed snapshots. Archived sources say archived: true.
+Dates, hashes and roles establish neither currency nor truth;
+unknown facts stay absent or null. Check live sources when currency matters.
 
 With links: true, instead page through up to 32 connections with citation
 status and unavailable-target reasons; citations name their body or note
 owner. history=true admits retired roots and archived sources for this view.
 explore_link follows the connections.
 stale_id means obtain a current id; similar content is never substituted.
-No lifecycle credit, model or generated summary.
+No lifecycle credit or model.
 ```
 
 <details>
@@ -1073,7 +1074,7 @@ No lifecycle credit, model or generated summary.
     },
     "include": {
       "default": [],
-      "description": "Distinct section names, [] for none; sections left out are listed in more. Memory: events (this page's projected history, total and continuation); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates, plus archived notes); lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. more counts list entries, text characters or object fields; events and delivered_queries count rows, bodies counts available referenced bodies. Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
+      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and continuation); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates, plus archived notes); lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
       "items": {
         "enum": [
           "events",
@@ -1340,8 +1341,7 @@ Description:
 Search prior evidence by relevance: indexed source passages and saved memory, ranked together.
 
 Use when prior decisions or lessons matter, including before asking the
-user to reconstruct them. Skip self-contained or answered questions. Recall
-saves nothing. Use browse for exact matches, recent_context for changes,
+user to reconstruct them. Skip answered questions. Use browse for exact matches, recent_context for changes,
 inspect for a full id, and explore_link for connections.
 
 `items`, in rank order, carry a short `id` (`mem_` owned memory, `imp_`
@@ -1354,7 +1354,8 @@ per `time_basis`); a replacement adds `first_recorded_at`.
 `shortened` with `original_chars` marks a passage cut to
 fit (inspect reads it whole); `below_relevance_threshold` a weak match.
 Where they apply: `corrected` and `correction` (exact decisions, reasons,
-current replacement and history completeness), `annotations` (count, dated preview), `support`
+current replacement and history completeness), `annotations` (count, whole dated
+notes when space permits), `support`
 (status `changed`, `gone` or probably `moved`, edge id, owner, repair tool
 and revision token; `more` means further flagged citations; `unavailable`
 means the lookup could not establish support). Check the

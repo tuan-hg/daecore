@@ -73,7 +73,7 @@ class InspectionPager:
             self._memory_page(result, payload)
 
     def _bound(self, reference, state):
-        request = {'reference': reference, 'include': sorted(self.sections), 'policy': 'correction-facts-1'}
+        request = {'reference': reference, 'include': sorted(self.sections), 'policy': 'adaptive-detail-1'}
         if self.page is not None:
             if self.page['request'] != request:
                 raise PageError('invalid_continuation', 'the continuation belongs to another reference or include selection')
@@ -100,7 +100,7 @@ class InspectionPager:
             else:
                 payload.pop('continuation', None)
             # Serialization stamps the final duration; leave room for its digits.
-            return serialized_size(result.packet, result.view) + 16 <= INSPECTION_BUDGET_BYTES
+            return serialized_size(result.packet, result.view, automatic=False) + 16 <= INSPECTION_BUDGET_BYTES
 
         # Every character takes at least one rendered byte, so no page holds more
         # characters than its byte budget; nothing longer is worth rendering.
@@ -163,7 +163,8 @@ class InspectionPager:
                 pending.pop('bodies', None)
             continuation()
             too_large = serialized_size(result.packet, result.view,
-                                        fields=('bodies', 'memory_revisions', 'continuation')) > INSPECTION_BUDGET_BYTES
+                                        fields=('bodies', 'memory_revisions', 'continuation'),
+                                        automatic=False) > INSPECTION_BUDGET_BYTES
             if too_large and len(selected) > 1:
                 del selected[key]
                 pending['bodies'] = next(reversed(selected))

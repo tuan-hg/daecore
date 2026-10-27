@@ -1,7 +1,7 @@
 """Small, factual evidence labels for the recall package."""
 from typing import NotRequired, TypedDict
 
-from daecore.memory.read_facts import MemoryDecisionFacts
+from daecore.memory.read_facts import MemoryReadFacts
 from daecore.time_utils import Calendar
 
 
@@ -80,7 +80,7 @@ class PresentedAnnotations(TypedDict):
     hint: NotRequired[str]
 
 
-class PresentedEvidence(MemoryDecisionFacts):
+class PresentedEvidence(MemoryReadFacts):
     rank: int
     id: str
     roles: list[str] | None
@@ -215,7 +215,7 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
     if focus != DEFAULT_FOCUS and _broadly(item, focus):
         # Without the label in `roles`, a possible match.
         result['focus_strength'] = round(float(item['facet_posteriors'][focus]), 2)
-    result.update({key: item[key] for key in MemoryDecisionFacts.__annotations__ if key in item})
+    result.update({key: item[key] for key in MemoryReadFacts.__annotations__ if key in item})
     for flag, present in (
         ('below_relevance_threshold', item.get('usefulness_probability') is not None and item.get('selection_confident') is not True),
         ('shortened', not item.get('excerpt_exact', True)),
@@ -262,13 +262,8 @@ def present_evidence(item: dict, rank: int, focus: str, *, calendar: Calendar | 
 # Removal order sacrifices connection and secondary labels before the primary
 # source citation.
 # Correction and origin cues are required and never trimmed to fit.
-# Note text is trimmed separately; its disclosure header is required.
+# Note text fills spare room after evidence; its disclosure header is required.
 OPTIONAL_METADATA = ('file_links', 'links', 'first_recorded_at', 'recorded_at', 'section_path', 'source_path')
-
-# Per-memory note preview bounds and the response-wide bound on every note block.
-NOTES_PER_MEMORY_MAX = 2
-NOTE_TEXT_PER_MEMORY_MAX = 512
-NOTE_PREVIEWS_CHARS_MAX = 2_048
 
 
 def _broadly(item: dict, role: str) -> bool:

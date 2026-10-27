@@ -197,7 +197,7 @@ def test_json_search_emits_exactly_one_versioned_object(monkeypatch, capsys) -> 
     assert cmd_search(_args(json=True)) == 0
 
     payload = json.loads(capsys.readouterr().out)
-    assert payload['schema_version'] == 10
+    assert payload['schema_version'] == 11
     assert payload['mode'] == 'search'
     assert payload['items'][0]['reference'] == 'mem_' + 'a' * 64
 
@@ -272,6 +272,35 @@ def test_inspection_shows_its_times_in_local_time(tmp_path, canonical_store_auth
     assert cmd_search(_args(query=None, inspect=record.id)) == 0
     rendered = capsys.readouterr().out
     assert f'- `{evening}` `created`' in rendered and 'first seen 2026-10-01T07:00:00-05:00' in rendered
+
+
+def test_available_correction_details_use_the_same_local_date_as_the_required_summary(
+    tmp_path, canonical_store_authority, monkeypatch, capsys,
+):
+    from contextlib import closing
+    from datetime import UTC, datetime, timedelta
+
+    from daecore.memory.correction import merge_records
+    from daecore.memory.evidence_inspection import inspect_evidence
+    from daecore.memory.store import MemoryStore
+
+    at = datetime(2026, 10, 22, 2, 52, tzinfo=UTC)
+    with closing(MemoryStore(store_config(tmp_path))) as store:
+        winner = store.remember('The consolidated installer decision.', now=at).record
+        priors = [store.remember(f'Prior installer decision {number}.', now=at).record for number in range(5)]
+        merge_records(store, [record.id for record in priors], winner=winner, reason='One supported decision.',
+                      now=at + timedelta(seconds=1), expected_revisions=reviewed_revisions(
+                          store, [record.id for record in priors], winner=winner))
+        inspection = inspect_evidence(winner.id, store=store)
+    _evening(monkeypatch)
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval',
+                        lambda request: RetrievalResponse.success_inspection(request, inspection))
+    assert cmd_search(_args(query=None, inspect=winner.id, json=True)) == 0
+    facts = json.loads(capsys.readouterr().out)['inspection']['read_facts']
+    assert facts['correction']['relationships_shown'] == 4
+    assert facts['details']['correction']['relationships_shown'] == 5
+    assert facts['correction']['events'][0]['at'] == facts['details']['correction']['events'][0]['at'] == (
+        '2026-10-21T21:52:01-05:00')
 
 
 def test_a_passage_inspection_shows_a_source_timestamp_in_local_time(monkeypatch, capsys):
@@ -369,7 +398,7 @@ def test_json_flag_conflict_emits_one_machine_usage_envelope(
     streams = capsys.readouterr()
     payload = json.loads(streams.out)
     assert streams.err == ''
-    assert payload['schema_version'] == 10
+    assert payload['schema_version'] == 11
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 

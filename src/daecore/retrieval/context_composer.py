@@ -33,7 +33,7 @@ from daecore.retrieval.presentation import (
 )
 from daecore.time_utils import Calendar
 
-CONTEXT_SCHEMA_VERSION = 9
+CONTEXT_SCHEMA_VERSION = 10
 # The MCP adapter owns the final 40,000-byte delivery bound, including the
 # escaped JSON text inside the tool-result envelope used by code-mode hosts.
 # The composer first caps evidence alone; the adapter accounts for metadata

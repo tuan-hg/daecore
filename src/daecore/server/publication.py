@@ -19,6 +19,7 @@ from daecore.memory.publication import PublicationStamp, current_stamp
 from daecore.operations.lease import acquire_content_publication_lease
 
 PUBLICATION_META_KEY = 'daecore/content-publication'
+PUBLICATION_TOKEN_BYTES = 32
 PUBLICATION_HEADER = b'x-daecore-content-publication'
 _LIMIT = 4096
 _LIFETIME_SECONDS = 3600.0
@@ -42,7 +43,7 @@ def issue_ticket(body: str, replacement: str, *, stamp=None, replacement_is_erro
     if stamp is None:
         return None
     now = time.monotonic()
-    token = secrets.token_hex(32)
+    token = secrets.token_hex(PUBLICATION_TOKEN_BYTES)
     ticket = _Ticket(stamp, hashlib.sha256(body.encode('utf-8')).digest(), replacement,
                      replacement_is_error, now + _LIFETIME_SECONDS)
     with _lock:

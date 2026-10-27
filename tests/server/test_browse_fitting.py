@@ -71,15 +71,18 @@ def test_a_body_too_large_for_a_page_of_its_own_is_shortened_with_its_length(uni
     assert body.startswith(row['content'])
 
 
-def test_without_full_text_the_section_is_counted_and_items_keep_their_previews():
+def test_automatic_whole_bodies_preserve_membership_and_disclose_remaining_text():
     bodies = [f'body {index} ' + 'w' * 3_000 for index in range(20)]
     project, _ids = _page(bodies)
 
     packet = fitted_browse_packet(project, len(bodies), duration_ms=0, view=ReplyView())
 
     reply = json.loads(reply_body(packet, ReplyView()))
-    assert packet['count'] == 20 and reply['more'] == {'full_text': 20} and 'full_text' not in reply
-    assert all(item['content'] == body[:240] for item, body in zip(reply['items'], bodies, strict=True))
+    assert packet['count'] == 20 and reply['more'] == ['full_text'] and 'full_text' not in reply
+    assert all(item['content'] in (body[:240], body) for item, body in zip(reply['items'], bodies, strict=True))
+    whole = [item['content'] == body for item, body in zip(reply['items'], bodies, strict=True)]
+    assert any(whole) and not all(whole)
+    assert _reply_bytes(packet, ReplyView()) <= BROWSE_BUDGET_BYTES
 
 
 def test_a_page_without_matches_keeps_its_cursor():

@@ -39,7 +39,8 @@ def inspect(
         'refuses rather than substituting another state. Omit to read the current retained instance by id.'
     ))] = None,
     include: Annotated[Sequence[InspectSection], Field(description=(
-        'Distinct section names, [] for none; sections left out are listed in more. Memory: events (this page\'s '
+        'Distinct requested sections; [] requests no explicit expansion. Small useful context may appear '
+        'automatically; more names available omitted sections. Memory: events (this page\'s '
         'projected history, total and continuation); delivered_queries (recent completed response deliveries, '
         'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and '
         'classifier identities); lineage (paged correction relationships across the retained component, '
@@ -47,8 +48,7 @@ def inspect(
         'lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
         'predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata '
         'and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence '
-        '(source occurrence details), scores. more counts list entries, text characters or object fields; '
-        'events and delivered_queries count rows, bodies counts available referenced bodies. Keep include '
+        '(source occurrence details), scores. Keep include '
         'unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the '
         'other lane are invalid_request.'
     ))] = (),
@@ -69,8 +69,7 @@ def inspect(
     ))] = 'current',
     ctx: Context | None = None,
 ) -> InspectionPacket:
-    """Read an exact returned id when its excerpt is insufficient, a correction
-    needs checking, or a write needs its revision token.
+    """Read an exact returned id for full evidence, correction details or revision tokens.
 
     Memory shows its body, origin, dates, roles, citations and active notes.
     Copy `memory_revision` into edits; notes also carry `annotation_event_id`
@@ -80,7 +79,8 @@ def inspect(
     reasons and dates identify exact events. `support` names known citation
     problems and their repair route, or says the lookup was unavailable.
 
-    `more` names detail to request with `include`. Bodies page by id, up to 32
+    Short correction/source context may appear automatically when it fits.
+    `more` names remaining sections for `include`. Bodies page by id, up to 32
     whole related bodies and a 24,000-byte target for bodies plus continuation;
     an oversized body comes alone. Concurrent additions may need a restart.
     Events, lineage and bodies share one continuation; keep include unchanged
@@ -93,16 +93,16 @@ def inspect(
     fragment. Changed text refuses the cursor. Records files have no document
     text: inspect their passages instead.
 
-    Source text is an indexed snapshot, never a live file. Archived sources say
-    archived: true. Dates, hashes and roles establish neither currency nor truth;
-    unknown facts stay absent or null. Check the source when currency matters.
+    Sources are indexed snapshots. Archived sources say archived: true.
+    Dates, hashes and roles establish neither currency nor truth;
+    unknown facts stay absent or null. Check live sources when currency matters.
 
     With links: true, instead page through up to 32 connections with citation
     status and unavailable-target reasons; citations name their body or note
     owner. history=true admits retired roots and archived sources for this view.
     explore_link follows the connections.
     stale_id means obtain a current id; similar content is never substituted.
-    No lifecycle credit, model or generated summary.
+    No lifecycle credit or model.
     """
 
     from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
@@ -199,8 +199,11 @@ def inspect(
         # The default view leaves delivery history out; a read that failed is
         # unknown, not empty, so it is reported wherever the history is.
         unread = (payload.get('delivered_queries') or {}).get('unavailable') is True
+        notices = ['delivered_queries_unavailable'] if unread else []
+        if (payload.get('context') or {}).get('unavailable'):
+            notices.append('source_context_unavailable')
         result = inspection_result(outcome='served', duration_ms=elapsed_ms, inspection=payload,
-                                   notices=tool_notices(['delivered_queries_unavailable']) if unread else ())
+                                   notices=tool_notices(notices))
         result.view = ReplyView(include=sections, inspection=extras, calendar=calendar)
         try:
             pager.pack(result)

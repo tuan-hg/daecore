@@ -98,23 +98,33 @@ def citation_repair(observation, owner: str, entry, status: str, *, more: bool =
     return repair
 
 
-def citation_support(observation, view, record_for, admit) -> CitationSupport | None:
-    """Known trouble and unavailable judgments, without claiming live verification."""
-    found = []
-    unavailable = False
-    record = observation.record
-    entries = tuple(record_citations(record))
-    documents = [entry for _, entry in entries if cites_document(entry)]
+def citation_states(entries, view, record_for, admit) -> list[str]:
+    """Judge each retained citation without losing independent known results."""
+    entries = tuple(entries)
+    documents = [entry for entry in entries if cites_document(entry)]
     if documents and view is not None:
         try:
             view.prefetch(documents)
         except Exception:  # noqa: BLE001 -- preserve independent canonical judgments
             view = None
-    for owner, entry in entries:
+    states = []
+    for entry in entries:
         try:
             state = citation_state(entry, view, record_for, admit)
         except Exception:  # noqa: BLE001 -- one unavailable target cannot hide other known problems
             state = 'unavailable'
+        states.append(state)
+    return states
+
+
+def citation_support(observation, view, record_for, admit) -> CitationSupport | None:
+    """Known trouble and unavailable judgments, without claiming live verification."""
+    found = []
+    unavailable = False
+    record = observation.record
+    entries = record_citations(record)
+    states = citation_states([entry for _, entry in entries], view, record_for, admit)
+    for (owner, entry), state in zip(entries, states, strict=True):
         unavailable |= state == 'unavailable'
         if state in SUPPORT_PRIORITY:
             found.append((SUPPORT_PRIORITY.index(state), owner, entry, state))

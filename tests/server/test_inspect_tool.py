@@ -41,7 +41,7 @@ def test_inspect_reports_its_read_count_for_the_audit(monkeypatch) -> None:
     monkeypatch.setattr(
         service,
         'execute_inspection',
-        lambda _request, *, show=None: SimpleNamespace(
+        lambda _request, *, show=None, lineage_after=None: SimpleNamespace(
             response=SimpleNamespace(inspection={'id': identity, 'kind': 'evidence_inspection',
                                                  'lane': 'owned_memory',
                                                  'record': {'id': identity, 'content': 'A memory.'}}),
@@ -72,7 +72,7 @@ def test_an_inspection_that_breaks_its_own_contract_is_daecores_error(monkeypatc
     from daecore.server.reads import service
     from daecore.server.tools import inspect as inspect_tools
 
-    def broken(_request, *, show=None):
+    def broken(_request, *, show=None, lineage_after=None):
         raise RetrievalContractError('inspection payload lacks its record')
 
     monkeypatch.setattr(service, 'execute_inspection', broken)
@@ -93,7 +93,7 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
     monkeypatch.setattr(
         service,
         'execute_inspection',
-        lambda _request, *, show=None: (_ for _ in ()).throw(
+        lambda _request, *, show=None, lineage_after=None: (_ for _ in ()).throw(
             AssertionError('invalid input must not execute inspection'),
         ),
     )
@@ -117,8 +117,6 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
 def test_unreadable_delivery_history_is_reported_not_shown_as_empty(served, monkeypatch):  # noqa: F811
     """The default view leaves delivery history out, so a failed read must
     say so: an unread history is unknown, not empty."""
-    from daecore.memory.store import MemoryStore
-
     tools, _base, store = served
     memory = store.remember('A memory whose delivery history is read on inspection.').record
 
@@ -128,7 +126,7 @@ def test_unreadable_delivery_history_is_reported_not_shown_as_empty(served, monk
     def unreadable(*_args, **_kwargs):
         raise OSError('delivery history is unreadable')
 
-    monkeypatch.setattr(MemoryStore, 'delivered_queries_for', unreadable)
+    monkeypatch.setattr(type(store.backend), 'query_occurrences_for_record', unreadable)
     failed = rendered(tools['inspect'](id=memory.id))
     included = rendered(tools['inspect'](id=memory.id, include=['delivered_queries']))
 

@@ -40,8 +40,8 @@ def test_empty_context_evaluation_cannot_pass():
 
 
 def test_context_schema_version_fences_class_free_annotations() -> None:
-    # 9 carries snapshot-bound correction facts, including reused winners.
-    assert CONTEXT_SCHEMA_VERSION == 9
+    # 10 carries bounded available detail separately from required read facts.
+    assert CONTEXT_SCHEMA_VERSION == 10
 
 
 @pytest.fixture

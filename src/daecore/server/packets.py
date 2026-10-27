@@ -15,17 +15,14 @@ import json
 import time
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import Any, Literal, NotRequired, TypedDict, get_type_hints
 
 from daecore.documents.excerpts import bounded_prefix
 from daecore.memory.citation_upkeep import CitationBacklog
-from daecore.memory.read_facts import MemoryDecisionFacts
+from daecore.memory.read_facts import MemoryReadFacts
 from daecore.retrieval.presentation import (
-    NOTE_PREVIEWS_CHARS_MAX,
-    NOTE_TEXT_PER_MEMORY_MAX,
-    NOTES_PER_MEMORY_MAX,
     OPTIONAL_METADATA,
     PresentedEvidence,
 )
@@ -135,6 +132,10 @@ class PendingToolResult:
 
     def serialize(self, started: float):
         """Stamp processing time immediately before producing the single JSON body."""
+        from daecore.memory.publication import current_stamp
+
+        publication = self.publication_stamp or current_stamp()
+        self.view = replace(capture_view(self.view), publication_ticket=publication is not None)
         self.packet['duration_ms'] = round((time.perf_counter() - started) * 1000, 1)
         body = reply_body(self.packet, self.view)
         from daecore.server.publication import PUBLICATION_META_KEY, issue_ticket
@@ -165,7 +166,7 @@ class PendingToolResult:
             fallback = envelope(self.packet['tool'], outcome='error', ok=False, code='content_publication_changed',
                                 retryable=True, error='The prepared evidence is no longer available for publication.',
                                 action='Repeat the read to obtain current evidence.', duration_ms=self.packet['duration_ms'])
-        ticket = issue_ticket(body, reply_body(fallback), stamp=self.publication_stamp,
+        ticket = issue_ticket(body, reply_body(fallback), stamp=publication,
                               replacement_is_error=not fallback['ok'])
         meta = {**(self.meta or {}), PUBLICATION_META_KEY: ticket} if ticket is not None else self.meta
         result = _text_tool_result(body, ok=self.packet['ok'], meta=meta)
@@ -269,7 +270,7 @@ class EvidenceItem(PresentedEvidence):
     content: str
 
 
-class PendingEvidence(MemoryDecisionFacts):
+class PendingEvidence(MemoryReadFacts):
     id: str
     memory_revision: str
     content: str
@@ -308,9 +309,39 @@ _SELECTION_LABELS = {
 _DURATION_RESERVE_BYTES = 16
 
 
-def reply_body(packet: dict, view: ReplyView | None = None, *, fields: tuple[str, ...] | None = None) -> str:
+def reply_body(packet: dict, view: ReplyView | None = None, *, fields: tuple[str, ...] | None = None,
+               automatic: bool = True) -> str:
     """The exact JSON text the agent receives: the rendering, references shortened."""
-    body = shortened_references(render(packet, capture_view(view)))
+    from daecore.server.rendering import detail_units, note_disclosure
+    from daecore.server.reply_contracts import admit_details
+
+    view = capture_view(view)
+    body = note_disclosure(render(packet, view), packet)
+    units = detail_units(packet, view, body) if automatic else []
+    if units:
+        from daecore.retrieval.context_composer import RESPONSE_BUDGET_BYTES
+
+        budget = {'recall': RESPONSE_BUDGET_BYTES, 'browse': BROWSE_BUDGET_BYTES,
+                  'explore_link': EXPLORE_PACKET_BUDGET_BYTES}.get(packet['tool'], 24_000)
+
+        def fits(candidate):
+            note_disclosure(candidate, packet)
+            measured = shortened_references({**candidate, 'duration_ms': 0})
+            text = json.dumps(measured, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+            size = (_text_result_overhead(packet['ok'], publication=bool(view.publication_ticket)) +
+                    len(json.dumps(text, ensure_ascii=False).encode('utf-8'))
+                    if packet['tool'] == 'recall' else len(text.encode('utf-8')))
+            if size + 32 > budget:
+                return False
+            if packet['tool'] == 'recall':
+                for field in ('items', 'pending'):
+                    if field in measured:
+                        measured[field] = [{**item, 'content': ''} for item in measured[field]]
+                return len(json.dumps(measured, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) + 32 <= RECALL_METADATA_TARGET_BYTES
+            return True
+
+        body = admit_details(body, units, fits=fits)
+    body = shortened_references(body)
     if fields is not None:
         body = {key: body[key] for key in fields if key in body}
     return json.dumps(body, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
@@ -322,28 +353,33 @@ def _text_tool_result(body: str, *, ok: bool, meta: dict | None = None):
     return CallToolResult(content=[TextContent(type='text', text=body)], is_error=not ok, meta=meta)
 
 
-def serialized_size(packet: dict, view: ReplyView | None = None, *, fields: tuple[str, ...] | None = None) -> int:
-    """UTF-8 bytes of the reply, or selected fields when only a section is bounded."""
-    return len(reply_body(packet, view, fields=fields).encode('utf-8'))
+def serialized_size(packet: dict, view: ReplyView | None = None, *, fields: tuple[str, ...] | None = None,
+                    automatic: bool = True) -> int:
+    """UTF-8 bytes; fit primary/requested data with automatic additions disabled."""
+    return len(reply_body(packet, view, fields=fields, automatic=automatic).encode('utf-8'))
 
 
-@lru_cache(maxsize=2)
-def _text_result_overhead(ok: bool) -> int:
+@lru_cache(maxsize=4)
+def _text_result_overhead(ok: bool, *, publication: bool) -> int:
     # Derive fixed framing from the real SDK once per outcome; the two quotes
     # around its empty text value are charged with the body below instead.
-    result = _text_tool_result('', ok=ok)
+    from daecore.server.publication import PUBLICATION_META_KEY, PUBLICATION_TOKEN_BYTES
+
+    metadata = {PUBLICATION_META_KEY: '0' * (2 * PUBLICATION_TOKEN_BYTES)} if publication else None
+    result = _text_tool_result('', ok=ok, meta=metadata)
     return len(result.model_dump_json(by_alias=True, exclude_none=True).encode('utf-8')) - 2
 
 
-def recall_delivery_size(packet: dict, view: ReplyView | None = None) -> int:
+def recall_delivery_size(packet: dict, view: ReplyView | None = None, *, automatic: bool = True) -> int:
     """Charge the single-text MCP envelope, including its escaping of the JSON body.
 
     Code-mode hosts stringify this result before applying their output limit.
-    Charge the complete SDK result, including fields a host may omit. Recall
-    has no transport metadata. The retrieval text fitter stays SDK-independent.
+    Charge the complete SDK result, including its publication metadata and
+    fields a host may omit. The retrieval text fitter stays SDK-independent.
     """
-    escaped_body = json.dumps(reply_body(packet, view), ensure_ascii=False).encode('utf-8')
-    return _text_result_overhead(packet['ok']) + len(escaped_body)
+    view = capture_view(view)
+    escaped_body = json.dumps(reply_body(packet, view, automatic=automatic), ensure_ascii=False).encode('utf-8')
+    return _text_result_overhead(packet['ok'], publication=bool(view.publication_ticket)) + len(escaped_body)
 
 
 def _delivery_content_size(text: str) -> int:
@@ -354,14 +390,14 @@ def _delivery_content_size(text: str) -> int:
 
 
 def _recall_metadata_size(packet: dict, view: ReplyView | None) -> int:
-    """Charge the final disclosures and note previews, excluding passage text."""
+    """Charge baseline metadata, excluding passage text and automatic additions."""
     def metadata(item):
         return {**item, 'content': ''}
 
     measured = {**packet, 'items': [metadata(item) for item in packet['items']]}
     if packet.get('pending'):
         measured['pending'] = [metadata(item) for item in packet['pending']]
-    return serialized_size(measured, view)
+    return serialized_size(measured, view, automatic=False)
 
 
 def recall_error_packet(code: str, error: str, *, retryable: bool = False, duration_ms: float = 0.0) -> RecallPacket:
@@ -383,28 +419,31 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
     """
     from daecore.retrieval.context_composer import INSPECTION_HINT
     from daecore.server.notices import tool_notice
+    from daecore.server.rendering import seed_note_previews, trim_note_preview
 
+    view = capture_view(view)
     notices = [dict(notice) for notice in (*response.notices, *notices)]
     if index_building and not bundle['items']:
         notices.append(tool_notice('source_index_building'))
     all_items = []
 
-    annotated: list[tuple[dict, list[dict]]] = []
-
     def metadata(atom):
         item = {**atom['presentation'], 'content': ''}
         all_items.append(item)
         if item.get('annotations'):
-            from daecore.memory.records.annotations import latest_change_order
+            from daecore.memory.records.annotations import MORE_NOTES_HINT, latest_change_order
 
             # Detach this mutable preview from the composer's presentation.
             # The count is reused, not independently derived by the packet.
-            item['annotations'] = {'total': item['annotations']['total'], 'items': []}
-            annotated.append((item, latest_change_order(atom.get('annotations_summary') or [])))
+            item['annotations'] = {'total': item['annotations']['total'], 'items': [], 'hint': MORE_NOTES_HINT}
+            clock = calendar or (view.calendar if view is not None else None) or UTC_CALENDAR
+            item['details'] = {**item.get('details', {}), 'notes': [
+                {**note, 'at': clock.show(parse_time(note['at']))}
+                for note in latest_change_order(atom.get('annotations_summary') or [])]}
         return item
 
     items = [metadata(atom) for atom in bundle['items']]
-    notes_omitted = _admit_notes(annotated, calendar or UTC_CALENDAR)
+    notes_omitted = any(item.get('annotations') for item in items)
     selection = _SELECTION_LABELS.get(bundle['selection']['status'])
     # Ranking confidence lives in `selection` and reduced coverage in the
     # notices, so the outcome says only whether evidence came back.
@@ -415,14 +454,10 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
         **({'selection': selection} if selection else {}),
         'items': items, 'notices': notices,
     }
-    if notes_omitted:
-        # Notes left out by the disclosure bounds are omitted metadata too; each
-        # affected item also carries its exact total and the inspection hint.
-        packet['metadata_omitted'] = True
     if bundle.get('pending'):
         packet['pending'] = [
             {'id': item['memory_id'], 'content': item['excerpt'], 'memory_revision': item['memory_revision'],
-             **{key: item[key] for key in (*MemoryDecisionFacts.__annotations__, 'workspace_id', 'origin_workspace_ids')
+             **{key: item[key] for key in (*MemoryReadFacts.__annotations__, 'workspace_id', 'origin_workspace_ids')
                 if item.get(key) is not None},
              **({'shortened': True, 'original_chars': item['original_length']}
                 if not item.get('excerpt_exact', True) else {})}
@@ -449,14 +484,13 @@ def recall_packet(*, response, bundle: dict, duration_ms: float, index_building:
     # Size both budgets with a fixed clock value and the final-stamp reserve.
     duration = packet['duration_ms']
     packet['duration_ms'] = 0.0
+    seed_note_previews(packet, view)
 
     def fit_metadata() -> bool:
         changed = False
         used = _recall_metadata_size(packet, view) + _DURATION_RESERVE_BYTES
-        # Note text goes first, one note at a time from the last item back;
-        # its exact total and the inspection hint are required.
-        while used > RECALL_METADATA_TARGET_BYTES and _drop_one_note(annotated):
-            changed = packet['metadata_omitted'] = True
+        while used > RECALL_METADATA_TARGET_BYTES and trim_note_preview(packet):
+            changed = True
             point_to_inspection()
             used = _recall_metadata_size(packet, view) + _DURATION_RESERVE_BYTES
         for field in OPTIONAL_METADATA:
@@ -527,7 +561,7 @@ def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]], view: ReplyV
     while True:
         for passage, (_atom, item) in zip(passages, delivered, strict=True):
             with_content(passage, item)
-        excess = recall_delivery_size(packet, view) + _DURATION_RESERVE_BYTES - RESPONSE_BUDGET_BYTES
+        excess = recall_delivery_size(packet, view, automatic=False) + _DURATION_RESERVE_BYTES - RESPONSE_BUDGET_BYTES
         if excess <= 0:
             return
         evidence = evidence_size(passages, content_size=_delivery_content_size)
@@ -535,88 +569,12 @@ def _fit_evidence(packet: dict, delivered: list[tuple[dict, dict]], view: ReplyV
             raise CompositionBudgetExceeded('required recall metadata exceeds the response budget')
         # Each pass strictly shrinks the evidence, so the loop ends.
         fit_excerpts(passages, evidence - excess, content_size=_delivery_content_size)
-
-
-def _note_preview_chars(item: dict) -> int:
-    notes = item['annotations']['items']
-    return len(json.dumps(notes, ensure_ascii=False)) if notes else 0
-
-
-def _disclose(item: dict) -> None:
-    from daecore.memory.records.annotations import MORE_NOTES_HINT
-
-    block = item['annotations']
-    if block['total'] > len(block['items']):
-        block['hint'] = MORE_NOTES_HINT
-    else:
-        block.pop('hint', None)
-
-
-def _admit_notes(annotated, calendar: Calendar) -> bool:
-    """Fill each memory's note preview round-robin under every bound at once.
-
-    Candidates arrive in latest-change order per memory; admission walks the
-    memories in result order, one note each per pass, so no memory's notes
-    crowd out another's. A note is shown whole or not at all: at most two
-    per memory, 512 characters of note text per memory, and 2,048
-    serialized characters for all preview lists in the response. Required
-    totals and inspection hints use the overall metadata budget. What one
-    memory shows is the newest run of its notes, never a later note reached
-    past a longer one it could not fit, so the preview cannot read as though
-    nothing stood between the notes it shows. Note dates are measured as
-    ``calendar`` shows them. Returns whether any memory's notes were left out.
-    """
-    from daecore.time_utils import parse_time
-
-    for item, _notes in annotated:
-        _disclose(item)
-    # Only the memory that just took a note changes size, so the response-wide
-    # bound is carried as a running total instead of re-serializing every
-    # block on each admission.
-    sizes = [0] * len(annotated)
-    used = 0
-    progress = True
-    while progress:
-        progress = False
-        for index, (item, notes) in enumerate(annotated):
-            block = item['annotations']
-            shown = block['items']
-            if len(shown) >= NOTES_PER_MEMORY_MAX or len(shown) >= len(notes):
-                continue
-            note = notes[len(shown)]
-            # The date tells a later note from the memory's own recorded date.
-            candidate = {'content': str(note.get('content') or ''), 'at': calendar.show(parse_time(note['at']))}
-            if sum(len(note['content']) for note in shown) + len(candidate['content']) > NOTE_TEXT_PER_MEMORY_MAX:
-                continue
-            shown.append(candidate)
-            _disclose(item)
-            grown = _note_preview_chars(item)
-            if used - sizes[index] + grown > NOTE_PREVIEWS_CHARS_MAX:
-                shown.pop()
-                _disclose(item)
-                continue
-            used, sizes[index] = used - sizes[index] + grown, grown
-            progress = True
-    return any(item['annotations']['total'] > len(item['annotations']['items']) for item, _notes in annotated)
-
-
-def _drop_one_note(annotated) -> bool:
-    """Remove the last shown note of the last item that still shows one."""
-    for item, _notes in reversed(annotated):
-        block = item['annotations']
-        if block['items']:
-            block['items'].pop()
-            _disclose(item)
-            return True
-    return False
-
-
 # --------------------------------------------------------------------------- #
 # exact metadata reads
 # --------------------------------------------------------------------------- #
 
 
-class BrowseItem(MemoryDecisionFacts, total=False):
+class BrowseItem(MemoryReadFacts, total=False):
     id: str
     memory_revision: str
     roles: list[str] | None
@@ -680,7 +638,7 @@ def _metadata_packet_fits(packet: dict, budget: int, view: ReplyView | None) -> 
     # UTF-8 bytes of the rendered body, as browse measures: characters would
     # understate multibyte text. Reserve timing digits for the final
     # serializer; all other fields are exact.
-    return serialized_size({**packet, 'duration_ms': 0}, view) + 32 <= budget
+    return serialized_size({**packet, 'duration_ms': 0}, view, automatic=False) + 32 <= budget
 
 
 # Bytes of the rendered browse reply, full text included; full text can be
@@ -690,7 +648,7 @@ BROWSE_BUDGET_BYTES = 24_000
 
 def _browse_excess(packet: dict, view: ReplyView | None) -> int:
     # Reserve timing digits for the final serializer; all other fields are exact.
-    return len(reply_body({**packet, 'duration_ms': 0}, view).encode('utf-8')) + 32 - BROWSE_BUDGET_BYTES
+    return len(reply_body({**packet, 'duration_ms': 0}, view, automatic=False).encode('utf-8')) + 32 - BROWSE_BUDGET_BYTES
 
 
 def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
@@ -835,7 +793,7 @@ ExploreLink = TypedDict('ExploreLink', {
 })
 
 
-class ExploreItem(MemoryDecisionFacts):
+class ExploreItem(MemoryReadFacts):
     id: str
     memory_revision: NotRequired[str]
     kind: str
@@ -1339,7 +1297,7 @@ def inspection_result(*, outcome: str, duration_ms: float, ok: bool = True,
 # --------------------------------------------------------------------------- #
 
 
-class ActivityItem(MemoryDecisionFacts):
+class ActivityItem(MemoryReadFacts):
     """One recent change. A memory change carries its words in ``content`` (a
     note's activity, the note); a changed document carries its ``title`` and
     heading ``outline`` instead; a withdrawn note carries no text."""

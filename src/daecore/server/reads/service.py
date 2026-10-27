@@ -760,8 +760,6 @@ def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: i
 
                 support_connection = readers.enter_context(get_context().inspection_index())
                 if support_connection is not None:
-                    if not support_connection.in_transaction:
-                        support_connection.execute('BEGIN')
                     enabled, roots, imports = _inspection_document_scope(support_connection, get_context().config())
                     citations = IndexCitationView(support_connection, (*enabled, *imports), roots=roots)
             except Exception:  # noqa: BLE001 -- exact memory remains readable without source judgments

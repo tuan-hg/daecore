@@ -832,11 +832,12 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
         monkeypatch.setattr(policy, 'canonical_selection_sql',
                             lambda consent, **kwargs: original_predicate(consent, **{**kwargs, 'current': False}))
 
-    packet = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
+    result = harness['recall']('anchor', workspaces='all')
+    packet = _checked(harness['recall'], result, tool='recall')
     assert {item['id'] for item in packet['items']} == {shown(healthy.id), *([shown(winner.id)] if winner else [])}
     assert all(record.content not in json.dumps(packet) for record in originals)
     if winner is not None:
-        presented = next(item for item in packet['items'] if item['id'] == shown(winner.id))
+        presented = next(item for item in json.loads(result.content[0].text)['items'] if item['id'] == shown(winner.id))
         from daecore.time_utils import calendar, parse_time
 
         if later_note:
@@ -1465,6 +1466,7 @@ def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, p
     stripped = json.loads(json.dumps(full))
     for entry in stripped['items']:
         entry.pop('annotations', None)
+        entry.pop('details', None)
         entry.pop('content', None)
         for field in packets.OPTIONAL_METADATA:
             entry.pop(field, None)

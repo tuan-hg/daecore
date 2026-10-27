@@ -90,9 +90,9 @@ def test_a_memory_names_the_workspaces_that_saved_it_publicly():
 
     body = render(packet, ReplyView(workspace_names={'ws-test': 'test', 'ws-other': 'other'}))
 
-    # Names sort; a removed workspace's id still names it; an import scope is no workspace, so
-    # one name is left and the list goes unsaid.
-    assert [item.get('origin_workspaces') for item in body['items']] == [['other', 'test', removed], None]
+    # Names sort; a removed workspace's id still names it. An import scope is no workspace;
+    # the one known origin still appears when there is no primary workspace label.
+    assert [item.get('origin_workspaces') for item in body['items']] == [['other', 'test', removed], ['test']]
     assert not any('origin_workspace_ids' in item for item in body['items'])
 
 

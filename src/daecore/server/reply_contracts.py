@@ -5,6 +5,9 @@ generator enforce those declarations; rendering never reads storage to choose de
 """
 from __future__ import annotations
 
+import json
+from collections.abc import Callable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Literal, TypedDict, get_args
@@ -32,13 +35,12 @@ InspectSection = Literal[tuple(dict.fromkeys((*get_args(MemorySection), *get_arg
 @dataclass(frozen=True)
 class DetailPolicy:
     sections: tuple[str, ...]
-    more_names: bool = False
 
 
 MEMORY_DETAIL = DetailPolicy(get_args(MemorySection))
 PASSAGE_DETAIL = DetailPolicy(get_args(PassageSection))
 BROWSE_DETAIL = DetailPolicy(get_args(BrowseSection))
-STATS_DETAIL = DetailPolicy(get_args(StatsSection), more_names=True)
+STATS_DETAIL = DetailPolicy(get_args(StatsSection))
 
 
 def origin_detail(names, reference: str, *, full: bool = False) -> dict:
@@ -85,20 +87,65 @@ def validate_include(tool: str, include, reference: str | None = None) -> frozen
 
 
 def select_details(policy: DetailPolicy, view: dict, sections: dict, include: frozenset[str],
-                   *, counts: dict | None = None) -> None:
-    """Apply the tool's current explicit-detail and omission contract."""
-    more = {}
+                   *, availability: dict[str, bool] | None = None) -> None:
+    """Requested detail and remaining availability; totals belong with their lists."""
     for name, value in sections.items():
-        if name in include:
-            if value is not None:
-                view[name] = value
-        elif not policy.more_names:
-            size = counts[name] if counts is not None and name in counts else len(value) if value is not None else 0
-            if size:
-                more[name] = size
-    available = [name for name in policy.sections if name not in include] if policy.more_names else more
+        if name in include and value is not None:
+            view[name] = value
+    available = [name for name in policy.sections if name not in include
+                 and (availability or {}).get(name, bool(sections.get(name)))]
     if available:
         view['more'] = available
+
+
+@dataclass(frozen=True)
+class DetailUnit:
+    priority: int
+    item: str
+    apply: Callable[[dict], None]
+    round: int = 0
+
+
+def admit_details(required: dict, units: Sequence[DetailUnit], *, fits: Callable[[dict], bool]) -> dict:
+    """Try whole units in stable rounds without displacing any required evidence.
+
+    Each item's units form a prefix within a priority: an oversized earlier
+    unit cannot make a later one look as though nothing preceded it.
+    """
+    selected = required
+    if not units or not fits(required):
+        return selected
+    for priority in sorted({unit.priority for unit in units}):
+        blocked = set()
+        for turn in sorted({unit.round for unit in units if unit.priority == priority}):
+            streams = {}
+            for unit in units:
+                if unit.priority == priority and unit.round == turn and unit.item not in blocked:
+                    streams.setdefault(unit.item, []).append(unit)
+            while streams:
+                for identity in tuple(streams):
+                    stream = streams[identity]
+                    candidate = deepcopy(selected)
+                    stream.pop(0).apply(candidate)
+                    if fits(candidate):
+                        selected = candidate
+                    else:
+                        blocked.add(identity)
+                        stream.clear()
+                    if not stream:
+                        del streams[identity]
+    return selected
+
+
+def baseline_notes_fit(body: dict) -> bool:
+    """Preserve recall's established preview allocation before fitting evidence.
+
+    Additional notes use the same admission algorithm after that allocation:
+    these limits protect the old minimum, not a ceiling on a small reply.
+    """
+    blocks = [item['annotations']['items'] for item in body.get('items', ()) if item.get('annotations')]
+    return (all(len(notes) <= 2 and sum(len(note['content']) for note in notes) <= 512 for notes in blocks)
+            and sum(len(json.dumps(notes, ensure_ascii=False)) for notes in blocks if notes) <= 2048)
 
 
 @lru_cache(maxsize=32)
@@ -170,7 +217,7 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     bodies: dict[str, str]
     continuation: str
     provenance: dict[str, Any]
-    more: dict[str, int]
+    more: list[str]
 
 
 class PassageInspectionView(_EvidenceView, total=False):
@@ -188,7 +235,7 @@ class PassageInspectionView(_EvidenceView, total=False):
     hashes: dict[str, Any]
     occurrence: dict[str, Any]
     scores: dict[str, Any]
-    more: dict[str, int]
+    more: list[str]
 
 
 class DocumentInspectionView(TypedDict):
@@ -243,7 +290,7 @@ class BrowseView(TypedDict, total=False):
     record_facts: list[dict[str, Any]]
     full_text: list[BrowseFullTextView]
     totals: dict[str, Any]
-    more: dict[str, int]
+    more: list[str]
     next: str
 
 
