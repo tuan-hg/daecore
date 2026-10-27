@@ -632,6 +632,7 @@ def _descriptor(
     resource: str = "light",
     idempotency: Idempotency = Idempotency.IDEMPOTENT,
     additional_initiators: tuple[Initiator, ...] = (),
+    daemon_memory_only: bool = False,
 ) -> OperationDescriptor:
     initiators = {initiator, *additional_initiators}
     if posture is Posture.OFFLINE:
@@ -665,6 +666,7 @@ def _descriptor(
         recovery_contract=recovery,
         recovery_owner=recovery_owner,
         safe_during_maintenance=safe,
+        daemon_memory_only=daemon_memory_only,
     )
 
 
@@ -864,7 +866,9 @@ def _build_registry() -> dict[str, OperationDescriptor]:
         }:
             # Lease control and lifecycle transitions mutate control-plane
             # state only; the maintenance fence refuses /attach* through the
-            # ordinary admission middleware.
+            # ordinary admission middleware. Attach, renew and release change
+            # only the serving daemon's session list, so Doctor's pause of
+            # installation writes does not refuse an agent's session.
             claims = _claims((Authority.CONTROL_PLANE, Effect.MUTATE))
             safe = False
         elif path in {"/admin/maintenance/quiesce", "/admin/maintenance/reopen", UPDATE_WINDOW_ROUTE}:
@@ -881,6 +885,7 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             claims=claims,
             safe=safe,
             idempotency=Idempotency.IDEMPOTENT,
+            daemon_memory_only=path in {ATTACH_ROUTE_ACQUIRE, ATTACH_ROUTE_RENEW, ATTACH_ROUTE_RELEASE},
         )
     descriptors[INTERNAL_OPERATION_TYPES["canonical-store-mutation"]] = _descriptor(
         INTERNAL_OPERATION_TYPES["canonical-store-mutation"],

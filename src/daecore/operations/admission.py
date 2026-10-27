@@ -200,29 +200,32 @@ def _acquire_registered_lease(
         on_wait=on_wait,
         observation=exclusive,
         wait_for_writes=initiator is Initiator.CLI and timeout_sec is None and not exclusive,
-        read_only=all(claim.effect is Effect.OBSERVE for claim in descriptor.authorities),
+        read_only=descriptor.daemon_memory_only or all(claim.effect is Effect.OBSERVE for claim in descriptor.authorities),
         on_poll=check_barrier,
     )
     if lease is None:
+        # Without published maintenance, the only holder of the write pause is
+        # Doctor, the one restricted-read operation.
+        maintenance = not exclusive and _current_barrier_refusal(
+            operation_type, initiator=initiator, trace=False,
+        ) is not None
         raise _refuse(
             "operation.admission_busy",
             operation_type,
             initiator=initiator,
             reason=(
-                "another Daecore task remained active until the wait ended"
-                if exclusive
-                else "installation maintenance is still active"
+                "another Daecore task remained active until the wait ended" if exclusive
+                else "installation maintenance is still active" if maintenance
+                else "Doctor is checking this installation and pauses changes until it finishes"
             ),
             blocked_by=(
-                "another active Daecore task"
-                if exclusive
-                else "installation maintenance"
+                "another active Daecore task" if exclusive
+                else "installation maintenance" if maintenance
+                else "daecore doctor"
             ),
-            posture=(Posture.RESTRICTED_READ if exclusive else Posture.OFFLINE),
+            posture=Posture.OFFLINE if maintenance else Posture.RESTRICTED_READ,
             retryable=True,
-            retry_after_class=(
-                "after-active-operation" if exclusive else "after-maintenance"
-            ),
+            retry_after_class="after-maintenance" if maintenance else "after-active-operation",
             trace=trace_expected_refusals,
         )
     return lease

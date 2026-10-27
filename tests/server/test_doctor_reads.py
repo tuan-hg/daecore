@@ -112,6 +112,29 @@ def test_writer_waits_for_doctor_but_never_runs_after_its_wait_expires(tmp_path,
     assert outcomes == (['operation.admission_busy'] if deadline < 1 else ['applied'])
 
 
+def test_agent_sessions_attach_while_doctor_pauses_installation_writes(tmp_path, monkeypatch):
+    """Attaching changes only the daemon's session list, which Doctor never checks."""
+    from daecore.operations.errors import OperationRefusedError
+    from daecore.operations.registry import HTTP_ENTRYPOINT_OPERATION_TYPES
+    from daecore.relay_support.protocol import (
+        ATTACH_ROUTE_ACQUIRE,
+        ATTACH_ROUTE_RELEASE,
+        ATTACH_ROUTE_RENEW,
+    )
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    with operation_scope('daecore.cli.doctor', initiator=Initiator.CLI):
+        for route in (ATTACH_ROUTE_ACQUIRE, ATTACH_ROUTE_RENEW, ATTACH_ROUTE_RELEASE):
+            with operation_scope(HTTP_ENTRYPOINT_OPERATION_TYPES[route], initiator=Initiator.HTTP):
+                pass
+        with pytest.raises(OperationRefusedError) as refused:
+            with operation_scope(HTTP_ENTRYPOINT_OPERATION_TYPES['/admin/replace'], initiator=Initiator.HTTP):
+                pytest.fail('a daemon replacement entered the diagnostic window')
+    refusal = refused.value.refusal
+    assert refusal.code == 'operation.admission_busy'
+    assert refusal.blocked_by == 'daecore doctor' and refusal.retry_after_class == 'after-active-operation'
+
+
 def test_late_transport_telemetry_obeys_doctor_and_offline_exclusion(tmp_path, monkeypatch):
     import threading
 

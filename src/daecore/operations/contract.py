@@ -121,6 +121,9 @@ class OperationDescriptor:
     privacy_class: str = "identity-only"
     safe_during_maintenance: bool = False
     schema_version: int = 1
+    # Mutates only the serving daemon's in-memory state, such as its attached
+    # sessions, so Doctor's pause of installation writes does not hold it back.
+    daemon_memory_only: bool = False
 
     def __post_init__(self) -> None:
         normalized = self.operation_type.strip()
@@ -136,12 +139,15 @@ class OperationDescriptor:
             raise ValueError("journal-led recovery requires an owning adapter")
         if self.minimum_posture is Posture.OFFLINE and self.safe_during_maintenance:
             raise ValueError("offline operations cannot be maintenance-safe control reads")
+        if self.daemon_memory_only and any(claim.authority is not Authority.CONTROL_PLANE
+                                           for claim in self.authorities):
+            raise ValueError("daemon-memory-only operations claim nothing outside the control plane")
 
     def permits(self, authority: Authority, effect: Effect) -> bool:
         return any(claim.covers(authority, effect) for claim in self.authorities)
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        value = {
             "schema_version": self.schema_version,
             "operation_type": self.operation_type,
             "initiators": sorted(item.value for item in self.initiators),
@@ -163,6 +169,11 @@ class OperationDescriptor:
             "privacy_class": self.privacy_class,
             "safe_during_maintenance": self.safe_during_maintenance,
         }
+        if self.daemon_memory_only:
+            # Present only when set, so every other descriptor keeps the hash
+            # that in-flight maintenance manifests are bound to.
+            value["daemon_memory_only"] = True
+        return value
 
     @cached_property
     def descriptor_hash(self) -> str:
