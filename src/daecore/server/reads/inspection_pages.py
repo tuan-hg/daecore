@@ -70,7 +70,8 @@ class InspectionPager:
             if self.page['request'] != request:
                 raise PageError('invalid_cursor', 'the cursor belongs to another reference or include selection')
             if self.page['state'] != state:
-                raise PageError('cursor_stale', 'the inspected text or memory incarnation changed; restart without a cursor')
+                raise PageError('cursor_stale', 'the inspected text, memory or its relationships changed; '
+                                'restart without a cursor')
         return request
 
     def _document_page(self, result, payload):
@@ -111,10 +112,15 @@ class InspectionPager:
 
     def _memory_page(self, result, payload):
         record = payload['record']
-        # Relationship membership is snapshot-bound. Existing body keysets
-        # still skip erased/unavailable entries after rechecking every body.
-        state = digest(payload['read_state']) if 'lineage' in self.sections else record['incarnation_id']
-        request = self._bound(record['id'], state)
+
+        def state(sections):
+            # While lineage pages remain, the cursor also binds this memory's
+            # revision and relationships, so unrelated writes leave it valid.
+            # Body keysets still skip erased/unavailable entries after
+            # rechecking every body.
+            return digest(payload['read_state']) if 'lineage' in sections else record['incarnation_id']
+
+        request = self._bound(record['id'], state(self.active))
         pending = {}
         if 'lineage' in self.active and payload.get('lineage') is not None:
             after = payload['lineage'].pop('after', None)
@@ -131,7 +137,7 @@ class InspectionPager:
 
         def continuation():
             if pending:
-                payload['continuation'] = encode_cursor(request, state, pending, kind=_MEMORY)
+                payload['continuation'] = encode_cursor(request, state(pending), pending, kind=_MEMORY)
             else:
                 payload.pop('continuation', None)
 

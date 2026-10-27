@@ -406,7 +406,7 @@ def _inspect_store_record(
     consent = consent_state()
     read = MemoryRead(store, citations=citations, admit=lambda item: record_is_consented(item, consent))
     payload['read_facts'] = read.facts(observation)
-    payload['read_state'] = [observation.memory_revision, store.query_revision()]
+    payload['read_state'] = [observation.memory_revision]
     payload['annotations'] = _annotations_payload(record)
     if owned:
         review = retirement_review(store, observation)
@@ -427,7 +427,10 @@ def _inspect_store_record(
         if 'retirement' in payload and successor is None:
             payload['retirement'].pop('replaced_by', None)
         if lineage_after is not None:
-            payload['lineage'] = read.lineage(record, after=lineage_after)
+            lineage = read.lineage(record, after=lineage_after)
+            # Lineage pages stay valid while this memory and its relationships are unchanged.
+            payload['read_state'].append(lineage.pop('membership'))
+            payload['lineage'] = lineage
         if include_bodies:
             # Bodies stay exact for correction and audit diffing. The CLI reads
             # them whole; the MCP adapter pages this fresh set by body identity.

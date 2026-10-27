@@ -244,7 +244,7 @@ class MemoryRead:
                 'relationships_total': page.total, 'relationships_shown': len(rows),
                 'events_total': page.corrections, 'complete': not more,
                 **({'links_without_history': missing} if (missing := _unattributed(rows)) else {}),
-                **({'after': rows[-1]['position']} if more else {})}
+                **({'after': rows[-1]['position']} if more else {}), 'membership': page.membership}
 
 
 __all__ = ['MemoryRead', 'MemoryDecisionFacts', 'MemoryReadFacts', 'CorrectionSummary', 'CorrectionGroup',

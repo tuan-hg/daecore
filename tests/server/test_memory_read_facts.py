@@ -122,6 +122,50 @@ def test_lineage_continuation_binds_the_relationship_snapshot(served):
     assert second['outcome'] == 'refused' and second['error']['code'] == 'cursor_stale'
 
 
+def test_lineage_continuation_survives_an_unrelated_write(served):
+    from tests.server.test_inspect_pages import _family
+
+    tools, _base, store = served
+    winner, _ = _family(store, [f'Prior wording {i}' for i in range(35)])
+    first = rendered(tools['inspect'](id=winner.id, include=['lineage']))
+    assert not first['lineage']['complete']
+    store.remember('An unrelated decision about the deploy window.')
+    second = rendered(tools['inspect'](id=winner.id, include=['lineage'], cursor=first['cursor']))
+    assert second['outcome'] == 'served' and second['lineage']['complete']
+    assert first['lineage']['relationships_shown'] + second['lineage']['relationships_shown'] == 35
+
+
+def test_lineage_continuation_refuses_a_relationship_change_elsewhere_in_the_component(served):
+    from tests.server.test_inspect_pages import _family
+
+    tools, _base, store = served
+    winner, targets = _family(store, [f'Prior wording {i}' for i in range(35)])
+    retired = targets[0]
+    first = rendered(tools['inspect'](id=retired.id, include=['lineage']))
+    assert not first['lineage']['complete']
+    # The retired memory itself is unchanged; only its replacement is replaced.
+    later = store.remember('A later consolidated statement.').record
+    supersede_record(store, winner.id, winner=store.get(later.id), reason='A later decision.',
+                     expected_revisions=reviewed_revisions(store, winner.id, winner=store.get(later.id)))
+    assert rendered(tools['inspect'](id=retired.id))['memory_revision'] == first['memory_revision']
+    second = rendered(tools['inspect'](id=retired.id, include=['lineage'], cursor=first['cursor']))
+    assert second['outcome'] == 'refused' and second['error']['code'] == 'cursor_stale'
+
+
+def test_finished_lineage_leaves_the_bodies_cursor_bound_to_the_memory_only(served):
+    from tests.server.test_inspect_pages import _family
+
+    tools, _base, store = served
+    # Lineage fits one page; these bodies need two.
+    winner, targets = _family(store, [f'Prior wording {i}: ' + 'detail ' * 200 for i in range(25)])
+    first = rendered(tools['inspect'](id=winner.id, include=['bodies', 'lineage']))
+    assert first['lineage']['complete'] and 'cursor' in first
+    store.remember('An unrelated decision about the deploy window.')
+    second = rendered(tools['inspect'](id=winner.id, include=['bodies', 'lineage'], cursor=first['cursor']))
+    assert second['outcome'] == 'served' and 'cursor' not in second
+    assert {**first['bodies'], **second['bodies']} == {shown(record.id): record.content for record in targets}
+
+
 def test_more_names_component_history_without_claiming_a_direct_relationship_count(served):
     tools, _base, store = served
     a, b, c = [store.remember(f'Installer decision {letter}.').record for letter in 'ABC']

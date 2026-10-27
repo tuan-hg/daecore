@@ -6,6 +6,7 @@ Canceled operations and unavailable instances do not enter the relation.
 """
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +18,9 @@ class CorrectionRows:
     rows: tuple[dict[str, Any], ...]
     total: int
     corrections: int
+    # A component read's digest of every relationship it holds: a page
+    # position stays valid while this is unchanged.
+    membership: str | None = None
 
 
 def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
@@ -111,9 +115,13 @@ def correction_rows(conn, reference: str, *, after: int = 0, limit: int = 32,
             SELECT correction_id FROM relations WHERE predecessor=:root OR replacement=:root OR current_replacement=:root)
             OR (correction_id IS NULL AND (predecessor=:root OR current_replacement=:root)))"""
     parameters = {'root': reference, 'after': after, 'limit': limit}
-    counts = conn.execute(common + ' SELECT COUNT(*),COUNT(DISTINCT correction_id) FROM selected', parameters).fetchone()
+    membership = (",group_concat(json_array(position,predecessor,correction_id,operation,at,reason,reason_citations,"
+                  "replacement,current_replacement,unavailable),char(10) ORDER BY position)" if component else '')
+    counts = conn.execute(common + f' SELECT COUNT(*),COUNT(DISTINCT correction_id){membership} FROM selected',
+                          parameters).fetchone()
     order, comparison = ('DESC', '<') if newest else ('ASC', '>')
     resume = f' WHERE position{comparison}:after' if after else ''
     rows = conn.execute(common + f' SELECT * FROM selected{resume} ORDER BY position {order} LIMIT :limit',
                         parameters).fetchall()
-    return CorrectionRows(tuple(dict(row) for row in rows), int(counts[0]), int(counts[1]))
+    digest = hashlib.sha256((counts[2] or '').encode('utf-8')).hexdigest() if component else None
+    return CorrectionRows(tuple(dict(row) for row in rows), int(counts[0]), int(counts[1]), digest)
