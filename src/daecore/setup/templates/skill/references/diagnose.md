@@ -15,7 +15,7 @@ Establish which boundary failed before changing anything:
   backlog, model routes and notices; request `telemetry: true` when operator
   figures such as latency, faults or capacity matter. Unknown counts are null,
   and archived passages are separate from those recall can return. A CPU
-  profile's `unconfirmed_no_reranker` recall selection is its normal posture.
+  profile's recall `relevance` of `unconfirmed_no_reranker` is its normal posture.
   If an operation is still progressing,
   `daecore status --watch` provides a read-only view. Healthy service does
   not prove that particular evidence exists or is searchable.
@@ -42,7 +42,7 @@ Establish which boundary failed before changing anything:
 
 For a failed Daecore tool result, read its `outcome` and `error` object:
 `refused` means the request must change; `error` means Daecore failed. Follow
-`retryable`, `action` when present and `by` (agent or operator). Connection and
+`retryable`, `action` when present and `action_by` (agent or operator). Connection and
 protocol errors can arrive without this object. An overlong recall question
 must be shortened or split. For an uncertain MCP memory write, an identical
 retry within an hour can replay the earlier commit without writing again; keep its arguments,
