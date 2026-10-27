@@ -101,6 +101,12 @@ Citation and annotation revisions additionally identify the particular part
 being edited. Never shorten, manufacture or automatically refresh these tokens
 without reviewing the changed evidence.
 
+`updated_at`, shown when it differs from `created_at`, is the time of the
+memory's last recorded action, including a recall that returned it for
+lifecycle credit. Adding a note or changing citations leaves it unchanged. It
+is not an edit time: compare `memory_revision` to learn whether the state you
+reviewed changed.
+
 ## Distinguish a new decision from undo
 
 A real A → B → A decision uses a new supersede or merge with a new reason and

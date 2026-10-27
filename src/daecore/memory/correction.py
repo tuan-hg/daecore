@@ -1647,9 +1647,8 @@ def annotate_record(
         )
         active.append(entry)
         _set_active_annotations(target, active)
-        # ``updated_at`` identifies a content revision, not every metadata
-        # write. The note has its own timestamp; leaving the revision time
-        # unchanged also prevents annotation from reordering retrieval history.
+        # A note keeps its own timestamp, so annotating leaves ``updated_at``
+        # unchanged; that also keeps annotation from reordering retrieval history.
         return [event], _note_result(target, 'annotated', entry, len(active)), [target]
 
     return _commit_correction_under_lock(
