@@ -82,25 +82,61 @@ def _allocated_bytes(path: Path, info: os.stat_result) -> int | None:
         close(handle)
 
 
+def _key(path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+class _Linked:
+    """Evidence for a file with several links, which another path may reach again."""
+
+    __slots__ = ('size', 'allocated', 'links', 'paths', 'owners')
+
+    def __init__(self, size: int, allocated: int | None, links: int):
+        self.size, self.allocated, self.links = size, allocated, links
+        self.paths: set[str] = set()
+        self.owners: Counter[int] = Counter()
+
+
 def measure(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pattern[str]] | None,
             artifacts: tuple[ArtifactObservation, ...], seconds: float,
             max_entries: int) -> tuple[dict, tuple[ArtifactObservation, ...]]:
+    """Measure ``roots`` in order, each on its own turn.
+
+    A directory that is itself another root waits for that root's turn, so a
+    caller lists small, decisive roots first and large environment trees last:
+    a budget then runs out where missing detail matters least, and the issue
+    names that root. Artifact ownership is carried down each walk. Single-link
+    files are counted as they are read; only files with several links keep a
+    per-identity record, so working memory follows the shared files rather
+    than every file."""
     started = time.monotonic()
     deadline = started + seconds
-    directories = set()
-    records = {}
-    categories: dict[str, int] = {}
-    issues = set()
-    entries = 0
-    logical = 0
-    file_paths = 0
-    artifact_roots: dict[str, set[int]] = {}
+    owners_at: dict[str, frozenset[int]] = {}
     for i, item in enumerate(artifacts):
         for path in (item.path, *item.members):
-            artifact_roots.setdefault(os.path.normcase(os.path.abspath(path)), set()).add(i)
+            key = _key(path)
+            owners_at[key] = owners_at.get(key, frozenset()) | {i}
+    family_keys = {_key(path) for item in artifacts if item.database is not None
+                   for path in database_family_paths(Path(item.path))}
     index_base, index_pattern = (None, None) if index_family is None else index_family
     walk_roots = (*roots, *((('Indexes', index_base.parent),) if index_base is not None else ()))
-    for category, root in walk_roots:
+    root_keys = {_key(root) for _, root in walk_roots}
+    directories = set()
+    counted = set()
+    linked: dict[tuple[int, int], _Linked] = {}
+    family_rows: dict[str, tuple[int, int | None, int]] = {}
+    categories: dict[str, int] = {}
+    issues = set()
+    unfinished = []
+    entries = logical = file_paths = single_files = single_allocated = 0
+    single_allocation_known = True
+    # Single-link totals per artifact: logical/unique bytes, allocation, allocation known, any file.
+    owned = [[0, 0, True, False] for _ in artifacts]
+    for position, (category, root) in enumerate(walk_roots):
+        if time.monotonic() >= deadline or entries >= max_entries:
+            issues.add(f'measurement budget exhausted in {category}')
+            unfinished.extend(root for _, root in walk_roots[position:])
+            break
         try:
             for parent in root.absolute().parents:
                 info = parent.lstat()
@@ -111,11 +147,14 @@ def measure(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pa
         except OSError:
             issues.add('measurement root has an unreadable or linked ancestor')
             continue
-        stack = [root]
+        root_key = _key(root)
+        inherited = frozenset().union(*(owners_at.get(_key(path), ()) for path in (root, *root.absolute().parents)))
+        stack = [(root, inherited)]
         while stack:
-            path = stack.pop()
+            path, owners = stack.pop()
             if time.monotonic() >= deadline or entries >= max_entries:
-                issues.add('measurement budget exhausted')
+                issues.add(f'measurement budget exhausted in {category}')
+                unfinished.extend(root for _, root in walk_roots[position:])
                 break
             entries += 1
             try:
@@ -136,7 +175,8 @@ def measure(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pa
                     with os.scandir(path) as children:
                         for child in children:
                             if len(stack) + entries >= max_entries or time.monotonic() >= deadline:
-                                issues.add('measurement budget exhausted')
+                                issues.add(f'measurement budget exhausted in {category}')
+                                unfinished.extend(root for _, root in walk_roots[position:])
                                 break
                             if index_parent:
                                 entries += 1
@@ -144,81 +184,123 @@ def measure(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pa
                                     if os.path.normcase(child.name).startswith((os.path.normcase(index_base.name) + '.', os.path.normcase(index_base.name) + '-')):
                                         issues.add('unrecognized index artifacts excluded')
                                     continue
-                            stack.append(Path(child.path))
+                            key = _key(child.path)
+                            if key in root_keys and key != root_key:
+                                continue  # measured on that root's own turn
+                            stack.append((Path(child.path), owners | owners_at[key] if key in owners_at else owners))
                     continue
                 if not stat.S_ISREG(info.st_mode):
                     issues.add('nonregular entries excluded')
                     continue
-                key = os.path.normcase(os.path.abspath(path))
-                record = records.get(identity)
-                if record is not None and key in record['paths']:
-                    continue
+                key = _key(path)
                 logical += info.st_size
                 file_paths += 1
-                if record is None:
+                if info.st_nlink == 1:
+                    if identity in counted:
+                        logical -= info.st_size
+                        file_paths -= 1
+                        continue
+                    counted.add(identity)
+                    allocated = _allocated_bytes(path, info)
+                    single_files += 1
+                    if allocated is None:
+                        single_allocation_known = False
+                    else:
+                        single_allocated += allocated
+                    for owner in owners:
+                        row = owned[owner]
+                        row[0] += info.st_size
+                        if allocated is None:
+                            row[2] = False
+                        else:
+                            row[1] += allocated
+                        row[3] = True
+                    record_size, record_allocated, record_links = info.st_size, allocated, 1
+                else:
+                    record = linked.get(identity)
+                    if record is not None and key in record.paths:
+                        logical -= info.st_size
+                        file_paths -= 1
+                        continue
+                    if record is None:
+                        record = linked[identity] = _Linked(info.st_size, _allocated_bytes(path, info), info.st_nlink)
+                    elif record.size != info.st_size or record.links != info.st_nlink:
+                        issues.add('files changed during measurement')
+                        record.allocated = None
+                    record.paths.add(key)
+                    record.owners.update(owners)
+                    record_size, record_allocated, record_links = record.size, record.allocated, record.links
+                    if len(record.paths) > 1:
+                        if key in family_keys:
+                            family_rows[key] = (record_size, record_allocated, record_links)
+                        continue
+                if category == 'Installation':
+                    first = path.relative_to(root).parts[0]
+                    name = _HOME_CATEGORIES.get(first, 'Indexes' if first.startswith('index.db') else 'Logs and state')
+                else:
                     name = category
-                    if category == 'Installation':
-                        first = path.relative_to(root).parts[0]
-                        name = _HOME_CATEGORIES.get(first, 'Indexes' if first.startswith('index.db') else 'Logs and state')
-                    categories[name] = categories.get(name, 0) + info.st_size
-                    record = {'size': info.st_size, 'allocated': _allocated_bytes(path, info),
-                              'links': info.st_nlink, 'paths': set(), 'owners': Counter()}
-                    records[identity] = record
-                elif record['size'] != info.st_size or record['links'] != info.st_nlink:
-                    issues.add('files changed during measurement')
-                    record['allocated'] = None
-                record['paths'].add(key)
-                owners = set()
-                for parent in (path, *path.parents):
-                    owners.update(artifact_roots.get(os.path.normcase(os.path.abspath(parent)), ()))
-                record['owners'].update(owners)
+                categories[name] = categories.get(name, 0) + record_size
+                if key in family_keys:
+                    family_rows[key] = (record_size, record_allocated, record_links)
             except FileNotFoundError:
                 if path != root:
                     issues.add('files changed during measurement')
             except OSError:
                 issues.add('some entries could not be read')
-    allocation_known = all(row['allocated'] is not None for row in records.values())
+        else:
+            continue
+        break
+    allocation_known = single_allocation_known and all(row.allocated is not None for row in linked.values())
     if not allocation_known:
         issues.add('some file allocations could not be measured')
-    total_allocated = sum(row['allocated'] for row in records.values()) if allocation_known else None
-    shared = sum(row['allocated'] for row in records.values()
-                 if row['links'] > len(row['paths'])) if allocation_known else None
-    owned_records = [[] for _ in artifacts]
-    for row in records.values():
-        for owner in row['owners']:
-            owned_records[owner].append(row)
-    def evidence(selected, *, measured):
-        allocated = all(row['allocated'] is not None for row, _count in selected)
-        return ArtifactSize(
-            logical=sum(row['size'] * count for row, count in selected) if measured else None,
-            unique=sum(row['size'] for row, _count in selected) if measured else None,
-            allocated=sum(row['allocated'] for row, _count in selected) if measured and allocated else None,
-            shared=sum(row['allocated'] for row, count in selected if row['links'] > count)
-            if measured and allocated else None,
+    total_allocated = single_allocated + sum(row.allocated for row in linked.values()) if allocation_known else None
+    shared = sum(row.allocated for row in linked.values() if row.links > len(row.paths)) if allocation_known else None
+    budget_only = {issue for issue in issues if not issue.startswith('measurement budget exhausted')}
+
+    def complete(path: str, measured: bool) -> bool:
+        return measured and not budget_only and not any(Path(path).is_relative_to(root) for root in unfinished)
+
+    sizes = []
+    linked_owned = [[] for _ in artifacts]
+    for row in linked.values():
+        for owner, count in row.owners.items():
+            linked_owned[owner].append((row, count))
+    for i, artifact in enumerate(artifacts):
+        single_bytes, single_allocation, single_known, any_single = owned[i]
+        rows = linked_owned[i]
+        measured = any_single or bool(rows) or (not issues and any(Path(artifact.path).is_relative_to(root) for _, root in roots))
+        allocation = single_known and all(row.allocated is not None for row, _count in rows)
+        size = ArtifactSize(
+            logical=single_bytes + sum(row.size * count for row, count in rows) if measured else None,
+            unique=single_bytes + sum(row.size for row, _count in rows) if measured else None,
+            allocated=single_allocation + sum(row.allocated for row, _count in rows) if measured and allocation else None,
+            shared=sum(row.allocated for row, count in rows if row.links > count) if measured and allocation else None,
             # Release authority and open handles are deliberately not inferred
             # from a filesystem walk, even for an apparently unshared file.
             reclaimable=None,
-            complete=measured and not issues,
+            complete=complete(artifact.path, measured),
         )
-    by_path = {path: row for row in records.values() for path in row['paths']}
-    sizes = []
-    for i, artifact in enumerate(artifacts):
-        owned = owned_records[i]
-        measured = bool(owned) or (not issues and any(Path(artifact.path).is_relative_to(root) for _, root in roots))
-        size = evidence([(row, row['owners'][i]) for row in owned], measured=measured)
         database = artifact.database
         if database is not None:
             family = {}
             for name, path in zip(('main', 'wal', 'shm'), database_family_paths(Path(artifact.path)), strict=True):
-                row = by_path.get(os.path.normcase(os.path.abspath(path)))
-                family[name] = evidence([(row, 1)] if row is not None else [],
-                                        measured=row is not None or measured and not issues)
+                row = family_rows.get(_key(path))
+                present = row is not None
+                family[name] = ArtifactSize(
+                    logical=row[0] if present else (0 if measured and not issues else None),
+                    unique=row[0] if present else (0 if measured and not issues else None),
+                    allocated=row[1] if present else (0 if measured and not issues else None),
+                    shared=(row[1] if row[2] > 1 else 0) if present and row[1] is not None else (
+                        0 if not present and measured and not issues else None),
+                    reclaimable=None,
+                    complete=complete(str(path), present or measured and not issues),
+                )
             database = replace(database, **family)
         sizes.append(replace(artifact, size=size, database=database))
     disk = {'state': 'partial' if issues else 'available', 'observed_at': utc_now().isoformat(),
             'logical_file_bytes': logical, 'unique_file_bytes': sum(categories.values()),
             'allocated_bytes': total_allocated, 'shared_allocated_bytes': shared,
-            'categories': categories, 'files': len(records), 'file_paths': file_paths,
+            'categories': categories, 'files': single_files + len(linked), 'file_paths': file_paths,
             'entries': entries, 'duration_ms': round((time.monotonic() - started) * 1000, 1),
             'roots': [str(root) for _, root in roots]
                      + ([f'{index_base} (index family)'] if index_base is not None else []),

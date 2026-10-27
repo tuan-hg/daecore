@@ -31,7 +31,9 @@ def refresh_resources(config, *, checkpoint_observer) -> None:
     require_operation_authority(Authority.CONTROL_PLANE, Effect.MUTATE)
     # Collapse dot segments for containment without resolving linked entries.
     owner_home = Path(os.path.abspath(home()))
-    roots = [('Models', models_home()), ('Installation', owner_home)]
+    # Decisive roots first and environment trees last: a budget that runs out
+    # then leaves only runtime files partly measured, and says so.
+    roots = [('Installation', owner_home), ('Models', models_home())]
     index = Path(os.path.abspath(config.index_path))
     seed = inspect_seed_launcher().seed_venv
     if seed is not None:
@@ -44,7 +46,7 @@ def refresh_resources(config, *, checkpoint_observer) -> None:
     collection = collect_artifacts(config, owner_home, checkpoint_observer=checkpoint_observer)
     artifacts = observe_databases(config, owner_home, collection.observation)
     disk, measured = measure_resources(
-        (*roots, *collection.measurement_roots),
+        (*roots, *collection.measurement_roots, ('Runtimes', owner_home / 'runtime')),
         index_family=index_file_family(index) if not index.is_relative_to(owner_home) else None,
         artifacts=tuple(ArtifactObservation.from_dict(row) for row in artifacts['items']),
     )

@@ -34,8 +34,23 @@ def test_budget_exhaustion_is_partial_and_does_not_visit_the_remaining_tree(tmp_
     (tmp_path / 'large').mkdir()
     (tmp_path / 'large' / 'file').write_bytes(b'abc')
     result, _ = resources.measure_resources((('Models', tmp_path),), max_entries=1)
-    assert result['state'] == 'partial' and result['issues'] == ['measurement budget exhausted']
+    assert result['state'] == 'partial' and result['issues'] == ['measurement budget exhausted in Models']
     assert result['entries'] == 1
+
+
+def test_budget_spent_on_a_later_root_leaves_the_home_files_measured(tmp_path):
+    home = tmp_path / 'home'
+    environment = home / 'runtime' / 'daecore-1.0'
+    environment.mkdir(parents=True)
+    for index in range(50):
+        (environment / f'module{index}.py').write_bytes(b'x')
+    (home / 'meta.enc').write_bytes(b'm' * 7)
+    (home / 'index.db.gen-0001').write_bytes(b'i' * 5)
+    result, _ = resources.measure_resources(
+        (('Installation', home), ('Runtimes', home / 'runtime')), max_entries=10)
+    assert result['categories']['Logs and state'] == 7
+    assert result['categories']['Indexes'] == 5
+    assert result['issues'] == ['measurement budget exhausted in Runtimes']
 
 
 def test_resource_read_is_bounded_and_never_refreshes(tmp_path, monkeypatch):
@@ -99,7 +114,7 @@ def test_external_index_census_includes_sidecars_shared_payloads_and_quarantine(
     (index.parent / 'custom.db.unknown').write_bytes(b'x' * 100)
     result, _ = resources.measure_resources((), index_family=index_file_family(index))
     assert result['state'] == 'partial' and result['unique_file_bytes'] == 103
-    assert 'measurement budget exhausted' in resources.measure_resources((), index_family=index_file_family(index), max_entries=2)[0]['issues']
+    assert 'measurement budget exhausted in Indexes' in resources.measure_resources((), index_family=index_file_family(index), max_entries=2)[0]['issues']
 
 
 def test_current_process_memory_and_recycled_pid_are_distinct():
