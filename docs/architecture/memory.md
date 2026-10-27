@@ -253,10 +253,10 @@ into the replacement or add it to the replacement as a new note.
 ## Understand lifecycle without treating it as a score
 
 Owned memory has an effective `short` or `long` tier and an `active` or `dormant`
-attention state. These are derived from recorded events and deadlines, rather
+lifecycle state. These are derived from recorded events and deadlines, rather
 than a relevance score that decays on every read. Creation, arrival through a
 continuity transfer, exact reaffirmation and qualifying returned evidence can
-reset the attention clock. An annotation cannot. The labels describe the
+reset the dormancy clock. An annotation cannot. The labels describe the
 record's lifecycle, not whether its claim is correct or whether it should rank
 above another passage.
 

@@ -60,9 +60,9 @@ _SHOWN_TIMES = (
       for base in (('snapshot',), ('operation', 'winner_before'))
       for field in (('invalid_at',), ('authors', '[]', 'at'), ('first_recorded', 'created_at'),
                     ('first_recorded', 'carried', '*'), ('provenance', 'producer_history', '[]', 'ts'))),
-    ('lifecycle', 'dormant_at'), ('lifecycle', 'auto_long_until'), ('lifecycle', 'basis_event_at'),
-    ('lifecycle', 'last_credited_at'), ('lineage', 'archived_notes', '[]', 'at'),
-    ('lineage', 'archived_notes', '[]', 'citations', '[]', 'at'),
+    ('lifecycle_details', 'dormant_at'), ('lifecycle_details', 'auto_long_until'),
+    ('lifecycle_details', 'basis_event_at'), ('lifecycle_details', 'last_credited_at'),
+    ('lineage', 'archived_notes', '[]', 'at'), ('lineage', 'archived_notes', '[]', 'citations', '[]', 'at'),
     ('provenance', 'continuity', 'first_seen_at'), ('provenance', 'continuity', 'last_seen_at'),
     # Stored metadata: the times Daecore wrote into it, and the date its parser read from the source.
     ('provenance', 'metadata', '_sac_correction', 'at'), ('provenance', 'metadata', '_sac_first_recorded', '*'),
@@ -187,7 +187,7 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
         if 'effective_tier' in lifecycle:
             view['tier'] = lifecycle['effective_tier']
         if 'attention' in lifecycle:
-            view['attention'] = lifecycle['attention']
+            view['lifecycle'] = lifecycle['attention']
     else:
         provider = (record.get('metadata') or {}).get('_daecore_source_kind')
         if isinstance(provider, str) and provider:
@@ -233,7 +233,7 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     sections = {
         'events': events, 'delivered_queries': payload.get('delivered_queries'),
         'scores': {key: record[key] for key in _SCORE_FIELDS if key in record},
-        'lineage': lineage, 'lifecycle': payload.get('lifecycle'), 'hashes': hashes,
+        'lineage': lineage, 'lifecycle_details': payload.get('lifecycle'), 'hashes': hashes,
         'bodies': payload.get('expanded_bodies'), 'provenance': provenance,
     }
     select_details(MEMORY_DETAIL, view, sections, include, availability={

@@ -188,7 +188,7 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     # Label counts read the label table from the same snapshot.
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
     memory = _remember(served, 'A note whose support changes during the read.')
-    reports = ['links', 'citations', 'facets', 'attribution']
+    reports = ['links', 'citations', 'labels', 'attribution']
     baseline = _call(served.stats, filters={'id_prefix': ['mem_']}, workspaces='all', include=reports)
     attach = SqlcipherBackend.attach_query_snapshot
     changed = False
@@ -218,7 +218,7 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
     if surface == 'stats':
         assert packet['ok'] and packet['complete'] is True and 'links' not in packet
         assert [notice['code'] for notice in packet['notices']] == ['links_unavailable']
-        for field in ('totals', 'citations', 'facets', 'attribution'):
+        for field in ('totals', 'citations', 'labels', 'attribution'):
             assert packet[field] == baseline[field]
     else:
         expected_code = 'cursor_stale' if surface == 'browse' else 'snapshot_changed'

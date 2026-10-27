@@ -59,8 +59,8 @@ ORDERS = ('newest_first', 'oldest_first')
 # Contribution actions name the retained event types they stand for.
 GROUP_DIMENSIONS = (
     'id_prefix', 'creator_client', 'creator_model', 'contributor_client',
-    'contributor_model', 'contributor_action', 'source_provider', 'facet',
-    'strict_facet', 'lifecycle', 'tier', 'origin_workspace',
+    'contributor_model', 'contributor_action', 'source_provider', 'label',
+    'strict_label', 'lifecycle', 'tier', 'origin_workspace',
 )
 GROUP_DIMENSIONS_MAX = 2
 # A memory fact's kind, as the id prefix agents see.
@@ -878,8 +878,8 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
     from daecore.retrieval.presentation import strong_facets
 
     facts: list[dict[str, Any]] = []
-    needs_loose = 'facets' in include or 'classification' in include or 'facet' in dimensions
-    needs_strict = 'facets' in include or 'strict_facet' in dimensions
+    needs_loose = 'labels' in include or 'classification' in include or 'label' in dimensions
+    needs_strict = 'labels' in include or 'strict_label' in dimensions
     # One row past the cap is what proves the population exceeds it, so the
     # query stops there instead of materializing a whole further batch.
     complete = True
@@ -986,7 +986,7 @@ def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, 
     relation, relation_params = _corpus_relation(contract)
     total = int(conn.execute(f'SELECT COUNT(*) FROM {relation} WHERE {where}', (*relation_params, *params)).fetchone()[0])
     groups = _corpus_group_counts(conn, where, params, dimensions, max_groups=max_groups, contract=contract) if dimensions else []
-    if 'facets' not in include:
+    if 'labels' not in include:
         return {'total': total, 'groups': groups}
     by_facet = {
         str(row[0]): int(row[1]) for row in conn.execute(
@@ -1099,8 +1099,8 @@ def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[di
     return report, None
 
 
-def _facet_report(facts: list[dict[str, Any]], corpus: dict[str, Any] | None) -> dict[str, Any]:
-    """Both facet cuts of the whole population, side by side.
+def _label_report(facts: list[dict[str, Any]], corpus: dict[str, Any] | None) -> dict[str, Any]:
+    """Both label cuts of the whole population, side by side.
 
     ``loose`` counts the stored recall-leaning labels; ``strict`` counts the
     contract cut over the stored posteriors, with records lacking usable scores
@@ -1137,10 +1137,10 @@ def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[
         return [_FACT_PREFIXES[fact['type']]]
     if dimension == 'source_provider':
         return [fact['source_provider'] if fact['type'] != 'owned' else _INAPPLICABLE]
-    if dimension == 'facet':
+    if dimension == 'label':
         # A record not labeled yet is an explicit null bucket, as a passage is.
         return list(dict.fromkeys(fact['facets'])) or [None]
-    if dimension == 'strict_facet':
+    if dimension == 'strict_label':
         # A record the current classifier never scored is an explicit null
         # bucket, like unknown attribution.
         return [None] if fact['strict_facets'] is None else list(fact['strict_facets'])
@@ -1195,7 +1195,7 @@ def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, 
         for contributor_value in sorted(contributor_values, key=str):
             _combine(buckets, plain_values, contributor_value, plain_dims, contributor_dims, dimensions, fact['id'],
                      max_groups=max_groups)
-    overlapping = bool(contributor_dims) or bool({'facet', 'strict_facet', 'origin_workspace'} & set(dimensions))
+    overlapping = bool(contributor_dims) or bool({'label', 'strict_label', 'origin_workspace'} & set(dimensions))
     merged: dict[str, dict[str, Any]] = {}
     for bucket in [
         {'key': dict(zip(dimensions, key, strict=True)), 'records': len(ids)}
@@ -1245,17 +1245,17 @@ def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, 
                    'origin_workspace': 'c.workspace_id'}
     relation, relation_params = _corpus_relation(contract)
     joins, join_params = [], []
-    if 'facet' in dimensions:
+    if 'label' in dimensions:
         joins.append('LEFT JOIN json_each(label.content_types) loose ON 1')
-        expressions['facet'] = 'loose.value'
-    if 'strict_facet' in dimensions:
+        expressions['label'] = 'loose.value'
+    if 'strict_label' in dimensions:
         labels = []
         for facet in FACETS:
             strong, strong_params = strong_facet_sql(facet, **label_expressions())
             labels.append(f"CASE WHEN {strong} THEN '{facet}' END")
             join_params.extend(strong_params)
         joins.append(f"LEFT JOIN json_each(json_array({', '.join(labels)})) strong ON strong.value IS NOT NULL")
-        expressions['strict_facet'] = 'strong.value'
+        expressions['strict_label'] = 'strong.value'
     selected = [expressions.get(dimension, "'inapplicable'") for dimension in dimensions]
     columns = ', '.join(str(index + 1) for index in range(len(dimensions)))
     rows = conn.execute(
@@ -1370,7 +1370,7 @@ class CompleteStatsRead(_StatsRead):
     attribution: NotRequired[dict]
     classification: NotRequired[dict]
     citations: NotRequired[dict]
-    facets: NotRequired[dict]
+    labels: NotRequired[dict]
     links: NotRequired[dict]
     groups: NotRequired[dict]
 
@@ -1448,8 +1448,8 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
             snapshot = _Snapshot(searcher=searcher, memory_backend=memory_backend, selection=selection,
                                  policy_snapshot=policy_snapshot, stack=stack, wants_corpus=filters.wants_corpus,
                                  wants_memory=filters.wants_memory, wants_links=filters.links is not None,
-                                 needs_labels=(requires_labels(filters) or bool(set(include) & {'classification', 'facets'})
-                                               or bool(set(group_by) & {'facet', 'strict_facet'})))
+                                 needs_labels=(requires_labels(filters) or bool(set(include) & {'classification', 'labels'})
+                                               or bool(set(group_by) & {'label', 'strict_label'})))
             deadline = started + limits.seconds
             count = _count(snapshot, filters, selection, now_text=_now_text(), deadline=deadline,
                            group_by=group_by, include=include, limits=limits, clock=clock)
@@ -1508,8 +1508,8 @@ def fetch_stats(filters: Filters, *, searcher, memory_backend, selection, policy
                 'cited': sum(1 for fact in owned_current if fact['cited']), 'population': len(owned_current),
                 'unit': 'owned current records with at least one citation',
             }
-        if 'facets' in include:
-            measures['facets'] = _facet_report(facts, corpus)
+        if 'labels' in include:
+            measures['labels'] = _label_report(facts, corpus)
         if links is not None:
             measures['links'] = links
         if group_by:

@@ -37,7 +37,7 @@ daecore forget --all --dry-run
 Choose exactly one selector. A filter uses the applicable `fetch_stats` JSON fields:
 `origin_workspace`, `recorded_from`, `recorded_to`, `created_by`, `contributed_by`,
 `contains`, `match`, `state`, `lifecycle` and `tier`.
-Classifier selectors (`facet`, `strict` and `scored`) are refused, even when the
+Classifier selectors (`label`, `strict` and `scored`) are refused, even when the
 classifier is installed. Labels describe content; they never select it for erasure.
 Use browse to find candidates by label, review their content, then forget exact
 `mem_` references.

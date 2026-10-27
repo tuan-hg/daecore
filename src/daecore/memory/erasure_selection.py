@@ -12,6 +12,7 @@ from daecore.memory.canonical.erasure_ledger import ErasureTarget
 from daecore.memory.canonical.query_projection import succession_join_sql
 from daecore.memory.filtering import (
     ACTIONS,
+    CLASSIFIER_FILTER_KEYS,
     EVENT_TYPE_ACTION,
     memory_filter_sql,
     resolve_origin_workspace,
@@ -100,7 +101,7 @@ def decode_filter(text: str) -> dict:
 
 def reject_classifier_selectors(raw) -> None:
     """Classifier descriptions never decide permanent erasure membership."""
-    if isinstance(raw, dict) and (selectors := set(raw) & {'facet', 'strict', 'scored'}):
+    if isinstance(raw, dict) and (selectors := set(raw) & CLASSIFIER_FILTER_KEYS):
         raise ForgetError('forget does not support classifier selectors: ' + ', '.join(sorted(selectors))
                           + '; find candidates with browse, then forget their exact mem_ references')
 

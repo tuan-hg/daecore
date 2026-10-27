@@ -49,9 +49,11 @@ ACTIONS: dict[str, tuple[str, ...]] = {
 
 _FILTER_KEYS = frozenset({
     'id_prefix', 'state', 'created_by', 'contributed_by', 'source_provider',
-    'recorded_from', 'recorded_to', 'facet', 'strict', 'scored', 'lifecycle', 'tier', 'origin_workspace',
+    'recorded_from', 'recorded_to', 'label', 'strict', 'scored', 'lifecycle', 'tier', 'origin_workspace',
     'contains', 'match', 'links', 'archived',
 })
+# Selectors answered by the optional classifier; they never decide erasure membership.
+CLASSIFIER_FILTER_KEYS = frozenset({'label', 'strict', 'scored'})
 
 _ATTRIBUTION_KEYS = frozenset({'client', 'model'})
 
@@ -80,8 +82,8 @@ class Filters:
     # contributed_by's from/to.
     recorded: DateSelection | None = None
     contributed: DateSelection | None = None
-    facet: str | None = None
-    # The cut a facet filter selects with: the pinned classifier's contract
+    label: str | None = None
+    # The cut a label filter selects with: the pinned classifier's contract
     # thresholds over each record's stored posteriors (strict), or the
     # stored recall-leaning labels every record carries (loose).
     strict: bool = True
@@ -247,11 +249,11 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
             if key in days:
                 values[key] = bound
                 public[key] = raw[key]
-    if 'facet' in raw:
-        if raw['facet'] not in FACETS:
-            raise FilterError('invalid_filter', 'facet must be one of ' + ', '.join(FACETS))
-        values['facet'] = raw['facet']
-        public['facet'] = raw['facet']
+    if 'label' in raw:
+        if raw['label'] not in FACETS:
+            raise FilterError('invalid_filter', 'label must be one of ' + ', '.join(FACETS))
+        values['label'] = raw['label']
+        public['label'] = raw['label']
     if 'strict' in raw:
         if not isinstance(raw['strict'], bool):
             raise FilterError('invalid_filter', 'strict must be true or false')
@@ -262,10 +264,10 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
             raise FilterError('invalid_filter', 'scored must be true or false')
         values['scored'] = raw['scored']
         public['scored'] = raw['scored']
-    if values.get('scored') is False and 'facet' in values and values.get('strict', True):
+    if values.get('scored') is False and 'label' in values and values.get('strict', True):
         raise FilterError(
             'invalid_filter',
-            'scored: false cannot combine with a facet under the strict cut, which only scored records '
+            'scored: false cannot combine with a label under the strict cut, which only scored records '
             'can match; use strict: false to match unscored records by their stored labels',
         )
     if 'lifecycle' in raw:
@@ -479,7 +481,7 @@ def _attribution_sql(alias: str, predicate: dict[str, Any]) -> tuple[list[str], 
 
 def requires_labels(filters: Filters) -> bool:
     """Whether answering this explicit filter requires readable classifier labels."""
-    return filters.facet is not None or filters.scored is not None or 'strict' in filters.public
+    return filters.label is not None or filters.scored is not None or 'strict' in filters.public
 
 
 def label_expressions(alias: str = 'label') -> dict:
@@ -510,12 +512,12 @@ def label_filter_sql(filters: Filters, *, input_expr: str, contract: str | None,
         return (f'EXISTS (SELECT 1 FROM {database}.facet_labels label '
                 f'WHERE label.input_digest = {input_expr} AND label.contract = ? AND {predicate})')
 
-    if filters.facet is not None:
+    if filters.label is not None:
         if filters.strict:
-            predicate, values = strong_facet_sql(filters.facet, **label_expressions())
+            predicate, values = strong_facet_sql(filters.label, **label_expressions())
         else:
             predicate, values = ('EXISTS (SELECT 1 FROM json_each(label.content_types) ct WHERE ct.value = ?)',
-                                 [filters.facet])
+                                 [filters.label])
         clauses.append(exists(predicate, values))
     if filters.scored is not None:
         scored = exists(*scored_sql(**label_expressions()))

@@ -146,7 +146,7 @@ def rows(monkeypatch, tmp_path):
     conn.close()
 
 
-@pytest.mark.parametrize('selectors', [{'facet': 'decision'}, {'facet': 'decision', 'strict': False},
+@pytest.mark.parametrize('selectors', [{'label': 'decision'}, {'label': 'decision', 'strict': False},
                                       {'scored': True}, {'scored': False}, {'strict': False}])
 @pytest.mark.parametrize('surface', ['browse', 'stats'])
 def test_explicit_label_filters_refuse_without_a_staged_classifier(monkeypatch, selectors, surface):
@@ -164,8 +164,8 @@ def test_explicit_label_filters_refuse_without_a_staged_classifier(monkeypatch, 
 
 
 @pytest.mark.parametrize('requested', [{'include': frozenset({'classification'})},
-                                     {'include': frozenset({'facets'})}, {'group_by': ('facet',)},
-                                     {'group_by': ('strict_facet',)}])
+                                     {'include': frozenset({'labels'})}, {'group_by': ('label',)},
+                                     {'group_by': ('strict_label',)}])
 def test_label_counts_refuse_without_a_staged_classifier(monkeypatch, requested):
     monkeypatch.setattr('daecore.inference.roles.classifier.current_contract', lambda: None)
     with pytest.raises(PageError, match='no classifier is staged'):
@@ -175,8 +175,8 @@ def test_label_counts_refuse_without_a_staged_classifier(monkeypatch, requested)
 
 
 @pytest.mark.parametrize('lane', ['mem_', 'corp_'])
-@pytest.mark.parametrize('selectors,indices', [({}, {0, 1, 2}), ({'facet': 'decision'}, {0}),
-    ({'facet': 'decision', 'strict': False}, {0}), ({'scored': True}, {0}), ({'scored': False}, {1, 2})])
+@pytest.mark.parametrize('selectors,indices', [({}, {0, 1, 2}), ({'label': 'decision'}, {0}),
+    ({'label': 'decision', 'strict': False}, {0}), ({'scored': True}, {0}), ({'scored': False}, {1, 2})])
 def test_only_current_contract_labels_filter_and_display(rows, lane, selectors, indices):
     chosen = filters(id_prefix=[lane], **selectors)
     page = read_exact_page(browse_request(chosen), searcher=rows.searcher, memory_backend=rows.backend,
@@ -192,21 +192,21 @@ def test_only_current_contract_labels_filter_and_display(rows, lane, selectors, 
 def test_current_contract_counts_match_filters_and_ignore_older_labels(rows):
     result = fetch_stats(filters(id_prefix=['corp_']), searcher=rows.searcher, memory_backend=rows.backend,
                          selection=rows.selection, policy_snapshot=policy,
-                         group_by=('facet', 'strict_facet'), include=frozenset({'facets'}))
+                         group_by=('label', 'strict_label'), include=frozenset({'labels'}))
     assert result['complete'] and result['totals']['records'] == 3
-    assert result['facets']['loose'] == {'decision': 1}
-    assert result['facets']['strict'] == {'decision': 1} and result['facets']['unscored'] == 2
+    assert result['labels']['loose'] == {'decision': 1}
+    assert result['labels']['strict'] == {'decision': 1} and result['labels']['unscored'] == 2
     assert {tuple(group['key'].values()): group['records'] for group in result['groups']['buckets']} == {
         ('decision', 'decision'): 1, (None, None): 2,
     }
     report = fetch_stats(filters(id_prefix=['mem_']), searcher=None, memory_backend=rows.backend,
                          selection=rows.selection, policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}},
-                         include=frozenset({'classification', 'facets'}), group_by=('facet',))
+                         include=frozenset({'classification', 'labels'}), group_by=('label',))
     assert report['complete'] and report['totals']['records'] == 3
     assert report['classification'] == {'complete': 1, 'incomplete': 2, 'population': 3,
         'unit': 'current records whose text is labeled under the current classifier'}
-    assert report['facets']['loose'] == {'decision': 1}
-    assert report['facets']['unscored'] == 2
+    assert report['labels']['loose'] == {'decision': 1}
+    assert report['labels']['unscored'] == 2
 
 
 def test_classification_counts_only_current_records_even_in_a_history_population(rows):
@@ -252,7 +252,7 @@ def test_unavailable_label_store_refuses_instead_of_returning_empty(rows, monkey
         searcher = SimpleNamespace(conn=rows.conn, read_snapshot=lambda **kwargs: nullcontext(1),
                                    resolved_db_path='fixture')
     with pytest.raises(PageError, match='labels could not be read'):
-        fetch_stats(filters(facet='decision'), searcher=searcher, memory_backend=backend,
+        fetch_stats(filters(label='decision'), searcher=searcher, memory_backend=backend,
                     selection=rows.selection, policy_snapshot=lambda: {'consent': {}, 'registry': {'workspaces': []}})
 
 

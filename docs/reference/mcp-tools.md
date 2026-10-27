@@ -325,17 +325,6 @@ the retry or repair action.
               },
               "type": "object"
             },
-            "facet": {
-              "enum": [
-                "trap",
-                "decision",
-                "constraint",
-                "mechanism",
-                "procedure",
-                "observation"
-              ],
-              "type": "string"
-            },
             "id_prefix": {
               "items": {
                 "enum": [
@@ -346,6 +335,17 @@ the retry or repair action.
                 "type": "string"
               },
               "type": "array"
+            },
+            "label": {
+              "enum": [
+                "trap",
+                "decision",
+                "constraint",
+                "mechanism",
+                "procedure",
+                "observation"
+              ],
+              "type": "string"
             },
             "lifecycle": {
               "enum": [
@@ -442,7 +442,7 @@ the retry or repair action.
         }
       ],
       "default": null,
-      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `facet`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `facet`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; null or blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true adds passages of archived documents (an `archive` or `archived` folder, configuration, or an opening status such as Superseded), each marked `archived: true`."
+      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `label`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `label`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; null or blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true adds passages of archived documents (an `archive` or `archived` folder, configuration, or an opening status such as Superseded), each marked `archived: true`."
     },
     "include": {
       "anyOf": [
@@ -635,7 +635,7 @@ Description:
 When recall falls short, every match must be counted rather than the best
 shown, or an investigation needs exact counts, count matching records and
 optionally group them: how many records hold exact words, how many memories a
-model wrote, what one provider holds, how records split by facet, lifecycle,
+model wrote, what one provider holds, how records split by label, lifecycle,
 tier or workspace. `browse` lists the same population item by item; these
 counts say nothing about one query's relevance.
 
@@ -751,17 +751,6 @@ Read-only: no lifecycle credit.
               },
               "type": "object"
             },
-            "facet": {
-              "enum": [
-                "trap",
-                "decision",
-                "constraint",
-                "mechanism",
-                "procedure",
-                "observation"
-              ],
-              "type": "string"
-            },
             "id_prefix": {
               "items": {
                 "enum": [
@@ -772,6 +761,17 @@ Read-only: no lifecycle credit.
                 "type": "string"
               },
               "type": "array"
+            },
+            "label": {
+              "enum": [
+                "trap",
+                "decision",
+                "constraint",
+                "mechanism",
+                "procedure",
+                "observation"
+              ],
+              "type": "string"
             },
             "lifecycle": {
               "enum": [
@@ -868,7 +868,7 @@ Read-only: no lifecycle credit.
         }
       ],
       "default": null,
-      "description": "The closed filter object `browse` takes; as there, `state` defaults to `current`, so retired revisions count only under `retired` or `all`. Its `strict` decides which records a `facet` filter selects; the report counts both cuts either way."
+      "description": "The closed filter object `browse` takes; as there, `state` defaults to `current`, so retired revisions count only under `retired` or `all`. Its `strict` decides which records a `label` filter selects; the report counts both cuts either way."
     },
     "group_by": {
       "anyOf": [
@@ -882,8 +882,8 @@ Read-only: no lifecycle credit.
               "contributor_model",
               "contributor_action",
               "source_provider",
-              "facet",
-              "strict_facet",
+              "label",
+              "strict_label",
               "lifecycle",
               "tier",
               "origin_workspace"
@@ -897,7 +897,7 @@ Read-only: no lifecycle credit.
         }
       ],
       "default": null,
-      "description": "At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, contributor_action, source_provider, facet (stored labels), strict_facet (contract cut), lifecycle, tier, origin_workspace. Contributor dimensions keep same-event correlation and can overlap, so their buckets need not sum to the total. Unknown attribution, or the strict facet of a record the current classifier never scored, is an explicit null bucket; a value a record kind cannot carry is `inapplicable`."
+      "description": "At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, contributor_action, source_provider, label (stored labels), strict_label (contract cut), lifecycle, tier, origin_workspace. Contributor dimensions keep same-event correlation and can overlap, so their buckets need not sum to the total. Unknown attribution, or the strict label of a record the current classifier never scored, is an explicit null bucket; a value a record kind cannot carry is `inapplicable`."
     },
     "include": {
       "anyOf": [
@@ -907,7 +907,7 @@ Read-only: no lifecycle credit.
               "attribution",
               "classification",
               "citations",
-              "facets",
+              "labels",
               "links",
               "snapshot"
             ],
@@ -920,7 +920,7 @@ Read-only: no lifecycle credit.
         }
       ],
       "default": null,
-      "description": "Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic host-agent fallback is unknown unless a retained event names the client); classification (current records labeled under the current classifier contract); citations (current owned bodies with at least one citation); facets (loose stored labels, strict current-classifier contract labels and unscored records; one record can carry several); links (body and note citations by indexed status, including pending and probable moves, and written links in owned bodies, active notes and selected source files by what they resolve to for this reader); snapshot (the memory and index revisions read). Each report's `population` field is its denominator; `more` names omitted reports. Duplicates are invalid_request."
+      "description": "Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic host-agent fallback is unknown unless a retained event names the client); classification (current records labeled under the current classifier contract); citations (current owned bodies with at least one citation); labels (loose stored labels, strict current-classifier contract labels and unscored records; one record can carry several); links (body and note citations by indexed status, including pending and probable moves, and written links in owned bodies, active notes and selected source files by what they resolve to for this reader); snapshot (the memory and index revisions read). Each report's `population` field is its denominator; `more` names omitted reports. Duplicates are invalid_request."
     },
     "workspaces": {
       "anyOf": [
@@ -1016,7 +1016,7 @@ A retained memory returns its full body even when superseded; no include
 or cursor needed. It shows origin, dates, labels, citations and active notes.
 Copy `memory_revision` into edits; notes also use
 `annotation_event_id` and `annotation_revision`, citations use
-`citations_revision`. Owned memory adds tier and attention.
+`citations_revision`. Owned memory adds tier and lifecycle.
 `current` describes retained state, not truth.
 `correction` separates immediate `replaced_by` from resolved `current_id`;
 reasons and dates identify events. `support` names known citation
@@ -1079,14 +1079,14 @@ No lifecycle credit or model.
     },
     "include": {
       "default": [],
-      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates, plus archived notes); lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
+      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates, plus archived notes); lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
       "items": {
         "enum": [
           "events",
           "delivered_queries",
           "scores",
           "lineage",
-          "lifecycle",
+          "lifecycle_details",
           "hashes",
           "bodies",
           "provenance",

@@ -137,9 +137,9 @@ def browse(
         '`contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. '
         '`source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / '
         '`recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was '
-        "written, passages by document date (undated ones fall outside). `facet`, with `strict` (default "
+        "written, passages by document date (undated ones fall outside). `label`, with `strict` (default "
         "true: the current classifier's contract cut, which only records it scored can pass; false: the "
-        'broader stored labels). `scored`: whether the current classifier scored the record; with a `facet`, '
+        'broader stored labels). `scored`: whether the current classifier scored the record; with a `label`, '
         'false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or '
         'erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory '
         "attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 "
@@ -245,15 +245,15 @@ def browse(
 def fetch_stats(
     filters: Annotated[Filters | None, Field(description=(
         "The closed filter object `browse` takes; as there, `state` defaults to `current`, so retired "
-        'revisions count only under `retired` or `all`. Its `strict` decides which records a `facet` filter '
+        'revisions count only under `retired` or `all`. Its `strict` decides which records a `label` filter '
         'selects; the report counts both cuts either way.'
     ))] = None,
     workspaces: Workspaces = 'current',
     group_by: Annotated[list[GroupDimension] | None, Field(description=(
         'At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, '
-        'contributor_action, source_provider, facet (stored labels), strict_facet (contract cut), lifecycle, '
+        'contributor_action, source_provider, label (stored labels), strict_label (contract cut), lifecycle, '
         'tier, origin_workspace. Contributor dimensions keep same-event correlation and can overlap, so their '
-        'buckets need not sum to the total. Unknown attribution, or the strict facet of a record the current '
+        'buckets need not sum to the total. Unknown attribution, or the strict label of a record the current '
         'classifier never scored, is an explicit null bucket; a value a record kind cannot carry is '
         '`inapplicable`.'
     ))] = None,
@@ -261,7 +261,7 @@ def fetch_stats(
         'Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic '
         'host-agent fallback is unknown unless a retained event names the client); classification (current '
         'records labeled under the current classifier contract); citations (current '
-        'owned bodies with at least one citation); facets (loose stored labels, strict current-classifier '
+        'owned bodies with at least one citation); labels (loose stored labels, strict current-classifier '
         'contract labels and unscored records; one record can carry several); links (body and note citations '
         'by indexed status, including pending and probable moves, and written links in owned bodies, active '
         'notes and selected source files by what they resolve to for this reader); snapshot (the memory and '
@@ -273,7 +273,7 @@ def fetch_stats(
     """When recall falls short, every match must be counted rather than the best
     shown, or an investigation needs exact counts, count matching records and
     optionally group them: how many records hold exact words, how many memories a
-    model wrote, what one provider holds, how records split by facet, lifecycle,
+    model wrote, what one provider holds, how records split by label, lifecycle,
     tier or workspace. `browse` lists the same population item by item; these
     counts say nothing about one query's relevance.
 

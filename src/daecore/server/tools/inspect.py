@@ -45,7 +45,7 @@ def inspect(
         'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and '
         'classifier identities); lineage (paged correction relationships across the retained component, '
         'including merge branches, reasons and dates, plus archived notes); '
-        'lifecycle (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
+        'lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
         'predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata '
         'and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence '
         '(source occurrence details), scores. Keep include '
@@ -75,7 +75,7 @@ def inspect(
     or cursor needed. It shows origin, dates, labels, citations and active notes.
     Copy `memory_revision` into edits; notes also use
     `annotation_event_id` and `annotation_revision`, citations use
-    `citations_revision`. Owned memory adds tier and attention.
+    `citations_revision`. Owned memory adds tier and lifecycle.
     `current` describes retained state, not truth.
     `correction` separates immediate `replaced_by` from resolved `current_id`;
     reasons and dates identify events. `support` names known citation

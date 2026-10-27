@@ -72,7 +72,7 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
         (served['fetch_stats']['properties']['group_by'], exact.GROUP_DIMENSIONS),
         (filters['id_prefix'], filtering.ID_PREFIXES),
         (filters['state'], filtering.STATES),
-        (filters['facet'], filtering.FACETS),
+        (filters['label'], filtering.FACETS),
         (filters['lifecycle'], filtering.LIFECYCLES),
         (filters['tier'], filtering.TIERS),
         (filters['match'], filtering.MATCH_MODES),

@@ -7,8 +7,8 @@ from daecore.memory.erasure_selection import ForgetError, capture_forget_plan, d
 from daecore.memory.forget import plan_forget
 
 
-@pytest.mark.parametrize('selector', [{'facet': 'decision'}, {'strict': False}, {'scored': False},
-                                     {'state': 'all', 'scored': True}, {'facet': None}])
+@pytest.mark.parametrize('selector', [{'label': 'decision'}, {'strict': False}, {'scored': False},
+                                     {'state': 'all', 'scored': True}, {'label': None}])
 @pytest.mark.parametrize('installed', [False, True])
 def test_classifier_selectors_never_plan_erasure(selector, installed, monkeypatch):
     monkeypatch.setattr('daecore.inference.roles.classifier.available',

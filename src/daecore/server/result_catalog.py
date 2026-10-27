@@ -202,7 +202,7 @@ def public_result_schema(tool, packet_type, features: AgentFeatures):
     variants = [*(_success(tool, packet_type, view, reference=reference, features=features)
                   for view, reference in views), _failure(packet_type)]
     return {'$schema': _DIALECT, '$id': identity,
-            'anyOf': [{'$id': f'{identity}/v{index}', **public_schema_names(_prune_definitions(schema), tool)}
+            'anyOf': [{'$id': f'{identity}/v{index}', **public_schema_names(_prune_definitions(schema))}
                       for index, schema in enumerate(variants)]}
 
 

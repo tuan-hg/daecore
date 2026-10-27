@@ -34,7 +34,7 @@ CitationStatus = Literal['current', 'modified', 'stale', 'unresolved']
 Order = Literal['newest_first', 'oldest_first']
 GroupDimension = Literal[
     'id_prefix', 'creator_client', 'creator_model', 'contributor_client', 'contributor_model',
-    'contributor_action', 'source_provider', 'facet', 'strict_facet', 'lifecycle', 'tier', 'origin_workspace',
+    'contributor_action', 'source_provider', 'label', 'strict_label', 'lifecycle', 'tier', 'origin_workspace',
 ]
 Focus = Literal['general', 'decision', 'constraint', 'mechanism', 'procedure', 'trap']
 AnnotationOperation = Literal['add', 'edit', 'withdraw']
@@ -93,7 +93,7 @@ class Filters(TypedDict, total=False):
     source_provider: str
     recorded_from: str
     recorded_to: str
-    facet: Facet
+    label: Facet
     strict: bool
     scored: bool
     lifecycle: Lifecycle

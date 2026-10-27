@@ -250,9 +250,9 @@ def test_memory_only_stats_stay_exact_without_the_index_their_link_counts_need(p
     ({'contributed_by': {'action': 'cited'}}, {'d'}),
     ({'recorded_from': '2999-01-01'}, set()),
     ({'recorded_to': '2999-01-01'}, {'a', 'b', 'd', 'e'}),
-    ({'facet': 'observation', 'strict': False}, set()),
-    ({'facet': 'trap', 'strict': False}, set()),
-    ({'facet': 'observation'}, set()),
+    ({'label': 'observation', 'strict': False}, set()),
+    ({'label': 'trap', 'strict': False}, set()),
+    ({'label': 'observation'}, set()),
     ({'lifecycle': 'active'}, {'a', 'b', 'd'}),
     ({'lifecycle': 'dormant'}, set()),
     ({'source_provider': 'codex'}, {'e'}),
@@ -277,9 +277,9 @@ def test_an_unknown_origin_workspace_is_refused_without_repeating_it(population)
     ({'contributed_by': {'action': {}}}, 'invalid_filter'),
     ({'created_by': {}}, 'invalid_filter'),
     ({'recorded_from': 'yesterday'}, 'invalid_filter'),
-    ({'facet': 'trap', 'strict': 'yes'}, 'invalid_filter'),
+    ({'label': 'trap', 'strict': 'yes'}, 'invalid_filter'),
     ({'scored': 'yes'}, 'invalid_filter'),
-    ({'scored': False, 'facet': 'decision'}, 'invalid_filter'),
+    ({'scored': False, 'label': 'decision'}, 'invalid_filter'),
     ({'origin_workspace': 'no-such-workspace'}, 'invalid_filter'),
 ])
 def test_invalid_filters_refuse_before_any_read(population, filters, code):
@@ -382,7 +382,7 @@ def test_corrupt_stored_metadata_is_not_reported_as_an_invalid_request(populatio
     conn.execute('PRAGMA ignore_check_constraints=OFF')
     conn.commit()
     packet = _call(population.tools[tool_name], filters=MEMORY_ONLY, workspaces='all',
-                   include=['facets'] if tool_name == 'fetch_stats' else None)
+                   include=['labels'] if tool_name == 'fetch_stats' else None)
     assert not packet['ok'] and packet['code'] == 'metadata_unavailable'
     assert any(record.exc_info is not None for record in caplog.records)
 
@@ -554,7 +554,7 @@ def test_a_multibyte_aggregate_is_bounded_in_bytes_not_characters():
 
 def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     stats = population.tools['fetch_stats']
-    packet = _call(stats, filters=MEMORY_ONLY, workspaces='all', include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
+    packet = _call(stats, filters=MEMORY_ONLY, workspaces='all', include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
     assert packet['ok'] and packet['complete'] is True and packet['unit'] == 'records'
     assert packet['totals'] == {'records': 4, 'mem_': 3, 'imp_': 1, 'corp_': 0}
     assert packet['attribution']['creator_model'] == {'known': 3, 'unknown': 1, 'inapplicable': 0}
@@ -563,19 +563,19 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert packet['classification'] == {
         'complete': 0, 'incomplete': 4, 'population': 4,
         'unit': 'current records whose text is labeled under the current classifier'}
-    assert packet['facets'] == {'loose': {}, 'strict': {}, 'unscored': 4,
+    assert packet['labels'] == {'loose': {}, 'strict': {}, 'unscored': 4,
                                 'unit': 'records carrying the label under each cut; a record can carry several'}
     assert isinstance(packet['snapshot']['memory_store_revision'], int) and 'groups' not in packet
 
-    retired = _call(stats, filters={**MEMORY_ONLY, 'state': 'all'}, workspaces='all', include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
+    retired = _call(stats, filters={**MEMORY_ONLY, 'state': 'all'}, workspaces='all', include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
     assert retired['totals']['records'] == 5 and retired['attribution']['creator_model']['unknown'] == 2
 
-    by_type = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['id_prefix'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
+    by_type = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['id_prefix'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
     assert by_type['groups'] == {'dimensions': ['id_prefix'], 'overlapping': False, 'buckets': [
         {'key': {'id_prefix': 'mem_'}, 'records': 3}, {'key': {'id_prefix': 'imp_'}, 'records': 1}]}
 
     contributors = _call(stats, filters=MEMORY_ONLY, workspaces='all',
-                         group_by=['contributor_client', 'contributor_model'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
+                         group_by=['contributor_client', 'contributor_model'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
     buckets = {(bucket['key']['contributor_client'], bucket['key']['contributor_model']): bucket['records']
                for bucket in contributors['groups']['buckets']}
     assert contributors['groups']['overlapping'] is True
@@ -584,19 +584,19 @@ def test_fetch_stats_counts_exactly_and_groups_by_closed_dimensions(population):
     assert buckets[(None, None)] == 1, 'the imported record with no events remains in an unknown bucket'
     assert (population.codex_client, 'gpt-test') in buckets and ('claude-code', 'gpt-test') not in buckets
 
-    action = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['contributor_action', 'id_prefix'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
+    action = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['contributor_action', 'id_prefix'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
     keyed = {(b['key']['contributor_action'], b['key']['id_prefix']): b['records'] for b in action['groups']['buckets']}
     assert keyed[('created', 'mem_')] == 3 and keyed[('annotated', 'mem_')] == 1 and keyed[('cited', 'mem_')] == 1
     assert ('created', 'imp_') not in keyed, 'a record installed without events has no contributions'
     assert keyed[(None, 'imp_')] == 1, 'missing events cannot silently drop a record from grouping'
 
-    lifecycle = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['lifecycle'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])
+    lifecycle = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['lifecycle'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])
     assert {b['key']['lifecycle']: b['records'] for b in lifecycle['groups']['buckets']} == {'active': 3, 'inapplicable': 1}
 
-    assert _call(stats, workspaces='all', group_by=['facet', 'lifecycle', 'id_prefix'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])['code'] == 'group_cardinality'
-    assert _call(stats, workspaces='all', group_by=['colour'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])['code'] == 'invalid_group'
-    assert _call(stats, workspaces='all', group_by=['corroboration_count'], include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])['code'] == 'invalid_group'
-    assert _call(stats, filters={'state': 'nope'}, workspaces='all', include=['attribution', 'citations', 'classification', 'facets', 'snapshot'])['code'] == 'invalid_filter'
+    assert _call(stats, workspaces='all', group_by=['label', 'lifecycle', 'id_prefix'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])['code'] == 'group_cardinality'
+    assert _call(stats, workspaces='all', group_by=['colour'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])['code'] == 'invalid_group'
+    assert _call(stats, workspaces='all', group_by=['corroboration_count'], include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])['code'] == 'invalid_group'
+    assert _call(stats, filters={'state': 'nope'}, workspaces='all', include=['attribution', 'citations', 'classification', 'labels', 'snapshot'])['code'] == 'invalid_filter'
 
 
 def test_tier_is_a_filter_a_dimension_and_an_item_label(tmp_path):
@@ -671,22 +671,22 @@ def test_strict_facets_apply_the_contract_cut_and_stats_report_both_cuts(populat
         facet_posteriors={**low, 'decision': 0.99}, classifier_version='clf-other', tau_version='tau-other', contract=OLD_CONTRACT,
     ).record
 
-    assert _ids(_call(browse, filters={'facet': 'decision'}, workspaces='all')) == {shown(strong.id)}
-    assert _ids(_call(browse, filters={'facet': 'observation'}, workspaces='all')) == {shown(broad.id)}
-    loose = _call(browse, filters={'facet': 'decision', 'strict': False}, workspaces='all')
+    assert _ids(_call(browse, filters={'label': 'decision'}, workspaces='all')) == {shown(strong.id)}
+    assert _ids(_call(browse, filters={'label': 'observation'}, workspaces='all')) == {shown(broad.id)}
+    loose = _call(browse, filters={'label': 'decision', 'strict': False}, workspaces='all')
     assert _ids(loose) == {shown(strong.id), shown(broad.id)}
     assert shown(foreign.id) not in _ids(loose)
-    assert loose['population']['filters'] == {'facet': 'decision', 'strict': False}
+    assert loose['population']['filters'] == {'label': 'decision', 'strict': False}
 
-    report = _call(stats, filters=MEMORY_ONLY, workspaces='all', include=['facets'])
-    assert report['facets']['loose'] == {'decision': 2}
-    assert report['facets']['strict'] == {'decision': 1, 'observation': 1} and report['facets']['unscored'] == 5
-    by_strict = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['strict_facet'], include=['facets'])['groups']['buckets']
-    assert {b['key']['strict_facet']: b['records'] for b in by_strict} == {'decision': 1, 'observation': 1, None: 5}
-    by_loose = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['facet'], include=['facets'])['groups']['buckets']
-    assert {b['key']['facet']: b['records'] for b in by_loose} == {'decision': 2, None: 5}
-    narrowed = _call(stats, filters={**MEMORY_ONLY, 'facet': 'decision'}, workspaces='all', include=['facets'])
-    assert narrowed['totals']['records'] == 1 and narrowed['facets']['strict'] == {'decision': 1}
+    report = _call(stats, filters=MEMORY_ONLY, workspaces='all', include=['labels'])
+    assert report['labels']['loose'] == {'decision': 2}
+    assert report['labels']['strict'] == {'decision': 1, 'observation': 1} and report['labels']['unscored'] == 5
+    by_strict = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['strict_label'], include=['labels'])['groups']['buckets']
+    assert {b['key']['strict_label']: b['records'] for b in by_strict} == {'decision': 1, 'observation': 1, None: 5}
+    by_loose = _call(stats, filters=MEMORY_ONLY, workspaces='all', group_by=['label'], include=['labels'])['groups']['buckets']
+    assert {b['key']['label']: b['records'] for b in by_loose} == {'decision': 2, None: 5}
+    narrowed = _call(stats, filters={**MEMORY_ONLY, 'label': 'decision'}, workspaces='all', include=['labels'])
+    assert narrowed['totals']['records'] == 1 and narrowed['labels']['strict'] == {'decision': 1}
 
 
 def test_scored_filter_lists_exactly_what_stats_count_as_unscored(population):
@@ -713,13 +713,13 @@ def test_scored_filter_lists_exactly_what_stats_count_as_unscored(population):
     # A label under an older contract is pending under the current one.
     by_id = {item['id']: item for item in listed['items']}
     assert by_id[shown(foreign.id)]['classification'] == 'pending'
-    report = _call(stats, filters={**MEMORY_ONLY, 'scored': False}, workspaces='all', include=['classification', 'facets'])
-    assert report['totals']['records'] == len(_ids(listed)) == report['facets']['unscored']
-    assert report['facets']['strict'] == {}
-    assert _call(stats, filters={**MEMORY_ONLY, 'scored': True}, workspaces='all', include=['classification', 'facets'])['facets']['unscored'] == 0
-    loose = _call(browse, filters={'scored': False, 'facet': 'decision', 'strict': False}, workspaces='all')
+    report = _call(stats, filters={**MEMORY_ONLY, 'scored': False}, workspaces='all', include=['classification', 'labels'])
+    assert report['totals']['records'] == len(_ids(listed)) == report['labels']['unscored']
+    assert report['labels']['strict'] == {}
+    assert _call(stats, filters={**MEMORY_ONLY, 'scored': True}, workspaces='all', include=['classification', 'labels'])['labels']['unscored'] == 0
+    loose = _call(browse, filters={'scored': False, 'label': 'decision', 'strict': False}, workspaces='all')
     assert _ids(loose) == set()
-    contradiction = _call(browse, filters={'scored': False, 'facet': 'decision'}, workspaces='all')
+    contradiction = _call(browse, filters={'scored': False, 'label': 'decision'}, workspaces='all')
     assert contradiction['code'] == 'invalid_filter' and 'strict: false' in contradiction['error']
 
 def test_whole_second_record_times_are_inside_their_day_and_ordered(population):

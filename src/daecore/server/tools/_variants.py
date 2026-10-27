@@ -17,18 +17,18 @@ from pydantic import ConfigDict, with_config
 from pydantic.fields import FieldInfo
 
 from daecore.agent_use.features import AgentFeatures
+from daecore.memory.filtering import CLASSIFIER_FILTER_KEYS
 from daecore.server.tools import _arguments as arguments
 
-_CLASSIFIER_FILTERS = frozenset({'facet', 'scored', 'strict'})
-_CLASSIFIER_GROUPS = frozenset({'facet', 'strict_facet'})
-_CLASSIFIER_REPORTS = frozenset({'classification', 'facets'})
+_CLASSIFIER_GROUPS = frozenset({'label', 'strict_label'})
+_CLASSIFIER_REPORTS = frozenset({'classification', 'labels'})
 
 # Derive the smaller closed types from the full types, preserving field order
 # and nested validation. There is no second copy of the ordinary filter keys.
 FiltersWithoutClassifier = with_config(ConfigDict(extra='forbid'))(TypedDict(
     'FiltersWithoutClassifier',
     {key: value for key, value in get_type_hints(arguments.Filters, include_extras=True).items()
-     if key not in _CLASSIFIER_FILTERS},
+     if key not in CLASSIFIER_FILTER_KEYS},
     total=False,
 ))
 _TYPES = {
@@ -44,23 +44,23 @@ _TYPES = {
 # unrelated model-attribution arguments must never be rewritten.
 _ARGUMENT_TEXT = {
     ('browse', 'filters'): ((
-        "`facet`, with `strict` (default true: the current classifier's contract cut, which only records it "
+        "`label`, with `strict` (default true: the current classifier's contract cut, which only records it "
         "scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored "
-        'the record; with a `facet`, false needs `strict: false`. ', ''),),
+        'the record; with a `label`, false needs `strict: false`. ', ''),),
     ('browse', 'include'): ((
         'each applicable classification state, citation count, lifecycle and tier; a complete classification '
         'is a stored stamp, not a claim about truth or currency.',
         'each applicable citation count, lifecycle and tier.'),),
     ('fetch_stats', 'filters'): ((
-        ' Its `strict` decides which records a `facet` filter selects; the report counts both cuts either way.', ''),),
+        ' Its `strict` decides which records a `label` filter selects; the report counts both cuts either way.', ''),),
     ('fetch_stats', 'group_by'): (
-        ('facet (stored labels), strict_facet (contract cut), ', ''),
-        ('Unknown attribution, or the strict facet of a record the current classifier never scored, is',
+        ('label (stored labels), strict_label (contract cut), ', ''),
+        ('Unknown attribution, or the strict label of a record the current classifier never scored, is',
          'Unknown attribution is'),
     ),
     ('fetch_stats', 'include'): (
         ('classification (current records labeled under the current classifier contract); ', ''),
-        ('facets (loose stored labels, strict current-classifier contract labels and unscored records; '
+        ('labels (loose stored labels, strict current-classifier contract labels and unscored records; '
          'one record can carry several); ', ''),
     ),
     ('inspect', 'include'): (
@@ -75,7 +75,7 @@ _TOOL_TEXT = {
         ('Labels come from the classifier, strongest first;\nobservation when none clears the cut, null when unscored.', ''),
     ),
     'fetch_stats': (
-        ('by facet, lifecycle,', 'by lifecycle,'),
+        ('by label, lifecycle,', 'by lifecycle,'),
         ('Overlapping labels or contributions', 'Overlapping contributions'),
     ),
     'inspect': (

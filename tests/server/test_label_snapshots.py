@@ -26,10 +26,10 @@ def test_corpus_display_filter_and_count_hide_older_contracts(exact_population):
     by_id = {item['id']: item for item in page['items']}
     assert by_id[ids['current']]['roles'] == ['decision']
     assert by_id[ids['older']]['roles'] is None and by_id[ids['older']]['content_types'] is None
-    report = fetch_stats(filters, **deps, include=frozenset({'facets'}), group_by=('facet',))
-    assert report['complete'] and report['facets']['loose'] == {'decision': 1}
-    assert report['facets']['unscored'] == 1
-    selected = read_browse(words({'id_prefix': ['corp_'], 'facet': 'decision', 'strict': False}), **deps)
+    report = fetch_stats(filters, **deps, include=frozenset({'labels'}), group_by=('label',))
+    assert report['complete'] and report['labels']['loose'] == {'decision': 1}
+    assert report['labels']['unscored'] == 1
+    selected = read_browse(words({'id_prefix': ['corp_'], 'label': 'decision', 'strict': False}), **deps)
     assert [item['id'] for item in selected['items']] == [ids['current']]
 
 
@@ -46,5 +46,5 @@ def test_label_write_between_snapshots_refuses_mixed_counts(exact_population, mo
 
     monkeypatch.setattr(SqlcipherBackend, 'attach_query_snapshot', race)
     with pytest.raises(PageError) as failure:
-        fetch_stats(words(None), **deps, include=frozenset({'facets'}))
+        fetch_stats(words(None), **deps, include=frozenset({'labels'}))
     assert failure.value.code == 'snapshot_changed'

@@ -36,9 +36,6 @@ PUBLIC_FIELD_NAMES = {
     'roles': 'labels', 'continuation': 'cursor', 'invalid_at': 'retired_at', 'by': 'action_by',
     'selection': 'relevance', 'of': 'root',
 }
-# Renames that apply only to a tool's own top-level fields, where the
-# internal name means something else elsewhere.
-PUBLIC_TOP_LEVEL_NAMES: dict[str, dict[str, str]] = {}
 # Who produced a record depends on how it arrived; an unknown origin keeps the
 # internal name, which no published schema accepts.
 PUBLIC_ORIGIN_DETAIL = {'authored': 'client', 'imported': 'source_provider',
@@ -51,7 +48,6 @@ _BUILT_SECTIONS = {'inspect': frozenset({'provenance'})}
 
 def public_names(value, tool: str | None = None):
     """Rename internal keys in a server-built reply to their public names."""
-    top = PUBLIC_TOP_LEVEL_NAMES.get(tool, {}) if tool is not None else {}
     sections = _BUILT_SECTIONS.get(tool, frozenset())
 
     def rename(node, depth):
@@ -63,8 +59,6 @@ def public_names(value, tool: str | None = None):
         for key, item in node.items():
             if key == 'origin_subtype':
                 key = PUBLIC_ORIGIN_DETAIL.get(node.get('origin'), key)
-            elif depth == 0 and key in top:
-                key = top[key]
             else:
                 key = PUBLIC_FIELD_NAMES.get(key, key)
             if key == 'code' and isinstance(item, str):
@@ -76,18 +70,15 @@ def public_names(value, tool: str | None = None):
     return rename(value, 0)
 
 
-def public_schema_names(schema: dict, tool: str | None = None) -> dict:
+def public_schema_names(schema: dict) -> dict:
     """Apply :func:`public_names` to a generated result schema, in place.
 
     Each object schema's properties and required names are renamed. An
     origin detail depends on the record's origin, so it is published as one
-    optional field per public name."""
-    top = PUBLIC_TOP_LEVEL_NAMES.get(tool, {}) if tool is not None else {}
+    optional field per public name. Inspect's provenance section is an open
+    object here, so it has no property names to rename."""
 
-    def public(key, root):
-        return top[key] if root and key in top else PUBLIC_FIELD_NAMES.get(key, key)
-
-    def rename_object(node, *, root):
+    def rename_object(node):
         properties = node.get('properties')
         if isinstance(properties, dict):
             renamed = {}
@@ -96,28 +87,27 @@ def public_schema_names(schema: dict, tool: str | None = None) -> dict:
                     for name in dict.fromkeys(PUBLIC_ORIGIN_DETAIL.values()):
                         renamed[name] = item
                     continue
-                renamed[public(key, root)] = item
+                renamed[PUBLIC_FIELD_NAMES.get(key, key)] = item
             node['properties'] = renamed
             if 'required' in node:
-                node['required'] = [public(key, root) for key in node['required'] if key != 'origin_subtype']
+                node['required'] = [PUBLIC_FIELD_NAMES.get(key, key) for key in node['required']
+                                    if key != 'origin_subtype']
 
-    def walk(node, *, root):
+    def walk(node):
         if isinstance(node, list):
             for item in node:
-                walk(item, root=root)
+                walk(item)
         elif isinstance(node, dict):
-            rename_object(node, root=root)
+            rename_object(node)
             for key, item in node.items():
-                if key == 'anyOf' and root:
-                    walk(item, root=True)
-                elif key == 'properties' and isinstance(item, dict):
+                if key == 'properties' and isinstance(item, dict):
                     for name, child in item.items():
                         if name not in RETAINED_FIELDS:
-                            walk(child, root=False)
+                            walk(child)
                 elif key not in {'const', 'enum', 'default', 'examples'}:
-                    walk(item, root=False)
+                    walk(item)
 
-    walk(schema, root=True)
+    walk(schema)
     return schema
 
 
@@ -130,10 +120,10 @@ CLASSIFIER_ONLY_PATHS = {
     for tool in ('recall', 'recent_context', 'browse')
 } | {
     'inspect': (('roles',), ('scores',), ('classification',)),
-    'fetch_stats': (('classification',), ('facets',)),
+    'fetch_stats': (('classification',), ('labels',)),
     'health': (('models', 'classifier'),),
 }
-CLASSIFIER_ONLY_SECTIONS = frozenset({'classification', 'facets', 'scores'})
+CLASSIFIER_ONLY_SECTIONS = frozenset({'classification', 'labels', 'scores'})
 
 
 def omit_fields(value, paths):
@@ -155,10 +145,10 @@ def omit_fields(value, paths):
         value = remove(value, path)
     return value
 
-MemorySection = Literal['events', 'delivered_queries', 'scores', 'lineage', 'lifecycle', 'hashes', 'bodies', 'provenance']
+MemorySection = Literal['events', 'delivered_queries', 'scores', 'lineage', 'lifecycle_details', 'hashes', 'bodies', 'provenance']
 PassageSection = Literal['context', 'hashes', 'occurrence', 'scores']
 BrowseSection = Literal['record_facts', 'full_text', 'totals']
-StatsSection = Literal['attribution', 'classification', 'citations', 'facets', 'links', 'snapshot']
+StatsSection = Literal['attribution', 'classification', 'citations', 'labels', 'links', 'snapshot']
 InspectSection = Literal[tuple(dict.fromkeys((*get_args(MemorySection), *get_args(PassageSection))))]
 
 
@@ -328,7 +318,7 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     first_recorded_at: str
     updated_at: str
     tier: str | None
-    attention: str | None
+    lifecycle: str | None
     classification: str
     invalid_at: str
     origin_workspaces: list[str]
@@ -342,7 +332,7 @@ class MemoryInspectionView(_EvidenceView, MemoryDecisionFacts, total=False):
     delivered_queries: dict[str, Any]
     scores: dict[str, Any]
     lineage: dict[str, Any]
-    lifecycle: dict[str, Any]
+    lifecycle_details: dict[str, Any]
     hashes: dict[str, Any]
     bodies: dict[str, str]
     continuation: str
@@ -433,7 +423,7 @@ class StatsView(TypedDict, total=False):
     attribution: dict[str, Any]
     classification: dict[str, Any]
     citations: dict[str, Any]
-    facets: dict[str, Any]
+    labels: dict[str, Any]
     links: dict[str, Any]
     snapshot: dict[str, Any]
     more: list[str]

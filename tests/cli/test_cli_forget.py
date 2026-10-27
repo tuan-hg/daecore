@@ -363,7 +363,7 @@ def test_filter_preview_reports_exact_impact_without_approval(cli, tmp_path, cap
     assert cli.store.get(record.id) is not None
 
 
-@pytest.mark.parametrize('extra', [dict(filter='{"facet":"decision"}'), dict(filter='{"strict":false}'),
+@pytest.mark.parametrize('extra', [dict(filter='{"label":"decision"}'), dict(filter='{"strict":false}'),
                                   dict(filter='{"scored":true}'),
                                   dict(filter='{}'), dict(filter='{"state":"all","state":"current"}'),
                                   dict(filter='@missing-filter.json'), dict(filter='[]')])

@@ -117,12 +117,12 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
     assert set(result) == {
         'tool', 'ok', 'outcome', 'duration_ms', 'notices', 'id', 'content', 'created_by', 'created_at',
         'memory_revision',
-        'tier', 'attention', 'roles', 'citations', 'citations_revision', 'notes', 'current', 'correction', 'corrected', 'more',
+        'tier', 'lifecycle', 'roles', 'citations', 'citations_revision', 'notes', 'current', 'correction', 'corrected', 'more',
     }
     assert result['content'] == 'The stored memory, in full.'
     assert result['created_by'] == {'client': 'Codex'}
     assert result['roles'] == ['decision']
-    assert result['tier'] == 'short' and result['attention'] == 'active'
+    assert result['tier'] == 'short' and result['lifecycle'] == 'active'
     assert result['corrected'] is True and result['correction']['events'][0]['replaces'] == [mem_ref('prior')]
     note = result['notes'][0]
     # Named as annotate_memory takes them, so an edit copies them as shown.
@@ -385,7 +385,7 @@ def test_imported_view_uses_provider_without_inventing_owned_lifecycle_or_creato
                                  read_facts={'current': True})
     result = inspection_view(packet, include=frozenset(), extras=InspectionExtras(creator_client='wrong'))
     assert result['source_provider'] == 'codex'
-    assert not {'created_by', 'tier', 'attention', 'replaces', 'corrected'} & result.keys()
+    assert not {'created_by', 'tier', 'lifecycle', 'replaces', 'corrected'} & result.keys()
 
 
 def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
@@ -480,7 +480,7 @@ def test_stats_preserves_unknown_counts_null_buckets_and_incomplete_reason():
               'attribution': {'creator_model': {'known': 0, 'unknown': None}, 'note': 'explanation'},
               'classification': {'complete': 0, 'incomplete': 0, 'unit': 'owned'},
               'citations': {'cited': 0, 'population': 0, 'unit': 'current'},
-              'facets': {'strict': {}, 'unscored': 0, 'unit': 'labels'},
+              'labels': {'strict': {}, 'unscored': 0, 'unit': 'labels'},
               'links': {'counts': {}, 'note': 'explanation'}, 'snapshot': {'index_revision': None},
               'population': {'id_prefix': ['mem_', 'imp_'], 'filters': {'created_by': {'client': 'Codex'}}}}
     packet = stats_packet(source, duration_ms=1)

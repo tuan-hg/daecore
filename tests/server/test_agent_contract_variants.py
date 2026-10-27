@@ -59,10 +59,10 @@ def test_constructing_another_variant_cannot_change_a_contract(order):
         narrowed = branch(absent[tool].input_schema['properties']['filters'], 'object')
         assert narrowed['additionalProperties'] is False
         assert narrowed['properties'] == {key: value for key, value in original['properties'].items()
-                                         if key not in {'facet', 'strict', 'scored'}}
+                                         if key not in {'label', 'strict', 'scored'}}
     for tool, parameter, excluded in (
-        ('fetch_stats', 'group_by', {'facet', 'strict_facet'}),
-        ('fetch_stats', 'include', {'facets', 'classification'}),
+        ('fetch_stats', 'group_by', {'label', 'strict_label'}),
+        ('fetch_stats', 'include', {'labels', 'classification'}),
         ('inspect', 'include', {'scores'}),
     ):
         original = values(installed[tool].input_schema['properties'][parameter])
@@ -141,13 +141,13 @@ def test_stale_arguments_are_rejected_and_valid_calls_stay_isolated(dispatch_app
             invalid = [
                 (tool, {'filters': {key: value}})
                 for tool in ('browse', 'fetch_stats')
-                for key, valid in (('facet', 'trap'), ('strict', False), ('scored', True))
+                for key, valid in (('label', 'trap'), ('strict', False), ('scored', True))
                 for value in (valid, None)
             ] + [
-                ('fetch_stats', {'group_by': ['facet']}), ('fetch_stats', {'group_by': ['strict_facet']}),
-                ('fetch_stats', {'include': ['classification']}), ('fetch_stats', {'include': ['facets']}),
+                ('fetch_stats', {'group_by': ['label']}), ('fetch_stats', {'group_by': ['strict_label']}),
+                ('fetch_stats', {'include': ['classification']}), ('fetch_stats', {'include': ['labels']}),
                 ('inspect', {'id': 'mem_12345678', 'include': ['scores']}),
-                ('browse', {'filters': {'created_by': {'facet': 'trap'}}}),
+                ('browse', {'filters': {'created_by': {'label': 'trap'}}}),
                 ('browse', {'filters': {'links': {'strict': False}}}),
             ]
             for name, arguments in invalid:
@@ -159,9 +159,9 @@ def test_stale_arguments_are_rejected_and_valid_calls_stay_isolated(dispatch_app
             calls = [
                 (installed, 'recall', {'query': 'why', 'focus': 'trap'}),
                 (absent, 'recall', {'query': 'why', 'workspaces': None}),
-                (installed, 'browse', {'filters': {'facet': 'constraint', 'strict': True, 'scored': True}}),
+                (installed, 'browse', {'filters': {'label': 'constraint', 'strict': True, 'scored': True}}),
                 (absent, 'browse', {'filters': {'created_by': {'model': None}, 'contains': None}}),
-                (installed, 'fetch_stats', {'group_by': ['facet'], 'include': ['facets', 'classification']}),
+                (installed, 'fetch_stats', {'group_by': ['label'], 'include': ['labels', 'classification']}),
                 (absent, 'fetch_stats', {'filters': None, 'group_by': ['lifecycle'], 'include': ['citations']}),
                 (installed, 'inspect', {'id': 'mem_12345678', 'include': ['scores']}),
                 (absent, 'inspect', {'id': 'mem_12345678', 'include': ['hashes']}),
@@ -260,11 +260,11 @@ def test_absent_inspection_and_stats_omit_classifier_sections_without_changing_p
     from daecore.server.packets import stats_packet
 
     stats = stats_packet({'totals': {'records': 7}, 'classification': {'scored': 4},
-                          'facets': {'decision': 2}}, duration_ms=0)
+                          'labels': {'decision': 2}}, duration_ms=0)
     full_stats = render(stats, ReplyView(features=AgentFeatures(True),
-                                        include=frozenset({'classification', 'facets'})))
+                                        include=frozenset({'classification', 'labels'})))
     absent_stats = render(stats, ReplyView(features=AgentFeatures(False)))
     assert full_stats['classification'] == {'scored': 4}
     assert absent_stats['totals'] == full_stats['totals'] == {'records': 7}
-    assert not {'classification', 'facets'} & absent_stats.keys()
-    assert not {'classification', 'facets'} & set(absent_stats.get('more', ()))
+    assert not {'classification', 'labels'} & absent_stats.keys()
+    assert not {'classification', 'labels'} & set(absent_stats.get('more', ()))

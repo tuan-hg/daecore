@@ -625,7 +625,7 @@ class StatsPacket(ToolPacket):
     attribution: NotRequired[dict[str, Any]]
     classification: NotRequired[dict[str, Any]]
     citations: NotRequired[dict[str, Any]]
-    facets: NotRequired[dict[str, Any]]
+    labels: NotRequired[dict[str, Any]]
     links: NotRequired[dict[str, Any]]
     groups: NotRequired[dict[str, Any]]
     notices: NotRequired[list[Notice]]
@@ -742,7 +742,7 @@ def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = 
     packet: StatsPacket = envelope('fetch_stats', outcome=outcome, ok=code is None, code=code, error=error,
                                    retryable=retryable, duration_ms=duration_ms)
     for key in ('population', 'unit', 'snapshot', 'complete', 'reason', 'totals', 'attribution',
-                'classification', 'citations', 'facets', 'links', 'groups'):
+                'classification', 'citations', 'labels', 'links', 'groups'):
         if key in result:
             packet[key] = result[key]
     if result.get('degradations'):

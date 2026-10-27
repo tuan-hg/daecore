@@ -143,7 +143,7 @@ def arguments(world, case):
                    'include': ['record_facts', 'full_text']},
         # Exact words read the pinned index as well as the memory snapshot.
         'browse_words': {'filters': {'contains': 'cache'}, 'workspaces': 'all', 'order': 'oldest_first'},
-        'inspect': {'id': world.record.id, 'include': ['lifecycle', 'events', 'delivered_queries']},
+        'inspect': {'id': world.record.id, 'include': ['lifecycle_details', 'events', 'delivered_queries']},
         'health': {},
     }[case]
 

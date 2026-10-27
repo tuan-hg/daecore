@@ -58,7 +58,7 @@ def test_default_counts_skip_optional_reports_and_facet_parsing(exact_population
     monkeypatch.setattr(presentation, 'strong_facets', unused)
     result = fetch_stats(compile_filters(None, resolve_workspace=lambda value: value), **deps, group_by=group_by)
     assert result['complete'] and result['totals']['records'] == 2
-    assert not {'attribution', 'classification', 'citations', 'facets', 'links'} & result.keys()
+    assert not {'attribution', 'classification', 'citations', 'labels', 'links'} & result.keys()
     assert not any('COUNT(DISTINCT c.id)' in sql or 'SUM(CASE WHEN' in sql for sql in statements)
     assert not any('SELECT record_id, event_type' in sql or "json_each(rec.payload, '$.citations')" in sql
                    for sql in statements)
@@ -154,11 +154,11 @@ def test_every_report_counts_confirmed_occurrences(exact_population, mode):
     add_passage(searcher, 'framed.md', frame + 'different body', '2026-09-02', header_length=len(frame))
     filters = compile_filters({'contains': 'as_of', 'match': mode}, resolve_workspace=lambda value: value)
     page = read_exact_page(browse_request(filters), **deps)
-    report = fetch_stats(filters, **deps, group_by=('id_prefix',), include=frozenset(['attribution', 'facets']))
+    report = fetch_stats(filters, **deps, group_by=('id_prefix',), include=frozenset(['attribution', 'labels']))
     assert report['complete']
     assert report['totals'] == {'records': 2, 'mem_': 1, 'imp_': 0, 'corp_': 1}
     assert sum(bucket['records'] for bucket in report['groups']['buckets']) == len(page.matches) == 2
-    assert report['facets']['unscored'] == 2
+    assert report['labels']['unscored'] == 2
     assert report['attribution']['creator_model']['unknown'] == 1
 
 
