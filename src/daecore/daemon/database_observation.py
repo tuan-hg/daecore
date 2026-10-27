@@ -54,6 +54,11 @@ def _page_evidence(item, key, *, budget):
         return DatabaseObservation(None, 'unknown', f'Read-only page accounting unavailable: {exc}'[:4096])
 
 
+def database_budget() -> ObservationBudget:
+    """The database owners' own small census budget."""
+    return ObservationBudget(seconds=2, entries=128)
+
+
 def observe_databases(config, home: Path, observation: dict, *, budget: ObservationBudget | None = None) -> dict:
     """Enrich current database owners; immutable recovery artifacts stay unopened."""
     from daecore.resources.artifacts import MAX_ARTIFACT_BYTES, artifact_bytes, build_observation
@@ -65,7 +70,7 @@ def observe_databases(config, home: Path, observation: dict, *, budget: Observat
     )
     from daecore.storage.index.key import resolve_index_key
 
-    budget = budget or ObservationBudget(seconds=2, entries=128)
+    budget = budget or database_budget()
     for issue in observation['issues']:
         budget.note(issue)
     originals = [ArtifactObservation.from_dict(row) for row in observation['items']]

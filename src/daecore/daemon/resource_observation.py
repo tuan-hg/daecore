@@ -19,8 +19,34 @@ class ArtifactCollection:
     measurement_roots: tuple[tuple[str, Path], ...]
 
 
-def refresh_resources(config, *, checkpoint_observer) -> None:
-    """Reuse the daemon scheduler, model home and hardware display owners."""
+# A census that a time limit cut short is retried this soon, at most this many
+# times in a row, before the hourly refresh resumes. A busy daemon, such as one
+# just started, is the usual cause, and it clears within seconds.
+CUT_SHORT_RETRY_SEC = 30.0
+CUT_SHORT_RETRIES = 3
+
+
+def resource_observation_task(config, *, checkpoint_observer) -> Callable[[], float | None]:
+    """The scheduled census, asking the scheduler to run it again soon after a time-limited result."""
+    retries = 0
+
+    def run() -> float | None:
+        nonlocal retries
+        if refresh_resources(config, checkpoint_observer=checkpoint_observer) and retries < CUT_SHORT_RETRIES:
+            retries += 1
+            return CUT_SHORT_RETRY_SEC
+        retries = 0
+        return None
+
+    return run
+
+
+def refresh_resources(config, *, checkpoint_observer) -> bool:
+    """Reuse the daemon scheduler, model home and hardware display owners.
+
+    Returns whether a time limit cut the published census short, so a retry
+    soon may complete it; an entry or size limit would only repeat.
+    """
     from daecore.daemon.runtime import inspect_seed_launcher
     from daecore.inference.profile import probe_hardware
     from daecore.inference.system import system_details
@@ -39,12 +65,15 @@ def refresh_resources(config, *, checkpoint_observer) -> None:
     if seed is not None:
         roots.append(('Launcher', seed))
     from daecore._atomic_file import atomic_write_bytes
-    from daecore.daemon.database_observation import observe_databases
-    from daecore.resources import FILENAME, encode_resources, measure_resources
+    from daecore.daemon.database_observation import database_budget, observe_databases
+    from daecore.resources import DISK_CENSUS_SECONDS, FILENAME, encode_resources, measure_resources
     from daecore.storage.index.pointer import index_file_family
 
-    collection = collect_artifacts(config, owner_home, checkpoint_observer=checkpoint_observer)
-    artifacts = observe_databases(config, owner_home, collection.observation)
+    artifact_budget = ObservationBudget()
+    collection = collect_artifacts(config, owner_home, checkpoint_observer=checkpoint_observer, budget=artifact_budget)
+    # Its time starts here, so a slow collection cannot spend the databases' budget.
+    databases_budget = database_budget()
+    artifacts = observe_databases(config, owner_home, collection.observation, budget=databases_budget)
     disk, measured = measure_resources(
         (*roots, *collection.measurement_roots, ('Runtimes', owner_home / 'runtime')),
         index_family=index_file_family(index) if not index.is_relative_to(owner_home) else None,
@@ -55,6 +84,9 @@ def refresh_resources(config, *, checkpoint_observer) -> None:
     encoded = encode_resources(disk=disk, hardware=list(hardware), artifacts=artifacts)
     if not atomic_write_bytes(owner_home / FILENAME, encoded):
         raise OSError('resource observation could not be published')
+    # A partial walk that used its whole time was cut by time, not by its entry cap.
+    walk_cut_short = disk['state'] == 'partial' and disk['duration_ms'] >= DISK_CENSUS_SECONDS * 1000
+    return artifact_budget.timed_out or databases_budget.timed_out or walk_cut_short
 
 
 def _other_recovery(home: Path, budget: ObservationBudget):

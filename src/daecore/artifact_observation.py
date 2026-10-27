@@ -212,9 +212,14 @@ class ObservationBudget:
         self.deadline = time.monotonic() + seconds
         self.remaining = entries
         self.issues: list[str] = []
+        # Whether the time limit, not the entry limit, ended the observation:
+        # only that cut is worth retrying soon.
+        self.timed_out = False
 
     def check(self) -> None:
-        if time.monotonic() >= self.deadline or self.remaining <= 0:
+        if time.monotonic() >= self.deadline:
+            self.timed_out = True
+        if self.timed_out or self.remaining <= 0:
             self.note('Artifact observation budget exhausted; coverage is partial.')
             raise ObservationLimit(self.issues[-1])
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,7 +41,41 @@ def _publish(config, monkeypatch):
     monkeypatch.setattr('daecore.inference.profile.probe_hardware', lambda: None)
     monkeypatch.setattr('daecore.inference.system.system_details', lambda _: ())
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['daemon-scheduler'], initiator=Initiator.SCHEDULER):
-        refresh_resources(config, checkpoint_observer=observe_managed)
+        return refresh_resources(config, checkpoint_observer=observe_managed)
+
+
+@pytest.mark.parametrize(('budget', 'cut_short'), [
+    ({}, False),
+    ({'seconds': 0}, True),
+    ({'entries': 0}, False),
+])
+def test_only_a_census_its_time_limit_cut_short_asks_for_a_quick_retry(tmp_path, monkeypatch, budget, cut_short):
+    """A busy daemon clears within seconds; an entry limit would only repeat."""
+    home, config = _environment(tmp_path, monkeypatch)
+    monkeypatch.setattr('daecore.daemon.resource_observation.ObservationBudget', lambda: ObservationBudget(**budget))
+
+    assert _publish(config, monkeypatch) is cut_short
+    assert read_resources(home)['artifacts']['state'] == ('available' if not budget else 'partial')
+
+
+def test_a_slow_artifact_collection_leaves_database_observation_its_own_time(tmp_path, monkeypatch):
+    """The database census budget starts with that census, not with the whole pass."""
+    from daecore.daemon import resource_observation
+
+    home, config = _environment(tmp_path, monkeypatch)
+    now = [time.monotonic()]
+    monkeypatch.setattr('daecore.artifact_observation.time', SimpleNamespace(monotonic=lambda: now[0]))
+    collect = resource_observation.collect_artifacts
+
+    def slow_collection(*args, **kwargs):
+        collection = collect(*args, **kwargs)
+        now[0] += 2.5  # longer than the database budget
+        return collection
+
+    monkeypatch.setattr(resource_observation, 'collect_artifacts', slow_collection)
+
+    assert _publish(config, monkeypatch) is False
+    assert read_resources(home)['artifacts']['state'] == 'available'
 
 
 def test_background_observation_never_opens_storage_or_resolves_keys(tmp_path, monkeypatch):

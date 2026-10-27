@@ -13,7 +13,9 @@ persisted state, identifies tasks whose `(now - last_run) >= interval`,
 records the new `last_run` BEFORE invoking callbacks, and then fires
 each callback outside the lock.  Recording first guarantees that two
 concurrent bootstrap calls cannot double-fire — the second caller reads
-the updated `last_run` and treats the task as not-overdue.
+the updated `last_run` and treats the task as not-overdue.  A callback may
+return a number of seconds shorter than its interval: the task then falls
+due again after that delay, without recording a failure.
 
 State file format (`~/.daecore/scheduler_state.json`):
 
@@ -113,6 +115,15 @@ def default_state_path() -> Path:
     return home() / 'scheduler_state.json'
 
 
+def _follow_up_delay(value, interval: float) -> float | None:
+    """A callback's request to run again sooner than its interval, or None."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    if not math.isfinite(value) or not 0 < value < interval:
+        return None
+    return float(value)
+
+
 class Scheduler:
     """Coordinates durable scheduling for daemon background tasks.
 
@@ -130,14 +141,14 @@ class Scheduler:
 
     def __init__(self, state_path: Path) -> None:
         self._state_path = state_path
-        self._registered: dict[str, tuple[float, Callable[[], None]]] = {}
+        self._registered: dict[str, tuple[float, Callable[[], float | None]]] = {}
         self._lock = threading.Lock()
 
     def register(
         self,
         task_name: str,
         interval_sec: float,
-        callback: Callable[[], None],
+        callback: Callable[[], float | None],
     ) -> None:
         """Register a task; later registrations with the same name overwrite."""
         with self._lock:
@@ -160,6 +171,22 @@ class Scheduler:
                 or (now - float(tasks_state[name])) >= interval
                 for name, (interval, _callback) in self._registered.items()
             )
+
+    def seconds_until_due(self, now: float | None = None) -> float | None:
+        """Seconds until the earliest registered task falls due.
+
+        Zero when one is already due and None when nothing is registered. Like
+        :meth:`has_overdue` it reserves nothing; the daemon loop uses it to
+        wake in time for a task's requested follow-up.
+        """
+        now = now if now is not None else time.time()
+        with self._lock:
+            tasks_state = self._read_state_locked().get('tasks', {})
+            waits = [
+                0.0 if tasks_state.get(name) is None else float(tasks_state[name]) + interval - now
+                for name, (interval, _callback) in self._registered.items()
+            ]
+        return max(0.0, min(waits)) if waits else None
 
     def replay_overdue(self, now: float | None = None) -> list[str]:
         """Fire any registered task whose `(now - last_run) >= interval`.
@@ -189,13 +216,14 @@ class Scheduler:
         write_error: Exception | None = None
         for name, callback, was_failed in to_fire:
             failure: Exception | None = None
+            follow_up = None
             try:
-                callback()
+                follow_up = _follow_up_delay(callback(), self._registered[name][0])
             except Exception as exc:  # noqa: BLE001 - one failing task is logged and recorded, never fatal
                 failure = exc
                 logger.error("daecore scheduler: task %r raised %s", name, exception_text.type_name(exc))
             fired.append(name)
-            if failure is None and not was_failed:
+            if failure is None and not was_failed and follow_up is None:
                 continue
             try:
                 # An older callback must not replace a newer attempt's result.
@@ -212,6 +240,8 @@ class Scheduler:
                         }
                     else:
                         outcome['failures'].pop(name, None)
+                        if follow_up is not None:
+                            outcome['tasks'][name] = now - self._registered[name][0] + follow_up
                     self._write_state(outcome)
             except (OSError, ValueError, OverflowError) as exc:
                 write_error = write_error or exc

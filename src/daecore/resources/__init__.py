@@ -14,10 +14,12 @@ from daecore.time_utils import utc_now
 FILENAME = 'resource-usage.json'
 MAX_RESOURCE_BYTES = 512 * 1024
 RESOURCE_SCHEMA_VERSION = 3
+# The disk walk's time limit; a partial walk that lasted this long was cut by time.
+DISK_CENSUS_SECONDS = 15.0
 
 
 def measure_resources(roots: tuple[tuple[str, Path], ...], *, index_family: tuple[Path, Pattern[str]] | None = None,
-                      artifacts: tuple[ArtifactObservation, ...] = (), seconds: float = 15.0,
+                      artifacts: tuple[ArtifactObservation, ...] = (), seconds: float = DISK_CENSUS_SECONDS,
                       max_entries: int = 200_000) -> tuple[dict, tuple[ArtifactObservation, ...]]:
     """One bounded read-only census for aggregate and artifact byte evidence."""
     from daecore.resources._disk import measure

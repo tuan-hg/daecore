@@ -305,6 +305,78 @@ class CallbackErrorTests:
         assert recorded_task(state, 'good-task') == 5000.0
 
 
+class FollowUpTests:
+    def test_a_follow_up_brings_the_task_due_again_without_a_failure(self, tmp_path):
+        state = tmp_path / 'scheduler_state.json'
+        s = Scheduler(state)
+        s.register('census', interval_sec=3600.0, callback=lambda: 30.0)
+
+        assert s.replay_overdue(now=1000.0) == ['census']
+        assert recorded_task(state, 'census') == 1000.0 - 3600.0 + 30.0
+        assert json.loads(state.read_text(encoding='utf-8'))['failures'] == {}
+        assert s.seconds_until_due(now=1000.0) == pytest.approx(30.0)
+        assert s.replay_overdue(now=1020.0) == []
+        assert s.replay_overdue(now=1030.0) == ['census']
+
+    @pytest.mark.parametrize('value', [None, 0, -5.0, 3600.0, float('nan'), True, '30'])
+    def test_any_other_return_keeps_the_full_interval(self, tmp_path, value):
+        state = tmp_path / 'scheduler_state.json'
+        s = Scheduler(state)
+        s.register('task', interval_sec=3600.0, callback=lambda: value)
+
+        s.replay_overdue(now=1000.0)
+
+        assert recorded_task(state, 'task') == 1000.0
+
+    def test_seconds_until_due_names_the_earliest_task(self, tmp_path):
+        s = Scheduler(tmp_path / 'scheduler_state.json')
+        s.register('hourly', interval_sec=3600.0, callback=lambda: None)
+        s.register('quick', interval_sec=300.0, callback=lambda: None)
+        assert s.seconds_until_due(now=1000.0) == 0.0
+
+        s.replay_overdue(now=1000.0)
+
+        assert s.seconds_until_due(now=1100.0) == pytest.approx(200.0)
+
+
+def test_a_time_limited_census_is_retried_soon_at_most_three_times_in_a_row(monkeypatch):
+    from daecore.daemon import resource_observation
+
+    cut_short = iter([True, True, True, True, False, True])
+    monkeypatch.setattr(resource_observation, 'refresh_resources', lambda *_a, **_k: next(cut_short))
+    task = resource_observation.resource_observation_task(SimpleNamespace(), checkpoint_observer=None)
+
+    delay = resource_observation.CUT_SHORT_RETRY_SEC
+    assert [task() for _ in range(6)] == [delay, delay, delay, None, None, delay]
+
+
+def test_the_scheduler_loop_wakes_for_a_census_follow_up(monkeypatch, tmp_path):
+    import daecore.daemon.services as daemon_services
+    from daecore.daemon import resource_observation
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    monkeypatch.setenv('DAECORE_ARTIFACT_PRUNE_DISABLED', '1')
+    monkeypatch.setattr('daecore.daemon.update.start_release_notice_refresh', lambda: None)
+    monkeypatch.setattr(daemon_services, '_SHORTEST_WAKE_SEC', 0.05)
+    monkeypatch.setattr(resource_observation, 'CUT_SHORT_RETRY_SEC', 0.1)
+    censuses = []
+    finished = threading.Event()
+
+    def census(*_args, **_kwargs):
+        censuses.append(1)
+        if len(censuses) == 2:
+            finished.set()
+        return len(censuses) == 1
+
+    monkeypatch.setattr(resource_observation, 'refresh_resources', census)
+    stop = threading.Event()
+    daemon_services.start_scheduler(config=SimpleNamespace(updates=UpdatesConfig()), stop_event=stop, wake_sec=9999)
+    try:
+        assert finished.wait(5), 'the loop slept its full cadence instead of waking for the follow-up'
+    finally:
+        stop.set()
+
+
 class DaemonCommandSchedulerWiringTests:
     def test_idle_scheduler_poll_does_not_enter_operation_scope(
         self, monkeypatch, tmp_path,

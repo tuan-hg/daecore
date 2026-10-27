@@ -18,6 +18,11 @@ def _replay_scheduler_if_due(scheduler) -> list[str]:
         return scheduler.replay_overdue() if admitted else []
 
 
+# The scheduler loop wakes for its earliest due task, but never more often than
+# this, so work that maintenance keeps deferring is not polled every second.
+_SHORTEST_WAKE_SEC = 30.0
+
+
 def start_scheduler(
     *,
     config=None,
@@ -143,13 +148,19 @@ def start_scheduler(
     # Register after the synchronous startup pass: resource walks belong on
     # this existing worker, never on the daemon's readiness path.
     from daecore.backup.checkpoint.inventory import observe_managed
-    from daecore.daemon.resource_observation import refresh_resources
+    from daecore.daemon.resource_observation import resource_observation_task
     from daecore.resources import REFRESH_SECONDS
 
     scheduler.register('resource_observation', REFRESH_SECONDS,
-                       _admitted_task('daemon-scheduler', lambda: refresh_resources(config, checkpoint_observer=observe_managed)))
+                       _admitted_task('daemon-scheduler', resource_observation_task(config, checkpoint_observer=observe_managed)))
 
     _loop_cadence = max(1.0, min(float(wake_sec), float(DEFAULT_POLL_INTERVAL_SEC)))
+
+    def _next_wait() -> float:
+        # Wake in time for the earliest due task, such as a census follow-up,
+        # but no more often than the floor while due work stays deferred.
+        due_in = scheduler.seconds_until_due()
+        return _loop_cadence if due_in is None else min(_loop_cadence, max(_SHORTEST_WAKE_SEC, due_in))
 
     def _loop():
         while True:
@@ -160,10 +171,10 @@ def start_scheduler(
             except Exception as exc:  # noqa: BLE001 - retry reservation/publication failures on the next cadence
                 _log.error('daecore scheduler: %s', exception_text.diagnostic_text(exc))
             if stop_event is not None:
-                if stop_event.wait(_loop_cadence):
+                if stop_event.wait(_next_wait()):
                     return
             else:
-                _time.sleep(_loop_cadence)
+                _time.sleep(_next_wait())
 
     t = _threading.Thread(target=_loop, name='daecore-scheduler', daemon=True)
     t.start()
