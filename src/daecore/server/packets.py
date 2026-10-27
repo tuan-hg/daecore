@@ -877,7 +877,6 @@ class ContentCounts(TypedDict):
 class MemorySearchHealth(TypedDict):
     pending_updates: int | None
     failed_updates: int | None
-    consistency: str
     oldest_pending_seconds: NotRequired[float | None]
     held_records: NotRequired[int]
 
@@ -988,19 +987,32 @@ class ArchiveCounts(TypedDict):
     passages: int
 
 
+class CitationRecheck(TypedDict):
+    # A memory holding a citation to recheck, under its worst one; inspect gives the repair.
+    id: str
+    status: Literal['gone', 'changed', 'moved']
+
+
+class HealthCitations(CitationBacklog):
+    recheck: NotRequired[list[CitationRecheck]]
+    # How many more memories to recheck than `recheck` names.
+    recheck_more: NotRequired[int]
+
+
 class HealthPacket(ToolPacket):
     readiness: Readiness
     content: ContentCounts
     memory_search: MemorySearchHealth
     models: dict[str, ModelHealth]
-    selector: SelectorHealth
+    # Present only while adaptive selection is unavailable and recall uses its fallback.
+    selector: NotRequired[SelectorHealth]
     # The operator's figures, present only when the request asked for telemetry.
     storage: NotRequired[StorageHealth]
     performance: NotRequired[HealthWindows]
     faults: NotRequired[FaultWindowSnapshot]
     index: NotRequired[IndexHealth]
     capacity: NotRequired[Capacity]
-    citations: NotRequired[CitationBacklog]
+    citations: NotRequired[HealthCitations]
     archive: NotRequired[list[ArchiveCounts]]
     notices: NotRequired[list[Notice]]
 

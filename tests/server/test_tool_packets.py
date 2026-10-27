@@ -1282,7 +1282,7 @@ def test_health_packets_report_state_without_failing_the_call(index_present, mon
             # Stored as epoch seconds, shown as the request calendar shows times.
             assert packet['index']['indexed_at'] == '2023-11-14T22:13:20+00:00'
             assert packet['content'] == {'corpus_chunks': 0, 'current_memories': 0}
-            assert packet['memory_search']['consistency'] == 'not_checked'
+            assert packet['memory_search'] == {'pending_updates': 0, 'failed_updates': 0}
             assert not {'identity', 'components', 'caches', 'population'} & packet.keys()
             assert packet['capacity']['working_set_bytes'] is None
             assert packet['capacity']['peak_working_set_bytes'] is None

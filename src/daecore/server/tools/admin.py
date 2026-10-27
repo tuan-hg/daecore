@@ -20,6 +20,8 @@ from daecore.server.tool_runtime import mcp_tool_guard
 logger = logging.getLogger(__name__)
 # The operator's figures, which a reply carries only on request.
 TELEMETRY = ('performance', 'faults', 'storage', 'capacity', 'index')
+# Memories to recheck that one reply names; inspect gives each one's repair.
+RECHECK_SHOWN = 10
 
 
 def _number(value, convert):
@@ -30,18 +32,24 @@ def _number(value, convert):
 
 
 def _citation_backlog(resolved_index_path) -> dict | None:
-    """Current visible citation support needing attention; unavailable is unknown."""
+    """Current visible citation support needing attention, and the first memories
+    holding it, worst first; unavailable is unknown."""
     from daecore.memory.citation_upkeep import read_citation_upkeep
 
+    flagged = []
     try:
         with get_context().inspection_store() as store:
             if store is None:
                 return None
-            report = read_citation_upkeep(store.backend, resolved_index_path)
+            report = dict(read_citation_upkeep(store.backend, resolved_index_path, flagged=flagged))
     except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
         if not read_posture.active():
             logger.warning('citation upkeep could not be read', exc_info=True)
         return None
+    if flagged:
+        report['recheck'] = [{'id': item['id'], 'status': item['status']} for item in flagged[:RECHECK_SHOWN]]
+        if len(flagged) > RECHECK_SHOWN:
+            report['recheck_more'] = len(flagged) - RECHECK_SHOWN
     return report
 
 
@@ -155,10 +163,11 @@ def health(
     `readiness` says whether memory and the source index can serve;
     `content` counts current memories and the source passages recall can
     return, archived ones apart; `memory_search` shows search updates still
-    pending or failed, while its consistency is not verified here; `models`
-    names the configured routes, not a fresh inference test. `citations`
-    counts current body and note citations needing rechecking (`gone`,
-    `changed` or probably `moved`); `pending` is not yet judged. These are
+    pending or failed; `models` names each model and its configured routes,
+    not a fresh inference test. `citations` counts current body and note
+    citations needing rechecking (`gone`, `changed` or probably `moved`), and
+    `recheck` names the first ten memories holding them, worst first, for
+    `inspect`, which gives each repair; `pending` is not yet judged. These are
     indexed support judgments, within this reader's visibility. `archive` lists, for each enabled
     workspace that has any, the archived documents and passages current
     recall leaves out; an empty list means none. A block that could not be
@@ -230,7 +239,7 @@ def health(
 
     pending = memory_counts.get('pending_updates')
     failed = memory_counts.get('failed_updates')
-    memory_search = {'pending_updates': pending, 'failed_updates': failed, 'consistency': 'not_checked'}
+    memory_search = {'pending_updates': pending, 'failed_updates': failed}
     if pending:
         memory_search['oldest_pending_seconds'] = memory_counts.get('oldest_pending_seconds')
     if failed:
@@ -246,12 +255,13 @@ def health(
         # Only a readable, compatible index can count the passages recall can return.
         'content': {'corpus_chunks': None, 'current_memories': memory_counts.get('current_memories')},
         'memory_search': memory_search,
-        'models': {}, 'selector': {'state': 'unavailable'},
+        'models': {},
         'storage': disk_counts, 'performance': health_windows(), 'faults': FAULTS.snapshot(),
     }
     packet['faults']['last_at'] = shown_epoch(packet['faults']['last_at'], calendar)
     if not locked.locked:
         from daecore.inference.profile import ModelRole, active_profile, effective_suspect
+        from daecore.model_ids import CLASSIFIER_MODEL_ID
         from daecore.retrieval.prefix_selection import calibration_status
 
         active = active_profile()
@@ -262,9 +272,10 @@ def health(
         for name, roles in groups.items():
             placements = [active.profile.placement(role) for role in roles]
             packet['models'][name] = {
-                'model': placements[0].model_id,
+                # Named as status names it; the profile keys the classifier by its bundle.
+                'model': CLASSIFIER_MODEL_ID if name == 'classifier' else placements[0].model_id,
                 'state': ('degraded' if any(role.value in suspect for role in roles) else
-                          'configured' if any(p.served for p in placements) else 'disabled'),
+                          'ready' if any(p.served for p in placements) else 'disabled'),
                 'configured_routes': {p.role.value: p.provider for p in placements},
             }
         if active.provenance == 'corrupt' or suspect:
@@ -272,10 +283,11 @@ def health(
                             'message': active.detail or 'A model provider is marked degraded.',
                             'action': 'Run daecore doctor for the affected provider and repair.'})
         calibration = calibration_status()
-        packet['selector'] = {'state': calibration['status']}
-        if calibration.get('reason'):
-            packet['selector']['reason'] = calibration['reason']
         if calibration['status'] != 'loaded':
+            # Shown only while recall uses its fallback; a loaded selector needs no mention.
+            packet['selector'] = {'state': calibration['status']}
+            if calibration.get('reason'):
+                packet['selector']['reason'] = calibration['reason']
             notices.append({'code': 'calibration_unavailable', 'message': 'Adaptive selection is unavailable; recall uses its fallback.',
                             'action': 'Run daecore doctor.'})
 
@@ -307,7 +319,7 @@ def health(
         packet['models']['reranker']['state'] = 'degraded'
         notices.append({'code': str(live_rerank.code), 'message': str(live_rerank.message)})
     if packet['performance']['rerank_attempts']['objective']['breached']:
-        if packet['models'].get('reranker', {}).get('state') == 'configured':
+        if packet['models'].get('reranker', {}).get('state') == 'ready':
             packet['models']['reranker']['state'] = 'recent_degradation'
         notices.append({'code': 'rerank_degradation_objective_breached',
                         'message': 'Repeated recent reranker attempts degraded.', 'action': 'Run daecore doctor.'})

@@ -111,8 +111,9 @@ and cannot undo it; an unavailable summary is reported separately.
 
 `health` and `daecore memory health` count visible current citations whose
 support is changed, gone or probably moved. Pending evaluation is separate.
-`daecore memory health` also lists the flagged memories for an agent to
-recheck. These counts describe indexed support, not verified truth.
+`health` names the first ten memories holding them, worst first, for `inspect`
+to give each repair; `daecore memory health -v` lists every one. These counts
+describe indexed support, not verified truth.
 
 `recent_context` is for a task that needs recent changes, not a session-start
 routine. A memory retired without replacement appears as `retired` with its

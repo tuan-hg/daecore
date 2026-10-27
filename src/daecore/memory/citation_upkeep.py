@@ -207,7 +207,8 @@ def read_citation_upkeep(backend, index_path, *, flagged: list[FlaggedMemory] | 
     The citing memory must be visible, and so must the scope it cites: a
     disconnected source's files are not this reader's. ``backend`` is an open
     canonical store backend and ``index_path`` the index holding the support
-    judgments. Errors propagate so each caller keeps its own read policy.
+    judgments. ``flagged`` receives the memories to recheck, worst first and
+    then by id. Errors propagate so each caller keeps its own read policy.
     """
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids
@@ -223,10 +224,13 @@ def read_citation_upkeep(backend, index_path, *, flagged: list[FlaggedMemory] | 
         conn = connections.open_db_readonly(index_path, allow_wal=True, metadata_only=True)
         try:
             conn.execute('BEGIN')
-            return citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
-                                    consent=consent, flagged=flagged)
+            counts = citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
+                                      consent=consent, flagged=flagged)
         finally:
             try:
                 conn.rollback()
             finally:
                 conn.close()
+    if flagged is not None:
+        flagged.sort(key=lambda item: (SUPPORT_PRIORITY.index(item['status']), item['id']))
+    return counts

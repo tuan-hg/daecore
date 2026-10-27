@@ -968,10 +968,11 @@ nor the source index can serve, with `notices` naming each problem.
 `readiness` says whether memory and the source index can serve;
 `content` counts current memories and the source passages recall can
 return, archived ones apart; `memory_search` shows search updates still
-pending or failed, while its consistency is not verified here; `models`
-names the configured routes, not a fresh inference test. `citations`
-counts current body and note citations needing rechecking (`gone`,
-`changed` or probably `moved`); `pending` is not yet judged. These are
+pending or failed; `models` names each model and its configured routes,
+not a fresh inference test. `citations` counts current body and note
+citations needing rechecking (`gone`, `changed` or probably `moved`), and
+`recheck` names the first ten memories holding them, worst first, for
+`inspect`, which gives each repair; `pending` is not yet judged. These are
 indexed support judgments, within this reader's visibility. `archive` lists, for each enabled
 workspace that has any, the archived documents and passages current
 recall leaves out; an empty list means none. A block that could not be

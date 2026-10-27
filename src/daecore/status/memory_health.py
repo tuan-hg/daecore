@@ -79,7 +79,7 @@ class _NotApplicable(Exception):
 def _citations(store, config) -> dict:
     """Every visible citation needing rechecking, and each memory holding one."""
     from daecore.documents.excerpts import bounded_prefix
-    from daecore.memory.citation_upkeep import SUPPORT_PRIORITY, read_citation_upkeep
+    from daecore.memory.citation_upkeep import read_citation_upkeep
     from daecore.storage.index import profiles
 
     if store is None:
@@ -89,9 +89,8 @@ def _citations(store, config) -> dict:
     if not profile.exists:
         # Support judgments live in the index; memory alone has none to read.
         raise _NotApplicable('no search index has been built yet')
-    flagged = []
+    flagged = []  # worst first, as MCP health lists them
     counts = read_citation_upkeep(store.backend, profile.resolved_index_path, flagged=flagged)
-    flagged.sort(key=lambda item: (SUPPORT_PRIORITY.index(item['status']), item['id']))
     memories = []
     for item in flagged:
         text = ' '.join(item['content'].split())
