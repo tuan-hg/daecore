@@ -17,7 +17,8 @@ def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width
     monkeypatch.setenv('COLUMNS', str(width))
     snapshot = status_snapshot()
     snapshot = replace(snapshot, version='0.2.0',
-        daemon=replace(snapshot.daemon, execution_profile={'mode': 'cpu'}, uptime_sec=3600, rss_bytes=256 * 1024**2),
+        daemon=replace(snapshot.daemon, execution_profile={'mode': 'cpu'}, uptime_sec=3600, rss_bytes=256 * 1024**2,
+                       worker_rss_bytes=768 * 1024**2, worker_count=2, committed_bytes=3 * 1024**3),
         models=replace(snapshot.models, roles=(
             {'role': 'embedder', 'model_id': 'EmbeddingGemma', 'state': 'ready'},
             {'role': 'reranker', 'model_id': 'Ettin', 'state': 'not-applicable'},
@@ -35,8 +36,32 @@ def test_resource_content_survives_narrow_and_plain_terminals(monkeypatch, width
     flattened = ' '.join(text.split())
     assert 'disabled for this profile' in flattened
     assert 'not yet measured' in flattened and 'not yet recorded' in flattened
-    assert 'daemon uptime 1 h ' in flattened and '256 MiB RSS' in flattened
+    assert 'daemon uptime 1 h ' in flattened
+    # Model workers run outside the daemon process; their memory counts too.
+    assert '1.0 GiB in use' in flattened and 'daemon 256 MiB' in flattened and '2 workers 768 MiB' in flattened
+    assert '3.0 GiB committed' in flattened
     assert '\x1b' not in text
+
+
+def test_status_shows_the_newest_automatic_checkpoint_apart_from_manual_backups(capsys):
+    from pathlib import Path
+
+    from daecore import term
+    from daecore.backup.checkpoint.inventory import verified_observation
+    from daecore.time_utils import parse_time
+
+    newest = '2026-10-27T09:07:55-05:00'
+    items = [verified_observation(Path(f'/home/recovery/checkpoints/{name}'), digit * 64, created_at=created,
+                                  scope='Fixture', managed=managed).as_dict()
+             for name, digit, created, managed in (('older', 'a', '2026-10-26T20:26:38-05:00', True),
+                                                   ('newest', 'b', newest, True),
+                                                   ('operator', 'c', '2026-10-28T09:00:00-05:00', False))]
+    snapshot = replace(status_snapshot(), resources={'artifacts': {
+        'state': 'available', 'observed_at': newest, 'items': items, 'issues': []}})
+    render_status(snapshot, verbose=False)
+    flattened = ' '.join(capsys.readouterr().out.split())
+    assert f'last checkpoint {term.format_when(parse_time(newest))}' in flattened
+    assert 'last manual backup' in flattened
 
 
 def test_usage_window_and_lifetime_are_distinct_and_unattributed_calls_stay_unknown(capsys):

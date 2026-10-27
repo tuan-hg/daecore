@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import dataclass
 from pathlib import Path
 from re import Pattern
 
@@ -96,8 +97,21 @@ def read_resources(home: Path) -> dict:
             'artifacts': {'state': 'unavailable', 'detail': detail}}
 
 
-def process_memory(pid: int | None, started_at: float | None) -> int | None:
-    """RSS only for the same daemon process, never a recycled PID or its children."""
+@dataclass(frozen=True)
+class ProcessMemory:
+    daemon_bytes: int
+    worker_bytes: int
+    workers: int
+    committed_bytes: int | None
+
+
+def process_memory(pid: int | None, started_at: float | None) -> ProcessMemory | None:
+    """Working set of the same daemon process and of every process it started.
+
+    Model inference runs in child processes, so the daemon's own working set
+    leaves out most of Daecore's memory. Committed memory, which counts
+    against the system's commit limit, is reported where the platform
+    exposes it (Windows private bytes). A recycled PID reports nothing."""
     if pid is None or started_at is None:
         return None
     import psutil
@@ -106,6 +120,17 @@ def process_memory(pid: int | None, started_at: float | None) -> int | None:
         process = psutil.Process(pid)
         if process.create_time() > started_at:
             return None
-        return process.memory_info().rss
+        daemon = process.memory_info()
+        workers = []
+        for child in process.children(recursive=True):
+            try:
+                workers.append(child.memory_info())
+            except (psutil.Error, OSError):
+                continue  # exited during the walk
     except (psutil.Error, OSError):
         return None
+    committed = [getattr(info, 'private', None) for info in (daemon, *workers)]
+    return ProcessMemory(
+        daemon_bytes=daemon.rss, worker_bytes=sum(info.rss for info in workers), workers=len(workers),
+        committed_bytes=sum(committed) if all(value is not None for value in committed) else None,
+    )

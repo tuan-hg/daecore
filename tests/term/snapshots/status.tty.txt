@@ -1,12 +1,13 @@
 Daecore · 0.2.0
 
 Installation
-           state  online · recall ready
-     last update  succeeded
-     last backup  none yet · daecore memory backup <path>
-  automatic sync  on
-         compute  NVIDIA GeForce RTX 4080 · CUDA
-        disk use  9.2 GiB allocated · measured 4 days ago (stale)
+               state  online · recall ready
+         last update  succeeded
+     last checkpoint  20 Oct 10:00
+  last manual backup  none yet · daecore memory backup <path>
+      automatic sync  on
+             compute  NVIDIA GeForce RTX 4080 · CUDA
+            disk use  9.2 GiB allocated · measured 4 days ago (stale)
 
 Agents
        sessions  2 connected now

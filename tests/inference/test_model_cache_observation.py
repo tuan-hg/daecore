@@ -41,8 +41,11 @@ def test_bundle_observation_discloses_leases_without_verifying_payloads(models_h
     # An unchanged sentinel cannot certify serving bytes. Observation must name
     # metadata-only scope even if a payload was replaced after preparation.
     (bundle.dir() / 'model.onnx').write_bytes(b'changed')
+    # A lock left by the preparation of a bundle that no longer exists.
+    (bundle.dir().parent / (('d' * 40) + '.stage.lock')).write_bytes(b'lock')
     before = {str(path): path.read_bytes() for path in models_home.rglob('*') if path.is_file()}
     items = {item.path: item for item in observe_model_artifacts(ObservationBudget())}
+    assert not [path for path in items if path.endswith('.stage.lock')], 'preparation locks are not bundles'
     selected = items[str(bundle.dir())]
     assert selected.role == 'leased_model' and selected.cleanup == 'protected'
     assert selected.verification.state == 'metadata'

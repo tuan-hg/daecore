@@ -53,6 +53,10 @@ class DaemonStatus:
     device: str | None = None
     uptime_sec: float | None = None
     rss_bytes: int | None = None
+    # Model inference runs in processes the daemon starts.
+    worker_rss_bytes: int | None = None
+    worker_count: int | None = None
+    committed_bytes: int | None = None
     labeling: dict[str, Any] | None = None
 
 
@@ -276,6 +280,7 @@ def build_status_snapshot(
     )
     # Only the readiness block decides; a reply without one stays unknown.
     recall_ready = readiness_phase == "ready" if readiness_phase is not None else None
+    memory = process_memory(daemon_raw.get('pid'), daemon_raw.get('started_at')) if alive else None
     daemon = DaemonStatus(
         state="running" if alive else "starting" if daemon_raw.get("starting") else "stopped",
         host=str(daemon_raw.get("host")) if alive and daemon_raw.get("host") else None,
@@ -298,7 +303,10 @@ def build_status_snapshot(
         started_at=daemon_raw.get('started_at'),
         device=accelerator_raw.get('device') if alive and isinstance(accelerator_raw, dict) else None,
         uptime_sec=daemon_raw.get('uptime_sec') if alive else None,
-        rss_bytes=process_memory(daemon_raw.get('pid'), daemon_raw.get('started_at')) if alive else None,
+        rss_bytes=memory.daemon_bytes if memory is not None else None,
+        worker_rss_bytes=memory.worker_bytes if memory is not None else None,
+        worker_count=memory.workers if memory is not None else None,
+        committed_bytes=memory.committed_bytes if memory is not None else None,
         labeling=daemon_raw.get('labeling') if alive else None,
     )
 

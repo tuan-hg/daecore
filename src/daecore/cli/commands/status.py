@@ -135,6 +135,31 @@ def _last_outcome(snapshot, operation_type: str, *, never: str, dot: str) -> str
     return f'{when} {dot} {_outcome_label(entry["outcome"])}' if when else _outcome_label(entry['outcome'])
 
 
+def _last_checkpoint(snapshot) -> str:
+    """The newest automatic checkpoint in the dated recovery inventory."""
+    from daecore.time_utils import parse_time
+
+    items = (snapshot.resources.get('artifacts') or {}).get('items') or []
+    moments = [moment for item in items
+               if item.get('owner') == 'checkpoints' and item.get('role') == 'managed_backup'
+               and (moment := parse_time(item.get('created_at'))) is not None]
+    return term.format_when(max(moments)) if moments else 'none recorded'
+
+
+def _memory_label(daemon, dot: str) -> str:
+    """The daemon and the model workers it started, with committed memory when known."""
+    if daemon.rss_bytes is None:
+        return 'unavailable'
+    workers = daemon.worker_rss_bytes or 0
+    parts = [f'{term.format_bytes(daemon.rss_bytes + workers)} in use', f'daemon {term.format_bytes(daemon.rss_bytes)}']
+    if daemon.worker_count:
+        noun = 'worker' if daemon.worker_count == 1 else 'workers'
+        parts.append(f'{daemon.worker_count} {noun} {term.format_bytes(workers)}')
+    if daemon.committed_bytes is not None:
+        parts.append(f'{term.format_bytes(daemon.committed_bytes)} committed')
+    return f' {dot} '.join(parts)
+
+
 def _disk_label(disk, dot):
     if disk.get('state') not in {'available', 'partial'}:
         return 'not yet measured' if 'Not yet' in disk.get('detail', '') else 'unavailable'
@@ -229,7 +254,7 @@ def _render_resource_details(snapshot, stream):
         hardware.append(('hardware', 'not yet measured'))
     hardware.extend([
         ('daemon uptime', _uptime(daemon.uptime_sec) if daemon.uptime_sec is not None else 'unavailable'),
-        ('daemon RAM', term.format_bytes(daemon.rss_bytes) + ' RSS' if daemon.rss_bytes is not None else 'unavailable'),
+        ('RAM', _memory_label(daemon, dot)),
     ])
     term.panel('Resources', hardware, stream=stream)
     disk = snapshot.resources.get('disk', {})
@@ -356,8 +381,9 @@ def render_status(snapshot, *, verbose=False, stream=None):
     term.panel('Installation', [
         ('state', _installation_state(snapshot).replace('·', dot)),
         ('last update', _last_outcome(snapshot, _LAST_UPDATE, never='none recorded', dot=dot)),
-        ('last backup', _last_outcome(snapshot, _LAST_BACKUP, dot=dot,
-                                      never=f'none yet {dot} daecore memory backup <path>')),
+        ('last checkpoint', _last_checkpoint(snapshot)),
+        ('last manual backup', _last_outcome(snapshot, _LAST_BACKUP, dot=dot,
+                                             never=f'none yet {dot} daecore memory backup <path>')),
         ('automatic sync', _sync_label(snapshot, corpus, dot)),
         *((('index rebuild', _rebuild_label(rebuild, dot)),) if isinstance(rebuild, dict) else ()),
         ('compute', compute),

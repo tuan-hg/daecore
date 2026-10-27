@@ -117,8 +117,21 @@ def test_external_index_census_includes_sidecars_shared_payloads_and_quarantine(
     assert 'measurement budget exhausted in Indexes' in resources.measure_resources((), index_family=index_file_family(index), max_entries=2)[0]['issues']
 
 
-def test_current_process_memory_and_recycled_pid_are_distinct():
-    assert resources.process_memory(os.getpid(), time.time()) > 0
+def test_process_memory_counts_the_workers_it_started_and_never_a_recycled_pid():
+    import subprocess
+    import sys
+
+    from daecore.subprocesses import no_window_kwargs
+
+    worker = subprocess.Popen([sys.executable, '-I', '-c', 'import time; time.sleep(60)'], **no_window_kwargs())
+    try:
+        memory = resources.process_memory(os.getpid(), time.time())
+        assert memory.daemon_bytes > 0
+        assert memory.workers >= 1 and memory.worker_bytes > 0
+        assert (memory.committed_bytes is not None) is (os.name == 'nt')
+    finally:
+        worker.kill()
+        worker.wait()
     assert resources.process_memory(os.getpid(), 1) is None
     assert resources.process_memory(None, None) is None
 

@@ -1011,6 +1011,8 @@ def observe_model_artifacts(budget):
             budget.note(f'{lease_path}: {exc}')
     for bundle in budget.children(models_home() / 'managed'):
         for path in budget.children(bundle):
+            if path.name.endswith('.stage.lock'):
+                continue  # preparation coordination, not a bundle
             budget.check()
             record = None
             error = None
