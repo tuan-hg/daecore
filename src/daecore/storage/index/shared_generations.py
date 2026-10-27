@@ -384,6 +384,11 @@ def collect_roots(catalog: SharedObjects, key: bytes, *, limit: int = _ROOT_WIND
     return RootCollection(retired, removed, checked, roots_removed, tuple(failures), tuple(deferred))
 
 
+def _rotation_start(count: int) -> int:
+    """The catalog a pass starts with; it advances every five minutes."""
+    return int(time.time() // 300) % count
+
+
 def collect_shared_storage(base: Path, *, seconds: float = 2.0):
     """Use the existing maintenance scheduler; never create another worker.
 
@@ -404,34 +409,43 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
 
     require_operation_authority(Authority.INDEX_GENERATION, Effect.DESTROY)
     deadline = time.monotonic() + seconds
-    for path in pointer.catalog_paths(base):
-        if time.monotonic() >= deadline:
+    catalogs = list(pointer.catalog_paths(base))
+    # Every catalog gets an equal share of the remaining time, and the first
+    # catalog rotates with each five-minute pass, so a slow catalog cannot
+    # starve the catalogs after it.
+    if catalogs:
+        start = _rotation_start(len(catalogs))
+        catalogs = catalogs[start:] + catalogs[:start]
+    for position, path in enumerate(catalogs):
+        now = time.monotonic()
+        if now >= deadline:
             yield WorkResult(path, 'deferred', 'shared retrieval cleanup will continue on the next maintenance pass')
             return
+        share = now + (deadline - now) / (len(catalogs) - position)
         before = removed = 0
         family = database_family_paths(path)
         try:
             before = logical_file_bytes(family)
-            key = key_for_open(logical_base=base, resolved_path=base, deadline=deadline)
+            key = key_for_open(logical_base=base, resolved_path=base, deadline=share)
             failures = {}
             deferrals = {}
-            if remove_empty_catalog(path, key, deadline=deadline):
+            if remove_empty_catalog(path, key, deadline=share):
                 yield WorkResult(path, 'removed', 'unused shared catalog removed', bytes_removed=before)
                 continue
             if file_probe.path_exists(path):
-                with (closing(open_encrypted_db(path, key, mode='recovery-ro', deadline=deadline)),
-                      SharedObjects(path, key, deadline=deadline) as catalog):
+                with (closing(open_encrypted_db(path, key, mode='recovery-ro', deadline=share)),
+                      SharedObjects(path, key, deadline=share) as catalog):
                     # Settle the previous round before creating another WAL
                     # batch; a short pass must not accumulate its own work
                     # beyond checkpoint admission and then defer forever.
-                    reclamation = catalog.reclaim_space(deadline=deadline)
+                    reclamation = catalog.reclaim_space(deadline=share)
                     # A pass releases one payload batch, then returns the
                     # writer slot. Reacquiring it for the entire time budget
                     # can starve foreground writers despite zero busy waiting.
                     for _ in range(_ROOT_WINDOW):
-                        if reclamation.status == 'deferred' or time.monotonic() >= deadline:
+                        if reclamation.status == 'deferred' or time.monotonic() >= share:
                             break
-                        reconciled = collect_roots(catalog, key, limit=1, deadline=deadline)
+                        reconciled = collect_roots(catalog, key, limit=1, deadline=share)
                         failures.update(reconciled.failures)
                         deferrals.update(reconciled.deferred)
                         removed += reconciled.references_removed
@@ -441,7 +455,7 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
                             break
             else:
                 reclamation = None
-            removed_catalog = remove_empty_catalog(path, key, deadline=deadline)
+            removed_catalog = remove_empty_catalog(path, key, deadline=share)
             released = max(0, before - logical_file_bytes(family))
             for failed_path, detail in failures.items():
                 yield WorkResult(failed_path, 'failed', f'shared retrieval cleanup retained damaged ownership: {detail}')
@@ -456,7 +470,7 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
                              'shared retrieval payloads remain protected by retained generations and active readers',
                              bytes_removed=released, entries_removed=removed)
         except Exception as exc:  # noqa: BLE001 - reported for bounded retry
-            deferred = time.monotonic() >= deadline or _collection_deferred(exc)
+            deferred = time.monotonic() >= share or _collection_deferred(exc)
             try:
                 released = max(0, before - logical_file_bytes(family))
             except OSError:

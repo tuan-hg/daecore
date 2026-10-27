@@ -658,3 +658,28 @@ def test_missing_catalog_still_allows_rebuild_metadata(generation):
     with closing(_open_serving_cache(path)) as conn:
         assert conn.payloads is None
         assert conn.execute('SELECT count(*) FROM chunks').fetchone()[0] == 2
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+@pytest.mark.parametrize('rotation', [0, 1, 2])
+def test_a_slow_catalog_cannot_starve_the_catalogs_after_it(tmp_path, monkeypatch, rotation):
+    from daecore.storage.index import pointer, shared_generations
+
+    catalogs = [tmp_path / f'index.db.objects-{letter * 32}.enc' for letter in 'abc']
+    served = []
+
+    def first_spends_its_whole_share(path, _key, *, deadline=None):
+        served.append(path)
+        if len(served) == 1:
+            time.sleep(max(0.0, deadline - time.monotonic()))
+        return True
+
+    monkeypatch.setattr(index_key, 'key_for_open', lambda **_: KEY)
+    monkeypatch.setattr(pointer, 'catalog_paths', lambda _base: iter(catalogs))
+    monkeypatch.setattr(shared_generations, '_rotation_start', lambda count: rotation % count)
+    monkeypatch.setattr(shared_generations, 'remove_empty_catalog', first_spends_its_whole_share)
+
+    outcomes = list(shared_generations.collect_shared_storage(tmp_path / 'index.db', seconds=0.3))
+
+    assert served == catalogs[rotation:] + catalogs[:rotation]
+    assert [outcome.status for outcome in outcomes] == ['removed'] * 3
