@@ -410,16 +410,19 @@ Run `daecore status -v` to inspect retained recovery artifacts, their declared
 versions, what was checked, and why cleanup is blocked. `status --json` includes
 the full bounded inventory; Doctor uses the same dated observations. A supported
 manifest is not proof that a checkpoint can restore today's installation. Unknown
-artifacts remain protected for review; incompatibility is disclosed and does not
-itself authorize deletion. Restore with
+artifacts remain protected for review. Restore with
 no argument offers only authenticated checkpoints with supported declarations;
 the restore preview still verifies the complete checkpoint before approval.
 
 Automatic history selects two recent checkpoints, one weekly anchor and one
 monthly anchor: at most four ordinary selected copies. Anchors use the earliest
-available capture in the latest capture's UTC week and month; a new period rotates
-them only once it has a new backup. A copy can serve more than one role, and an
-anchor can be younger than seven or thirty days. Explicit backups, active recovery
+durable capture this version can restore in the latest capture's UTC week and
+month; a new period rotates them only once it has a new backup. A copy can serve
+more than one role, and an anchor can be younger than seven or thirty days.
+After an update changes the storage format, older-format copies stop serving as
+anchors. They stay while they are among the two most recent, and the newest of
+them stays for seven days as the way back from a faulty conversion; restoring it
+needs the earlier Daecore version. Explicit backups, active recovery
 and reader pins, and unresolved artifacts can retain additional physical copies;
 four is not a peak disk-space limit. An unreadable historical artifact is
 preserved and disclosed without preventing a valid new backup. An unsafe backup

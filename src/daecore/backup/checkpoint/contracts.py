@@ -19,6 +19,8 @@ MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 MAX_ENVELOPE_BYTES = 4 * 1024 * 1024
 MANAGED_CHECKPOINT_DIRNAME = "checkpoints"
 MAX_MANAGED_CHECKPOINTS = 4
+# How long the newest capture this runtime cannot restore outlives a schema change.
+UNRESTORABLE_COPY_AGE = timedelta(days=7)
 MANAGED_MIN_INTERVAL = timedelta(hours=6)
 RECOVERY_PASS_AGE = timedelta(days=30)
 RECOVERY_GRACE_AGE = timedelta(days=37)
@@ -219,11 +221,17 @@ def retained_checkpoint_ids(
     *,
     now: datetime,
 ) -> set[str]:
-    """Select two recent captures and rotating UTC week/month anchors.
+    """Select two recent captures, rotating UTC week/month anchors, and one
+    way back across a storage schema change.
 
-    The earliest available capture in each period stays until a newer capture
-    reaches the next period. Roles may share a copy; idle time alone never
-    rotates anchors away from the latest available protection.
+    Anchors come only from durable captures this runtime can restore, so an
+    expiring or unrestorable copy never displaces periodic coverage. The
+    earliest such capture in each period stays until a newer capture reaches
+    the next period. Roles may share a copy; idle time alone never rotates
+    anchors away from the latest available protection. A capture this runtime
+    cannot restore stays while it is one of the two most recent; beyond that,
+    only the newest such capture stays, for a week, as the way back from a
+    faulty conversion. It is kept outside the anchor ring.
     """
     current = require_aware(now, field="retention now")
     eligible = sorted(
@@ -237,17 +245,25 @@ def retained_checkpoint_ids(
     )
     if not eligible:
         return set()
-    selected = list(eligible[:2])
+    ring = list(eligible[:2])
     captured = require_aware(eligible[0].created_at, field='latest checkpoint capture')
     day = captured.replace(hour=0, minute=0, second=0, microsecond=0)
+    durable = [item for item in reversed(eligible) if item.expires_at is None and item.declared_compatible]
     for start in (day - timedelta(days=day.weekday()), day.replace(day=1)):
-        selected.append(next(item for item in reversed(eligible) if item.created_at >= start))
-    return {item.checkpoint_id for item in selected[:MAX_MANAGED_CHECKPOINTS]}
+        anchor = next((item for item in durable if item.created_at >= start), None)
+        if anchor is not None:
+            ring.append(anchor)
+    kept = {item.checkpoint_id for item in ring[:MAX_MANAGED_CHECKPOINTS]}
+    unrestorable = next((item for item in eligible if not item.declared_compatible), None)
+    if unrestorable is not None and current - unrestorable.created_at < UNRESTORABLE_COPY_AGE:
+        kept.add(unrestorable.checkpoint_id)
+    return kept
 
 
 __all__ = [
     "CHECKPOINT_KIND",
     "CHECKPOINT_SCHEMA_VERSION",
+    "UNRESTORABLE_COPY_AGE",
     "MANAGED_CHECKPOINT_DIRNAME",
     "MANAGED_MIN_INTERVAL",
     "MANIFEST_DIGEST_NAME",

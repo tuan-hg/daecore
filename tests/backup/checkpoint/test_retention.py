@@ -149,6 +149,67 @@ def test_an_inventory_extension_cannot_rescue_an_excluded_checkpoint() -> None:
                     assert not excluded & retained_checkpoint_ids((*known, discovered), now=now)
 
 
+def _entry(name, created_at, *, expires_at=None, restorable=True):
+    import hashlib
+
+    from daecore.backup.checkpoint.contracts import CheckpointInventoryEntry
+
+    digest = hashlib.sha256(name.encode()).hexdigest()
+    return CheckpointInventoryEntry(name, None, created_at, digest, digest[::-1], expires_at, restorable)
+
+
+def test_expiring_copies_never_displace_durable_anchors() -> None:
+    from daecore.backup.checkpoint.contracts import retained_checkpoint_ids
+
+    now = datetime(2026, 8, 20, tzinfo=UTC)  # a Thursday
+    entries = (
+        _entry('cp-recent', now), _entry('cp-previous', now - timedelta(hours=6)),
+        _entry('cp-expiring-month', datetime(2026, 8, 1, tzinfo=UTC), expires_at=now + timedelta(days=3)),
+        _entry('cp-durable-month', datetime(2026, 8, 2, tzinfo=UTC)),
+        _entry('cp-expiring-week', datetime(2026, 8, 17, tzinfo=UTC), expires_at=now + timedelta(days=3)),
+        _entry('cp-durable-week', datetime(2026, 8, 18, tzinfo=UTC)),
+    )
+    assert retained_checkpoint_ids(entries, now=now) == {
+        'cp-recent', 'cp-previous', 'cp-durable-month', 'cp-durable-week'}
+
+
+def test_a_schema_change_keeps_one_unrestorable_copy_for_a_week() -> None:
+    from daecore.backup.checkpoint.contracts import UNRESTORABLE_COPY_AGE, retained_checkpoint_ids
+
+    now = datetime(2026, 10, 27, 14, tzinfo=UTC)  # a Tuesday, a day after the conversion
+    entries = (
+        _entry('cp-recent', now), _entry('cp-previous', now - timedelta(hours=6)),
+        _entry('cp-first-converted', datetime(2026, 10, 26, 4, tzinfo=UTC)),
+        _entry('cp-last-unconverted', datetime(2026, 10, 26, 1, tzinfo=UTC), restorable=False),
+        _entry('cp-old-anchor', datetime(2026, 10, 14, tzinfo=UTC), restorable=False),
+    )
+    assert retained_checkpoint_ids(entries, now=now) == {
+        'cp-recent', 'cp-previous', 'cp-first-converted', 'cp-last-unconverted'}
+    week_later = datetime(2026, 10, 26, 1, tzinfo=UTC) + UNRESTORABLE_COPY_AGE
+    assert retained_checkpoint_ids(entries, now=week_later) == {'cp-recent', 'cp-previous', 'cp-first-converted'}
+    # A copy that is one of the two most recent stays whatever its schema.
+    newest = (_entry('cp-unconverted-newest', now, restorable=False), *entries[1:])
+    assert 'cp-unconverted-newest' in retained_checkpoint_ids(newest, now=now + timedelta(days=30))
+
+
+def test_extension_with_expiring_and_unrestorable_copies_rescues_nothing() -> None:
+    from itertools import combinations
+
+    from daecore.backup.checkpoint.contracts import retained_checkpoint_ids
+
+    now = datetime(2026, 9, 16, tzinfo=UTC)
+    entries = tuple(
+        _entry(f'cp-{index}', now - timedelta(days=age), restorable=index % 3 != 1,
+               expires_at=now + timedelta(days=2) if index % 4 == 2 else None)
+        for index, age in enumerate((0, 1, 2, 3, 5, 6, 8, 9, 15, 31)))
+    for size in range(1, len(entries)):
+        for known in combinations(entries, size):
+            excluded = {item.checkpoint_id for item in known} - retained_checkpoint_ids(known, now=now)
+            for discovered in entries:
+                if discovered not in known:
+                    assert not excluded & retained_checkpoint_ids((*known, discovered), now=now)
+
+
 @pytest.mark.usefixtures('artifact_prune_authority')
 @pytest.mark.parametrize('evidence', ['active', 'unreadable', 'orphan'])
 def test_automatic_snapshots_share_retention_only_after_update_recovery_releases_them(tmp_path, evidence):
