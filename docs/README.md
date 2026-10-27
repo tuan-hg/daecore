@@ -31,6 +31,7 @@ capability discovery and the setup skill.
 - [Document formats and extraction limits](reference/document-formats.md)
 - [Environment variables](reference/environment.md)
 - [MCP tools](reference/mcp-tools.md)
+- [MCP reply contracts](reference/mcp-results.md)
 - [Approvals and unattended commands](reference/approvals.md)
 
 ## How it works and how to contribute

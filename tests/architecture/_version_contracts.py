@@ -694,6 +694,8 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
 
 
 NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
+    'src/daecore/agent_use/capabilities.py:RESULT_CONTRACTS_URI':
+        'discovery address; TOOL_CONTRACT_VERSION owns the public input/result revision',
     'src/daecore/memory/canonical/_revisions.py:_MAX_REVISION': 'per-record counter ceiling, not a format version',
     'src/daecore/server/tools/_arguments.py:MemoryRevision': 'input type for an opaque reviewed-state token',
     'src/daecore/server/tools/_arguments.py:ReplacementRevision': 'input type for an existing replacement token',

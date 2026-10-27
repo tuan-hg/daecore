@@ -56,9 +56,11 @@ still proceed with a notice. Review the suggestions as possible relationships,
 not an automatic correction decision. Conversely, remembering the exact text
 of a retired record does not revive it. Outside the retry window it is refused
 with `memory_retired`, naming the record, replacement and responsible correction
-where available. Inspect the replacement, undo a mistaken correction, or save
-a materially different statement; changing wording only to bypass the refusal
-does not resolve the conflict.
+where available. Inspect the replacement and decide whether to correct it or
+undo an accident. If no current replacement remains, exact wording can be
+deliberately adopted again through `remember.readopt`, with the reviewed
+`retirement_revision` and a new reason. Ordinary duplicate saving cannot do this;
+changing wording only to bypass the refusal does not resolve the conflict.
 
 ## Commit the record before publishing it
 
@@ -226,6 +228,15 @@ its own reason and date. Exact wording reuses A's content-derived ID and dated
 context while preserving the earlier decisions. Revert remains the separate
 operation for canceling an accident. If a revert was itself mistaken, make a
 new correction; there is no undo-of-undo operation.
+
+Reactivating A requires explicitly superseding or merging its still-current
+replacement. The engine will not silently withdraw B when an unrelated C is
+replaced with A. If no current replacement remains, deliberate `remember.readopt`
+records a new adoption instead. It preserves A's dated notes and citations,
+including support warnings; unchanged evidence can resolve again, but this does
+not verify the citing claim. Readoption is available through core/MCP `remember`,
+without additional CLI save flags. Correction and adoption reasons are trimmed,
+then refused if empty or longer than 256 characters.
 
 Use `annotate_memory` when the core claim still stands but needs an additional
 condition, qualification or warning. Notes leave the body and its classification,

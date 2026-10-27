@@ -51,6 +51,10 @@ The Runtime health family reads operational state; runtime changes remain with
 the operator. Being listed as callable does not bypass readiness, encryption or
 approval checks.
 
+Code consumers can follow `result_contracts.uri` to the versioned result catalog
+and fetch an individual tool's JSON Schema. The [reply contract guide](../reference/mcp-results.md)
+explains missing fields, adaptive detail, reviewed-state tokens and safe retries.
+
 Use the current tool list for argument names, required properties and allowed
 values; a required nullable property must still be sent. The
 [MCP reference](../reference/mcp-tools.md) records those contracts, and

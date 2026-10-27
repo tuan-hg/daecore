@@ -404,20 +404,22 @@ def test_memory_resource_and_health_observation_do_not_initialize_a_store(tmp_pa
     assert not (tmp_path / '.daecore').exists()
 
 
-def test_preparing_memory_starts_the_labeler_and_shutdown_stops_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize('installed', [False, True])
+def test_preparing_memory_starts_only_an_installed_labeler_and_shutdown_stops_it(tmp_path, monkeypatch, installed):
     from daecore.memory.projection_outbox import OutboxDrainer
-    from tests._helpers.classification import use_classifier
+    from tests._helpers.classification import FakeClassifier, use_classifier
 
-    # Without a classifier the labeler idles; nothing here loads a model.
-    use_classifier(monkeypatch, None)
+    # Stage only a deterministic classifier; neither branch loads a model.
+    use_classifier(monkeypatch, FakeClassifier() if installed else None)
     monkeypatch.setattr(OutboxDrainer, 'start', lambda _self: None)
     serving = ServingContext(_config(tmp_path))
     try:
         serving.memory_store(prepare=True)
         labelers = [thread for thread in threading.enumerate() if thread.name == 'daecore-facet-labeler']
-        assert len(labelers) == 1 and labelers[0].is_alive()
+        assert len(labelers) == int(installed)
+        assert all(thread.is_alive() for thread in labelers)
         serving.memory_store(prepare=True)
         assert [thread for thread in threading.enumerate() if thread.name == 'daecore-facet-labeler'] == labelers
     finally:
         serving.close()
-    assert not labelers[0].is_alive()
+    assert all(not thread.is_alive() for thread in labelers)

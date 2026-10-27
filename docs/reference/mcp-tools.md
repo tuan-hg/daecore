@@ -6,6 +6,8 @@ Each entry preserves the description and complete input schema served in the too
 
 This reference shows the classifier-installed surface. Without the optional classifier, tools omit focus, facet filters and groupings, score sections and classifier fields. Read the connected server's tool list for its current schema.
 
+See [reply contracts](mcp-results.md) for result discovery, omission rules, reviewed-state tokens and recovery.
+
 **Tools:** [`annotate_memory`](#annotate_memory) · [`browse`](#browse) · [`explore_link`](#explore_link) · [`fetch_stats`](#fetch_stats) · [`health`](#health) · [`inspect`](#inspect) · [`merge_memories`](#merge_memories) · [`recall`](#recall) · [`recent_context`](#recent_context) · [`remember`](#remember) · [`revert_correction`](#revert_correction) · [`supersede_memory`](#supersede_memory) · [`update_citations`](#update_citations)
 
 ## `annotate_memory`

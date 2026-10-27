@@ -36,6 +36,7 @@ an old file to make its stamp match, or delete it to bypass a refusal.
 
 | Boundary | Token and source owner | Change rule |
 |---|---|---|
+| Public MCP inputs and replies | `TOOL_CONTRACT_VERSION` in [agent_use/capabilities.py](../../src/daecore/agent_use/capabilities.py) | One revision covers the family; discovery serves the current feature profile and generated public schemas. Breaking input/output meaning requires a new revision. Optional additions require consumers that tolerate them or refresh the schema by digest. Generated JSON exports are not tracked. |
 | `status --json` | `STATUS_SCHEMA_VERSION` in [status/snapshot.py](../../src/daecore/status/snapshot.py) | Update the result contract and its consumer tests. |
 | `sources --json` | `SOURCES_SCHEMA_VERSION` in [status/sources.py](../../src/daecore/status/sources.py) | Update the result contract and its consumer tests. |
 | `search --json` | `SEARCH_JSON_SCHEMA_VERSION` in [cli/commands/retrieval/search.py](../../src/daecore/cli/commands/retrieval/search.py) | Update with the retrieval response it carries; it shows that response's times in local time, so it does not share the daemon protocol's version. |

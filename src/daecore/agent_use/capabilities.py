@@ -31,6 +31,7 @@ MAX_CAPABILITY_RESOURCE_BYTES = 32_768
 CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION = 2
 CAPABILITY_RESOURCE_SCHEMA_VERSION = 2
 TOOL_CONTRACT_VERSION = 6
+RESULT_CONTRACTS_URI = 'daecore://contracts'
 
 
 class _CapabilityDeclaration(Protocol):
@@ -163,6 +164,7 @@ class AdoptionSnapshot:
         return {
             "schema_version": self.schema_version,
             "tool_contract_version": self.tool_contract_version,
+            "result_contracts": {"uri": RESULT_CONTRACTS_URI},
             "catalog_digest": self.catalog_digest,
             "assurance_catalog_digest": self.assurance_catalog_digest,
             "operation_registry_generation": self.operation_registry_generation,

@@ -364,6 +364,19 @@ history. Imported agent memories become ordinary saved memories on the new
 installation, with references converted consistently rather than copying the
 old machine's source grants and watchers.
 
+The authenticated transfer also carries completed permanent-forget and accidental
+undo decisions, including retained older forget markers. The receiving device
+must keep those saved instances absent when it later receives an old copy.
+This is not continuous synchronization. An intentional later save of identical
+wording remains a separate instance. Agreeing cancellations from two devices
+retain both audit facts; contradictory restoration instructions refuse instead
+of choosing a winner by the devices' clocks.
+
+Repeat-save and adoption events travel as authored history, without transferring
+usage or attention credit. Their history can show later intentional work that
+must prevent accidental undo. Older undo records are not automatically deleted
+on upgrade; cleanup first needs the current dependency checks.
+
 The [transfer receiver](https://github.com/tuan-hg/daecore/blob/main/src/daecore/transfer/receiver.py)
 binds the request, certificate and manifest, checks bounded frames and payloads,
 and stages received data encrypted. Resource limits and insufficient disk space
@@ -379,9 +392,16 @@ rechecks destination emptiness and validates the staged members inside offline
 maintenance. It retains rollback material, applies destination erasure rules,
 publishes records, rebuilds the index, and asks a fresh process to verify the
 expected identities. Only then does it seal the publication receipt. Failure
-before that point rolls back; failed rollback leaves recovery work. A failure
+before accepting new exclusion decisions can roll back; failed rollback leaves
+recovery work. Once new forget or cancellation decisions are accepted, recovery
+must finish forward and preserve them. It cannot restore an old copy that undoes
+the accepted deletion. A failure
 reopening maintenance after publication is reported without pretending that no
 records were committed.
+
+Restore and transfer check saved dependencies against a captured source snapshot
+and publish that same snapshot. A source edit during the operation is picked up
+by the next normal refresh; it cannot change the evidence after the safety check.
 
 The encrypted request binds its typed receipt to the exact maintenance operation
 and journal. The retired maintenance manifest proves that verification and

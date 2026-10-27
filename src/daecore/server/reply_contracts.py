@@ -24,6 +24,39 @@ EVIDENCE_FIELDS = {'recall': ('items', 'pending'), 'recent_context': ('items',),
 # Only lists whose absence means empty are omitted. Write-list omission remains
 # derived from the operation registry, including saved outcomes from older calls.
 EMPTY_READ_LISTS = {tool: ('items', 'notices') for tool in ('recall', 'recent_context', 'explore_link', 'browse')}
+# Only these structural fields belong to the optional classifier. The same
+# paths govern rendering and public schemas; opaque retained data is untouched.
+_CLASSIFIED_ITEMS = tuple((field, '[]', name) for field in ('items', 'pending')
+                          for name in ('roles', 'focus_strength', 'classification'))
+CLASSIFIER_ONLY_PATHS = {
+    tool: (*_CLASSIFIED_ITEMS, ('record_facts', '[]', 'classification'))
+    for tool in ('recall', 'recent_context', 'browse')
+} | {
+    'inspect': (('roles',), ('scores',), ('classification',)),
+    'fetch_stats': (('classification',), ('facets',)),
+    'health': (('models', 'classifier'),),
+}
+CLASSIFIER_ONLY_SECTIONS = frozenset({'classification', 'facets', 'scores'})
+
+
+def omit_fields(value, paths):
+    """Copy only the named structural paths, leaving opaque values alone."""
+    def remove(node, path):
+        head, *tail = path
+        if head == '[]':
+            return [remove(item, tail) for item in node] if isinstance(node, list) else node
+        if not isinstance(node, dict) or head not in node:
+            return node
+        copied = dict(node)
+        if tail:
+            copied[head] = remove(node[head], tail)
+        else:
+            copied.pop(head)
+        return copied
+
+    for path in paths:
+        value = remove(value, path)
+    return value
 
 MemorySection = Literal['events', 'delivered_queries', 'scores', 'lineage', 'lifecycle', 'hashes', 'bodies', 'provenance']
 PassageSection = Literal['context', 'hashes', 'occurrence', 'scores']

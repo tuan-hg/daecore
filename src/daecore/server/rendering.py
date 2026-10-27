@@ -14,10 +14,13 @@ from typing import Any
 
 from daecore.agent_use.features import AgentFeatures, current_features
 from daecore.server.reply_contracts import (
+    CLASSIFIER_ONLY_PATHS,
+    CLASSIFIER_ONLY_SECTIONS,
     EMPTY_READ_LISTS,
     EVIDENCE_FIELDS,
     FAILURE_DETAIL_FIELDS,
     INTERNAL_FIELDS,
+    omit_fields,
 )
 
 # One evidence boundary for every reply that returns stored text, at most 100
@@ -248,26 +251,11 @@ def _selected_features(body: dict, tool: str, view: ReplyView) -> dict:
     """Omit classifier presentation at known contract paths, never inside user data."""
     if view.features is None or view.features.classifier_installed:
         return body
-    shown = dict(body)
-    if tool in {'recall', 'recent_context', 'browse'}:
-        for key in ('items', 'pending'):
-            if key in shown:
-                shown[key] = [{name: value for name, value in row.items()
-                               if name not in {'roles', 'focus_strength', 'classification'}} for row in shown[key]]
-        if 'record_facts' in shown:
-            shown['record_facts'] = [{name: value for name, value in row.items() if name != 'classification'}
-                                     for row in shown['record_facts']]
-            shown['record_facts'] = [row for row in shown['record_facts'] if set(row) != {'id'}]
-    if tool == 'inspect':
-        for key in ('roles', 'scores', 'classification'):
-            shown.pop(key, None)
-    if tool == 'fetch_stats':
-        for key in ('classification', 'facets'):
-            shown.pop(key, None)
-    if tool == 'health' and 'models' in shown:
-        shown['models'] = {key: value for key, value in shown['models'].items() if key != 'classifier'}
+    shown = omit_fields(dict(body), CLASSIFIER_ONLY_PATHS.get(tool, ()))
+    if tool in {'recall', 'recent_context', 'browse'} and 'record_facts' in shown:
+        shown['record_facts'] = [row for row in shown['record_facts'] if set(row) != {'id'}]
     if isinstance(shown.get('more'), list):
-        shown['more'] = [key for key in shown['more'] if key not in {'classification', 'facets', 'scores'}]
+        shown['more'] = [key for key in shown['more'] if key not in CLASSIFIER_ONLY_SECTIONS]
         if not shown['more']:
             shown.pop('more')
     if 'notices' in shown:

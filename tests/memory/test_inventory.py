@@ -82,7 +82,7 @@ def test_inventory_deadline_refuses_instead_of_returning_partial_counts(tmp_path
     with closing(SqlcipherBackend(tmp_path / 'store', TEST_KEY)) as writer:
         commit_test_records(writer, [make_record(f'memory {n}') for n in range(100)])
         with closing(SqlcipherBackend(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
-            with pytest.raises(TimeoutError, match='read deadline expired'):
+            with pytest.raises(TimeoutError, match='encrypted database deadline expired'):
                 reader.inventory_counts(consent={}, now=utc_now(), timeout_seconds=0)
             assert reader.inventory_counts(consent={}, now=utc_now())['usable'] == 100
 

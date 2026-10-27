@@ -13,6 +13,24 @@ sys.path.insert(0, str(ROOT / 'src'))
 PAGE = ROOT / 'docs' / 'reference' / 'mcp-tools.md'
 
 
+def render_results() -> str:
+    from daecore.agent_use.capabilities import TOOL_CONTRACT_VERSION
+    from daecore.agent_use.features import AgentFeatures
+    from daecore.server.application import create_application
+    from daecore.server.result_catalog import result_catalog
+
+    profiles = {}
+    for installed in (False, True):
+        features = AgentFeatures(classifier_installed=installed)
+        app = create_application(features)
+        catalog = result_catalog({tool.name: tool.fn for tool in app._tool_manager.list_tools()}, features,
+                                 include_schemas=True)
+        catalog.pop('tool_contract_version')
+        profiles[catalog['profile']] = catalog
+    return json.dumps({'tool_contract_version': TOOL_CONTRACT_VERSION, 'profiles': profiles},
+                      ensure_ascii=False, indent=2, sort_keys=True) + '\n'
+
+
 def registered_tools():
     from daecore.agent_use.features import AgentFeatures
     from daecore.server.application import create_application
@@ -33,6 +51,8 @@ def render(tools=None) -> str:
         'This reference shows the classifier-installed surface. Without the optional classifier, '
         'tools omit focus, facet filters and groupings, score sections and classifier fields. '
         'Read the connected server\'s tool list for its current schema.', '',
+        'See [reply contracts](mcp-results.md) for result discovery, omission rules, '
+        'reviewed-state tokens and recovery.', '',
         '**Tools:** ' + ' · '.join(f'[`{tool.name}`](#{tool.name})' for tool in tools), '',
     ]
     for tool in tools:
@@ -52,16 +72,21 @@ def render(tools=None) -> str:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='Refuse a stale page without writing it.')
+    parser.add_argument('--results', action='store_true', help='Generate the public result schemas for both feature profiles.')
+    parser.add_argument('--output', type=Path, help='Destination for a result-schema export; generated JSON is not tracked.')
     args = parser.parse_args(argv)
-    content = render()
+    if args.results != (args.output is not None):
+        parser.error('--results and --output must be supplied together')
+    content, target = (render_results(), args.output) if args.results else (render(), PAGE)
     if args.check:
-        if not PAGE.exists() or PAGE.read_text(encoding='utf-8') != content:
-            print('docs/reference/mcp-tools.md is stale; run python scripts/gen_mcp_doc.py',
+        if not target.exists() or target.read_text(encoding='utf-8') != content:
+            print(f'{target.name} is stale; regenerate it with scripts/gen_mcp_doc.py'
+                  + (' --results --output <path>' if args.results else ''),
                   file=sys.stderr)
             return 1
     else:
-        PAGE.parent.mkdir(parents=True, exist_ok=True)
-        PAGE.write_bytes(content.encode('utf-8'))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content.encode('utf-8'))
     return 0
 
 

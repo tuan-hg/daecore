@@ -376,6 +376,29 @@ def create_application(features: AgentFeatures) -> _DaemonServer:
 
         return resource_capabilities(features, registered_mcp_tools=registered_mcp_tool_names(mcp))
 
+    from daecore.agent_use.capabilities import RESULT_CONTRACTS_URI
+
+    @mcp.resource(RESULT_CONTRACTS_URI, name='resource_result_contracts')
+    def resource_result_contracts() -> str:
+        """Revision and per-tool links for the JSON replies this application serves."""
+        from daecore.server.result_catalog import result_catalog
+
+        functions = {tool.name: tool.fn for tool in mcp._tool_manager.list_tools()}
+        return _resource_json(result_catalog(functions, features), compact=True)
+
+    @mcp.resource(RESULT_CONTRACTS_URI + '/{tool}', name='resource_tool_result_contract')
+    def resource_tool_result_contract(tool: str) -> str:
+        """The public success, refusal and error schemas for one tool."""
+        from typing import get_type_hints
+
+        from daecore.server.result_catalog import public_result_schema
+
+        functions = {entry.name: entry.fn for entry in mcp._tool_manager.list_tools()}
+        if tool not in functions:
+            raise ValueError('unknown tool result contract')
+        schema = public_result_schema(tool, get_type_hints(functions[tool], include_extras=True)['return'], features)
+        return _resource_json(schema, compact=True)
+
     for uri, function in (
         ('daecore://sources', resource_sources),
         ('daecore://index/stats', resource_index_stats),

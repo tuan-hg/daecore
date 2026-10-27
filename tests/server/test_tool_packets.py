@@ -83,6 +83,13 @@ def _checked(fn, result, *, tool: str) -> dict:
     assert ENVELOPE <= set(packet)
     assert result.content[0].text == reply_body(packet, view)
     body = json.loads(result.content[0].text)
+    from jsonschema import Draft202012Validator
+
+    from daecore.agent_use.features import INSTALLED_FEATURES
+    from daecore.server.result_catalog import public_result_schema
+
+    Draft202012Validator(public_result_schema(tool, get_type_hints(fn)['return'],
+                                              view.features or INSTALLED_FEATURES)).validate(body)
     assert not {'tool', 'ok'} & body.keys()
     assert result.is_error is (not packet['ok'])
     if packet['ok']:
@@ -718,6 +725,9 @@ def test_inspection_renders_exact_bodies_once_and_publishes_their_anchors(harnes
     if field == 'occurrence':
         payload['source_note'] = 'An indexed snapshot; use host tools to check the actual source.'
         payload[field].update(source_path='docs/two  spaces.md', workspace_root='C:/work/one')
+    else:
+        payload[field].update(memory_revision='mrv1_' + 'a' * 64, created_at='2026-01-01T00:00:00Z')
+        payload['read_facts'] = {'current': True}
     payload[field]['title'] = related
     payload[field]['metadata'] = {'id': related, related: sibling}
     payload['context']['source_path'] = related

@@ -1,0 +1,139 @@
+# MCP reply contracts
+
+Daecore returns one compact JSON object in `content[0].text`. Agents can read it
+directly, and code can parse the same result. The tool name comes from the call;
+the reply does not repeat it or duplicate its body in `structuredContent`.
+Use the [tool reference](mcp-tools.md) for inputs.
+
+## Discover the current contract
+
+Read `daecore://capabilities` for `tool_contract_version` and the
+`result_contracts.uri` resource. That resource lists the current feature profile,
+a digest of its result definitions, and one schema resource per tool, such as
+`daecore://contracts/inspect`. Fetch only the definitions your code needs.
+From a source checkout, export both profiles with
+`python scripts/gen_mcp_doc.py --results --output C:/tmp/mcp-results.json`.
+Generated JSON exports stay outside Git. The schemas describe public success,
+refusal and error replies, rather than the richer
+internal packets used by the implementation. The ordinary MCP result channel
+remains unchanged.
+
+Code consumers should check `tool_contract_version` before acting. Refuse an
+unsupported revision explicitly; do not guess field meanings or strip unfamiliar
+write arguments and retry. Cache definitions by their digest and profile. Treat
+new optional fields as additive only if your consumer ignores unknown fields or
+refreshes its schema. Removing a field, changing its type or meaning, narrowing
+accepted inputs, or expanding a closed enum requires a new contract revision.
+This is separate from the MCP protocol version, stored-memory format and CLI
+JSON versions.
+
+Without the optional classifier, its inputs, labels and score sections disappear
+together. A missing classifier field is not a negative classification. Resource
+discovery and the tool list describe the same application configuration.
+
+## Read the result before choosing another action
+
+Every reply has `outcome` and `duration_ms`, the server's processing time in
+milliseconds. A refusal or error has one `error` object containing `code`,
+`message`, `retryable` and `by`; `action` explains the next step where available.
+`by` distinguishes an agent action from an operator repair. A committed write
+with unavailable search publication still reports its saved outcome and a notice.
+An interrupted operation can instead report that recovery must finish; do not
+infer rollback from a timeout or missing response.
+
+Empty result lists may be omitted where absence means empty. Counts remain with
+their data. An unavailable or incomplete check is different from an empty result
+and is disclosed through its state or notice. In particular, a missing support
+warning does not certify evidence as current when some citation checks failed.
+Source passages are indexed snapshots, not live file reads.
+
+Required correction, support and origin facts remain visible. When a reply has
+space, it can add whole notes, compact correction context, origin labels, selected
+browse text or nearby source context. Recall preserves its established allocation
+for evidence and note previews before admitting extras. Explicitly requested
+sections keep priority. Automatic additions do not change ranking, selected IDs,
+saved text or edit tokens.
+
+`more` lists available sections that were omitted; it is not a set of object-key
+counts. Follow it with the tool's `include` parameter. `include: []` makes no
+explicit expansion request, but still permits useful automatic detail. Hashes,
+raw scores, delivery logs and old memory bodies require an explicit request,
+even in a small reply. A known empty source neighborhood adds no context block;
+a failed lookup is reported as unknown.
+
+## Follow corrections without treating old wording as current
+
+| Situation | What the reply means |
+|---|---|
+| A was replaced by B, then B by C | A's immediate `replaced_by` and resolved `current_id` are different facts. Follow the reported history route for intermediate decisions. |
+| Several inputs were merged | Each relationship belongs to its correction event. A merge is not presented as one linear chain. |
+| A was withdrawn without a replacement | A remains inspectable history but has no current replacement. |
+| The visible history is bounded or incomplete | Counts, `complete`, the resolution state and continuation distinguish what was shown from what is known. No intermediate record is mislabeled as the current conclusion. |
+| An accidental correction was canceled | Its detour disappears from effective lineage. A replacement created by that correction is deleted and cannot be inspected; minimal cancellation audit remains. |
+
+Ordinary recall and graph walks exclude superseded or withdrawn bodies. Explicit
+history requests can return retained old bodies with their state. An old ID in a
+citation or a correction notice does not make its wording current. Citations are
+not silently redirected to a replacement. Correction-reason evidence belongs to
+its event; body and note citation repair handles identify different owners.
+
+Workspace names describe origin, not restrictions on shared memory or proof
+that two sources independently verified a claim. Diagnostic hashes describe
+identity, not factual reliability.
+
+## Copy reviewed-state tokens exactly
+
+`mem_` identifies content. `memory_revision` identifies the saved instance and
+the editable state the agent reviewed. Notes, citations and corrections can
+change that state while leaving the body and `mem_` ID unchanged. Reads do not
+invalidate it. Deleting an instance and deliberately saving the same wording
+again produces a new reviewed state despite reusing the content ID.
+
+For example, inspect A, review its wording and copy its `memory_revision` into a
+`supersede_memory` call. If another agent adds a note before the write, the token
+no longer matches and the correction refuses without applying it. Read A again,
+consider the note, then decide whether the correction still makes sense. A merge
+needs one token per target; an existing replacement needs its own token too.
+Citation and annotation revisions additionally identify the particular part
+being edited. Never shorten, manufacture or automatically refresh these tokens
+without reviewing the changed evidence.
+
+## Distinguish a new decision from undo
+
+A real A → B → A decision uses a new supersede or merge with a new reason and
+date. Exact A wording reuses its content ID and retained notes/citations, without
+pretending they were freshly verified. Include the still-current replacement
+among the correction's targets. If no current replacement remains, inspect the
+withdrawal and use exact `remember` wording with explicit `readopt`, its
+`retirement_revision` and a new reason. Ordinary duplicate saves cannot revive it.
+
+`revert_correction` only cancels an accidental supersede or merge. It takes the
+correction ID, not a memory ID or explanation. It refuses if deleting the newly
+created replacement would break saved links/citations or discard later authored
+work, or if required dependency checks cannot finish. Merely reading the
+replacement does not block undo. Reused records are preserved and return to their
+prior state. A mistaken revert needs a new correction; revert does not undo itself.
+See [memory behavior](../architecture/memory.md#correct-the-claim-that-is-already-saved).
+
+## Recover a lost response or continue a read
+
+Within the replay window, retry the identical mutation arguments. A committed
+retry does not apply the change again. `retry.replayed` and
+`retry.result_availability` distinguish the recorded result from current state;
+old receipt tokens are not newly verified tokens. After the window, inspect
+current state before deciding on another write. An unsupported old argument,
+including a removed revert reason, is refused rather than silently rewritten.
+
+Pass a continuation back with the same reference and requested sections.
+Changed state, access or incompatible continuation data requires a fresh read.
+Do not concatenate pages from different observations or substitute a new
+same-looking memory. Documents page by exact character offset; retained memory
+bodies currently remain whole, including an oversized historical body alone.
+That whole-body behavior still needs qualification through each installed host.
+Server byte checks do not prove what a host delivers to its model.
+
+Cancellation and permanent-forget decisions survive supported restore and device
+transfer, while preserving their different rules. They cancel saved instances,
+not all future statements with identical wording. Recovery publishes the exact
+source snapshot it checked, then ordinary refresh can observe later edits.
+See [storage and recovery](../architecture/storage.md).

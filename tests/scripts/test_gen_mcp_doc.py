@@ -125,3 +125,30 @@ assert not any(name in sys.modules for name in ('torch', 'onnxruntime', 'sentenc
         capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_result_export_is_explicit_and_matches_the_registered_profiles(tmp_path):
+    from daecore.agent_use.capabilities import TOOL_CONTRACT_VERSION
+    from daecore.agent_use.features import AgentFeatures
+    from daecore.server.application import create_application
+    from daecore.server.result_catalog import result_catalog
+
+    generator = _load_generator()
+    with pytest.raises(SystemExit) as error:
+        generator.main(['--results'])
+    assert error.value.code == 2
+    target = tmp_path / 'results.json'
+    assert generator.main(['--results', '--output', str(target)]) == 0
+    assert generator.main(['--results', '--output', str(target), '--check']) == 0
+    exported = json.loads(target.read_text(encoding='utf-8'))
+    assert exported['tool_contract_version'] == TOOL_CONTRACT_VERSION
+    for installed in (False, True):
+        features = AgentFeatures(classifier_installed=installed)
+        app = create_application(features)
+        expected = result_catalog({tool.name: tool.fn for tool in app._tool_manager.list_tools()}, features,
+                                  include_schemas=True)
+        expected.pop('tool_contract_version')
+        assert exported['profiles'][expected['profile']] == expected
+    target.write_text('{}', encoding='utf-8')
+    assert generator.main(['--results', '--output', str(target), '--check']) == 1
+    assert target.read_text(encoding='utf-8') == '{}'
