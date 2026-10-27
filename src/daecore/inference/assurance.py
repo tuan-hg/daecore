@@ -37,9 +37,9 @@ def _health(
         capability_id=capability.capability_id,
         owner=capability.owner,
         public_name=(
-            "Model inference"
+            "Model test run"
             if health_id == "models.inference.health"
-            else "Hardware acceleration"
+            else "Hardware setup"
         ),
         area=AssuranceArea.MODELS_ACCELERATION,
         provider_id=provider_id,

@@ -27,15 +27,15 @@ class ApplicabilityPolicy(str, Enum):
 
 
 class AssuranceArea(str, Enum):
-    RUNTIME_CONFIGURATION = "Runtime & configuration"
-    MODELS_ACCELERATION = "Models & acceleration"
+    RUNTIME_CONFIGURATION = "Installation & settings"
+    MODELS_ACCELERATION = "Models & hardware"
     STORAGE_ENCRYPTION = "Storage & encryption"
-    MEMORY_LIFECYCLE = "Memory lifecycle"
-    INDEX_RETRIEVAL = "Index & retrieval"
+    MEMORY_LIFECYCLE = "Memory store"
+    INDEX_RETRIEVAL = "Search index"
     BACKGROUND_SERVICES = "Background services"
-    MONITORING_REPAIR = "Monitoring & repair"
-    HOST_INTEGRATIONS = "Host integrations"
-    RECOVERY = "Recovery"
+    MONITORING_REPAIR = "Self-checks"
+    HOST_INTEGRATIONS = "Agent apps"
+    RECOVERY = "Backups & recovery"
 
 
 class StandardEvidencePolicy(str, Enum):

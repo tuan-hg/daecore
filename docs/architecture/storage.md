@@ -95,7 +95,7 @@ database will shrink while idle. Neither condition grants deletion authority.
 
 Background observations record page size/count, reusable free pages, vacuum mode
 and separate main/WAL/SHM file sizes through the existing resource cache. Status
-and Doctor only read that saved evidence. Internal reusable bytes are not disk
+only reads that saved evidence. Internal reusable bytes are not disk
 space returned to the volume. Observation opens no immutable checkpoints and
 performs no checkpoint, schema conversion or compaction. Saved-memory, assurance
 and erasure databases retain their free pages for reuse; automatic upkeep does
@@ -214,8 +214,8 @@ review rather than being retroactively declared unused.
 
 Structural completeness is separate from fallback eligibility. Ordinary
 fallback requires a recorded verified activation; a newer staged or failed
-candidate cannot win because of its directory timestamp. Status and Doctor
-disclose retained environments whose process ownership cannot be established.
+candidate cannot win because of its directory timestamp. Status discloses
+retained environments whose process ownership cannot be established.
 
 ## Serving models and optional download copies
 
@@ -445,7 +445,7 @@ to reopen partially replaced data.
 Temporary operation files use [leased work areas](https://github.com/tuan-hg/daecore/blob/main/src/daecore/work.py).
 The operation decides when a retained dependency ends; the collector performs
 bounded, restartable removal only within the owned area. It does not infer that
-recovery evidence expired because its process disappeared. Use `daecore status`
-and `daecore doctor` to distinguish active work, retained recovery evidence and
-failed verification. Their reports guide the next supported action; they are
-not permission to remove files named in an error.
+recovery evidence expired because its process disappeared. Use `daecore status -v`
+to distinguish active work, retained recovery evidence and failed verification.
+Its report guides the next supported action; it is not permission to remove
+files named in an error.

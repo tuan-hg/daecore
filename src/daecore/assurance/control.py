@@ -53,7 +53,7 @@ def assurance_declarations() -> FeatureDeclarations:
         health_id="monitoring.repair.health",
         capability_id=_CAPABILITY_ID,
         owner=capability.owner,
-        public_name="Monitoring and repair integrity",
+        public_name="Self-checks",
         area=AssuranceArea.MONITORING_REPAIR,
         provider_id=_PROVIDER_ID,
         standard_evidence=StandardEvidencePolicy.PERSISTED,

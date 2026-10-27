@@ -160,9 +160,6 @@ def run_doctor(
     started_monotonic = time.monotonic()
     started_at = datetime.now(UTC)
     home = resolve_assurance_home(home_dir, config_override)
-    from daecore.resources import read_resources
-
-    resources = read_resources(home)
     catalog = build_builtin_catalog()
     runtime_context = load_assurance_runtime_context(config_override)
     config = runtime_context.config
@@ -172,12 +169,12 @@ def run_doctor(
     with ExitStack() as lifetime:
         scan_lease = acquire_held_lock(lifecycle_state_dir() / "doctor-deep.lock")
         if scan_lease is None:
-            return replace(_unsealed_result(
+            return _unsealed_result(
                 catalog, home=home, reason_code="doctor_scan_busy", owner="Doctor campaign",
                 action="Wait for the active Doctor campaign to finish.",
                 completeness=ScanCompleteness.INTERRUPTED, started_at=started_at,
                 started_monotonic=started_monotonic,
-            ), resources=resources)
+            )
         lifetime.callback(scan_lease.release)
         authority = None
         master = None
@@ -232,11 +229,7 @@ def run_doctor(
             unavailable=provider_set.unavailable, blocker=blocker,
         )
         result = runner.run(progress_factory=progress_factory)
-        from daecore.assurance_runtime.upkeep import inspect_citation_upkeep
-
-        citations = inspect_citation_upkeep(home, Path(getattr(config, 'index_path', home / 'index.db')), key)
-        return replace(result, citations=citations, resources=resources,
-                       duration_ms=max(0, round((time.monotonic() - started_monotonic) * 1000)))
+        return replace(result, duration_ms=max(0, round((time.monotonic() - started_monotonic) * 1000)))
 
 
 __all__ = ["run_doctor"]

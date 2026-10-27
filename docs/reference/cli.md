@@ -191,12 +191,12 @@ Show connected sources and stored file decisions
 
 ## `daecore doctor`
 
-Check installation, workspace and memory health
+Check that Daecore works: settings, models, storage, search, agent apps and backups
 
 | Argument | Meaning |
 |---|---|
 | `-h, --help` | Show help |
-| `-v, --verbose` | Show every check and its evidence |
+| `-v, --verbose` | Show every check and when it ran |
 | `--json` | Emit a versioned JSON result |
 
 ```bash

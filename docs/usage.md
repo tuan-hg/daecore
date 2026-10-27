@@ -109,10 +109,10 @@ Save replies summarize outgoing links; correction replies list current
 referrers, with an inspection route for more. These summaries follow the write
 and cannot undo it; an unavailable summary is reported separately.
 
-`health` and `daecore doctor` count visible current citations whose support is
-changed, gone or probably moved. Pending evaluation is separate. Doctor shows
-this as passive upkeep alongside its operational checks; it does not change
-the sealed verdict. These counts describe indexed support, not verified truth.
+`health` and `daecore memory health` count visible current citations whose
+support is changed, gone or probably moved. Pending evaluation is separate.
+`daecore memory health` also lists the flagged memories for an agent to
+recheck. These counts describe indexed support, not verified truth.
 
 `recent_context` is for a task that needs recent changes, not a session-start
 routine. A memory retired without replacement appears as `retired` with its

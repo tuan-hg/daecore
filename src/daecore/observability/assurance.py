@@ -35,7 +35,7 @@ def assurance_declarations() -> FeatureDeclarations:
         health_id="observability.event-schema.health",
         capability_id=_CAPABILITY_ID,
         owner=capability.owner,
-        public_name="Event integrity",
+        public_name="Event log",
         area=AssuranceArea.MONITORING_REPAIR,
         provider_id=_PROVIDER_ID,
         standard_evidence=StandardEvidencePolicy.PERSISTED,

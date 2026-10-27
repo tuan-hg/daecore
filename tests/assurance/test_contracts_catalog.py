@@ -188,15 +188,15 @@ def test_assurance_areas_are_closed_and_stably_ordered() -> None:
     c = _contracts()
 
     assert tuple(area.value for area in c["AssuranceArea"]) == (
-        "Runtime & configuration",
-        "Models & acceleration",
+        "Installation & settings",
+        "Models & hardware",
         "Storage & encryption",
-        "Memory lifecycle",
-        "Index & retrieval",
+        "Memory store",
+        "Search index",
         "Background services",
-        "Monitoring & repair",
-        "Host integrations",
-        "Recovery",
+        "Self-checks",
+        "Agent apps",
+        "Backups & recovery",
     )
 
 

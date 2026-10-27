@@ -38,7 +38,7 @@ def assurance_declarations() -> FeatureDeclarations:
         health_id="host.integrations.health",
         capability_id=_CAPABILITY_ID,
         owner=capability.owner,
-        public_name="Host integration",
+        public_name="Agent app setup",
         area=AssuranceArea.HOST_INTEGRATIONS,
         provider_id=_PROVIDER_ID,
         # Host parity spans the fixed set of user-scoped owned files. The

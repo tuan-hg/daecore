@@ -50,7 +50,7 @@ def assurance_declarations() -> FeatureDeclarations:
         health_id="index.retrieval.health",
         capability_id=_CAPABILITY_ID,
         owner=capability.owner,
-        public_name="Index and retrieval",
+        public_name="Search index",
         area=AssuranceArea.INDEX_RETRIEVAL,
         provider_id=_PROVIDER_ID,
         # Doctor compares bounded pointer identity with recorded evidence.

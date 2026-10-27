@@ -149,7 +149,7 @@ class DoctorSmokeTests:
         # title. Legacy tokens remain accepted for older diagnostic branches.
         has_marker = any(
             marker in combined
-            for marker in ("Runtime & configuration",
+            for marker in ("Installation & settings",
                            "[ OK]", "[WARN]", "[FAIL]", "[SKIP]", "[INFO]",
                            "OK  ", "WARN", "FAIL", "SKIP", "summary:",
                            "HEALTHY:", "BREACH SIGNAL", "ESCALATION")

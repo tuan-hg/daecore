@@ -38,7 +38,7 @@ def assurance_declarations() -> FeatureDeclarations:
         health_id="recovery.checkpoints.health",
         capability_id=_CAPABILITY_ID,
         owner=capability.owner,
-        public_name="Canonical-state recovery",
+        public_name="Backups and restore",
         area=AssuranceArea.RECOVERY,
         provider_id=_PROVIDER_ID,
         standard_evidence=StandardEvidencePolicy.PERSISTED,

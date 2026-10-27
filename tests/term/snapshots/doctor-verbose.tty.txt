@@ -1,265 +1,120 @@
 ┌  Checking Daecore
-│  Runtime & configuration · <t>
-│    ✓ Runtime configuration
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Models & acceleration · <t>
-│    ✓ Hardware acceleration
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│    ✓ Model inference
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Installation & settings · <t>
+│    ✓ Installation and settings
+│      checked 11 Oct 00:00
+│  Models & hardware · <t>
+│    ✓ Hardware setup
+│      checked 11 Oct 00:00
+│    ✓ Model test run
+│      checked 11 Oct 00:00
 │  Storage & encryption · <t>
 │    ✓ Encrypted storage
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│      checked 11 Oct 00:00
 │    ✓ Storage integrity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Memory lifecycle · <t>
-│    ✓ Memory lifecycle
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Index & retrieval · <t>
-│    ✓ Index and retrieval
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│      checked 11 Oct 00:00
+│  Memory store · <t>
+│    ✓ Memory store
+│      checked 11 Oct 00:00
+│  Search index · <t>
+│    ✓ Search index
+│      checked 11 Oct 00:00
 │  Background services · <t>
-│    ✓ Tool transport continuity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│    ✓ Service continuity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Monitoring & repair · <t>
-│    ✓ Monitoring and repair integrity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│    ✓ Event integrity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Host integrations · <t>
-│    ✓ Host integration
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Recovery · <t>
-│    ✓ Canonical-state recovery
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  ▲ Citation upkeep — 3 need rechecking · 2 pending evaluation
-
-Retained artifacts
-│  · Dated metadata observations
-│    Observed 20 Oct 10:00 (stale); these records do not authorize restore or
-│    deletion.
-│  ▲ cp-incompatible: managed backup; version 2
-│    incompatible with this runtime; 256 MiB unique file bytes; 256 MiB
-│    allocated
-│    /state/daecore/recovery/checkpoints/cp-incompatible
-│    · retained because  Managed recovery history; readers and operations may
-│                        also retain this copy.
-│    · checked           Manifest structure and digest only; authenticity and
-│                        checkpoint contents are unchecked.
-│    · blocked by        This runtime cannot restore the declared storage
-│                        schemas.
-│    · next              Review this retained backup before choosing a recovery
-│                        procedure.
-│  ▲ cp-unsupported: unknown
-│    unsupported format; 256 MiB unique file bytes; 256 MiB allocated
-│    /state/daecore/recovery/checkpoints/cp-unsupported
-│    · retained because  Ownership or recovery compatibility is not established.
-│    · checked           Content and recovery eligibility have not been
-│                        verified.
-│    · blocked by        checkpoint schema version is unsupported; preserve this
-│                        backup for explicit offline recovery or conversion
-│    · next              Preserve this artifact for an explicit recovery or
-│                        retirement review.
-│  ▲ index.db.gen-0001.quarantined-dddddddddddddddddddddddddddddddd:
-│    quarantined index; version 1
-│    supported metadata; 256 MiB unique file bytes; 256 MiB allocated
-│    /state/daecore/index.db.gen-0001.quarantined-dddddddddddddddddddddddddddddddd
-│    · retained because  Candidate failed verification. Failed index bytes are
-│                        retained for diagnosis. Retention includes protection
-│                        for a detected clock anomaly.
-│    · checked           Recorded file identities; no verified replacement
-│                        publication is recorded.
-│    · blocked by        No verified replacement publication is recorded;
-│                        diagnostic data remains protected.
-│    · next              Complete a verified index rebuild before diagnostic
-│                        expiry can begin.
-│  ▲ aaaaaaaaaaaa-60cf0232e99d-private: retained model; version
-│    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-│    supported metadata; 256 MiB unique file bytes; 256 MiB allocated
-│    /state/daecore/models/managed/retained-model/aaaaaaaaaaaa-60cf0232e99d-private
-│    · retained because  The model owner must recheck runtime leases, age and
-│                        active preparation before removal.
-│    · checked           Bundle manifest structure and recorded runtime lease
-│                        identities.
-│    · blocked by        No pinned download source is recorded; serving and
-│                        repair copies are retained.
-│    · next              Preserve these bytes until a dependable repair source
-│                        is established.
-│  ▲ daecore-previous: relocation copy
-│    supported metadata; 2.0 GiB unique file bytes; 2.0 GiB allocated
-│    /state/daecore-previous
-│    · retained because  Relocation is awaiting verified completion.
-│    · checked           Recorded ownership; payload is rechecked only before
-│                        retirement.
-│    · blocked by        Relocation is awaiting verified completion.
-│    · next              Automatic cleanup retries after recovery, process and
-│                        launch dependencies end.
-│  ▲ daecore-0.2.0-previous: rollback runtime; version 0.2.0
-│    compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0
-│    GiB shared allocation
-│    /state/daecore/runtime/daecore-0.2.0-previous
-│    · retained because  Selected by the active runtime or transaction rollback
-│                        pointer.
-│    · checked           Recorded selection and one declared package version; no
-│                        code was executed.
-│    · blocked by        Active process use is unknown; automatic cleanup is
-│                        blocked.
-│    · next              Review this environment locally before removing it.
-│  · cp-recent-periodic: managed backup; version 2
-│    supported format; full restore verification required; 256 MiB unique file
-│    bytes; 256 MiB allocated
-│    /state/daecore/recovery/checkpoints/cp-recent-periodic
-│    · retained because  Managed recovery history; readers and operations may
-│                        also retain this copy.
-│    · checked           Manifest structure and digest only; authenticity and
-│                        checkpoint contents are unchecked.
-│    · next              Full verification and an explicit restore preview are
-│                        required before replacing live memory.
-│  · decisions.sqlite3: admission cache
-│    compatibility unknown; 16 KiB unique file bytes; 16 KiB allocated
-│    /state/daecore/admission/decisions.sqlite3
-│    · retained because  Recomputable decisions remain subject to their cache
-│                        policy.
-│    · checked           Content and recovery eligibility have not been
-│                        verified.
-│    · database pages    0 free pages · 0 B reusable inside the database · 4
-│                        pages at 4 KiB
-│    · reclamation       incremental vacuum; Incremental cleanup retains
-│                        reusable headroom and waits for readers and writers.
-│    · database main     16 KiB file bytes; 16 KiB allocated
-│    · database WAL      0 B file bytes; 0 B allocated
-│    · database SHM      0 B file bytes; 0 B allocated
-│    · next              The owning collector checks eligibility before
-│                        incremental work.
-│  · index.db.gen-0001.quarantined-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee:
-│    quarantined index; version 1
-│    supported metadata; 256 MiB unique file bytes; 256 MiB allocated
-│    /state/daecore/index.db.gen-0001.quarantined-eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
-│    · retained because  Candidate failed verification. Failed index bytes are
-│                        retained for diagnosis. Retention includes protection
-│                        for a detected clock anomaly. Calendar retention ends
-│                        2026-10-26T10:00:00+00:00.
-│    · checked           Recorded file identities and verified replacement
-│                        publication; index contents were not reopened.
-│    · next              Maintenance will retry cleanup after the recorded
-│                        calendar deadline.
-│  · blobs: cache
-│    compatibility unknown; 256 MiB unique file bytes; 256 MiB allocated
-│    /state/daecore/models/blobs
-│    · retained because  Active or unfinished preparation and uncertain
-│                        ownership protect repair input.
-│    · checked           Content and recovery eligibility have not been
-│                        verified.
-│    · next              Verified independent serving copies allow optional
-│                        cache removal. Repair may need network; source
-│                        availability is not checked here.
-│  · aaaaaaaaaaaa-60cf0232e99d-private: retained model; version
-│    aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-│    supported metadata; 256 MiB unique file bytes; 256 MiB allocated
-│    /state/daecore/models/managed/embedder/aaaaaaaaaaaa-60cf0232e99d-private
-│    · retained because  The model owner must recheck runtime leases, age and
-│                        active preparation before removal.
-│    · checked           Bundle manifest structure and recorded runtime lease
-│                        identities.
-│    · next              Keep while a recorded environment needs these bytes.
-│                        Repair may require downloading the pinned source again.
-│  · daecore-0.2.0-active: active runtime; version 0.2.0
-│    compatibility unknown; 3.0 GiB unique file bytes; 2.5 GiB allocated; 2.0
-│    GiB shared allocation
-│    /state/daecore/runtime/daecore-0.2.0-active
-│    · retained because  Selected by the active runtime or transaction rollback
-│                        pointer.
-│    · checked           Recorded selection and one declared package version; no
-│                        code was executed.
-│    · next              Keep selected and in-use environments; the runtime
-│                        owner revalidates retirement.
+│    ✓ Agent connections
+│      checked 11 Oct 00:00
+│    ✓ Background service
+│      checked 11 Oct 00:00
+│  Self-checks · <t>
+│    ✓ Self-checks
+│      checked 11 Oct 00:00
+│    ✓ Event log
+│      checked 11 Oct 00:00
+│  Agent apps · <t>
+│    ✓ Agent app setup
+│      checked 11 Oct 00:00
+│  Backups & recovery · <t>
+│    ✓ Backups and restore
+│      checked 11 Oct 00:00
 └  ✓ 13 passed · <t>
 ┌  Checking Daecore
-│  Runtime & configuration · <t>
-│    ✓ Runtime configuration
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  ▲ Models & acceleration · <t> — could not run
-│    ✓ Hardware acceleration
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│    ▲ Model inference: Model verification could not finish while accelerator
+│  Installation & settings · <t>
+│    ✓ Installation and settings
+│      checked 11 Oct 00:00
+│  ▲ Models & hardware · <t> — could not run
+│    ✓ Hardware setup
+│      checked 11 Oct 00:00
+│    ▲ Model test run: Model verification could not finish while accelerator
 │      resources were unavailable.
 │      fix: Wait for GPU work or memory pressure to clear, then rerun `daecore
 │           doctor`.
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│      checked 11 Oct 00:00
 │  Storage & encryption · <t>
 │    ✓ Encrypted storage
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│      checked 11 Oct 00:00
 │    ✓ Storage integrity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Memory lifecycle · <t>
-│    ✓ Memory lifecycle
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Index & retrieval · <t>
-│    ✓ Index and retrieval
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│      checked 11 Oct 00:00
+│  Memory store · <t>
+│    ✓ Memory store
+│      checked 11 Oct 00:00
+│  Search index · <t>
+│    ✓ Search index
+│      checked 11 Oct 00:00
 │  Background services · <t>
-│    ✓ Tool transport continuity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│    ✓ Service continuity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Monitoring & repair · <t>
-│    ✓ Monitoring and repair integrity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│    ✓ Event integrity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Host integrations · <t>
-│    ✓ Host integration
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Recovery · <t>
-│    ✓ Canonical-state recovery
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  ▲ Citation upkeep — Could not read indexed support
-│  · Retained artifact details unavailable — Not yet observed by Daecore.
+│    ✓ Agent connections
+│      checked 11 Oct 00:00
+│    ✓ Background service
+│      checked 11 Oct 00:00
+│  Self-checks · <t>
+│    ✓ Self-checks
+│      checked 11 Oct 00:00
+│    ✓ Event log
+│      checked 11 Oct 00:00
+│  Agent apps · <t>
+│    ✓ Agent app setup
+│      checked 11 Oct 00:00
+│  Backups & recovery · <t>
+│    ✓ Backups and restore
+│      checked 11 Oct 00:00
 └  ▲ 12 passed · 1 could not run · <t>
 ┌  Checking Daecore
-│  Runtime & configuration · <t>
-│    ✓ Runtime configuration
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Models & acceleration · <t>
-│    ✓ Hardware acceleration
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│    ✓ Model inference
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│  Installation & settings · <t>
+│    ✓ Installation and settings
+│      checked 11 Oct 00:00
+│  Models & hardware · <t>
+│    ✓ Hardware setup
+│      checked 11 Oct 00:00
+│    ✓ Model test run
+│      checked 11 Oct 00:00
 │  Storage & encryption · <t>
 │    ✓ Encrypted storage
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│      checked 11 Oct 00:00
 │    ✓ Storage integrity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Memory lifecycle · <t>
-│    ✓ Memory lifecycle
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Index & retrieval · <t>
-│    ✓ Index and retrieval
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
+│      checked 11 Oct 00:00
+│  Memory store · <t>
+│    ✓ Memory store
+│      checked 11 Oct 00:00
+│  Search index · <t>
+│    ✓ Search index
+│      checked 11 Oct 00:00
 │  Background services · <t>
-│    ✓ Tool transport continuity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│    ✓ Service continuity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Monitoring & repair · <t>
-│    ✓ Monitoring and repair integrity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│    ✓ Event integrity
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  Host integrations · <t>
-│    ✓ Host integration
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  ✗ Recovery · <t> — failed
-│    ✗ Canonical-state recovery: No verified managed recovery checkpoint is
+│    ✓ Agent connections
+│      checked 11 Oct 00:00
+│    ✓ Background service
+│      checked 11 Oct 00:00
+│  Self-checks · <t>
+│    ✓ Self-checks
+│      checked 11 Oct 00:00
+│    ✓ Event log
+│      checked 11 Oct 00:00
+│  Agent apps · <t>
+│    ✓ Agent app setup
+│      checked 11 Oct 00:00
+│  ✗ Backups & recovery · <t> — failed
+│    ✗ Backups and restore: No verified managed recovery checkpoint is
 │      available.
 │      0 verified managed checkpoints
 │      fix: Check `daecore status -v` for backup blockers. Let Daecore run idle
 │           to create or retry an automatic checkpoint, then rerun `daecore
 │           doctor`. For a separate manual copy, run `daecore memory backup
 │           <path>`.
-│      observed 2026-10-11T00:00:00+00:00; evidence aaaaaaaaaaaa
-│  ▲ Citation upkeep — 3 need rechecking · 2 pending evaluation
-│  · Retained artifact details unavailable — Not yet observed by Daecore.
+│      checked 11 Oct 00:00
 └  ✗ 12 passed · 1 failed · <t>

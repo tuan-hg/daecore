@@ -30,7 +30,7 @@ def test_full_result_keeps_health_separate_from_completion(monkeypatch, capsys, 
     payload = json.loads(capsys.readouterr().out)
     # The result as the run returned it, its times shown in the machine's calendar.
     assert payload == time_utils.shown_times(result.as_dict(), DOCTOR_TIMES, time_utils.calendar())
-    assert payload['schema_version'] == 9
+    assert payload['schema_version'] == 10
     assert 'tier' not in payload
     assert payload['completed'] and payload['evidence_persisted']
     assert len(payload['areas']) == 9
@@ -89,10 +89,11 @@ def test_compact_checklist_and_verbose_use_the_same_complete_result(monkeypatch,
     assert 'could not run' in compact
     assert '12 passed' in compact and '1 could not run' in compact
     assert '1 failed' not in compact and 'PASS' not in compact and '....' not in compact
-    assert 'observed 2026' not in compact
+    assert 'checked ' not in compact
     assert '0.0s' in compact
     assert cmd_doctor(Namespace(json=False, verbose=True)) == 1
     verbose = capsys.readouterr().out
-    assert 'observed 2026-10-11' in verbose
+    # Verbose says when each check ran; the evidence digest stays in JSON.
+    assert 'checked ' in verbose and 'evidence ' not in verbose
     for check in checks:
         assert check.name in verbose

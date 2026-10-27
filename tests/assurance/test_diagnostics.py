@@ -27,7 +27,7 @@ def test_doctor_context_is_bound_to_verified_rows_and_recovers_after_new_proof(t
         proof = owner.prove_consistency()
         result = build_diagnostics(ledger, proof, catalog=catalog)
         assert result['integrity']['ledger_sequence'] == 1
-        assert result['findings'][0]['name'] == 'Runtime configuration'
+        assert result['findings'][0]['name'] == 'Installation and settings'
         assert result['findings'][0]['reason_code'] == 'configuration_unreadable'
         assert result['repairs'] == result['breaches'] == []
         with pytest.raises(LedgerIntegrityError):

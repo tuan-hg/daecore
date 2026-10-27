@@ -354,18 +354,13 @@ def check_lines(
             lines.extend("           " + term.style(line, "dim", stream=stream) for line in action[1:])
     for detail in check.details:
         lines.extend('      ' + line for line in term._wrap_text(safe_text(detail), max(1, width - 6)))
-    if verbose:
-        from daecore.time_utils import calendar, parse_time
+    if verbose and check.observed_at:
+        from daecore.time_utils import parse_time
 
-        evidence: list[str] = []
-        if check.observed_at:
-            observed = parse_time(check.observed_at)
-            evidence.append(f"observed {check.observed_at if observed is None else calendar().show(observed)}")
-        if check.evidence_digest:
-            evidence.append(f"evidence {check.evidence_digest[:12]}")
-        if evidence:
-            lines.extend("      " + term.style(line, "dim", stream=stream)
-                         for line in term._wrap_text(safe_text("; ".join(evidence)), max(1, width - 6)))
+        # When the check ran, as status shows times; JSON keeps the instant and evidence digest.
+        observed = parse_time(check.observed_at)
+        if observed is not None:
+            lines.append("      " + term.style(f"checked {term.format_when(observed)}", "dim", stream=stream))
     return lines
 
 
@@ -485,16 +480,6 @@ def render_human(result: DoctorResult, *, rail, verbose: bool = False, stream=No
             lines = check_lines(check, width=width, verbose=verbose, stream=output)
             if lines:
                 term.block('\n'.join(connector + line for line in lines), stream=output, styled=True)
-    if result.citations is None:
-        term.step('warn', 'Citation upkeep', detail='Could not read indexed support', persistent=True, stream=output)
-    else:
-        count = result.citations['needs_rechecking']
-        pending = result.citations['pending']
-        term.step('warn' if count else 'info', 'Citation upkeep',
-                  detail=f'{count:,} need rechecking · {pending:,} pending evaluation', persistent=True, stream=output)
-    from daecore.resources.artifacts import render_artifacts
-
-    render_artifacts(result.resources.get('artifacts', {}), verbose=verbose, stream=output)
     if verbose and result.diagnostics:
         for name in ('findings', 'repairs', 'breaches'):
             for item in result.diagnostics.get(name, ()):

@@ -43,7 +43,7 @@ def assurance_declarations() -> FeatureDeclarations:
         health_id="runtime.configuration.health",
         capability_id=_CAPABILITY_ID,
         owner=capability.owner,
-        public_name="Runtime configuration",
+        public_name="Installation and settings",
         area=AssuranceArea.RUNTIME_CONFIGURATION,
         provider_id=_PROVIDER_ID,
         standard_evidence=StandardEvidencePolicy.LIVE_BOUNDED,

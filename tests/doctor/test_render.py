@@ -14,26 +14,21 @@ class _Tty(io.StringIO):
         return True
 
 
-def test_citation_upkeep_warns_without_changing_the_operational_verdict():
-    from dataclasses import replace
-
+def test_doctor_reports_its_checks_and_nothing_about_memory_content_or_files():
     from daecore import term
-    from daecore.doctor.contracts import DoctorVerdict
     from daecore.doctor.render import TITLE, render_human
     from tests._helpers.doctor import doctor_result
 
-    sealed = doctor_result()
-    counts = {'needs_rechecking': 3, 'gone': 1, 'changed': 1, 'moved': 1,
-              'pending': 2, 'current': 4, 'checked': 7}
-    result = replace(sealed, citations=counts)
+    result = doctor_result()
     stream = io.StringIO()
     with term.lifecycle(TITLE, stream=stream) as rail:
-        render_human(result, rail=rail, stream=stream)
-    assert '3 need rechecking' in stream.getvalue()
-    assert '2 pending evaluation' in stream.getvalue()
-    assert result.verdict is DoctorVerdict.PASS
-    assert result.scan is sealed.scan and result.areas is sealed.areas
-    assert result.as_dict()['citations'] == counts
+        render_human(result, rail=rail, stream=stream, verbose=True)
+    text = stream.getvalue()
+    # Citations belong to memory health and retained files to status.
+    assert 'itation' not in text and 'Retained' not in text
+    # Verbose says when each check ran; JSON keeps its evidence digest.
+    assert 'checked ' in text and 'evidence' not in text
+    assert {'citations', 'resources'}.isdisjoint(result.as_dict())
 
 
 def test_the_loader_names_each_phase_and_check_and_the_size_it_reads() -> None:
@@ -87,7 +82,7 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
     checks = tuple(
         CheckResult(
             check_id=f"test.{index}.health",
-            name=("Runtime configuration" if index == 0 else f"Proof {index}"),
+            name=("Installation and settings" if index == 0 else f"Proof {index}"),
             area=area,
             verdict=(DoctorVerdict.FAILED if index == 0 else DoctorVerdict.PASS),
             reason_code=("provider_invalid" if index == 0 else None),
@@ -131,9 +126,9 @@ def test_renderer_reuses_semantic_area_and_child_hierarchy(monkeypatch) -> None:
     assert '....' not in rendered and 'FAILED' not in rendered
     assert 'Proof 1' not in rendered  # passing checks expand only in verbose
     # The area's row carries its time; its problem sits beneath it inside the rail.
-    area = next(index for index, line in enumerate(plain) if 'Runtime & configuration' in line)
-    assert plain[area] == "│  ✗ Runtime & configuration · 2.0s — failed"
-    assert plain[area + 1].startswith("│    ✗ Runtime configuration: The health proof returned invalid evidence.")
+    area = next(index for index, line in enumerate(plain) if 'Installation & settings' in line)
+    assert plain[area] == "│  ✗ Installation & settings · 2.0s — failed"
+    assert plain[area + 1].startswith("│    ✗ Installation and settings: The health proof returned invalid evidence.")
     assert plain[-1].startswith("└  ✗ 8 passed · 1 failed · diagnosis partial")
 
 
@@ -195,7 +190,7 @@ def test_doctor_check_data_is_escaped_before_styling(monkeypatch):
     assert r'\x1b[2J' in plain
 
 
-def test_a_verbose_check_says_when_it_was_observed_in_local_time(monkeypatch):
+def test_a_verbose_check_says_when_it_ran_in_local_time(monkeypatch):
     from datetime import timedelta, timezone
 
     from daecore import time_utils
@@ -209,7 +204,7 @@ def test_a_verbose_check_says_when_it_was_observed_in_local_time(monkeypatch):
     check = CheckResult('test', 'Test check', next(iter(AssuranceArea)), DoctorVerdict.FAILED,
                         message='failed', action='retry', observed_at='2026-10-22T02:52:00Z')
     rendered = '\n'.join(check_lines(check, width=100, verbose=True, stream=io.StringIO()))
-    assert 'observed 2026-10-21T21:52:00-05:00' in rendered
+    assert 'checked 21 Oct 21:52' in rendered
 
 
 @pytest.mark.parametrize(('action', 'expected'), [
@@ -222,7 +217,7 @@ def test_a_problem_ends_with_the_fix_line_under_its_text(action, expected):
     from daecore.doctor.contracts import CheckResult, DoctorVerdict
     from daecore.doctor.render import check_lines
 
-    check = CheckResult('test', 'Model inference', next(iter(AssuranceArea)), DoctorVerdict.FAILED,
+    check = CheckResult('test', 'Model test run', next(iter(AssuranceArea)), DoctorVerdict.FAILED,
                         message='A required model is missing or incomplete.', action=action)
     lines = check_lines(check, width=100, verbose=False, stream=io.StringIO())
     assert lines[0].startswith('    ') and lines[-1] == expected

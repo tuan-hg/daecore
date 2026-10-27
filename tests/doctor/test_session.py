@@ -47,12 +47,6 @@ def test_session_holds_and_releases_one_campaign_lease(
     monkeypatch.setattr(disk_capacity.shutil, 'disk_usage', lambda path: (
         probes.append(path) or SimpleNamespace(free=123)))
     sealed = doctor_result()
-    counts = {'needs_rechecking': 3, 'gone': 3, 'changed': 0, 'moved': 0,
-              'current': 0, 'pending': 2, 'checked': 3}
-
-    def upkeep(*_args):
-        actions.append(('upkeep', 'read'))
-        return counts
 
     class Lock:
         def __init__(self, name):
@@ -102,7 +96,6 @@ def test_session_holds_and_releases_one_campaign_lease(
         ),
     )
     monkeypatch.setattr(session, "CampaignRunner", Runner)
-    monkeypatch.setattr('daecore.assurance_runtime.upkeep.inspect_citation_upkeep', upkeep)
     monkeypatch.setattr(
         session,
         "load_validated_intent_registry",
@@ -123,11 +116,10 @@ def test_session_holds_and_releases_one_campaign_lease(
     assert probes == [tmp_path.resolve()]
     assert not scratch_root.exists()
     assert result.verdict == sealed.verdict and result.evidence_persisted == sealed.evidence_persisted
-    assert result.citations == counts
+    # Doctor proves operation only; memory upkeep is daecore memory health's to read.
     assert actions == [
         ("acquire", "doctor-deep.lock"),
         ("receipt", "sealed"),
-        ('upkeep', 'read'),
         ("release", "doctor-deep.lock"),
     ]
 

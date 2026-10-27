@@ -74,7 +74,7 @@ def assurance_declarations() -> FeatureDeclarations:
         health_id="memory.lifecycle.health",
         capability_id=_CAPABILITY_ID,
         owner=capability.owner,
-        public_name="Memory lifecycle",
+        public_name="Memory store",
         area=AssuranceArea.MEMORY_LIFECYCLE,
         provider_id=_PROVIDER_ID,
         standard_evidence=StandardEvidencePolicy.PERSISTED,

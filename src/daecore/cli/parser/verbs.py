@@ -300,14 +300,14 @@ def _wire_versioning_verbs(sub):
     # --- Diagnostics ----------------------------------------------------------
     doctor_p = sub.add_parser(
         'doctor',
-        help='Check installation, workspace and memory health',
+        help='Check that Daecore works: settings, models, storage, search, agent apps and backups',
         examples=('daecore doctor', 'daecore doctor -v', 'daecore doctor --json'),
         epilog='Exit codes: 0 checks completed without failure; 1 failed or incomplete; 130 interrupted',
     )
     doctor_p.add_argument(
         '-v', '--verbose',
         action='store_true',
-        help='Show every check and its evidence',
+        help='Show every check and when it ran',
     )
     doctor_p.add_argument(
         '--json',

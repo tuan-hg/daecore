@@ -15,7 +15,9 @@ daecore doctor --verbose
 Status reads a bounded snapshot without starting the daemon or repairing state.
 Doctor runs diagnostic checks and reports findings with actions; it does not
 repair or rebuild. Some checks can wait for conflicting work. Ctrl-C interrupts
-Doctor without cancelling the work it was waiting for.
+Doctor without cancelling the work it was waiting for. Doctor checks that
+Daecore works, not what memory holds: `daecore memory health` lists citations
+to recheck.
 
 A failed or incomplete diagnosis exits `1`; attention alone does not make Doctor
 fail. An interrupted run exits `130`. Missing keys or unreadable resources can
@@ -343,9 +345,9 @@ multiple names for the same file; the total counts that file once. Allocation
 shared with names outside the measured folders is reported separately. Removing
 one name may free no space, so these measurements are not cleanup savings.
 
-The daemon refreshes these bounded observations in the background. Status and
-Doctor read the saved result, show when it was measured, and disclose stale or
-incomplete coverage. Artifact details distinguish compatibility, verification,
+The daemon refreshes these bounded observations in the background. Status reads
+the saved result, shows when it was measured, and discloses stale or incomplete
+coverage. Artifact details distinguish compatibility, verification,
 retention and cleanup blockers. Missing evidence remains unknown.
 
 Model preparation, transfer, checkpoint creation and relocation can run the
@@ -366,9 +368,8 @@ more space. Input capture retains its bounded storage budget and ongoing disk
 reserve. A later shortage fails that stage while its recovery material remains
 protected; a successful preflight does not reserve space against other programs.
 
-Database files can retain free pages for later writes. `daecore status -v` and
-verbose Doctor output show dated page counts and separate main, WAL and SHM
-sizes; reusable pages are not necessarily allocated bytes that can be freed.
+Database files can retain free pages for later writes. `daecore status -v`
+shows dated page counts and separate main, WAL and SHM sizes; reusable pages are not necessarily allocated bytes that can be freed.
 Only shared payload catalogs and supported admission caches shrink automatically,
 in small maintenance steps with reusable headroom. Readers, writers, an unusually
 large write log or an oversized payload can defer those steps; housekeeping logs
@@ -394,7 +395,7 @@ A completed transfer can finish cleaning up its staged input after the
 destination has accepted more memories. Its receipt describes the original
 verified publication. Cleanup does not restore that earlier state. If completion
 proof is missing, inconsistent or unsupported, the input stays protected; inspect
-`daecore status -v` and `daecore doctor -v`. A result that cannot be saved also
+`daecore status -v`. A result that cannot be saved also
 keeps the input for retry. An ordinary later write is not a reason to empty the
 installation or start the transfer again.
 
@@ -408,7 +409,7 @@ observations.
 
 Run `daecore status -v` to inspect retained recovery artifacts, their declared
 versions, what was checked, and why cleanup is blocked. `status --json` includes
-the full bounded inventory; Doctor uses the same dated observations. A supported
+the full bounded inventory. A supported
 manifest is not proof that a checkpoint can restore today's installation. Unknown
 artifacts remain protected for review. Restore with
 no argument offers only authenticated checkpoints with supported declarations;
