@@ -78,6 +78,24 @@ def test_a_call_audit_row_that_cannot_be_built_counts_as_a_fault(tmp_path, monke
     assert rolling.FAULTS.snapshot()["by_kind"] == {"call_audit:failed": 1}
 
 
+def test_a_lost_call_count_or_tool_event_counts_as_a_fault(tmp_path, monkeypatch):
+    monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
+    from daecore.observability import event_log, rolling
+    from daecore.server import tool_audit
+
+    monkeypatch.setattr(rolling, "FAULTS", rolling.FaultWindow())
+
+    def broken(*_args, **_kwargs):
+        raise ValueError("unrecordable")
+
+    monkeypatch.setattr(rolling, "record_mcp_call", broken)
+    monkeypatch.setattr(event_log, "append_mcp_event", broken)
+    tool_audit.record_call("recall", "completed", 1.0)
+    tool_audit.emit_busy("recall", "codex:session", 2)
+
+    assert rolling.FAULTS.snapshot()["by_kind"] == {"call_count:failed": 1, "call_event:failed": 1}
+
+
 def test_read_audit_rotation_preserves_recent_events(tmp_path, monkeypatch):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     from daecore.observability.event_log import _MCP_EVENTS

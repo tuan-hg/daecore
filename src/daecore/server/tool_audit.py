@@ -220,8 +220,8 @@ def record_call(tool_name: str, outcome: str, elapsed_ms: float) -> None:
         from daecore.observability.rolling import record_mcp_call
 
         record_mcp_call(tool_name, outcome, elapsed_ms)
-    except Exception:  # noqa: BLE001 - a counter never breaks a tool
-        pass
+    except Exception:  # noqa: BLE001 - a counter never breaks a tool; health counts the loss
+        _count_lost('call_count:failed')
 
 
 def client_id(ctx: Any | None) -> str:
@@ -234,7 +234,17 @@ def _append_event(event: str, level: str, **fields: Any) -> None:
         from daecore.observability.event_log import append_mcp_event
 
         append_mcp_event(event, level, **fields)
-    except Exception:  # noqa: BLE001 - a lost event record never changes the call it describes
+    except Exception:  # noqa: BLE001 - a lost event record never changes the call it describes; health counts it
+        _count_lost('call_event:failed')
+
+
+def _count_lost(kind: str) -> None:
+    """Count a lost telemetry record as a health fault, without failing the call."""
+    try:
+        from daecore.observability.rolling import FAULTS
+
+        FAULTS.record(kind)
+    except Exception:  # noqa: BLE001 - nothing is left to report a broken fault counter to
         pass
 
 
