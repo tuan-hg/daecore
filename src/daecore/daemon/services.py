@@ -35,8 +35,9 @@ def start_scheduler(
                                     after starting its worker thread.
       ``artifact_prune``          — daily bounded cleanup of ordinary recovery
                                     artifacts and managed-model cache data.
-      ``released_work_prune``     — five-minute retries and incremental database
-                                    reclamation using the same cleanup owners.
+      ``released_work_prune``     — five-minute retries, runtime retirement and
+                                    incremental database reclamation using the
+                                    same cleanup owners.
       ``resource_observation``    — dated hardware and disk evidence for status.
 
     ``DAECORE_ARTIFACT_PRUNE_DISABLED`` is the emergency stop for

@@ -200,10 +200,14 @@ observed identity: moving a directory preserves the gate, while copying it
 creates an independent gate without changing the sealed payload.
 Retirement takes exclusive access through the same mechanism, rechecks runtime
 selection and unfinished recovery, and moves only the recorded directory
-identity into owned disposal work. Scheduled maintenance retries when users
-exit; another update is not required. Existing environments without that
-protocol remain retained for local review rather than being retroactively
-declared unused.
+identity into owned disposal work. An update tries to retire its predecessor
+at once, but the old daemon is usually still exiting then. The five-minute
+maintenance pass retries, so the old environment goes within minutes of its
+last process ending; another update is not required. While a retirement waits,
+its work record names what still holds each environment, and status shows it.
+If the selection changes before the retry, the next pass plans the retirement
+again. Existing environments without that protocol remain retained for local
+review rather than being retroactively declared unused.
 
 Structural completeness is separate from fallback eligibility. Ordinary
 fallback requires a recorded verified activation; a newer staged or failed

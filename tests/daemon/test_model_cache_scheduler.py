@@ -45,7 +45,9 @@ def test_shared_pass_runs_each_owner_once_and_retries_failure(monkeypatch, tmp_p
     monkeypatch.setattr('daecore.daemon.switching.collect_runtime_artifacts', lambda _home: collect('runtime'))
     monkeypatch.setattr('daecore.inference.model.cache.collect_model_artifacts', models)
     _run(monkeypatch, tmp_path)
-    assert called == ['runtime', 'model']
+    # Both passes are due at first start: the five-minute pass retires
+    # runtimes, and the daily pass runs every owner once, runtimes included.
+    assert called == ['runtime', 'runtime', 'model']
     until_retry = recorded_task(tmp_path / 'scheduler_state.json', 'artifact_prune') + 86400 - time.time()
     assert 290 < until_retry <= 300
 

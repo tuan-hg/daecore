@@ -291,6 +291,11 @@ def test_failed_rename_has_a_durable_identity_and_rechecks_later_ownership(tmp_p
         assert not current.exists(), 'the newly unselected runtime has no remaining users'
     else:
         assert (current / 'package.bin').read_bytes() == b'2.0'
+    if after_failure == 'reselection':
+        # The cancelled plan is not lost: the next pass plans it again.
+        assert any(item.status == 'removed' for item in collect_runtime_artifacts(tmp_path))
+        assert not stale.exists()
+        assert (current / 'package.bin').read_bytes() == b'2.0'
 
 
 def test_repeated_busy_retirement_reuses_its_existing_job(tmp_path, monkeypatch):
@@ -394,6 +399,34 @@ def test_windows_reader_keeps_runtime_retirement_retryable(tmp_path, monkeypatch
         assert close(handle)
     assert any(item.status == 'removed' for item in collect_runtime_artifacts(tmp_path))
     assert not stale.exists()
+    assert (current / 'package.bin').read_bytes() == b'2.0'
+
+
+def test_quick_maintenance_pass_retires_the_runtime_an_update_left_busy(tmp_path, monkeypatch):
+    from daecore.artifact_cleanup import incremental_cleanup_owners
+    from daecore.storage.janitor import collect_released_work
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    current, predecessor = [runtime(tmp_path, name) for name in ('2.0', '1.0')]
+    select_current(current)
+    rename = Path.rename
+
+    def still_exiting(path, target):
+        if path == predecessor:
+            raise PermissionError('[WinError 32] the old daemon is still exiting')
+        return rename(path, target)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, 'rename', still_exiting)
+        assert any('still exiting' in note for note in gc_runtimes(current.parent, keep={current}))
+    # Status shows a retained plan's reason, so the blocker must be in it.
+    assert ['the old daemon is still exiting' in outcome.reason
+            for outcome in WorkArea(tmp_path).collect()] == [True]
+    assert predecessor.exists()
+
+    report = collect_released_work(tmp_path, owner_collections=incremental_cleanup_owners(tmp_path))
+    assert not report['errors']
+    assert not predecessor.exists()
     assert (current / 'package.bin').read_bytes() == b'2.0'
 
 
