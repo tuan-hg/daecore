@@ -227,8 +227,13 @@ Preparation holds a shared pool lease before creating its destination; eviction
 requires exclusive access. An interrupted preparation keeps its staging and
 repair input until it resumes or the existing staging owner releases it.
 Unknown ownership, absent repair-source metadata and unverified serving files
-retain the affected copies with a reason. Other installations and development
-environments continue to protect their bundles through their model leases.
+retain the affected copies with a reason. Other installations continue to
+protect their bundles through their model leases. An environment outside the
+managed runtime folder, such as a development checkout, protects its bundles
+only while it keeps loading models: each load renews its lease at most once a
+day, and a lease without a renewal for the seven-day grace period lapses. The
+selected and rollback runtimes never lapse. A lapsed environment that loads
+again prepares, and if necessary downloads, its models anew.
 
 Verified retirement of an enrolled runtime releases its exact model lease
 without waiting for an absence timer. A failed release keeps the runtime's

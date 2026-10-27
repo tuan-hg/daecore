@@ -32,6 +32,7 @@ import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 from daecore import exception_text, file_probe
 from daecore._atomic_file import atomic_write_bytes
@@ -443,9 +444,15 @@ def _protected_runtime_paths(runtime_targets: RuntimeTargets) -> tuple[Path, ...
     return tuple(sorted(paths, key=lambda value: os.path.normcase(str(value))))
 
 
+class ParsedLease(NamedTuple):
+    runtime_path: Path
+    bundles: tuple[tuple[Path, str], ...]
+    recorded_at: float
+
+
 def _parse_lease(
     path: Path, *, metadata=_UNREAD_METADATA,
-) -> tuple[Path, tuple[tuple[Path, str], ...]] | None:
+) -> ParsedLease | None:
     try:
         payload = json.loads(path.read_text(encoding="utf-8")) if metadata is _UNREAD_METADATA else metadata
     except (OSError, ValueError):
@@ -498,7 +505,26 @@ def _parse_lease(
             return None
         seen.add(absolute)
         records.append((absolute, manifest.lower()))
-    return runtime_path, tuple(records)
+    return ParsedLease(runtime_path, tuple(records), float(recorded_at))
+
+
+# A load renews its environment's lease at most this often; the renewal keeps
+# an environment outside the managed runtime folder from lapsing while in use.
+_LEASE_RENEWAL_SECONDS = 86400.0
+
+
+def _lease_lapsed(lease: ParsedLease, *, mandatory: set[Path], now: float, grace: float) -> bool:
+    """Whether an unmanaged environment's lease stopped protecting bundles.
+
+    Managed runtimes keep their leases while they exist, and the selected and
+    rollback runtimes always do. Another environment, such as a development
+    checkout, keeps its lease only while it loads models: it lapses once no
+    load has renewed it for the full grace period."""
+    from daecore import runtime_use
+
+    return (lease.runtime_path not in mandatory
+            and not runtime_use.is_managed_runtime_location(lease.runtime_path)
+            and now - lease.recorded_at >= grace)
 
 
 def _read_lease(runtime_path: Path) -> tuple[tuple[Path, str], ...] | None:
@@ -519,7 +545,8 @@ def _runtime_path_posture(path: Path) -> bool | None:
     return True
 
 
-def _protection_state(runtime_targets: RuntimeTargets) -> tuple[set[Path], tuple[str, ...]]:
+def _protection_state(runtime_targets: RuntimeTargets, *, now: float,
+                      grace: float) -> tuple[set[Path], tuple[str, ...]]:
     protected: set[Path] = set()
     blockers: list[str] = []
     try:
@@ -567,8 +594,8 @@ def _protection_state(runtime_targets: RuntimeTargets) -> tuple[set[Path], tuple
                 "runtime owns it"
             )
             continue
-        runtime_path, lease = parsed
-        if runtime_path in mandatory:
+        runtime_path, lease = parsed.runtime_path, parsed.bundles
+        if runtime_path in mandatory or _lease_lapsed(parsed, mandatory=mandatory, now=now, grace=grace):
             continue
         posture = _runtime_path_posture(runtime_path)
         if posture is None:
@@ -812,8 +839,12 @@ def record_runtime_lease(
         if existing is not None and {
             _managed_relative(path): manifest for path, manifest in existing
         } == rows_by_path:
-            _clear_lease_absence(target)
-            return target
+            # An unchanged lease is republished once a day so its recorded
+            # time shows the environment still loads models.
+            current = _parse_lease(target)
+            if current is not None and time.time() - current.recorded_at < _LEASE_RENEWAL_SECONDS:
+                _clear_lease_absence(target)
+                return target
         _publish_runtime_lease(subject, rows)
     return target
 
@@ -895,7 +926,7 @@ def _inventory(now: float, grace: float, runtime_targets: RuntimeTargets) -> Cac
         iter_blob_residue_paths,
     )
 
-    protected, ownership_blockers = _protection_state(runtime_targets)
+    protected, ownership_blockers = _protection_state(runtime_targets, now=now, grace=grace)
     bundle_dirs = _bundle_dirs()
     blockers = (*ownership_blockers, *_bundle_metadata_notices(bundle_dirs))
     records: list[BundleRecord] = []
@@ -973,7 +1004,7 @@ def observe_model_artifacts(budget):
             parsed = _parse_lease(lease_path, metadata=budget.read_json(lease_path))
             if parsed is None:
                 raise ValueError('model lease metadata is invalid')
-            runtime, bundles = parsed
+            runtime, bundles = parsed.runtime_path, parsed.bundles
             for bundle, digest in bundles:
                 leases.setdefault(bundle, []).append((str(runtime), digest))
         except (OSError, ValueError, TypeError, RecursionError) as exc:
@@ -1121,50 +1152,68 @@ def _bundle_metadata_notices(paths: list[Path]) -> tuple[str, ...]:
     return tuple(notices)
 
 
+def _clear_stale_absence(absence: Path, lease_root: Path) -> str | None:
+    """Remove absence evidence a runtime left before it reappeared; report a failure."""
+    try:
+        absence.stat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"could not inspect stale runtime-absence evidence {absence}: {exception_text.reason(exc)}"
+    try:
+        _safe_file_remove(absence, allowed_root=lease_root)
+    except Exception as exc:  # noqa: BLE001 - stale evidence must block
+        return f"could not clear stale runtime-absence evidence {absence}: {exception_text.reason(exc)}"
+    return None
+
+
 def _reconcile_absent_leases(
     lease_files: tuple[Path, ...],
     *,
     now: float,
     grace: float,
     record_removal: RemovalRecorder,
+    runtime_targets: RuntimeTargets,
 ) -> tuple[int, int, int, tuple[str, ...], tuple[str, ...]]:
-    """Age runtime absence itself before removing its ownership proof."""
+    """Age runtime absence itself before removing its ownership proof, and
+    remove the leases of unmanaged environments that stopped loading models."""
 
     deleted = removed_bytes = skipped = 0
     blockers: list[str] = []
     errors: list[str] = []
     lease_root = models_home() / "leases"
+    try:
+        mandatory = set(_protected_runtime_paths(runtime_targets))
+    except Exception:  # noqa: BLE001 - an unreadable selection never lapses a lease
+        mandatory = None
     for lease_path in lease_files:
         parsed = _parse_lease(lease_path)
         if parsed is None:
             continue
-        runtime_path, _lease = parsed
+        runtime_path = parsed.runtime_path
         posture = _runtime_path_posture(runtime_path)
         absence = _absence_path(lease_path)
         if posture is True:
-            try:
-                absence.stat()
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
+            problem = _clear_stale_absence(absence, lease_root)
+            if problem is not None:
                 skipped += 1
-                message = (
-                    f"could not inspect stale runtime-absence evidence {absence}: "
-                    f"{exception_text.reason(exc)}"
-                )
-                blockers.append(message)
-                errors.append(message)
-                continue
-            try:
-                _safe_file_remove(absence, allowed_root=lease_root)
-            except Exception as exc:  # noqa: BLE001 - stale evidence must block
-                skipped += 1
-                message = (
-                    f"could not clear stale runtime-absence evidence {absence}: "
-                    f"{exception_text.reason(exc)}"
-                )
-                blockers.append(message)
-                errors.append(message)
+                blockers.append(problem)
+                errors.append(problem)
+            elif mandatory is not None and _lease_lapsed(parsed, mandatory=mandatory, now=now, grace=grace):
+                try:
+                    size = _safe_file_remove(lease_path, allowed_root=lease_root)
+                except Exception as exc:  # noqa: BLE001 - retain and continue
+                    skipped += 1
+                    errors.append(f"{lease_path}: {exception_text.reason(exc)}")
+                else:
+                    deleted += 1
+                    removed_bytes += size
+                    record_removal(
+                        "model_runtime_lease",
+                        lease_path,
+                        size,
+                        "the environment outside the managed runtime folder loaded no model for the full grace period",
+                    )
             continue
         if posture is None:
             continue
@@ -1387,6 +1436,7 @@ def collect_model_cache(
                 blockers=(message,),
                 errors=(message,),
             )
+        lease_grace = MODEL_CACHE_GRACE_SECONDS if only_bundles is not None else grace_seconds
         (
             lease_deleted,
             lease_removed,
@@ -1396,15 +1446,16 @@ def collect_model_cache(
         ) = _reconcile_absent_leases(
             lease_files,
             now=current_time,
-            grace=MODEL_CACHE_GRACE_SECONDS if only_bundles is not None else grace_seconds,
+            grace=lease_grace,
             record_removal=record_removal,
+            runtime_targets=runtime_targets,
         )
         deleted_leases += lease_deleted
         lease_bytes += lease_removed
         skipped += lease_skipped
         report_blockers.extend(absence_blockers)
         errors.extend(absence_errors)
-        protected, ownership_blockers = _protection_state(runtime_targets)
+        protected, ownership_blockers = _protection_state(runtime_targets, now=current_time, grace=lease_grace)
         report_blockers.extend(ownership_blockers)
         for residue in gc_dirs:
             if only_bundles is not None and residue.parent.name not in only_bundles:

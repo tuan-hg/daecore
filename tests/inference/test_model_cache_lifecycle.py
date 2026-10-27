@@ -49,6 +49,35 @@ def lease_current(monkeypatch, tmp_path, bundles):
     return runtime
 
 
+@pytest.mark.parametrize('renewed', [False, True])
+def test_unmanaged_environment_lease_lapses_unless_a_load_renews_it(models_home, tmp_path, monkeypatch, renewed):
+    import time
+    from types import SimpleNamespace
+
+    from daecore.inference.model import cache
+
+    current = prepared_bundle(monkeypatch)
+    superseded = prepared_bundle(monkeypatch, b'superseded serving bytes', model_id='example/superseded')
+    lease_current(monkeypatch, tmp_path, (current,))
+    development = tmp_path / 'development-environment'
+    development.mkdir()
+    record_runtime_lease((current, superseded), runtime_path=development)
+    later = time.time() + cache.MODEL_CACHE_GRACE_SECONDS + 60
+    if renewed:
+        # The development environment loads models again shortly before collection.
+        clock = SimpleNamespace(**{name: getattr(time, name) for name in dir(time) if not name.startswith('_')})
+        clock.time = lambda: later - 60
+        with monkeypatch.context() as patched:
+            patched.setattr(cache, 'time', clock)
+            record_runtime_lease((current, superseded), runtime_path=development)
+
+    report = cache.collect_model_cache(runtime_targets=lease_runtime_targets, now=later)
+
+    assert report.deleted_leases == (0 if renewed else 1)
+    assert superseded.dir().exists() is renewed
+    assert bundle_ready(current), 'the selected runtime keeps its bundle'
+
+
 def test_verified_serving_bundle_does_not_retain_its_optional_pool_copy(models_home, tmp_path, monkeypatch):
     bundle = prepared_bundle(monkeypatch)
     lease_current(monkeypatch, tmp_path, (bundle,))
