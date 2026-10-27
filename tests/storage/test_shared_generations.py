@@ -208,6 +208,78 @@ def test_maintenance_returns_the_writer_slot_after_one_payload_batch(generation)
         verify_payloads(conn)
 
 
+def _retired_root(catalog):
+    """A retired root holding sixteen one-MiB payloads: two collection batches."""
+    with catalog.create_root() as root:
+        identity = root.identity
+        root.put([bytes([index]) * (1 << 20) for index in range(16)])
+    with catalog.root(identity, exclusive=True) as root:
+        root.retire()
+    return identity
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+def test_a_pass_collects_after_its_closing_checkpoint_is_cut_short(generation, monkeypatch):
+    from daecore import sqlite_space
+    from daecore.storage.index.shared_generations import collect_shared_storage
+
+    base, path, serving = generation
+    with SharedObjects(path, KEY) as catalog, catalog.root(serving):
+        _retired_root(catalog)
+        reclaim, budgets = sqlite_space.reclaim_pages, []
+
+        def cut_short(connection, *, deadline, **kwargs):
+            budgets.append(deadline - time.monotonic())
+            result = reclaim(connection, deadline=deadline, **kwargs)
+            # The pass reclaimed pages; only their closing checkpoint ran out of time.
+            return sqlite_space.PageReclamation('pending', 'database checkpoint budget exhausted',
+                                                result.before, result.after)
+
+        monkeypatch.setattr(sqlite_space, 'reclaim_pages', cut_short)
+        results = list(collect_shared_storage(base))
+    # The checkpoint gets the catalog's share of the pass, not a fixed slice.
+    assert budgets and min(budgets) > .5
+    assert sum(item.entries_removed for item in results) == 8
+
+
+@pytest.mark.usefixtures('artifact_prune_authority')
+def test_intermittent_serving_reads_do_not_stop_payload_collection(generation):
+    import threading
+
+    from daecore.storage.database import open_encrypted_db
+    from daecore.storage.index.shared_generations import collect_shared_storage
+
+    base, path, serving = generation
+    with SharedObjects(path, KEY) as catalog, catalog.root(serving):
+        identity = _retired_root(catalog)
+        stop = threading.Event()
+
+        def serve():
+            # Serving reads are short snapshots with gaps between them.
+            with closing(open_encrypted_db(path, KEY, mode='recovery-ro')) as reader:
+                while not stop.is_set():
+                    reader.execute('BEGIN')
+                    reader.execute('SELECT count(*) FROM root_objects').fetchone()
+                    reader.rollback()
+                    stop.wait(.02)
+
+        reads = threading.Thread(target=serve)
+        reads.start()
+        try:
+            removed = 0
+            for _ in range(20):
+                results = list(collect_shared_storage(base))
+                assert not any(item.status == 'failed' for item in results)
+                removed += sum(item.entries_removed for item in results)
+                if catalog.root_retired(identity) is None:
+                    break
+        finally:
+            stop.set()
+            reads.join()
+        assert removed == 16
+        assert catalog.root_retired(identity) is None
+
+
 @pytest.mark.usefixtures('artifact_prune_authority')
 def test_blocked_retired_root_does_not_starve_later_payload_cleanup(generation, monkeypatch):
     from daecore.storage.index.shared_generations import collect_shared_storage

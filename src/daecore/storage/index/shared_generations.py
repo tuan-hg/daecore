@@ -435,9 +435,10 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
             if file_probe.path_exists(path):
                 with (closing(open_encrypted_db(path, key, mode='recovery-ro', deadline=share)),
                       SharedObjects(path, key, deadline=share) as catalog):
-                    # Settle the previous round before creating another WAL
-                    # batch; a short pass must not accumulate its own work
-                    # beyond checkpoint admission and then defer forever.
+                    # Add a batch only after the previous pass's write log is
+                    # settled; otherwise the status is 'deferred'. The next pass
+                    # settles this pass's leftover work before adding more, so
+                    # maintenance never leaves more than one pass of it unsettled.
                     reclamation = catalog.reclaim_space(deadline=share)
                     # A pass releases one payload batch, then returns the
                     # writer slot. Reacquiring it for the entire time budget

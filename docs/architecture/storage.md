@@ -84,7 +84,10 @@ is a write operation: maintenance inspects outstanding work before attempting it
 and defers an observed write-log backlog above 64 MiB to the normal writer. A
 short-lived cancellation guard interrupts native checkpoint work at its deadline,
 including when another writer grows the log after that observation; the guard
-joins before the connection is reused or closed. A single deletable payload
+joins before the connection is reused or closed. An interrupted checkpoint keeps
+none of its progress, so its deadline is the owner's whole remaining budget, and
+page reclamation stops halfway through that budget to leave time for its closing
+checkpoint. A single deletable payload
 above 32 MiB also remains retained with a reason; shared bodies do not block
 reference release. These limits bound automatic work, not operating-system
 synchronization latency; they do not promise every

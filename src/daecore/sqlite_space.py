@@ -72,9 +72,12 @@ def settle_wal(connection, page_size: int, *, deadline: float | None = None) -> 
     SQLite checks interrupt between checkpoint pages, but does not invoke its
     VM progress handler there. A scoped guard cancels that native work at the
     deadline; it stops and joins before the connection can be reused or closed.
-    OS page writes/fsync are still not preemptible.
+    OS page writes/fsync are still not preemptible. A cancelled checkpoint keeps
+    none of its progress, so callers pass their whole budget; without one the
+    work is bounded at 100 ms.
     """
-    deadline = min(deadline, time.monotonic() + .1) if deadline is not None else time.monotonic() + .1
+    if deadline is None:
+        deadline = time.monotonic() + .1
     if time.monotonic() >= deadline:
         return 'database checkpoint budget exhausted'
     # An unknown NOOP argument on an older SQLite could mean PASSIVE, which
@@ -135,13 +138,16 @@ def reclaim_pages(connection, *, deadline: float, available_bytes: int | None,
         return PageReclamation('deferred', reason, before, before)
     keep = retained_pages(before, available_bytes)
     remaining = min(max_pages, max(0, before.free_pages - keep))
-    while remaining and time.monotonic() < deadline:
+    # Half of what is left stays for the closing checkpoint of these pages.
+    vacuum_until = time.monotonic() + (deadline - time.monotonic()) / 2
+    while remaining and time.monotonic() < vacuum_until:
         batch = min(_STEP_PAGES, remaining)
         connection.execute(f'PRAGMA incremental_vacuum({batch})').fetchall()
         remaining -= batch
     after = observe_pages(connection)
     if wal and (reason := settle_wal(connection, after.page_size, deadline=deadline)):
-        return PageReclamation('deferred', reason, before, after)
+        # This pass's work stays in the write log; the next pass settles it before adding more.
+        return PageReclamation('pending', reason, before, after)
     if after.free_pages > retained_pages(after, available_bytes):
         return PageReclamation('pending', 'free-page backlog will continue in a later maintenance pass', before, after)
     return PageReclamation('complete', 'remaining free pages are retained for ordinary reuse', before, after)

@@ -6,7 +6,7 @@ from contextlib import closing
 
 import pytest
 
-from daecore.sqlite_space import observe_pages, reclaim_pages, retained_pages
+from daecore.sqlite_space import observe_pages, reclaim_pages, retained_pages, settle_wal
 from daecore.storage.database import DB_OPERATIONAL_ERRORS, open_encrypted_db
 
 KEY = bytes(range(32))
@@ -150,8 +150,6 @@ def test_old_wal_reader_defers_without_growing_the_log(tmp_path):
 def test_checkpoint_deadline_cancels_a_log_that_grows_after_admission(tmp_path):
     import threading
 
-    from daecore.sqlite_space import settle_wal
-
     path = tmp_path / 'growing.enc'
     with (closing(open_encrypted_db(path, KEY)) as maintenance,
           closing(open_encrypted_db(path, KEY)) as writer):
@@ -198,3 +196,89 @@ def test_checkpoint_deadline_cancels_a_log_that_grows_after_admission(tmp_path):
         assert [tuple(row) for row in maintenance.execute('SELECT id,length(body) FROM accepted ORDER BY id')] == [(1, 5), (2, 65 << 20)]
         assert writer.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()[0] == 0
         assert writer.execute('PRAGMA quick_check').fetchone()[0] == 'ok'
+
+
+def _with_free_pages(path, rows=4096):
+    """An encrypted write-log database whose deleted rows left reclaimable pages."""
+    connection = open_encrypted_db(path, KEY)
+    connection.execute('PRAGMA auto_vacuum=INCREMENTAL')
+    connection.execute('VACUUM')
+    connection.execute('CREATE TABLE payloads(id INTEGER PRIMARY KEY, body BLOB)')
+    connection.executemany('INSERT INTO payloads VALUES(?,?)', ((i, b'x' * 8192) for i in range(rows)))
+    connection.commit()
+    connection.execute('DELETE FROM payloads WHERE id > 0')
+    connection.commit()
+    connection.execute('PRAGMA wal_checkpoint(TRUNCATE)').fetchone()
+    connection.execute('PRAGMA busy_timeout=0')
+    return connection
+
+
+class _Delayed:
+    """The maintenance connection, slowed before the statements that start with ``prefix``."""
+
+    def __init__(self, connection, prefix, seconds):
+        self._connection, self._prefix, self._seconds = connection, prefix, seconds
+
+    def __getattr__(self, name):
+        return getattr(self._connection, name)
+
+    def execute(self, sql, *args):
+        if sql.startswith(self._prefix):
+            time.sleep(self._seconds)
+        return self._connection.execute(sql, *args)
+
+
+def test_a_checkpoint_slower_than_a_tenth_of_a_second_finishes_within_its_budget(tmp_path):
+    path = tmp_path / 'slow-checkpoint.enc'
+    with closing(_with_free_pages(path, rows=16)) as connection:
+        connection.execute('PRAGMA wal_autocheckpoint=0')
+        connection.executemany('INSERT INTO payloads VALUES(?,?)', ((i, b'y' * 8192) for i in range(16, 272)))
+        connection.commit()
+        page_size = observe_pages(connection).page_size
+        # A cancelled checkpoint keeps none of its progress, so a fixed slice
+        # shorter than the disk's flush latency would never finish one.
+        slow = _Delayed(connection, 'PRAGMA wal_checkpoint(TRUNCATE)', .15)
+        assert settle_wal(slow, page_size, deadline=time.monotonic() + 2) is None
+        assert path.with_name(path.name + '-wal').stat().st_size == 0
+
+
+def test_a_slow_vacuum_leaves_its_closing_checkpoint_time(tmp_path):
+    path = tmp_path / 'slow-vacuum.enc'
+    with closing(_with_free_pages(path)) as connection:
+        before = observe_pages(connection)
+        slow = _Delayed(connection, 'PRAGMA incremental_vacuum', .2)
+        result = reclaim_pages(slow, deadline=time.monotonic() + 2, available_bytes=0)
+        assert result.status == 'pending' and 'checkpoint' not in result.reason
+        assert result.after.page_count < before.page_count
+        assert path.with_name(path.name + '-wal').stat().st_size == 0
+
+
+def test_a_reader_arriving_during_reclamation_leaves_the_pass_pending(tmp_path):
+    path = tmp_path / 'late-reader.enc'
+    with (closing(_with_free_pages(path)) as connection,
+          closing(open_encrypted_db(path, KEY, mode='recovery-ro')) as reader):
+        before = observe_pages(connection)
+
+        class LateReader(_Delayed):
+            def execute(self, sql, *args):
+                cursor = super().execute(sql, *args)
+                if sql.startswith(self._prefix) and not reader.in_transaction:
+                    rows = cursor.fetchall()
+                    reader.execute('BEGIN')
+                    reader.execute('SELECT count(*) FROM payloads').fetchone()
+
+                    class Done:
+                        def fetchall(self):
+                            return rows
+                    return Done()
+                return cursor
+
+        result = reclaim_pages(LateReader(connection, 'PRAGMA incremental_vacuum', 0), deadline=time.monotonic() + 2,
+                               available_bytes=0)
+        # Pages were reclaimed before the reader pinned the log: the pass made
+        # progress, and the next one settles the log before adding more.
+        assert result.status == 'pending' and 'pins' in result.reason
+        assert result.after.page_count < before.page_count
+        reader.rollback()
+        settled = reclaim_pages(connection, deadline=time.monotonic() + 2, available_bytes=0)
+        assert settled.status in {'pending', 'complete'} and 'pins' not in settled.reason

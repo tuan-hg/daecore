@@ -501,8 +501,7 @@ class SharedObjects:
             self._conn.execute('PRAGMA busy_timeout=0')
             self._conn.execute('PRAGMA wal_autocheckpoint=0')
             try:
-                return reclaim_pages(self._conn, deadline=min(deadline, time.monotonic() + .1)
-                                     if deadline is not None else time.monotonic() + .1,
+                return reclaim_pages(self._conn, deadline=time.monotonic() + .1 if deadline is None else deadline,
                                      available_bytes=available)
             finally:
                 self._conn.execute(f'PRAGMA busy_timeout={timeout}')
