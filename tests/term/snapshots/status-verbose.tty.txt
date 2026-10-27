@@ -28,7 +28,7 @@ Memory
 Retained storage
       saved revisions  982
      active / dormant  800 / 182
-  changes in 24 hours  0 saved · 0 corrected · 0 annotated
+  changes in 24 hours  0 saved · 0 corrected · 0 annotated · 0 readopted
    imported revisions  266
      withheld imports  0
       other revisions  0
