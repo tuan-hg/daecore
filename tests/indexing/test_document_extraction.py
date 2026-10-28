@@ -27,6 +27,26 @@ def test_worker_imports_only_the_required_decoder(tmp_path, monkeypatch, suffix,
     assert json.loads(output.read_text(encoding='utf-8'))['disposition'] == 'parsed'
 
 
+def test_the_decoder_memory_limit_holds_on_this_operating_system():
+    import subprocess
+
+    from daecore.subprocesses import python_command
+
+    probe = '''
+from daecore.document_extraction.limits import WORKER_BYTES
+from daecore.document_extraction.worker import limit_memory
+owner = limit_memory()
+room = bytearray(WORKER_BYTES // 4)
+del room
+try:
+    bytearray(2 * WORKER_BYTES)
+except MemoryError:
+    print('limited')
+'''
+    result = subprocess.run(python_command(probe), capture_output=True, text=True, timeout=60)
+    assert (result.returncode, result.stdout.strip()) == (0, 'limited'), result.stderr
+
+
 @pytest.mark.parametrize('suffix', ['pdf', 'html', 'htm', 'docx', 'pptx'])
 def test_document_text_keeps_original_identity_and_locations(tmp_path, suffix):
     factory = getattr(fixtures, 'html' if suffix == 'htm' else suffix)

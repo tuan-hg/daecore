@@ -34,11 +34,13 @@ except tooling.ToolingError as exc:
     print('busy')
 '''
     argv = [sys.executable, '-c', probe, str(Path(tooling.__file__).parents[1]), str(root)]
+    # On Windows the child starts PowerShell to check the root's ACL, which a
+    # busy machine can take well over 15 seconds to do.
     with tooling._exclusive_lock(root):
-        blocked = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+        blocked = subprocess.run(argv, capture_output=True, text=True, timeout=120)
         assert blocked.returncode == 0, blocked.stderr
         assert blocked.stdout.strip() == 'busy'
-    acquired = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+    acquired = subprocess.run(argv, capture_output=True, text=True, timeout=120)
     assert acquired.returncode == 0, acquired.stderr
     assert acquired.stdout.strip() == 'acquired'
 

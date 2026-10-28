@@ -34,7 +34,17 @@ def limit_memory():
         return job  # Retain the handle until extraction has ended.
     import resource
 
-    resource.setrlimit(resource.RLIMIT_AS, (WORKER_BYTES, WORKER_BYTES))
+    limit = WORKER_BYTES
+    if sys.platform == 'darwin':
+        import psutil
+
+        # macOS refuses an address-space limit below what a process already
+        # maps, and its shared system libraries alone map more than the cap. The
+        # cap therefore counts what the worker maps after it starts, while Linux
+        # counts the interpreter too. A process whose reported size understates
+        # its mappings has this limit refused, so no decoder runs uncapped.
+        limit += psutil.Process().memory_info().vms
+    resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     resource.setrlimit(resource.RLIMIT_FSIZE, (RESULT_BYTES, RESULT_BYTES))
     return None
 

@@ -45,6 +45,13 @@ Notable changes to Daecore are recorded here. The format follows
   ten, and the CLI still prints every passage whole. A recall that returns a
   full 20 results suggests an exact `browse` search in `next`.
 
+- **Fixed: document extraction runs on macOS (2026-10-28).** macOS refuses a
+  memory limit below what a process has already mapped, so the decoder could
+  not start and every PDF, Word, PowerPoint and HTML file failed. The 512 MiB
+  limit now counts what the decoder maps after it starts. Daecore on macOS
+  also needs a Python whose SQLite module can load extensions, which the
+  python.org installer's builds cannot; see the platform limits.
+
 - **Changed: internal handoffs are confined to their receivers (2026-10-17).**
   Child processes inherit ordinary configuration without stale launch markers.
   Daemon startup, update convergence and seed hints validate their existing

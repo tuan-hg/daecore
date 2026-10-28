@@ -14,6 +14,12 @@ updates:
         # ONNX Runtime lands only with a newly qualified reranker score mapping,
         # so it arrives on its own instead of holding back the group.
         exclude-patterns: ['onnxruntime']
+    ignore:
+      # fastembed and tokenizers require huggingface-hub below 2.0, so a wider
+      # range could not be tested and would hold back the whole group. Remove
+      # this once both admit the next major.
+      - dependency-name: huggingface-hub
+        update-types: ['version-update:semver-major']
   - package-ecosystem: cargo
     directory: /core
     schedule:

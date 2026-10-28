@@ -92,6 +92,11 @@ Windows 11 x64 is the supported platform. Linux and macOS receive automated
 build and installation checks; their full operating behavior and performance
 are not qualified.
 
+On macOS, Daecore needs a Python whose SQLite module can load extensions,
+because the keyword index loads the compiled core as one. uv's own Python
+builds can; the python.org installer's cannot. To have uv use its own build,
+install with `uv tool install --managed-python --python 3.13 daecore`.
+
 The encrypted stores require a verified local filesystem and usable key storage.
 A cloud-synced or network home can be refused. Changing `DAECORE_HOME` selects a
 path; it does not relocate existing state. Use the reported

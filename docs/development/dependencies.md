@@ -17,7 +17,7 @@ repository's security settings.
 |---|---|
 | A Python pin or range | The affected tests, the smoke gate and Ruff on the pull request. |
 | `mcp` | One exact pin; the server suite's real transport and request-boundary tests. |
-| `huggingface-hub`, `tokenizers`, `fastembed` | The model staging and download tests. The `huggingface-hub` range stops below its next major until that major is tested, and the [evaluation tools'](../../eval/README.md) `transformers` pin can hold the development environment on an older release. |
+| `huggingface-hub`, `tokenizers`, `fastembed` | The model staging and download tests. The `huggingface-hub` range stops below its next major until that major is tested, and the [evaluation tools'](../../eval/README.md) `transformers` pin can hold the development environment on an older release. Dependabot skips `huggingface-hub` majors while `fastembed` and `tokenizers` require an older one. |
 | Ruff's range | `ruff check src tests tools scripts` clean under the new release. Fix the findings, or ignore a rule in `pyproject.toml` with its reason beside it. Continuous integration installs the range `pyproject.toml` declares. |
 | `onnxruntime` | A qualification project, not a routine update (below). |
 | Rust crates in `core/` | Rebuild the core, then run `core/smoke.py`, the storage, retrieval and indexing suites, and the reopen check below. |
