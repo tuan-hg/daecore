@@ -144,8 +144,8 @@ class ChunksInputSchemaTests:
         s = SemanticSearcher.__new__(SemanticSearcher)
         s.conn = self.conn
         rowid = self.conn.execute('SELECT rowid FROM chunks').fetchone()[0]
-        rows = s._fetch_rows([rowid])
-        result = s._to_result(rows[0], score=0.5)
+        rows = s.result_rows.fetch([rowid])
+        result = s.result_rows.to_result(rows[0], score=0.5)
         assert result['corpus_date'] == '2026-05-31'
 
     def test_init_schema_idempotent(self):

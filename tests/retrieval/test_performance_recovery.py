@@ -133,7 +133,7 @@ def test_hydration_uses_the_digest_covering_index(native_text_searcher):
     statements = []
     searcher.conn.set_trace_callback(statements.append)
     try:
-        rows = searcher._fetch_rows([atom])
+        rows = searcher.result_rows.fetch([atom])
     finally:
         searcher.conn.set_trace_callback(None)
     assert rows[0]['content'] == 'covering identity read'
@@ -155,7 +155,7 @@ def test_canonical_provenance_is_hydrated_in_bounded_batches(native_text_searche
     with searcher.read_snapshot():
         searcher.conn.set_trace_callback(statements.append)
         try:
-            rows = searcher._fetch_rows(ranked)
+            rows = searcher.result_rows.fetch(ranked)
         finally:
             searcher.conn.set_trace_callback(None)
     assert [row['rowid'] for row in rows] == ranked

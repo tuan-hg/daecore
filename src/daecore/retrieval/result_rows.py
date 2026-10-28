@@ -1,0 +1,174 @@
+"""Verify ranked text identities and assemble bounded, eligible provenance pages."""
+from __future__ import annotations
+
+from itertools import batched
+
+from daecore.memory.records.coordinates import governance
+from daecore.retrieval.selection import ChunkSelection
+from daecore.storage.index.schema import drop_digest_storage
+
+
+class SearchResultRows:
+    """Read result records from the caller's active query connection."""
+
+    def __init__(self, connection):
+        self.conn = connection
+
+    def read_texts(self, atom_ids):
+        """Read and verify each candidate text once within the query snapshot."""
+        if not atom_ids:
+            return {}
+        placeholders = ','.join('?' for _ in atom_ids)
+        rows = self.conn.execute(
+            'SELECT atom_id, text_sha256_bytes FROM search_atoms INDEXED BY search_atom_hash_lookup '
+            f'WHERE atom_id IN ({placeholders})',
+            tuple(atom_ids),
+        ).fetchall()
+        from daecore.storage.index.payloads import read_text_payloads
+
+        texts = read_text_payloads(self.conn, (row[1] for row in rows))
+        by_id = {int(row[0]): (row[1], text) for row, text in zip(rows, texts, strict=True)}
+        if len(by_id) != len(set(atom_ids)):
+            raise RuntimeError('ranked search text is missing from its query snapshot')
+        return by_id
+
+
+    def _provenance_page(self, atom_id, selected):
+        """Choose at most eight eligible references, retaining a shared corpus copy."""
+        references = self.conn.execute(
+            'SELECT c.id, c.memory_id FROM search_occurrences c '
+            f'WHERE c.atom_id=? AND ({selected.sql}) '
+            "ORDER BY CASE WHEN c.memory_id GLOB 'mem_*' THEN 0 "
+            'WHEN c.memory_id IS NOT NULL THEN 1 ELSE 2 END, c.id LIMIT 8',
+            (int(atom_id), *selected.parameters),
+        ).fetchall()
+        if not references:
+            raise RuntimeError('ranked search text has no eligible canonical occurrence')
+        if references[0]['memory_id'] is not None and not any(row['memory_id'] is None for row in references):
+            corpus_reference = self.conn.execute(
+                'SELECT c.id, c.memory_id FROM search_occurrences c '
+                f'WHERE c.atom_id=? AND c.memory_id IS NULL AND ({selected.sql}) '
+                'ORDER BY c.id LIMIT 1', (int(atom_id), *selected.parameters),
+            ).fetchone()
+            if corpus_reference is not None:
+                # Presentation of one shared text retains both authorities.
+                # This changes references only, never candidates or rank.
+                references = [*references[:7], corpus_reference]
+        count = int(self.conn.execute(
+            'SELECT count(*) FROM search_occurrences c '
+            f'WHERE c.atom_id=? AND ({selected.sql})', (int(atom_id), *selected.parameters),
+        ).fetchone()[0])
+        return atom_id, [row['id'] for row in references], count
+
+
+    def _read_occurrences(self, pages, selected):
+        """Read only the already bounded reference ids and recheck their eligibility."""
+        ids = [chunk_id for _atom, page, _count in pages for chunk_id in page]
+        placeholders = ','.join('?' for _ in ids)
+        by_id = {row['id']: row for row in self.conn.execute(
+            'SELECT c.rowid AS chunk_rowid, c.* FROM chunks c '
+            f'WHERE c.id IN ({placeholders}) AND ({selected.sql})',
+            (*ids, *selected.parameters),
+        )}
+        if len(by_id) != len(set(ids)):
+            raise RuntimeError('ranked search text has no eligible canonical occurrence')
+        return by_id
+
+    @staticmethod
+    def _materialize_page(page, by_id, texts):
+        """Bind every displayed reference to the exact text that was ranked."""
+        atom_id, references, count = page
+        rows = [by_id[chunk_id] for chunk_id in references]
+        digest, text = texts[int(atom_id)]
+        if any(row['content_ref_bytes'] != digest for row in rows):
+            raise RuntimeError('ranked search text differs from its canonical occurrence')
+        representative = drop_digest_storage(dict(rows[0]))
+        representative.pop('content_ref')
+        representative['text_sha256'] = digest.hex()
+        representative['content'] = text
+        representative['rowid'] = int(atom_id)
+        representative['provenance_count'] = count
+        representative['provenance'] = [
+            {key: row[key] for key in (
+                'id', 'memory_id', 'workspace_id', 'source', 'source_path', 'section_path',
+                'qrel_target_id', 'atom_identity', 'content_revision_id',
+                'revision_occurrence_id', 'correction_revision_identity',
+            )}
+            for row in rows
+        ]
+        return representative
+
+    def fetch(self, atom_ids, *, selection=None, texts=None):
+        """Hydrate a bounded provenance page per selected text, in ranked order.
+
+        All occurrences remain in the encrypted catalog. The packet names the
+        complete count and exact text identity when its provenance page is short.
+        Eligibility applies to every exposed reference, not just a representative.
+        """
+        if not atom_ids or self.conn is None:
+            return []
+        selected = selection if selection is not None else ChunkSelection()
+        texts = self.read_texts(atom_ids) if texts is None else texts
+        result = []
+        # Each round trip decodes at most 64 eight-reference pages. This also
+        # bounds wide-row buffering for dense searches with larger result caps.
+        for atom_batch in batched(atom_ids, 64):
+            pages = [self._provenance_page(atom_id, selected) for atom_id in atom_batch]
+            # Keep the indexed per-text selection bounded before reading wide
+            # canonical rows, even when a passage has millions of occurrences.
+            by_id = self._read_occurrences(pages, selected)
+            result.extend(self._materialize_page(page, by_id, texts) for page in pages)
+        return result
+
+
+    def to_result(self, row, score=None):
+        origin = row['origin']
+        origin_subtype = row['origin_subtype']
+        # Chunk rows are never revalidated on read, so a malformed origin
+        # degrades governance to None: one malformed row must not take down
+        # every recall.
+        try:
+            row_governance = governance(origin).value if origin is not None else None
+        except ValueError:
+            row_governance = None
+        return {
+            'chunk_id': row['id'],
+            'search_text_id': row['text_sha256'],
+            'provenance': row['provenance'],
+            'provenance_count': row['provenance_count'],
+            'text': row['content'],
+            'content': row['content'],
+            # The leading title and heading frame the parser prepended, which
+            # recall shows as metadata rather than inside the excerpt.
+            'header_length': row['header_length'] or 0,
+            "source": row["source"],
+            "source_path": row["source_path"],
+            "section_path": row["section_path"],
+            "date": row["date"],
+            "type": row["type"],
+            "title": row["title"],
+            # Finds this passage's labels once selection is final.
+            "classifier_input_digest": row["classifier_input_digest"],
+            "memory_id": row["memory_id"],
+            "qrel_target_id": row["qrel_target_id"],
+            "source_uid": row["source_uid"],
+            "revision_occurrence_id": row["revision_occurrence_id"],
+            "content_revision_id": row["content_revision_id"],
+            "content_blob_id": row["content_blob_id"],
+            "atom_identity": row["atom_identity"],
+            "passage_content_hash": row["passage_content_hash"],
+            "geometry_version": row["geometry_version"],
+            "parent_id": row["parent_id"],
+            "parent_qrel_target_id": row["parent_qrel_target_id"],
+            "passage_ordinal": row["passage_ordinal"],
+            "passage_count": row["passage_count"],
+            "correction_revision_identity": row["correction_revision_identity"],
+            "workspace_id": row["workspace_id"],
+            "origin": origin,
+            "origin_subtype": origin_subtype,
+            "governance": row_governance,
+            "corpus_state": row["corpus_state"],
+            "invalid_at": row["invalid_at"],
+            "corpus_date": row["corpus_date"],
+            "score": float(score) if score is not None else None,
+        }

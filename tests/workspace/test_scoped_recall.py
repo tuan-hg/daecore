@@ -305,8 +305,14 @@ class TestNoProjectIdAxis:
         import inspect
 
         from daecore.retrieval import searcher as searcher_mod
-        for name in ("_rank_snapshot", "_fetch_rows", "_dense_retrieve", "_lexical_retrieve_many"):
-            src = inspect.getsource(getattr(searcher_mod.SemanticSearcher, name))
+        owners = [getattr(searcher_mod.SemanticSearcher, name) for name in (
+            "_rank_snapshot", "_dense_retrieve", "_lexical_retrieve_many",
+        )]
+        # Include the complete row reader now that it owns provenance loading.
+        searcher = searcher_mod.SemanticSearcher.__new__(searcher_mod.SemanticSearcher)
+        owners.append(type(searcher.result_rows))
+        for owner in owners:
+            src = inspect.getsource(owner)
             # Strip comments + docstrings: the boundary note above legitimately
             # NAMES project_id to declare the axis is untouched. The contract is
             # that no executable line READS it.
@@ -318,8 +324,8 @@ class TestNoProjectIdAxis:
                 code = line.split('#', 1)[0]
                 code_lines.append(code)
             code = "\n".join(code_lines)
-            assert "project_id" not in code, f"{name} must not read project_id"
-            assert "store.enc" not in code, f"{name} must not read store.enc"
+            assert "project_id" not in code, f"{owner.__name__} must not read project_id"
+            assert "store.enc" not in code, f"{owner.__name__} must not read store.enc"
 
 
 # ---------------------------------------------------------------------------

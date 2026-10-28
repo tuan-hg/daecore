@@ -136,7 +136,7 @@ class RegisteredRerankerBoundaryTests:
         with mock.patch.object(searcher, '_profile_recall') as profile, \
                 mock.patch('sys.stderr', new_callable=io.StringIO) as stderr, \
                 pytest.raises(QueryWindowExceeded) as caught:
-            instance._score_passages('private query body', [1], texts=instance._read_texts([1]), reranker=session)
+            instance._score_passages('private query body', [1], texts=instance.result_rows.read_texts([1]), reranker=session)
 
         assert (caught.value.model, caught.value.tokens, caught.value.limit) == ('reranker', 129, 128)
         assert isinstance(caught.value.__cause__, RerankQueryOverflow)

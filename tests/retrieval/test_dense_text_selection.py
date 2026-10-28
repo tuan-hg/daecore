@@ -16,7 +16,7 @@ def test_scoped_member_past_4096_global_neighbors_is_still_retrieved(native_text
     dense = native_text_searcher._dense_retrieve([1.0, 0.0, 0.0], top_n=1, selection=selection)
     assert len(dense) == 1
     assert math.isclose(dense[0][1], 2 ** -0.5, abs_tol=1e-6)
-    assert native_text_searcher._fetch_rows([dense[0][0]], selection=selection)[0]['content'] == 'wanted passage'
+    assert native_text_searcher.result_rows.fetch([dense[0][0]], selection=selection)[0]['content'] == 'wanted passage'
 
 
 @pytest.mark.parametrize('peak', [0.0, float('nan'), float('inf')])
@@ -35,7 +35,7 @@ def test_nonfinite_distance_never_consumes_a_dense_candidate(native_text_searche
     dense = native_text_searcher._dense_retrieve([1.0, 0.0, 0.0], top_n=1)
     assert len(dense) == 1
     assert dense[0][1] == pytest.approx(1.0)
-    assert native_text_searcher._fetch_rows([dense[0][0]])[0]['content'] == 'finite vector'
+    assert native_text_searcher.result_rows.fetch([dense[0][0]])[0]['content'] == 'finite vector'
 
 
 def test_missing_scope_returns_empty_without_widening(native_text_searcher):

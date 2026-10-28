@@ -20,12 +20,11 @@ import threading
 import time
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
-from itertools import batched, chain
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
 from daecore import envconf, file_probe
-from daecore.memory.records.coordinates import governance
 from daecore.observability import profile_io as _profile_io
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.channel_fusion import (
@@ -37,7 +36,6 @@ from daecore.retrieval.resource_budget import INDEX_PAGE_CACHE_KIB
 from daecore.retrieval.selection import ChunkSelection
 from daecore.storage.database import DB_ERRORS, DB_OPERATIONAL_ERRORS
 from daecore.storage.index import connections, errors, metadata, model_policy, profiles
-from daecore.storage.index.schema import drop_digest_storage
 
 
 class SearchResults(list):
@@ -184,6 +182,13 @@ class SemanticSearcher:
         if '_query_connections' not in self.__dict__:
             self._query_connections = threading.local()
 
+    @property
+    def result_rows(self):
+        """The text and provenance reader for this thread's active snapshot."""
+        from daecore.retrieval.result_rows import SearchResultRows
+
+        return SearchResultRows(self.conn)
+
     def exact_membership(self, query):
         """Native candidate membership inside this reader's current snapshot."""
         from daecore.retrieval.lexical import match_parameter, matching_query
@@ -207,60 +212,21 @@ class SemanticSearcher:
             raise
 
     @contextmanager
-    def read_snapshot(self, *, workspace_ids=None, include_memory=True, include_vectors=True, frozen=False):
-        """Use one SQLite snapshot per query without serializing native inference.
-
-        A query owns its read connection. Concurrent requests cannot commit or
-        roll back each other's transactions on the shared searcher, and an
-        outbox writer cannot change candidate text halfway through reranking.
-        A frozen serving owner retains the snapshot across calls and rechecks
-        erasure and access itself; later withdrawals do not reject its close.
-        """
-        from daecore.storage.index.search_atoms import search_revision, withdrawal_revision
-
-        if getattr(self._query_connections, 'connection', None) is not None:
-            # Nested exact reads need their scoped cursor identity even when
-            # a frozen owner already holds the transaction.
-            yield search_revision(self.conn, workspace_ids=workspace_ids, include_memory=include_memory,
-                                  include_vectors=include_vectors)
-            return
+    def _query_reader(self):
+        """Lease one reader generation and clear thread ownership on every exit."""
         from daecore._exclusive_lock import LockHeldError
-        from daecore.memory.canonical.errors import MemoryQueryChanged
         from daecore.storage.database import ReadPoolUnavailable
+        from daecore.storage.index.payloads import payloads
 
         readers = self.__dict__.get('_query_readers')
         if self.__dict__.get('_closed', False):
             raise RetrievalStateChanged('the searcher closed or is reloading')
         if readers is None:
             raise FileNotFoundError('the search index has not been built')
-        changed = None
         try:
-            from daecore.storage.index.payloads import payloads
-
             with readers.acquire() as connection, payloads(connection).lease():
                 try:
-                    connection.execute('BEGIN')
-                    self._query_connections.connection = connection
-                    self._query_connections.dense_owner = self._dense_cache_owner
-                    try:
-                        revision_scope = dict(workspace_ids=workspace_ids, include_memory=include_memory,
-                                              include_vectors=include_vectors)
-                        before = search_revision(connection, **revision_scope)
-                        withdrawals = withdrawal_revision(connection, workspace_ids=workspace_ids,
-                                                           include_memory=include_memory)
-                        yield before
-                    except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolUnavailable) as exc:
-                        # A canonical-store or policy change invalidates the
-                        # result, not this handle after successful cleanup.
-                        changed = exc
-                    finally:
-                        connection.rollback()
-                        # An attachment shares the outer transaction and cannot
-                        # be detached while SQLite still holds its read snapshot.
-                        if any(row[1] == 'canonical_memory' for row in connection.execute('PRAGMA database_list')):
-                            connection.execute('DETACH DATABASE canonical_memory')
-                    after_withdrawals = withdrawal_revision(connection, workspace_ids=workspace_ids,
-                                                             include_memory=include_memory)
+                    yield readers, connection
                 finally:
                     self._query_connections.connection = None
                     self._query_connections.dense_owner = None
@@ -270,19 +236,64 @@ class SemanticSearcher:
             if isinstance(exc, LockHeldError):
                 raise ReadPoolUnavailable('shared retrieval cleanup is finishing; retry the request') from exc
             raise
-        # SQLite already gave this call one consistent WAL snapshot. Later
-        # additions and vector updates belong to the next request, whose cache
-        # key observes their revision. Withdrawals must still stop an old
-        # result from escaping. Canonical-memory and access changes retain
-        # their separate cross-database checks.
+
+    @contextmanager
+    def _reader_transaction(self, connection):
+        """Own rollback and detach while the query still owns its pooled connection."""
+        connection.execute('BEGIN')
+        self._query_connections.connection = connection
+        self._query_connections.dense_owner = self._dense_cache_owner
+        try:
+            yield
+        finally:
+            connection.rollback()
+            # An attachment shares this transaction: detach only after SQLite
+            # releases the read snapshot, before the pool receives the handle.
+            if any(row[1] == 'canonical_memory' for row in connection.execute('PRAGMA database_list')):
+                connection.execute('DETACH DATABASE canonical_memory')
+
+    @contextmanager
+    def read_snapshot(self, *, workspace_ids=None, include_memory=True, include_vectors=True, frozen=False):
+        """Use one SQLite snapshot per query without serializing native inference.
+
+        Nested exact reads keep their scoped revision within the outer snapshot.
+        Frozen owners retain it across calls and own their later withdrawal and
+        access checks. Ordinary readers reject evidence withdrawn during use.
+        """
+        from daecore.storage.index.search_atoms import search_revision, withdrawal_revision
+
+        if getattr(self._query_connections, 'connection', None) is not None:
+            yield search_revision(self.conn, workspace_ids=workspace_ids, include_memory=include_memory,
+                                  include_vectors=include_vectors)
+            return
+        from daecore.memory.canonical.errors import MemoryQueryChanged
+        from daecore.storage.database import ReadPoolUnavailable
+
+        changed = None
+        with self._query_reader() as (readers, connection):
+            with self._reader_transaction(connection):
+                try:
+                    revision_scope = dict(workspace_ids=workspace_ids, include_memory=include_memory,
+                                          include_vectors=include_vectors)
+                    before = search_revision(connection, **revision_scope)
+                    withdrawals = withdrawal_revision(connection, workspace_ids=workspace_ids,
+                                                       include_memory=include_memory)
+                    yield before
+                except (MemoryQueryChanged, RetrievalStateChanged, ReadPoolUnavailable) as exc:
+                    # Changed policy invalidates this result, but successful
+                    # cleanup still returns the usable handle to its pool.
+                    changed = exc
+            after_withdrawals = withdrawal_revision(connection, workspace_ids=workspace_ids,
+                                                     include_memory=include_memory)
+        # Additions and vector updates belong to the next request's revision;
+        # withdrawals must stop old evidence escaping this one. Canonical-memory
+        # and access changes retain their separate cross-database checks.
         if changed is not None:
             raise changed
         if not frozen and withdrawals != after_withdrawals:
             raise RetrievalStateChanged('searchable evidence was withdrawn during retrieval')
         if not frozen and readers is not self.__dict__.get('_query_readers'):
             raise RetrievalStateChanged('the search index closed or reloaded during retrieval')
-
-
 
     def __init__(
         self,
@@ -525,7 +536,7 @@ class SemanticSearcher:
             dense = self._dense_retrieve(embedding, top_n=limit, selection=selection)
             if not dense:
                 raise RuntimeError('projected memories have no usable similarity vectors')
-            rows = self._fetch_rows([int(rowid) for rowid, _cosine in dense], selection=selection)
+            rows = self.result_rows.fetch([int(rowid) for rowid, _cosine in dense], selection=selection)
             return [(memory_id, float(cosine)) for (_rowid, cosine), row in zip(dense, rows, strict=True)
                     if (memory_id := row['memory_id'])]
 
@@ -571,23 +582,6 @@ class SemanticSearcher:
                 scores[atom_id] = scores.get(atom_id, 0.0) + 1.0 / (k + rank)
         return dict(sorted(scores.items(), key=lambda pair: -pair[1]))
 
-    def _read_texts(self, atom_ids):
-        """Read and verify each candidate text once within the query snapshot."""
-        if not atom_ids:
-            return {}
-        placeholders = ','.join('?' for _ in atom_ids)
-        rows = self.conn.execute(
-            'SELECT atom_id, text_sha256_bytes FROM search_atoms INDEXED BY search_atom_hash_lookup '
-            f'WHERE atom_id IN ({placeholders})',
-            tuple(atom_ids),
-        ).fetchall()
-        from daecore.storage.index.payloads import read_text_payloads
-
-        texts = read_text_payloads(self.conn, (row[1] for row in rows))
-        by_id = {int(row[0]): (row[1], text) for row, text in zip(rows, texts, strict=True)}
-        if len(by_id) != len(set(atom_ids)):
-            raise RuntimeError('ranked search text is missing from its query snapshot')
-        return by_id
 
     def _score_passages(self, query_text, atom_ids, *, texts, reranker, stats=None):
         """One complete score vector, or this call's explicit degradation."""
@@ -613,131 +607,88 @@ class SemanticSearcher:
             self.reranker.succeeded(reranker)
         return dict(zip(atom_ids, scores, strict=True)), None
 
-    def _fetch_rows(self, atom_ids, *, selection=None, texts=None):
-        """Hydrate a bounded provenance page per selected text, in ranked order.
 
-        All occurrences remain in the encrypted catalog. The packet names the
-        complete count and exact text identity when its provenance page is short.
-        Eligibility applies to every exposed reference, not just a representative.
-        """
-        if not atom_ids or self.conn is None:
-            return []
-        selected = selection if selection is not None else ChunkSelection()
-        texts = self._read_texts(atom_ids) if texts is None else texts
-        result = []
-        # Each round trip decodes at most 64 eight-reference pages. This also
-        # bounds wide-row buffering for dense searches with larger result caps.
-        for atom_batch in batched(atom_ids, 64):
-            pages = []
-            for atom_id in atom_batch:
-                references = self.conn.execute(
-                    'SELECT c.id, c.memory_id FROM search_occurrences c '
-                    f'WHERE c.atom_id=? AND ({selected.sql}) '
-                    "ORDER BY CASE WHEN c.memory_id GLOB 'mem_*' THEN 0 "
-                    'WHEN c.memory_id IS NOT NULL THEN 1 ELSE 2 END, c.id LIMIT 8',
-                    (int(atom_id), *selected.parameters),
-                ).fetchall()
-                if not references:
-                    raise RuntimeError('ranked search text has no eligible canonical occurrence')
-                if references[0]['memory_id'] is not None and not any(row['memory_id'] is None for row in references):
-                    corpus_reference = self.conn.execute(
-                        'SELECT c.id, c.memory_id FROM search_occurrences c '
-                        f'WHERE c.atom_id=? AND c.memory_id IS NULL AND ({selected.sql}) '
-                        'ORDER BY c.id LIMIT 1', (int(atom_id), *selected.parameters),
-                    ).fetchone()
-                    if corpus_reference is not None:
-                        # Presentation of one shared text retains both authorities.
-                        # This changes references only, never candidates or rank.
-                        references = [*references[:7], corpus_reference]
-                count = int(self.conn.execute(
-                    'SELECT count(*) FROM search_occurrences c '
-                    f'WHERE c.atom_id=? AND ({selected.sql})', (int(atom_id), *selected.parameters),
-                ).fetchone()[0])
-                pages.append((atom_id, [row['id'] for row in references], count))
-            # Keep the indexed per-text selection bounded before reading wide
-            # canonical rows, even when a passage has millions of occurrences.
-            ids = [chunk_id for _atom, page, _count in pages for chunk_id in page]
-            placeholders = ','.join('?' for _ in ids)
-            by_id = {row['id']: row for row in self.conn.execute(
-                'SELECT c.rowid AS chunk_rowid, c.* FROM chunks c '
-                f'WHERE c.id IN ({placeholders}) AND ({selected.sql})',
-                (*ids, *selected.parameters),
-            )}
-            if len(by_id) != len(set(ids)):
-                raise RuntimeError('ranked search text has no eligible canonical occurrence')
-            for atom_id, page, count in pages:
-                rows = [by_id[chunk_id] for chunk_id in page]
-                digest, text = texts[int(atom_id)]
-                if any(row['content_ref_bytes'] != digest for row in rows):
-                    raise RuntimeError('ranked search text differs from its canonical occurrence')
-                representative = drop_digest_storage(dict(rows[0]))
-                representative.pop('content_ref')
-                representative['text_sha256'] = digest.hex()
-                representative['content'] = text
-                representative['rowid'] = int(atom_id)
-                representative['provenance_count'] = count
-                representative['provenance'] = [
-                    {key: row[key] for key in (
-                        'id', 'memory_id', 'workspace_id', 'source', 'source_path', 'section_path',
-                        'qrel_target_id', 'atom_identity', 'content_revision_id',
-                        'revision_occurrence_id', 'correction_revision_identity',
-                    )}
-                    for row in rows
-                ]
-                result.append(representative)
-        return result
 
-    def _to_result(self, row, score=None):
-        origin = row['origin']
-        origin_subtype = row['origin_subtype']
-        # Chunk rows are never revalidated on read, so a malformed origin
-        # degrades governance to None: one malformed row must not take down
-        # every recall.
+    @staticmethod
+    def _canonical_memory_selection(selection, consent):
+        """Apply canonical eligibility before either lane limits its candidates."""
+        from daecore.memory.policy import canonical_selection_sql
+
+        eligible, parameters = canonical_selection_sql(
+            consent, current=True, database='canonical_memory',
+        )
+        return selection & ChunkSelection(
+            'c.memory_id IS NULL OR EXISTS ('
+            'SELECT 1 FROM canonical_memory.record_queries r '
+            'WHERE r.id=c.memory_id AND (' + eligible + ') '
+            'AND r.content_sha256=(SELECT lower(hex(a.text_sha256_bytes)) '
+            'FROM chunk_search_atoms reference JOIN search_atoms a '
+            'INDEXED BY search_atom_hash_lookup ON a.atom_id=reference.atom_id '
+            'WHERE reference.chunk_id=c.id))', parameters,
+        )
+
+    def _ranked_corpus_copy(self, row, selected):
+        """Retain a file occurrence of the same ranked text, with its existing score."""
+        corpus_selection = selected & ChunkSelection.corpus()
+        atom = self.conn.execute(
+            'SELECT atom_id FROM search_atoms WHERE text_sha256_bytes=? AND '
+            + corpus_selection.atom_predicate('search_atoms.atom_id'),
+            (bytes.fromhex(row['search_text_id']), *corpus_selection.parameters),
+        ).fetchone()
+        corpus_rows = self.result_rows.fetch(
+            [atom[0]], selection=corpus_selection,
+        ) if atom is not None else []
+        if corpus_rows:
+            return {**row, **self.result_rows.to_result(corpus_rows[0], score=row['score'])}
+        return None
+
+    @staticmethod
+    def _eligible_ranked_memory(row, memory_reader, consent):
+        """Observe a current canonical record that still matches the ranked text."""
+        from daecore.memory.canonical.errors import MemoryStoreIntegrityError, MemoryStoreReadError
+        from daecore.memory.policy import memory_context_filter_reason
+
         try:
-            row_governance = governance(origin).value if origin is not None else None
-        except ValueError:
-            row_governance = None
-        return {
-            'chunk_id': row['id'],
-            'search_text_id': row['text_sha256'],
-            'provenance': row['provenance'],
-            'provenance_count': row['provenance_count'],
-            'text': row['content'],
-            'content': row['content'],
-            # The leading title and heading frame the parser prepended, which
-            # recall shows as metadata rather than inside the excerpt.
-            'header_length': row['header_length'] or 0,
-            "source": row["source"],
-            "source_path": row["source_path"],
-            "section_path": row["section_path"],
-            "date": row["date"],
-            "type": row["type"],
-            "title": row["title"],
-            # Finds this passage's labels once selection is final.
-            "classifier_input_digest": row["classifier_input_digest"],
-            "memory_id": row["memory_id"],
-            "qrel_target_id": row["qrel_target_id"],
-            "source_uid": row["source_uid"],
-            "revision_occurrence_id": row["revision_occurrence_id"],
-            "content_revision_id": row["content_revision_id"],
-            "content_blob_id": row["content_blob_id"],
-            "atom_identity": row["atom_identity"],
-            "passage_content_hash": row["passage_content_hash"],
-            "geometry_version": row["geometry_version"],
-            "parent_id": row["parent_id"],
-            "parent_qrel_target_id": row["parent_qrel_target_id"],
-            "passage_ordinal": row["passage_ordinal"],
-            "passage_count": row["passage_count"],
-            "correction_revision_identity": row["correction_revision_identity"],
-            "workspace_id": row["workspace_id"],
-            "origin": origin,
-            "origin_subtype": origin_subtype,
-            "governance": row_governance,
-            "corpus_state": row["corpus_state"],
-            "invalid_at": row["invalid_at"],
-            "corpus_date": row["corpus_date"],
-            "score": float(score) if score is not None else None,
-        }
+            observation = memory_reader.observe_record(row['memory_id'])
+            record = observation.record if observation is not None else None
+        except MemoryStoreIntegrityError:
+            record = None
+        except DB_ERRORS as exc:
+            raise MemoryStoreReadError('a canonical memory could not be read') from exc
+        if record is None or record.content != row['text']:
+            return None
+        if memory_context_filter_reason(record, consent=consent) is not None:
+            return None
+        return observation
+
+    def _validate_ranked_memories(self, result, memory_reader, consent, selected):
+        """Validate exact records after scoring without admitting another ranked text."""
+        from daecore.memory.policy import record_is_consented
+        from daecore.memory.read_facts import MemoryRead
+
+        memory_read = MemoryRead(memory_reader, admit=lambda record, consent=consent: record_is_consented(record, consent))
+        readable = []
+        memory_fault = False
+        for row in result:
+            memory_id = row.get('memory_id')
+            if memory_id is None:
+                readable.append(row)
+                continue
+            observation = self._eligible_ranked_memory(row, memory_reader, consent)
+            if observation is None:
+                memory_fault = True
+                # Invalid memory cannot erase a valid corpus occurrence of this
+                # exact text. No new text enters the candidate set.
+                fallback = self._ranked_corpus_copy(row, selected)
+                if fallback is not None:
+                    readable.append(fallback)
+                continue
+            result.memory_observations[memory_id] = observation
+            row['memory_facts'] = memory_read.facts(observation)
+            readable.append(row)
+        result[:] = readable
+        if memory_fault:
+            result.memory_degradation = 'memory_record_unreadable'
 
     def _rank_texts(self, query_text, query_embedding, *, selection, query_variants=None,
                    memory_backend=None, rerank=True):
@@ -747,7 +698,6 @@ class SemanticSearcher:
             MemoryStoreReadError,
         )
         from daecore.memory.consent import consent_state
-        from daecore.memory.policy import memory_context_filter_reason
         from daecore.storage.database import EncryptedDbUnavailable, ReadPoolUnavailable
 
         # An enclosing query owns its retry, including disclosure and hydration.
@@ -767,22 +717,8 @@ class SemanticSearcher:
                         raise MemoryStoreReadError('the canonical memory snapshot could not be opened') from exc
                     selected = selection
                     consent = consent_state() if memory_reader is not None else None
-                    memory_fault = False
                     if memory_reader is not None:
-                        from daecore.memory.policy import canonical_selection_sql
-
-                        eligible, parameters = canonical_selection_sql(
-                            consent, current=True, database='canonical_memory',
-                        )
-                        selected &= ChunkSelection(
-                            'c.memory_id IS NULL OR EXISTS ('
-                            'SELECT 1 FROM canonical_memory.record_queries r '
-                            'WHERE r.id=c.memory_id AND (' + eligible + ') '
-                            'AND r.content_sha256=(SELECT lower(hex(a.text_sha256_bytes)) '
-                            'FROM chunk_search_atoms reference JOIN search_atoms a '
-                            'INDEXED BY search_atom_hash_lookup ON a.atom_id=reference.atom_id '
-                            'WHERE reference.chunk_id=c.id))', parameters,
-                        )
+                        selected = self._canonical_memory_selection(selection, consent)
                     result = self._rank_snapshot(
                         query_text, query_embedding, selection=selected, query_variants=query_variants,
                         rerank=rerank,
@@ -790,50 +726,7 @@ class SemanticSearcher:
                                             if memory_reader is not None else 0),
                     )
                     if memory_reader is not None:
-                        from daecore.memory.policy import record_is_consented
-                        from daecore.memory.read_facts import MemoryRead
-
-                        memory_read = MemoryRead(memory_reader, admit=lambda record, consent=consent: record_is_consented(record, consent))
-                        readable = []
-                        for row in result:
-                            memory_id = row.get('memory_id')
-                            if memory_id is not None:
-                                try:
-                                    observation = memory_reader.observe_record(memory_id)
-                                    record = observation.record if observation is not None else None
-                                except MemoryStoreIntegrityError:
-                                    record = None
-                                except DB_ERRORS as exc:
-                                    raise MemoryStoreReadError('a canonical memory could not be read') from exc
-                                if (
-                                    record is None or record.content != row['text']
-                                    or memory_context_filter_reason(record, consent=consent) is not None
-                                ):
-                                    memory_fault = True
-                                    # A bad memory payload cannot erase a
-                                    # valid file occurrence of this SAME
-                                    # ranked text. Keep its score and rank;
-                                    # no new text enters the candidate set.
-                                    corpus_selection = selected & ChunkSelection.corpus()
-                                    atom = self.conn.execute(
-                                        'SELECT atom_id FROM search_atoms WHERE text_sha256_bytes=? AND '
-                                        + corpus_selection.atom_predicate('search_atoms.atom_id'),
-                                        (bytes.fromhex(row['search_text_id']), *corpus_selection.parameters),
-                                    ).fetchone()
-                                    corpus_rows = self._fetch_rows(
-                                        [atom[0]], selection=corpus_selection,
-                                    ) if atom is not None else []
-                                    if corpus_rows:
-                                        readable.append({
-                                            **row, **self._to_result(corpus_rows[0], score=row['score']),
-                                        })
-                                    continue
-                                result.memory_observations[memory_id] = observation
-                                row['memory_facts'] = memory_read.facts(observation)
-                            readable.append(row)
-                        result[:] = readable
-                    if memory_fault:
-                        result.memory_degradation = 'memory_record_unreadable'
+                        self._validate_ranked_memories(result, memory_reader, consent, selected)
                     if memory_reader is not None and consent_state() != consent:
                         raise RetrievalStateChanged('memory source consent changed during retrieval')
                 return result
@@ -884,12 +777,8 @@ class SemanticSearcher:
         return (fusion, {atom: fusion_scores[atom] for atom in fusion},
                 {atom: dense_scores[atom] for atom in fusion if atom in dense_scores}, stages)
 
-    def _rank_snapshot(self, query_text, query_embedding, *, selection, query_variants=None, rerank=True,
-                       canonical_revision=0):
-        """One fixed top-50 fusion order and one complete reranker pass."""
-        if not selection.exists(self.conn):
-            return SearchResults()
-        variants = _normalize_query_variant_pairs(query_text, query_embedding, query_variants)
+    def _cached_first_stage(self, variants, selection, canonical_revision):
+        """Reuse exact eligible candidates while reporting only work done by this call."""
         owner = getattr(self._query_connections, 'dense_owner', None)
         watermark = selection.revision(self.conn)
         # Zero means no canonical reader. An attached reader with an unknown
@@ -926,73 +815,97 @@ class SemanticSearcher:
             if not computed:
                 stages = {name: value for name, value in stages.items() if not name.endswith('_ms')}
             stages = {**stages, 'first_stage_cached': not computed}
-        from daecore.retrieval.capacity import STRATEGY_ID
+        return fusion, fusion_scores, dense_scores, stages
 
-        stages = {**stages, 'dense_strategy': STRATEGY_ID, 'candidates': len(fusion)}
-        fusion_ranks = {atom_id: rank for rank, atom_id in enumerate(fusion)}
+    def _rerank_head(self, query_text, fusion, stages, *, rerank):
+        """Score the complete head once and retain session and degradation accounting."""
         texts = None
         scores = None
         reranker = None
         degradation = None
-        if rerank and fusion and rerank_requested():
-            from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES
-            from daecore.observability.rolling import record_rerank_attempt
+        if not (rerank and fusion and rerank_requested()):
+            return scores, texts, reranker, degradation
+        from daecore.inference.execution import TEMPORARY_ACCELERATOR_CODES
+        from daecore.observability.rolling import record_rerank_attempt
 
-            started = time.perf_counter()
-            with self.reranker.session() as (reranker, degradation):
-                if reranker is not None:
-                    pair_stats = {}
-                    texts = self._read_texts(fusion)
-                    scores, degradation = self._score_passages(
-                        query_text, fusion, texts=texts, reranker=reranker, stats=pair_stats,
-                    )
-                    stages['rerank_ms'] = (time.perf_counter() - started) * 1000
-                    stages['reranked'] = len(fusion)
-                    stages['cached_pairs'] = int(pair_stats.get('cached_pairs', 0))
-                    _profile_recall('search_rerank', stages['rerank_ms'])
-                    if scores:
-                        outcome = 'cached' if stages['cached_pairs'] else 'served'
-                    else:
-                        outcome = str(getattr(degradation, 'code', 'rerank-failed'))
-                    record_rerank_attempt(outcome, stages['rerank_ms'],
-                                          provider_fault=outcome not in TEMPORARY_ACCELERATOR_CODES)
-                elif degradation is not None:
-                    # A failed load or open circuit still deprived this
-                    # request of ranking; it cannot disappear from health.
-                    stages.update(rerank_ms=(time.perf_counter() - started) * 1000, reranked=0, cached_pairs=0)
-                    record_rerank_attempt(str(degradation.code), stages['rerank_ms'],
-                                          provider_fault=degradation.code not in TEMPORARY_ACCELERATOR_CODES)
+        started = time.perf_counter()
+        with self.reranker.session() as (reranker, degradation):
+            if reranker is not None:
+                pair_stats = {}
+                texts = self.result_rows.read_texts(fusion)
+                scores, degradation = self._score_passages(
+                    query_text, fusion, texts=texts, reranker=reranker, stats=pair_stats,
+                )
+                stages['rerank_ms'] = (time.perf_counter() - started) * 1000
+                stages['reranked'] = len(fusion)
+                stages['cached_pairs'] = int(pair_stats.get('cached_pairs', 0))
+                _profile_recall('search_rerank', stages['rerank_ms'])
+                if scores:
+                    outcome = 'cached' if stages['cached_pairs'] else 'served'
+                else:
+                    outcome = str(getattr(degradation, 'code', 'rerank-failed'))
+                record_rerank_attempt(outcome, stages['rerank_ms'],
+                                      provider_fault=outcome not in TEMPORARY_ACCELERATOR_CODES)
+            elif degradation is not None:
+                # A failed load or open circuit still deprived this
+                # request of ranking; it cannot disappear from health.
+                stages.update(rerank_ms=(time.perf_counter() - started) * 1000, reranked=0, cached_pairs=0)
+                record_rerank_attempt(str(degradation.code), stages['rerank_ms'],
+                                      provider_fault=degradation.code not in TEMPORARY_ACCELERATOR_CODES)
+        return scores, texts, reranker, degradation
+
+    def _calibration_binding(self, reranker):
+        """Bind qualification to the unchanged ranking policy and model realization."""
+        from daecore.inference.model.registry import embed_model_fingerprint
+        from daecore.retrieval.prefix_selection import CalibrationBinding
+
+        model_sha = getattr(reranker, 'model_manifest_sha256', None)
+        runtime_sha = getattr(reranker, 'serving_realization_sha256', None)
+        contract_sha = getattr(reranker, 'ranking_contract_sha256', None)
+        if model_sha and runtime_sha and contract_sha:
+            from daecore.retrieval.dense import ranking_policy
+            from daecore.retrieval.lexical import ranking_policy as lexical_policy
+
+            policy = {
+                'reranker_contract': contract_sha,
+                'embedder': embed_model_fingerprint(self._effective_embedder_model()),
+                'text_identity': 'exact-utf8', 'lexical': lexical_policy(),
+                'eligibility': 'current-canonical-before-limit',
+                'dense': ranking_policy(),
+                'first_stage_depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT,
+                'query_forms': _QUERY_VARIANT_MAX,
+            }
+            return CalibrationBinding(
+                model_sha, runtime_sha,
+                hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
+            )
+        return None
+
+    def _rank_snapshot(self, query_text, query_embedding, *, selection, query_variants=None, rerank=True,
+                       canonical_revision=0):
+        """One fixed top-50 fusion order and one complete reranker pass."""
+        if not selection.exists(self.conn):
+            return SearchResults()
+        variants = _normalize_query_variant_pairs(query_text, query_embedding, query_variants)
+        fusion, fusion_scores, dense_scores, stages = self._cached_first_stage(
+            variants, selection, canonical_revision,
+        )
+        from daecore.retrieval.capacity import STRATEGY_ID
+
+        stages = {**stages, 'dense_strategy': STRATEGY_ID, 'candidates': len(fusion)}
+        fusion_ranks = {atom_id: rank for rank, atom_id in enumerate(fusion)}
+        scores, texts, reranker, degradation = self._rerank_head(
+            query_text, fusion, stages, rerank=rerank,
+        )
         ranked = sorted(fusion, key=lambda atom_id: -scores[atom_id]) if scores else fusion
         results = SearchResults()
         results.rerank_degradation = degradation
         results.stages = stages
         if scores:
-            from daecore.inference.model.registry import embed_model_fingerprint
-            from daecore.retrieval.prefix_selection import CalibrationBinding
-
-            model_sha = getattr(reranker, 'model_manifest_sha256', None)
-            runtime_sha = getattr(reranker, 'serving_realization_sha256', None)
-            contract_sha = getattr(reranker, 'ranking_contract_sha256', None)
-            if model_sha and runtime_sha and contract_sha:
-                from daecore.retrieval.dense import ranking_policy
-                from daecore.retrieval.lexical import ranking_policy as lexical_policy
-
-                policy = {
-                    'reranker_contract': contract_sha,
-                    'embedder': embed_model_fingerprint(self._effective_embedder_model()),
-                    'text_identity': 'exact-utf8', 'lexical': lexical_policy(),
-                    'eligibility': 'current-canonical-before-limit',
-                    'dense': ranking_policy(),
-                    'first_stage_depth': RERANK_MAX, 'rrf_k': RRF_K_DEFAULT,
-                    'query_forms': _QUERY_VARIANT_MAX,
-                }
-                results.calibration_binding = CalibrationBinding(
-                    model_sha, runtime_sha,
-                    hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest(),
-                )
-        for rank, row in enumerate(self._fetch_rows(ranked, selection=selection, texts=texts)):
+            results.calibration_binding = self._calibration_binding(reranker)
+        for rank, row in enumerate(self.result_rows.fetch(ranked, selection=selection, texts=texts)):
             atom_id = int(row['rowid'])
-            result = self._to_result(row, score=scores[atom_id] if scores else fusion_scores[atom_id])
+            result = self.result_rows.to_result(row, score=scores[atom_id] if scores else fusion_scores[atom_id])
             result['score_kind'] = 'rerank' if scores else 'rrf'
             result['dense_score'] = dense_scores.get(atom_id)
             result['hybrid_rank'] = fusion_ranks[atom_id]
@@ -1041,8 +954,8 @@ class SemanticSearcher:
             dense = self._dense_retrieve(query_embedding, max_results, selection=selected)
             scores = {atom_id: score for atom_id, score in dense if threshold is None or score >= threshold}
             return SearchResults([
-                self._to_result(row, score=scores[int(row['rowid'])])
-                for row in self._fetch_rows(list(scores), selection=selected)
+                self.result_rows.to_result(row, score=scores[int(row['rowid'])])
+                for row in self.result_rows.fetch(list(scores), selection=selected)
             ])
 
 

@@ -195,7 +195,7 @@ class ToResultContractTests(unittest.TestCase):
 
     def test_required_keys_present(self) -> None:
         s = self._searcher()
-        result = s._to_result(self._row(), score=0.75)
+        result = s.result_rows.to_result(self._row(), score=0.75)
         expected_keys = {
             "search_text_id", "provenance", "provenance_count",
             'chunk_id', 'text', 'content', 'header_length', 'source', 'source_path',
@@ -227,12 +227,12 @@ class ToResultContractTests(unittest.TestCase):
     def test_provenance_columns_default_none_and_pass_through(self) -> None:
         s = self._searcher()
         # NULL provenance columns read as None.
-        bare = s._to_result(self._row(), score=0.5)
+        bare = s.result_rows.to_result(self._row(), score=0.5)
         self.assertIsNone(bare['origin'])
         self.assertIsNone(bare['governance'])
         # When the row carries provenance, it passes through and governance
         # derives from the origin.
-        full = s._to_result(
+        full = s.result_rows.to_result(
             self._row(origin='declared', origin_subtype=None),
             score=0.5,
         )
@@ -242,31 +242,31 @@ class ToResultContractTests(unittest.TestCase):
     def test_text_aliases_content(self) -> None:
         s = self._searcher()
         row = self._row(content='Some text.')
-        result = s._to_result(row, score=0.5)
+        result = s.result_rows.to_result(row, score=0.5)
         self.assertEqual(result['text'], 'Some text.')
         self.assertEqual(result['content'], 'Some text.')
 
     def test_chunk_id_from_row_id(self) -> None:
         s = self._searcher()
         row = self._row(id='chunk-xyz-789')
-        result = s._to_result(row, score=0.5)
+        result = s.result_rows.to_result(row, score=0.5)
         self.assertEqual(result['chunk_id'], 'chunk-xyz-789')
 
     def test_score_retains_ranking_precision(self) -> None:
         s = self._searcher()
-        result = s._to_result(self._row(), score=0.123456)
+        result = s.result_rows.to_result(self._row(), score=0.123456)
         self.assertEqual(result['score'], 0.123456)
 
     def test_score_none_passes_through(self) -> None:
         s = self._searcher()
-        result = s._to_result(self._row(), score=None)
+        result = s.result_rows.to_result(self._row(), score=None)
         self.assertIsNone(result['score'])
 
     def test_nullable_fields_pass_through(self) -> None:
         """section_path, date, type, title may legitimately be None."""
         s = self._searcher()
         row = self._row(section_path=None, date=None, type=None, title=None)
-        result = s._to_result(row, score=0.3)
+        result = s.result_rows.to_result(row, score=0.3)
         self.assertIsNone(result['section_path'])
         self.assertIsNone(result['date'])
         self.assertIsNone(result['type'])

@@ -558,7 +558,7 @@ def test_cross_workspace_copies_cannot_consume_the_coarse_head(native_text_searc
     monkeypatch.setattr(dense, 'coarse_head', lambda population: 4)
     monkeypatch.setattr(dense, 'HEAD_MAX', 4)
     before = searcher._dense_retrieve([1., 0., 0.], 2)
-    duplicated = searcher._fetch_rows([before[0][0]])[0]['content']
+    duplicated = searcher.result_rows.fetch([before[0][0]])[0]['content']
     reference = searcher.conn.execute('SELECT embedding_ref FROM vec_chunks WHERE rowid=?', (before[0][0],)).fetchone()[0]
     vector = vector_encoding.unpack_embedding(searcher.conn.payloads.read([reference])[0])
     for i in range(6):
@@ -601,7 +601,7 @@ def test_dense_ties_are_stable_when_an_index_is_rebuilt_in_reverse_order(native_
         for i in order:
             _put(searcher, f'{i}.md', f'tied text {i}', vector=(1., 1., 1.))
         atoms = [atom for atom, _ in searcher._dense_retrieve([1., 1., 1.], 4)]
-        return [row['content'] for row in searcher._fetch_rows(atoms)]
+        return [row['content'] for row in searcher.result_rows.fetch(atoms)]
 
     before = build_and_search(range(40))
     searcher.conn.execute('DELETE FROM chunks')
