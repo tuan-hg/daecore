@@ -1,0 +1,312 @@
+"""Child process ownership, native watchdogs and socket response validation."""
+from __future__ import annotations
+
+import socket
+import threading
+import time
+from multiprocessing.connection import Connection
+
+from daecore._exclusive_lock import ExecutionQueueLockError
+from daecore.inference.execution import (
+    AcceleratorError,
+)
+from daecore.subprocesses import windowless_spawn_context
+
+from ._accelerator_protocol import (
+    _PROTOCOL_SCHEMA,
+    AcceleratorWorkerCrashed,
+    AcceleratorWorkerError,
+    _valid_seconds,
+)
+
+
+def _worker_bootstrap(connection, reserve_mb: int, worker_main) -> None:
+    from daecore.inference.memory_budget import pin_gpu_reserve_mb
+
+    pin_gpu_reserve_mb(reserve_mb)
+    worker_main(connection)
+
+
+class _WorkerTransport:
+    """Own one child generation and its bounded socket exchanges."""
+
+    def __init__(self, worker_main, start_timeout_sec):
+        self._worker_main = worker_main
+        self._start_timeout_sec = float(start_timeout_sec)
+        self._lock = threading.RLock()
+        self._process = None
+        self._connection = None
+        self._request_id = 0
+        self._generation = 0
+        self._quarantined = False
+
+
+    @property
+    def generation(self) -> int:
+        # Read-only identity, replaced atomically by the I/O owner. Observing
+        # it must not wait for an unrelated native call to finish.
+        return self._generation
+
+
+    def generation_is_live(self, generation: int) -> bool:
+        """Observe retirement without an IPC wait or a new native operation."""
+        process = self._process
+        return (generation == self._generation and not self._quarantined
+                and process is not None and process.is_alive())
+
+
+    def _start_locked(self, *, deadline: float) -> None:
+        if self._closing:
+            raise AcceleratorWorkerError('The accelerator worker is shutting down.')
+        if self._process is not None and self._process.is_alive():
+            if self._quarantined:
+                raise AcceleratorWorkerError('The retired worker has not exited; another worker cannot start yet.')
+            return
+        self._discard_locked(terminate=False)
+        self._quarantined = False
+        context = windowless_spawn_context()
+        # A connected socket has no outstanding overlapped write buffer when
+        # its peer exits. That makes deadline cancellation safe even during a
+        # large send, including subsequent garbage collection on Windows.
+        parent_socket, child_socket = socket.socketpair()
+        parent, child = Connection(parent_socket.detach()), Connection(child_socket.detach())
+        from daecore.inference.memory_budget import gpu_reserve_mb
+
+        process = context.Process(
+            target=_worker_bootstrap,
+            args=(child, gpu_reserve_mb(), self._worker_main),
+            name="daecore-accelerator-worker",
+            daemon=True,
+        )
+        try:
+            process.start()
+        except (OSError, RuntimeError) as exc:
+            parent.close()
+            child.close()
+            raise AcceleratorWorkerError(
+                f"Accelerator worker could not start: {exc}"
+            ) from exc
+        child.close()
+        self._process = process
+        self._connection = parent
+        if self._closing:
+            self._discard_locked(terminate=True, wait_seconds=.1)
+            raise AcceleratorWorkerError('The accelerator worker shut down during startup.')
+        startup_wait = max(0., min(self._start_timeout_sec, deadline - time.perf_counter()))
+        if not parent.poll(startup_wait):
+            self._discard_locked(terminate=True, wait_seconds=.1)
+            raise AcceleratorWorkerError("Accelerator worker did not become ready", code='gpu_execution_timeout',
+                                         operation='worker startup')
+        try:
+            ready = parent.recv()
+        except (EOFError, OSError) as exc:
+            exit_code = self._exit_code_locked()
+            self._discard_locked(terminate=True)
+            raise AcceleratorWorkerCrashed(
+                exit_code=exit_code,
+                operation="startup",
+            ) from exc
+        if ready != {"schema": _PROTOCOL_SCHEMA, "kind": "ready"}:
+            self._discard_locked(terminate=True)
+            raise AcceleratorWorkerError("Accelerator worker returned an invalid ready frame")
+        self._generation += 1
+
+
+    def _exit_code_locked(self) -> int | None:
+        process = self._process
+        if process is None:
+            return None
+        process.join(timeout=0.2)
+        return process.exitcode
+
+
+    def _discard_locked(self, *, terminate: bool, wait_seconds: float = 2.0) -> None:
+        connection = self._connection
+        process = self._process
+        self._connection = None
+        if connection is not None:
+            try:
+                connection.close()
+            except OSError:
+                pass
+        if process is None:
+            return
+        if terminate and process.is_alive():
+            try:
+                process.terminate()
+            except OSError:
+                pass  # the OS may finish the process after is_alive()
+        process.join(timeout=wait_seconds)
+        if terminate and process.is_alive():
+            try:
+                process.kill()
+            except OSError:
+                pass
+            process.join(timeout=wait_seconds)
+        # Retain ownership until the OS confirms exit; do not start another
+        # worker while the retired one could still hold device allocations.
+        self._quarantined = process.is_alive()
+        if not self._quarantined:
+            self._process = None
+
+
+    def _connection_for(self, call):
+        operation, provider = call.operation, call.provider
+        if call.expired():
+            raise AcceleratorError('gpu_request_deadline', provider=provider, operation=operation)
+        if call.start:
+            self._start_locked(deadline=time.perf_counter() + self._start_timeout_sec)
+        if call.expired():
+            # Startup can outlive its caller, but unstarted model work
+            # cannot. The ready empty worker remains useful to others.
+            raise AcceleratorError('gpu_request_deadline', provider=provider, operation=operation)
+        process = self._process
+        connection = self._connection
+        if call.generation is not None and call.generation != self._generation:
+            raise AcceleratorWorkerCrashed(
+                exit_code=None,
+                operation=operation,
+            )
+        if process is None or connection is None or not process.is_alive():
+            exit_code = self._exit_code_locked()
+            self._discard_locked(terminate=False)
+            raise AcceleratorWorkerCrashed(
+                exit_code=exit_code,
+                operation=operation,
+            )
+        return process, connection
+
+    def _exchange_locked(self, call, process, connection, message):
+        operation, provider = call.operation, call.provider
+        # The watchdog covers send and receive, not just poll: a worker
+        # stuck before reading can fill the pipe and block a large send.
+        watchdog_lock = threading.Lock()
+        finished = False
+        expired = False
+
+        def expire():
+            nonlocal expired
+            with watchdog_lock:
+                if finished:
+                    return
+                expired = True
+                try:
+                    process.terminate()
+                except OSError:
+                    pass
+
+        deadline = time.perf_counter() + call.maximum
+        timer = threading.Timer(call.maximum, expire)
+        timer.daemon = True
+        timer.start()
+        response = None
+        failure = None
+        try:
+            connection.send(message)
+            if connection.poll(max(0., deadline - time.perf_counter())):
+                response = connection.recv()
+            else:
+                expire()
+        except (EOFError, OSError) as exc:
+            failure = exc
+        finally:
+            with watchdog_lock:
+                finished = True
+            timer.cancel()
+        if expired:
+            self._discard_locked(terminate=True, wait_seconds=.1)
+            raise AcceleratorWorkerError('The worker was retired; retry after GPU availability recovers.',
+                                         code='gpu_execution_timeout', provider=provider, operation=operation)
+        if failure is not None:
+            exit_code = self._exit_code_locked()
+            self._discard_locked(terminate=True)
+            raise AcceleratorWorkerCrashed(
+                exit_code=exit_code,
+                operation=operation,
+            ) from failure
+        return response
+
+    def _validate_response(self, response, request_id, call):
+        operation = call.operation
+        if not isinstance(response, dict) or (
+            response.get("schema") != _PROTOCOL_SCHEMA
+            or response.get("request_id") != request_id
+            or set(response).difference({
+                "schema",
+                "request_id",
+                "ok",
+                "result",
+                "error_type",
+                "detail",
+                "fault_kind",
+                "code",
+                "operation",
+                "memory_decisions",
+                "admission_wait",
+                "queue_fault",
+            })
+        ):
+            self._discard_locked(terminate=True)
+            raise AcceleratorWorkerError(
+                f"Accelerator worker returned an invalid {operation} response"
+            )
+        spent = response.get('admission_wait')
+        allowance = 0. if call.admission is None else call.admission['wait_remaining']
+        if not _valid_seconds(spent) or spent > allowance:
+            self._discard_locked(terminate=True)
+            raise AcceleratorWorkerError('Accelerator worker returned invalid admission wait')
+        call.admission_wait = spent
+        observations = response.get('memory_decisions', [])
+        if not isinstance(observations, list) or not all(isinstance(row, dict) for row in observations):
+            self._discard_locked(terminate=True)
+            raise AcceleratorWorkerError('Accelerator worker returned invalid memory observations')
+        if call.budget is not None:
+            call.budget.memory_decisions.extend(observations)
+
+    def _raise_queue_fault(self, response):
+        if (response.get('fault_kind') == 'queue' or 'queue_fault' in response
+                or response.get('code') == ExecutionQueueLockError.code):
+            try:
+                if (response.get('ok') is not False or response.get('fault_kind') != 'queue'
+                        or response.get('code') != ExecutionQueueLockError.code):
+                    raise ValueError('inconsistent execution queue fault')
+                fault = ExecutionQueueLockError.from_payload(response.get('queue_fault'))
+            except ValueError as exc:
+                self._discard_locked(terminate=True)
+                raise AcceleratorWorkerError('Accelerator worker returned an invalid queue fault') from exc
+            raise fault
+
+    def _operation_result(self, response, call):
+        operation, provider = call.operation, call.provider
+        if response.get("ok") is not True:
+            error_type = str(response.get("error_type") or "RuntimeError")
+            detail = str(response.get("detail") or "")
+            kind = str(response.get('fault_kind') or 'retryable')
+            if kind == 'input':
+                raise ValueError(f'{error_type}: {detail}')
+            code = response.get('code')
+            if code is None:
+                code = 'gpu_allocation_failed' if kind == 'capacity' else 'gpu_provider_failed'
+                detail = f'{error_type}: {detail}'
+            raise AcceleratorWorkerError(detail, provider=provider,
+                                         operation=response.get('operation') or operation, code=code, fault_kind=kind)
+        return response.get("result"), self._generation
+
+    def _execute_locked(self, call):
+        operation = call.operation
+        process, connection = self._connection_for(call)
+        self._request_id += 1
+        request_id = self._request_id
+        message = {
+            "schema": _PROTOCOL_SCHEMA,
+            "request_id": request_id,
+            "operation": operation,
+            "ticket": call.ticket,
+            "admission": call.admission,
+            "quiet": call.quiet,
+            **call.payload,
+        }
+        response = self._exchange_locked(call, process, connection, message)
+        self._validate_response(response, request_id, call)
+        self._raise_queue_fault(response)
+        return self._operation_result(response, call)

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.inference import execution
 from daecore.inference.sessions import accelerator_worker as worker
 
 
@@ -26,7 +27,7 @@ def test_worker_start_uses_windowless_spawn_policy(monkeypatch):
         raise OSError('mocked worker start')
 
     monkeypatch.setattr(_winapi, 'CreateProcess', start)
-    client = worker._WorkerClient()
+    client = worker._WorkerClient(worker_main=worker._worker_main)
     with pytest.raises(worker.AcceleratorWorkerError, match='mocked worker start'):
         client._start_locked(deadline=time.perf_counter() + 1)
     assert events == [subprocess.CREATE_NO_WINDOW]
@@ -461,7 +462,7 @@ def test_worker_rejects_invalid_admission_limits_before_native_work(monkeypatch,
 
     calls = []
     monkeypatch.setattr(worker, '_handle_worker_request', lambda *args, **kwargs: calls.append(args))
-    with worker.MODEL_SCHEDULER.dispatch() as ticket:
+    with execution.MODEL_SCHEDULER.dispatch() as ticket:
         connection = Mock()
         connection.recv.side_effect = [
             {'schema': worker._PROTOCOL_SCHEMA, 'request_id': 1,
@@ -497,7 +498,7 @@ def test_parent_rejects_invalid_worker_wait_accounting(spent):
                 client.request('run', {'bad_wait': spent}, timeout_sec=5, start=False)
         child.join(2)
         assert not child.is_alive()
-        assert worker.MODEL_SCHEDULER.snapshot()['active'] is None
+        assert execution.MODEL_SCHEDULER.snapshot()['active'] is None
     finally:
         client.shutdown()
 
@@ -1121,7 +1122,7 @@ def test_spent_measurement_allowance_still_allows_an_immediately_available_singl
 @pytest.mark.parametrize('code', ['gpu_worker_failed', 'gpu_execution_timeout', 'gpu_provider_failed',
                                  'gpu_request_deadline', 'gpu_queue_timeout', 'gpu_availability_timeout'])
 def test_memory_probe_faults_are_unknown_until_the_execution_owner_handles_them(monkeypatch, code):
-    client = worker._WorkerClient()
+    client = worker._WorkerClient(worker_main=worker._worker_main)
     proxy = object.__new__(worker.AcceleratorSession)
     proxy._retry_on_crash = False
     proxy._finalizer = SimpleNamespace(alive=True)

@@ -292,7 +292,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
         test_owner='tests/inference/test_accelerator_worker.py', rows={
-            'src/daecore/inference/sessions/accelerator_worker.py:_PROTOCOL_SCHEMA':
+            'src/daecore/inference/sessions/_accelerator_protocol.py:_PROTOCOL_SCHEMA':
                 'inference.accelerator-worker',
         },
     ),

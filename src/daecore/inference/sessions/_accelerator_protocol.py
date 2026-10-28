@@ -1,0 +1,133 @@
+"""Request lifetime, typed failures and the worker protocol version."""
+from __future__ import annotations
+
+import math
+import threading
+import time
+from dataclasses import dataclass
+
+from daecore import exception_text, read_posture
+from daecore._exclusive_lock import ExecutionQueueLockError
+from daecore.inference.execution import (
+    QUEUE_FAULT_RETRY_SECONDS,
+    AcceleratorError,
+    RequestBudget,
+    report_queue_cleanup_fault,
+    request_budget,
+)
+
+_PROTOCOL_SCHEMA = 9
+
+
+class AcceleratorWorkerError(AcceleratorError):
+    """The isolated worker could not complete its operation."""
+
+    def __init__(self, detail: str, *, provider: str = 'GPU', operation: str = 'worker',
+                 code: str = 'gpu_worker_failed', fault_kind: str = 'retryable'):
+        super().__init__(code, provider=provider, operation=operation, detail=detail, fault_kind=fault_kind)
+
+
+class AcceleratorWorkerCrashed(AcceleratorWorkerError):
+    """The worker process exited before returning an operation result."""
+
+    def __init__(self, *, exit_code: int | None, operation: str) -> None:
+        self.exit_code = exit_code
+        self.operation = operation
+        detail = "unknown" if exit_code is None else str(exit_code)
+        super().__init__(
+            f"Accelerator worker exited during {operation} (exit code {detail})",
+            operation=operation,
+        )
+
+
+@dataclass
+class _Release:
+    operation: str
+    payload: dict
+    generation: int
+    quiet: bool
+    fault: dict | None = None
+    retry_at: float = 0.0
+
+    def failed(self, error):
+        report = self.fault is None and not self.quiet
+        self.fault = error.to_payload()
+        self.retry_at = time.monotonic() + QUEUE_FAULT_RETRY_SECONDS
+        if report:
+            report_queue_cleanup_fault(error)
+
+
+class _Call:
+    """One admitted operation; caller expiry never cancels its native owner."""
+
+    def __init__(self, operation, payload, *, maximum, start, generation, provider, deadline, ticket,
+                 quiet=False):
+        self.operation = operation
+        self.payload = payload
+        self.maximum = maximum
+        self.start = start
+        self.generation = generation
+        self.provider = provider
+        self.deadline = deadline
+        self.ticket = ticket
+        # Keep only the diagnostic policy, never a frozen view's model owners.
+        self.quiet = quiet or read_posture.active()
+        self.budget = request_budget()
+        self.admission = (None if self.budget is None else
+                          {'deadline': self.budget.deadline, 'wait_remaining': self.budget.wait_remaining})
+        self.admission_wait = 0.
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.abandoned = False
+        self.result = None
+        self.error = None
+
+    def expired(self):
+        with self.lock:
+            return self.abandoned or (self.deadline is not None and time.perf_counter() >= self.deadline)
+
+
+def _valid_seconds(value):
+    try:
+        return type(value) in {int, float} and math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def _decode_worker_admission(message):
+    admission = None
+    if not isinstance(message, dict) or message.get('schema') != _PROTOCOL_SCHEMA:
+        raise ValueError('Accelerator worker request has an unsupported schema')
+    message = dict(message)
+    ticket = message.pop('ticket', None)
+    quiet = message.pop('quiet', False)
+    if type(quiet) is not bool:
+        raise ValueError('invalid native execution diagnostic policy')
+    if 'admission' not in message:
+        raise ValueError('Accelerator worker request is missing admission limits')
+    limits = message.pop('admission')
+    if limits is not None:
+        if (not isinstance(limits, dict) or set(limits) != {'deadline', 'wait_remaining'}
+                or not _valid_seconds(limits['wait_remaining'])
+                or (limits['deadline'] is not None and not _valid_seconds(limits['deadline']))):
+            raise ValueError('Accelerator worker request has invalid admission limits')
+        admission = RequestBudget(**limits)
+    return message, ticket, quiet, admission
+
+
+def _worker_failure(request_id, exc):
+    from daecore.inference.sessions.provider_faults import classify_fault
+
+    response = {
+        "schema": _PROTOCOL_SCHEMA,
+        "request_id": request_id,
+        "ok": False,
+        "error_type": exception_text.type_name(exc),
+        "detail": (exc.detail if isinstance(exc, AcceleratorError) else str(exc))[:2000],
+        "fault_kind": classify_fault(exc),
+        "code": exc.code if isinstance(exc, AcceleratorError) else None,
+        "operation": exc.operation if isinstance(exc, AcceleratorError) else None,
+    }
+    if isinstance(exc, ExecutionQueueLockError):
+        response.update(code=exc.code, queue_fault=exc.to_payload())
+    return response

@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from daecore._exclusive_lock import ExecutionQueueLockError
+from daecore.inference import execution
 from daecore.inference.execution import ModelScheduler
 from daecore.inference.sessions import accelerator_worker as worker
 
@@ -35,7 +36,7 @@ def test_worker_and_parent_preserve_the_queue_fault(monkeypatch):
     def deny(_fd):
         raise error
 
-    monkeypatch.setattr(worker, 'MODEL_SCHEDULER', gate)
+    monkeypatch.setattr(execution, 'MODEL_SCHEDULER', gate)
     monkeypatch.setattr(state, '_native_lock', deny)
     connection = Mock()
     with gate.dispatch() as ticket:
@@ -50,7 +51,7 @@ def test_worker_and_parent_preserve_the_queue_fault(monkeypatch):
     assert response['code'] == 'execution_queue_lock_failed'
     assert response['queue_fault'] == {'lock': 'native', 'errno': 13, 'winerror': 5}
 
-    client = worker._WorkerClient()
+    client = worker._WorkerClient(worker_main=worker._worker_main)
     client._process = SimpleNamespace(is_alive=lambda: True)
     client._connection = Mock()
     client._connection.poll.return_value = True
@@ -89,7 +90,7 @@ def test_worker_refuses_the_previous_protocol_before_dispatch():
     {'ok': False, 'fault_kind': 'retryable'},
 ])
 def test_parent_rejects_inconsistent_queue_fault_fields(monkeypatch, fields):
-    client = worker._WorkerClient()
+    client = worker._WorkerClient(worker_main=worker._worker_main)
     client._process = SimpleNamespace(is_alive=lambda: True)
     client._connection = Mock()
     client._connection.poll.return_value = True
@@ -106,7 +107,7 @@ def test_parent_rejects_inconsistent_queue_fault_fields(monkeypatch, fields):
 
 @pytest.mark.parametrize('quiet', [False, True])
 def test_session_release_retains_allocation_and_reports_the_queue_fault(monkeypatch, caplog, quiet):
-    client = worker._WorkerClient()
+    client = worker._WorkerClient(worker_main=worker._worker_main)
     request = client.request
     repair = threading.Event()
     failed = threading.Event()
@@ -149,7 +150,7 @@ def test_session_release_retains_allocation_and_reports_the_queue_fault(monkeypa
 
 @pytest.mark.parametrize('start_failure', [False, True])
 def test_abandoned_allocation_moves_to_retained_release_after_a_queue_fault(monkeypatch, start_failure):
-    client = worker._WorkerClient()
+    client = worker._WorkerClient(worker_main=worker._worker_main)
     allocation = {'new'}
     fault = ExecutionQueueLockError('control', errno.EACCES, 5)
     calls = []
@@ -203,7 +204,7 @@ def test_abandoned_allocation_moves_to_retained_release_after_a_queue_fault(monk
 
 
 def test_interrupted_delivery_keeps_the_release_diagnostic_policy(monkeypatch):
-    client = worker._WorkerClient()
+    client = worker._WorkerClient(worker_main=worker._worker_main)
     client._io_thread = SimpleNamespace(is_alive=lambda: True)
 
     def complete(entry):
@@ -239,7 +240,7 @@ def test_worker_preserves_body_outcome_and_its_cleanup_diagnostic_policy(monkeyp
             raise ValueError('body failure')
         return 42
 
-    monkeypatch.setattr(worker, 'MODEL_SCHEDULER', gate)
+    monkeypatch.setattr(execution, 'MODEL_SCHEDULER', gate)
     monkeypatch.setattr(worker, '_handle_worker_request', body)
     connection = Mock()
     try:
