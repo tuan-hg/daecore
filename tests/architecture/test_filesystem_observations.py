@@ -21,7 +21,7 @@ SAFETY_OWNERS = (
     'workspace/registry.py', 'workspace/recovery.py', 'workspace/reattach.py', 'workspace/intake.py',
     'retrieval/build/', 'retrieval/assurance_provider.py', 'retrieval/rebuild.py',
     'retrieval/workspace_resolution.py', 'retrieval/watch_specs.py', 'parsers/__init__.py',
-    'daemon/activation.py', 'daemon/update.py', 'daemon/update_transaction.py',
+    'daemon/activation.py', 'daemon/update.py', 'daemon/update_transaction.py', 'daemon/update_artifacts.py', 'daemon/update_protocol.py',
     'daemon/uninstall_transaction.py', 'daemon/relocation', 'daemon/switching.py',
     'daemon/fence.py', 'daemon/identity.py', 'daemon/drift_state.py', 'daemon/tls.py',
     'daemon/maintenance/', 'daemon/assurance_provider.py', 'daemon/runtime/', 'daemon/pidfile.py',

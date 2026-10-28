@@ -115,6 +115,7 @@ PUBLIC_MODULES = {
         'daecore.daemon.tls',
         'daecore.daemon.uninstall_transaction',
         'daecore.daemon.update',
+        'daecore.daemon.update_artifacts',
         'daecore.daemon.update_state',
         'daecore.daemon.update_transaction',
         'daecore.daemon.version_policy',

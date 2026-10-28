@@ -72,7 +72,8 @@ LAYERS = {
             'daecore.daemon.relocation_retirement',
         ),
         'labeling': ('daecore.daemon.labeler',),
-        'update_transaction': ('daecore.daemon.update_transaction',),
+        'update_transaction': ('daecore.daemon.update_transaction', 'daecore.daemon.update_artifacts',
+                               'daecore.daemon.update_protocol'),
         'flows': (
             'daecore.daemon.activation', 'daecore.daemon.automatic_recovery',
             'daecore.daemon.relocation', 'daecore.daemon.refresh',

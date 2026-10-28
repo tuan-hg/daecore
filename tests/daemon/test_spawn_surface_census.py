@@ -194,9 +194,21 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     transaction = _function_source(
         'src/daecore/daemon/update_transaction.py', '_execute',
     )
-    assert 'enter_offline_maintenance(' in transaction
-    assert transaction.index('verify(') < transaction.index('restart_runtime_daemon(exe)')
-    assert 'fence.restart_on_reopen = False' in transaction
+    fenced = _function_source(
+        'src/daecore/daemon/update_transaction.py', '_run_fenced_update',
+    )
+    completion = _function_source(
+        'src/daecore/daemon/update_transaction.py', '_finish_execution',
+    )
+    assert 'enter_offline_maintenance(' in fenced
+    assert 'verify(' in fenced
+    assert 'fence.restart_on_reopen = False' in fenced
+    assert transaction.index('_run_fenced_update(') < transaction.index('_finish_execution(')
+    service = _function_source(
+        'src/daecore/daemon/update_transaction.py', '_complete_service',
+    )
+    assert '_complete_service(' in completion
+    assert 'restart_runtime_daemon(exe)' in service
 
 
 def test_real_daemon_harnesses_route_through_authoritative_serve_gate() -> None:

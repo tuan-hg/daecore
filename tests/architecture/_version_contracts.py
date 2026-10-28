@@ -260,7 +260,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/daemon/test_update_transaction.py', rows={
-            'src/daecore/daemon/update_transaction.py:PROTOCOL_VERSION':
+            'src/daecore/daemon/update_protocol.py:PROTOCOL_VERSION':
                 'daemon.update-transaction',
         },
     ),

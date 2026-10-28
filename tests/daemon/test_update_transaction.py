@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import os
 import socket
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from daecore.daemon import runtime, update_state
+from daecore.daemon import runtime, update_artifacts, update_state
 from daecore.daemon import update_transaction as transaction
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.inference import profile
@@ -143,7 +144,7 @@ def test_empty_installation_update_checkpoints_before_selecting_and_reopens(inst
     assert not transaction.active_path().exists()
     assert json.loads((item.directory / "result.json").read_text())["status"] == "committed"
     before = {path.name: path.read_bytes() for path in item.directory.iterdir() if path.is_file()}
-    census = transaction.observe_update_artifacts(item.home, ObservationBudget())
+    census = update_artifacts.observe_update_artifacts(item.home, ObservationBudget())
     artifact, = census.artifacts
     assert artifact.role == 'completed_update' and artifact.verification.state == 'metadata'
     assert artifact.cleanup == 'retained' and artifact.size.reclaimable is None
@@ -228,6 +229,7 @@ def test_read_window_measurement_requires_the_matching_successful_local_receipt(
 
 
 def test_the_read_window_trusts_only_the_newest_successful_receipt(installation, monkeypatch):
+    from daecore import _atomic_file
     from daecore.daemon import fence
 
     item = installation
@@ -236,6 +238,7 @@ def test_the_read_window_trusts_only_the_newest_successful_receipt(installation,
         'new_update_state',
     )}, predecessor_exe=str(item.candidate / 'Scripts' / 'daecore.exe'))
     write = transaction._write
+    atomic_write = _atomic_file.atomic_write_bytes
 
     def restarted(directory):
         receipt = json.loads((directory / 'result.json').read_bytes())
@@ -249,13 +252,13 @@ def test_the_read_window_trusts_only_the_newest_successful_receipt(installation,
         return receipt['status']
 
     def update(refused=None):
-        def guarded(path, payload):
+        def guarded(path, payload, *args, **kwargs):
             if Path(path).name == refused:
                 raise OSError(f'{refused} is locked')
-            return write(path, payload)
+            return atomic_write(path, payload, *args, **kwargs)
 
         with monkeypatch.context() as patch:
-            patch.setattr(transaction, '_write', guarded)
+            patch.setattr(_atomic_file, 'atomic_write_bytes', guarded)
             payload, directory = transaction._read_request(transaction.prepare_request(request, item.candidate))
             transaction._execute(payload, directory)
         return restarted(directory)
@@ -323,7 +326,7 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
     )})
     # Deliberately move the clock backwards. Each completed publication still
     # receives a later order than the verified receipts already on disk.
-    monkeypatch.setattr(transaction.time, 'time_ns', lambda: 1)
+    monkeypatch.setattr(time, 'time_ns', lambda: 1)
     scandir = transaction.os.scandir
 
     def no_rescan(path):
@@ -351,7 +354,7 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
     assert all(before < after for before, after in zip(orders, orders[1:], strict=False))
     if unowned_receipt:
         (completed[0] / 'unowned.txt').write_bytes(b'preserve unknown evidence')
-    assert transaction.checkpoint_retention_blockers(item.home) == ()
+    assert update_artifacts.checkpoint_retention_blockers(item.home) == ()
     protected = {path.name: path.read_bytes() for path in completed[0].iterdir() if path.is_file()}
     kept_bytes = {directory: {path.name: path.read_bytes() for path in directory.iterdir() if path.is_file()}
                   for directory in completed[-5:]}
@@ -360,7 +363,7 @@ def test_completed_results_keep_the_last_five_and_exclude_active_readers(install
 
     def collect():
         with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
-            return transaction.collect_update_artifacts(item.home)
+            return update_artifacts.collect_update_artifacts(item.home)
 
     with acquire_held_lock(update_lock_path(item.home)):
         assert [result.status for result in collect()] == ['deferred']
@@ -408,7 +411,7 @@ def test_actual_allocation_contention_cannot_revoke_update_completion(installati
     assert not transaction.active_path().exists()
     assert not read_maintenance_status().active
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
-        assert not any(outcome.status == 'failed' for outcome in transaction.collect_update_artifacts(item.home))
+        assert not any(outcome.status == 'failed' for outcome in update_artifacts.collect_update_artifacts(item.home))
     assert not (item.directory / 'preimage').exists()
 
 
@@ -432,9 +435,9 @@ def test_failed_order_bootstrap_still_publishes_a_protected_success(installation
     assert 'receipt is retained' in result['detail']
     assert not transaction.active_path().exists()
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
-        observations = transaction.collect_update_artifacts(item.home)
+        observations = update_artifacts.collect_update_artifacts(item.home)
     assert any(item.status == 'retained' and 'order' in item.reason for item in observations)
-    assert transaction.checkpoint_retention_blockers(item.home) == ()
+    assert update_artifacts.checkpoint_retention_blockers(item.home) == ()
 
 
 def test_update_inventory_reports_root_inspection_failure(installation, monkeypatch):
@@ -451,7 +454,7 @@ def test_update_inventory_reports_root_inspection_failure(installation, monkeypa
 
     monkeypatch.setattr(Path, 'lstat', denied)
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
-        outcomes = transaction.collect_update_artifacts(installation.home)
+        outcomes = update_artifacts.collect_update_artifacts(installation.home)
     assert [item.status for item in outcomes] == ['failed']
     assert 'cannot be inspected' in outcomes[0].reason
 
@@ -491,7 +494,7 @@ def test_receipt_replacement_after_inspection_is_preserved(installation, monkeyp
 
     monkeypatch.setattr(WorkArea, 'allocate', replaced)
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
-        outcomes = transaction.collect_update_artifacts(item.home)
+        outcomes = update_artifacts.collect_update_artifacts(item.home)
     assert any(outcome.status == 'failed' and outcome.path == item.directory for outcome in outcomes)
     assert (item.directory / 'unowned.txt').read_bytes() == b'preserve replacement'
     assert (preserved / 'result.json').is_file()
@@ -551,7 +554,7 @@ with acquire_held_lock(Path(sys.argv[1]) / 'runtime-update.lock'):
     try:
         assert child.stdout.readline().strip() == 'reading'
         with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
-            assert [outcome.status for outcome in transaction.collect_update_artifacts(item.home)] == ['deferred']
+            assert [outcome.status for outcome in update_artifacts.collect_update_artifacts(item.home)] == ['deferred']
         assert (item.directory / 'preimage').exists()
         child.communicate('finished\n', timeout=10)
         assert child.returncode == 79
@@ -560,7 +563,7 @@ with acquire_held_lock(Path(sys.argv[1]) / 'runtime-update.lock'):
             child.kill()
             child.communicate(timeout=10)
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
-        results = transaction.collect_update_artifacts(item.home)
+        results = update_artifacts.collect_update_artifacts(item.home)
     assert not any(result.status == 'failed' for result in results)
     assert not (item.directory / 'preimage').exists()
     assert json.loads((item.directory / 'result.json').read_bytes()) == result
@@ -590,7 +593,7 @@ def test_cleanup_respects_the_bound_update_child_exit(installation, fault):
     (item.directory / 'child-exit.json').write_text(json.dumps(exit_record))
     before = {path.name: path.read_bytes() for path in item.directory.iterdir() if path.is_file()}
     with operation_scope(BACKGROUND_ENTRYPOINT_OPERATION_TYPES['artifact-prune'], initiator=Initiator.SCHEDULER):
-        outcomes = transaction.collect_update_artifacts(item.home)
+        outcomes = update_artifacts.collect_update_artifacts(item.home)
     if fault == 'none':
         assert not any(outcome.status in {'failed', 'retained'} for outcome in outcomes), outcomes
     else:
@@ -822,7 +825,7 @@ def test_clean_failure_restores_predecessor_and_never_reports_success(installati
     result = json.loads((item.directory / "result.json").read_text())
     assert result["status"] == "failed-restored"
     assert "injected projection failure" in result["detail"]
-    assert transaction.checkpoint_retention_blockers(item.home) == ()
+    assert update_artifacts.checkpoint_retention_blockers(item.home) == ()
 
 
 def test_candidate_mutation_refuses_before_entering_maintenance(installation, monkeypatch):
@@ -929,14 +932,14 @@ def test_failure_before_maintenance_allows_a_fresh_update(installation, monkeypa
     assert not read_maintenance_status().active
     assert runtime.current_target() == item.old
     assert json.loads((item.directory / 'result.json').read_text())['status'] == 'failed'
-    assert transaction.checkpoint_retention_blockers(item.home) == ()
+    assert update_artifacts.checkpoint_retention_blockers(item.home) == ()
     # Only the exact no-maintenance state may release a failed receipt.
     state = transaction._state(item.directory)
     transaction._write(item.directory / 'state.json', {**state, 'checkpoint': {'path': 'partial'}})
-    assert transaction.checkpoint_retention_blockers(item.home)
+    assert update_artifacts.checkpoint_retention_blockers(item.home)
     transaction._write(item.directory / 'state.json', state)
     transaction.prepare_request(SimpleNamespace(**item.payload), item.candidate)
-    assert transaction.checkpoint_retention_blockers(item.home)
+    assert update_artifacts.checkpoint_retention_blockers(item.home)
 
 
 def test_protocol_probe_executes_installed_bytes_even_from_a_shadow_checkout(tmp_path, monkeypatch):

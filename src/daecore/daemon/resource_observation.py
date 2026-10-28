@@ -110,7 +110,7 @@ def collect_artifacts(config, home: Path, *,
                       budget: ObservationBudget | None = None) -> ArtifactCollection:
     """Background metadata observation; domain readers never collect or repair."""
     from daecore.daemon.runtime import observe_runtime_artifacts
-    from daecore.daemon.update_transaction import observe_update_artifacts
+    from daecore.daemon.update_artifacts import observe_update_artifacts
     from daecore.inference.model.cache import observe_model_artifacts
     from daecore.resources.artifacts import build_observation
     from daecore.storage.index.generations import observe_generation_artifacts
