@@ -30,6 +30,7 @@ _LEADS = {
     'empty': 'Nothing matched by relevance.',
     'low_confidence': 'No result reached the relevance threshold.',
     'unconfirmed': 'Relevance is unconfirmed.',
+    'full': 'Recall shows only its best 20 results.',
 }
 
 
@@ -93,7 +94,8 @@ def recall_next(query: str, *, workspaces: str | list[str], id_prefix: tuple[str
     """The ``next`` line for a recall that fell short, or None without a usable term.
 
     ``state`` says what the recall delivered: nothing, items below the
-    relevance threshold, or items whose relevance could not be confirmed.
+    relevance threshold, items whose relevance could not be confirmed, or a
+    full set of results that more may follow.
     """
     contains = _contains(_terms(query))
     if contains is None:

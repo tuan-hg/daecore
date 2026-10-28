@@ -593,6 +593,26 @@ def test_unresolved_workspace_notice_names_the_disabled_workspace(monkeypatch, c
     assert CORPUS_UNRESOLVED_CODE not in err and 'channel' not in err
 
 
+@pytest.mark.parametrize('omitted', [3, 0])
+def test_the_limit_notice_tells_a_person_to_narrow_the_query(monkeypatch, capsys, omitted):
+    """The agent notice routes past the limit to browse, a tool search does not offer."""
+    from dataclasses import replace
+
+    from daecore.server.notices import tool_notice
+
+    def execute(request):
+        notice = tool_notice('recall_limit_reached', count=omitted, limit=10)
+        return replace(_search_response(request), notices=(notice,))
+
+    monkeypatch.setattr('daecore.daemon.retrieval_client.execute_daemon_retrieval', execute)
+    assert cmd_search(_args()) == 0
+    err = capsys.readouterr().err
+    assert ('3 more matching results not shown' if omitted
+            else 'More matching results may exist') in err
+    assert 'narrow or rephrase the query to see them' in err
+    assert 'browse' not in err
+
+
 @pytest.mark.parametrize('json_mode', [False, True])
 @pytest.mark.parametrize('failure', ['deadline_exceeded', 'operation_refused', 'transport_timeout'])
 def test_search_deadline_and_capacity_failures_exit_one(monkeypatch, capsys, json_mode, failure):

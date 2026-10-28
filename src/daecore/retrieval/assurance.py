@@ -80,8 +80,8 @@ def assurance_declarations() -> FeatureDeclarations:
                     "disconnected source stays disconnected."
                 ),
                 use_when=(
-                    "a new question needs prior decisions, constraints or lessons, "
-                    "or an exact listing."
+                    "a question needs prior decisions, constraints or lessons, "
+                    "every exact match, or a topic's history."
                 ),
                 avoid_when=(
                     "Skip recall when the task is self-contained. Never invent source "

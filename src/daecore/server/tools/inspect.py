@@ -101,11 +101,21 @@ def inspect(
     search: find ids with `recall`, `browse` or `recent_context`, and follow
     connections further with `explore_link`.
 
+    Effective use: for how a decision changed, request include=["lineage"]
+    (reasons, dates and merge branches), then ["bodies"] for earlier wording;
+    for a memory's author and origin, ["provenance", "events"]; for where a
+    passage occurs in its source, ["occurrence"]. Follow
+    `cursor` until none is returned, keeping `include` unchanged: events,
+    lineage and bodies share one cursor, and bodies page up to 32 whole
+    records toward 24,000 bytes. links=true lists every link one item holds,
+    followed or not, with citation status, unavailable reasons and repairs;
+    `explore_link` walks resolved links up to 3 hops.
+
     Arguments: `id` (required): a `mem_`, `imp_`, `corp_` or `doc_` id a read
     tool returned; the short form or a unique prefix of at least 8 characters
     after the underscore works. `memory_revision` (default none): require the
-    exact state an earlier read returned; a changed memory refuses instead of
-    showing another state. `include` (default []): extra sections. For memory:
+    state an earlier read returned; a changed memory refuses.
+    `include` (default []): extra sections. For memory:
     events, delivered_queries, scores, lineage, lifecycle_details, hashes,
     bodies and provenance; for a passage: context, hashes, occurrence and scores;
     none for a `doc_` or with links=true. `cursor` (default none): the
@@ -113,8 +123,8 @@ def inspect(
     `include` unchanged. `links` (default false): list connections instead of
     evidence, up to 32 per page with each citation's status. `history`
     (default false): with links only, include retired memories and archived
-    sources. `workspaces` (default `current`): with links only, whose
-    documents count: `current`, `all` or a list of workspace names.
+    sources. `workspaces` (default `current`): with links only: `current`,
+    `all` or workspace names.
 
     Reading the reply: a retained memory returns its whole body even when
     retired, with origin, dates, labels, citations, active notes and, for
@@ -128,29 +138,25 @@ def inspect(
     shows its indexed text and source dates. A `doc_` pages the indexed file
     or heading within 24,000 bytes: join `content` in `offset_chars` order;
     `original_chars` is the full length. Archived sources say `archived: true`.
-
-    Effective use: for how a decision changed, request include=["lineage"]
-    (reasons, dates and merge branches), then ["bodies"] for earlier wording;
-    for a memory's author and origin, ["provenance", "events"]; for where a
-    passage occurs in its source, ["occurrence"]. Follow
-    `cursor` until none is returned, keeping `include` unchanged: events,
-    lineage and bodies share one cursor, and bodies page up to 32 whole
-    records toward 24,000 bytes.
+    With links=true, `links` holds `root`, `items` (type, direction, body or
+    note owner, `edge_id`, `status`, unavailable `reason`, `repair`) and
+    `cursor`.
 
     Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
-    from a read reply. Nothing you can read has the id (`not_found`): check it,
-    and the workspaces it came from, against the reply that returned it, and
-    if that reply is old, recall again. Nothing current has it (`stale_id`):
+    from a read reply. Nothing you can read has the id (`not_found`): check it
+    and its workspaces against the reply that returned it; if that reply is
+    old, recall again. Nothing current has it (`stale_id`):
     the memory may have been erased or its source changed, so recall again for
     a current id. An ambiguous prefix (`ambiguous_id`): give more characters.
-    A repeated section or one from the other lane (`invalid_request`): fix
-    `include`. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
+    A retired or archived link-view root (`retired`, `archived`): call again
+    with history=true. A repeated section or one from the other lane
+    (`invalid_request`): fix `include`. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
     start again without it. A records file (`document_text_unavailable`):
     inspect its passages instead. Similar content is never substituted.
 
     Sources are snapshots: check live files when currency matters. Dates,
     hashes and labels establish neither currency nor truth. Read-only: no
-    lifecycle credit and no model runs.
+    lifecycle credit.
     """
 
     from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError

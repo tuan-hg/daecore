@@ -642,29 +642,39 @@ def render_compact_capability_summary(snapshot: AdoptionSnapshot) -> str:
 # every step here is also taught by the description of the tool it names.
 COMMON_ROUTES = (
     "Prior decisions, reasons or lessons: `recall` one question; `inspect` any `shortened` item before "
-    "relying on it.",
-    "Every match for words, an author or dates: `browse` with `filters` (`contains`, `created_by`, "
-    '`recorded_from`), include ["totals"], following `cursor` until none returns.',
+    "relying on or editing it; if recall misses exact terms or returns a full 20, `browse` the key words.",
+    'Every record holding given words or an identifier: `browse` with filters {"contains": "..."} and '
+    'include ["totals"]; past about 60, narrow by date or workspace; follow `cursor` until none returns.',
+    'What another host or model recorded: `browse` with filters {"created_by": {"client": "..."}} or '
+    '{"created_by": {"model": "..."}}, newest first; `inspect` what matters.',
     'How a decision changed: `browse` order "oldest_first" with filters {"contains": "...", "state": '
     '"all"}, or `inspect` a corrected memory with include ["lineage"], then ["bodies"].',
     "Exact counts: `fetch_stats` with the same filters, grouped by up to two dimensions.",
     "What changed since the last session: `recent_context`, then `inspect` what matters.",
     'Where a memory came from: `inspect` it with include ["provenance", "events"]; a passage\'s source: '
     'include ["occurrence"]; what relies on a file: `explore_link` from its path with direction "incoming".',
-    "A settled fact to keep: `recall` first, then `remember` one fact with citations and compare its "
-    "`related_memories`.",
+    "A settled fact to keep: `remember` one fact with citations, searching first only for a material gap, "
+    "then compare its `related_memories`.",
     "A wrong, stale or duplicated memory: `correct_memory` (`replace`, `retire` or `merge`) with each "
-    "target's `memory_revision` as recall returned it; right but incomplete: `annotate_memory`; changed "
+    "target's `memory_revision` from a whole read; right but incomplete: `annotate_memory`; changed "
     "evidence: `update_citations`; an accidental correction: `revert_correction` with its `corr_` id.",
-    "A `support` flag: check the source, then apply its repair block, or correct the claim if it is wrong.",
-    "Empty, slow or refused retrieval, or an unconfirmed write: `health`.",
+    "A `support` flag: read the claim and check the source, then apply its repair block, or correct the "
+    "claim if it is wrong.",
+    "Empty, slow or refused retrieval: `health`; a lost write's result: repeat the identical call within "
+    "the hour.",
+)
+# Routes that need the optional classifier's labels.
+CLASSIFIER_ROUTES = (
+    'Known traps or constraints before risky work: `browse` with filters {"label": "trap"} or '
+    '{"label": "constraint"}.',
 )
 
 
-def render_common_routes() -> str:
+def render_common_routes(features: AgentFeatures) -> str:
     """The instruction block's routes; each tool's own description stays its full contract."""
+    routes = (*COMMON_ROUTES, *(CLASSIFIER_ROUTES if features.classifier_installed else ()))
     lines = ["COMMON ROUTES (each tool's own description is its full contract):"]
-    lines.extend(f"- {route}" for route in COMMON_ROUTES)
+    lines.extend(f"- {route}" for route in routes)
     return "\n".join(lines) + "\n"
 
 
@@ -681,6 +691,7 @@ __all__ = [
     "AgentSurface",
     "CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION",
     "CAPABILITY_RESOURCE_SCHEMA_VERSION",
+    "CLASSIFIER_ROUTES",
     "COMMON_ROUTES",
     "MAX_CAPABILITY_RESOURCE_BYTES",
     "MAX_COMPACT_SUMMARY_BYTES",

@@ -168,29 +168,40 @@ def browse(
     ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
-    """List every record that exactly matches words, author, date,
-    origin, labels, lifecycle or links, 20 per page in date order, with ids and
-    `memory_revision` tokens. No relevance ranking: use it when every match
-    matters, to trace a topic over time, or when `recall` falls short.
+    """List saved memory and document passages that exactly match words, author,
+    date, origin, labels, lifecycle or links, 20 per page in date order, with ids,
+    `memory_revision` tokens and, on request, exact totals. No relevance ranking.
 
-    Not for the best few answers to a question (`recall`), counts alone
-    (`fetch_stats`, which takes the same filters) or one record in full
-    (`inspect`).
+    Use for questions about all, which, when, who or how something changed:
+    every record naming an identifier, what a host or model recorded on a day,
+    traps or constraints before risky work, a topic's history, or when
+    `recall` misses exact terms or returns a full 20. Not for the best few answers (`recall`), counts alone (`fetch_stats`,
+    same filters) or one record in full (`inspect`).
+
+    Effective use: for every record holding given words or an identifier,
+    filter with `contains`, request `totals` first, and follow `cursor` until
+    none returns; past about 60, narrow by date, label or workspace first.
+    That covers the words chosen, not every record on the topic: other
+    wording needs another search. For how a decision changed, use order
+    `oldest_first` with filters {"contains": "retry limit", "state": "all"};
+    retired items show `current: false`, `retired_at` and `replaced_by`. For
+    one author's work use `created_by`; for stale citations, `links`
+    {"type": "cites", "status": "stale"}; for memory citing nothing, `links`
+    {"type": "cites", "absent": true}. Read a `shortened` preview with
+    `inspect` or `full_text`.
 
     Arguments: `filters` (default none): a closed object of the keys below.
-    Without filters, browse lists current memory from every workspace and the
-    selected workspaces' document passages, archived documents excluded.
-    `workspaces` (default `current`): whose project documents count:
-    `current`, `all` or a list of enabled workspace names; memory is listed
-    from every workspace. `order` (default `newest_first`, or `oldest_first`):
-    by `recorded_at`, undated passages last. `include` (default none), any of
-    `record_facts` (per-item facts such as citation count, lifecycle and tier),
-    `full_text` (whole bodies instead of previews, so a page may hold fewer
-    items) and `totals` (the exact count across all pages). `cursor` (default
-    none): the previous page's `cursor`, with the same filters, workspaces and
-    order; `include` may change.
+    Without filters it lists current memory and the selected workspaces'
+    passages, archived documents excluded.
+    `workspaces` (default `current`): `current`, `all` or enabled workspace
+    names, for documents; memory comes from every workspace. `order` (default
+    `newest_first`, or `oldest_first`): by `recorded_at`, undated passages
+    last. `include` (default none): `record_facts` (citation count, lifecycle,
+    tier), `full_text` (whole bodies; fewer items per page) and `totals`.
+    `cursor` (default none): the previous page's, with the same filters,
+    workspaces and order; `include` may change.
 
-    Filter keys, each detailed in the argument's description: `contains`, the
+    Filter keys, detailed in the argument: `contains`, the
     words a record's own text holds, with `match` `all` (default), `any` or
     `phrase`; `state` `current` (default), `retired` or `all`; `created_by` and
     `contributed_by` by `client` or `model`, where null matches unknown;
@@ -200,35 +211,29 @@ def browse(
     `origin_workspace`; `links` by `type`, `direction`, `status`, `moved` or
     `absent`; `archived`; `id_prefix`.
 
-    Effective use: for everything on a topic, filter with `contains`, request
-    `totals`, and follow `cursor` until none is returned. For how a decision
-    changed, use order `oldest_first` with filters {"contains": "retry limit",
-    "state": "all"}; retired items show `current: false`, `retired_at` and
-    `replaced_by`. For one author's work use `created_by`; for memory whose
-    citations need rechecking, `links` {"type": "cites", "status": "stale"}; for
-    memory citing nothing, `links` {"type": "cites", "absent": true}. Read a cut
-    preview (`shortened`) whole with `inspect`, or request `full_text`.
-
     Reading the reply: items carry a short `id`, `memory_revision` for edits,
     a content preview, labels, and `recorded_at` with its `time_basis`: memory
     save time, imported text's write time, document date, or first indexed,
-    which sorts last and falls outside date filters. `correction` separates
-    recorded decisions from the current replacement; `support` gives known
-    citation problems with their repair handles. An item's workspace names its
-    origin, never where it applies.
+    which sorts last and falls outside date filters. Passages name
+    `source_path` and `section_path`; owned memory names `created_by`, imports
+    their `source_provider`. Short bodies may arrive whole; `more` names
+    `record_facts` and `full_text`; a full body too large for a page is
+    `shortened` with `original_chars`. `correction` separates recorded
+    decisions from the current replacement; `support` gives citation problems
+    with repair handles. Workspaces name origins, not where items apply.
     Labels come from the classifier, strongest first: `observation` when none
     clears the cut, null when unscored.
     A `cursor` means more may remain, even after a short or empty page. No
     cursor ends the scan; its notices name what it could not read, and nothing
     outside the selection was searched.
 
-    Refusals: an unknown filter key or value, order or section fails argument
-    validation (`invalid_arguments`), which names the accepted values. A
+    Refusals: an unknown filter key or value, order or section fails
+    validation (`invalid_arguments`), naming the accepted values. A
     broken filter rule (`invalid_filter`) or a repeated section
-    (`invalid_request`): fix what the message names. A cursor whose
-    selection changed (`invalid_cursor`, `cursor_stale`): start again without
-    it. A busy read (`retrieval_busy`) is `retryable`: retry shortly. An empty
-    listing's `next` suggests filter changes.
+    (`invalid_request`): fix what the message names. A changed selection's
+    cursor (`invalid_cursor`, `cursor_stale`): start again without it. A busy
+    read (`retrieval_busy`) is `retryable`: retry shortly. An empty listing's
+    `next` suggests filter changes.
     """
     from daecore.memory.filtering import FilterError, compile_filters
     from daecore.server.reads.browse import browse_projection, browse_request
@@ -310,6 +315,11 @@ def fetch_stats(
     the items themselves (`browse`, which takes the same filters); counts say
     nothing about one query's relevance.
 
+    Effective use: count before an exhaustive browse to learn its size; group
+    by creator_model or contributor_client to see who wrote what; request
+    `links` to size citation upkeep; pass the same filters to `browse` to list
+    the records behind a count.
+
     Arguments: `filters` (default none): the closed filter object `browse`
     takes, where `state` defaults to `current`, so retired revisions count
     only under `retired` or `all`. `workspaces` (default `current`): whose
@@ -320,11 +330,13 @@ def fetch_stats(
     source_provider, label, strict_label, lifecycle, tier and
     origin_workspace. `include` (default none): extra reports, any of
     attribution, classification, citations, labels, links and snapshot.
-
-    Effective use: count before an exhaustive browse to learn its size; group
-    by creator_model or contributor_client to see who wrote what; request
-    `links` to size citation upkeep; pass the same filters to `browse` to list
-    the records behind a count.
+    Filters mean what they mean in `browse`: `contains` matches words in a
+    record's own text, ignoring case, accents and punctuation, and a word
+    with `_`, `.`, `/` or `-` only as that whole identifier, with `match`
+    `all`, `any` or `phrase`; `recorded_from` and `recorded_to` are
+    inclusive local days by save time for memory, source write time for
+    imports and document date for passages, undated passages outside.
+    `label` with `strict` (default true) counts the classifier's contract cut.
 
     Reading the reply: `totals` by id prefix and any `groups`; `population`
     lanes appear only when filters leave out a requested lane. Counts are

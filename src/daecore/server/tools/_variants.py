@@ -82,6 +82,7 @@ _TOOL_TEXT = {
         ('attribution, classification, citations, labels, links and snapshot',
          'attribution, citations, links and snapshot'),
         ('Overlapping labels or contributions', 'Overlapping contributions'),
+        ("`label` with `strict` (default true) counts the classifier's contract cut.\n", ''),
     ),
     'inspect': (
         ('events, delivered_queries, scores, lineage', 'events, delivered_queries, lineage'),

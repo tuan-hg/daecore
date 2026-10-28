@@ -549,6 +549,16 @@ def test_a_failing_browse_suggestion_leaves_the_composed_evidence_whole(fused_re
             if record.name == server_tools_recall.__name__] == ['recall next step could not be built']
 
 
+def test_a_confident_recall_at_its_limit_offers_the_exact_search(fused_recall, monkeypatch):
+    from daecore.retrieval.prefix_selection import MAX_SELECTED
+
+    srv, reranker = fused_recall(memory=MAX_SELECTED + 4)
+    _qualify_test_reranker(srv, reranker, monkeypatch)
+    served = json.loads(_text(server_tools_recall.recall('passage memory')))
+    assert len(served['items']) == MAX_SELECTED
+    assert served['next'].startswith('Recall shows only its best 20 results. '), 'more may match'
+
+
 def test_mcp_marks_below_threshold_fill_separately(fused_recall, monkeypatch):
     srv, reranker = fused_recall()
     _qualify_test_reranker(srv, reranker, monkeypatch)

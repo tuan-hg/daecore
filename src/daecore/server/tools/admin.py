@@ -163,6 +163,17 @@ def health(
     Not for counting memory or passages by filters (`fetch_stats`); the
     operator's `daecore doctor` checks integrity.
 
+    Effective use: after an empty or failed recall, read `readiness`,
+    `memory_search` and `notices` before concluding that nothing relevant
+    exists. Health diagnoses the service, not one write: to learn a lost
+    write's result, repeat the identical call within the hour, which replays
+    it. To work through `recheck`, read each memory's claim, unless you
+    already reviewed it, and the cited source: correct a claim that no longer
+    holds; otherwise call the named repair tool with the given tokens.
+    Editing a note's citations also needs the note's text, which inspect
+    shows. These are indexed support judgments, within this reader's
+    visibility.
+
     Arguments: `telemetry` (default false): add the operator's figures:
     recent call latency (`performance`), `faults`, disk `storage`, search
     `capacity` and the `index` generation. Omit it for the report an agent
@@ -183,15 +194,6 @@ def health(
     any, the archived documents and passages recall leaves out; an empty list
     means none. A block that could not be read is left out rather than
     guessed, and a count that could not be read is null.
-
-    Effective use: after an empty or failed recall, read `readiness`,
-    `memory_search` and `notices` before concluding that nothing relevant
-    exists. To work through `recheck`, read each cited source, then call the
-    named repair tool with the given tokens: a body citation needs no
-    `inspect` first, while editing a note's citations also needs the note's
-    text, which inspect shows; correct the memory instead when its claim is
-    wrong. These are indexed support judgments, within this reader's
-    visibility.
 
     Health reports the problems it finds in `notices` rather than refusing
     over them.

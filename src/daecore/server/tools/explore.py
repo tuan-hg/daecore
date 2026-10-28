@@ -89,6 +89,11 @@ def explore_link(
     inspect(id, links=true) lists its citations and written links, including
     unresolved ones a walk does not follow.
 
+    Effective use: to find what relies on a file before editing it, use its
+    path as `root` with direction `incoming`; to trace a memory's evidence,
+    its id with `outgoing` and depth 2; to follow a decision through its
+    replacements, add history=true.
+
     Arguments: `root` (required): one id a read tool returned (`mem_`, `imp_`,
     `corp_` or `doc_`; the short form or a unique prefix of at least 8
     characters after the underscore), or an indexed workspace-relative file
@@ -117,11 +122,6 @@ def explore_link(
     `limit_reached` when the walk's allowance ran out. `links_changed` means
     links changed during the walk. A link is what an agent or a document
     wrote, never proof.
-
-    Effective use: to find what relies on a file before editing it, use its
-    path as `root` with direction `incoming`; to trace a memory's evidence,
-    its id with `outgoing` and depth 2; to follow a decision through its
-    replacements, add history=true.
 
     Refusals: a retired or archived root: repeat with history=true. An
     ambiguous root (`ambiguous_root`): name the file through one workspace or

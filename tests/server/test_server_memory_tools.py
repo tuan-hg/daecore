@@ -124,8 +124,13 @@ class RecallSurfaceTests(unittest.TestCase):
         flat = ' '.join(server.mcp.instructions.lower().split())
         self.assertIn('durable memory stewardship', flat)
         self.assertIn('knowledge settled or the user asked to keep it', flat)
-        # Recall checks what is already kept; the save itself is remember's.
-        self.assertIn('a settled fact to keep: `recall` first, then `remember` one fact', flat)
+        # The save is remember's, with no ritual search first: the reply's
+        # related memories are the duplicate check.
+        self.assertIn(
+            'a settled fact to keep: `remember` one fact with citations, searching first only for a '
+            'material gap, then compare its `related_memories`',
+            flat,
+        )
         # The write brake lives in the installed body.
         body = ' '.join(CONSTITUTION_BODY.lower().split())
         self.assertIn(
@@ -138,7 +143,7 @@ class RecallSurfaceTests(unittest.TestCase):
         remember_doc = ' '.join((server_tools_memory.remember.__doc__ or '').lower().split())
 
         self.assertIn('save one durable fact, decision, preference, plan or verified finding', remember_doc)
-        self.assertIn('free-form prose is sufficient', remember_doc)
+        self.assertIn('at most 200 kib of free-form prose', remember_doc)
         # Hosts learn that recall changes nothing from its read-only annotation.
         (recall,) = [tool for tool in asyncio.run(server.mcp.list_tools()) if tool.name == 'recall']
         self.assertIs(recall.annotations.read_only_hint, True)

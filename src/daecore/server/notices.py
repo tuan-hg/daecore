@@ -66,7 +66,7 @@ def tool_notice(code: str, *, reason=None, count=None, display_name=None, limit=
         tail = (f'{count} additional ranked candidate(s) met the relevance threshold and were omitted. '
                 if count else 'More relevant context may exist outside this result set. ')
         message = (f'Recall reached its {MAX_SELECTED if limit is None else limit}-result limit. {tail}'
-                   'If you need more coverage, narrow or rephrase the query.')
+                   'For every match of its words, browse them; to narrow, add a date range or kinds.')
     else:
         from daecore.inference.execution import accelerator_message
 

@@ -66,33 +66,35 @@ def remember(
     memory's id and edit tokens, and related memories to compare.
 
     Use in the same turn when a point settles, the user asks you to keep
-    something, or another session must continue the work. Recall first, so
-    you do not save what is already retained. Skip transient progress, guesses
-    and unsettled proposals. Not for changing what is saved: a wrong or
+    something, or another session must continue the work. Use evidence
+    already available: search first only when a material gap remains about
+    the claim or a related memory. Skip transient progress, guesses and
+    unsettled proposals. Not for changing what is saved: a wrong or
     duplicated claim takes `correct_memory`, added context on a claim that
     still holds `annotate_memory`, and changed evidence `update_citations`.
 
-    Arguments: `content` (required): at most 200 KiB of prose, leading with
-    the claim, then who it concerns, why, and any condition that limits it.
-    Free-form prose is sufficient. Include event or applicability dates,
-    including future plans; Daecore records the write time. Distinguish what
-    was reported from what was verified. One fact or decision per call: a
-    bundle can only be corrected whole. A handoff keeps continuing state, open
-    decisions and next steps. `model` (required): the model making the change,
-    as your request, session or instructions name it, or null when nothing
-    names it; never a guess. `citations` (default none): up to 32 objects, each
-    a `target_id` a read tool returned (`mem_`, `imp_`, `corp_` or `doc_`), an
-    optional `source_quote` occurring exactly once in `content`, and an
-    optional `target_quote` from the source. `readopt` (default none): only to
-    make exact retired wording current again, with its `retirement_revision`
-    and a new `correction_reason`.
-
-    Effective use: cite the files, headings, passages or memories the claim
-    rests on, so later changes to them surface as support flags. Compare the
-    reply's `related_memories` and any `near_duplicate` notice: if one states
-    the same fact, merge them with `correct_memory`; neither establishes
-    duplication by itself. Daecore classifies saved text and manages
+    Effective use: save one settled insight per call, citing the files,
+    headings, passages or memories it rests on, so later changes to them
+    surface as support flags. Then compare the reply's `related_memories` and
+    any `near_duplicate` notice: if one states the same fact, merge them with
+    `correct_memory`; neither establishes duplication by itself.
+    Daecore classifies saved text and manages
     lifecycle; no type tags or calls made just to earn credit are needed.
+
+    Arguments: `content` (required): at most 200 KiB of free-form prose
+    leading with the claim, then who it concerns, why, any limiting
+    condition, and event or applicability dates, future plans included;
+    Daecore records the write time. Distinguish what was reported from what
+    was verified. One fact or decision per call: a bundle can only be
+    corrected whole. A handoff keeps continuing state, open decisions and
+    next steps. `model` (required): the model making the change, as your
+    request, session or instructions name it, or null when nothing names it;
+    never a guess. `citations` (default none): up to 32 objects, each a
+    `target_id` a read tool returned (`mem_`, `imp_`, `corp_` or `doc_`), an
+    optional `source_quote` occurring exactly once in `content`, and an
+    optional `target_quote` from the source. `readopt` (default none): only
+    to make exact retired wording current again, with its
+    `retirement_revision` and a new `correction_reason`.
 
     Reading the reply: `outcome` is `created`, `reaffirmed` (an exact current
     repeat) or `readopted`, with the short `id`, `memory_revision` and
@@ -286,6 +288,15 @@ def update_citations(
     document evidence, which changes at its source. It edits links only; the
     body, creator, classification, lifecycle and notes stay as they were.
 
+    Effective use: read the memory's claim, unless already reviewed, and the
+    cited source first; indexed targets are snapshots, not a live check. If
+    the claim no longer holds, correct it with `correct_memory` instead. To
+    repoint a changed or moved citation, remove its old `edge_` id and add
+    the new target in the same call: all changes apply or none do. Re-adding
+    an existing citation renews its recorded support, which still cannot
+    prove the source's claims. Citations you do not mention stay; retracting
+    removes only the link.
+
     Arguments: `id` (required): the current owned `mem_` memory; the short
     form or a unique prefix of at least 8 characters works. `memory_revision`
     and `citations_revision` (both required): the full tokens the memory's
@@ -296,13 +307,6 @@ def update_citations(
     optional `source_quote` occurring exactly once in the memory's text, and
     an optional `target_quote`. `remove` (default none): `edge_` ids of this
     memory's citations to retract, as a `support` block or inspect shows them.
-
-    Effective use: check the cited source first; indexed targets are
-    snapshots, not a live check. To repoint a changed or moved citation,
-    remove its old `edge_` id and add the new target in the same call: all
-    changes apply or none do. Re-adding an existing citation renews its
-    recorded support, which still cannot prove the source's claims.
-    Citations you do not mention stay; retracting removes only the link.
 
     Reading the reply: `outcome` is `updated`, with the new full
     `citations_revision` and the `edge_` ids `added`, `removed` and

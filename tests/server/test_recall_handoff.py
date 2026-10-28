@@ -42,6 +42,7 @@ def test_identifiers_and_distinctive_spellings_lead_the_search():
     ('empty', 'Nothing matched by relevance.'),
     ('low_confidence', 'No result reached the relevance threshold.'),
     ('unconfirmed', 'Relevance is unconfirmed.'),
+    ('full', 'Recall shows only its best 20 results.'),
 ])
 def test_the_line_says_what_the_recall_delivered(state, lead):
     assert recall_next('retry budget', workspaces='current', id_prefix=None, state=state).startswith(lead + ' ')

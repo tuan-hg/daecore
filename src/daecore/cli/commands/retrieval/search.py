@@ -185,6 +185,11 @@ def _render_search(response, *, verbose: bool) -> None:
         if notice.get('code') == CORPUS_UNRESOLVED_CODE:
             # The agent notice names its channels; a person reads the cause and the remedy.
             message = 'Searched memory only: ' + notice_cause(message)
+        elif notice.get('code') == 'recall_limit_reached':
+            # The agent notice routes to the browse tool, which search does not offer.
+            omitted = notice.get('count')
+            message = (f"{term.count(omitted, 'more matching result')} not shown" if omitted
+                       else 'More matching results may exist') + '; narrow or rephrase the query to see them.'
         term.report([('warn', message, str(notice.get('code')) if verbose else '')], stream=sys.stderr)
     if verbose:
         request = response.request
