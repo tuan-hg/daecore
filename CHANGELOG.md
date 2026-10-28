@@ -6,6 +6,45 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: one tool corrects memory, and replies use memory terms
+  (2026-10-28).** `supersede_memory` and `merge_memories` are replaced by
+  `correct_memory`, whose `operation` is `replace`, `retire` or `merge`. Each
+  target carries the `memory_revision` the agent read, and a request whose
+  shape does not fit its operation is refused before any write. Reply fields
+  are renamed: `neighbors` and `closeness` to `related_memories` and
+  `similarity`, `outgoing` to `outgoing_links`, `roles` to `labels`,
+  `invalid_at` to `retired_at`, `by` to `action_by`, `selection` to
+  `relevance`, and inspect's `continuation` and `of` to `cursor` and `root`;
+  the `similar_memory` notice is now `near_duplicate`. Only arguments without
+  a default are required. Each tool description states its arguments,
+  replies and refusals in at most 4,000 characters, and the instruction block
+  adds common routes. The tool contract is version 9. The continuity
+  constitution's digest changes, so installed host renderings need a refresh.
+
+- **Changed: store format 25 names retry receipts by operation
+  (2026-10-28).** A saved retry receipt names a stable operation, such as
+  `memory.correct`, instead of the public tool, so renaming a tool no longer
+  changes the store format. A format-24 store opens only after a one-time
+  external conversion. The conversion clears saved retry receipts, which last
+  an hour, so a retry afterwards runs fresh, and it folds the retired tools'
+  usage counts into `correct_memory`. Records, events and edit tokens stay
+  unchanged.
+
+- **Added: `daecore memory correct` (2026-10-28).** Operators can replace,
+  retire or merge owned memory from the terminal, with the same checks and
+  single transaction as the `correct_memory` tool. It shows the current text
+  and any reused replacement, then asks before applying; the checks that can
+  refuse a request run before the prompt. `--yes` skips the prompt, and
+  `--json` requires `--yes`. A rerun within the hour reports the first result,
+  and the output names the `daecore memory revert` command that undoes it.
+
+- **Changed: recall keeps its top ten results whole (2026-10-28).** The
+  first ten results arrive whole and each later one as an excerpt of about
+  500 bytes, marked `shortened` with its full length, which `inspect` reads.
+  The 40 KB reply cap and its rank-ordered shortening still apply to the top
+  ten, and the CLI still prints every passage whole. A recall that returns a
+  full 20 results suggests an exact `browse` search in `next`.
+
 - **Changed: internal handoffs are confined to their receivers (2026-10-17).**
   Child processes inherit ordinary configuration without stale launch markers.
   Daemon startup, update convergence and seed hints validate their existing
