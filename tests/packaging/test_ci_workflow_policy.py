@@ -39,9 +39,9 @@ PYTEST_CLASS_PATTERNS = tomllib.loads((REPO / 'pyproject.toml').read_text(encodi
 
 SUPPORTED_PYTHONS = {'3.12', '3.13', '3.14'}
 ALL_PLATFORMS = ['ubuntu-latest', 'windows-latest', 'macos-latest', 'macos-15-intel']
-# What the verification tier builds when native sources change. macOS is
-# absent by decision, not by omission; the test below pins that.
-VERIFIED_PLATFORMS = ['ubuntu-latest', 'windows-latest']
+# What every push builds and tests (operator ruling, 2026-10-28); the Intel
+# macOS runner stays release-only.
+TESTED_PLATFORMS = ['ubuntu-latest', 'windows-latest', 'macos-latest']
 PUBLISHING_ENVIRONMENTS = {'testpypi', 'pypi', 'core-testpypi', 'core-pypi'}
 
 # A 40-character hex commit SHA. A tag is mutable, so a tag-pinned action can
@@ -270,18 +270,23 @@ def test_installed_document_check_refuses_a_foreign_source_checkout(tmp_path, in
 
 # --- The per-push tier -------------------------------------------------------
 
-def test_the_per_push_tier_runs_on_linux_only_and_never_the_whole_suite(test_workflow) -> None:
-    """Every push proves the cheap tier; the full suite is the developer's gate.
+def test_the_per_push_tier_tests_every_platform_and_never_the_whole_suite(test_workflow) -> None:
+    """Every push proves the cheap tier on each tested platform; the full suite
+    is the developer's gate.
 
-    Windows minutes bill double and macOS ten times on a private repository,
-    and the whole suite proves per push what was proven before the push.
+    Windows, the supported platform, and macOS joined Linux on every push by
+    operator ruling on 2026-10-28, though their minutes bill at a multiple of
+    the Linux rate. Only the contracts job fans out; the rest stays on Linux.
     """
     assert set(test_workflow['on']) == {'push', 'pull_request', 'schedule', 'workflow_dispatch'}
     assert test_workflow['on']['schedule'] == [{'cron': '0 6 * * 1'}]
     jobs = test_workflow['jobs']
-    assert set(jobs) == {'changes', 'native', 'lint', 'contracts', 'package', 'wheel', 'ci-gate'}
+    assert set(jobs) == {'native', 'lint', 'contracts', 'package', 'wheel', 'ci-gate'}
+    contracts = jobs['contracts']
+    assert contracts['runs-on'] == '${{ matrix.os }}'
+    assert contracts['strategy'] == {'fail-fast': False, 'matrix': {'os': TESTED_PLATFORMS}}
     for name, job in jobs.items():
-        if 'uses' in job:
+        if 'uses' in job or name == 'contracts':
             continue
         assert job['runs-on'] == 'ubuntu-latest', name
         assert 'strategy' not in job, name
@@ -296,12 +301,10 @@ def test_verification_jobs_are_independent_of_each_other(test_workflow) -> None:
     """One failure must not suppress every other piece of evidence.
 
     The contract and wheel jobs consume the compiled core from this candidate
-    and the wheel job consumes the attested main package; the native build
-    follows the change detection. Nothing else is coupled, so a lint failure
-    cannot suppress runtime evidence.
+    and the wheel job consumes the attested main package. Nothing else is
+    coupled, so a lint failure cannot suppress runtime evidence.
     """
     allowed = {
-        'native': {'changes'},
         'contracts': {'native'},
         'wheel': {'package', 'native'},
     }
@@ -498,25 +501,19 @@ def test_packaging_tests_carry_the_ci_marker(request) -> None:
     assert request.node.get_closest_marker('ci') is not None
 
 
-def test_native_builds_follow_native_changes(test_workflow, core_build_workflow) -> None:
-    """Linux alone on an ordinary push, Windows as well when native sources
-    changed or a push has no usable predecessor, and every platform by default,
-    which is what a release calls.
+def test_native_builds_every_tested_platform(test_workflow, core_build_workflow) -> None:
+    """Every push builds the compiled core for exactly the platforms the
+    contracts job tests, and every platform by default, which is what a
+    release calls.
 
-    macOS is deliberately outside the verification tier: it is a portability
-    target rather than a supported platform, and its two runners bill at ten
-    times the Linux rate, which was most of the cost of one native change.
+    Until 2026-10-28 a push built Windows only when native sources changed.
+    Now every tested platform needs its wheel on every push; wheels are cached
+    by their exact native inputs, so an unchanged core still costs no build.
     """
     native = test_workflow['jobs']['native']
     assert native['uses'] == './.github/workflows/core-build.yml'
-    assert native['with']['platforms'] == '${{ needs.changes.outputs.platforms }}'
-    decision = _runs(test_workflow, 'changes')
-    assert '0000000000000000000000000000000000000000' in decision
-    assert '-- core .github/workflows/core-build.yml' in decision
-    for platform in VERIFIED_PLATFORMS:
-        assert platform in decision
-    for platform in set(ALL_PLATFORMS) - set(VERIFIED_PLATFORMS):
-        assert platform not in decision, f'{platform} bills too much for a per-change build'
+    assert yaml.safe_load(native['with']['platforms']) == TESTED_PLATFORMS
+    assert 'needs' not in native
     platforms = core_build_workflow['on']['workflow_call']['inputs']['platforms']
     assert yaml.safe_load(platforms['default']) == ALL_PLATFORMS
     matrix = core_build_workflow['jobs']['wheels']['strategy']['matrix']['os']

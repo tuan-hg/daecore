@@ -123,12 +123,12 @@ state or a timing assumption: fix it rather than moving it to the serial phase.
 Hosted runners prove what a developer machine cannot, and nothing else. The
 full suite is the developer's gate above and never runs in CI.
 
-- **Every push, pull request and Monday**, on Linux alone and in minutes:
-  lint of the source and the workflow files, the architecture and packaging
-  contracts, the smoke gate, and the attested wheel installed with the
-  compiled core and its entry points loaded. The compiled core is rebuilt only
-  when its core build inputs change, and then for Linux and Windows alone; macOS
-  is a portability target proved by the release checks.
+- **Every push, pull request and Monday**, in minutes: the architecture and
+  packaging contracts and the smoke gate on Linux, Windows and macOS; on Linux,
+  lint of the source and the workflow files and the attested wheel installed
+  with the compiled core and its entry points loaded. The compiled core is
+  built for those three systems; wheels are cached by their exact native
+  inputs, so only a change to those inputs costs a build.
 - **A release candidate**, when a `v<version>` or `core-v<version>` GitHub
   release is published as a pre-release: the wheel is exercised on every
   supported operating system and Python version, uploaded to TestPyPI, and
