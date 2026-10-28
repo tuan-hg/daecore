@@ -61,3 +61,31 @@ def test_relative_basetemp_is_resolved_before_changing_the_child_directory(monke
         supplied = Path(command[command.index('--basetemp') + 1])
         actual = supplied if supplied.is_absolute() else options['cwd'] / supplied
         assert actual == tmp_path / 'audit-run' / phase
+
+
+def test_main_phase_shards_run_each_file_once() -> None:
+    """CI splits the main phase across machines; no file may run twice or never."""
+    runner = _load_runner()
+    whole = runner.main_phase_files(1, 1)
+    shards = [runner.main_phase_files(index, 4) for index in range(1, 5)]
+    assert all(shards)
+    assert sorted(name for shard in shards for name in shard) == whole
+    assert whole and not any(name.startswith('tests/eval/') for name in whole)
+
+
+def test_a_machine_runs_only_its_phases_and_shard(monkeypatch, tmp_path) -> None:
+    runner = _load_runner()
+    commands = []
+
+    def run(command, **_kwargs):
+        commands.append(command)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(runner.subprocess, 'run', run)
+    assert runner.main(['--basetemp', str(tmp_path), '--phases', 'main', '--shard', '2/4']) == 0
+    (command,) = commands
+    assert command[-1].startswith('@') and 'tests' not in command
+    assert Path(command[-1][1:]).read_text(encoding='utf-8').split() == runner.main_phase_files(2, 4)
+    assert runner.main(['--basetemp', str(tmp_path), '--phases', 'eval,perf']) == 0
+    assert [command[command.index('--basetemp') + 1] for command in commands[1:]] == [
+        str(tmp_path / 'eval'), str(tmp_path / 'perf')]

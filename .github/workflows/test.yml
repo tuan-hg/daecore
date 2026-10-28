@@ -14,8 +14,8 @@ name: tests
 #   wheel      the exact attested wheel installed with the compiled core,
 #              its console entry points loaded, its version reported.
 #
-# The full test suite never runs per push: it is the developer's gate before
-# a push. The installed-system scenarios are release work owned by
+# The full test suite never runs per push: the full-suite workflow runs it
+# nightly on Windows. The installed-system scenarios are release work owned by
 # scripts/verify_installation.py. Every supported operating system and Python
 # version is exercised by the publish workflow on a release candidate.
 #

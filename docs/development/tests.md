@@ -120,8 +120,8 @@ state or a timing assumption: fix it rather than moving it to the serial phase.
 
 ### Continuous integration tiers
 
-Hosted runners prove what a developer machine cannot, and nothing else. The
-full suite is the developer's gate above and never runs in CI.
+Hosted runners prove what a developer machine cannot. The full suite stays the
+developer's gate above for a release; CI runs it once a night.
 
 - **Every push, pull request and Monday**, in minutes: the architecture and
   packaging contracts and the smoke gate on Linux, Windows and macOS; on Linux,
@@ -129,6 +129,12 @@ full suite is the developer's gate above and never runs in CI.
   with the compiled core and its entry points loaded. The compiled core is
   built for those three systems; wheels are cached by their exact native
   inputs, so only a change to those inputs costs a build.
+- **Every night**, on Windows: the whole suite through
+  `scripts/run_full_suite.py`, its main phase split by test file across four
+  machines (`--phases main --shard K/4`) and the evaluation and `perf` phases
+  on a fifth. It catches what the affected-suite gates before a push missed.
+  PyTorch is not installed, so the evaluation modules that need it stay
+  uncollected.
 - **A release candidate**, when a `v<version>` or `core-v<version>` GitHub
   release is published as a pre-release: the wheel is exercised on every
   supported operating system and Python version, uploaded to TestPyPI, and
