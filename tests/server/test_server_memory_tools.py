@@ -542,9 +542,9 @@ class RecallCorpusWorkspaceUnresolvedTests(unittest.TestCase):
 
 
 def test_correction_guidance_retains_history_without_advertising_cli_erasure():
-    from daecore.server.tools.correction import supersede_memory
+    from daecore.server.tools.correction import correct_memory
 
-    description = supersede_memory.__doc__
+    description = correct_memory.__doc__
     assert 'Nothing is erased' in description and 'history' in description
     assert 'forget' not in description.lower()
 

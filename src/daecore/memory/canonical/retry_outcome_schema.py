@@ -4,7 +4,7 @@ import json
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
 
 MUTATION_TOOLS = frozenset({
-    'remember', 'update_citations', 'supersede_memory', 'merge_memories',
+    'remember', 'update_citations', 'correct_memory',
     'annotate_memory', 'revert_correction',
 })
 RETRY_WINDOW_MS = 60 * 60 * 1000

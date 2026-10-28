@@ -8,7 +8,7 @@ from daecore.memory.correction import supersede_record
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
-from tests._helpers.memory_revisions import reviewed_revisions, tool_revision_arguments
+from tests._helpers.memory_revisions import correction_arguments, reviewed_revisions
 from tests._helpers.replies import rendered
 from tests.server.test_recall_support import served as served
 
@@ -34,11 +34,10 @@ def test_a_competing_retirement_is_a_request_conflict(served, monkeypatch, merge
         return remember(*args, **kwargs)
 
     monkeypatch.setattr(store, 'remember', interrupted_remember)
-    arguments = {'ids': [target.id, other.id]} if merge else {'id': target.id}
-    arguments.update(tool_revision_arguments([target.id, other.id] if merge else target.id))
-    tool = tools['merge_memories' if merge else 'supersede_memory']
-    reply = rendered(tool(**arguments, new_content='The slower correction.',
-                          correction_reason='Update.', model=None))
+    arguments = correction_arguments([target.id, other.id] if merge else target.id)
+    reply = rendered(tools['correct_memory'](operation='merge' if merge else 'replace', **arguments,
+                                             new_content='The slower correction.',
+                                             correction_reason='Update.', model=None))
     assert (reply['outcome'], reply['error']['code'], reply['error']['action_by']) == (
         'refused', 'correction_target_changed', 'agent')
     assert reply['error']['retryable'] is False
@@ -70,9 +69,9 @@ def test_a_retirement_race_is_checked_again_under_the_correction_lock(served, mo
         pytest.fail(f'a second retirement should have refused after {first}: {result}')
 
     monkeypatch.setattr(correction, 'supersede_record', retire_after_preflight)
-    reply = rendered(tools['supersede_memory'](
-        id=target.id, new_content=None, correction_reason='A slower retirement.', model=None,
-        **tool_revision_arguments(target.id, None),
+    reply = rendered(tools['correct_memory'](
+        operation='retire', correction_reason='A slower retirement.', model=None,
+        **correction_arguments(target.id, None),
     ))
     assert (reply['outcome'], reply['error']['code'], reply['error']['action_by']) == (
         'refused', 'correction_target_changed', 'agent')
@@ -87,9 +86,9 @@ def test_a_persistence_fault_still_needs_the_operator(served, monkeypatch):
         raise MemoryStoreWriteError('persistence could not be confirmed')
 
     monkeypatch.setattr(store, 'remember', fail)
-    reply = rendered(tools['supersede_memory'](
-        id=target.id, new_content='A proposed replacement.', correction_reason='Update.', model=None,
-        **tool_revision_arguments(target.id, 'A proposed replacement.'),
+    reply = rendered(tools['correct_memory'](
+        operation='replace', new_content='A proposed replacement.', correction_reason='Update.', model=None,
+        **correction_arguments(target.id, 'A proposed replacement.'),
     ))
     assert (reply['outcome'], reply['error']['code'], reply['error']['action_by']) == (
         'error', 'correction_failed', 'operator')

@@ -40,8 +40,7 @@ def test_write_audit_tools_are_the_six_public_write_tools() -> None:
 
     assert write_audit_tools() == frozenset({
         'remember',
-        'supersede_memory',
-        'merge_memories',
+        'correct_memory',
         'annotate_memory',
         'revert_correction',
         'update_citations',
@@ -95,15 +94,15 @@ def test_guarded_write_tool_records_the_error_outcome_and_reraises(
         tool_runtime, 'run_mcp_tool', run_tool_inline,
     )
 
-    @tool_runtime.mcp_tool_guard('supersede_memory')
-    def supersede_memory(target: str, ctx=None) -> str:
+    @tool_runtime.mcp_tool_guard('correct_memory')
+    def correct_memory(target: str, ctx=None) -> str:
         raise ValueError('target is not current')
 
     with pytest.raises(ValueError):
-        _through_middleware('supersede_memory', lambda: supersede_memory('mem_x', ctx=None))
+        _through_middleware('correct_memory', lambda: correct_memory('mem_x', ctx=None))
     rows = _rows(tmp_path)
     assert len(rows) == 1
-    assert rows[0]['tool'] == 'supersede_memory'
+    assert rows[0]['tool'] == 'correct_memory'
     assert (rows[0]['outcome'], rows[0]['code'], rows[0]['level']) == ('error', 'ValueError', 'warn')
     assert 'target is not current' not in json.dumps(rows[0])
 
@@ -167,12 +166,12 @@ def test_a_runtime_refusal_records_its_error_code(tmp_path, monkeypatch) -> None
 
     monkeypatch.setattr(tool_runtime, 'run_mcp_tool', refuse)
 
-    @tool_runtime.mcp_tool_guard('merge_memories')
-    def merge_memories(ctx=None) -> str:
+    @tool_runtime.mcp_tool_guard('correct_memory')
+    def correct_memory(ctx=None) -> str:
         return 'never reached'
 
     with pytest.raises(MCPError):
-        _through_middleware('merge_memories', lambda: merge_memories(ctx=None))
+        _through_middleware('correct_memory', lambda: correct_memory(ctx=None))
     [row] = _rows(tmp_path)
     assert (row['kind'], row['outcome'], row['code']) == ('write_audit', 'error', 'operation_refused')
 

@@ -6813,7 +6813,7 @@ def _recover_unreachable_daemon(
         return False
     # Recovery is STRICTLY at-most-once for state-changing calls. A timeout/reset
     # may have reached and applied inside the daemon, so a non-idempotent tool
-    # (recall ACTIVATE, supersede_memory / annotate_memory, forget) cannot be
+    # (recall ACTIVATE, correct_memory / annotate_memory, forget) cannot be
     # blindly replayed. Re-attach so subsequent frames work; replay
     # only protocol reads and tools/call frames whose connection was refused before
     # any POST left the relay.

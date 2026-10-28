@@ -409,7 +409,7 @@ def create_application(features: AgentFeatures) -> _DaemonServer:
     # descriptions before the SDK builds its models and before hardening.
     for tool in (
         admin.health, browse.browse, browse.fetch_stats,
-        correction.supersede_memory, correction.merge_memories,
+        correction.correct_memory,
         correction.revert_correction, correction.annotate_memory,
         explore.explore_link, inspect.inspect, memory.remember, memory.update_citations,
         recall.recall, recall.recent_context,

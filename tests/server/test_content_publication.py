@@ -90,8 +90,8 @@ def test_a_known_mutation_outcome_survives_revoked_details(prepared, committed):
 
     store, correction, _frame, _replacement, secret = prepared
     with preparation_scope(store.authority_config, store):
-        packet = (envelope('supersede_memory', outcome='superseded', duration_ms=0) if committed else
-                  envelope('supersede_memory', outcome='refused', ok=False,
+        packet = (envelope('correct_memory', outcome='superseded', duration_ms=0) if committed else
+                  envelope('correct_memory', outcome='refused', ok=False,
                            code='correction_has_dependents', error=secret, duration_ms=0))
         if committed:
             packet.update(content=secret, retry={

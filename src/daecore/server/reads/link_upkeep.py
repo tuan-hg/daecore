@@ -113,7 +113,7 @@ def add_mutation_link_summary(packet, *, store, context, cwd) -> None:
     tool = packet['tool']
     targets = packet.get('retired', ())
     if not packet['ok'] or not (tool == 'remember' and packet.get('id') or
-                               tool in ('supersede_memory', 'merge_memories', 'revert_correction') and targets):
+                               tool in ('correct_memory', 'revert_correction') and targets):
         return
     from daecore.server.reads.links import link_snapshot, reader_access
 

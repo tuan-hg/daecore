@@ -246,7 +246,7 @@ def test_memory_guidance_matches_the_typed_annotation_contract() -> None:
     for reference_kind in ("`mem_`", "`imp_`", "`corp_`"):
         assert reference_kind in tool_contract
     assert "wrong or stale" in tool_contract
-    assert "supersede_memory" in tool_contract
+    assert "correct_memory" in tool_contract
     assert "canonical" not in tool_contract
     assert "expertise_canonical" not in tool_contract
 

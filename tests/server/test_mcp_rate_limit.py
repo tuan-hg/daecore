@@ -131,8 +131,8 @@ class ServerWrapperTests:
     """The common tool guard owns the cap; no tool body carries enforcement."""
 
     @pytest.mark.parametrize(('tool', 'limited'), [
-        ('recall', True), ('remember', True), ('supersede_memory', True),
-        ('merge_memories', True), ('annotate_memory', True), ('revert_correction', True),
+        ('recall', True), ('remember', True), ('correct_memory', True),
+        ('annotate_memory', True), ('revert_correction', True),
         ('update_citations', True), ('inspect', False), ('browse', False),
         ('fetch_stats', False), ('explore_link', False), ('recent_context', False), ('health', False),
     ])

@@ -73,13 +73,13 @@ def test_every_tool_call_leaves_one_closed_content_free_row(world):  # noqa: F81
                        add=[{'target_id': shown(GUIDE_ID)}])
             await call('annotate_memory', id=saved['id'], model=MODEL, content=SECRET,
                        memory_revision=updated['memory_revision'])
-            replaced = await call('supersede_memory', id=other['id'], model=MODEL,
-                                  memory_revision=other['memory_revision'],
+            replaced = await call('correct_memory', operation='replace', model=MODEL,
+                                  targets=[{'id': other['id'], 'memory_revision': other['memory_revision']}],
                                   correction_reason=SECRET, new_content='The cache rebuild starts at 03:00.')
             reverted = await call('revert_correction', correction_id=replaced['correction_id'], model=MODEL)
-            await call('merge_memories', ids=[other['id'], twin['id']], model=MODEL,
-                       memory_revisions={other['id']: reverted['memory_revisions'][other['id']],
-                                         twin['id']: twin['memory_revision']},
+            await call('correct_memory', operation='merge', model=MODEL,
+                       targets=[{'id': other['id'], 'memory_revision': reverted['memory_revisions'][other['id']]},
+                                {'id': twin['id'], 'memory_revision': twin['memory_revision']}],
                        new_content='Cache rebuilds start at 02:00.', correction_reason='Same start time.')
             await call('health')
 

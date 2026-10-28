@@ -52,9 +52,10 @@ def armed(monkeypatch):
     """Registry armed with one tool, and the request path otherwise inert."""
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.0)
     return tool_requests.ToolRequestMiddleware(tool_requests.ToolArguments(
-        names={'supersede_memory': frozenset({
-            'id', 'correction_reason', 'new_content', 'citations', 'reason_citations', 'model',
-        })}, content_readiness=frozenset({'supersede_memory'}),
+        names={'correct_memory': frozenset({
+            'operation', 'targets', 'correction_reason', 'new_content', 'citations', 'reason_citations',
+            'model',
+        })}, content_readiness=frozenset({'correct_memory'}),
     ))
 
 
@@ -85,8 +86,8 @@ def test_unknown_argument_refuses_before_the_tool_runs(armed, tmp_path, monkeypa
         return 'dispatched'
 
     with pytest.raises(MCPError) as caught:
-        _invoke(armed, _ctx('supersede_memory', {
-            'id': 'mem_' + 'a' * 64,
+        _invoke(armed, _ctx('correct_memory', {
+            'targets': [{'id': 'mem_' + 'a' * 64, 'memory_revision': 'mrv1_' + '0' * 64}],
             'correction_reason': 'wrong',
             'corrected_content': 'the fix',
         }), call_next)
@@ -97,7 +98,7 @@ def test_unknown_argument_refuses_before_the_tool_runs(armed, tmp_path, monkeypa
     assert 'corrected_content' in message, message
     # The whole point: the caller is told what IS accepted.
     assert 'new_content' in message, message
-    assert 'id' in message, message
+    assert 'targets' in message, message
     # Nothing is proposed: `corrected_content` is nearest `correction_reason`, not the intended
     # `new_content`, so a confident suggestion would send the caller to the wrong argument.
     assert 'did you mean' not in message.lower(), message
@@ -113,12 +114,12 @@ def test_unknown_argument_leaves_an_audit_row(armed, tmp_path, monkeypatch):
         raise AssertionError('dispatched')
 
     with pytest.raises(MCPError):
-        _invoke(armed, _ctx('supersede_memory', {'corrected_content': 'secret body', 'model': None}), call_next)
+        _invoke(armed, _ctx('correct_memory', {'corrected_content': 'secret body', 'model': None}), call_next)
 
     rows = _rows(tmp_path)
     assert [row['kind'] for row in rows] == ['write_audit'], rows
     row = rows[0]
-    assert row['tool'] == 'supersede_memory'
+    assert row['tool'] == 'correct_memory'
     assert (row['outcome'], row['code'], row['level']) == ('refused', 'invalid_arguments', 'warn')
     assert row['rejected_arguments'] == ['corrected_content']
     assert row['arguments'] == ['model']
@@ -132,15 +133,16 @@ def test_known_arguments_dispatch_unchanged(armed, tmp_path, monkeypatch):
     async def call_next(_ctx):
         return 'dispatched'
 
-    result = _invoke(armed, _ctx('supersede_memory', {
-        'id': 'mem_' + 'a' * 64, 'correction_reason': 'why',
+    result = _invoke(armed, _ctx('correct_memory', {
+        'operation': 'replace', 'targets': [{'id': 'mem_' + 'a' * 64, 'memory_revision': 'mrv1_' + '0' * 64}],
+        'correction_reason': 'why',
         'new_content': 'corrected',
     }), call_next)
 
     assert result == 'dispatched'
     [row] = _rows(tmp_path)
     assert row['outcome'] == 'completed' and 'rejected_arguments' not in row
-    assert row['arguments'] == ['correction_reason', 'id', 'new_content']
+    assert row['arguments'] == ['correction_reason', 'new_content', 'operation', 'targets']
 
 
 def test_tool_absent_from_the_registry_passes_through(armed, tmp_path, monkeypatch):
@@ -159,7 +161,7 @@ def test_non_mapping_arguments_pass_through(armed, tmp_path, monkeypatch):
     async def call_next(_ctx):
         return 'dispatched'
 
-    assert _invoke(armed, _ctx('supersede_memory', None), call_next) == 'dispatched'
+    assert _invoke(armed, _ctx('correct_memory', None), call_next) == 'dispatched'
 
 
 def test_screen_is_armed_from_the_published_schema() -> None:

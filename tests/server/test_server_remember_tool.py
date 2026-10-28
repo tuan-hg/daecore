@@ -22,7 +22,11 @@ from daecore.storage.index import chunk_projection, connections
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.mcp_context import request_context
-from tests._helpers.memory_revisions import reviewed_revisions, tool_revision_arguments
+from tests._helpers.memory_revisions import (
+    correction_arguments,
+    reviewed_revisions,
+    tool_revision_arguments,
+)
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.replies import shown_packet
 from tests._helpers.serving_index import create_index
@@ -140,9 +144,9 @@ def test_a_retried_save_returns_its_neighbors_as_they_stand_now():
     assert 'similar_memory' not in json.dumps(packet.get('notices', [])), 'candidates, not a duplicate notice'
 
     ctx, _ = request_context('claude-code')
-    retired = shown_packet(correction.supersede_memory(
-        id=gone.id, correction_reason='Withdrawn.', model='claude-test', ctx=ctx,
-        **tool_revision_arguments(gone.id),
+    retired = shown_packet(correction.correct_memory(
+        operation='retire', correction_reason='Withdrawn.', model='claude-test', ctx=ctx,
+        **correction_arguments(gone.id),
     ))
     assert retired['outcome'] == 'retired'
     replay = write('A new memory beside two older ones.')
@@ -157,10 +161,10 @@ def test_changed_save_replay_explains_current_state_and_does_not_write(replaceme
 
     original = write('A fact to correct after the response was lost.')
     store = get_context().memory_store()
-    changed = shown_packet(correction.supersede_memory(
-        id=original['id'], new_content=replacement,
+    changed = shown_packet(correction.correct_memory(
+        operation='retire' if replacement is None else 'replace', new_content=replacement,
         correction_reason='The source corrected this fact.', model='claude-test',
-        **tool_revision_arguments(original['id'], replacement),
+        **correction_arguments(original['id'], replacement),
     ))
     assert changed['ok'], changed
     before = [record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()
@@ -200,16 +204,16 @@ def test_changed_replay_does_not_blame_a_retirement_already_in_the_original_resu
     from daecore.server.tools import correction
 
     original = write('A retirement whose later change is only metadata.')
-    arguments = dict(id=original['id'], correction_reason='Withdraw this claim.', model='claude-test')
-    arguments.update(memory_revision=original['memory_revision'])
-    retired = shown_packet(correction.supersede_memory(**arguments))
+    arguments = dict(operation='retire', correction_reason='Withdraw this claim.', model='claude-test',
+                     targets=[{'id': original['id'], 'memory_revision': original['memory_revision']}])
+    retired = shown_packet(correction.correct_memory(**arguments))
     assert retired['ok'], retired
     annotated = shown_packet(correction.annotate_memory(
         id=original['id'], content='Context added after retirement.', model='claude-test',
         **tool_revision_arguments(original['id']),
     ))
     assert annotated['ok'], annotated
-    replay = shown_packet(correction.supersede_memory(**arguments))
+    replay = shown_packet(correction.correct_memory(**arguments))
     assert replay['retry']['result_availability'] == 'changed'
     assert replay['retry']['current'] == [{'id': original['id'], 'state': 'retired',
                                          'memory_revision': annotated['memory_revision']}]
@@ -227,11 +231,12 @@ def test_changed_replay_names_a_correction_that_reused_its_still_current_winner(
     arguments['replacement_revision'] = original['memory_revision']
     if merge:
         second = write('A second earlier version of the winner.')
-        changed = shown_packet(correction.merge_memories(ids=[first['id'], second['id']], **arguments,
-            **tool_revision_arguments([first['id'], second['id']]),
+        changed = shown_packet(correction.correct_memory(operation='merge', **arguments,
+            **correction_arguments([first['id'], second['id']]),
         ))
     else:
-        changed = shown_packet(correction.supersede_memory(id=first['id'], **arguments, **tool_revision_arguments(first['id'])))
+        changed = shown_packet(correction.correct_memory(operation='replace', **arguments,
+                                                         **correction_arguments(first['id'])))
     assert changed['ok'] and changed['id'] == original['id'], changed
     (current,) = write(body)['retry']['current']
     assert current['state'] == 'current'
@@ -250,9 +255,9 @@ def test_unavailable_changed_replay_keeps_identifiers_and_correction_details_red
     from daecore.server.tools import correction
 
     original = write('Erase the result, including its correction disclosure.')
-    retired = shown_packet(correction.supersede_memory(
-        id=original['id'], correction_reason='A private reason.', model='claude-test',
-        **tool_revision_arguments(original['id']),
+    retired = shown_packet(correction.correct_memory(
+        operation='retire', correction_reason='A private reason.', model='claude-test',
+        **correction_arguments(original['id']),
     ))
     store = get_context().memory_store()
     record = store.get(stored(store, original['id']))
@@ -280,10 +285,10 @@ def test_expired_retry_refuses_exact_retired_content_with_its_correction(monkeyp
     from daecore.server.tools import correction
 
     original = write('Do not resurrect this retired statement.')
-    changed = shown_packet(correction.supersede_memory(
-        id=original['id'], new_content=replacement,
+    changed = shown_packet(correction.correct_memory(
+        operation='retire' if replacement is None else 'replace', new_content=replacement,
         correction_reason='This statement was wrong.', model='claude-test',
-        **tool_revision_arguments(original['id'], replacement),
+        **correction_arguments(original['id'], replacement),
     ))
     clock = time.time_ns()
     monkeypatch.setattr(time, 'time_ns', lambda: clock + 3_600_000_000_001)
@@ -302,14 +307,14 @@ def test_dependency_undo_is_a_refusal_naming_the_safe_order():
     from daecore.server.tools import correction
 
     original = write('An original claim for an unsafe undo.')
-    first = shown_packet(correction.supersede_memory(
-        id=original['id'], new_content='The corrected unsafe-undo claim.',
+    first = shown_packet(correction.correct_memory(
+        operation='replace', new_content='The corrected unsafe-undo claim.',
         correction_reason='Correct the original.', model='claude-test',
-        **tool_revision_arguments(original['id'], 'The corrected unsafe-undo claim.'),
+        **correction_arguments(original['id'], 'The corrected unsafe-undo claim.'),
     ))
-    later = shown_packet(correction.supersede_memory(
-        id=first['id'], correction_reason='Withdraw the replacement.', model='claude-test',
-        **tool_revision_arguments(first['id']),
+    later = shown_packet(correction.correct_memory(
+        operation='retire', correction_reason='Withdraw the replacement.', model='claude-test',
+        **correction_arguments(first['id']),
     ))
     refused = shown_packet(correction.revert_correction(correction_id=first['correction_id'], model='claude-test'))
     assert (refused['outcome'], refused['code']) == ('refused', 'correction_has_dependents')
@@ -402,7 +407,7 @@ def test_recall_serves_a_fresh_memory_without_running_the_classifier(monkeypatch
     assert classifier_calls == []
 
 
-@pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations', 'supersede', 'merge', 'revert'])
+@pytest.mark.parametrize('operation', ['remember', 'annotate', 'citations', 'replace', 'merge', 'revert'])
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(operation):
     from daecore.memory.correction import supersede_record
@@ -421,12 +426,11 @@ def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(
     elif operation == 'citations':
         tool, kwargs = memory.update_citations, {**kwargs, 'id': target.id,
             'citations_revision': citations_revision_for(target), 'add': [{'target_id': peer.id}]}
-    elif operation == 'supersede':
-        tool, kwargs = correction.supersede_memory, {**kwargs, 'id': target.id,
-            'correction_reason': 'Replace.', 'new_content': 'The corrected claim.'}
-    elif operation == 'merge':
-        tool, kwargs = correction.merge_memories, {**kwargs, 'ids': [target.id, peer.id],
-            'correction_reason': 'Consolidate.', 'new_content': 'A combined claim.'}
+    elif operation in {'replace', 'merge'}:
+        tool, kwargs = correction.correct_memory, {**kwargs, 'operation': operation,
+            **correction_arguments([target.id, peer.id] if operation == 'merge' else target.id),
+            'correction_reason': 'Consolidate.' if operation == 'merge' else 'Replace.',
+            'new_content': 'A combined claim.' if operation == 'merge' else 'The corrected claim.'}
     else:
         result = supersede_record(store, target.id, reason='Retire.', now=future,
             expected_revisions=reviewed_revisions(store, target.id),
@@ -434,8 +438,6 @@ def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(
         tool, kwargs = correction.revert_correction, {**kwargs, 'correction_id': result['correction_id']}
     if 'id' in kwargs:
         kwargs.update(tool_revision_arguments(kwargs['id']))
-    elif 'ids' in kwargs:
-        kwargs.update(tool_revision_arguments(kwargs['ids']))
     before = [record.to_dict() for record in store.list_records()], len(store.list_events())
     result = shown_packet(tool(**kwargs))
     # The agent sent no time to correct: the machine's clock is the operator's to fix.
@@ -444,7 +446,7 @@ def test_a_clock_behind_retained_state_is_an_operator_error_that_writes_nothing(
     assert ([record.to_dict() for record in store.list_records()], len(store.list_events())) == before
 
 
-@pytest.mark.parametrize('operation', ['supersede', 'merge'])
+@pytest.mark.parametrize('operation', ['replace', 'merge'])
 @pytest.mark.usefixtures('canonical_store_authority')
 def test_a_replacement_reaches_the_worker_only_after_the_final_commit(monkeypatch, operation):
     from daecore.server.tools import correction
@@ -467,10 +469,8 @@ def test_a_replacement_reaches_the_worker_only_after_the_final_commit(monkeypatc
     monkeypatch.setattr(store, 'remember', remember_then_check_worker)
     kwargs = {'model': 'test-model', 'correction_reason': 'Correct the observations.',
               'new_content': 'A corrected observation.'}
-    if operation == 'supersede':
-        result = correction.supersede_memory(id=target.id, **kwargs, **tool_revision_arguments(target.id))
-    else:
-        result = correction.merge_memories(ids=[target.id, peer.id], **kwargs, **tool_revision_arguments([target.id, peer.id]))
+    result = correction.correct_memory(operation=operation, **kwargs, **correction_arguments(
+        [target.id, peer.id] if operation == 'merge' else target.id))
     packet = shown_packet(result)
     assert packet['ok'], packet
     winner = stored(store, packet['id'])

@@ -123,10 +123,8 @@ CLI_ENTRYPOINT_OPERATION_TYPES: Mapping[str, tuple[str, ...]] = {
 MCP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     name: _op("mcp", name)
     for name in (
-        "annotate_memory", "browse", "explore_link", "fetch_stats", "health", "inspect",
-        "merge_memories", "recall", "recent_context",
-        "remember", "revert_correction",
-        "supersede_memory", "update_citations",
+        "annotate_memory", "browse", "correct_memory", "explore_link", "fetch_stats", "health",
+        "inspect", "recall", "recent_context", "remember", "revert_correction", "update_citations",
     )
 }
 

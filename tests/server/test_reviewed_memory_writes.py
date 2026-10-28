@@ -31,15 +31,16 @@ def test_a_reused_winner_checks_the_reviewed_preimage_before_its_own_staging(ser
     tools, _base, store = served
     target = store.remember('The old policy.')
     replacement = store.remember('The new policy.')
-    arguments = dict(id=target.record.id, memory_revision=target.memory_revision,
+    arguments = dict(operation='replace',
+                     targets=[{'id': target.record.id, 'memory_revision': target.memory_revision}],
                      replacement_revision=replacement.memory_revision, new_content=replacement.record.content,
                      correction_reason='A genuine policy change.', model=None)
-    result = rendered(tools['supersede_memory'](**arguments))
+    result = rendered(tools['correct_memory'](**arguments))
     assert result['outcome'] == 'replaced'
     assert result['memory_revision'] == store.observe(replacement.record.id).memory_revision
     assert result['memory_revisions'] == {shown(target.record.id): store.observe(target.record.id).memory_revision}
     count = len(store.list_events())
-    replay = rendered(tools['supersede_memory'](**arguments))
+    replay = rendered(tools['correct_memory'](**arguments))
     assert replay['retry']['replayed'] is True
     assert replay['memory_revision'] == result['memory_revision']
     assert len(store.list_events()) == count
@@ -50,8 +51,8 @@ def test_an_existing_unreviewed_replacement_refuses_before_reaffirming_it(served
     target = store.remember('A different old policy.')
     replacement = store.remember('An independently saved replacement.')
     count = len(store.list_events())
-    result = rendered(tools['supersede_memory'](
-        id=target.record.id, memory_revision=target.memory_revision,
+    result = rendered(tools['correct_memory'](
+        operation='replace', targets=[{'id': target.record.id, 'memory_revision': target.memory_revision}],
         new_content=replacement.record.content, correction_reason='Replace.', model=None))
     assert result['error']['code'] == 'memory_revision_required'
     assert store.get(target.record.id).is_current
@@ -64,8 +65,8 @@ def test_a_changed_target_cannot_leave_a_new_replacement_behind(served):
     target = store.remember('A policy before another author changes its context.')
     store.remember(target.record.content)
     body = 'The stale agent proposes this new policy.'
-    result = rendered(tools['supersede_memory'](
-        id=target.record.id, memory_revision=target.memory_revision,
+    result = rendered(tools['correct_memory'](
+        operation='replace', targets=[{'id': target.record.id, 'memory_revision': target.memory_revision}],
         new_content=body, correction_reason='Replace.', model=None))
     assert result['error']['code'] == 'memory_changed'
     assert store.get(target.record.id).is_current
@@ -105,11 +106,10 @@ def test_a_concurrently_created_winner_is_not_silently_reused(served, monkeypatc
         return remember(*args, **kwargs)
 
     monkeypatch.setattr(store, 'remember', after_preparation)
-    arguments = ({'ids': [first.record.id, second.record.id],
-                  'memory_revisions': {first.record.id: first.memory_revision, second.record.id: second.memory_revision}}
-                 if merge else {'id': first.record.id, 'memory_revision': first.memory_revision})
-    reply = rendered(tools['merge_memories' if merge else 'supersede_memory'](
-        **arguments, new_content=body, correction_reason='Replace.', model=None))
+    targets = [{'id': saved.record.id, 'memory_revision': saved.memory_revision}
+               for saved in ([first, second] if merge else [first])]
+    reply = rendered(tools['correct_memory'](operation='merge' if merge else 'replace', targets=targets,
+                                             new_content=body, correction_reason='Replace.', model=None))
 
     assert reply['error']['code'] == 'replacement_changed'
     assert store.get(first.record.id).is_current
@@ -117,18 +117,6 @@ def test_a_concurrently_created_winner_is_not_silently_reused(served, monkeypatc
         assert store.get(second.record.id).is_current
     assert store.observe(concurrent[0].record.id).memory_revision == concurrent[0].memory_revision
     assert len(store.subject_events_for_record(concurrent[0].record.id)) == 1
-
-
-def test_merge_requires_exact_target_coverage_before_any_write(served):
-    tools, _base, store = served
-    first = store.remember('The first fragment.')
-    second = store.remember('The second fragment.')
-    before = len(store.list_events())
-    reply = rendered(tools['merge_memories'](
-        ids=[first.record.id, second.record.id], memory_revisions={first.record.id: first.memory_revision},
-        new_content='A combined claim.', correction_reason='Combine.', model=None))
-    assert reply['error']['code'] == 'memory_revision_targets'
-    assert len(store.list_events()) == before
 
 
 def test_replay_preserves_original_handle_and_reports_its_new_publication_state(served):

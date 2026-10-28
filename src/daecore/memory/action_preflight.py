@@ -32,8 +32,8 @@ from daecore.memory.reference import resolve_correction_reference, resolve_recor
 class MemoryActionIntent(str, Enum):
     REMEMBER = "remember"
     ANNOTATE = "annotate_memory"
-    SUPERSEDE = "supersede_memory"
-    MERGE = "merge_memories"
+    SUPERSEDE = "correct_memory"
+    MERGE = "correct_memory merge"
     REVERT = "revert_correction"
 
 
@@ -87,7 +87,7 @@ def _memory_given_as_correction(store: Any, reference: str) -> str | None:
     if latest is not None and latest[1].event_type is MemoryEventType.READOPTED:
         return (f'{memory_id} is a memory id. The latest change involving it deliberately readopted '
                 f'{latest[1].record_id}. Readoption is not a correction to undo; '
-                'use supersede_memory to record a new change or retirement.')
+                'use correct_memory to record a new change or retirement.')
     if latest is None or latest[1].event_type is not MemoryEventType.SUPERSEDED:
         return (f'{memory_id} is a memory id, not a correction id, and no correction in force last changed it; '
                 'inspect it with include ["events"] for its history.')
@@ -139,7 +139,7 @@ def _target_records(
             )
         except EvidenceIdentityError as exc:
             # The refusal names the public argument, never the text sent.
-            field = f"ids[{index}]" if action is MemoryActionIntent.MERGE else "id"
+            field = "id" if action is MemoryActionIntent.ANNOTATE else f"targets[{index}].id"
             return None, None, _refuse(
                 action,
                 "action_preflight.invalid_target",

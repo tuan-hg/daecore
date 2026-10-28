@@ -13,7 +13,7 @@ from daecore.status.memory_health import build_memory_health, report_complete
 from daecore.storage.index import chunk_projection, connections
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import stored
-from tests._helpers.memory_revisions import tool_revision_arguments
+from tests._helpers.memory_revisions import correction_arguments
 from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -71,14 +71,14 @@ def test_counts_match_what_fetch_stats_gives_agents(served):
 
 def test_a_memory_citing_a_retired_memory_is_on_the_worklist(served):
     _with_index(served.config)
-    remember, supersede = served.tools['remember'], served.tools['supersede_memory']
+    remember, correct = served.tools['remember'], served.tools['correct_memory']
     cited = _call(remember, content='the pool size is ten', model='claude-test', ctx=_ctx('Codex'))['id']
     text = 'the cache sizes its worker pool from the configured pool size setting'
     citing = _call(remember, content=text, model='claude-test',
                    citations=[{'target_id': cited, 'source_quote': None, 'target_quote': None}],
                    ctx=_ctx('Codex'))['id']
-    retired = _call(supersede, id=cited, correction_reason='the pool size is not fixed', new_content=None,
-                    model='claude-test', citations=None, ctx=_ctx('Codex'), **tool_revision_arguments(cited))
+    retired = _call(correct, operation='retire', correction_reason='the pool size is not fixed',
+                    model='claude-test', citations=None, ctx=_ctx('Codex'), **correction_arguments(cited))
     assert retired['outcome'] == 'retired'
 
     report = build_memory_health(store=served.store)
@@ -99,13 +99,13 @@ def test_memory_a_due_forget_will_erase_is_never_read(served):
     from daecore.operations.runtime import operation_scope
 
     _with_index(served.config)
-    remember, supersede = served.tools['remember'], served.tools['supersede_memory']
+    remember, correct = served.tools['remember'], served.tools['correct_memory']
     cited = _call(remember, content='the pool size is ten', model='claude-test', ctx=_ctx('Codex'))['id']
     citing = _call(remember, content='the cache sizes its worker pool from the configured pool size setting',
                    model='claude-test', citations=[{'target_id': cited, 'source_quote': None, 'target_quote': None}],
                    ctx=_ctx('Codex'))['id']
-    _call(supersede, id=cited, correction_reason='the pool size is not fixed', new_content=None,
-          model='claude-test', citations=None, ctx=_ctx('Codex'), **tool_revision_arguments(cited))
+    _call(correct, operation='retire', correction_reason='the pool size is not fixed',
+          model='claude-test', citations=None, ctx=_ctx('Codex'), **correction_arguments(cited))
     assert build_memory_health(store=served.store)['citations']['memories']
     # Asked long enough ago to be due now, though nothing has applied it yet.
     asked = utc_now() - FORGET_DELAY - timedelta(minutes=1)
@@ -128,9 +128,9 @@ def test_recent_changes_and_ages_count_only_their_own_days(served):
     long_ago = utc_now() - timedelta(days=60)
     served.store.remember('the build cache lives under the home folder', now=long_ago)
     retired = served.store.remember('the retry budget is five', now=long_ago).record
-    _call(served.tools['supersede_memory'], id=retired.id, correction_reason='the budget changed',
-          new_content=None, model='claude-test', citations=None, ctx=_ctx('Codex'),
-          **tool_revision_arguments(retired.id))
+    _call(served.tools['correct_memory'], operation='retire', correction_reason='the budget changed',
+          model='claude-test', citations=None, ctx=_ctx('Codex'),
+          **correction_arguments(retired.id))
 
     report = build_memory_health(store=served.store)
     # Saved two months ago and retired today: only the retirement changed this week.

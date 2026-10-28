@@ -101,14 +101,13 @@ def test_a_null_workspace_choice_arrives_as_the_requests_own_workspace():
     assert received == ['current', 'current', 'all', ['docs']]
 
 
-# Where a null means something of its own: nothing names the writing model, a
-# filter matches unknown attribution, or a correction retires its memory.
+# Where a null means something of its own: nothing names the writing model, or a
+# filter matches unknown attribution.
 MEANINGFUL_NULLS = {
-    *((tool, 'model') for tool in ('annotate_memory', 'merge_memories', 'remember', 'revert_correction',
-                                    'supersede_memory', 'update_citations')),
+    *((tool, 'model') for tool in ('annotate_memory', 'correct_memory', 'remember', 'revert_correction',
+                                    'update_citations')),
     *((tool, f'filters.{holder}.{field}') for tool in ('browse', 'fetch_stats')
       for holder in ('created_by', 'contributed_by') for field in ('client', 'model')),
-    ('supersede_memory', 'new_content'),
 }
 
 
@@ -157,7 +156,7 @@ def test_only_arguments_without_a_default_are_required():
 def test_annotations_tell_a_host_which_tools_change_memory():
     reads = {'browse', 'explore_link', 'fetch_stats', 'health', 'inspect', 'recall', 'recent_context'}
     # Every change tool but remember can retire or rewrite what is stored.
-    destructive = {'annotate_memory', 'merge_memories', 'revert_correction', 'supersede_memory', 'update_citations'}
+    destructive = {'annotate_memory', 'correct_memory', 'revert_correction', 'update_citations'}
     for tool in _served_tools():
         hints = tool.annotations
         assert hints is not None and hints.open_world_hint is False, tool.name

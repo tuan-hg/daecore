@@ -98,9 +98,8 @@ def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
     shared = {key: value for key, value in filters.items() if key != 'description'}
     stats = _branch(served['fetch_stats']['properties']['filters'], 'object')
     assert {key: value for key, value in stats.items() if key != 'description'} == shared
-    for tool, argument in (('remember', 'citations'), ('supersede_memory', 'citations'),
-                           ('supersede_memory', 'reason_citations'), ('merge_memories', 'citations'),
-                           ('merge_memories', 'reason_citations'), ('annotate_memory', 'citations'),
+    for tool, argument in (('remember', 'citations'), ('correct_memory', 'citations'),
+                           ('correct_memory', 'reason_citations'), ('annotate_memory', 'citations'),
                            ('update_citations', 'add')):
         citation = _branch(served[tool]['properties'][argument], 'array')['items']
         assert citation['additionalProperties'] is False, (tool, argument)
@@ -150,6 +149,11 @@ def test_a_self_referring_argument_type_fails_construction():
     ('annotate_memory', {'id': 'mem_1', 'content': None, 'model': None, 'operation': 'remove',
                          'memory_revision': 'mrv1_' + '0' * 64},
      "operation: Input should be 'add', 'edit' or 'withdraw'"),
+    # Each target carries the revision it was reviewed at; none can be left out.
+    ('correct_memory', {'operation': 'merge', 'correction_reason': 'Combine.', 'model': None,
+                        'new_content': 'A combined claim.',
+                        'targets': [{'id': 'mem_1', 'memory_revision': 'mrv1_' + '0' * 64}, {'id': 'mem_2'}]},
+     'targets.1.memory_revision: Field required'),
 ])
 def test_a_closed_value_or_object_is_refused_at_the_boundary(monkeypatch, tmp_path,
                                                               tool, sent, message):

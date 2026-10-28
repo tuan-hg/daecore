@@ -8,7 +8,7 @@ This reference shows the classifier-installed surface. Without the optional clas
 
 See [reply contracts](mcp-results.md) for result discovery, omission rules, reviewed-state tokens and recovery.
 
-**Tools:** [`annotate_memory`](#annotate_memory) · [`browse`](#browse) · [`explore_link`](#explore_link) · [`fetch_stats`](#fetch_stats) · [`health`](#health) · [`inspect`](#inspect) · [`merge_memories`](#merge_memories) · [`recall`](#recall) · [`recent_context`](#recent_context) · [`remember`](#remember) · [`revert_correction`](#revert_correction) · [`supersede_memory`](#supersede_memory) · [`update_citations`](#update_citations)
+**Tools:** [`annotate_memory`](#annotate_memory) · [`browse`](#browse) · [`correct_memory`](#correct_memory) · [`explore_link`](#explore_link) · [`fetch_stats`](#fetch_stats) · [`health`](#health) · [`inspect`](#inspect) · [`recall`](#recall) · [`recent_context`](#recent_context) · [`remember`](#remember) · [`revert_correction`](#revert_correction) · [`update_citations`](#update_citations)
 
 ## `annotate_memory`
 
@@ -22,7 +22,7 @@ a scope, an exception or a later confirmation, without changing its
 text. A note is its own attributed statement with its own citations. A
 recall or inspection alone does not justify one, and a note that repeats
 the record adds nothing. Correct a wrong or stale owned claim with
-`supersede_memory`, or imported text at its source; a note must never
+`correct_memory`, or imported text at its source; a note must never
 keep a wrong claim alive.
 Owned `mem_` and imported `imp_` memory take notes; a note on `imp_` is
 local context and never rewrites its source-owned text. `corp_` passages
@@ -416,6 +416,166 @@ the retry or repair action.
       "description": "Whose source documents count: `current` (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
     }
   },
+  "type": "object"
+}
+```
+
+</details>
+
+## `correct_memory`
+
+Description:
+
+```text
+Correct owned memory: replace a wrong or stale claim, retire one, or merge duplicates.
+
+Use when checked evidence shows a stored claim is wrong or stale, not
+because of its age, low use or a hint alone, and not to revise a draft
+still being discussed. A claim that still holds but needs context takes
+`annotate_memory`. Only owned `mem_` memory: imported `imp_` memory and
+`corp_` passages change at their source.
+
+`replace` gives one target new text and `retire` removes one from recall.
+`merge` makes two or more memories stating one fact into one, as one
+correction that one `revert_correction` undoes whole. Similar headings or
+neighboring passages are not duplicates, and independent decisions stay
+separate, each correctable on its own; workspace origins may differ. A
+merge must include each target's current replacement. Nothing is erased:
+each target stays retained for inspection and history, linked to its
+replacement.
+
+Omitted `citations` carry the targets' citations that still resolve, as
+they were made, while the replacement has room (32 per memory);
+`citations_dropped` names the stale ones, any citing a target and any past
+that room. `[]` carries none; a reused replacement keeps its own. Exact
+wording of a retained memory reuses it, with its dated context, as a new
+decision and needs its `replacement_revision`; if it has a current
+replacement, target that (`current_replacement_required` names it). A
+target's notes stay with it: `notes_left` counts them, so fold what still
+holds into `new_content` or add a note.
+
+Returns `outcome` `replaced`, `retired` or `merged`, `correction_id` (what
+`revert_correction` takes), the `retired` targets and, with a replacement,
+its short `id` and `citations_revision` for update_citations. `referrers`
+shows up to five current citations or mentions of retired targets, with a
+paging route. An identical retry within an hour replays the committed
+result (`retry.replayed`); errors and refusals say whether to retry or
+what to fix.
+```
+
+<details>
+<summary>Input schema</summary>
+
+```json
+{
+  "additionalProperties": false,
+  "properties": {
+    "citations": {
+      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Omitted, the citations of the memories being corrected that still resolve carry over, as they were made; [] carries none.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "source_quote": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "target_quote": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "correction_reason": {
+      "description": "Why, in at most 256 characters after trimming outer whitespace: what is wrong or duplicated and, ideally, what is true. Longer reasons are refused, never shortened.",
+      "type": "string"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
+    },
+    "new_content": {
+      "description": "The corrected body: required for `replace` and `merge`, refused for `retire`.",
+      "type": "string"
+    },
+    "operation": {
+      "description": "`replace`: new text takes over one wrong or stale memory. `retire`: one wrong memory leaves recall with no replacement. `merge`: two or more owned memories that state one fact become one memory.",
+      "enum": [
+        "replace",
+        "retire",
+        "merge"
+      ],
+      "type": "string"
+    },
+    "reason_citations": {
+      "default": [],
+      "description": "Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must occur once in the reason. Kept on the correction, never on the new body.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "source_quote": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "target_quote": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "replacement_revision": {
+      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too. Omit it for a new replacement or a retirement.",
+      "type": "string"
+    },
+    "targets": {
+      "description": "The owned memories to correct, each with the memory_revision you reviewed: exactly one for `replace` and `retire`, two or more distinct ones for `merge`.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "description": "An owned `mem_` memory: the short form shown or a unique prefix of at least 8 characters.",
+            "type": "string"
+          },
+          "memory_revision": {
+            "description": "The exact memory_revision of the memory you reviewed, as recall, browse or inspect returned it. A changed, removed or recreated instance refuses the write; after that refusal, inspect it again before deciding. Never shorten or manufacture this token.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "memory_revision"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "operation",
+    "targets",
+    "correction_reason",
+    "model"
+  ],
   "type": "object"
 }
 ```
@@ -1003,146 +1163,6 @@ No lifecycle credit or model.
 
 </details>
 
-## `merge_memories`
-
-Description:
-
-```text
-Consolidate owned memories that state one fact into a single corrected record.
-
-Use when two or more owned memories are duplicates or fragments of the
-same durable fact, after checking that they really say the same thing:
-similar headings or neighboring passages do not make duplicates. Keep
-independent decisions separate so each stays correctable on its own. Use
-this rather than several `supersede_memory` calls: a merge is one
-correction with one id, so one `revert_correction` undoes it whole and no
-half-merged state can remain. Only owned `mem_` memory.
-Targets may have different workspace origins; those remain attribution.
-Exact older wording reopens the retained memory with its original context.
-Its effective current replacement must be included among the targets.
-
-Every target is retired from recall, retained on disk and linked to the
-replacement. Null `citations` carry the union of the targets' citations
-that still resolve, as they were made, while the replacement has room (32
-per memory), as `citations_carried`; `citations_dropped` names the stale
-ones, those citing a target and any past that room. `[]` carries none,
-and a memory reused as the replacement keeps its own. Nothing
-is erased, and each target's retirement is audited under the shared
-correction id. Each target keeps its notes, which never move to the
-replacement: `notes_left` counts them per target, so fold what still
-holds into `new_content` or add it as a note.
-
-Returns `outcome` `merged`, `correction_id` (what `revert_correction`
-needs), the replacement's short `id` and `citations_revision`, and the
-`retired` targets. `referrers` shows up to five current citations or mentions
-of those targets, with a paging route. An
-identical retry within an hour replays the committed result
-(`retry.replayed`); errors and refusals say whether to retry or what to
-fix.
-```
-
-<details>
-<summary>Input schema</summary>
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "citations": {
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Omitted, the citations of the memories being corrected that still resolve carry over, as they were made; [] carries none.",
-      "items": {
-        "additionalProperties": false,
-        "properties": {
-          "source_quote": {
-            "type": "string"
-          },
-          "target_id": {
-            "type": "string"
-          },
-          "target_quote": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "target_id"
-        ],
-        "type": "object"
-      },
-      "type": "array"
-    },
-    "correction_reason": {
-      "description": "Why, in at most 256 characters after trimming outer whitespace: what is being consolidated, into what. Longer reasons are refused, never shortened.",
-      "type": "string"
-    },
-    "ids": {
-      "description": "Two or more distinct current owned `mem_` memories (short forms or unique prefixes of at least 8 characters). Workspace origins remain attribution and may differ.",
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
-    "memory_revisions": {
-      "additionalProperties": {
-        "type": "string"
-      },
-      "description": "Exactly one reviewed memory_revision for each target, keyed by its memory id. Full ids and unambiguous short forms work; missing or additional targets refuse the change.",
-      "type": "object"
-    },
-    "model": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
-    },
-    "new_content": {
-      "description": "The one consolidated body that replaces them all; exact retained wording reuses that memory.",
-      "type": "string"
-    },
-    "reason_citations": {
-      "description": "Evidence for the correction reason itself, in the same shape as `citations`; kept on the correction, never on the new body.",
-      "items": {
-        "additionalProperties": false,
-        "properties": {
-          "source_quote": {
-            "type": "string"
-          },
-          "target_id": {
-            "type": "string"
-          },
-          "target_quote": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "target_id"
-        ],
-        "type": "object"
-      },
-      "type": "array"
-    },
-    "replacement_revision": {
-      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too. Omit it for a new replacement or a retirement.",
-      "type": "string"
-    }
-  },
-  "required": [
-    "ids",
-    "new_content",
-    "correction_reason",
-    "model",
-    "memory_revisions"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
 ## `recall`
 
 Description:
@@ -1331,7 +1351,7 @@ Free-form prose is sufficient. One fact or decision per call: a bundle can only 
 whole. A handoff keeps continuing state, open decisions and next steps.
 
 Correct existing memory with annotate_memory for added context,
-supersede_memory for a wrong claim, or merge_memories for true duplicates.
+correct_memory to replace or retire a wrong claim or merge true duplicates.
 An exact current repeat reaffirms it. An exact retired repeat refuses
 with retirement details and, when eligible, retirement_revision. Review them
 before supplying readopt and a new reason. A current replacement must be
@@ -1402,7 +1422,7 @@ Errors say whether to retry or what to fix.
     },
     "readopt": {
       "additionalProperties": false,
-      "description": "Deliberately make exact retained wording current again after reviewing its retirement. Omit it for ordinary saves. A current replacement requires supersede or merge instead.",
+      "description": "Deliberately make exact retained wording current again after reviewing its retirement. Omit it for ordinary saves. A current replacement requires correct_memory instead.",
       "properties": {
         "correction_reason": {
           "description": "Why this retained wording applies again; nonempty, at most 256 characters after trimming outer whitespace. Longer reasons are refused.",
@@ -1438,7 +1458,7 @@ Description:
 Undo a mistaken supersede or merge, restoring what it retired.
 
 Use for an accidental correction. A genuine later policy change, including
-returning to old wording, needs a new supersede. Undo restores every target
+returning to old wording, needs a new correction. Undo restores every target
 of a merge. A created replacement is removed; a reopened older replacement
 returns to its prior retirement; a reused current replacement stays current.
 Only the selected correction's citations, provenance and attention effects
@@ -1467,7 +1487,7 @@ and refusals say whether to retry or what to fix.
   "additionalProperties": false,
   "properties": {
     "correction_id": {
-      "description": "The `corr_` id supersede_memory or merge_memories returned (short form or unique prefix of at least 8 characters), not a memory id; a memory id is refused with the correction that last changed it. If the result was lost, inspect a target's retained history for it.",
+      "description": "The `corr_` id correct_memory returned (short form or unique prefix of at least 8 characters), not a memory id; a memory id is refused with the correction that last changed it. If the result was lost, inspect a target's retained history for it.",
       "type": "string"
     },
     "model": {
@@ -1492,151 +1512,6 @@ and refusals say whether to retry or what to fix.
 
 </details>
 
-## `supersede_memory`
-
-Description:
-
-```text
-Correct an owned memory whose core claim is wrong or stale, by retiring or replacing it.
-
-Use when checked evidence shows a stored claim is wrong, not because of
-its age, low use or a hint alone, and not to revise a draft still being
-discussed. For a claim that is still right but needs context use
-`annotate_memory`; for several owned memories stating one fact use
-`merge_memories`. Only owned `mem_` memory: imported `imp_` memory and
-`corp_` passages change at their source.
-
-Leave `new_content` null to retire the memory from recall; give it to author a
-corrected record that replaces the target and carries on its authorship.
-Null `citations` carry the target's citations that still resolve, as they
-were made, so one whose source has changed still reads `modified`; a
-source quote the new text does not hold exactly once is let go. The reply lists
-`citations_carried`, and in `citations_dropped` the stale ones, any citing the
-replacement and any past its room. `[]`
-carries none; an existing memory reused as the replacement keeps its own.
-Nothing is erased: the target stays retained for inspection
-and history. Every correction is audited with a correction id.
-Returning to exactly an older memory's wording reuses its ID and dated
-context, recording a new decision. If it has a current replacement, target
-that replacement; `current_replacement_required` identifies it otherwise.
-The target's notes stay with it and never move to a replacement:
-`notes_left` counts them, so fold what still holds into
-`new_content` or add it as a note.
-
-Returns `outcome` `retired` or `replaced`, `correction_id` (the id
-`revert_correction` needs to undo it), `retired` (the target) and, when
-replaced, the new memory's short `id` and its `citations_revision` for
-update_citations. `referrers` shows up to five current citations or mentions
-of retired targets, with a paging route; a mention alone flags no support.
-An identical retry within an hour
-replays the committed result (`retry.replayed`); errors and refusals say
-whether to retry or what to fix.
-```
-
-<details>
-<summary>Input schema</summary>
-
-```json
-{
-  "additionalProperties": false,
-  "properties": {
-    "citations": {
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Omitted, the citations of the memories being corrected that still resolve carry over, as they were made; [] carries none.",
-      "items": {
-        "additionalProperties": false,
-        "properties": {
-          "source_quote": {
-            "type": "string"
-          },
-          "target_id": {
-            "type": "string"
-          },
-          "target_quote": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "target_id"
-        ],
-        "type": "object"
-      },
-      "type": "array"
-    },
-    "correction_reason": {
-      "description": "Why, in at most 256 characters after trimming outer whitespace: what is wrong and, ideally, what is true. Longer reasons are refused, never shortened.",
-      "type": "string"
-    },
-    "id": {
-      "description": "The current owned `mem_` memory to correct; the short form shown or a unique prefix of at least 8 characters works.",
-      "type": "string"
-    },
-    "memory_revision": {
-      "description": "The exact memory_revision of the memory you reviewed, as recall, browse or inspect returned it. A changed, removed or recreated instance refuses the write; after that refusal, inspect it again before deciding. Never shorten or manufacture this token.",
-      "type": "string"
-    },
-    "model": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
-    },
-    "new_content": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "The corrected body. Give it to replace the memory; leave it null to retire a claim that is simply wrong."
-    },
-    "reason_citations": {
-      "default": [],
-      "description": "Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must occur once in the reason. Kept on the correction, never on the new body.",
-      "items": {
-        "additionalProperties": false,
-        "properties": {
-          "source_quote": {
-            "type": "string"
-          },
-          "target_id": {
-            "type": "string"
-          },
-          "target_quote": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "target_id"
-        ],
-        "type": "object"
-      },
-      "type": "array"
-    },
-    "replacement_revision": {
-      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too. Omit it for a new replacement or a retirement.",
-      "type": "string"
-    }
-  },
-  "required": [
-    "id",
-    "correction_reason",
-    "model",
-    "memory_revision"
-  ],
-  "type": "object"
-}
-```
-
-</details>
-
 ## `update_citations`
 
 Description:
@@ -1648,7 +1523,7 @@ Use when a memory's body is still right but the evidence behind it
 changed: a source was found or corrected, or should no longer be cited.
 Supply both the parent's reviewed `memory_revision` and its
 `citations_revision`. It edits links only; the body, creator, classification, lifecycle and
-notes stay as they were. Change the text with `supersede_memory`; edit
+notes stay as they were. Change the text with `correct_memory`; edit
 a note's citations with `annotate_memory`. Imported and source evidence
 cannot be edited here.
 

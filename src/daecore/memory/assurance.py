@@ -40,10 +40,9 @@ def assurance_declarations() -> FeatureDeclarations:
             "job:memory-store-initialize",
             "job:native-memory-sync",
             "mcp:annotate_memory",
-            "mcp:merge_memories",
+            "mcp:correct_memory",
             "mcp:remember",
             "mcp:revert_correction",
-            "mcp:supersede_memory",
             "mcp:update_citations",
         ),
         persisted_authority_refs=(

@@ -9,7 +9,7 @@ from daecore.memory.correction_state import resolve_successor
 from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.contracts import memory_id
 from tests._helpers.evidence_ids import shown, stored
-from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_revisions import reviewed_revisions, reviewed_targets
 from tests._helpers.replies import shown_packet
 from tests.server.test_recall_support import _write
 from tests.server.test_recall_support import served as served
@@ -20,8 +20,8 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 def _replace(tools, store, target, content, reason):
     target_state = store.observe(target)
     winner = store.observe(memory_id(content))
-    return shown_packet(tools['supersede_memory'](
-        id=target, memory_revision=target_state.memory_revision,
+    return shown_packet(tools['correct_memory'](
+        operation='replace', targets=[{'id': target, 'memory_revision': target_state.memory_revision}],
         replacement_revision=winner.memory_revision if winner else None,
         new_content=content, correction_reason=reason, model=None,
     ))
@@ -115,8 +115,8 @@ def test_merging_into_retained_wording_restores_every_target_on_safe_undo(served
     replacement = store.observe(memory_id('Use three retry attempts.'))
     peer = store.remember('Retries should follow the current policy.').record
     retired = store.observe(original.id)
-    result = shown_packet(tools['merge_memories'](
-        ids=[replacement.record.id, peer.id], memory_revisions=reviewed_revisions(store, [replacement.record.id, peer.id]),
+    result = shown_packet(tools['correct_memory'](
+        operation='merge', targets=reviewed_targets(store, [replacement.record.id, peer.id]),
         new_content=original.content, replacement_revision=retired.memory_revision,
         correction_reason='Return both claims to the documented policy.', model=None,
     ))
@@ -135,8 +135,8 @@ def test_explicit_merge_can_cross_workspace_origins_without_rewriting_them(serve
     tools, _base, store = served
     first = store.remember('Every retry uses the documented policy.', workspace_id='ws-first').record
     second = store.remember('The documented policy governs retries.', workspace_id='ws-second').record
-    result = shown_packet(tools['merge_memories'](
-        ids=[first.id, second.id], memory_revisions=reviewed_revisions(store, [first.id, second.id]),
+    result = shown_packet(tools['correct_memory'](
+        operation='merge', targets=reviewed_targets(store, [first.id, second.id]),
         new_content='Use the documented retry policy.', correction_reason='The two memories state the same rule.',
         model=None,
     ))
@@ -160,8 +160,8 @@ def test_reopening_undo_preserves_new_retained_references(served, kind):
     if kind in {'citation', 'retired_citation'}:
         holder = store.remember(holder.content, citations=(CitationInput(original.id),)).record
         if kind == 'retired_citation':
-            retired = shown_packet(tools['supersede_memory'](
-                id=holder.id, memory_revision=store.observe(holder.id).memory_revision,
+            retired = shown_packet(tools['correct_memory'](
+                operation='retire', targets=reviewed_targets(store, [holder.id]),
                 correction_reason='Keep this as history.', model=None,
             ))
             assert retired['ok'], retired

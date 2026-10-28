@@ -191,8 +191,8 @@ Playback is condensed; elapsed times are omitted.*
 
 ### Keep corrections connected to the original
 
-Agents can replace an outdated memory with `supersede_memory` and record why it changed. They can also
-add context, merge duplicates, retire information or undo a mistaken correction.
+Agents can replace an outdated memory with `correct_memory` and record why it changed. The same tool
+also retires information and merges duplicates; agents can add context or undo a mistaken correction.
 Earlier versions remain available for inspection. Imported notes keep their
 source ownership, so a correction does not silently rewrite an external file.
 `daecore memory health` lists the memories whose citations point at changed or

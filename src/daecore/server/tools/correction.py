@@ -42,13 +42,14 @@ from daecore.server.packets import (
     exception_outcome,
     failure_text,
 )
-from daecore.server.tool_inventory import KEEP_NULL
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import (
     AnnotationOperation,
     CarriedCitations,
     Citation,
     Citations,
+    CorrectionOperation,
+    CorrectionTarget,
     MemoryRevision,
     Model,
     ReplacementRevision,
@@ -187,23 +188,25 @@ def _prepare_replacement(store, content, prospective_winner, targets, *, runtime
     return remembered.record, remembered.disposition is RememberDisposition.CREATED
 
 
-@mcp_tool_guard('supersede_memory')
-def supersede_memory(
-    id: Annotated[str, Field(description=(
-        'The current owned `mem_` memory to correct; the short form shown or a unique prefix of at least 8 '
-        'characters works.'
+@mcp_tool_guard('correct_memory')
+def correct_memory(
+    operation: Annotated[CorrectionOperation, Field(description=(
+        '`replace`: new text takes over one wrong or stale memory. `retire`: one wrong memory leaves recall '
+        'with no replacement. `merge`: two or more owned memories that state one fact become one memory.'
+    ))],
+    targets: Annotated[list[CorrectionTarget], Field(description=(
+        'The owned memories to correct, each with the memory_revision you reviewed: exactly one for `replace` '
+        'and `retire`, two or more distinct ones for `merge`.'
     ))],
     correction_reason: Annotated[str, Field(description=(
-        f'Why, in at most {CORRECTION_REASON_MAX} characters after trimming outer whitespace: '
-        'what is wrong and, ideally, what is true. Longer reasons are refused, never shortened.'
+        f'Why, in at most {CORRECTION_REASON_MAX} characters after trimming outer whitespace: what is wrong or '
+        'duplicated and, ideally, what is true. Longer reasons are refused, never shortened.'
     ))],
     model: Model,
-    memory_revision: MemoryRevision,
-    replacement_revision: ReplacementRevision = None,
     new_content: Annotated[str | None, Field(description=(
-        'The corrected body. Give it to replace the memory; leave it null to retire a claim that is simply '
-        'wrong.'
-    ), json_schema_extra=KEEP_NULL)] = None,
+        'The corrected body: required for `replace` and `merge`, refused for `retire`.'
+    ))] = None,
+    replacement_revision: ReplacementRevision = None,
     citations: CarriedCitations = None,
     reason_citations: Annotated[Sequence[Citation], Field(description=(
         'Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must '
@@ -211,41 +214,76 @@ def supersede_memory(
     ))] = (),
     ctx: Context | None = None,
 ) -> CorrectionPacket:
-    """Correct an owned memory whose core claim is wrong or stale, by retiring or replacing it.
+    """Correct owned memory: replace a wrong or stale claim, retire one, or merge duplicates.
 
-    Use when checked evidence shows a stored claim is wrong, not because of
-    its age, low use or a hint alone, and not to revise a draft still being
-    discussed. For a claim that is still right but needs context use
-    `annotate_memory`; for several owned memories stating one fact use
-    `merge_memories`. Only owned `mem_` memory: imported `imp_` memory and
+    Use when checked evidence shows a stored claim is wrong or stale, not
+    because of its age, low use or a hint alone, and not to revise a draft
+    still being discussed. A claim that still holds but needs context takes
+    `annotate_memory`. Only owned `mem_` memory: imported `imp_` memory and
     `corp_` passages change at their source.
 
-    Leave `new_content` null to retire the memory from recall; give it to author a
-    corrected record that replaces the target and carries on its authorship.
-    Null `citations` carry the target's citations that still resolve, as they
-    were made, so one whose source has changed still reads `modified`; a
-    source quote the new text does not hold exactly once is let go. The reply lists
-    `citations_carried`, and in `citations_dropped` the stale ones, any citing the
-    replacement and any past its room. `[]`
-    carries none; an existing memory reused as the replacement keeps its own.
-    Nothing is erased: the target stays retained for inspection
-    and history. Every correction is audited with a correction id.
-    Returning to exactly an older memory's wording reuses its ID and dated
-    context, recording a new decision. If it has a current replacement, target
-    that replacement; `current_replacement_required` identifies it otherwise.
-    The target's notes stay with it and never move to a replacement:
-    `notes_left` counts them, so fold what still holds into
-    `new_content` or add it as a note.
+    `replace` gives one target new text and `retire` removes one from recall.
+    `merge` makes two or more memories stating one fact into one, as one
+    correction that one `revert_correction` undoes whole. Similar headings or
+    neighboring passages are not duplicates, and independent decisions stay
+    separate, each correctable on its own; workspace origins may differ. A
+    merge must include each target's current replacement. Nothing is erased:
+    each target stays retained for inspection and history, linked to its
+    replacement.
 
-    Returns `outcome` `retired` or `replaced`, `correction_id` (the id
-    `revert_correction` needs to undo it), `retired` (the target) and, when
-    replaced, the new memory's short `id` and its `citations_revision` for
-    update_citations. `referrers` shows up to five current citations or mentions
-    of retired targets, with a paging route; a mention alone flags no support.
-    An identical retry within an hour
-    replays the committed result (`retry.replayed`); errors and refusals say
-    whether to retry or what to fix.
+    Omitted `citations` carry the targets' citations that still resolve, as
+    they were made, while the replacement has room (32 per memory);
+    `citations_dropped` names the stale ones, any citing a target and any past
+    that room. `[]` carries none; a reused replacement keeps its own. Exact
+    wording of a retained memory reuses it, with its dated context, as a new
+    decision and needs its `replacement_revision`; if it has a current
+    replacement, target that (`current_replacement_required` names it). A
+    target's notes stay with it: `notes_left` counts them, so fold what still
+    holds into `new_content` or add a note.
+
+    Returns `outcome` `replaced`, `retired` or `merged`, `correction_id` (what
+    `revert_correction` takes), the `retired` targets and, with a replacement,
+    its short `id` and `citations_revision` for update_citations. `referrers`
+    shows up to five current citations or mentions of retired targets, with a
+    paging route. An identical retry within an hour replays the committed
+    result (`retry.replayed`); errors and refusals say whether to retry or
+    what to fix.
     """
+    packet = functools.partial(correction_packet, 'correct_memory')
+    count = len(targets) if isinstance(targets, list) else 0
+    shaped = (count >= 2) if operation == 'merge' else (count == 1)
+    if not shaped:
+        return _failed(packet, 'invalid_request', (
+            'merge takes two or more targets; replace or retire one.' if operation == 'merge'
+            else f'{operation} takes exactly one target; merge two or more duplicates.'))
+    named: dict[str, int] = {}
+    for index, target in enumerate(targets):
+        if not target.get('id') or not isinstance(target['id'], str):
+            return _failed(packet, 'invalid_request', f'targets[{index}].id must be a non-empty string.')
+        # A repeat would drop one of its reviewed revisions unchecked.
+        reference = target['id'].strip()
+        if reference in named:
+            return _failed(packet, 'invalid_request',
+                           f'targets[{index}].id repeats targets[{named[reference]}].id; name each memory once.')
+        named[reference] = index
+    has_text = isinstance(new_content, str) and bool(new_content.strip())
+    if operation == 'retire' and new_content is not None:
+        return _failed(packet, 'invalid_request', 'retire takes no new_content; replace the memory to give it new text.')
+    if operation != 'retire' and not has_text:
+        return _failed(packet, 'invalid_request', f'{operation} needs new_content, the body that takes over.')
+    common = {'new_content': new_content, 'correction_reason': correction_reason, 'model': model,
+              'replacement_revision': replacement_revision, 'citations': citations,
+              'reason_citations': reason_citations, 'ctx': ctx}
+    if operation == 'merge':
+        return _merge(packet, [target['id'] for target in targets],
+                      {target['id']: target['memory_revision'] for target in targets}, **common)
+    (target,) = targets
+    return _supersede(packet, target['id'], target['memory_revision'], **common)
+
+
+def _supersede(packet, id, memory_revision, *, new_content, correction_reason, model, replacement_revision,
+               citations, reason_citations, ctx) -> PendingToolResult:
+    """Replace one target with ``new_content``, or retire it when that is None."""
 
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
@@ -259,9 +297,6 @@ def supersede_memory(
     )
     from daecore.memory.records.citations import CitationError
 
-    packet = functools.partial(correction_packet, 'supersede_memory')
-    if not id or not isinstance(id, str):
-        return _failed(packet, 'invalid_request', "id must be a non-empty string.")
     if not correction_reason or not isinstance(correction_reason, str):
         return _failed(packet, 'invalid_request',
                        "correction_reason must be a non-empty string explaining the correction.")
@@ -340,7 +375,7 @@ def supersede_memory(
         if prospective_id == target.id:
             return _failed(packet, 'identical_content', (
                 "new_content is identical to the target memory. Change it, "
-                "or leave new_content null to retire the memory instead."
+                "or retire the memory instead."
             ))
         source = SimpleNamespace(id=prospective_id, content=accepted_content, incarnation_id='0' * 64)
         refusal = _check_replacement(
@@ -406,64 +441,9 @@ def supersede_memory(
                    citations_revision=_citations_revision(store, result.get('winner_id')), carried=_carried(result))
 
 
-@mcp_tool_guard('merge_memories')
-def merge_memories(
-    ids: Annotated[list[str], Field(description=(
-        'Two or more distinct current owned `mem_` memories (short forms or unique prefixes of at least 8 '
-        'characters). Workspace origins remain attribution and may differ.'
-    ))],
-    new_content: Annotated[str, Field(description=(
-        'The one consolidated body that replaces them all; exact retained wording reuses that memory.'
-    ))],
-    correction_reason: Annotated[str, Field(description=(
-        f'Why, in at most {CORRECTION_REASON_MAX} characters after trimming outer whitespace: '
-        'what is being consolidated, into what. Longer reasons are refused, never shortened.'
-    ))],
-    model: Model,
-    memory_revisions: Annotated[dict[str, str], Field(description=(
-        'Exactly one reviewed memory_revision for each target, keyed by its memory id. '
-        'Full ids and unambiguous short forms work; missing or additional targets refuse the change.'
-    ))],
-    replacement_revision: ReplacementRevision = None,
-    citations: CarriedCitations = None,
-    reason_citations: Annotated[list[Citation] | None, Field(description=(
-        'Evidence for the correction reason itself, in the same shape as `citations`; kept on the correction, '
-        'never on the new body.'
-    ))] = None,
-    ctx: Context | None = None,
-) -> CorrectionPacket:
-    """Consolidate owned memories that state one fact into a single corrected record.
-
-    Use when two or more owned memories are duplicates or fragments of the
-    same durable fact, after checking that they really say the same thing:
-    similar headings or neighboring passages do not make duplicates. Keep
-    independent decisions separate so each stays correctable on its own. Use
-    this rather than several `supersede_memory` calls: a merge is one
-    correction with one id, so one `revert_correction` undoes it whole and no
-    half-merged state can remain. Only owned `mem_` memory.
-    Targets may have different workspace origins; those remain attribution.
-    Exact older wording reopens the retained memory with its original context.
-    Its effective current replacement must be included among the targets.
-
-    Every target is retired from recall, retained on disk and linked to the
-    replacement. Null `citations` carry the union of the targets' citations
-    that still resolve, as they were made, while the replacement has room (32
-    per memory), as `citations_carried`; `citations_dropped` names the stale
-    ones, those citing a target and any past that room. `[]` carries none,
-    and a memory reused as the replacement keeps its own. Nothing
-    is erased, and each target's retirement is audited under the shared
-    correction id. Each target keeps its notes, which never move to the
-    replacement: `notes_left` counts them per target, so fold what still
-    holds into `new_content` or add it as a note.
-
-    Returns `outcome` `merged`, `correction_id` (what `revert_correction`
-    needs), the replacement's short `id` and `citations_revision`, and the
-    `retired` targets. `referrers` shows up to five current citations or mentions
-    of those targets, with a paging route. An
-    identical retry within an hour replays the committed result
-    (`retry.replayed`); errors and refusals say whether to retry or what to
-    fix.
-    """
+def _merge(packet, ids, memory_revisions, *, new_content, correction_reason, model, replacement_revision,
+           citations, reason_citations, ctx) -> PendingToolResult:
+    """Consolidate two or more duplicate targets into one replacement under one correction."""
 
     from daecore.memory.action_preflight import (
         MemoryActionIntent,
@@ -477,19 +457,9 @@ def merge_memories(
     )
     from daecore.memory.records.citations import CitationError
 
-    packet = functools.partial(correction_packet, 'merge_memories')
-    if not isinstance(ids, list) or not all(isinstance(t, str) and t for t in ids):
-        return _failed(packet, 'invalid_request', "ids must be a non-empty list of memory id strings.")
-    # Dedup but preserve the user's intent; merge requires ≥2 DISTINCT targets.
-    distinct = sorted(dict.fromkeys(ids))
-    if len(distinct) < 2:
-        return _failed(packet, 'invalid_request',
-                       "merge requires at least 2 distinct ids (use supersede_memory for one).")
-    if not new_content or not isinstance(new_content, str) or not new_content.strip():
-        return _failed(packet, 'invalid_request', (
-            "new_content is required for a merge — a merge always authors a "
-            "single consolidated memory."
-        ))
+    # The dispatcher refused repeats, so positions stay the agent's; two forms
+    # of one memory still resolve to one target, which preflight counts.
+    distinct = list(ids)
     if not correction_reason or not isinstance(correction_reason, str):
         return _failed(packet, 'invalid_request',
                        "correction_reason must be a non-empty string explaining the merge.")
@@ -548,7 +518,7 @@ def merge_memories(
     client = declared_client(agent_runtime)
     now = utc_now()
 
-    # Mirror supersede_memory's content-addressed id derivation to detect (a)
+    # Mirror the replace path's content-addressed id derivation to detect (a)
     # new_content collapsing onto one of the targets and (b) fresh mint vs collapse
     # onto a pre-existing record. winner_created binds replacement ownership,
     # so it must be true ONLY for a genuinely new record — never a collapse, or a
@@ -630,7 +600,7 @@ def merge_memories(
 @mcp_tool_guard('revert_correction')
 def revert_correction(
     correction_id: Annotated[str, Field(description=(
-        'The `corr_` id supersede_memory or merge_memories returned (short form or unique prefix of at least 8 '
+        'The `corr_` id correct_memory returned (short form or unique prefix of at least 8 '
         "characters), not a memory id; a memory id is refused with the correction that last changed it. If the "
         "result was lost, inspect a target's retained history for it."
     ))],
@@ -640,7 +610,7 @@ def revert_correction(
     """Undo a mistaken supersede or merge, restoring what it retired.
 
     Use for an accidental correction. A genuine later policy change, including
-    returning to old wording, needs a new supersede. Undo restores every target
+    returning to old wording, needs a new correction. Undo restores every target
     of a merge. A created replacement is removed; a reopened older replacement
     returns to its prior retirement; a reused current replacement stays current.
     Only the selected correction's citations, provenance and attention effects
@@ -752,7 +722,7 @@ def annotate_memory(
     text. A note is its own attributed statement with its own citations. A
     recall or inspection alone does not justify one, and a note that repeats
     the record adds nothing. Correct a wrong or stale owned claim with
-    `supersede_memory`, or imported text at its source; a note must never
+    `correct_memory`, or imported text at its source; a note must never
     keep a wrong claim alive.
     Owned `mem_` and imported `imp_` memory take notes; a note on `imp_` is
     local context and never rewrites its source-owned text. `corp_` passages

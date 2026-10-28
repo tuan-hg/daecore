@@ -18,7 +18,11 @@ from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, write_document
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown
-from tests._helpers.memory_revisions import reviewed_revisions, tool_revision_arguments
+from tests._helpers.memory_revisions import (
+    correction_arguments,
+    reviewed_revisions,
+    reviewed_targets,
+)
 from tests._helpers.replies import internal_packet, shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -281,9 +285,9 @@ def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(serv
     target = _remember(store, base, 'The original installer claim.')
     sources = [_remember(store, base, f'Installer context {number} mentions {target} and again {target}.')
                for number in range(7)]
-    arguments = {'id': target, 'model': 'test-model', 'correction_reason': 'The original claim is obsolete.'}
-    arguments.update(memory_revision=store.observe(target).memory_revision)
-    result = shown_packet(tools['supersede_memory'](**arguments))
+    arguments = {'operation': 'retire', 'targets': reviewed_targets(store, [target]), 'model': 'test-model',
+                 'correction_reason': 'The original claim is obsolete.'}
+    result = shown_packet(tools['correct_memory'](**arguments))
     assert result['ok'], result
     summary = result['referrers']
     assert len(summary['items']) == 5 and summary['more'] is True
@@ -297,7 +301,7 @@ def test_correction_referrers_are_bounded_recomputed_on_replay_and_pageable(serv
     for source in sources:
         supersede_record(store, source, reason='Old reference retired.', expected_revisions=reviewed_revisions(store, source))
     new = _remember(store, base, f'New installer context still names {target}.')
-    replay = shown_packet(tools['supersede_memory'](**arguments))
+    replay = shown_packet(tools['correct_memory'](**arguments))
     assert replay['ok'] and replay['retry']['replayed'], replay
     assert [row['memory_id'] for row in replay['referrers']['items']] == [shown(new)]
     assert replay['referrers']['more'] is False
@@ -309,9 +313,9 @@ def test_correction_reports_unpublished_memory_as_pending_referrers(served):
     source = store.remember(f'The new installer note refers to {target.id}.').record
     assert any(item.record_id == source.id and item.op == 'upsert'
                for item in store.backend.pending_projection())
-    result = shown_packet(tools['supersede_memory'](
-        id=target.id, correction_reason='The constraint no longer applies.', model='test-model',
-        **tool_revision_arguments(target.id),
+    result = shown_packet(tools['correct_memory'](
+        operation='retire', correction_reason='The constraint no longer applies.', model='test-model',
+        **correction_arguments(target.id),
     ))
     assert result['ok'], result
     assert result['referrers']['items'] == []

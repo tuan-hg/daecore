@@ -42,6 +42,7 @@ GroupDimension = Literal[
 ]
 Focus = Literal['general', 'decision', 'constraint', 'mechanism', 'procedure', 'trap']
 AnnotationOperation = Literal['add', 'edit', 'withdraw']
+CorrectionOperation = Literal['replace', 'retire', 'merge']
 
 
 @with_config(ConfigDict(extra='forbid'))
@@ -138,6 +139,16 @@ MemoryRevision = Annotated[str, Field(description=(
     'changed, removed or recreated instance refuses the write; after that refusal, inspect it again before '
     'deciding. Never shorten or manufacture this token.'
 ))]
+
+
+@with_config(ConfigDict(extra='forbid'))
+class CorrectionTarget(TypedDict):
+    id: Annotated[str, Field(description=(
+        'An owned `mem_` memory: the short form shown or a unique prefix of at least 8 characters.'
+    ))]
+    memory_revision: MemoryRevision
+
+
 ReplacementRevision = Annotated[str | None, Field(description=(
     'When new_content matches an existing memory, its reviewed memory_revision is required too. '
     'Omit it for a new replacement or a retirement.'
@@ -163,7 +174,7 @@ CitationList = Annotated[Sequence[Citation], Field(description=_CITATIONS)]
 
 __all__ = [
     'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'CarriedCitations', 'Citation', 'CitationList',
-    'CitationStatus', 'Citations',
+    'CitationStatus', 'Citations', 'CorrectionOperation', 'CorrectionTarget',
     'ContributionAction', 'ContributionFilter', 'Facet', 'Filters', 'Focus', 'GroupDimension', 'IdPrefix',
     'InspectSection', 'Lifecycle', 'LinkDirection', 'LinkType', 'LinksFilter', 'MatchMode', 'Model', 'Order',
     'MemoryRevision', 'Readopt', 'ReplacementRevision', 'RecordState', 'StatsSection', 'Tier', 'Workspaces',

@@ -56,7 +56,7 @@ def remember(
     citations: CitationList = (),
     readopt: Annotated[Readopt | None, Field(description=(
         'Deliberately make exact retained wording current again after reviewing its retirement. '
-        'Omit it for ordinary saves. A current replacement requires supersede or merge instead.'
+        'Omit it for ordinary saves. A current replacement requires correct_memory instead.'
     ))] = None,
     ctx: Context | None = None,
 ) -> RememberPacket:
@@ -71,7 +71,7 @@ def remember(
     whole. A handoff keeps continuing state, open decisions and next steps.
 
     Correct existing memory with annotate_memory for added context,
-    supersede_memory for a wrong claim, or merge_memories for true duplicates.
+    correct_memory to replace or retire a wrong claim or merge true duplicates.
     An exact current repeat reaffirms it. An exact retired repeat refuses
     with retirement details and, when eligible, retirement_revision. Review them
     before supplying readopt and a new reason. A current replacement must be
@@ -263,7 +263,7 @@ def update_citations(
     changed: a source was found or corrected, or should no longer be cited.
     Supply both the parent's reviewed `memory_revision` and its
     `citations_revision`. It edits links only; the body, creator, classification, lifecycle and
-    notes stay as they were. Change the text with `supersede_memory`; edit
+    notes stay as they were. Change the text with `correct_memory`; edit
     a note's citations with `annotate_memory`. Imported and source evidence
     cannot be edited here.
 

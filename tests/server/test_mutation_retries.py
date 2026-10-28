@@ -21,7 +21,7 @@ from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
 from tests._helpers.evidence_ids import shown, stored
-from tests._helpers.memory_revisions import reviewed_revisions
+from tests._helpers.memory_revisions import reviewed_targets
 from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, close_server, configured_server
 from tests.memory.test_mutation_invocations import BODY, NOW_MS
@@ -52,36 +52,40 @@ def counts(store):
                  for table in ('records', 'events', 'stamp_ledger', 'projection_outbox'))
 
 
-def mutation_arguments(manager, store, operation):
+# Each mutation tool once, and correct_memory's merge besides its replace.
+CASES = sorted([*MUTATION_TOOLS, 'correct_memory merge'])
+
+
+def mutation_arguments(manager, store, case):
     first = store.remember(BODY).record
     second = store.remember('A distinct retained fact supplies another correction target.').record
     parameters = {
         'remember': {'content': 'A separately authored durable constraint.'},
         'annotate_memory': {'id': first.id, 'memory_revision': store.observe(first.id).memory_revision,
                             'content': 'Applies to background workers too.'},
-        'supersede_memory': {'id': first.id, 'correction_reason': 'The limit changed.',
-                             'memory_revision': store.observe(first.id).memory_revision,
-                             'new_content': 'The corrected retry budget is bounded by elapsed time.'},
-        'merge_memories': {'ids': [first.id, second.id], 'correction_reason': 'One coherent constraint.',
-                           'memory_revisions': reviewed_revisions(store, [first.id, second.id]),
-                           'new_content': 'Both retry count and elapsed time constrain background workers.'},
+        'correct_memory': {'operation': 'replace', 'targets': reviewed_targets(store, [first.id]),
+                           'correction_reason': 'The limit changed.',
+                           'new_content': 'The corrected retry budget is bounded by elapsed time.'},
+        'correct_memory merge': {'operation': 'merge', 'targets': reviewed_targets(store, [first.id, second.id]),
+                                 'correction_reason': 'One coherent constraint.',
+                                 'new_content': 'Both retry count and elapsed time constrain background workers.'},
         'update_citations': {'id': first.id, 'citations_revision': citations_revision_for(first),
                              'memory_revision': store.observe(first.id).memory_revision,
                              'add': [{'target_id': second.id}]},
     }
-    if operation == 'revert_correction':
-        retired = call(manager, 'supersede_memory', id=first.id,
-                       memory_revision=store.observe(first.id).memory_revision,
+    if case == 'revert_correction':
+        retired = call(manager, 'correct_memory', operation='retire', targets=reviewed_targets(store, [first.id]),
                        correction_reason='Retirement will be reversed.', model=None)
         assert retired['ok'], retired
-        parameters[operation] = {'correction_id': retired['correction_id']}
-    return dict(parameters[operation], model=None)
+        parameters[case] = {'correction_id': retired['correction_id']}
+    return dict(parameters[case], model=None)
 
 
-@pytest.mark.parametrize('operation', sorted(MUTATION_TOOLS))
-def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harness, operation):
+@pytest.mark.parametrize('case', CASES)
+def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harness, case):
     manager, store = harness
-    arguments = mutation_arguments(manager, store, operation)
+    arguments = mutation_arguments(manager, store, case)
+    operation = case.split()[0]
     original = call(manager, operation, **arguments)
     assert original['ok'] and not original['retry']['replayed'], original
     saved_rows = store.backend._connection().execute(
@@ -112,15 +116,16 @@ def domain_rows(store):
             for table in ('records', 'events', 'stamp_ledger', 'projection_outbox')}
 
 
-@pytest.mark.parametrize('operation', sorted(MUTATION_TOOLS))
+@pytest.mark.parametrize('case', CASES)
 @pytest.mark.parametrize('failure_type', [StoreAccessBusyError, MemoryStoreLockTimeout, MemoryStoreLockError])
 @pytest.mark.parametrize('acquisition', [1, 2], ids=['reservation', 'body'])
 def test_an_unacquired_store_changes_nothing_and_identical_retry_runs_once(
-        harness, monkeypatch, operation, failure_type, acquisition):
+        harness, monkeypatch, case, failure_type, acquisition):
     manager, store = harness
     # Keep the outbox pending: this test observes the mutation, not its independent publisher.
     monkeypatch.setattr(get_context(), 'notify_projection', lambda: True)
-    arguments = mutation_arguments(manager, store, operation)
+    arguments = mutation_arguments(manager, store, case)
+    operation = case.split()[0]
     before = domain_rows(store)
     locked = store._locked
     attempts = 0

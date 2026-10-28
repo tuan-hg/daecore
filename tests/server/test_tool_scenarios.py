@@ -48,9 +48,9 @@ SCENARIO_TOOLS = {
     'settled decision': {'remember', 'recall'},
     'evidence trail': {'remember', 'recall', 'explore_link', 'inspect'},
     'changed evidence': {'remember', 'recall', 'update_citations', 'inspect', 'annotate_memory'},
-    'corrections': {'remember', 'supersede_memory', 'explore_link', 'browse', 'revert_correction',
-                    'merge_memories', 'fetch_stats'},
-    'activity and operations': {'remember', 'supersede_memory', 'recent_context', 'health'},
+    'corrections': {'remember', 'correct_memory', 'explore_link', 'browse', 'revert_correction',
+                    'fetch_stats'},
+    'activity and operations': {'remember', 'correct_memory', 'recent_context', 'health'},
     'archived documents': {'browse', 'fetch_stats', 'inspect'},
 }
 
@@ -268,8 +268,7 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         first = await call('remember', content='The cache rebuild starts at 02:00.', model=MODEL)
         second = await call('remember', content='Cache rebuilds begin at 2am every night.', model=MODEL)
 
-        replaced = await call('supersede_memory', id=wrong['id'], model=MODEL,
-                              memory_revision=wrong['memory_revision'],
+        replaced = await call('correct_memory', operation='replace', targets=[{'id': wrong['id'], 'memory_revision': wrong['memory_revision']}], model=MODEL,
                               correction_reason='Restores must finish within an hour.',
                               new_content='Cache restores must finish within an hour.')
         assert replaced['outcome'] == 'replaced' and replaced['retired'] == [wrong['id']]
@@ -291,8 +290,9 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
         again = await call('revert_correction', correction_id=replaced['correction_id'], model='another-model')
         assert (again['outcome'], again['code']) == ('refused', 'action_preflight.correction_inactive')
 
-        merged = await call('merge_memories', ids=[first['id'], second['id']], model=MODEL,
-                            memory_revisions={item['id']: item['memory_revision'] for item in (first, second)},
+        merged = await call('correct_memory', operation='merge', model=MODEL,
+                            targets=[{'id': item['id'], 'memory_revision': item['memory_revision']}
+                                     for item in (first, second)],
                             new_content='Cache rebuilds start at 02:00 every night.',
                             correction_reason='Two memories stated the same start time.')
         assert merged['outcome'] == 'merged' and sorted(merged['retired']) == sorted([first['id'], second['id']])
@@ -313,8 +313,7 @@ def test_recent_activity_and_operational_state_are_read_only_views(world):
 
     async def scenario(call):
         saved = await call('remember', content='The cache is rebuilt weekly.', model=MODEL)
-        replaced = await call('supersede_memory', id=saved['id'], model=MODEL,
-                              memory_revision=saved['memory_revision'],
+        replaced = await call('correct_memory', operation='replace', targets=[{'id': saved['id'], 'memory_revision': saved['memory_revision']}], model=MODEL,
                               correction_reason='The runbook requires nightly rebuilds, not weekly.',
                               new_content='We rebuild the cache nightly at 02:00; restores must finish within an hour.')
         before = len(world.store.list_events())

@@ -56,8 +56,8 @@ def test_action_registry_is_exactly_the_five_public_agent_mutations() -> None:
     assert {action.value for action in MemoryActionIntent} == {
         "remember",
         "annotate_memory",
-        "supersede_memory",
-        "merge_memories",
+        "correct_memory",
+        "correct_memory merge",
         "revert_correction",
     }
 
@@ -401,9 +401,9 @@ def test_supersede_refuses_non_string_replacement_content(tmp_path: Path) -> Non
 @pytest.mark.parametrize('name,arguments', [
     ('remember', {'content': 'new body'}),
     ('annotate_memory', {'id': mem_ref('target'), 'content': 'a note'}),
-    ('supersede_memory', {'id': mem_ref('target'), 'correction_reason': 'wrong claim'}),
-    ('merge_memories', {'ids': [mem_ref('a'), mem_ref('b')],
-                        'new_content': 'one body', 'correction_reason': 'duplicates'}),
+    ('correct_memory', {'operation': 'retire', 'correction_reason': 'wrong claim'}),
+    ('correct_memory merge', {'operation': 'merge', 'new_content': 'one body',
+                              'correction_reason': 'duplicates'}),
     ('revert_correction', {'correction_id': 'corr_' + 'a' * 32}),
 ])
 def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatch, name, arguments) -> None:
@@ -426,11 +426,13 @@ def test_every_public_agent_mutation_adapter_honors_preflight_refusal(monkeypatc
     monkeypatch.setattr(memory, 'mutation_workspace', lambda _ctx: None)
     monkeypatch.setattr(action_preflight, 'prepare_memory_action', refuse)
 
-    if name in {'annotate_memory', 'supersede_memory'}:
+    if name == 'annotate_memory':
         arguments = {**arguments, 'memory_revision': 'mrv1_' + '0' * 64}
-    elif name == 'merge_memories':
-        arguments = {**arguments, 'memory_revisions': {identity: 'mrv1_' + '0' * 64 for identity in arguments['ids']}}
-    result = inspect.unwrap(getattr(owner, name))(model='test-model', **arguments)
+    elif name.startswith('correct_memory'):
+        references = [mem_ref('a'), mem_ref('b')] if name.endswith('merge') else [mem_ref('target')]
+        arguments = {**arguments, 'targets': [{'id': reference, 'memory_revision': 'mrv1_' + '0' * 64}
+                                              for reference in references]}
+    result = inspect.unwrap(getattr(owner, name.split()[0]))(model='test-model', **arguments)
 
     assert calls == [(name, store)]
     assert result.packet['ok'] is False
@@ -530,4 +532,4 @@ def test_a_malformed_merge_target_is_named_by_position_without_repeating_it():
         content='One merged statement.', correction_reason='Both notes say the same thing.',
     ))
     assert result.code == 'action_preflight.invalid_target'
-    assert result.message.startswith('ids[1]: the reference ') and 'SECRET' not in result.message
+    assert result.message.startswith('targets[1].id: the reference ') and 'SECRET' not in result.message

@@ -29,6 +29,12 @@ def reviewed_revisions(store, record_ids, *, winner=None, winner_created=False) 
     }
 
 
+def reviewed_targets(store, record_ids) -> list[dict[str, str]]:
+    """``reviewed_revisions`` as correct_memory's `targets`."""
+    return [{'id': record_id, 'memory_revision': revision}
+            for record_id, revision in reviewed_revisions(store, record_ids).items()]
+
+
 def tool_revision_arguments(targets, replacement_content=None) -> dict:
     """Explicitly read a tool fixture's state before invoking the real tool.
 
@@ -64,3 +70,12 @@ def tool_revision_arguments(targets, replacement_content=None) -> dict:
         if observed is not None:
             result['replacement_revision'] = observed.memory_revision
     return result
+
+
+def correction_arguments(targets, replacement_content=None) -> dict:
+    """``tool_revision_arguments`` as correct_memory's `targets`: one reference
+    reads one target, a list reads each distinct reference once, in order."""
+    read = tool_revision_arguments(targets, replacement_content)
+    revisions = read.pop('memory_revisions') if 'memory_revisions' in read else {targets: read.pop('memory_revision')}
+    return {'targets': [{'id': reference, 'memory_revision': revision} for reference, revision in revisions.items()],
+            **read}

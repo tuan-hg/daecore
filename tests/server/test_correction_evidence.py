@@ -11,7 +11,7 @@ from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
 from tests._helpers.evidence_ids import corp_ref, shown, stored
-from tests._helpers.memory_revisions import tool_revision_arguments
+from tests._helpers.memory_revisions import correction_arguments, tool_revision_arguments
 from tests._helpers.replies import shown_packet
 from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -322,10 +322,10 @@ def test_a_replacement_carries_a_document_citation_as_it_was_made(correction_sto
                             corpus_resolver=corpus_citation_resolver(cited)).record
     assert judge_document_citations(target.citations) == ['current']
 
-    result = shown_packet(correction.supersede_memory(
-        id=target.id, correction_reason='Load matters.', model='claude-test',
+    result = shown_packet(correction.correct_memory(
+        operation='replace', correction_reason='Load matters.', model='claude-test',
         new_content='The pool size is ten under load.',
-        **tool_revision_arguments(target.id, 'The pool size is ten under load.'),
+        **correction_arguments(target.id, 'The pool size is ten under load.'),
     ))
 
     assert result['ok'] is True and result['citations_carried'] == [shown(pool)], result
@@ -350,9 +350,9 @@ def test_an_unreadable_index_refuses_a_carrying_correction_as_retryable(correcti
 
     monkeypatch.setattr(serving, 'searcher', locked)
     replacement = 'The pool size is ten under load.'
-    result = shown_packet(correction.supersede_memory(
-        id=target.id, correction_reason='Load matters.', model='claude-test', new_content=replacement,
-        **tool_revision_arguments(target.id, replacement),
+    result = shown_packet(correction.correct_memory(
+        operation='replace', correction_reason='Load matters.', model='claude-test', new_content=replacement,
+        **correction_arguments(target.id, replacement),
     ))
 
     assert (result['ok'], result['code'], result['retryable']) == (False, 'citation_lookup_failed', True)

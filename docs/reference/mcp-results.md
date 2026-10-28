@@ -92,11 +92,11 @@ change that state while leaving the body and `mem_` ID unchanged. Reads do not
 invalidate it. Deleting an instance and deliberately saving the same wording
 again produces a new reviewed state despite reusing the content ID.
 
-For example, inspect A, review its wording and copy its `memory_revision` into a
-`supersede_memory` call. If another agent adds a note before the write, the token
+For example, inspect A, review its wording and copy its `memory_revision` into its
+`correct_memory` target. If another agent adds a note before the write, the token
 no longer matches and the correction refuses without applying it. Read A again,
 consider the note, then decide whether the correction still makes sense. A merge
-needs one token per target; an existing replacement needs its own token too.
+carries one token per target; an existing replacement needs its own token too.
 Citation and annotation revisions additionally identify the particular part
 being edited. Never shorten, manufacture or automatically refresh these tokens
 without reviewing the changed evidence.

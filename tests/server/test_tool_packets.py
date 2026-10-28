@@ -16,7 +16,12 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.packets import InspectionPacket, RememberPacket
 from daecore.server.rendering import SOURCE_EVIDENCE_LINE, ReplyView
 from tests._helpers.evidence_ids import corp_ref, imp_ref, mem_ref, shown, stored
-from tests._helpers.memory_revisions import reviewed_revisions, tool_revision_arguments
+from tests._helpers.memory_revisions import (
+    correction_arguments,
+    reviewed_revisions,
+    reviewed_targets,
+    tool_revision_arguments,
+)
 from tests._helpers.replies import run_tool_inline, serialized
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -160,11 +165,11 @@ def test_every_public_tool_has_one_internal_schema_and_no_structured_mirror(harn
 
     functions = {
         'recall': harness['recall'], 'health': harness['health'], 'remember': harness['remember'],
-        'inspect': harness['inspect'], 'supersede_memory': harness['supersede_memory'],
+        'inspect': harness['inspect'], 'correct_memory': harness['correct_memory'],
         'update_citations': harness['update_citations'],
         'browse': harness['browse'], 'fetch_stats': harness['fetch_stats'],
         'explore_link': harness['explore_link'],
-        'merge_memories': harness['merge_memories'], 'revert_correction': harness['revert_correction'],
+        'revert_correction': harness['revert_correction'],
         'annotate_memory': harness['annotate_memory'],
         'recent_context': recall_tools.recent_context,
     }
@@ -181,7 +186,7 @@ def test_guard_outcome_reads_the_packet(harness):
     from daecore.observability.rolling import MCP_CALLS
     from daecore.server.tool_audit import result_outcome
 
-    refused = harness['supersede_memory'](model='claude-test', id='', correction_reason='x', **tool_revision_arguments(''))
+    refused = harness['correct_memory'](model='claude-test', operation='retire', correction_reason='x', **correction_arguments(''))
     assert result_outcome(refused) == 'refused:invalid_request'
     assert MCP_CALLS.entries()[-1]['outcome'] == 'refused:invalid_request'
     created = harness['remember'](model='claude-test', content='guard outcome reads the packet', ctx=None)
@@ -348,29 +353,29 @@ def test_correction_citation_packets(harness):
     wrong = _checked(harness['remember'], harness['remember'](
         model='claude-test', content='the pool size is eight', ctx=None), tool='remember')
 
-    refused = _checked(harness['supersede_memory'], harness['supersede_memory'](
-        model='claude-test', id=wrong['id'], correction_reason='measured',
+    refused = _checked(harness['correct_memory'], harness['correct_memory'](
+        model='claude-test', operation='retire', correction_reason='measured',
         citations=[{'target_id': evidence['id']}],
-        **tool_revision_arguments(wrong['id']),
-    ), tool='supersede_memory')
+        **correction_arguments(wrong['id']),
+    ), tool='correct_memory')
     assert refused['outcome'] == 'refused' and refused['code'] == 'invalid_request', 'a retire cites nothing'
     population = len(store.list_records(include_inactive=True))
-    refused = _checked(harness['supersede_memory'], harness['supersede_memory'](
-        model='claude-test', id=wrong['id'], correction_reason='measured',
+    refused = _checked(harness['correct_memory'], harness['correct_memory'](
+        model='claude-test', operation='replace', correction_reason='measured',
         new_content='the pool size is ten', reason_citations=[{'target_id': mem_ref('phantom')}],
-        **tool_revision_arguments(wrong['id'], 'the pool size is ten'),
-    ), tool='supersede_memory')
+        **correction_arguments(wrong['id'], 'the pool size is ten'),
+    ), tool='correct_memory')
     assert refused['outcome'] == 'refused' and refused['code'] == 'citation_target_unavailable'
     assert len(store.list_records(include_inactive=True)) == population, 'no hidden replacement was minted'
     assert store.get(stored(store, wrong['id'])).is_current
 
-    replaced = _checked(harness['supersede_memory'], harness['supersede_memory'](
-        model='claude-test', id=wrong['id'], correction_reason='measured ten under load',
+    replaced = _checked(harness['correct_memory'], harness['correct_memory'](
+        model='claude-test', operation='replace', correction_reason='measured ten under load',
         new_content='the pool size is ten',
         citations=[{'target_id': evidence['id'], 'target_quote': 'ten under load'}],
         reason_citations=[{'target_id': evidence['id'], 'source_quote': 'measured'}],
-        **tool_revision_arguments(wrong['id'], 'the pool size is ten'),
-    ), tool='supersede_memory')
+        **correction_arguments(wrong['id'], 'the pool size is ten'),
+    ), tool='correct_memory')
     assert replaced['outcome'] == 'replaced'
     winner = store.get(stored(store, replaced['id']))
     assert winner.is_current and [c['target_id'] for c in winner.citations] == [stored(store, evidence['id'])]
@@ -386,11 +391,11 @@ def test_correction_citation_packets(harness):
         model='claude-test', content='the retry budget is three', ctx=None), tool='remember')
     stale = _checked(harness['remember'], harness['remember'](
         model='claude-test', content='the retry budget is two', ctx=None), tool='remember')
-    collapsed = _checked(harness['supersede_memory'], harness['supersede_memory'](
-        model='claude-test', id=stale['id'], correction_reason='three now',
+    collapsed = _checked(harness['correct_memory'], harness['correct_memory'](
+        model='claude-test', operation='replace', correction_reason='three now',
         new_content='the retry budget is three', citations=[{'target_id': evidence['id']}],
-        **tool_revision_arguments(stale['id'], 'the retry budget is three'),
-    ), tool='supersede_memory')
+        **correction_arguments(stale['id'], 'the retry budget is three'),
+    ), tool='correct_memory')
     assert collapsed['outcome'] == 'replaced' and collapsed['id'] == other['id']
     assert [c['target_id'] for c in store.get(stored(store, other['id'])).citations] == [stored(store, evidence['id'])]
     reverted = _checked(harness['revert_correction'], harness['revert_correction'](
@@ -413,40 +418,39 @@ def test_correction_packets_on_every_branch(harness):
     first = store.remember('Staff portal is on port 3001.').record
     second = store.remember('Staff portal is on port 3002.').record
 
-    invalid = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test', id='', correction_reason='x',
-        **tool_revision_arguments(''),
+    invalid = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test', operation='retire', correction_reason='x',
+        **correction_arguments(''),
     ),
-                       tool='supersede_memory')
-    assert invalid['outcome'] == 'refused' and invalid['code'] == 'invalid_request' and invalid['tool'] == 'supersede_memory'
-    assert invalid['error'] == 'id must be a non-empty string.' and invalid['by'] == 'agent'
+                       tool='correct_memory')
+    assert invalid['outcome'] == 'refused' and invalid['code'] == 'invalid_request' and invalid['tool'] == 'correct_memory'
+    assert invalid['error'] == 'targets[0].id must be a non-empty string.' and invalid['by'] == 'agent'
 
-    missing = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
-        id=mem_ref('phantom'), correction_reason='x',
-        memory_revision='mrv1_' + '0' * 64,
-    ), tool='supersede_memory')
+    missing = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test',
+        operation='retire', targets=[{'id': mem_ref('phantom'), 'memory_revision': 'mrv1_' + '0' * 64}], correction_reason='x',
+    ), tool='correct_memory')
     assert missing['outcome'] == 'refused' and 'target_missing' in missing['code']
     assert not {'targets', 'id'} & missing.keys(), 'a refusal never echoes the ids it was sent'
 
-    identical = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
-        id=first.id, correction_reason='same words', new_content=first.content,
-        **tool_revision_arguments(first.id, first.content),
+    identical = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test',
+        operation='replace', correction_reason='same words', new_content=first.content,
+        **correction_arguments(first.id, first.content),
     ),
-        tool='supersede_memory')
+        tool='correct_memory')
     assert identical['outcome'] == 'refused' and identical['code'] == 'identical_content'
     assert not {'targets', 'id'} & identical.keys()
 
-    retired = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
-        id=first.id, correction_reason='Staff portal is 3002, not 3001.',
-        **tool_revision_arguments(first.id),
-    ), tool='supersede_memory')
+    retired = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test',
+        operation='retire', correction_reason='Staff portal is 3002, not 3001.',
+        **correction_arguments(first.id),
+    ), tool='correct_memory')
     assert retired['outcome'] == 'retired' and not store.get(first.id).is_current
     assert retired['correction_id'].startswith('corr_') and retired['retired'] == [shown(first.id)]
     assert not {'id', 'reference', 'mode', 'citations_revision'} & retired.keys(), 'a retirement makes no memory'
 
-    again = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
-        id=first.id, correction_reason='twice',
-        **tool_revision_arguments(first.id),
-    ), tool='supersede_memory')
+    again = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test',
+        operation='retire', correction_reason='twice',
+        **correction_arguments(first.id),
+    ), tool='correct_memory')
     assert (again['outcome'], again['code']) == ('refused', 'action_preflight.target_ineligible')
 
     reverted = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test', correction_id=retired['correction_id']),
@@ -461,28 +465,28 @@ def test_correction_packets_on_every_branch(harness):
     bad = _checked(harness['revert_correction'], harness['revert_correction'](model='claude-test', correction_id=''), tool='revert_correction')
     assert bad['code'] == 'invalid_request'
 
-    replaced = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
-        id=first.id, correction_reason='port moved', new_content='Staff portal is on port 3003.',
-        **tool_revision_arguments(first.id, 'Staff portal is on port 3003.'),
+    replaced = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test',
+        operation='replace', correction_reason='port moved', new_content='Staff portal is on port 3003.',
+        **correction_arguments(first.id, 'Staff portal is on port 3003.'),
     ),
-        tool='supersede_memory')
+        tool='correct_memory')
     assert replaced['outcome'] == 'replaced' and replaced['id'].startswith('mem_')
     assert replaced['id'] != shown(first.id) and replaced['retired'] == [shown(first.id)]
     # The new memory's citation token, so update_citations needs no inspect first.
     assert replaced['citations_revision'] == citations_revision_for(store.get(stored(store, replaced['id'])))
 
-    lonely = _checked(harness['merge_memories'], harness['merge_memories'](model='claude-test',
-        ids=[second.id], new_content='one', correction_reason='x',
-        **tool_revision_arguments([second.id], 'one'),
-    ), tool='merge_memories')
-    assert lonely['code'] == 'invalid_request' and lonely['tool'] == 'merge_memories'
+    lonely = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test',
+        operation='merge', new_content='one', correction_reason='x',
+        **correction_arguments([second.id], 'one'),
+    ), tool='correct_memory')
+    assert lonely['code'] == 'invalid_request' and lonely['tool'] == 'correct_memory'
 
     third = store.remember('Staff portal moved to 3004 last week.').record
-    merged = _checked(harness['merge_memories'], harness['merge_memories'](model='claude-test',
-        ids=[third.id, second.id], new_content='Staff portal is on port 3004.',
+    merged = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test',
+        operation='merge', new_content='Staff portal is on port 3004.',
         correction_reason='duplicates',
-        **tool_revision_arguments([third.id, second.id], 'Staff portal is on port 3004.'),
-    ), tool='merge_memories')
+        **correction_arguments([third.id, second.id], 'Staff portal is on port 3004.'),
+    ), tool='correct_memory')
     assert merged['outcome'] == 'merged' and merged['retired'] == sorted(map(shown, [second.id, third.id]))
     assert merged['id'].startswith('mem_') and merged['correction_id'].startswith('corr_')
     assert merged['citations_revision'] == citations_revision_for(store.get(stored(store, merged['id'])))
@@ -609,8 +613,7 @@ def test_annotation_packets_on_every_branch(harness):
 
 
 @pytest.mark.parametrize('operation,phase', [
-    ('supersede_memory', 'mint'), ('supersede_memory', 'commit'),
-    ('merge_memories', 'mint'), ('merge_memories', 'commit'),
+    ('replace', 'mint'), ('replace', 'commit'), ('merge', 'mint'), ('merge', 'commit'),
     ('annotate_memory', 'commit'), ('revert_correction', 'commit'),
 ])
 @pytest.mark.parametrize('failure', ['access_lease', 'writer_lock'])
@@ -625,21 +628,21 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
     first = store.remember('The service listens on port 3001.').record
     second = store.remember('The replacement service listens on port 3002.').record
     kwargs = {
-        'supersede_memory': dict(model='claude-test', id=first.id, correction_reason='moved',
-                                 memory_revision=store.observe(first.id).memory_revision,
-                                 new_content='The service listens on port 3003.'),
-        'merge_memories': dict(model='claude-test', ids=[first.id, second.id], correction_reason='combined',
-                              memory_revisions=reviewed_revisions(store, [first.id, second.id]),
-                              new_content='The service listens on port 3003.'),
+        'replace': dict(model='claude-test', operation='replace', correction_reason='moved',
+                        targets=reviewed_targets(store, [first.id]),
+                        new_content='The service listens on port 3003.'),
+        'merge': dict(model='claude-test', operation='merge', correction_reason='combined',
+                      targets=reviewed_targets(store, [first.id, second.id]),
+                      new_content='The service listens on port 3003.'),
         'annotate_memory': dict(model='claude-test', id=first.id, content='Verified today.',
             memory_revision=store.observe(first.id).memory_revision,
         ),
     }
     if operation == 'revert_correction':
-        retired = _checked(harness['supersede_memory'], harness['supersede_memory'](model='claude-test',
-            id=first.id, correction_reason='retired',
-            **tool_revision_arguments(first.id),
-        ), tool='supersede_memory')
+        retired = _checked(harness['correct_memory'], harness['correct_memory'](model='claude-test',
+            operation='retire', correction_reason='retired',
+            **correction_arguments(first.id),
+        ), tool='correct_memory')
         kwargs[operation] = dict(model='claude-test', correction_id=retired['correction_id'])
     def domain_state():
         return {table: [tuple(row) for row in store.backend._connection().execute(f'SELECT * FROM {table} ORDER BY rowid')]
@@ -654,11 +657,12 @@ def test_busy_correction_writes_return_retryable_packets(harness, monkeypatch, o
     if phase == 'mint':
         monkeypatch.setattr(store, 'remember', busy)
     else:
-        entry = {'supersede_memory': 'supersede_record', 'merge_memories': 'merge_records',
+        entry = {'replace': 'supersede_record', 'merge': 'merge_records',
                  'annotate_memory': 'annotate_record', 'revert_correction': 'revert_correction'}[operation]
         monkeypatch.setattr(correction, entry, busy)
-    call = harness[operation]
-    packet = _checked(call, call(**kwargs[operation]), tool=operation)
+    tool = operation if operation in {'annotate_memory', 'revert_correction'} else 'correct_memory'
+    call = harness[tool]
+    packet = _checked(call, call(**kwargs[operation]), tool=tool)
     assert packet['outcome'] == 'error' and packet['ok'] is False
     assert packet['retryable'] is True and packet['code'] == 'memory_store_busy' and packet['by'] == 'agent'
     assert domain_state() == before
@@ -807,17 +811,17 @@ def test_correction_recall_excludes_stale_index_entries_and_revert_restores_them
     reason = 'Retry behavior changed after deployment.'
     replacement = 'anchor retry interval is two seconds with three attempts.'
     if operation == 'merge':
-        result = harness['merge_memories'](model='claude-test', ids=[record.id for record in originals],
+        result = harness['correct_memory'](model='claude-test', operation='merge',
                                         new_content=replacement, correction_reason=reason,
-            **tool_revision_arguments([record.id for record in originals], replacement),
+            **correction_arguments([record.id for record in originals], replacement),
         )
-        changed = _checked(harness['merge_memories'], result, tool='merge_memories')
+        changed = _checked(harness['correct_memory'], result, tool='correct_memory')
     else:
-        result = harness['supersede_memory'](model='claude-test', id=originals[0].id, correction_reason=reason,
+        result = harness['correct_memory'](model='claude-test', operation=operation, correction_reason=reason,
                                           **({'new_content': replacement} if operation == 'replace' else {}),
-            **tool_revision_arguments(originals[0].id),
+            **correction_arguments(originals[0].id),
         )
-        changed = _checked(harness['supersede_memory'], result, tool='supersede_memory')
+        changed = _checked(harness['correct_memory'], result, tool='correct_memory')
     assert changed['ok']
     winner = store.get(stored(store, changed['id'])) if operation != 'retire' else None
     if winner is not None:
@@ -1500,7 +1504,7 @@ def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, p
     assert refused['items'] == []
 
 
-@pytest.mark.parametrize('operation', ['supersede_memory', 'merge_memories'])
+@pytest.mark.parametrize('operation', ['replace', 'merge'])
 def test_a_correction_refuses_citing_its_own_target_before_minting_a_winner(harness, operation):
     """The pre-check exists so an unusable citation never mints a hidden replacement.
 
@@ -1514,13 +1518,11 @@ def test_a_correction_refuses_citing_its_own_target_before_minting_a_winner(harn
     first = store.remember('The service listens on port 3001.').record
     second = store.remember('The standby service listens on port 3011.').record
     replacement = 'The service listens on port 3003.'
-    kwargs = {
-        'supersede_memory': dict(id=first.id, memory_revision=store.observe(first.id).memory_revision),
-        'merge_memories': dict(ids=[first.id, second.id], memory_revisions=reviewed_revisions(store, [first.id, second.id])),
-    }[operation]
-    call = harness[operation]
-    packet = _checked(call, call(model='claude-test', correction_reason='moved', new_content=replacement,
-                                citations=[{'target_id': first.id}], **kwargs), tool=operation)
+    targets = reviewed_targets(store, [first.id] if operation == 'replace' else [first.id, second.id])
+    call = harness['correct_memory']
+    packet = _checked(call, call(model='claude-test', operation=operation, targets=targets,
+                                correction_reason='moved', new_content=replacement,
+                                citations=[{'target_id': first.id}]), tool='correct_memory')
 
     assert (packet['outcome'], packet['code']) == ('refused', 'citation_target_unavailable')
     assert store.get(memory_id(replacement)) is None, 'no hidden winner was minted'
@@ -1563,12 +1565,12 @@ def test_a_citation_target_lost_between_the_precheck_and_the_commit_refuses(harn
         return original(*args, **kwargs)
 
     monkeypatch.setattr(store, 'remember', retire_evidence_then_mint)
-    packet = _checked(harness['supersede_memory'], harness['supersede_memory'](
-        model='claude-test', id=target.id, correction_reason='the port moved',
+    packet = _checked(harness['correct_memory'], harness['correct_memory'](
+        model='claude-test', operation='replace', correction_reason='the port moved',
         new_content='The service listens on port 3002.',
         citations=[{'target_id': evidence.id}],
-        **tool_revision_arguments(target.id, 'The service listens on port 3002.'),
-    ), tool='supersede_memory')
+        **correction_arguments(target.id, 'The service listens on port 3002.'),
+    ), tool='correct_memory')
 
     assert (packet['outcome'], packet['code']) == ('refused', 'citation_target_unavailable'), packet
     assert store.get(target.id).is_current, 'the correction left its target untouched'

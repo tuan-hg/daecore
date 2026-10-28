@@ -274,16 +274,15 @@ async def main():
                 assert set(names) == {{
                     "annotate_memory",
                     "browse",
+                    "correct_memory",
                     "explore_link",
                     "fetch_stats",
                     "health",
                     "inspect",
-                    "merge_memories",
                     "recall",
                     "recent_context",
                     "remember",
                     "revert_correction",
-                    "supersede_memory",
                     "update_citations",
                 }}, names
                 resources = await session.list_resources()

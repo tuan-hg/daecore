@@ -370,7 +370,7 @@ def test_transport_rechecks_forget_time_after_its_live_security_checks(frozen_wo
 def test_disallowed_tools_are_refused_without_a_mutation_or_queue(frozen_world, monkeypatch):
     world = frozen_world
     monkeypatch.setattr(world.view, 'submit', lambda *_a, **_kw: pytest.fail('a refused tool was queued'))
-    for tool in ('remember', 'fetch_stats', 'recent_context', 'explore_link', 'supersede_memory', 'unknown'):
+    for tool in ('remember', 'fetch_stats', 'recent_context', 'explore_link', 'correct_memory', 'unknown'):
         with pytest.raises(MCPError, match='updating'):
             world.view.call(tool)
 

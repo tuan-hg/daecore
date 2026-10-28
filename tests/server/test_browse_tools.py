@@ -14,7 +14,7 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.reads.exact import DEFAULT_PAGE_LIMITS
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.labels import CONTRACT, OLD_CONTRACT, label, put_label, remember_labeled
-from tests._helpers.memory_revisions import tool_revision_arguments
+from tests._helpers.memory_revisions import correction_arguments, tool_revision_arguments
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 from tests._helpers.replies import shown_packet
@@ -72,10 +72,10 @@ def population(tmp_path):
     )
     assert noted['ok']
     c = _call(tools['remember'], content='the old port was 3001', model=None, ctx=None)['id']
-    replaced = _call(tools['supersede_memory'], id=c, correction_reason='the port moved',
+    replaced = _call(tools['correct_memory'], operation='replace', correction_reason='the port moved',
                      new_content='the port is 3000', model='claude-test',
                      citations=[{'target_id': a}], ctx=codex,
-        **tool_revision_arguments(c),
+        **correction_arguments(c),
     )
     assert replaced['outcome'] == 'replaced'
     d = replaced['id']

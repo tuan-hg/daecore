@@ -151,8 +151,8 @@ the index copy alone as sufficient proof that a memory remains eligible.
 ## Correct the claim that is already saved
 
 Memory reads return a `memory_revision` token alongside the observed text or
-state. Copy it into `supersede_memory`, `annotate_memory` or `update_citations`;
-merge supplies one token per target in `memory_revisions`. Reusing an existing
+state. Copy it into `correct_memory`, `annotate_memory` or `update_citations`;
+each `correct_memory` target carries its own token. Reusing an existing
 replacement also needs its token as `replacement_revision`. The writer checks
 these observations together before applying any part of the change. Missing
 or stale tokens require another read and a new decision. Notes and citations
@@ -173,18 +173,17 @@ These tokens protect the reviewed state, not the truth of its claims or the
 currency of external evidence.
 
 If the build policy changes, a new unrelated memory would leave both claims
-looking current. `supersede_memory` expresses the replacement explicitly: retire
-an owned record with a reason and, when appropriate, provide its replacement
-body. You can also retire the record without replacing it. Retirement preserves
-the earlier text and correction history for inspection while excluding that
-record from current recall. It is distinct from permanent
-[erasure](../erasure.md).
+looking current. `correct_memory` expresses the replacement explicitly: `replace`
+retires an owned record with a reason and provides its replacement body, and
+`retire` retires the record without replacing it. Retirement preserves the
+earlier text and correction history for inspection while excluding that record
+from current recall. It is distinct from permanent [erasure](../erasure.md).
 
 A replacement is kept out of ordinary search until the correction commits. The
 engine rechecks all named participants under the writer lock, then commits the
 changed records and correction events together. A failure before that commit
 must not expose an unfinished replacement as current. The transaction also
-queues the necessary search updates. With null or omitted `citations`, the
+queues the necessary search updates. With omitted `citations`, the
 correction carries the targets' citations that still resolve. It keeps their
 original evidence bindings, so changed support still reads `modified` instead
 of appearing newly verified. A source quote that no longer matches the new body
@@ -199,14 +198,14 @@ to carry none. An existing memory reused as the replacement keeps its own
 citations and reserves their slots before any carry-over. Review support for
 the new claim even when the citations were carried successfully.
 
-`merge_memories` handles owned records that really are duplicates or fragments
-of the same fact. It records the combined statement and retires the named
-inputs together, preserving their history. Similarity hints can help identify
+`merge` handles owned records that really are duplicates or fragments of the
+same fact. It records the combined statement and retires the named inputs
+together, preserving their history. Similarity hints can help identify
 candidates, but they do not decide that a merge is justified. If one passage
 states a deployment policy and another explains an exception, keeping the
 distinction may be more accurate than combining them into a broader claim.
 
-`revert_correction` cancels an accidental supersede or merge. If that operation
+`revert_correction` cancels an accidental correction. If that operation
 created its replacement, undo removes that saved instance completely: it cannot
 be inspected or revived by an older backup or transfer. The originals return
 to their prior states, and a minimal undo fact remains. An existing replacement
@@ -223,7 +222,7 @@ genuine later decisions must remain. Recovery applies these same checks before
 publishing restored or transferred memory. An interrupted accepted undo finishes
 forward, and ordinary writes cannot proceed until recovery finishes.
 
-When a genuine decision returns from B to A, use a new supersede or merge with
+When a genuine decision returns from B to A, make a new correction with
 its own reason and date. Exact wording reuses A's content-derived ID and dated
 context while preserving the earlier decisions. Revert remains the separate
 operation for canceling an accident. If a revert was itself mistaken, make a

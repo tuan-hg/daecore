@@ -1,4 +1,4 @@
-"""SAC MCP tools — supersede_memory + revert_correction (server surface).
+"""SAC MCP tools — correct_memory + revert_correction (server surface).
 
 Field-validation pins plus end-to-end retire/replace/revert against a temp store,
 mirroring test_server_conflict_validation.py's harness.
@@ -16,7 +16,12 @@ import daecore.server.tools.recall as server_tools_recall
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
 from tests._helpers.evidence_ids import corp_ref, corr_ref, mem_ref, shown
-from tests._helpers.memory_revisions import reviewed_revisions, tool_revision_arguments
+from tests._helpers.memory_revisions import (
+    ABSENT_REVISION,
+    correction_arguments,
+    reviewed_revisions,
+    tool_revision_arguments,
+)
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.records import make_record
 from tests._server_test_helpers import _BASIC_TOML, configured_server
@@ -113,12 +118,12 @@ class CorrectionReasonTests(_CorrectionToolCase):
         arguments = dict(model=None, new_content=replacement, correction_reason=' \t' + reason + '\n')
         if merge:
             ids = [record.id for record in targets]
-            reply = server_tools_correction.merge_memories(
-                ids=ids, **tool_revision_arguments(ids, replacement), **arguments,
+            reply = server_tools_correction.correct_memory(
+                operation='merge', **correction_arguments(ids, replacement), **arguments,
             )
         else:
-            reply = server_tools_correction.supersede_memory(
-                id=targets[0].id, **tool_revision_arguments(targets[0].id, replacement), **arguments,
+            reply = server_tools_correction.correct_memory(
+                operation='replace', **correction_arguments(targets[0].id, replacement), **arguments,
             )
         result = json.loads(_text(reply))
         if length == 257:
@@ -138,20 +143,18 @@ class CorrectionReasonTests(_CorrectionToolCase):
 
 class SupersedeValidationTests(_CorrectionToolCase):
     def test_rejects_empty_target(self):
-        result = _text(server_tools_correction.supersede_memory(model='claude-test', id='', correction_reason='x',
-            **tool_revision_arguments(''),
+        result = _text(server_tools_correction.correct_memory(model='claude-test', operation='retire', correction_reason='x',
+            **correction_arguments(''),
         ))
-        assert json.loads(result)['error']['message'] == 'id must be a non-empty string.'
+        assert json.loads(result)['error']['message'] == 'targets[0].id must be a non-empty string.'
 
     def test_rejects_empty_reason(self):
-        result = _text(server_tools_correction.supersede_memory(model='claude-test', id=mem_ref('x'), correction_reason='',
-            memory_revision='mrv1_' + '0' * 64,
+        result = _text(server_tools_correction.correct_memory(model='claude-test', operation='retire', targets=[{'id': mem_ref('x'), 'memory_revision': 'mrv1_' + '0' * 64}], correction_reason='',
         ))
         assert 'correction_reason must be a non-empty string' in result
 
     def test_target_not_found(self):
-        result = _text(server_tools_correction.supersede_memory(model='claude-test', id=mem_ref('phantom'), correction_reason='x',
-            memory_revision='mrv1_' + '0' * 64,
+        result = _text(server_tools_correction.correct_memory(model='claude-test', operation='retire', targets=[{'id': mem_ref('phantom'), 'memory_revision': 'mrv1_' + '0' * 64}], correction_reason='x',
         ))
         assert 'action_preflight.target_missing' in result
         assert f"memory record {mem_ref('phantom')!r}" in result
@@ -176,10 +179,10 @@ class CitationCarryOverTests(_CorrectionToolCase):
         evidence = store.remember('The deployment record says the outbox polls every 10 seconds.').record
         target = self._cited('The outbox polls every 60s per the deployment record.',
                              (evidence.id, 'polls every 60s', 'every 10 seconds'))
-        reply = json.loads(_text(server_tools_correction.supersede_memory(
-            model='claude-test', id=target.id, correction_reason='the record says ten seconds',
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='replace', correction_reason='the record says ten seconds',
             new_content='The outbox polls every 10s per the deployment record.',
-            **tool_revision_arguments(target.id, 'The outbox polls every 10s per the deployment record.'),
+            **correction_arguments(target.id, 'The outbox polls every 10s per the deployment record.'),
         )))
         assert reply['citations_carried'] == [shown(evidence.id)] and 'citations_dropped' not in reply
         (entry,) = self._winner(reply).citations
@@ -188,10 +191,10 @@ class CitationCarryOverTests(_CorrectionToolCase):
             evidence.id, None, 'every 10 seconds')
 
         other = self._cited('The outbox interval is sixty seconds.', (evidence.id,))
-        reply = json.loads(_text(server_tools_correction.supersede_memory(
-            model='claude-test', id=other.id, correction_reason='ten seconds, not sixty',
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='replace', correction_reason='ten seconds, not sixty',
             new_content='The outbox interval is ten seconds.', citations=[],
-            **tool_revision_arguments(other.id, 'The outbox interval is ten seconds.'),
+            **correction_arguments(other.id, 'The outbox interval is ten seconds.'),
         )))
         assert not {'citations_carried', 'citations_dropped'} & reply.keys()
         assert self._winner(reply).citations == []
@@ -218,10 +221,10 @@ class CitationCarryOverTests(_CorrectionToolCase):
             return mint(memory_store, content, *args, **kwargs)
 
         monkeypatch.setattr(MemoryStore, 'remember', cited_then_mint)
-        reply = json.loads(_text(server_tools_correction.supersede_memory(
-            model='claude-test', id=target.id, correction_reason='load tests confirmed ten',
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='replace', correction_reason='load tests confirmed ten',
             new_content='The pool holds ten connections under load.',
-            **tool_revision_arguments(target.id, 'The pool holds ten connections under load.'),
+            **correction_arguments(target.id, 'The pool holds ten connections under load.'),
         )))
         assert reply['error']['code'] == 'memory_changed'
         assert store.get(target.id).is_current
@@ -235,17 +238,17 @@ class CitationCarryOverTests(_CorrectionToolCase):
         kept = store.remember('Retries use exponential backoff.').record
         gone = store.remember('Retries stop after five attempts.').record
         target = self._cited('Retries back off and stop after five attempts.', (kept.id,), (gone.id,))
-        server_tools_correction.supersede_memory(model='claude-test', id=gone.id, correction_reason='withdrawn',
-            **tool_revision_arguments(gone.id),
+        server_tools_correction.correct_memory(model='claude-test', operation='retire', correction_reason='withdrawn',
+            **correction_arguments(gone.id),
         )
-        reviewed = tool_revision_arguments(target.id, 'Retries back off and stop after seven attempts.')
-        reply = json.loads(_text(server_tools_correction.supersede_memory(
-            model='claude-test', id=target.id, correction_reason='the cap is now seven',
+        reviewed = correction_arguments(target.id, 'Retries back off and stop after seven attempts.')
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='replace', correction_reason='the cap is now seven',
             new_content='Retries back off and stop after seven attempts.', **reviewed)))
         assert (reply['citations_carried'], reply['citations_dropped']) == ([shown(kept.id)], [shown(gone.id)])
         # An identical retry within the hour replays what was carried and dropped.
-        replay = json.loads(_text(server_tools_correction.supersede_memory(
-            model='claude-test', id=target.id, correction_reason='the cap is now seven',
+        replay = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='replace', correction_reason='the cap is now seven',
             new_content='Retries back off and stop after seven attempts.', **reviewed)))
         assert replay['retry']['replayed'] is True
         assert (replay['citations_carried'], replay['citations_dropped']) == ([shown(kept.id)], [shown(gone.id)])
@@ -256,10 +259,10 @@ class CitationCarryOverTests(_CorrectionToolCase):
             'The cache holds 512 entries.', 'Entries expire after one hour.'))
         second = self._cited('The cache keeps entries for an hour.', (shared.id,), (own.id,))
         first = self._cited('The cache holds 512 entries for an hour.', (shared.id,), (second.id,))
-        reply = json.loads(_text(server_tools_correction.merge_memories(
-            model='claude-test', ids=[first.id, second.id], correction_reason='one fact',
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='merge', correction_reason='one fact',
             new_content='The cache holds 512 entries, each kept for one hour.',
-            **tool_revision_arguments([first.id, second.id], 'The cache holds 512 entries, each kept for one hour.'),
+            **correction_arguments([first.id, second.id], 'The cache holds 512 entries, each kept for one hour.'),
         )))
         assert sorted(reply['citations_carried']) == sorted([shown(shared.id), shown(own.id)])
         assert reply['citations_dropped'] == [shown(second.id)]
@@ -272,10 +275,10 @@ class CitationCarryOverTests(_CorrectionToolCase):
         cited = [store.remember(f'Reference fact number {index}.').record for index in range(CITATION_DELTA_MAX + 1)]
         first = self._cited('Facts one through thirty-two.', *((record.id,) for record in cited[:-1]))
         second = self._cited('The last fact.', (cited[-1].id,))
-        reply = json.loads(_text(server_tools_correction.merge_memories(
-            model='claude-test', ids=[first.id, second.id], correction_reason='one list',
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='merge', correction_reason='one list',
             new_content='Every reference fact, one list.',
-            **tool_revision_arguments([first.id, second.id], 'Every reference fact, one list.'),
+            **correction_arguments([first.id, second.id], 'Every reference fact, one list.'),
         )))
         assert len(reply['citations_carried']) == CITATION_DELTA_MAX and len(reply['citations_dropped']) == 1
 
@@ -283,10 +286,10 @@ class CitationCarryOverTests(_CorrectionToolCase):
         store = self._fresh_store()
         evidence = store.remember('The release train leaves on Thursdays.').record
         target = self._cited('Releases ship on Thursday.', (evidence.id,))
-        reply = json.loads(_text(server_tools_correction.supersede_memory(
-            model='claude-test', id=target.id, correction_reason='moved to Friday',
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='replace', correction_reason='moved to Friday',
             new_content='Releases ship on Friday.',
-            **tool_revision_arguments(target.id, 'Releases ship on Friday.'),
+            **correction_arguments(target.id, 'Releases ship on Friday.'),
         )))
         reverted = json.loads(_text(server_tools_correction.revert_correction(
             model='claude-test', correction_id=reply['correction_id'])))
@@ -299,9 +302,9 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
     def test_retire_hides_record(self):
         rec = self._fresh_store().remember('Staff portal is on port 3001.').record
 
-        result = _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=rec.id, correction_reason='Staff portal is 3002, not 3001.',
-            **tool_revision_arguments(rec.id),
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='retire', correction_reason='Staff portal is 3002, not 3001.',
+            **correction_arguments(rec.id),
         ))
 
         after = self._fresh_store().get(rec.id)
@@ -314,11 +317,11 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
     def test_replace_authors_corrected_record(self):
         rec = self._fresh_store().remember('Web portal is on port 3001.').record
 
-        result = _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=rec.id,
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace',
             correction_reason='Web portal is 3000.',
             new_content='The web portal runs on port 3000.',
-            **tool_revision_arguments(rec.id, 'The web portal runs on port 3000.'),
+            **correction_arguments(rec.id, 'The web portal runs on port 3000.'),
         ))
 
         store = self._fresh_store()
@@ -341,10 +344,10 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
                 **tool_revision_arguments(rec.id),
             )))['outcome'] == 'annotated'
 
-        reply = json.loads(_text(server_tools_correction.supersede_memory(model='claude-test',
-            id=rec.id, correction_reason='Web portal is 3000.',
+        reply = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace', correction_reason='Web portal is 3000.',
             new_content='The web portal runs on port 3000.',
-            **tool_revision_arguments(rec.id, 'The web portal runs on port 3000.'),
+            **correction_arguments(rec.id, 'The web portal runs on port 3000.'),
         )))
 
         assert reply['notes_left'] == {shown(rec.id): 2}
@@ -368,10 +371,10 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
             'notify',
             side_effect=RuntimeError('wake failed'),
         ):
-            result = _text(server_tools_correction.supersede_memory(model='claude-test',
-                id=rec.id,
+            result = _text(server_tools_correction.correct_memory(model='claude-test',
+                operation='retire',
                 correction_reason='the durable fact is no longer current',
-                **tool_revision_arguments(rec.id),
+                **correction_arguments(rec.id),
             ))
 
         assert 'ERROR' not in result
@@ -384,12 +387,12 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         evidence = store.remember('Deployment record.').record
         raw_ref = f'  {evidence.id}  '
 
-        _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=f'  {rec.id}  ',
+        _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace',
             correction_reason='  corrected from deployment evidence  ',
             new_content='  The web portal runs on port 3000.  ',
             reason_citations=[{'target_id': raw_ref}, {'target_id': raw_ref}],
-            **tool_revision_arguments(f'  {rec.id}  ', '  The web portal runs on port 3000.  '),
+            **correction_arguments(f'  {rec.id}  ', '  The web portal runs on port 3000.  '),
         ))
 
         store = self._fresh_store()
@@ -410,10 +413,10 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
         reference = corp_ref('canonical doc says X')
         before = self._fresh_store().list_records(include_inactive=True)
 
-        result = _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=reference,
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='retire',
             correction_reason='try',
-            **tool_revision_arguments(reference),
+            **correction_arguments(reference),
         ))
 
         assert json.loads(result)['outcome'] == 'refused'
@@ -426,11 +429,11 @@ class SupersedeEndToEndTests(_CorrectionToolCase):
 class RevertToolTests(_CorrectionToolCase):
     def test_revert_resolves_a_short_correction_id_and_restores_target(self):
         rec = self._fresh_store().remember('Reversible fact.').record
-        _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=rec.id,
+        _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace',
             correction_reason='replace it',
             new_content='Corrected reversible fact.',
-            **tool_revision_arguments(rec.id, 'Corrected reversible fact.'),
+            **correction_arguments(rec.id, 'Corrected reversible fact.'),
         ))
         cid = self._correction_id()
 
@@ -445,8 +448,8 @@ class RevertToolTests(_CorrectionToolCase):
         # agent-facing preflight must admit a retire-shape correction exactly
         # like a replace-shape one; the core primitive restores the record.
         rec = self._fresh_store().remember('Reversible fact.').record
-        _text(server_tools_correction.supersede_memory(model='claude-test', id=rec.id, correction_reason='retire it',
-            **tool_revision_arguments(rec.id),
+        _text(server_tools_correction.correct_memory(model='claude-test', operation='retire', correction_reason='retire it',
+            **correction_arguments(rec.id),
         ))
         cid = self._correction_id()
         assert not self._fresh_store().get(rec.id).is_current
@@ -458,11 +461,11 @@ class RevertToolTests(_CorrectionToolCase):
 
     def test_replace_then_revert_cycles_back(self):
         rec = self._fresh_store().remember('Web portal is on port 3001.').record
-        _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=rec.id,
+        _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace',
             correction_reason='Correct port.',
             new_content='The web portal runs on port 3000.',
-            **tool_revision_arguments(rec.id, 'The web portal runs on port 3000.'),
+            **correction_arguments(rec.id, 'The web portal runs on port 3000.'),
         ))
         winner_id = self._fresh_store().get(rec.id).superseded_by
         cid = self._correction_id()
@@ -487,9 +490,9 @@ class RevertToolTests(_CorrectionToolCase):
         correction_ids = ['corr_' + 'a' * 16 + f'{number:048x}' for number in range(2)]
         for target, correction_id in zip(targets, correction_ids, strict=True):
             with patch('daecore.memory.correction.new_correction_id', return_value=correction_id):
-                result = json.loads(_text(server_tools_correction.supersede_memory(
-                    model='claude-test', id=target.id, correction_reason='Retire this rule.',
-                    **tool_revision_arguments(target.id),
+                result = json.loads(_text(server_tools_correction.correct_memory(
+                    model='claude-test', operation='retire', correction_reason='Retire this rule.',
+                    **correction_arguments(target.id),
                 )))
             assert result['outcome'] == 'retired'
         before = [store.get(target.id).to_dict() for target in targets], store.backend.event_count()
@@ -515,9 +518,9 @@ class RevertToolTests(_CorrectionToolCase):
 
         store = self._fresh_store()
         rec = store.remember('The cache holds an hour.').record
-        corrected = json.loads(_text(server_tools_correction.supersede_memory(model='claude-test',
-            id=rec.id, correction_reason='it holds a day', new_content='The cache holds a day.',
-            **tool_revision_arguments(rec.id, 'The cache holds a day.'),
+        corrected = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace', correction_reason='it holds a day', new_content='The cache holds a day.',
+            **correction_arguments(rec.id, 'The cache holds a day.'),
         )))
 
         for memory_id, effect in ((rec.id, 'retired it'), (store.get(rec.id).superseded_by, 'made it the replacement')):
@@ -617,10 +620,10 @@ class AnnotateToolTests(_CorrectionToolCase):
 
     def test_annotate_accepts_superseded_historical_record(self):
         rec = self._fresh_store().remember('The old interval was sixty seconds.').record
-        correction = _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=rec.id,
+        correction = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='retire',
             correction_reason='the interval changed',
-            **tool_revision_arguments(rec.id),
+            **correction_arguments(rec.id),
         ))
 
         result = _text(server_tools_correction.annotate_memory(model='claude-test',
@@ -742,15 +745,15 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         events = len(store.list_events())
 
         results = [
-            server_tools_correction.supersede_memory(
-                id=target.id, correction_reason='replace',
+            server_tools_correction.correct_memory(
+                operation='replace', correction_reason='replace',
                 new_content=content, model=None,
-                **tool_revision_arguments(target.id, content),
+                **correction_arguments(target.id, content),
             ),
-            server_tools_correction.merge_memories(
-                ids=[target.id, second.id], correction_reason='merge',
+            server_tools_correction.correct_memory(
+                operation='merge', correction_reason='merge',
                 new_content=content, model=None,
-                **tool_revision_arguments([target.id, second.id], content),
+                **correction_arguments([target.id, second.id], content),
             ),
         ]
 
@@ -791,10 +794,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             return remember(content, **kwargs)
 
         with mock.patch.object(store, 'remember', side_effect=retire_before_mint):
-            reply = server_tools_correction.supersede_memory(
-                id=target.id, correction_reason='move the port',
+            reply = server_tools_correction.correct_memory(
+                operation='replace', correction_reason='move the port',
                 new_content='The proposed replacement port.', model=None,
-                **tool_revision_arguments(target.id, 'The proposed replacement port.'),
+                **correction_arguments(target.id, 'The proposed replacement port.'),
             )
         result = json.loads(_text(reply))
 
@@ -814,10 +817,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         )  # target now retired
 
         before = len(self._fresh_store()._backend.read_records())
-        result = _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=rec.id, correction_reason='try to replace',
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace', correction_reason='try to replace',
             new_content='Port is 3000.',
-            **tool_revision_arguments(rec.id, 'Port is 3000.'),
+            **correction_arguments(rec.id, 'Port is 3000.'),
         ))
         after = len(self._fresh_store()._backend.read_records())
 
@@ -842,10 +845,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             return real_supersede(store_, mid, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _selective):
-            result = _text(server_tools_correction.supersede_memory(model='claude-test',
-                id=rec.id, correction_reason='replace it',
+            result = _text(server_tools_correction.correct_memory(model='claude-test',
+                operation='replace', correction_reason='replace it',
                 new_content='Port is 3000.',
-                **tool_revision_arguments(rec.id, 'Port is 3000.'),
+                **correction_arguments(rec.id, 'Port is 3000.'),
             ))
 
         assert json.loads(result)['outcome'] == 'error'
@@ -874,18 +877,18 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             return real_supersede(store_, mid, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _fail_on_target):
-            r1 = _text(server_tools_correction.supersede_memory(model='claude-test',
-                id=target.id, correction_reason='replace it',
+            r1 = _text(server_tools_correction.correct_memory(model='claude-test',
+                operation='replace', correction_reason='replace it',
                 new_content='Port is 3000.',
-                **tool_revision_arguments(target.id, 'Port is 3000.'),
+                **correction_arguments(target.id, 'Port is 3000.'),
             ))
         assert json.loads(r1)['outcome'] == 'error'
 
         # Retry, no fault injected: one complete replacement commits.
-        r2 = _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=target.id, correction_reason='replace it',
+        r2 = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace', correction_reason='replace it',
             new_content='Port is 3000.',
-            **tool_revision_arguments(target.id, 'Port is 3000.'),
+            **correction_arguments(target.id, 'Port is 3000.'),
         ))
         assert json.loads(r2)['outcome'] == 'replaced'
 
@@ -919,9 +922,9 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             return real_supersede(store_, mid, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _fail_on_target):
-            result = _text(server_tools_correction.supersede_memory(model='claude-test',
-                id=target.id, correction_reason='replace it',
-                new_content='Port is 3000.', **tool_revision_arguments(target.id, 'Port is 3000.'),  # collapses onto `bystander`
+            result = _text(server_tools_correction.correct_memory(model='claude-test',
+                operation='replace', correction_reason='replace it',
+                new_content='Port is 3000.', **correction_arguments(target.id, 'Port is 3000.'),  # collapses onto `bystander`
             ))
 
         assert json.loads(result)['outcome'] == 'error'
@@ -956,11 +959,11 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             'daecore.memory.correction.supersede_record',
             _capture,
         ):
-            result = _text(server_tools_correction.supersede_memory(model='claude-test',
-                id=target.id,
+            result = _text(server_tools_correction.correct_memory(model='claude-test',
+                operation='replace',
                 correction_reason='replace it',
                 new_content=concurrent.content,
-                **tool_revision_arguments(target.id, concurrent.content),
+                **correction_arguments(target.id, concurrent.content),
             ))
 
         assert json.loads(result)['outcome'] == 'error'
@@ -977,11 +980,11 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         store._engine._similar_memory_threshold = 0.94
         store._engine._similar_memory_probe = lambda _content: [(bystander.id, 0.97)]
 
-        result = _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=target.id,
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace',
             correction_reason='replace the production procedure',
             new_content=replacement,
-            **tool_revision_arguments(target.id, replacement),
+            **correction_arguments(target.id, replacement),
         ))
 
         assert json.loads(result)['outcome'] == 'replaced'
@@ -1006,9 +1009,9 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
             return real_supersede(store_, mid, **kwargs)
 
         with mock.patch('daecore.memory.correction.supersede_record', _oserror_on_target):
-            result = _text(server_tools_correction.supersede_memory(model='claude-test',
-                id=target.id, correction_reason='replace it',
-                new_content='Port is 3000.', **tool_revision_arguments(target.id, 'Port is 3000.'),  # fresh mint → winner_created=True
+            result = _text(server_tools_correction.correct_memory(model='claude-test',
+                operation='replace', correction_reason='replace it',
+                new_content='Port is 3000.', **correction_arguments(target.id, 'Port is 3000.'),  # fresh mint → winner_created=True
             ))
 
         assert json.loads(result)['outcome'] == 'error'
@@ -1024,10 +1027,10 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
         store = self._fresh_store()
         target = store.remember('Port is 3001.').record
 
-        _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=target.id, correction_reason='replace it',
+        _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace', correction_reason='replace it',
             new_content='Port is 3000.',
-            **tool_revision_arguments(target.id, 'Port is 3000.'),
+            **correction_arguments(target.id, 'Port is 3000.'),
         ))
 
         events = [
@@ -1053,11 +1056,11 @@ class MergeToolTests(_CorrectionToolCase):
             **tool_revision_arguments(a.id),
         )))['active_notes'] == 1
 
-        result = _text(server_tools_correction.merge_memories(model='claude-test',
-            ids=[a.id, b.id],
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge',
             new_content='Logs ship to stdout and a file.',
             correction_reason='consolidate log sinks',
-            **tool_revision_arguments([a.id, b.id], 'Logs ship to stdout and a file.'),
+            **correction_arguments([a.id, b.id], 'Logs ship to stdout and a file.'),
         ))
 
         assert json.loads(result)['outcome'] == 'merged'
@@ -1099,11 +1102,11 @@ class MergeToolTests(_CorrectionToolCase):
             'daecore.memory.correction.merge_records',
             _capture,
         ):
-            result = _text(server_tools_correction.merge_memories(model='claude-test',
-                ids=[first.id, second.id],
+            result = _text(server_tools_correction.correct_memory(model='claude-test',
+                operation='merge',
                 new_content=concurrent.content,
                 correction_reason='merge them',
-                **tool_revision_arguments([first.id, second.id], concurrent.content),
+                **correction_arguments([first.id, second.id], concurrent.content),
             ))
 
         assert json.loads(result)['outcome'] == 'error'
@@ -1121,11 +1124,11 @@ class MergeToolTests(_CorrectionToolCase):
         store._engine._similar_memory_threshold = 0.94
         store._engine._similar_memory_probe = lambda _content: [(bystander.id, 0.97)]
 
-        result = _text(server_tools_correction.merge_memories(model='claude-test',
-            ids=[first.id, second.id],
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge',
             new_content=replacement,
             correction_reason='combine the production procedure',
-            **tool_revision_arguments([first.id, second.id], replacement),
+            **correction_arguments([first.id, second.id], replacement),
         ))
 
         assert json.loads(result)['outcome'] == 'merged'
@@ -1140,10 +1143,10 @@ class MergeToolTests(_CorrectionToolCase):
         store = self._fresh_store()
         a = store.remember('Fact one.').record
         b = store.remember('Fact two.').record
-        _text(server_tools_correction.merge_memories(model='claude-test',
-            ids=[a.id, b.id], new_content='Facts one and two.',
+        _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge', new_content='Facts one and two.',
             correction_reason='merge them',
-            **tool_revision_arguments([a.id, b.id], 'Facts one and two.'),
+            **correction_arguments([a.id, b.id], 'Facts one and two.'),
         ))
         cid = self._correction_id()
         winner_id = self._fresh_store().get(a.id).superseded_by
@@ -1156,30 +1159,57 @@ class MergeToolTests(_CorrectionToolCase):
         assert after.get(winner_id) is None, 'the merged replacement is removed'
         assert json.loads(result)['outcome'] == 'reverted'
 
-    def test_merge_rejects_fewer_than_two_distinct(self):
+    def test_merge_rejects_a_repeated_target(self):
         a = self._fresh_store().remember('Solo.').record
-        result = _text(server_tools_correction.merge_memories(model='claude-test',
-            ids=[a.id, a.id], new_content='x', correction_reason='y',
-            **tool_revision_arguments([a.id, a.id], 'x'),
+        (target,) = correction_arguments(a.id)['targets']
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge', new_content='x', correction_reason='y', targets=[target, target],
         ))
-        assert 'at least 2 distinct' in result
+        assert 'targets[1].id repeats targets[0].id; name each memory once.' in result
+
+    def test_a_repeated_target_cannot_drop_its_other_reviewed_revision(self):
+        store = self._fresh_store()
+        a = store.remember('The first fragment.').record
+        b = store.remember('The second fragment.').record
+        reviewed = correction_arguments([a.id, b.id])['targets']
+        stale = {**reviewed[0], 'memory_revision': ABSENT_REVISION}
+        events = len(store.list_events())
+        result = json.loads(_text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge', new_content='One fragment.', correction_reason='duplicates',
+            targets=[stale, reviewed[0], reviewed[1]],
+        )))
+        assert (result['outcome'], result['error']['code']) == ('refused', 'invalid_request')
+        assert result['error']['message'] == 'targets[1].id repeats targets[0].id; name each memory once.'
+        after = self._fresh_store()
+        assert len(after.list_events()) == events and after.get(a.id).is_current
+
+    def test_a_merge_refusal_names_the_target_where_the_agent_put_it(self):
+        store = self._fresh_store()
+        a = store.remember('A first claim.').record
+        b = store.remember('A second claim.').record
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge', new_content='One claim.', correction_reason='duplicates',
+            targets=[*correction_arguments([a.id, b.id])['targets'],
+                     {'id': 'a-not-an-id', 'memory_revision': ABSENT_REVISION}],
+        ))
+        # Sorted, this id would come first; the refusal names it where it was sent.
+        assert 'targets[2].id: ' in result and 'a-not-an-id' not in result
 
     def test_merge_rejects_missing_new_content(self):
         store = self._fresh_store()
         a = store.remember('A.').record
         b = store.remember('B.').record
-        result = _text(server_tools_correction.merge_memories(model='claude-test',
-            ids=[a.id, b.id], new_content='', correction_reason='y',
-            **tool_revision_arguments([a.id, b.id], ''),
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge', new_content='', correction_reason='y',
+            **correction_arguments([a.id, b.id], ''),
         ))
-        assert 'new_content is required' in result
+        assert 'merge needs new_content' in result
 
     def test_merge_target_not_found(self):
         a = self._fresh_store().remember('A.').record
-        result = _text(server_tools_correction.merge_memories(model='claude-test',
-            ids=[a.id, mem_ref('ghost')], new_content='Merged.',
-            memory_revisions={},
-            correction_reason='y',
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge', new_content='Merged.', correction_reason='y',
+            **correction_arguments([a.id, mem_ref('ghost')]),
         ))
         assert 'action_preflight.target_missing' in result
         assert mem_ref('ghost') in result
@@ -1187,11 +1217,9 @@ class MergeToolTests(_CorrectionToolCase):
     def test_merge_refuses_source_anchored_target(self):
         store = self._fresh_store()
         a = store.remember('Generated.').record
-        result = _text(server_tools_correction.merge_memories(model='claude-test',
-            ids=[a.id, corp_ref('canonical')],
-            memory_revisions={},
-            new_content='Merged.',
-            correction_reason='y',
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge', new_content='Merged.', correction_reason='y',
+            **correction_arguments([a.id, corp_ref('canonical')]),
         ))
         assert json.loads(result)['outcome'] == 'refused'
         assert 'corpus evidence' in result
@@ -1208,10 +1236,10 @@ class ReopenedWinnerTests(_CorrectionToolCase):
         supersede_record(store, inactive.id, reason='replace it', expected_revisions=reviewed_revisions(store, inactive.id))
         target = store.remember('The cache backend is redis.').record
 
-        result = _text(server_tools_correction.supersede_memory(model='claude-test',
-            id=target.id, correction_reason='fix it',
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='replace', correction_reason='fix it',
             new_content='The cache backend is memcached.',
-            **tool_revision_arguments(target.id, 'The cache backend is memcached.'),
+            **correction_arguments(target.id, 'The cache backend is memcached.'),
         ))
 
         assert json.loads(result)['outcome'] == 'replaced'
@@ -1229,11 +1257,11 @@ class ReopenedWinnerTests(_CorrectionToolCase):
         a = store.remember('Fragment A.').record
         b = store.remember('Fragment B.').record
 
-        result = _text(server_tools_correction.merge_memories(model='claude-test',
-            ids=[a.id, b.id],
+        result = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge',
             new_content='Consolidated fact about rails.',
             correction_reason='merge',
-            **tool_revision_arguments([a.id, b.id], 'Consolidated fact about rails.'),
+            **correction_arguments([a.id, b.id], 'Consolidated fact about rails.'),
         ))
 
         assert json.loads(result)['outcome'] == 'merged'
@@ -1258,17 +1286,17 @@ class ReopenedWinnerTests(_CorrectionToolCase):
             raise CorrectionError('simulated crash after the hidden mint')
 
         with mock.patch('daecore.memory.correction.merge_records', _fail_once):
-            r1 = _text(server_tools_correction.merge_memories(model='claude-test',
-                ids=[a.id, b.id], new_content='Merged AB.',
+            r1 = _text(server_tools_correction.correct_memory(model='claude-test',
+                operation='merge', new_content='Merged AB.',
                 correction_reason='merge',
-                **tool_revision_arguments([a.id, b.id], 'Merged AB.'),
+                **correction_arguments([a.id, b.id], 'Merged AB.'),
             ))
         assert json.loads(r1)['outcome'] == 'error'
 
-        r2 = _text(server_tools_correction.merge_memories(model='claude-test',
-            ids=[a.id, b.id], new_content='Merged AB.',
+        r2 = _text(server_tools_correction.correct_memory(model='claude-test',
+            operation='merge', new_content='Merged AB.',
             correction_reason='merge',
-            **tool_revision_arguments([a.id, b.id], 'Merged AB.'),
+            **correction_arguments([a.id, b.id], 'Merged AB.'),
         ))
         assert json.loads(r2)['outcome'] == 'merged'
         recs = self._fresh_store()._backend.read_records()
