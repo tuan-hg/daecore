@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Sequence
-from types import SimpleNamespace
 from typing import Annotated, get_args
 
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
+from daecore.memory.canonical.access_lock import MEMORY_STORE_ACQUISITION_ERRORS
 from daecore.memory.canonical.errors import (
     CancellationRecoveryPending,
     MemoryStoreWriteError,
@@ -17,7 +17,6 @@ from daecore.memory.canonical.errors import (
 from daecore.memory.correction import CorrectionTargetChangedError
 from daecore.memory.correction_dependencies import CorrectionIsolationError
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
-from daecore.memory.records.revisions import MemoryRevisionError
 
 # mcp is bound before tools is imported
 from daecore.server.attribution import (
@@ -28,11 +27,7 @@ from daecore.server.attribution import (
     memory_producer_id,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.mutations import (
-    MEMORY_STORE_ACQUISITION_ERRORS,
-    mutation_workspace,
-    reviewed_targets,
-)
+from daecore.server.mutations import mutation_workspace
 from daecore.server.packets import (
     AnnotationPacket,
     CorrectionPacket,
@@ -58,7 +53,6 @@ from daecore.server.tools._evidence import (
     corpus_citation_resolver,
     judge_document_citations,
 )
-from daecore.time_utils import utc_now
 
 
 def _finish(factory, *, outcome: str, code: str | None = None,
@@ -126,66 +120,6 @@ def _admit_citations(factory, raw, *, name: str):
         return normalize_citation_inputs(raw, field=name), None
     except CitationError as exc:
         return None, _failed(factory, exc.code, str(exc), refused=True)
-
-
-def _check_replacement(factory, store, *, citations, source, reason_citations, reason,
-                     retired=frozenset()):
-    """Check time and requested citations before a replacement is minted.
-
-    The commit resolves them again under its lock; this cheap pass keeps an
-    unusable citation from minting a hidden winner first. ``source`` is the
-    prospective body when there is one, and ``retired`` names the records
-    this correction is about to retire: they still read current here, so the
-    commit's rule is applied to them now rather than after the mint.
-    """
-    from daecore.memory.citation_resolution import (
-        resolve_citation_entries,
-        resolve_reason_citation_entries,
-    )
-    from daecore.memory.records.citations import CitationError, refuse_retired_targets
-    try:
-        with store._locked():
-            now = utc_now()
-            store.backend.require_write_time((*retired, source.id), now)
-        resolver = corpus_citation_resolver((*citations, *reason_citations))
-        if citations:
-            refuse_retired_targets(resolve_citation_entries(
-                citations, source_record=source, store=store,
-                corpus_resolver=resolver, now=now,
-            ), frozenset(retired))
-        if reason_citations:
-            resolve_reason_citation_entries(
-                reason_citations, correction_id='0' * 32, reason=reason, store=store,
-                corpus_resolver=resolver, now=now,
-            )
-    except (CitationError, MemoryWriteTimeError) as exc:
-        return _failed_from(factory, exc)
-    return None
-
-
-def _prepare_replacement(store, content, prospective_winner, targets, *, runtime, client, model, session,
-                         workspace_id, now):
-    """Retain an existing winner's preimage; stage only a genuinely new body.
-
-    The correction writer owns every change to a retained winner. Calling ordinary
-    remember first would change its provenance and lifecycle before the snapshot.
-    The invocation's absence precondition still refuses a concurrent exact insert.
-    """
-    from daecore.memory.correction import build_author_entry
-    from daecore.memory.records.authorship import AUTHORS_CAP, AUTHORS_KEY, author_chain
-    from daecore.memory.records.remember import RememberDisposition
-
-    if prospective_winner is not None:
-        return prospective_winner, False
-    remembered = store.remember(
-        content, producer_id=memory_producer_id(runtime), client=client, model=model, session=session,
-        linked_memory_ids=[target.id for target in targets],
-        metadata={AUTHORS_KEY: [*author_chain(targets[0]), build_author_entry(
-            runtime=client, session=session, model=model, action='authored', now=now,
-        )][-AUTHORS_CAP:]},
-        _pending_winner_for=targets[0].id, workspace_id=workspace_id,
-    )
-    return remembered.record, remembered.disposition is RememberDisposition.CREATED
 
 
 @mcp_tool_guard('correct_memory')
@@ -274,196 +208,24 @@ def correct_memory(
     common = {'new_content': new_content, 'correction_reason': correction_reason, 'model': model,
               'replacement_revision': replacement_revision, 'citations': citations,
               'reason_citations': reason_citations, 'ctx': ctx}
-    if operation == 'merge':
-        return _merge(packet, [target['id'] for target in targets],
-                      {target['id']: target['memory_revision'] for target in targets}, **common)
-    (target,) = targets
-    return _supersede(packet, target['id'], target['memory_revision'], **common)
+    return _apply(packet, operation, targets, **common)
 
 
-def _supersede(packet, id, memory_revision, *, new_content, correction_reason, model, replacement_revision,
-               citations, reason_citations, ctx) -> PendingToolResult:
-    """Replace one target with ``new_content``, or retire it when that is None."""
-
-    from daecore.memory.action_preflight import (
-        MemoryActionIntent,
-        MemoryActionRefusal,
-        prepare_memory_action,
-    )
-    from daecore.memory.correction import (
-        CorrectionError,
-        is_source_anchored,
-        supersede_record,
-    )
-    from daecore.memory.records.citations import CitationError
-
-    if not correction_reason or not isinstance(correction_reason, str):
-        return _failed(packet, 'invalid_request',
-                       "correction_reason must be a non-empty string explaining the correction.")
-    model, refusal = _admit_model(packet, model)
-    if refusal is not None:
-        return refusal
-    carry = citations is None
-    citations, refusal = _admit_citations(packet, citations, name='citations')
-    if refusal is not None:
-        return refusal
-    reason_citations, refusal = _admit_citations(
-        packet, None if reason_citations is None else list(reason_citations), name='reason_citations')
-    if refusal is not None:
-        return refusal
-    if citations and not (isinstance(new_content, str) and new_content.strip()):
-        return _failed(packet, 'invalid_request',
-                       'citations need new_content; a retire has no replacement body to cite from.')
-
-    store = get_context().memory_store()
-    prepared = prepare_memory_action(
-        MemoryActionIntent.SUPERSEDE,
-        store=store,
-        target_memory_ids=[id],
-        content=new_content,
-        correction_reason=correction_reason,
-    )
-    if isinstance(prepared, MemoryActionRefusal):
-        return _preflight_refusal(packet, prepared)
-    target_memory_id = prepared.target_memory_ids[0]
-    new_content = prepared.content
-    assert prepared.correction_reason is not None
-    correction_reason = prepared.correction_reason
-    target = store.get(target_memory_id)
-    if target is None:
-        return _failed(packet, 'not_found', f"memory record {target_memory_id!r} not found.")
-    if is_source_anchored(target):
-        # Surface the redirect cleanly here too (the core also refuses) so the
-        # agent gets the actionable "edit the source" guidance, not a raw error.
-        return _failed(packet, 'source_anchored', (
-            f"`{target_memory_id}` is source-anchored "
-            f"({target.origin.value}). Its content re-syncs from the source "
-            "document, so a supersede would be undone by the next reindex — edit "
-            "the source document instead."
-        ), refused=True)
-    if not target.is_current:
-        # Already retired — refuse BEFORE minting any replacement. Otherwise
-        # `remember(new_content)` persists an active replacement that the failing
-        # supersede never retires the target for, leaving both recallable. The core
-        # re-checks under the commit lock; this is the cheap pre-mint guard for the
-        # deterministic case.
-        return _failed(packet, 'already_retired',
-                       f"`{target_memory_id}` is already retired; nothing to supersede.")
-
-    agent_runtime, agent_session = extract_agent_attribution(ctx)
-    client = declared_client(agent_runtime)
-    now = utc_now()
-
-    winner = None
-    winner_created = False
-    expected = None
-    if new_content is not None and new_content.strip():
-        # Mirror remember's content-addressed id to detect (a) new_content identical
-        # to the target and (b) fresh mint vs collapse onto an existing record.
-        # winner_created binds ownership, so it must be true ONLY for a
-        # genuinely new record — never a collapse, or revert would remove a bystander.
-        # Mirror remember's exact-content validation and identity before minting
-        # the pending winner. Both paths share one global safety ceiling.
-        from daecore.memory.records.contracts import memory_id
-        from daecore.memory.records.schema import validate_memory_content
-
-        try:
-            accepted_content = validate_memory_content(new_content)
-        except ValueError as exc:
-            return _failed(packet, 'invalid_content', str(exc))
-        prospective_id = memory_id(accepted_content)
-        if prospective_id == target.id:
-            return _failed(packet, 'identical_content', (
-                "new_content is identical to the target memory. Change it, "
-                "or retire the memory instead."
-            ))
-        source = SimpleNamespace(id=prospective_id, content=accepted_content, incarnation_id='0' * 64)
-        refusal = _check_replacement(
-            packet, store, citations=citations, source=source,
-            reason_citations=reason_citations, reason=correction_reason,
-            retired=frozenset({target.id}),
-        )
-        if refusal is not None:
-            return refusal
-        prospective_winner = store.get(prospective_id)
-        expected = reviewed_targets(store, [target.id], {target.id: memory_revision},
-                                    replacement_id=prospective_id, replacement_revision=replacement_revision)
-        try:
-            winner, winner_created = _prepare_replacement(
-                store, accepted_content, prospective_winner, [target], runtime=agent_runtime,
-                client=client, model=model, session=agent_session, workspace_id=mutation_workspace(ctx), now=now,
-            )
-        except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
-            return _failed_from(packet, exc)
-        except (MemoryRevisionError, *MEMORY_STORE_ACQUISITION_ERRORS):
-            raise
-        except (MemoryStoreWriteError, OSError, ValueError) as exc:
-            return _failed(packet, 'correction_failed', str(exc), refused=False)
-
-    if expected is None:
-        expected = reviewed_targets(store, [target.id], {target.id: memory_revision},
-                                    replacement_revision=replacement_revision)
-    try:
-        result = supersede_record(
-            store,
-            target_memory_id,
-            expected_revisions=expected,
-            reason=correction_reason,
-            winner=winner,
-            winner_created=winner_created,
-            activate_winner=winner is not None,
-            runtime=client,
-            session=agent_session,
-            model=model,
-            producer_id=memory_producer_id(agent_runtime),
-            workspace_id=mutation_workspace(ctx),
-            citations=citations,
-            reason_citations=reason_citations,
-            corpus_resolver=corpus_citation_resolver((*citations, *reason_citations)),
-            carry_citations=carry,
-            judge_documents=judge_document_citations,
-        )
-    except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError) as exc:
-        return _failed_from(packet, exc)
-    except MEMORY_STORE_ACQUISITION_ERRORS:
-        raise
-    except (CorrectionError, MemoryStoreWriteError, OSError) as e:
-        # The invocation transaction rolls the minted replacement back with the rest, so a
-        # failed supersession leaves nothing behind. The pre-mint guard above already
-        # rejects the common already-retired-target case before any mint happens.
-        return _failed(packet, 'correction_failed', str(e), refused=False)
-
-    return _finish(packet,
-                   outcome='replaced' if result['mode'] == 'replace' else 'retired',
-                   correction_id=result['correction_id'], target_ids=[result['target_id']],
-                   memory_id=result.get('winner_id'), notes_left=result['notes_left'],
-                   memory_revisions=result['memory_revisions'],
-                   citations_revision=_citations_revision(store, result.get('winner_id')), carried=_carried(result))
-
-
-def _merge(packet, ids, memory_revisions, *, new_content, correction_reason, model, replacement_revision,
+def _apply(packet, operation, targets, *, new_content, correction_reason, model, replacement_revision,
            citations, reason_citations, ctx) -> PendingToolResult:
-    """Consolidate two or more duplicate targets into one replacement under one correction."""
-
-    from daecore.memory.action_preflight import (
-        MemoryActionIntent,
-        MemoryActionRefusal,
-        prepare_memory_action,
-    )
-    from daecore.memory.correction import (
-        CorrectionError,
-        is_source_anchored,
-        merge_records,
+    """Apply one correction through the memory layer and describe it in the tool's reply."""
+    from daecore.memory.correction_request import (
+        CorrectionAuthor,
+        CorrectionRefused,
+        apply_correction,
+        require_reason,
     )
     from daecore.memory.records.citations import CitationError
 
-    # The dispatcher refused repeats, so positions stay the agent's; two forms
-    # of one memory still resolve to one target, which preflight counts.
-    distinct = list(ids)
-    if not correction_reason or not isinstance(correction_reason, str):
-        return _failed(packet, 'invalid_request',
-                       "correction_reason must be a non-empty string explaining the merge.")
-
+    try:
+        require_reason(correction_reason, merge=operation == 'merge')
+    except CorrectionRefused as refusal:
+        return _failed(packet, refusal.code, str(refusal), refused=refusal.refused)
     model, refusal = _admit_model(packet, model)
     if refusal is not None:
         return refusal
@@ -476,125 +238,27 @@ def _merge(packet, ids, memory_revisions, *, new_content, correction_reason, mod
     if refusal is not None:
         return refusal
 
-    store = get_context().memory_store()
-    prepared = prepare_memory_action(
-        MemoryActionIntent.MERGE,
-        store=store,
-        target_memory_ids=distinct,
-        content=new_content,
-        correction_reason=correction_reason,
-    )
-    if isinstance(prepared, MemoryActionRefusal):
-        return _preflight_refusal(packet, prepared)
-    distinct = list(prepared.target_memory_ids)
-    assert prepared.content is not None
-    new_content = prepared.content
-    assert prepared.correction_reason is not None
-    correction_reason = prepared.correction_reason
-
-    # Pre-mint validation of EVERY target (cheap deterministic guards before any
-    # mint): exists, owned, and not already retired. The core
-    # re-checks under the commit lock; this rejects the common refusals before a
-    # replacement is minted, so a refused merge never leaves an orphan replacement.
-    targets = []
-    for tid in distinct:
-        t = store.get(tid)
-        if t is None:
-            return _failed(packet, 'not_found', f"memory record {tid!r} not found.")
-        if is_source_anchored(t):
-            return _failed(packet, 'source_anchored', (
-                f"`{tid}` is source-anchored ({t.origin.value}). Its "
-                "content re-syncs from the source document, so a merge would be undone "
-                "by the next reindex — edit the source document instead."
-            ), refused=True)
-        if not t.is_current:
-            return _failed(packet, 'already_retired', (
-                f"`{tid}` is already retired; "
-                "cannot merge a retired memory."
-            ))
-        targets.append(t)
-
     agent_runtime, agent_session = extract_agent_attribution(ctx)
-    client = declared_client(agent_runtime)
-    now = utc_now()
-
-    # Mirror the replace path's content-addressed id derivation to detect (a)
-    # new_content collapsing onto one of the targets and (b) fresh mint vs collapse
-    # onto a pre-existing record. winner_created binds replacement ownership,
-    # so it must be true ONLY for a genuinely new record — never a collapse, or a
-    # revert would remove a bystander. Both paths share the exact-content
-    # validation and identity contract.
-    from daecore.memory.records.contracts import memory_id
-    from daecore.memory.records.schema import validate_memory_content
-
+    author = CorrectionAuthor(producer_id=memory_producer_id(agent_runtime), client=declared_client(agent_runtime),
+                              session=agent_session, model=model, workspace_id=mutation_workspace(ctx))
+    store = get_context().memory_store()
     try:
-        accepted_content = validate_memory_content(new_content)
-    except ValueError as exc:
-        return _failed(packet, 'invalid_content', str(exc))
-    prospective_id = memory_id(accepted_content)
-    if prospective_id in set(distinct):
-        return _failed(packet, 'identical_content', (
-            "new_content is identical to one of the merge targets. Change it "
-            "so the consolidated memory is distinct from every target."
-        ))
-    source = SimpleNamespace(id=prospective_id, content=accepted_content, incarnation_id='0' * 64)
-    refusal = _check_replacement(
-        packet, store, citations=citations, source=source,
-        reason_citations=reason_citations, reason=correction_reason,
-        retired=frozenset(distinct),
-    )
-    if refusal is not None:
-        return refusal
-    prospective_winner = store.get(prospective_id)
-    expected = reviewed_targets(store, distinct, memory_revisions,
-                                replacement_id=prospective_id, replacement_revision=replacement_revision)
-    try:
-        winner, winner_created = _prepare_replacement(
-            store, accepted_content, prospective_winner, targets, runtime=agent_runtime,
-            client=client, model=model, session=agent_session, workspace_id=mutation_workspace(ctx), now=now,
+        applied = apply_correction(
+            store, operation, [target['id'] for target in targets],
+            {target['id']: target['memory_revision'] for target in targets},
+            new_content=new_content, reason=correction_reason, replacement_revision=replacement_revision,
+            citations=citations, reason_citations=reason_citations, carry_citations=carry, author=author,
+            corpus_resolver_for=corpus_citation_resolver, judge_documents=judge_document_citations,
         )
-    except (MemoryWriteTimeError, CorrectionTargetChangedError) as exc:
-        return _failed_from(packet, exc)
-    except (MemoryRevisionError, *MEMORY_STORE_ACQUISITION_ERRORS):
-        raise
-    except (MemoryStoreWriteError, OSError, ValueError) as exc:
-        return _failed(packet, 'correction_failed', str(exc), refused=False)
-
-    try:
-        result = merge_records(
-            store,
-            distinct,
-            expected_revisions=expected,
-            reason=correction_reason,
-            winner=winner,
-            winner_created=winner_created,
-            activate_winner=True,
-            runtime=client,
-            session=agent_session,
-            model=model,
-            producer_id=memory_producer_id(agent_runtime),
-            workspace_id=mutation_workspace(ctx),
-            citations=citations,
-            reason_citations=reason_citations,
-            corpus_resolver=corpus_citation_resolver((*citations, *reason_citations)),
-            carry_citations=carry,
-            judge_documents=judge_document_citations,
-        )
+    except CorrectionRefused as refusal:
+        return _failed(packet, refusal.code, str(refusal), refused=refusal.refused)
     except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError) as exc:
         return _failed_from(packet, exc)
-    except MEMORY_STORE_ACQUISITION_ERRORS:
-        raise
-    except (CorrectionError, MemoryStoreWriteError, OSError) as e:
-        # The invocation transaction rolls the minted winner back with the rest, so a
-        # failed merge leaves nothing behind. The pre-mint guards above already reject
-        # the common refusals.
-        return _failed(packet, 'correction_failed', str(e), refused=False)
-
-    return _finish(packet, outcome='merged', correction_id=result['correction_id'],
-                   target_ids=list(result['target_ids']), memory_id=result['winner_id'],
-                   notes_left=result['notes_left'],
-                   memory_revisions=result['memory_revisions'],
-                   citations_revision=_citations_revision(store, result['winner_id']), carried=_carried(result))
+    winner = applied.winner_id
+    return _finish(packet, outcome=applied.outcome, correction_id=applied.result['correction_id'],
+                   target_ids=applied.target_ids, memory_id=winner, notes_left=applied.result['notes_left'],
+                   memory_revisions=applied.result['memory_revisions'],
+                   citations_revision=_citations_revision(store, winner), carried=_carried(applied.result))
 
 
 @mcp_tool_guard('revert_correction')

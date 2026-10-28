@@ -5,12 +5,11 @@ import errno
 import inspect
 from dataclasses import replace
 
-from daecore.memory.canonical.access_lock import StoreAccessBusyError
+from daecore.memory.canonical.access_lock import MEMORY_STORE_ACQUISITION_ERRORS
 from daecore.memory.canonical.errors import (
     CancellationRecoveryPending,
     MemoryRecoveryRequired,
     MemoryStoreLockError,
-    MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
 from daecore.memory.canonical.retry_outcomes import (
@@ -20,8 +19,6 @@ from daecore.memory.canonical.retry_outcomes import (
 )
 from daecore.memory.records.revisions import (
     MemoryRevisionError,
-    require_exact_revisions,
-    require_revision_token,
 )
 from daecore.server.attribution import (
     InvalidModelDeclaration,
@@ -36,12 +33,6 @@ from daecore.server.packets import PendingToolResult, envelope, exception_outcom
 from daecore.server.rendering import ReplyView
 from daecore.server.scoping import resolve_request_workspace
 
-# Each is raised only when acquiring the store fails, before this attempt writes:
-# the first two because another holder has it, the last because the lock itself
-# failed. Tool bodies defer them to this boundary, which rolls back the
-# invocation before describing the attempt as unapplied.
-MEMORY_STORE_ACQUISITION_ERRORS = (StoreAccessBusyError, MemoryStoreLockTimeout, MemoryStoreLockError)
-
 # Only compact committed facts enter the durable replay ledger. Body text and
 # general diagnostics do not. Bounded authoring notice codes are retained
 # separately so replay cannot describe a different writer. A new result field
@@ -54,54 +45,6 @@ _OUTCOME_FIELDS = frozenset({
     'memory_revision', 'memory_revisions',
     'adoption_event_id',
 })
-
-
-def reviewed_targets(store, target_ids, values, *, replacement_id=None, replacement_revision=None):
-    """Bind supplied observations before a compound mutation stages any writes.
-
-    Short input references resolve once; their tokens are never refreshed. A
-    replacement absent during preparation must still be absent at the first
-    write, so a concurrent save cannot become an unreviewed reused winner.
-    """
-    from collections.abc import Mapping
-
-    from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind
-    from daecore.memory.reference import resolve_record_reference
-
-    if not isinstance(values, Mapping):
-        return require_exact_revisions(target_ids, values)  # raises the public refusal
-    normalized = {}
-    for reference, token in values.items():
-        try:
-            record_id = resolve_record_reference(store, reference, expected={EvidenceKind.MEMORY, EvidenceKind.IMPORTED},
-                                                 operation='reviewed memory change')
-        except (EvidenceIdentityError, TypeError) as exc:
-            raise MemoryRevisionError('memory_revision_targets', 'A reviewed-state token names an invalid target.') from exc
-        if record_id in normalized:
-            raise MemoryRevisionError('memory_revision_targets', 'Provide each reviewed target exactly once.')
-        normalized[record_id] = token
-    expected = require_exact_revisions(target_ids, normalized)
-    absent = ()
-    if replacement_id is not None:
-        if store.get(replacement_id) is None:
-            if replacement_revision is not None:
-                raise MemoryRevisionError('memory_changed', 'The reviewed replacement is unavailable; inspect it again.')
-            absent = (replacement_id,)
-        else:
-            try:
-                expected[replacement_id] = require_revision_token(replacement_revision, field='replacement_revision')
-            except MemoryRevisionError as exc:
-                raise MemoryRevisionError(
-                    exc.code, f'Replacement {replacement_id} already exists. Inspect it and copy its memory_revision '
-                    'into replacement_revision before choosing to reuse it.',
-                ) from exc
-    elif replacement_revision is not None:
-        raise MemoryRevisionError('memory_revision_targets', 'A retirement has no replacement to review.')
-    invocation = current_invocation(store.backend)
-    if invocation is None:
-        raise RuntimeError('reviewed tool targets require the mutation transaction owner')
-    invocation.expect_revisions(expected, absent=absent)
-    return expected
 
 
 def mutation_workspace(ctx) -> str | None:

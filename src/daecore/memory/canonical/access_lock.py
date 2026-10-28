@@ -44,7 +44,11 @@ from daecore._exclusive_lock import (
     read_holder,
     record_holder,
 )
-from daecore.memory.canonical.errors import MemoryStoreLockError, MemoryWriteTimeError
+from daecore.memory.canonical.errors import (
+    MemoryStoreLockError,
+    MemoryStoreLockTimeout,
+    MemoryWriteTimeError,
+)
 
 ACCESS_LOCK_FILENAME = '.store-access.lock'
 DEFAULT_ACCESS_TIMEOUT_SECONDS = 5.0
@@ -70,6 +74,7 @@ class StoreAccessBusyError(LockHeldError):
         self.waited: str | None = None
         self.thread = False
 
+
     @classmethod
     def held(cls, waited: str, holder: LockHolder | None, *, thread: bool = False) -> StoreAccessBusyError:
         """The refusal after ``waited``, naming ``holder``, a thread of this process when ``thread``."""
@@ -88,6 +93,13 @@ class StoreAccessBusyError(LockHeldError):
             since = self.holder.since_utc if show is None else show(self.holder.since)
             return f'{self.waited}; another thread holds it for {self.holder.operation} since {since}'
         return f'{self.waited}; its last recorded holder is {self.holder.describe(show)}'
+
+
+# Each is raised only when acquiring the store fails, before an attempt writes:
+# the first two because another holder has it, the last because the lock itself
+# failed. A mutation defers them to its invocation's boundary, which rolls the
+# attempt back before describing it as unapplied.
+MEMORY_STORE_ACQUISITION_ERRORS = (StoreAccessBusyError, MemoryStoreLockTimeout, MemoryStoreLockError)
 
 
 def shown_message(error: BaseException, show) -> str:
@@ -252,6 +264,7 @@ def store_access(
 __all__ = [
     'ACCESS_LOCK_FILENAME',
     'DEFAULT_ACCESS_TIMEOUT_SECONDS',
+    'MEMORY_STORE_ACQUISITION_ERRORS',
     'StoreAccessBusyError',
     'shown_message',
     'store_access',

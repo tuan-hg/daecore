@@ -7,6 +7,7 @@ from typing import Annotated
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
+from daecore.memory.canonical.access_lock import MEMORY_STORE_ACQUISITION_ERRORS
 from daecore.memory.canonical.errors import MemoryRetiredError, MemoryWriteTimeError
 from daecore.memory.correction import CorrectionError
 from daecore.memory.records.revisions import MemoryRevisionError
@@ -20,7 +21,7 @@ from daecore.server.attribution import (
     memory_producer_id,
 )
 from daecore.server.lifecycle import get_context
-from daecore.server.mutations import MEMORY_STORE_ACQUISITION_ERRORS, mutation_workspace
+from daecore.server.mutations import mutation_workspace
 from daecore.server.packets import (
     CitationsPacket,
     PendingToolResult,
