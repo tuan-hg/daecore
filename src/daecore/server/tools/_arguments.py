@@ -162,7 +162,8 @@ _CITATIONS = (
     'between quoted words need not match. Without a target quote, `mem_` '
     'cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A '
     'records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a '
-    'link, never proof.'
+    'link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only '
+    'names, write its id in the text instead (a mention, never evidence).'
 )
 Citations = Annotated[list[Citation] | None, Field(description=_CITATIONS)]
 # A correction's list, where omitted and [] differ: omitting evidence keeps what still holds.

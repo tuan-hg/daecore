@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a correction no longer leaves its replacement citing what it
+  retires (2026-10-28).** When `correct_memory` reuses an existing memory whose
+  body or note already cites a target, it is refused as
+  `citation_target_unavailable` with that edge and the tool that removes it,
+  instead of committing a citation that reads `gone` at once. The citation
+  argument now says to cite only what the text rests on and to mention, not
+  cite, a memory it replaces or overturns.
+
 - **Changed: one tool corrects memory, and replies use memory terms
   (2026-10-28).** `supersede_memory` and `merge_memories` are replaced by
   `correct_memory`, whose `operation` is `replace`, `retire` or `merge`. Each

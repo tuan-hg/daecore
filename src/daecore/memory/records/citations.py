@@ -648,6 +648,23 @@ def refuse_retired_targets(entries: Sequence[dict[str, Any]], retired: frozenset
             )
 
 
+def refuse_held_retired_targets(record: Any, retired: frozenset[str]) -> None:
+    """Refuse a correction whose reused replacement already cites a record it retires.
+
+    A reused replacement keeps its body and note citations, so one naming a
+    retired target would read gone from the commit on while only restating the
+    lineage the correction records. The owner removes it first.
+    """
+    for owner, entry in record_citations(record):
+        if entry['target_id'] in retired:
+            tool = 'update_citations' if owner == 'body' else 'annotate_memory'
+            raise CitationError(
+                'citation_target_unavailable',
+                f"{record.id} already cites {entry['target_id']}, which this correction retires; "
+                f"remove citation {entry['edge_id']} with {tool}, then correct again",
+            )
+
+
 def validate_citations_event_metadata(raw: object, *, record_id: str) -> dict[str, Any]:
     """Enforce the closed delta shape of one ``citations_changed`` event.
 
@@ -949,6 +966,7 @@ __all__ = [
     'normalize_citation_inputs',
     'note_edge_identity',
     'quote_span',
+    'refuse_held_retired_targets',
     'refuse_retired_targets',
     'reason_edge_identity',
     'rebind_note_citation_entries',

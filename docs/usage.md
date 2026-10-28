@@ -99,6 +99,9 @@ Ids written in an owned memory body or active note are mentions: `mem_`, `imp_`,
 and inline code count; code blocks, comments and front matter do not. They
 resolve among visible targets when read, and ambiguous prefixes are refused.
 A mention is not a citation and does not follow a replacement automatically.
+Cite only what a claim rests on. To refer to a memory it replaces, overturns or
+only names, write the id as a mention: a citation to a retired memory reads
+`gone`, and the correction itself records the replacement.
 
 When recall flags `support`, check the source. Its repair details identify the
 edge and owner: body citations use `update_citations` and `citations_revision`;

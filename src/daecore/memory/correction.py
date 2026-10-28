@@ -57,6 +57,7 @@ from daecore.memory.records.citations import (
     correction_citation_inverse,
     rebind_citation_entry,
     rebind_note_citation_entries,
+    refuse_held_retired_targets,
     refuse_retired_targets,
 )
 from daecore.memory.records.contracts import (
@@ -582,6 +583,8 @@ def _apply_correction(
 
         # Every participant is read under the writer lock. Refuse before changing
         # any of them, then capture each target's preimage before field changes.
+        if fresh_winner is not None:
+            refuse_held_retired_targets(fresh_winner, frozenset(targets))
         snapshots = {target.id: retirement_snapshot(target) for target in resolved}
         disposition = WinnerDisposition.NONE
         before = None

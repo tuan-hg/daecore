@@ -195,8 +195,10 @@ instead of silently dropping support.
 
 Supply a citation list to choose the replacement's support explicitly, or `[]`
 to carry none. An existing memory reused as the replacement keeps its own
-citations and reserves their slots before any carry-over. Review support for
-the new claim even when the citations were carried successfully.
+citations and reserves their slots before any carry-over. If its body or a note
+already cites a record the correction retires, the correction is refused with
+that citation's edge, so it can be removed first. Review support for the new
+claim even when the citations were carried successfully.
 
 `merge` handles owned records that really are duplicates or fragments of the
 same fact. It records the combined statement and retires the named inputs

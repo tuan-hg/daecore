@@ -18,6 +18,7 @@ from daecore.memory.records.citations import (
     CitationInput,
     CitationRevertConflict,
     citations_revision_for,
+    record_citations,
     reduce_citations,
 )
 from daecore.memory.records.contracts import MemoryEventType
@@ -610,3 +611,37 @@ def test_a_correction_cannot_cite_the_record_it_retires(store) -> None:
         )
     assert store.get(target.id).is_current and not store.get(winner.id).is_current
     assert len(store.list_events()) == events_before and store.get(winner.id).citations == []
+
+
+@pytest.mark.parametrize(('owner', 'tool'), [('body', 'update_citations'), ('note', 'annotate_memory')])
+@pytest.mark.parametrize('merge', [False, True])
+def test_a_reused_replacement_that_already_cites_a_target_is_refused(store, owner, tool, merge) -> None:
+    """A reused replacement keeps its own citations, so one naming a target would read gone from the
+    commit on; the correction refuses with that edge and its owner's tool, and changes nothing."""
+    from daecore.memory.correction import annotate_record
+
+    target = _remember(store, 'the pool size is eight')
+    other = _remember(store, 'the pool size is nine')
+    if owner == 'body':
+        winner = _remember(store, 'the pool size is ten', citations=(CitationInput(target.id),))
+    else:
+        winner = _remember(store, 'the pool size is ten')
+        annotate_record(store, winner.id, content='Measured against the old value.',
+                        citations=(CitationInput(target.id),), now=NOW,
+                        expected_revisions=reviewed_revisions(store, winner.id))
+        winner = store.get(winner.id)
+    [(_, held)] = record_citations(winner)
+    named = [target.id, other.id] if merge else target.id
+    events_before = len(store.list_events())
+
+    correct = merge_records if merge else supersede_record
+    with pytest.raises(CitationError, match=f"already cites {target.id}.*{held['edge_id']} with {tool}") as refused:
+        correct(
+            store, named, reason='ten was measured', winner=winner, winner_created=False,
+            activate_winner=False, carry_citations=True, judge_documents=_judging('current', []),
+            now=NOW + timedelta(seconds=1),
+            expected_revisions=reviewed_revisions(store, named, winner=winner, winner_created=False),
+        )
+    assert refused.value.code == 'citation_target_unavailable'
+    assert store.get(target.id).is_current and store.get(other.id).is_current
+    assert len(store.list_events()) == events_before
