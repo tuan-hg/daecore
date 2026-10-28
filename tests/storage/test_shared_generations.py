@@ -90,7 +90,7 @@ def test_byte_bounded_withdrawal_acknowledges_only_the_settled_keys(generation):
             verify_payloads(metadata)  # Raises if any surviving payload is missing or corrupt.
 
 
-def test_rebound_descriptor_validation_keeps_the_collection_deadline(generation):
+def test_rebound_descriptor_validation_keeps_the_collection_deadline(generation, monkeypatch):
     from daecore.storage.database import open_encrypted_db
     from daecore.storage.index.shared_objects import path_locator
 
@@ -108,12 +108,22 @@ def test_rebound_descriptor_validation_keeps_the_collection_deadline(generation)
                          (path_locator(new_path, path.parent), new.identity, replacement))
             conn.commit()
         with new.root(replacement, exclusive=True):
-            started = time.monotonic()
-            result = collect_roots(old, KEY, limit=1, deadline=started + .1)
-            assert time.monotonic() - started < .5
+            # Exercise the real contended lease while advancing only its wait
+            # clock. Slow catalog I/O must not consume the test's whole budget
+            # before it reaches the rebound descriptor being checked.
+            clock = [0.0]
+
+            def wait(seconds):
+                clock[0] += seconds
+
+            with monkeypatch.context() as timing:
+                timing.setattr(time, 'monotonic', lambda: clock[0])
+                timing.setattr(time, 'sleep', wait)
+                result = collect_roots(old, KEY, limit=1, deadline=.1)
+            assert .1 <= clock[0] < .5
             assert result.deferred and not result.failures and result.retired == 0
         # A later pass can verify the replacement and retire the old root.
-        result = collect_roots(old, KEY, limit=1, deadline=time.monotonic() + 1)
+        result = collect_roots(old, KEY, limit=1)
         assert result.retired == 1 and not result.failures
     with closing(connections.open_db_readonly(path, encryption_key=KEY, allow_wal=True)) as conn:
         verify_payloads(conn)

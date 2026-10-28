@@ -393,6 +393,7 @@ CI_MARKED_MODULES = frozenset({
     'test_encrypted_schema.py',
     'test_entry_capture.py',
     'test_entry_containment.py',
+    'test_environment.py',
     'test_gen_env_vars_doc.py',
     'test_gen_mcp_doc.py',
     'test_gen_settings_doc.py',
