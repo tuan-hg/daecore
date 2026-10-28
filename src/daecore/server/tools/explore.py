@@ -77,39 +77,60 @@ def explore_link(
     ))] = None,
     ctx: Context | None = None,
 ) -> ExplorePacket:
-    """Follow the links around one known item to discover further evidence.
+    """Walk the links around one known memory, passage or file to find related
+    evidence: what it cites, what cites it, and other memories citing the same
+    source, up to three hops, without ranking, a model or any write.
 
     Use when recall's `support` flag says cited evidence changed, when one
-    returned memory or passage needs its evidence trail, or when the memories
-    relying on a file or section matter. Start from one item; explore another
-    with a separate call only when it matters, never every recall result.
-    Not a search: nothing is ranked, no model runs, nothing is written, and a
-    link is only what an agent or a document wrote, never proof. `inspect`
-    reads one item in full; `inspect(id, links=true)` lists its citations and
-    written links, including unresolved ones a walk does not follow.
+    returned item needs its evidence trail, or when the memories relying on a
+    file or section matter, for example before changing it. Start from one
+    item; explore another with a separate call only when it matters, never
+    every recall result. Not a search. `inspect` reads one item in full, and
+    inspect(id, links=true) lists its citations and written links, including
+    unresolved ones a walk does not follow.
 
-    The default walks one hop both ways over deliberate links: citations,
-    explicit links, and from a memory the other memories citing the same
-    passage or section (labeled `shared`). Stale citations, mentions, and
-    links that do not resolve or await the index are counted in `skipped`,
-    not followed, as is an item too large for a page (`oversized`). What you
-    may not see is neither followed nor counted.
+    Arguments: `root` (required): one id a read tool returned (`mem_`, `imp_`,
+    `corp_` or `doc_`; the short form or a unique prefix of at least 8
+    characters after the underscore), or an indexed workspace-relative file
+    path, optionally `path#heading`. `direction` (default `both`): `outgoing`,
+    `incoming` or `both`. `depth` (default 1): hops from the root, 1 to 3.
+    `mentions` (default false): also follow file paths written in inline code
+    and section references. `history` (default false): also reach retired
+    memories and archived documents, and follow replacement links
+    (`replaced_by`). `structure` (default false): also follow child headings,
+    the enclosing heading or file, and adjacent headings. `workspaces`
+    (default `current`): whose documents count: `current`, `all` or a list of
+    enabled workspace names. `cursor` (default none): the previous page's
+    cursor, with every other argument unchanged.
 
-    Each item appears once, on one shortest path: a short `id`, `kind`,
-    `depth`, exact `content` (`shortened` when cut), `via` (the ids from
-    the root) and `links` (the hop that reached it): a discovery path, not
-    every relationship among the items. A file shows its `file` path; a
-    `corp_` item keeps its exact passage id and text, even when passages share
-    a heading. A citation carries its `status` (`current`,
-    `modified` or `stale`, against the indexed source or a memory's current
-    revision) and `moved_to` when its file probably moved.
-    Memory nodes also retain correction, citation-support and origin cues.
+    Reading the reply: by default the walk follows deliberate links one hop
+    both ways: citations, explicit links, and from a memory the other memories
+    citing the same passage or section (`shared`). Each item appears once, on
+    one shortest path, with a short `id`, `kind`, `depth`, exact `content`
+    (`shortened` when cut), `via` (the ids from the root) and `links` (the hop
+    that reached it). A citation carries its `status` (`current`, `modified` or
+    `stale`) and `moved_to` when its file probably moved. Stale citations,
+    mentions, links that do not resolve or await the index, and items too
+    large for a page (`oversized`) are counted in `skipped`, not followed; what
+    you may not see is neither followed nor counted. A page holds at most 20
+    items; `status` is `partial` with a `cursor`, `complete`, or
+    `limit_reached` when the walk's allowance ran out. `links_changed` means
+    links changed during the walk. A link is what an agent or a document
+    wrote, never proof.
 
-    A page holds at most 20 items. `status` is `partial` with a `cursor`,
-    `complete` when the depth is exhausted, or `limit_reached` when the walk's
-    allowance ran out, never reported complete. `links_changed` means links
-    you can see changed during the walk. A refusal carries a `code`, whether
-    a retry may help, and for a root or cursor an `action` saying what to do.
+    Effective use: to find what relies on a file before editing it, use its
+    path as `root` with direction `incoming`; to trace a memory's evidence,
+    its id with `outgoing` and depth 2; to follow a decision through its
+    replacements, add history=true.
+
+    Refusals: a retired or archived root: repeat with history=true. An
+    ambiguous root (`ambiguous_root`): name the file through one workspace or
+    give a longer id. A root too large (`root_too_large`): start from a
+    narrower heading, or explore without structure. An unknown root: start
+    from an id a read tool returned or an indexed file path. A cursor that no
+    longer fits (`cursor_stale`, `invalid_cursor`, `walk_expired`,
+    `path_changed`): call again without it. `index_busy` is `retryable`: retry
+    shortly.
     """
     from daecore.server.reads.link_walks import WalkRequest, WalkRestart, WalkRootError
     from daecore.server.reads.links import LinkReadError, explore_page, reader_access

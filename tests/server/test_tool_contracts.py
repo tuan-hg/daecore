@@ -1,15 +1,17 @@
 """Published tool contracts stay within the selected host-size budgets.
 
-Hosts cut what they show a model. Claude Code cuts every MCP tool
-description at 2,048 characters by default (changelog 2.1.280, which added
-`CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH` to change that cap). Codex keeps
-descriptions whole but compacts an input schema whose normalized JSON exceeds
-5,000 bytes, first by removing every argument description
-(`codex-rs/tools/src/json_schema/compaction.rs`, checked 2026-09-26). Past
-either limit the model may lose part of the contract without any error.
-We conservatively count the complete published schema, including fields a
-host might remove. These are size checks, not proof of what an installed
-host displays.
+Hosts cut what they show a model. Claude Code 2.1.296 shows 4,096
+characters of each MCP tool description up front and 16,384 once its tool
+search loads the tool; Cursor shortens long descriptions in its listings
+(checked 2026-10-28). Each description is a standalone call contract of at
+most 4,000 characters. Codex keeps descriptions whole but compacts an input
+schema whose normalized JSON exceeds 5,000 bytes, first by removing every
+argument description (`codex-rs/tools/src/json_schema/compaction.rs`,
+checked 2026-09-26). Past either limit the model may lose part of the
+contract without any error. We conservatively count the complete published
+schema, including fields a host might remove, on the larger profile with
+the optional classifier installed. These are size checks, not proof of what
+an installed host displays.
 
 No host sends MCP tools to its model in strict tool mode (checked 2026-10-28:
 Codex and VS Code Copilot send `strict: false`, Claude Code sets it only for
@@ -30,7 +32,7 @@ from daecore.server.tool_inventory import KEEP_NULL, PUBLIC_MCP_TOOL_NAMES
 from daecore.server.tools._arguments import Workspaces
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
-CLAUDE_CODE_DESCRIPTION_CHARS = 2_048
+DESCRIPTION_CHARS = 4_000
 CODEX_SCHEMA_BYTES = 5_000
 
 
@@ -44,7 +46,7 @@ def _served_tools():
 def test_every_description_is_within_budget_and_unindented():
     for tool in _served_tools():
         description = tool.description
-        assert len(description) <= CLAUDE_CODE_DESCRIPTION_CHARS, (tool.name, len(description))
+        assert len(description) <= DESCRIPTION_CHARS, (tool.name, len(description))
         assert description == description.strip() and '\n    ' not in description, tool.name
 
 

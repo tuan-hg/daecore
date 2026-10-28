@@ -228,7 +228,7 @@ context while preserving the earlier decisions. Revert remains the separate
 operation for canceling an accident. If a revert was itself mistaken, make a
 new correction; there is no undo-of-undo operation.
 
-Reactivating A requires explicitly superseding or merging its still-current
+Reactivating A requires a correction that targets its still-current
 replacement. The engine will not silently withdraw B when an unrelated C is
 replaced with A. If no current replacement remains, deliberate `remember.readopt`
 records a new adoption instead. It preserves A's dated notes and citations,

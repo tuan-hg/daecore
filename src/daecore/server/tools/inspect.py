@@ -87,43 +87,64 @@ def inspect(
     ))] = 'current',
     ctx: Context | None = None,
 ) -> InspectionPacket:
-    """Read exact evidence and state by id.
+    """Read one item exactly by id: a memory's whole body, history, notes,
+    citations and edit tokens, a document passage, or an indexed file or
+    heading page by page. With links=true it lists the item's connections.
 
-    A retained memory returns its full body even when superseded; no include
-    or cursor needed. It shows origin, dates, labels, citations and active notes.
-    Copy `memory_revision` into edits; notes also use
-    `annotation_event_id` and `annotation_revision`, citations use
-    `citations_revision`. Owned memory adds tier and lifecycle.
-    `current` describes retained state, not truth.
-    `correction` separates immediate `replaced_by` from resolved `current_id`;
-    reasons and dates identify events. `support` names known citation
-    problems and their repair route, or says the lookup was unavailable.
+    Use when a returned id needs its exact record, a cut excerpt whole, its
+    correction history, provenance or notes, or the tokens for an edit. Not a
+    search: find ids with `recall`, `browse` or `recent_context`, and follow
+    connections further with `explore_link`.
 
-    Correction/source context may appear automatically when it fits.
-    `more` lists omitted sections. include=["bodies"] expands related records,
-    also directly inspectable by id. These page
-    up to 32 whole bodies toward 24,000 bytes including the cursor;
-    an oversized body comes alone. Additions may require a restart.
-    Events, lineage and bodies share one cursor; keep include unchanged
-    until it is absent. Lineage pages include merge branches; changed relationships
-    refuse the cursor. Imported history is source-owned.
+    Arguments: `id` (required): a `mem_`, `imp_`, `corp_` or `doc_` id a read
+    tool returned; the short form or a unique prefix of at least 8 characters
+    after the underscore works. `memory_revision` (default none): require the
+    exact state an earlier read returned; a changed memory refuses instead of
+    showing another state. `include` (default []): extra sections. For memory:
+    events, delivered_queries, scores, lineage, lifecycle_details, hashes,
+    bodies and provenance; for a passage: context, hashes, occurrence and scores;
+    none for a `doc_` or with links=true. `cursor` (default none): the
+    previous reply's cursor (`links.cursor` with links=true), with `id` and
+    `include` unchanged. `links` (default false): list connections instead of
+    evidence, up to 32 per page with each citation's status. `history`
+    (default false): with links only, include retired memories and archived
+    sources. `workspaces` (default `current`): with links only, whose
+    documents count: `current`, `all` or a list of workspace names.
 
-    A `corp_` shows its indexed text and source dates. A `doc_` pages the indexed
-    file or heading subtree within 24,000 bytes: concatenate content in
-    offset_chars order; original_chars is the full length and shortened marks a
-    fragment. Changed text refuses the cursor. Records files have no document
-    text: inspect their passages instead.
+    Reading the reply: a retained memory returns its whole body even when
+    retired, with origin, dates, labels, citations, active notes and, for
+    owned memory, tier and lifecycle. Copy `memory_revision` into edits; notes
+    also need `annotation_event_id` and `annotation_revision`, and citations
+    `citations_revision`. `current` describes retained state, not truth.
+    `correction` separates the immediate `replaced_by` from the resolved
+    `current_id`, and its events carry each correction's id and reason.
+    `support` names known citation problems and their repair route, or says
+    the lookup was unavailable. `more` lists sections not requested. A `corp_`
+    shows its indexed text and source dates. A `doc_` pages the indexed file
+    or heading within 24,000 bytes: join `content` in `offset_chars` order;
+    `original_chars` is the full length. Archived sources say `archived: true`.
 
-    Sources are snapshots; check live files when currency matters.
-    Archived sources say archived: true. Dates, hashes and labels establish
-    neither currency nor truth; unknown facts stay absent or null.
+    Effective use: for how a decision changed, request include=["lineage"]
+    (reasons, dates and merge branches), then ["bodies"] for earlier wording;
+    for who wrote it and where it came from, ["provenance", "events"]. Follow
+    `cursor` until none is returned, keeping `include` unchanged: events,
+    lineage and bodies share one cursor, and bodies page up to 32 whole
+    records toward 24,000 bytes.
 
-    With links: true, instead page through up to 32 connections with citation
-    status and unavailable-target reasons; citations name their body or note
-    owner. history=true admits retired roots and archived sources for this view.
-    explore_link follows the connections.
-    Missing or removed ids refuse; similar content is never substituted.
-    No lifecycle credit or model.
+    Refusals: a malformed or wrong-kind id (`invalid_id`): copy the id exactly
+    from a read reply. Nothing you can read has the id (`not_found`): check it,
+    and the workspaces it came from, against the reply that returned it, and
+    if that reply is old, recall again. Nothing current has it (`stale_id`):
+    the memory may have been erased or its source changed, so recall again for
+    a current id. An ambiguous prefix (`ambiguous_id`): give more characters.
+    A repeated section or one from the other lane (`invalid_request`): fix
+    `include`. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
+    start again without it. A records file (`document_text_unavailable`):
+    inspect its passages instead. Similar content is never substituted.
+
+    Sources are snapshots: check live files when currency matters. Dates,
+    hashes and labels establish neither currency nor truth. Read-only: no
+    lifecycle credit and no model runs.
     """
 
     from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError

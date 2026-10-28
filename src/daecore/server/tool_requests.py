@@ -238,8 +238,8 @@ def _served_schema(schema: dict) -> dict:
 def harden_registered_tool_arguments(fastmcp: Any) -> ToolArguments:
     """Make every registered MCPServer argument model reject unknown fields,
     and serve each description without its source indentation: hosts cut
-    long descriptions (Claude Code at 2,048 characters by default), and
-    leading spaces would spend that allowance on nothing."""
+    long descriptions (Claude Code 2.1.296 shows 4,096 characters up front),
+    and leading spaces would spend that allowance on nothing."""
     manager = getattr(fastmcp, '_tool_manager', None)
     if manager is None:
         raise RuntimeError('MCPServer tool registry is unavailable')

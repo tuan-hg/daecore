@@ -20,12 +20,12 @@ from typing import Any, Protocol
 from daecore.agent_use.features import INSTALLED_FEATURES, AgentFeatures
 
 # The compact summary shares the MCP instruction block with the constitution
-# identity and procedure. Claude Code was measured cutting that block at about
-# 2,000 characters, so the summary carries only what changes behaviour: each
-# callable family's trigger and its tool names. Avoid-when guidance, the
-# non-callable families, and the full constitution live on the resource.
-# This budget plus the block's fixed prefix must fit the block's own bound
-# (`daecore.server.MCP_INSTRUCTIONS_MAX_BYTES`); a test pins the sum.
+# identity and procedure and the common routes. The summary carries only what
+# changes behaviour: each callable family's trigger and its tool names.
+# Avoid-when guidance, the non-callable families, and the full constitution
+# live on the resource. This budget, the block's fixed prefix and the routes
+# must fit the block's own bound (`daecore.server.MCP_INSTRUCTIONS_MAX_BYTES`);
+# a test pins the sum.
 MAX_COMPACT_SUMMARY_BYTES = 975
 MAX_CAPABILITY_RESOURCE_BYTES = 32_768
 CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION = 2
@@ -637,6 +637,37 @@ def render_compact_capability_summary(snapshot: AdoptionSnapshot) -> str:
     return rendered
 
 
+# Call sequences for frequent memory jobs, rendered after the capability map.
+# They only speed an agent up: hosts may cut or skip the instruction block, so
+# every step here is also taught by the description of the tool it names.
+COMMON_ROUTES = (
+    "Prior decisions, reasons or lessons: `recall` one question; `inspect` any `shortened` item before "
+    "relying on it.",
+    "Every match for words, an author or dates: `browse` with `filters` (`contains`, `created_by`, "
+    '`recorded_from`), include ["totals"], following `cursor` until none returns.',
+    'How a decision changed: `browse` order "oldest_first" with filters {"contains": "...", "state": '
+    '"all"}, or `inspect` a corrected memory with include ["lineage"], then ["bodies"].',
+    "Exact counts: `fetch_stats` with the same filters, grouped by up to two dimensions.",
+    "What changed since the last session: `recent_context`, then `inspect` what matters.",
+    'Where one item came from: `inspect` with include ["provenance", "events"]; what relies on a file: '
+    '`explore_link` from its path with direction "incoming".',
+    "A settled fact to keep: `recall` first, then `remember` one fact with citations and compare its "
+    "`related_memories`.",
+    "A wrong, stale or duplicated memory: `correct_memory` (`replace`, `retire` or `merge`) with each "
+    "target's `memory_revision` as recall returned it; right but incomplete: `annotate_memory`; changed "
+    "evidence: `update_citations`; an accidental correction: `revert_correction` with its `corr_` id.",
+    "A `support` flag: check the source, then apply its repair block, or correct the claim if it is wrong.",
+    "Empty, slow or refused retrieval, or an unconfirmed write: `health`.",
+)
+
+
+def render_common_routes() -> str:
+    """The instruction block's routes; each tool's own description stays its full contract."""
+    lines = ["COMMON ROUTES (each tool's own description is its full contract):"]
+    lines.extend(f"- {route}" for route in COMMON_ROUTES)
+    return "\n".join(lines) + "\n"
+
+
 def _sentence(value: str) -> str:
     return value if value.endswith((".", "?", "!")) else value + "."
 
@@ -650,8 +681,10 @@ __all__ = [
     "AgentSurface",
     "CAPABILITY_CATALOG_DIGEST_SCHEMA_VERSION",
     "CAPABILITY_RESOURCE_SCHEMA_VERSION",
+    "COMMON_ROUTES",
     "MAX_CAPABILITY_RESOURCE_BYTES",
     "MAX_COMPACT_SUMMARY_BYTES",
     "build_adoption_snapshot",
+    "render_common_routes",
     "render_compact_capability_summary",
 ]

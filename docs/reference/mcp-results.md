@@ -109,14 +109,15 @@ reviewed changed.
 
 ## Distinguish a new decision from undo
 
-A real A → B → A decision uses a new supersede or merge with a new reason and
-date. Exact A wording reuses its content ID and retained notes/citations, without
-pretending they were freshly verified. Include the still-current replacement
-among the correction's targets. If no current replacement remains, inspect the
+A real A → B → A decision uses a new `correct_memory` correction (`replace` or
+`merge`) with a new reason and date. Exact A wording reuses its content ID and
+retained notes/citations, without pretending they were freshly verified. Include
+the still-current replacement among the correction's targets. If no current
+replacement remains, inspect the
 withdrawal and use exact `remember` wording with explicit `readopt`, its
 `retirement_revision` and a new reason. Ordinary duplicate saves cannot revive it.
 
-`revert_correction` only cancels an accidental supersede or merge. It takes the
+`revert_correction` only cancels an accidental correction. It takes the
 correction ID, not a memory ID or explanation. It refuses if deleting the newly
 created replacement would break saved links/citations or discard later authored
 work, or if required dependency checks cannot finish. Merely reading the

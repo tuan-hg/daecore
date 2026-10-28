@@ -138,9 +138,9 @@ def render_constitution() -> str:
 def render_procedure_summary() -> str:
     """The procedural sentences on one line, for size-bounded surfaces.
 
-    Hosts cut long MCP instruction text (Claude Code was measured cutting at
-    roughly 2,000 characters), so the instruction block carries the same
-    procedure the installed body carries instead of a paraphrase.
+    Hosts cut or skip MCP instruction text (Claude Code 2.1.296 shows 4,096
+    characters up front), so the instruction block carries the same procedure
+    the installed body carries instead of a paraphrase.
     """
     return ' '.join((*PROCEDURE_SENTENCES, PROCEDURE_EXCLUSIONS))
 

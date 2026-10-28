@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+from daecore.agent_use.capabilities import render_common_routes
+
 
 def test_server_instructions_carry_identity_procedure_and_capability_map() -> None:
     """The instruction block is what a size-cutting host actually shows the
@@ -31,19 +33,20 @@ def test_server_instructions_carry_identity_procedure_and_capability_map() -> No
     for sentence in PROCEDURE_SENTENCES:
         assert sentence in instructions
     assert render_compact_capability_summary(snapshot) in instructions
+    assert render_common_routes() in instructions
     assert "Daecore keeps memory and continuity" in instructions
     assert "hosts and models are temporary" in instructions
     # Priority order inside the window a cutting host leaves: identity, then
-    # the procedure, then the capability map.
+    # the procedure, then the capability map, then the routes.
     assert instructions.index(constitution_identity()) < instructions.index(
         render_procedure_summary()
-    ) < instructions.index("DAECORE CAPABILITY MAP")
+    ) < instructions.index("DAECORE CAPABILITY MAP") < instructions.index("COMMON ROUTES")
     assert len(instructions.encode("utf-8")) <= MCP_INSTRUCTIONS_MAX_BYTES
 
 
 def test_instruction_budget_leaves_room_for_the_full_summary_budget() -> None:
-    """The two budgets are one contract: the fixed prefix plus the largest
-    summary the renderer accepts must still fit the block."""
+    """The budgets are one contract: the fixed prefix, the largest summary the
+    renderer accepts and the routes must still fit the block."""
     from daecore.agent_use.capabilities import MAX_COMPACT_SUMMARY_BYTES
     from daecore.server.application import (
         MCP_INSTRUCTIONS_MAX_BYTES,
@@ -54,9 +57,47 @@ def test_instruction_budget_leaves_room_for_the_full_summary_budget() -> None:
 
     prefix = mcp.instructions.split("DAECORE CAPABILITY MAP")[0]
     assert (
-        len(prefix.encode("utf-8")) + MAX_COMPACT_SUMMARY_BYTES
+        len(prefix.encode("utf-8")) + MAX_COMPACT_SUMMARY_BYTES + 1
+        + len(render_common_routes().encode("utf-8"))
         <= MCP_INSTRUCTIONS_MAX_BYTES
     )
+
+
+def _schema_words(schema) -> set[str]:
+    """Every property name and string value a JSON schema declares, at any depth."""
+    if isinstance(schema, list):
+        return set().union(*map(_schema_words, schema))
+    if not isinstance(schema, dict):
+        return set()
+    words = set(schema.get("properties", {}))
+    words |= {value for value in schema.get("enum", ()) if isinstance(value, str)}
+    if isinstance(schema.get("const"), str):
+        words.add(schema["const"])
+    return words.union(*map(_schema_words, schema.values()))
+
+
+def test_every_route_names_only_what_the_served_contracts_define() -> None:
+    """Routes are an accelerator, so every tool, argument, value and reply field
+    they name must exist without the optional classifier, and every tool has a route."""
+    import asyncio
+    import re
+
+    from daecore.agent_use.capabilities import COMMON_ROUTES
+    from daecore.server.application import AgentFeatures, create_application
+    from daecore.server.result_catalog import result_catalog
+    from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES
+
+    features = AgentFeatures(classifier_installed=False)
+    application = create_application(features)
+    functions = {tool.name: tool.fn for tool in application._tool_manager.list_tools()}
+    replies = result_catalog(functions, features, include_schemas=True)["tools"]
+    defined = set(PUBLIC_MCP_TOOL_NAMES) | {"mem_", "imp_", "corp_", "doc_", "corr_", "edge_"}
+    defined |= _schema_words([tool.input_schema for tool in asyncio.run(application.list_tools())])
+    defined |= _schema_words([entry["schema"] for entry in replies.values()])
+
+    named = {word for route in COMMON_ROUTES for word in re.findall(r"`([^`]+)`", route)}
+    assert named - defined == set()
+    assert set(PUBLIC_MCP_TOOL_NAMES) <= named
 
 
 def test_oversized_summary_degrades_to_the_resource_pointer() -> None:
@@ -74,7 +115,7 @@ def test_oversized_summary_degrades_to_the_resource_pointer() -> None:
     child = subprocess.run([sys.executable, '-c', '''
 import json
 from daecore.agent_use import capabilities
-capabilities.render_compact_capability_summary = lambda snapshot: 'x' * 1500
+capabilities.render_compact_capability_summary = lambda snapshot: 'x' * 4000
 from daecore.server.application import AgentFeatures, create_application
 mcp = create_application(AgentFeatures(classifier_installed=True))
 print(json.dumps(mcp.instructions))

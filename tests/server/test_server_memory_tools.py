@@ -65,9 +65,9 @@ class RecallSurfaceTests(unittest.TestCase):
     def _constitution_text(self, server) -> str:
         """The full constitution as the on-demand resource serves it.
 
-        The instruction block is size-bounded because hosts cut it at about
-        2,000 characters, so a host without persistent instructions reads the
-        cross-capability rules here.
+        The instruction block is size-bounded because hosts cut or skip it, so
+        a host without persistent instructions reads the cross-capability
+        rules here.
         """
         import json
         constitution = json.loads(server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True)))['constitution']
@@ -76,10 +76,12 @@ class RecallSurfaceTests(unittest.TestCase):
     def test_instructions_route_by_operation_not_by_source(self):
         server, _ = configured_server(_BASIC_TOML)
         text = server.mcp.instructions
+        # The map names each tool once, under its family; the routes after it name tools by job.
+        capability_map = text.split('COMMON ROUTES')[0]
         for tool_name in (
             'recall', 'browse', 'recent_context', 'inspect',
         ):
-            self.assertEqual(text.count(f'`{tool_name}`'), 1)
+            self.assertEqual(capability_map.count(f'`{tool_name}`'), 1)
         self.assertIn("each tool's contract governs", text)
         constitution = self._constitution_text(server)
         self.assertIn(
@@ -122,7 +124,8 @@ class RecallSurfaceTests(unittest.TestCase):
         flat = ' '.join(server.mcp.instructions.lower().split())
         self.assertIn('durable memory stewardship', flat)
         self.assertIn('knowledge settled or the user asked to keep it', flat)
-        self.assertEqual(server.mcp.instructions.count('`remember`'), 1)
+        # Recall checks what is already kept; the save itself is remember's.
+        self.assertIn('a settled fact to keep: `recall` first, then `remember` one fact', flat)
         # The write brake lives in the installed body.
         body = ' '.join(CONSTITUTION_BODY.lower().split())
         self.assertIn(
@@ -134,7 +137,7 @@ class RecallSurfaceTests(unittest.TestCase):
         server, _ = configured_server(_BASIC_TOML)
         remember_doc = ' '.join((server_tools_memory.remember.__doc__ or '').lower().split())
 
-        self.assertIn('save information worth retaining for future conversations', remember_doc)
+        self.assertIn('save one durable fact, decision, preference, plan or verified finding', remember_doc)
         self.assertIn('free-form prose is sufficient', remember_doc)
         # Hosts learn that recall changes nothing from its read-only annotation.
         (recall,) = [tool for tool in asyncio.run(server.mcp.list_tools()) if tool.name == 'recall']

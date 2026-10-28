@@ -61,39 +61,56 @@ def remember(
     ))] = None,
     ctx: Context | None = None,
 ) -> RememberPacket:
-    """Save information worth retaining for future conversations: user facts,
-    preferences, events, plans, decisions and verified findings. State who it
-    concerns, when it applies, why, and its source. Distinguish reports from verification.
+    """Save one durable fact, decision, preference, plan or verified finding as
+    memory for future sessions, with citations to its sources. Returns the
+    memory's id and edit tokens, and related memories to compare.
 
-    Save in the same turn when a point settles, the user asks, or another
-    session must continue. Unsettled proposals stay in the conversation.
-    Skip transient progress, guesses and information already retained.
-    Free-form prose is sufficient. One fact or decision per call: a bundle can only be corrected
-    whole. A handoff keeps continuing state, open decisions and next steps.
+    Use in the same turn when a point settles, the user asks you to keep
+    something, or another session must continue the work. Recall first, so
+    you do not save what is already retained. Skip transient progress, guesses
+    and unsettled proposals. Not for changing what is saved: a wrong or
+    duplicated claim takes `correct_memory`, added context on a claim that
+    still holds `annotate_memory`, and changed evidence `update_citations`.
 
-    Correct existing memory with annotate_memory for added context,
-    correct_memory to replace or retire a wrong claim or merge true duplicates.
-    An exact current repeat reaffirms it. An exact retired repeat refuses
-    with retirement details and, when eligible, retirement_revision. Review them
-    before supplying readopt and a new reason. A current replacement must be
-    superseded or merged explicitly. Readoption records a new adoption;
-    revert_correction only cancels an accidental correction.
+    Arguments: `content` (required): at most 200 KiB of prose, leading with
+    the claim, then who it concerns, why, and any condition that limits it.
+    Free-form prose is sufficient. Include event or applicability dates,
+    including future plans; Daecore records the write time. Distinguish what
+    was reported from what was verified. One fact or decision per call: a
+    bundle can only be corrected whole. A handoff keeps continuing state, open
+    decisions and next steps. `model` (required): the model making the change,
+    as your request, session or instructions name it, or null when nothing
+    names it; never a guess. `citations` (default none): up to 32 objects, each
+    a `target_id` a read tool returned (`mem_`, `imp_`, `corp_` or `doc_`), an
+    optional `source_quote` occurring exactly once in `content`, and an
+    optional `target_quote` from the source. `readopt` (default none): only to
+    make exact retired wording current again, with its `retirement_revision`
+    and a new `correction_reason`.
 
-    Recall preserves selected passages and marks any cut. Cite supporting files,
-    headings, passages or memories so later changes
-    can surface. Daecore classifies saved text and manages lifecycle; no type
-    tags or calls made just to earn credit are needed.
+    Effective use: cite the files, headings, passages or memories the claim
+    rests on, so later changes to them surface as support flags. Compare the
+    reply's `related_memories` and any `near_duplicate` notice: if one states
+    the same fact, merge them with `correct_memory`; neither establishes
+    duplication by itself. Daecore classifies saved text and manages
+    lifecycle; no type tags or calls made just to earn credit are needed.
 
-    Returns outcome created, reaffirmed or readopted, short id,
-    memory_revision and citations_revision. Readoption adds adoption_event_id:
-    an audit handle, not an undo target. outgoing_links lists up to five citations
-    and written links, with more and an inspection route; mentions are not
-    evidence. New memories list up to three related_memories, with their
-    similarity, for comparison; a near_duplicate notice flags a nearly
-    identical one without merging. Neither establishes duplication.
-    Notices report attention needed. An identical retry within an hour
-    replays the commit (retry.replayed) with current link visibility.
-    Errors say whether to retry or what to fix.
+    Reading the reply: `outcome` is `created`, `reaffirmed` (an exact current
+    repeat) or `readopted`, with the short `id`, `memory_revision` and
+    `citations_revision` that later edits take. Readoption adds
+    `adoption_event_id`: an audit handle, not an undo target. `outgoing_links`
+    lists up to five citations and written links; mentions are not evidence.
+    New memories list up to three `related_memories` with their similarity.
+    Recall preserves selected passages and marks any cut. An identical retry
+    within an hour replays the committed result (`retry.replayed`).
+
+    Refusals: exact retired wording (`memory_retired`): review the retirement
+    details it returns, then pass `readopt` with its `retirement_revision` and
+    a new reason, or save different wording. A current replacement exists
+    (`current_replacement_required`): correct that memory with
+    `correct_memory` instead. A quote missing from its text or repeated in it
+    (`quote_not_found`, `ambiguous_quote`), or a citation target that is
+    unavailable: fix or drop that citation. `invalid_model`: pass the model as
+    named, or null. Errors say whether a retry can help.
     """
 
     from daecore.memory.action_preflight import (
@@ -258,33 +275,48 @@ def update_citations(
     ))] = None,
     ctx: Context | None = None,
 ) -> CitationsPacket:
-    """Add, remove or renew selected citations on one current owned memory.
+    """Add, remove or renew citations on one current owned memory without
+    changing its text: attach newly found evidence, drop a citation that
+    should no longer count, or repair one whose source changed or moved.
 
-    Use when a memory's body is still right but the evidence behind it
-    changed: a source was found or corrected, or should no longer be cited.
-    Supply both the parent's reviewed `memory_revision` and its
-    `citations_revision`. It edits links only; the body, creator, classification, lifecycle and
-    notes stay as they were. Change the text with `correct_memory`; edit
-    a note's citations with `annotate_memory`. Imported and source evidence
-    cannot be edited here.
+    Use when a memory's claim still holds but the evidence behind it changed,
+    including after a `support` flag from recall, browse, inspect or health.
+    Not for wrong text (`correct_memory`), a note's citations
+    (`annotate_memory` edits a note with its citations), or imported and
+    document evidence, which changes at its source. It edits links only; the
+    body, creator, classification, lifecycle and notes stay as they were.
 
-    `add` and `remove` are lists. Omitted or [] changes nothing on that
-    side; an empty request is refused. Citations you do not mention stay.
-    To replace evidence, remove its old `edge_` id and add the replacement
-    together: all changes succeed or none do. At most 32 changes per call
-    and 32 active citations; never add and remove the same citation at once.
-    Adding an existing citation renews its recorded support. Verify the
-    evidence first; corpus targets use indexed snapshots, not a live source
-    check. Renewal cannot prove the source's claims. Retracting removes only
-    the link.
+    Arguments: `id` (required): the current owned `mem_` memory; the short
+    form or a unique prefix of at least 8 characters works. `memory_revision`
+    and `citations_revision` (both required): the full tokens the memory's
+    last read or write returned; a `support` repair block carries both.
+    `model` (required): the model making the change, as your request, session
+    or instructions name it, or null when nothing names it. `add` (default
+    none): up to 32 citation objects: a `target_id` a read tool returned, an
+    optional `source_quote` occurring exactly once in the memory's text, and
+    an optional `target_quote`. `remove` (default none): `edge_` ids of this
+    memory's citations to retract, as a `support` block or inspect shows them.
 
-    Returns `outcome` `updated` with the new full `citations_revision` and the
-    `edge_` ids `added`, `removed` and `reasserted`, or `already_applied`
-    when a lost response's change is still in force and the parent token is current. `citations_revision_stale`
-    means another change came first; its message names the current token, and
-    inspect shows what changed, so decide again. An identical retry within an
-    hour replays the committed result (`retry.replayed`); errors and refusals
-    say whether to retry or what to fix.
+    Effective use: check the cited source first; indexed targets are
+    snapshots, not a live check. To repoint a changed or moved citation,
+    remove its old `edge_` id and add the new target in the same call: all
+    changes apply or none do. Re-adding an existing citation renews its
+    recorded support, which still cannot prove the source's claims.
+    Citations you do not mention stay; retracting removes only the link.
+
+    Reading the reply: `outcome` is `updated`, with the new full
+    `citations_revision` and the `edge_` ids `added`, `removed` and
+    `reasserted`, or `already_applied` when a lost response's change is still
+    in force and the memory token is current. An identical retry within an
+    hour replays the committed result (`retry.replayed`).
+
+    Refusals: neither `add` nor `remove` (`empty_request`): name a change. One
+    citation both added and removed (`citation_conflict`): choose one. Another
+    change came first (`citations_revision_stale`): the message names the
+    current token; inspect what changed, then decide again. A changed memory
+    (`memory_changed`): read it again before deciding. Over 32 changes or 32
+    active citations: split the call or remove first. A quote missing from the
+    text or repeated in it: fix the quote.
     """
 
     from daecore.evidence_identity import (

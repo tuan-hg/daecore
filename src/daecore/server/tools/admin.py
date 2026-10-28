@@ -152,35 +152,49 @@ def health(
     ))] = False,
     ctx: Context | None = None,
 ) -> HealthPacket:
-    """Report Daecore's own operational state: readiness, counts, backlog, models and problems found.
+    """Report Daecore's own state: whether memory and document search can
+    serve, content counts, pending search updates, models, citations needing
+    a recheck with their repairs, and problems found. Read-only; no model runs.
 
     Use when retrieval is unexpectedly empty, incomplete, slow or refused, or
-    a write could not confirm its outcome. It is not a routine check or a
-    prerequisite for recall, and a healthy report does not prove that
-    relevant evidence exists. Read-only; no model runs.
+    a write could not confirm its outcome, and to find memories whose
+    citations need rechecking. It is not a routine check or a prerequisite for
+    recall, and a healthy report does not prove that relevant evidence exists.
+    Not for counting memory or passages by filters (`fetch_stats`); the
+    operator's `daecore doctor` checks integrity.
 
-    `outcome` is `healthy`, `degraded`, or `unavailable` when neither memory
-    nor the source index can serve, with `notices` naming each problem.
-    `readiness` says whether memory and the source index can serve;
-    `content` counts current memories and the source passages recall can
+    Arguments: `telemetry` (default false): add the operator's figures:
+    recent call latency (`performance`), `faults`, disk `storage`, search
+    `capacity` and the `index` generation. Omit it for the report an agent
+    acts on.
+
+    Reading the reply: `outcome` is `healthy`, `degraded`, or `unavailable`
+    when neither memory nor the document index can serve, with `notices`
+    naming each problem. `readiness` says whether memory and the index can
+    serve; `content` counts current memories and the passages recall can
     return, archived ones apart; `memory_search` shows search updates still
     pending or failed; `models` names each model and its configured routes,
     not a fresh inference test. `citations` counts current body and note
-    citations needing rechecking (`gone`, `changed` or probably `moved`), and
-    `recheck` gives the first five memories holding them, worst first, each
-    with the repair its worst citation needs: the citation, the repair tool
-    and its revision tokens, as recall's `support` shows them. A body
-    citation needs no `inspect` first; editing a note's citations also
-    needs the note's text, which inspect shows. `pending` is not yet judged. These are
-    indexed support judgments, within this reader's visibility. `archive` lists, for each enabled
-    workspace that has any, the archived documents and passages current
-    recall leaves out; an empty list means none. A block that could not be
-    read is left out rather than guessed, and a count that could not be read
-    is null. The operator's latency, fault, disk, capacity and index figures
-    appear only with `telemetry`.
+    citations needing rechecking (`gone`, `changed` or probably `moved`;
+    `pending` is not yet judged), and `recheck` lists the first five memories
+    holding them, worst first, each with the repair its worst citation needs:
+    the citation, the repair tool and its revision tokens, as recall's
+    `support` shows them. `archive` lists, for each enabled workspace that has
+    any, the archived documents and passages recall leaves out; an empty list
+    means none. A block that could not be read is left out rather than
+    guessed, and a count that could not be read is null.
 
-    `fetch_stats` counts the memory and source population; the operator's
-    `daecore doctor` checks integrity.
+    Effective use: after an empty or failed recall, read `readiness`,
+    `memory_search` and `notices` before concluding that nothing relevant
+    exists. To work through `recheck`, read each cited source, then call the
+    named repair tool with the given tokens: a body citation needs no
+    `inspect` first, while editing a note's citations also needs the note's
+    text, which inspect shows; correct the memory instead when its claim is
+    wrong. These are indexed support judgments, within this reader's
+    visibility.
+
+    Health reports the problems it finds in `notices` rather than refusing
+    over them.
     """
     captured = getattr(read_posture.current(), 'captured_health', None)
     if captured is not None:

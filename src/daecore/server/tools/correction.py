@@ -148,40 +148,65 @@ def correct_memory(
     ))] = (),
     ctx: Context | None = None,
 ) -> CorrectionPacket:
-    """Correct owned memory: replace a wrong or stale claim, retire one, or merge duplicates.
+    """Correct owned memory whose claim is wrong, stale or duplicated:
+    `replace` one memory with new text, `retire` one from recall, or `merge`
+    two or more that state one fact into one. Each call is one correction
+    that `revert_correction` can undo whole.
 
     Use when checked evidence shows a stored claim is wrong or stale, not
     because of its age, low use or a hint alone, and not to revise a draft
-    still being discussed. A claim that still holds but needs context takes
-    `annotate_memory`. Only owned `mem_` memory: imported `imp_` memory and
-    `corp_` passages change at their source.
+    still being discussed. Not for a claim that still holds but needs context
+    (`annotate_memory`), changed evidence behind a correct claim
+    (`update_citations`), or imported `imp_` memory and `corp_` passages,
+    which change at their source. Nothing is erased: each target stays
+    retained for inspection and history, linked to its replacement.
 
-    `replace` gives one target new text and `retire` removes one from recall.
-    `merge` makes two or more memories stating one fact into one, as one
-    correction that one `revert_correction` undoes whole. Similar headings or
-    neighboring passages are not duplicates, and independent decisions stay
-    separate, each correctable on its own; workspace origins may differ. A
-    merge must include each target's current replacement. Nothing is erased:
-    each target stays retained for inspection and history, linked to its
-    replacement.
+    Arguments: `operation` (required): `replace`, `retire` or `merge`; it is
+    never inferred. `targets` (required): owned `mem_` memories, each an
+    object of `id` and the `memory_revision` you reviewed: exactly one for
+    `replace` and `retire`, two or more distinct ones for `merge`. A recall
+    item's `memory_revision` goes in directly. `correction_reason` (required):
+    at most 256 characters: what is wrong or duplicated and, ideally, what is
+    true. `model` (required): the model making the change, as your request,
+    session or instructions name it, or null when nothing names it.
+    `new_content` (required for `replace` and `merge`, refused for `retire`):
+    the corrected body. `replacement_revision` (default none): only when
+    `new_content` exactly matches an existing memory, that memory's reviewed
+    revision. `citations` (default omitted): omitted carries the targets'
+    citations that still resolve, as they were made, up to 32; `[]` carries
+    none; a list cites exactly those, in the shape `remember` takes.
+    `reason_citations` (default none): evidence for the reason itself, whose
+    `source_quote` occurs once in the reason.
 
-    Omitted `citations` carry the targets' citations that still resolve, as
-    they were made, while the replacement has room (32 per memory);
-    `citations_dropped` names the stale ones, any citing a target and any past
-    that room. `[]` carries none; a reused replacement keeps its own. Exact
-    wording of a retained memory reuses it, with its dated context, as a new
-    decision and needs its `replacement_revision`; if it has a current
-    replacement, target that (`current_replacement_required` names it). A
-    target's notes stay with it: `notes_left` counts them, so fold what still
-    holds into `new_content` or add a note.
+    Effective use: read each target's current text first; recall, browse and
+    inspect all give its id and revision. Merge only memories that state one
+    fact: similar headings or neighboring passages are not duplicates, and
+    independent decisions stay separate, each correctable on its own;
+    workspace origins may differ. A merge must include each target's current
+    replacement. A target's notes stay with it, so fold what still holds into
+    `new_content` or add a note to the replacement. Exact wording of a
+    retained memory reuses it, with its dated context, as a new decision.
 
-    Returns `outcome` `replaced`, `retired` or `merged`, `correction_id` (what
-    `revert_correction` takes), the `retired` targets and, with a replacement,
-    its short `id` and `citations_revision` for update_citations. `referrers`
-    shows up to five current citations or mentions of retired targets, with a
-    paging route. An identical retry within an hour replays the committed
-    result (`retry.replayed`); errors and refusals say whether to retry or
-    what to fix.
+    Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
+    `correction_id` (what `revert_correction` takes), the `retired` targets
+    and, with a replacement, its short `id`, `memory_revision` and
+    `citations_revision`. `citations_dropped` names stale citations, any
+    citing a target and any past the limit; `notes_left` counts the notes left
+    on targets. `referrers` shows up to five current citations or mentions of
+    retired targets, which may need follow-up. An identical retry within an
+    hour replays the committed result (`retry.replayed`).
+
+    Refusals: a target changed since you read it (`memory_changed`,
+    `correction_target_changed`): read it again and decide again. A target
+    with a current replacement (`current_replacement_required`): target the
+    replacement it names, or include it in the merge. Exact wording of an
+    existing memory: pass its `replacement_revision`. A target already retired
+    (`already_retired`), one that re-syncs from a source document
+    (`source_anchored`), or text identical to a target (`identical_content`):
+    change the request as the message says. A wrong target count, a repeated
+    target, or text missing or given against the operation
+    (`invalid_request`): fix the call. A reason over 256 characters is
+    refused, never shortened.
     """
     packet = functools.partial(correction_packet, 'correct_memory')
     count = len(targets) if isinstance(targets, list) else 0
@@ -276,28 +301,43 @@ def revert_correction(
     model: Model,
     ctx: Context | None = None,
 ) -> CorrectionPacket:
-    """Undo a mistaken supersede or merge, restoring what it retired.
+    """Undo one mistaken correction by its `corr_` id: restore every memory it
+    retired and remove the replacement it created, while later independent
+    work stays.
 
-    Use for an accidental correction. A genuine later policy change, including
-    returning to old wording, needs a new correction. Undo restores every target
-    of a merge. A created replacement is removed; a reopened older replacement
-    returns to its prior retirement; a reused current replacement stays current.
-    Only the selected correction's citations, provenance and attention effects
-    are undone. Independent later work and actual delivery history are preserved.
+    Use only for an accidental or mistaken `correct_memory` call. A genuine
+    later change of mind, including a return to older wording, needs a new
+    correction with its own reason. It cannot undo an erasure, remove a note,
+    or undo another undo.
 
-    Later corrections, authored edits, citations or written references that rely
-    on a replacement being removed or made noncurrent block undo.
-    Read or delivery alone does not. A complete check covers retained memory,
-    note history and indexed sources; incomplete or busy evidence refuses with
-    `correction_isolation_unavailable` and a repair or retry action. There is no
-    expiry time. It cannot undo erasure, remove a note, or undo another undo.
+    Arguments: `correction_id` (required): the `corr_` id `correct_memory`
+    returned; the short form or a unique prefix of at least 8 characters
+    works. A memory id is refused with the correction that last changed it.
+    If the result was lost, the `correction` events inspect shows on a target
+    carry its id. `model` (required): the model making the change, as your
+    request, session or instructions name it, or null when nothing names it.
 
-    Returns `outcome` `reverted`, the `restored` targets, `removed_count`, any
-    retained replacement returned to its prior retirement, and `citations_removed`.
-    Removed instances cannot be inspected or revived by an old backup or transfer.
-    Reverting an already reverted correction is refused, except that an identical retry
-    within an hour replays the committed result (`retry.replayed`); errors
-    and refusals say whether to retry or what to fix.
+    What it changes: every target of a merge returns; a created replacement
+    is removed and cannot be inspected or revived by an old backup or
+    transfer; a reopened older replacement returns to its prior retirement;
+    a reused current replacement stays current. Only the selected
+    correction's citations, provenance and attention effects are undone;
+    independent later work and delivery history are preserved. There is no
+    expiry time.
+
+    Reading the reply: `outcome` `reverted`, the `restored` targets with their
+    new `memory_revisions`, `removed_count`, any retained replacement returned
+    to its prior retirement (`retired`), and `citations_removed`. An
+    identical retry within an hour replays the committed result
+    (`retry.replayed`).
+
+    Refusals: later corrections, authored edits, citations or written
+    references that rely on the replacement block undo
+    (`correction_has_dependents`): make a new correction instead; reads and
+    deliveries never block. A complete check covers retained memory, note
+    history and indexed sources; incomplete or busy evidence refuses with
+    `correction_isolation_unavailable` and a repair or retry action. An
+    already reverted correction is refused.
     """
 
     from daecore.memory.action_preflight import (
@@ -384,40 +424,54 @@ def annotate_memory(
     citations: Citations = None,
     ctx: Context | None = None,
 ) -> AnnotationPacket:
-    """Add, edit or withdraw a note on a memory whose core claim still holds.
+    """Add, edit or withdraw a dated note on a memory whose core claim still
+    holds: a scope, an exception or a later confirmation that future readers
+    need, with its own citations, leaving the memory's text unchanged.
 
-    Use when future readers need context the memory does not state, such as
-    a scope, an exception or a later confirmation, without changing its
-    text. A note is its own attributed statement with its own citations. A
-    recall or inspection alone does not justify one, and a note that repeats
-    the record adds nothing. Correct a wrong or stale owned claim with
-    `correct_memory`, or imported text at its source; a note must never
-    keep a wrong claim alive.
-    Owned `mem_` and imported `imp_` memory take notes; a note on `imp_` is
-    local context and never rewrites its source-owned text. `corp_` passages
-    take none; change their source.
+    Use when the memory is right but incomplete. A recall or inspection alone
+    does not justify a note, and one that repeats the record adds nothing.
+    Not for a wrong or stale claim: correct owned memory with
+    `correct_memory` and imported text at its source; a note must never keep
+    a wrong claim alive. Owned `mem_` and imported `imp_` memory take notes; a
+    note on `imp_` is local context and never rewrites its source text.
+    `corp_` passages take none; change their source.
 
-    Notes leave the memory's body, lifecycle, tier, classification and ranking
-    unchanged. Recall shows a bounded preview and inspect every note.
-    Additions require fewer than four active notes. At capacity the refusal
-    lists them in `notes`, each with its `annotation_event_id` and
-    `annotation_revision`: edit one to refine it, or withdraw one before
-    adding. Editing uses the same slot; withdrawal frees it.
-    Withdrawing removes the note and its citations from the active view;
-    every version stays retained in history.
+    Arguments: `id` (required): the owned `mem_` or imported `imp_` memory;
+    the short form or a unique prefix of at least 8 characters works. `model`
+    (required): the model making the change, as your request, session or
+    instructions name it, or null when nothing names it. `memory_revision`
+    (required): the token of the memory you reviewed. `operation` (default
+    `add`): `add`, `edit` or `withdraw`. `content` (required for `add` and
+    `edit`, omitted for `withdraw`): the note, at most 512 characters.
+    `annotation_event_id` and `annotation_revision` (required for `edit` and
+    `withdraw`): the note's handles, as inspect's `notes` or your last result
+    show them. `citations` (default omitted): up to 32 objects in the shape
+    `remember` takes, with each `source_quote` occurring once in the note.
 
-    An edit replaces the note text. Omitted `citations` keeps the
-    existing citations only if every `source_quote` still occurs once in the
-    edited note; `[]` clears its citations but keeps the note, and a list
-    replaces its citation set.
+    Effective use: a memory holds at most four active notes; to refine one,
+    edit it in place instead of adding another. An edit replaces the note
+    text: omitted `citations` keeps its citations only if every `source_quote`
+    still occurs once in the edited note, `[]` clears them but keeps the
+    note, and a list replaces them. To repair a note's flagged citation, edit
+    the note with its text and the corrected citations, using the handles in
+    the `support` repair block. Withdrawing removes the note and its citations
+    from the active view; every version stays retained in history.
 
-    Returns `outcome` `annotated`, `edited`, `withdrawn` or `unchanged` (an
-    identical active note, or no change), the memory's short `id`, the
-    note's `annotation_event_id`, unless withdrawn its new
-    `annotation_revision`, and `active_notes`, how many notes the memory
-    now holds. An identical retry within an hour replays the
-    committed result (`retry.replayed`); errors and refusals say whether to
-    retry or what to fix.
+    Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn` or
+    `unchanged` (an identical active note, or no change), with the memory's
+    short `id`, the note's `annotation_event_id`, unless withdrawn its new
+    `annotation_revision`, and `active_notes`. Notes leave the memory's body,
+    lifecycle, tier, classification and ranking unchanged; recall shows a
+    bounded preview and inspect every note. An identical retry within an hour
+    replays the committed result (`retry.replayed`).
+
+    Refusals: four active notes (`annotation_capacity`): the refusal lists them
+    in `notes` with their handles; edit one, or withdraw one before adding. A
+    note changed since you read it (`annotation_revision_stale`,
+    `annotation_stale`) or a changed memory (`memory_changed`): inspect again
+    and decide again. Unknown or ambiguous note handles
+    (`annotation_unknown`, `annotation_ambiguous`): copy them from inspect's
+    `notes`. A quote missing from the note or repeated in it: fix the quote.
     """
 
     from daecore.memory.action_preflight import (

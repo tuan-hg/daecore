@@ -1,9 +1,10 @@
 """Argument types and descriptions that several tools publish in their input schemas.
 
-A tool's description says what it is for and what it returns; its schema says
-what each argument means and which values it takes. Hosts cut long tool
-descriptions (Claude Code at 2,048 characters by default), so argument detail
-lives beside the argument instead of competing for that space.
+A tool's description is its standalone call contract and names every argument
+with its default and allowed values; its schema says in full what each argument
+means and which values it takes. Codex removes argument descriptions from an
+input schema over 5,000 bytes, so the description restates the essentials and
+argument detail stays within that budget.
 
 Every object argument is closed and every closed value set is an enum, so an
 agent reads the accepted shape instead of guessing it. The value sets restate

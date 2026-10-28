@@ -168,37 +168,65 @@ def browse(
     ))] = None,
     ctx: Context | None = None,
 ) -> BrowsePacket:
-    """List exact matches by words, author, date, origin, labels, lifecycle or
-    links. Use when every match matters, to trace a topic over time, or when
-    recall falls short. No relevance ranking. `fetch_stats` counts the same
-    population; include=["totals"] adds its size.
+    """List every record that exactly matches words, author, date,
+    origin, labels, lifecycle or links, 20 per page in date order, with ids and
+    `memory_revision` tokens. No relevance ranking: use it when every match
+    matters, to trace a topic over time, or when `recall` falls short.
 
-    Defaults to current eligible memory across the installation and selected
-    workspaces' passages; archived documents require `archived`. `contains`
-    searches each record's own text. For a topic's history, use
-    order="oldest_first", filters={"contains":"retry limit","state":"all"}.
-    Superseded memories show current:false, retired_at and an available immediate
-    replaced_by. `correction` separates recorded decisions from the current
-    replacement; `support` gives known citation problems and repair handles.
+    Not for the best few answers to a question (`recall`), counts alone
+    (`fetch_stats`, which takes the same filters) or one record in full
+    (`inspect`).
 
-    Items carry a short id, memory_revision for edits, content preview, labels,
-    and recorded_at with time_basis: memory save time, imported source write time,
-    passage/document date, or first_indexed fallback (last, outside date filters).
-    time_precision:day marks day-only dates. `shortened` marks a cut preview;
-    inspect reads it whole. Passages name source_path and section_path; owned
-    memory names its known created_by, imports their source_provider. Workspace
-    labels attribute origin, never applicability. Partial origin lists give a
-    total and inspection route. Labels come from the classifier, strongest first;
-    observation when none clears the cut, null when unscored.
+    Arguments: `filters` (default none): a closed object of the keys below.
+    Without filters, browse lists current memory from every workspace and the
+    selected workspaces' document passages, archived documents excluded.
+    `workspaces` (default `current`): whose project documents count:
+    `current`, `all` or a list of enabled workspace names; memory is listed
+    from every workspace. `order` (default `newest_first`, or `oldest_first`):
+    by `recorded_at`, undated passages last. `include` (default none), any of
+    `record_facts` (per-item facts such as citation count, lifecycle and tier),
+    `full_text` (whole bodies instead of previews, so a page may hold fewer
+    items) and `totals` (the exact count across all pages). `cursor` (default
+    none): the previous page's `cursor`, with the same filters, workspaces and
+    order; `include` may change.
 
-    Short bodies may arrive whole when they fit the page. `more` names remaining
-    record_facts and full_text. A requested full body too large for
-    a page is shortened with original_chars. Pages hold at most 20 items.
-    A `cursor` means more may remain, even after a short or empty page.
-    Keep selection and order unchanged when continuing. No cursor ends the scan;
-    its notices name what it could not read, and nothing outside the selection
-    was searched. An empty listing's next suggests filter changes; errors name
-    the retry or repair action.
+    Filter keys, each detailed in the argument's description: `contains`, the
+    words a record's own text holds, with `match` `all` (default), `any` or
+    `phrase`; `state` `current` (default), `retired` or `all`; `created_by` and
+    `contributed_by` by `client` or `model`, where null matches unknown;
+    `source_provider`; `recorded_from` and `recorded_to`, inclusive local days;
+    `label` with `strict`, and `scored`;
+    `lifecycle` (`active` or `dormant`) and `tier` (`short` or `long`);
+    `origin_workspace`; `links` by `type`, `direction`, `status`, `moved` or
+    `absent`; `archived`; `id_prefix`.
+
+    Effective use: for everything on a topic, filter with `contains`, request
+    `totals`, and follow `cursor` until none is returned. For how a decision
+    changed, use order `oldest_first` with filters {"contains": "retry limit",
+    "state": "all"}; retired items show `current: false`, `retired_at` and
+    `replaced_by`. For one author's work use `created_by`; for memory whose
+    citations need rechecking, `links` {"type": "cites", "status": "stale"}; for
+    memory citing nothing, `links` {"type": "cites", "absent": true}. Read a cut
+    preview (`shortened`) whole with `inspect`, or request `full_text`.
+
+    Reading the reply: items carry a short `id`, `memory_revision` for edits,
+    a content preview, labels, and `recorded_at` with its `time_basis`: memory
+    save time, imported text's write time, document date, or first indexed,
+    which sorts last and falls outside date filters. `correction` separates
+    recorded decisions from the current replacement; `support` gives known
+    citation problems with their repair handles. An item's workspace names its
+    origin, never where it applies.
+    Labels come from the classifier, strongest first: `observation` when none
+    clears the cut, null when unscored.
+    A `cursor` means more may remain, even after a short or empty page. No
+    cursor ends the scan; its notices name what it could not read, and nothing
+    outside the selection was searched.
+
+    Refusals: a broken filter rule (`invalid_filter`) or an unknown or repeated
+    section (`invalid_request`): fix what the message names. A cursor whose
+    selection changed (`invalid_cursor`, `cursor_stale`): start again without
+    it. A busy read (`retrieval_busy`) is `retryable`: retry shortly. An empty
+    listing's `next` suggests filter changes.
     """
     from daecore.memory.filtering import FilterError, compile_filters
     from daecore.server.reads.browse import browse_projection, browse_request
@@ -270,27 +298,48 @@ def fetch_stats(
     ))] = None,
     ctx: Context | None = None,
 ) -> StatsPacket:
-    """When recall falls short, every match must be counted rather than the best
-    shown, or an investigation needs exact counts, count matching records and
-    optionally group them: how many records hold exact words, how many memories a
-    model wrote, what one provider holds, how records split by label, lifecycle,
-    tier or workspace. `browse` lists the same population item by item; these
-    counts say nothing about one query's relevance.
+    """Count matching memory and document passages exactly, optionally grouped
+    by up to two dimensions such as author, model, provider, label, lifecycle,
+    tier or workspace: how many records hold given words, how many memories a
+    model wrote, how records split.
 
-    The default returns `totals` by id prefix and any requested `groups`, and
-    `population` lanes only when filters leave out a requested lane. Memory is
-    installation-global; source passages come from the selected workspaces. Counts
-    are exact for the population and read snapshot: an aggregate that could not
-    finish reports `complete: false` with its `reason`, never an estimate. `more`
-    lists available report names; each report is computed when `include` requests it.
-    Unknown counts and null grouping
-    buckets stay distinct from zero; `inapplicable` means that kind of record cannot
-    carry the grouped value. Overlapping labels or contributions need not sum to
-    the totals.
+    Use when a question needs exact numbers rather than the best matches, or
+    to size a population before listing it. Not for relevance (`recall`) or
+    the items themselves (`browse`, which takes the same filters); counts say
+    nothing about one query's relevance.
 
-    Errors say whether to retry or what to narrow or fix. Passages of archived
-    documents count only with `archived`; `health` counts them per workspace.
-    Read-only: no lifecycle credit.
+    Arguments: `filters` (default none): the closed filter object `browse`
+    takes, where `state` defaults to `current`, so retired revisions count
+    only under `retired` or `all`. `workspaces` (default `current`): whose
+    project documents count: `current`, `all` or a list of enabled workspace
+    names; memory counts from every workspace. `group_by` (default none): at
+    most two distinct dimensions from id_prefix, creator_client,
+    creator_model, contributor_client, contributor_model, contributor_action,
+    source_provider, label, strict_label, lifecycle, tier and
+    origin_workspace. `include` (default none): extra reports, any of
+    attribution, classification, citations, labels, links and snapshot.
+
+    Effective use: count before an exhaustive browse to learn its size; group
+    by creator_model or contributor_client to see who wrote what; request
+    `links` to size citation upkeep; pass the same filters to `browse` to list
+    the records behind a count.
+
+    Reading the reply: `totals` by id prefix and any `groups`; `population`
+    lanes appear only when filters leave out a requested lane. Counts are
+    exact for the read snapshot: an aggregate that could not finish reports
+    `complete: false` with its `reason`, never an estimate. Unknown counts and
+    null buckets stay distinct from zero; `inapplicable` means that kind of
+    record cannot carry the value. Overlapping labels or contributions need not
+    sum to the totals. Passages of archived documents count only with
+    `archived`; `health` counts them per workspace. `more` names the reports
+    not requested.
+
+    Refusals: an unknown or repeated dimension (`invalid_group`) or more than
+    two (`group_cardinality`): fix `group_by`; more buckets than a reply holds
+    (`group_cardinality`): narrow the filters; a repeated report
+    (`invalid_request`) or a broken filter rule (`invalid_filter`): fix what
+    the message names; `snapshot_changed` or a busy read: retry. Read-only: no
+    lifecycle credit.
     """
     from daecore.memory.filtering import FilterError, compile_filters
     from daecore.server.reads.exact import compile_group_by

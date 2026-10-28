@@ -70,21 +70,30 @@ _ARGUMENT_TEXT = {
 }
 _TOOL_TEXT = {
     'browse': (
-        ('origin, labels, lifecycle or\nlinks.', 'origin, lifecycle or\nlinks.'),
-        ('content preview, labels,\nand recorded_at', 'content preview,\nand recorded_at'),
-        ('Labels come from the classifier, strongest first;\nobservation when none clears the cut, null when unscored.', ''),
+        ('origin, labels, lifecycle or links', 'origin, lifecycle or links'),
+        ('`label` with `strict`, and `scored`;\n', ''),
+        ('a content preview, labels, and', 'a content preview and'),
+        ('Labels come from the classifier, strongest first: `observation` when none\n'
+         'clears the cut, null when unscored.\n', ''),
     ),
     'fetch_stats': (
-        ('by label, lifecycle,', 'by lifecycle,'),
+        ('provider, label, lifecycle,', 'provider, lifecycle,'),
+        ('source_provider, label, strict_label, lifecycle, tier', 'source_provider, lifecycle, tier'),
+        ('attribution, classification, citations, labels, links and snapshot',
+         'attribution, citations, links and snapshot'),
         ('Overlapping labels or contributions', 'Overlapping contributions'),
     ),
     'inspect': (
+        ('events, delivered_queries, scores, lineage', 'events, delivered_queries, lineage'),
+        ('context, hashes, occurrence and scores', 'context, hashes and occurrence'),
         ('dates, labels, citations', 'dates, citations'),
-        ('Dates, hashes and labels establish', 'Dates and hashes establish'),
+        ('Dates,\nhashes and labels establish', 'Dates and\nhashes establish'),
     ),
-    'remember': (('Daecore classifies saved text and manages lifecycle; no type\n'
-                  'tags or calls made just to earn credit are needed.',
-                  'Daecore manages lifecycle; no calls made just to earn credit are needed.'),),
+    'recall': (('`focus` (default `general`) changes only how items are presented, never\n'
+                'their ranking or wording, so never repeat a query under another focus.\n', ''),),
+    'remember': (('Daecore classifies saved text and manages\n'
+                  'lifecycle; no type tags or calls made just to earn credit are needed.',
+                  'Daecore manages\nlifecycle; no calls made just to earn credit are needed.'),),
     'update_citations': (('creator, classification, lifecycle', 'creator, lifecycle'),),
     'annotate_memory': (('tier, classification and ranking', 'tier and ranking'),),
 }

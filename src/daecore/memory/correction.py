@@ -513,8 +513,8 @@ def _require_correction_winner(
             )
         if resolution.state == 'current' and resolution.last_available.id not in target_ids:
             raise CurrentReplacementRequiredError(
-                f'Reopening {fresh.id} requires explicitly superseding its current replacement '
-                f'{resolution.last_available.id}; include it in the intended supersede or merge.'
+                f'Reopening {fresh.id} requires correcting its current replacement '
+                f'{resolution.last_available.id}; make that memory a target of this correction.'
             )
     return fresh
 
@@ -766,7 +766,7 @@ def readopt_record(
         if review.resolution.state == 'current' and review.resolution.last_available.id != identity:
             raise CurrentReplacementRequiredError(
                 f'This memory has current replacement {review.resolution.last_available.id}; '
-                'supersede or merge that memory explicitly instead of readopting through remember.'
+                'correct that memory with correct_memory instead of readopting through remember.'
             )
         raise MemoryRevisionError('readoption_ineligible',
                                   'Readoption requires a retained retired memory and a complete path with no current replacement.')

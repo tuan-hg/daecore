@@ -211,7 +211,6 @@ def apply_correction(
     from daecore.memory.records.contracts import memory_id
 
     merge = operation == 'merge'
-    verb = 'merge' if merge else 'supersede'
     require_reason(reason, merge=merge)
     require_citable(citations, new_content, merge=merge)
 
@@ -240,11 +239,11 @@ def apply_correction(
         if is_source_anchored(target):
             raise CorrectionRefused('source_anchored', (
                 f"`{target_id}` is source-anchored ({target.origin.value}). Its content re-syncs from the source "
-                f"document, so a {verb} would be undone by the next reindex — edit the source document instead."
+                "document, so a correction would be undone by the next reindex — edit the source document instead."
             ))
         if not target.is_current:
             raise CorrectionRefused('already_retired', f"`{target_id}` is already retired; " + (
-                'cannot merge a retired memory.' if merge else 'nothing to supersede.'))
+                'cannot merge a retired memory.' if merge else 'nothing to correct.'))
         targets.append(target)
 
     now = utc_now()
