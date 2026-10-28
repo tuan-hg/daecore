@@ -37,6 +37,11 @@ from pathlib import Path
 
 import pytest
 
+# Importing numpy reserves an OpenBLAS buffer per CPU thread, hundreds of MB
+# of commit charge on a many-core host, and parallel workers already occupy
+# every core. Set before anything imports numpy; an explicit value wins.
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
+
 
 @pytest.fixture(autouse=True)
 def _isolated_handoff_capture(monkeypatch):
