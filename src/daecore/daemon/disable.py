@@ -146,12 +146,14 @@ def stop_disabled_daemon() -> DaemonControlResult:
                 'was left running',
             )
 
-        # Freeze the owned process identity before graceful drain.  The drain
-        # can unwind the HTTP main thread, whose finally block removes
-        # daemon.pid, while watchdog/native workers still keep Python alive.
-        # Reading the pidfile after drain turns that dangerous half-shutdown
-        # into ``pid is None``, which no longer proves anything about the
-        # process and therefore cannot close out a shutdown.
+        # Freeze the owned process identity, its PID and published start
+        # token, before graceful drain.  The drain can unwind the HTTP main
+        # thread, whose finally block removes daemon.pid, while
+        # watchdog/native workers still keep Python alive.  Reading the
+        # pidfile after drain turns that dangerous half-shutdown into
+        # ``pid is None``, which no longer proves anything about the process
+        # and therefore cannot close out a shutdown.
+        start = control.published_start_token(pid)
         drain = control.request_replacement(host, port, expected_pid=pid)
         if drain == 'unproven':
             # The disable fence can make the captured daemon exit between
@@ -178,7 +180,7 @@ def stop_disabled_daemon() -> DaemonControlResult:
         # down than to release its listener, so the port is asked -- with a
         # wider budget -- before the process is re-polled below. The port going
         # down is a precondition for a clean stop, never the proof of one.
-        terminated = control.terminate(pid)
+        terminated = control.terminate(pid, start)
         port_down = (
             control.wait_for_endpoint_down(host, port)
             if terminated

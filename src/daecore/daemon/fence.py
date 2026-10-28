@@ -317,7 +317,7 @@ def _stop_quiesced_daemon(daemon, intent):
 
     _verify_quiesced_daemon(daemon, intent)
     host, port, pid = daemon.host, daemon.port, daemon.pid
-    if not control.terminate(pid):
+    if not control.terminate(pid, control.published_start_token(pid)):
         _raise_quiescence_abort(
             f"Daecore pid {pid} did not exit",
             host=host,

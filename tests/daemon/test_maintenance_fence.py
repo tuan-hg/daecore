@@ -85,7 +85,7 @@ def serving_daemon(tmp_path, monkeypatch):
     monkeypatch.setattr(process_control, "pidfile_path", lambda: tmp_path / "daemon.pid")
     monkeypatch.setattr(process_control, "daemon_health", lambda *_a, **_k: {"version": "test", "pid": 101, "drain": {}})
     monkeypatch.setattr(process_control, "owned_daemon_pid", lambda *_a, **_k: 101)
-    monkeypatch.setattr(process_control, "terminate", lambda pid: observed.terminated.append(pid) or True)
+    monkeypatch.setattr(process_control, "terminate", lambda pid, _start: observed.terminated.append(pid) or True)
     monkeypatch.setattr(process_control, "wait_for_endpoint_down", lambda *_a, **_k: True)
     monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(relay_identity, "daemon_secret_for", lambda *_a: "fixture-secret")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -24,7 +25,7 @@ def home(monkeypatch, tmp_path) -> Path:
     return home
 
 
-def _publish_recovery_pidfile(home: Path) -> Path:
+def _publish_recovery_pidfile(home: Path, *, start: str | None = None) -> Path:
     from daecore.daemon.pidfile import running_record, write_pidfile
 
     path = home / "daemon.pid"
@@ -32,13 +33,14 @@ def _publish_recovery_pidfile(home: Path) -> Path:
         pid=4321, host=HOST, port=PORT, started_at=1.0,
         version="0.1.0", runtime_fingerprint="older-runtime",
         python_executable=sys.executable, config=None, attach_token="test-attachment",
+        process_start_token=start,
     ))
     return path
 
 
-def _recoverable_daemon(home: Path, monkeypatch) -> Path:
+def _recoverable_daemon(home: Path, monkeypatch, *, start: str | None = None) -> Path:
     """Publish matching pidfile and public health observations for recovery."""
-    pidfile = _publish_recovery_pidfile(home)
+    pidfile = _publish_recovery_pidfile(home, start=start)
     monkeypatch.setattr(
         identity, "read_daemon_health",
         lambda *_args, **_kwargs: {"pid": 4321, "version": "0.1.0", "drain": {"state": "active"}},
@@ -53,7 +55,7 @@ class RecoverUntrustedDaemonTests:
         monkeypatch.setattr(control, "serving_version", lambda: "0.2.0")
         monkeypatch.setattr(identity, "credential_header", lambda *_a, **_k: None)
         signalled = []
-        monkeypatch.setattr(control, "terminate", lambda pid: signalled.append(pid) or False)
+        monkeypatch.setattr(control, "terminate", lambda pid, _start: signalled.append(pid) or False)
 
         assert control.recover_untrusted_daemon(HOST, PORT) is False
         assert signalled == []
@@ -63,7 +65,7 @@ class RecoverUntrustedDaemonTests:
         monkeypatch.setattr(identity, "read_daemon_health", lambda *_a, **_k: {"ok": True})
         monkeypatch.setattr(
             control, "terminate",
-            lambda pid: pytest.fail("non-Daecore listener must not be terminated"),
+            lambda pid, _start: pytest.fail("non-Daecore listener must not be terminated"),
         )
 
         assert control.recover_untrusted_daemon(HOST, PORT) is False
@@ -77,7 +79,7 @@ class RecoverUntrustedDaemonTests:
             ),
         )
         monkeypatch.setattr(
-            control, "terminate", lambda pid: pytest.fail("an unobserved process was signalled"),
+            control, "terminate", lambda pid, _start: pytest.fail("an unobserved process was signalled"),
         )
 
         assert control.recover_untrusted_daemon(HOST, PORT) is False
@@ -90,7 +92,7 @@ class RecoverUntrustedDaemonTests:
         )
         monkeypatch.setattr(control, "process_alive", lambda _pid: True)
         monkeypatch.setattr(
-            control, "terminate", lambda _pid: pytest.fail("stale pidfile process was signalled"),
+            control, "terminate", lambda _pid, _start: pytest.fail("stale pidfile process was signalled"),
         )
 
         assert control.recover_untrusted_daemon(HOST, PORT) is False
@@ -104,7 +106,7 @@ class RecoverUntrustedDaemonTests:
             control, "request_replacement",
             lambda host, port, **_kwargs: calls.append(("replace", host, port)) or "unavailable",
         )
-        monkeypatch.setattr(control, "terminate", lambda pid: calls.append(("terminate", pid)) or True)
+        monkeypatch.setattr(control, "terminate", lambda pid, _start: calls.append(("terminate", pid)) or True)
         monkeypatch.setattr(
             control, "wait_for_endpoint_down",
             lambda host, port: calls.append(("down", host, port)) or True,
@@ -116,6 +118,19 @@ class RecoverUntrustedDaemonTests:
         assert calls == [("replace", HOST, PORT), ("terminate", 4321), ("down", HOST, PORT)]
         assert not pidfile.exists()
 
+    def test_terminates_only_the_process_its_pidfile_named_before_the_drain(self, home, monkeypatch):
+        """A draining daemon deletes its pidfile while it can still run."""
+        start = identity.process_start_token(os.getpid())
+        pidfile = _recoverable_daemon(home, monkeypatch, start=start)
+        stopped = []
+        monkeypatch.setattr(control, "serving_version", lambda: "0.2.0")
+        monkeypatch.setattr(control, "request_replacement", lambda *_a, **_k: pidfile.unlink() or "accepted")
+        monkeypatch.setattr(control, "terminate", lambda pid, start: stopped.append((pid, start)) or True)
+        monkeypatch.setattr(control, "wait_for_endpoint_down", lambda host, port: True)
+
+        assert control.recover_untrusted_daemon(HOST, PORT) is True
+        assert stopped == [(4321, start)]
+
     def test_claims_the_version_the_next_spawn_serves(self, home, monkeypatch):
         """Without the claim the daemon can only accept every replacement,
         including one that installs an older runtime."""
@@ -126,7 +141,7 @@ class RecoverUntrustedDaemonTests:
             control, "request_replacement",
             lambda host, port, **kwargs: captured.update(kwargs) or "accepted",
         )
-        monkeypatch.setattr(control, "terminate", lambda pid: True)
+        monkeypatch.setattr(control, "terminate", lambda pid, _start: True)
         monkeypatch.setattr(control, "wait_for_endpoint_down", lambda host, port: True)
 
         assert control.recover_untrusted_daemon(HOST, PORT) is True
@@ -140,7 +155,7 @@ class RecoverUntrustedDaemonTests:
         monkeypatch.setattr(control, "request_replacement", lambda *_a, **_k: "refused")
         monkeypatch.setattr(
             control, "terminate",
-            lambda pid: pytest.fail("a refused replacement must not signal the daemon"),
+            lambda pid, _start: pytest.fail("a refused replacement must not signal the daemon"),
         )
 
         assert control.recover_untrusted_daemon(HOST, PORT) is False
@@ -158,7 +173,7 @@ class RecoverUntrustedDaemonTests:
         )
         monkeypatch.setattr(
             control, "terminate",
-            lambda pid: pytest.fail("an unversioned candidate was allowed to replace"),
+            lambda pid, _start: pytest.fail("an unversioned candidate was allowed to replace"),
         )
 
         assert control.recover_untrusted_daemon(HOST, PORT) is False

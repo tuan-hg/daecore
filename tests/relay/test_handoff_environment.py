@@ -171,9 +171,10 @@ def test_fast_child_waits_until_its_identity_is_recorded(monkeypatch):
 
 
 @pytest.mark.parametrize('owner', ['source', 'relay'])
-@pytest.mark.parametrize('response', ['live', 'zombie', 'short', 'wrong-pid'])
+@pytest.mark.parametrize('response', ['live', 'zombie', 'short', 'wrong-pid', 'gone'])
 def test_macos_spawn_identity_uses_native_start_time(monkeypatch, response, owner):
     import ctypes
+    import errno
     import struct
 
     from daecore.relay_support import identity
@@ -186,13 +187,17 @@ def test_macos_spawn_identity_uses_native_start_time(monkeypatch, response, owne
     class Query:
         def __call__(self, observed_pid, flavor, argument, pointer, size):
             assert (observed_pid, flavor, argument, size) == (pid, 3, 0, len(payload))
+            # A reaped process answers zero with ESRCH.
+            ctypes.set_errno(errno.ESRCH if response == 'gone' else 0)
+            if response == 'gone':
+                return 0
             ctypes.memmove(pointer, payload, size)
             return size - 1 if response == 'short' else size
 
     monkeypatch.setattr(relay, 'os', SimpleNamespace(name='posix'))
     monkeypatch.setattr(relay, 'sys', SimpleNamespace(platform='darwin'))
     monkeypatch.setattr(ctypes, 'CDLL', lambda *_a, **_k: SimpleNamespace(proc_pidinfo=Query()))
-    expected = {'live': '42000123', 'zombie': '', 'short': None, 'wrong-pid': None}[response]
+    expected = {'live': '42000123', 'zombie': '', 'short': None, 'wrong-pid': None, 'gone': ''}[response]
     assert relay.process_start_token(pid) == expected
 
 

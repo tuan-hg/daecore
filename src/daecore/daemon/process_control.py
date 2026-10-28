@@ -22,8 +22,6 @@ from __future__ import annotations
 import contextlib
 import math
 import os
-import signal
-import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -614,6 +612,22 @@ def owned_daemon_pid(
     return pid
 
 
+def published_start_token(pid: int) -> str | None:
+    """The start token daemon ``pid`` published for itself in this installation's pidfile.
+
+    Read it together with the proof of that PID and before any drain: a
+    draining daemon removes its pidfile while it can still be running, and
+    :func:`terminate` signals only the process this token names.
+    """
+    record = pidfile_record()
+    if record is None or record.kind not in {'current', 'unsupported'}:
+        return None
+    raw_pid, token = record.fields.get('pid'), record.fields.get('process_start_token')
+    if isinstance(raw_pid, bool) or raw_pid != pid or not identity.valid_process_start_token(token):
+        return None
+    return token
+
+
 def serving_version() -> str | None:
     """The Daecore version the next daemon spawn would serve, or ``None``.
 
@@ -728,60 +742,17 @@ def request_replacement(
         return "unavailable"
 
 
-def terminate(pid: int) -> bool:
-    """Best-effort termination for a daemon whose identity the caller proved."""
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except OSError:
-        pass
-    if wait_for_process_exit(pid, timeout_sec=3.0):
-        return True
-    if os.name == "nt" and _terminate_pid_windows(pid):
-        return wait_for_process_exit(pid, timeout_sec=3.0)
-    return not process_alive(pid)
+def terminate(pid: int, start: str | None) -> bool:
+    """Stop the daemon process whose identity the caller proved; True once it is gone.
 
-
-def _terminate_pid_windows(pid: int) -> bool:
-    """Windows fallback termination when os.kill cannot stop the process."""
-    if os.name != "nt":
-        return False
-    try:
-        import ctypes
-    except ImportError:
-        return _taskkill_pid_windows(pid)
-
-    process_terminate = 0x0001
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    handle = kernel32.OpenProcess(process_terminate, False, pid)
-    if handle:
-        try:
-            if kernel32.TerminateProcess(handle, 1):
-                return True
-        finally:
-            kernel32.CloseHandle(handle)
-    return _taskkill_pid_windows(pid)
-
-
-def _taskkill_pid_windows(pid: int) -> bool:
-    """Last-resort Windows process termination via taskkill."""
-    if os.name != "nt":
-        return False
-    from daecore.subprocesses import executable_path
-
-    try:
-        result = subprocess.run(
-            [executable_path("taskkill"), "/PID", str(pid), "/T", "/F"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            timeout=5,
-            env=child_environment(),
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0
+    ``start`` is the start token that process published in its pidfile (see
+    :func:`published_start_token`). Only the process it names is signalled; a
+    PID that now names another process means the daemon has already exited.
+    Without a token the PID cannot be pinned, so its exit is only awaited.
+    """
+    if not identity.valid_process_start_token(start):
+        return wait_for_process_exit(pid)
+    return identity.stop_process(pid, start, timeout=3.0)
 
 
 def wait_for_endpoint_down(host: str, port: int, timeout_sec: float = 10.0) -> bool:
@@ -815,6 +786,7 @@ def recover_untrusted_daemon(host: str, port: int) -> bool:
     pid = owned_daemon_pid(host, port, health=health)
     if pid is None:
         return False
+    start = published_start_token(pid)
 
     stderr_note(
         f"daecore: replacing Daecore at {host}:{port} because it "
@@ -846,7 +818,7 @@ def recover_untrusted_daemon(host: str, port: int) -> bool:
             bounded=True,
         )
         return False
-    if not terminate(pid):
+    if not terminate(pid, start):
         return False
     if not wait_for_endpoint_down(host, port):
         return False

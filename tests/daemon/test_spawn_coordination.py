@@ -203,7 +203,7 @@ def test_restart_adopts_a_peer_published_during_old_daemon_cleanup(tmp_path, mon
         monkeypatch.setattr(control, 'owned_daemon_pid', lambda *_a, **_k: old_health['pid'])
         monkeypatch.setattr(control, 'serving_version', lambda: '1.0.0')
         monkeypatch.setattr(control, 'request_replacement', lambda *_a, **_k: 'accepted')
-        monkeypatch.setattr(control, 'terminate', lambda pid: terminated and pid == old_health['pid'])
+        monkeypatch.setattr(control, 'terminate', lambda pid, _start: terminated and pid == old_health['pid'])
         monkeypatch.setattr(control, 'wait_for_process_exit', lambda pid, _timeout: pid == old_health['pid'])
         monkeypatch.setattr(control, 'spawn_detached', lambda *_a, **_k: pytest.fail('cleanup raced another child'))
 

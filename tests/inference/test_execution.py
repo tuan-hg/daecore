@@ -12,6 +12,7 @@ from daecore.inference.execution import (
     request_lock,
     wait_for_availability,
 )
+from daecore.inference.hardware import CPU_PROVIDER
 
 GPU = 'CUDAExecutionProvider'
 
@@ -335,3 +336,11 @@ def test_accelerator_errors_preserve_diagnosis_when_copied_or_serialized():
 def test_a_gpu_memory_refusal_tells_the_agent_to_retry_and_leaves_freeing_memory_to_the_operator(code):
     recovery = AcceleratorError(code, provider=GPU, operation='embed').recovery
     assert recovery.startswith('Retry shortly') and 'the operator frees GPU memory' in recovery
+
+
+@pytest.mark.parametrize('code', ['gpu_capacity_unknown', 'gpu_memory_insufficient', 'gpu_allocation_failed',
+                                  'gpu_queue_timeout', 'gpu_request_deadline', 'gpu_provider_failed'])
+def test_a_cpu_session_refusal_never_sends_the_operator_to_a_gpu(code):
+    error = AcceleratorError(code, provider=CPU_PROVIDER, operation='session construction')
+    assert 'GPU' not in str(error) and 'GPU' not in error.user_message
+    assert error.code == code

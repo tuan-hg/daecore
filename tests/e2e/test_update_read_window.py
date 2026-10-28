@@ -93,7 +93,7 @@ finally:
         # daemon published in this isolated home before its launcher.
         pid = process_control.owned_daemon_pid('127.0.0.1', port)
         if pid is not None:
-            process_control.terminate(pid)
+            process_control.terminate(pid, process_control.published_start_token(pid))
         process.terminate()
     process.wait(timeout=15)
     log.close()

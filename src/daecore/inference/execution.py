@@ -15,6 +15,7 @@ from queue import Empty, SimpleQueue
 
 from daecore import read_posture
 from daecore._exclusive_lock import ExecutionQueueLockError
+from daecore.inference.hardware import CPU_PROVIDER
 from daecore.relay_support.diagnostics import stderr_note
 
 AVAILABILITY_WAIT_SECONDS = 2.0
@@ -40,6 +41,28 @@ _MESSAGES = {
     'gpu_worker_failed': 'The GPU worker became unavailable.',
     'gpu_provider_failed': 'The GPU provider could not execute the operation.',
 }
+# CPU sessions raise these shared codes too. Their memory is the host's, so
+# their cause and recovery name memory and model work, never the GPU.
+_CPU_TEXT = {
+    'gpu_capacity_unknown': (
+        'Memory could not be measured; this batch needs conservative replanning.',
+        'Retry with one row while memory measurements are unavailable.'),
+    'gpu_memory_insufficient': (
+        'Available memory is below the estimated requirement for this batch.',
+        'Retry shortly, once other work releases memory; if it persists, the operator frees memory.'),
+    'gpu_allocation_failed': (
+        'The system refused the memory allocation.',
+        'Retry shortly, once other work releases memory; if it persists, the operator frees memory.'),
+    'gpu_queue_timeout': (
+        'Model work could not start within the request\'s availability-wait budget.',
+        'Retry shortly; model work is queued.'),
+    'gpu_request_deadline': (
+        'The request deadline left insufficient time to complete model work.',
+        'Retry the request. This deadline expiry does not establish a provider fault.'),
+    'gpu_provider_failed': (
+        'The CPU provider could not execute the operation.',
+        'Retry the request. Check health if the failure persists.'),
+}
 
 
 def report_queue_cleanup_fault(error):
@@ -62,14 +85,22 @@ class AcceleratorError(RuntimeError):
         self.operation = operation
         self.fault_kind = 'capacity' if self.capacity_refused else fault_kind
         self.detail = detail
-        message = f'{_MESSAGES[code]} Provider: {provider}; operation: {operation}.'
+        message = f'{self.cause} Provider: {provider}; operation: {operation}.'
         if detail:
             message += f' {detail}'
         message += f' {self.recovery}'
         super().__init__(message)
 
     @property
+    def cause(self) -> str:
+        cpu = _CPU_TEXT.get(self.code) if self.provider == CPU_PROVIDER else None
+        return _MESSAGES[self.code] if cpu is None else cpu[0]
+
+    @property
     def recovery(self) -> str:
+        cpu = _CPU_TEXT.get(self.code) if self.provider == CPU_PROVIDER else None
+        if cpu is not None:
+            return cpu[1]
         if self.code == 'gpu_request_deadline':
             return 'Retry the request. This deadline expiry does not establish a GPU provider fault.'
         if self.code == 'gpu_capacity_unknown':
@@ -96,7 +127,7 @@ class AcceleratorError(RuntimeError):
     @property
     def user_message(self) -> str:
         """Actionable cause without protocol operation or provider internals."""
-        return f'{_MESSAGES[self.code]} {self.recovery}'
+        return f'{self.cause} {self.recovery}'
 
     @classmethod
     def _from_state(cls, state):

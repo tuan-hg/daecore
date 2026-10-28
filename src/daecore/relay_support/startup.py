@@ -746,7 +746,7 @@ def _spawn_children_protection(home: Path, children: list[dict]) -> bool | None:
         if status != 'live':
             return None
         published = record['fields'].get('process_start_token')
-        if not identity._valid_process_start_token(published):
+        if not identity.valid_process_start_token(published):
             return None
         # The OS token is stable across clock steps. Missing or malformed
         # tokens retain custody, including records from retained runtimes.

@@ -47,4 +47,4 @@ def test_install_readiness_uses_a_real_http_mcp_session(
     finally:
         pid = process_control.owned_daemon_pid('127.0.0.1', port)
         if pid is not None:
-            assert process_control.terminate(pid)
+            assert process_control.terminate(pid, process_control.published_start_token(pid))

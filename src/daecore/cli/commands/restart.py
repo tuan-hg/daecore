@@ -117,6 +117,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
                 stream=sys.stderr,
             )
             return exit_codes.FAILED
+        start = control.published_start_token(pid)
         flow.stage('apply', 'Draining and stopping Daecore', detail=f'{host}:{port}')
         with term.task('Draining and stopping Daecore', stream=sys.stdout) as step:
             stop_detail = None
@@ -161,7 +162,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             # and a loaded host can release the listener well before the
             # process finishes tearing down. Ask the port with a wider budget
             # and let it settle the verdict.
-            terminated = control.terminate(pid)
+            terminated = control.terminate(pid, start)
             old_exit_confirmed = terminated
             if not terminated:
                 lingering_pid = pid

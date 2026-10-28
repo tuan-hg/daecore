@@ -18,6 +18,7 @@ from tests.term.shape import closing_verdicts, shape
 _CONTROL = 'daecore.daemon.process_control'
 _IDENTITY = 'daecore.relay_support.identity'
 _STARTUP = 'daecore.relay_support.startup'
+_START = 'start-token-read-with-the-proof'
 
 
 def _statuses_for(shaped: list[str], label: str) -> set[str]:
@@ -69,6 +70,9 @@ class RestartFlowTests:
             ),
             '_pidfile_daemon_pid': mock.patch(
                 f'{_CONTROL}.owned_daemon_pid', return_value=pid,
+            ),
+            '_published_start_token': mock.patch(
+                f'{_CONTROL}.published_start_token', return_value=_START,
             ),
             '_terminate_pid': mock.patch(
                 f'{_CONTROL}.terminate', return_value=terminate_ok,
@@ -144,7 +148,7 @@ class RestartFlowTests:
         mocks['_request_daemon_replace'].assert_called_once_with(
             '127.0.0.1', 7424, expected_pid=4242, target_version='0.3.0',
         )
-        mocks['_terminate_pid'].assert_called_once_with(4242)
+        mocks['_terminate_pid'].assert_called_once_with(4242, _START)
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
 
     @pytest.mark.parametrize(
@@ -173,7 +177,7 @@ class RestartFlowTests:
             )
         assert code == (0 if drain == 'accepted' and spawn_ok else 1)
         if alive and drain == 'accepted':
-            calls['_terminate_pid'].assert_called_once_with(4242)
+            calls['_terminate_pid'].assert_called_once_with(4242, _START)
         else:
             calls['_terminate_pid'].assert_not_called()
         if drain == 'accepted':
@@ -278,7 +282,7 @@ class RestartFlowTests:
         # reach the stopped state must not abandon the restart.
         code, mocks = self._run(terminate_ok=False)
         assert code == 0
-        mocks['_terminate_pid'].assert_called_once_with(4242)
+        mocks['_terminate_pid'].assert_called_once_with(4242, _START)
         mocks['_spawn_and_wait_with_backoff'].assert_called_once()
 
     def test_unconfirmed_termination_widens_the_port_wait_budget(self):

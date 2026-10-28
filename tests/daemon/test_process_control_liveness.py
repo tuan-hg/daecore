@@ -1,10 +1,11 @@
 """Process liveness and termination through the process-control owner.
 
 Real child processes prove the cross-platform contract; the Windows
-process-object semantics are proved against real handles. Two Windows
-fallbacks that no real process can reproduce in a test (an undecidable
-process wait and a termination that ``os.kill`` cannot deliver) are injected
-through Win32 calls and exercised through the public process-control API.
+process-object semantics are proved against real handles. The one Windows
+fallback no real process can reproduce in a test, an undecidable process
+wait, is injected through Win32 calls and exercised through the public
+process-control API. A platform that cannot pin a process, such as macOS,
+is simulated.
 """
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ import time
 import pytest
 
 from daecore.daemon import process_control as control
+from daecore.relay_support import identity
 
 
 def _sleeping_child() -> subprocess.Popen:
@@ -65,11 +67,54 @@ def test_nonpositive_pids_are_never_alive():
 def test_terminate_stops_a_proven_child_and_reports_its_exit():
     child = _sleeping_child()
     try:
-        assert control.terminate(child.pid) is True
+        assert control.terminate(child.pid, identity.process_start_token(child.pid)) is True
         assert control.process_alive(child.pid) is False
     finally:
         child.kill()
         child.wait(timeout=60)
+
+
+def test_terminate_never_signals_a_process_that_now_holds_the_pid():
+    """Another start token on the PID means the proven daemon already exited."""
+    child = _sleeping_child()
+    try:
+        assert control.terminate(child.pid, identity.process_start_token(os.getpid())) is True
+        assert control.process_alive(child.pid) is True
+    finally:
+        child.kill()
+        child.wait(timeout=60)
+
+
+@pytest.mark.parametrize("start", [None, "not-a-start-token"])
+def test_terminate_without_a_published_token_only_waits(monkeypatch, start):
+    child = _sleeping_child()
+    try:
+        monkeypatch.setattr(control, "wait_for_process_exit", lambda pid: not control.process_alive(pid))
+        assert control.terminate(child.pid, start) is False
+        assert control.process_alive(child.pid) is True
+    finally:
+        child.kill()
+        child.wait(timeout=60)
+
+
+def test_terminate_reports_a_reaped_daemon_as_stopped():
+    child = _sleeping_child()
+    start = identity.process_start_token(child.pid)
+    child.kill()
+    child.wait(timeout=60)
+    assert control.terminate(child.pid, start) is True
+
+
+@pytest.mark.parametrize("exits", [True, False])
+def test_a_process_nothing_can_pin_is_never_signalled(monkeypatch, exits):
+    """Without a handle or pidfd no signal is safe, so the exit is only awaited."""
+    from types import SimpleNamespace
+
+    tokens = iter(["42000123", ""] if exits else [])
+    # No pidfd_open, so nothing pins the process, and no kill: a signal would raise.
+    monkeypatch.setattr(identity, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(identity, "process_start_token", lambda _pid: next(tokens, "42000123"))
+    assert identity.stop_process(4321, "42000123", timeout=0.3) is exits
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows process-object semantics")
@@ -141,33 +186,3 @@ class WindowsApiFailureTests:
         assert control.process_alive(123) is True
         windows_kernel.WaitForSingleObject.assert_called_once_with(1234, 0)
         windows_kernel.CloseHandle.assert_called_once_with(1234)
-
-    def test_terminate_uses_the_windows_fallback_when_sigterm_does_not_stop(self, monkeypatch, windows_kernel):
-        from unittest.mock import Mock
-
-        monkeypatch.setattr(os, "kill", Mock(side_effect=OSError("access denied")))
-        monkeypatch.setattr(control, "wait_for_process_exit", Mock(side_effect=[False, True]))
-        assert control.terminate(4321) is True
-        windows_kernel.OpenProcess.assert_called_once_with(0x0001, False, 4321)
-        windows_kernel.TerminateProcess.assert_called_once_with(1234, 1)
-        windows_kernel.CloseHandle.assert_called_once_with(1234)
-
-    def test_taskkill_fallback_never_opens_a_console_window(self, monkeypatch, windows_kernel):
-        from unittest.mock import Mock
-
-        captured = {}
-        monkeypatch.setattr(os, "kill", Mock(side_effect=OSError("access denied")))
-        monkeypatch.setattr(control, "wait_for_process_exit", Mock(side_effect=[False, True]))
-        windows_kernel.OpenProcess.return_value = 0
-        monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
-
-        def fake_run(command, **kwargs):
-            captured.update(command=command, kwargs=kwargs)
-            return type("Completed", (), {"returncode": 0})()
-
-        monkeypatch.setattr(subprocess, "run", fake_run)
-        assert control.terminate(4321) is True
-        from daecore.subprocesses import executable_path
-
-        assert captured["command"] == [executable_path("taskkill"), "/PID", "4321", "/T", "/F"]
-        assert captured["kwargs"]["creationflags"] == 0x08000000

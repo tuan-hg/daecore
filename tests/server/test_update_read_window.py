@@ -85,7 +85,7 @@ def window(canonical_store_authority, request, monkeypatch):
         monkeypatch.setattr(lifecycle_gate, 'process_start_identity',
                             lambda pid: 'retained-fixture' if pid == 101 else original_identity(pid))
 
-        def terminate(pid):
+        def terminate(pid, _start):
             assert world.serving._frozen_reads is None
             stopped.append(pid)
             return True

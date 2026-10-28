@@ -442,7 +442,7 @@ def test_stop_helper_drains_owned_daemon_under_lifecycle_lease(
     monkeypatch.setattr(
         control, "owned_daemon_pid", lambda *_args, **_kwargs: 4242,
     )
-    monkeypatch.setattr(control, "terminate", lambda pid: pid == 4242)
+    monkeypatch.setattr(control, "terminate", lambda pid, _start: pid == 4242)
     monkeypatch.setattr(control, "wait_for_endpoint_down", lambda *_args: True)
     monkeypatch.setattr(control, "pidfile_path", lambda: tmp_path / "daemon.pid")
 
@@ -498,7 +498,7 @@ def _stop_helper_seams(
     monkeypatch.setattr(
         control, "owned_daemon_pid", lambda *_args, **_kwargs: pid,
     )
-    def terminate(pid):
+    def terminate(pid, _start):
         calls.setdefault('terminated', []).append(pid)
         return terminate_ok
 

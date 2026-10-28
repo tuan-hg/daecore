@@ -9,6 +9,7 @@ when the versioned replacement request reaches it.
 from __future__ import annotations
 
 import json
+import os
 from types import SimpleNamespace
 from unittest import mock
 
@@ -17,6 +18,7 @@ import pytest
 from daecore import paths
 from daecore.daemon import activation, switching, update_state
 from daecore.daemon.pidfile import PIDFILE_SCHEMA
+from daecore.relay_support import identity
 
 pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
@@ -69,9 +71,12 @@ _CURRENT = {
 def test_matching_pidfile_and_daecore_health_pid_is_terminated(
     tmp_path, monkeypatch,
 ):
-    probe = _stop_with_pidfile(tmp_path, monkeypatch, json.dumps(_CURRENT))
+    start = identity.process_start_token(os.getpid())
+    probe = _stop_with_pidfile(
+        tmp_path, monkeypatch, json.dumps({**_CURRENT, 'process_start_token': start}),
+    )
     assert probe.result is True
-    probe.terminate.assert_called_once_with(4242)
+    probe.terminate.assert_called_once_with(4242, start)
     assert not probe.pidfile.exists()
     probe.health_claims.assert_called_once_with(mock.ANY)
     assert probe.health_claims.call_args.args[0]['pid'] == 4242

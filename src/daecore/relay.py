@@ -2845,6 +2845,7 @@ def process_start_token(pid: int) -> str | None:
                 return '' if kernel.WaitForSingleObject(handle, 0) == 0 else start
         if sys.platform == 'darwin':
             import ctypes
+            import errno
 
             # proc_pidinfo(PROC_PIDTBSDINFO), from sys/proc_info.h.
             class BsdInfo(ctypes.Structure):
@@ -2863,7 +2864,8 @@ def process_start_token(pid: int) -> str | None:
             query.restype = ctypes.c_int
             info = BsdInfo()
             if query(pid, 3, 0, ctypes.byref(info), ctypes.sizeof(info)) != ctypes.sizeof(info):
-                return None
+                # It answers ESRCH once the process is gone and reaped.
+                return '' if ctypes.get_errno() == errno.ESRCH else None
             if info.status == 5:  # SZOMB
                 return ''
             if info.pid != pid or not info.start_seconds or info.start_microseconds >= 1_000_000:
@@ -2889,7 +2891,7 @@ def process_start_token(pid: int) -> str | None:
         return None
 
 
-def _valid_process_start_token(token) -> bool:
+def valid_process_start_token(token) -> bool:
     """Only a native token can prove that a pidfile names another incarnation."""
     if not isinstance(token, str):
         return False
@@ -2905,6 +2907,63 @@ def _valid_process_start_token(token) -> bool:
         0 < len(ticks) <= 20 and ticks.isascii() and ticks.isdecimal()
         and str(int(ticks)) == ticks and 0 < int(ticks) < 2**64
     )
+
+
+def stop_process(pid: int, start: str, *, timeout: float) -> bool:
+    """Stop the process ``pid`` that started at ``start``; True once it is gone.
+
+    The process is pinned before it is signalled, by a handle on Windows and a
+    pidfd on Linux, and its start token is rechecked through that pin, so a
+    PID that now names another process is never signalled: the process
+    ``start`` names has already exited. Where nothing can pin it (macOS, or a
+    kernel without pidfds) no signal is safe, so its exit is only awaited. An
+    unobservable token signals nothing.
+    """
+    import signal
+
+    if os.name == 'nt':
+        try:
+            with _spawn_process_handle(pid) as (kernel, handle, observed):
+                if observed != start or kernel.WaitForSingleObject(handle, 0) == 0:
+                    return True
+                kernel.TerminateProcess(handle, 1)
+                return kernel.WaitForSingleObject(handle, int(timeout * 1000)) == 0
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+    pin = None
+    try:
+        if hasattr(os, 'pidfd_open'):
+            try:
+                pin = os.pidfd_open(pid)
+            except ProcessLookupError:
+                return True
+            except OSError:
+                pass
+        if pin is not None:
+            import select
+
+            observed = process_start_token(pid)
+            if observed is None:
+                return False
+            if observed != start:
+                return True
+            signal.pidfd_send_signal(pin, signal.SIGTERM)
+            return bool(select.select([pin], [], [], timeout)[0])
+        deadline = time.monotonic() + timeout
+        while process_start_token(pid) in (start, None):
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.1)
+        return True
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    finally:
+        if pin is not None:
+            os.close(pin)
 
 
 # --------------------------------------------------------------------------- #
@@ -3642,7 +3701,7 @@ def _spawn_children_protection(home: Path, children: list[dict]) -> bool | None:
         if status != 'live':
             return None
         published = record['fields'].get('process_start_token')
-        if not _valid_process_start_token(published):
+        if not valid_process_start_token(published):
             return None
         # The OS token is stable across clock steps. Missing or malformed
         # tokens retain custody, including records from retained runtimes.
