@@ -9,7 +9,8 @@ from unittest import mock
 
 import pytest
 
-from daecore.cli.commands import update as update
+from daecore.cli import update_receipt
+from daecore.cli.commands import update
 
 
 class _InteractiveStream(io.StringIO):
@@ -24,7 +25,7 @@ def test_source_build_hash_is_hidden_from_the_human_receipt() -> None:
     source_build = '0.2.0+src' + ('a' * 64)
 
     with mock.patch.object(update.sys, 'stdout', output):
-        update._update_receipt(
+        update_receipt.render_receipt(update_receipt.UpdateReceipt(
             '0.2.0',
             source_build,
             '1m 10s',
@@ -32,7 +33,7 @@ def test_source_build_hash_is_hidden_from_the_human_receipt() -> None:
             restarted=True,
             ok=True,
             source_refresh=True,
-        )
+        ))
 
     rendered = output.getvalue()
     assert '+src' not in rendered
@@ -81,16 +82,21 @@ def test_disabled_update_receipt_names_the_enable_boundary() -> None:
     with mock.patch.object(update.term, 'panel') as panel, mock.patch.object(
         update.term, 'summary',
     ):
-        update._update_receipt(
-            '0.1.0', '0.2.0', '1.0s',
-            host_rc=0, restarted=False, ok=True, remains_disabled=True,
-        )
+        update_receipt.render_receipt(update_receipt.UpdateReceipt(
+            '0.1.0',
+            '0.2.0',
+            '1.0s',
+            host_rc=0,
+            restarted=False,
+            ok=True,
+            remains_disabled=True,
+        ))
 
     assert ('Disabled', 'run `daecore enable` when ready') in panel.call_args.args[1]
 
 
 def test_final_failure_names_every_unfinished_step() -> None:
-    detail = update._unfinished_update_detail(
+    issues = update_receipt.CompletionIssues(
         host_rc=5,
         launcher_error='launcher failed',
         migration_error='migration failed',
@@ -98,7 +104,7 @@ def test_final_failure_names_every_unfinished_step() -> None:
         state_error='state failed',
     )
 
-    assert detail == (
+    assert issues.detail() == (
         'Daecore was installed, but setup did not finish: agent connections, '
         'the Daecore command, stored data, health-check settings, '
         'the installed-version record'
@@ -199,8 +205,15 @@ def test_large_failed_build_keeps_full_log_and_bounds_terminal_output(tmp_path, 
 
 def test_a_rebuild_the_new_version_needs_is_handed_to_the_background() -> None:
     with mock.patch.object(update.term, 'panel') as panel, mock.patch.object(update.term, 'summary'):
-        update._update_receipt('0.1.0', '0.2.0', '1.0s', host_rc=0, restarted=True, ok=True,
-                               index_rebuild=('background', None))
+        update_receipt.render_receipt(update_receipt.UpdateReceipt(
+            '0.1.0',
+            '0.2.0',
+            '1.0s',
+            host_rc=0,
+            restarted=True,
+            ok=True,
+            index_rebuild=('background', None),
+        ))
 
     label, text = panel.call_args.args[1][-1]
     assert label == 'Index'
@@ -211,8 +224,15 @@ def test_a_paused_rebuild_names_its_action_instead_of_promising_one() -> None:
     pause = {'detail': 'did not publish after 3 attempts', 'required_action': 'run `daecore sync` to retry'}
     with (mock.patch.object(update.term, 'panel') as panel, mock.patch.object(update.term, 'summary'),
           mock.patch.object(update.term, 'step') as step):
-        update._update_receipt('0.1.0', '0.2.0', '1.0s', host_rc=0, restarted=True, ok=True,
-                               index_rebuild=('paused', pause))
+        update_receipt.render_receipt(update_receipt.UpdateReceipt(
+            '0.1.0',
+            '0.2.0',
+            '1.0s',
+            host_rc=0,
+            restarted=True,
+            ok=True,
+            index_rebuild=('paused', pause),
+        ))
 
     assert all(row[0] != 'Index' for row in panel.call_args.args[1])
     step.assert_called_once_with('warn', 'Index rebuild paused', detail='did not publish after 3 attempts',

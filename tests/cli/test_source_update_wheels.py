@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from daecore import package_install
+from daecore.cli import update_build
 from daecore.cli.commands import update as update
 
 
@@ -44,7 +45,7 @@ def test_build_supplies_local_packages_and_cleans_up(tmp_path, monkeypatch, with
         pass
 
     with pytest.raises(InstallFailed) if install_fails else nullcontext():
-        with update._build_source_wheels(str(source)) as (wheels, version, _core):
+        with update_build.source_wheels(str(source), run=update._run) as (wheels, version, _core):
             assert len(wheels) == (2 if with_native else 1) and version == '0.1.0'
             assert all(Path(wheel).exists() for wheel in wheels)
             assert {Path(wheel).parent.name for wheel in wheels} == {'payload'}, 'one work payload holds every wheel'
@@ -67,7 +68,7 @@ def test_core_build_failure_stops_before_install_and_cleans_up(tmp_path, monkeyp
 
     monkeypatch.setattr(update, '_run', refuse)
     with pytest.raises(RuntimeError, match='failed to build daecore-core'):
-        with update._build_source_wheels(str(source)):
+        with update_build.source_wheels(str(source), run=update._run):
             pytest.fail('a failed native build must not yield installable artifacts')
     assert len(directories) == 1 and not directories[0].exists()
 
@@ -121,7 +122,7 @@ def test_a_runtime_without_uv_refuses_instead_of_falling_back(tmp_path, monkeypa
     source = tmp_path / 'source'
     source.mkdir()
     with pytest.raises(RuntimeError, match='uv installer'):
-        with update._build_source_wheels(str(source)):
+        with update_build.source_wheels(str(source), run=update._run):
             pytest.fail('a source build without uv must not yield')
 
 

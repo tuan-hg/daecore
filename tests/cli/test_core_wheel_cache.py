@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from daecore import package_build
+from daecore.cli import update_build
 from daecore.cli.commands import update as update
 from tests._helpers.fingerprint_tree import NATIVE_CORE_IDENTITY, write_fingerprint_tree
 
@@ -65,7 +66,7 @@ def test_first_build_publishes_the_core_and_the_next_build_reuses_it(tmp_path, m
     built: list[str] = []
     monkeypatch.setattr(update, '_run', _fake_builder(built))
 
-    with update._build_source_wheels(str(source)) as (wheels, version, core):
+    with update_build.source_wheels(str(source), run=update._run) as (wheels, version, core):
         assert core.identity == package_build.native_core_identity(source / 'core')
         assert core.built is not None and core.built.name == 'daecore_core-0.1.0-py3-none-any.whl'
         assert not cache.exists(), 'a core is published only once a runtime built from it is selected'
@@ -75,7 +76,7 @@ def test_first_build_publishes_the_core_and_the_next_build_reuses_it(tmp_path, m
     assert [path.name for path in entry.iterdir()] == ['daecore_core-0.1.0-py3-none-any.whl']
 
     built.clear()
-    with update._build_source_wheels(str(source)) as (wheels, version, core):
+    with update_build.source_wheels(str(source), run=update._run) as (wheels, version, core):
         assert version == '0.1.0' and len(wheels) == 2
         assert core.built is None, 'a reused core has nothing to publish'
         wheel = next(Path(wheel) for wheel in wheels if 'daecore_core' in wheel)
@@ -87,7 +88,7 @@ def test_a_failed_core_build_publishes_nothing(tmp_path, monkeypatch, cache):
     source = _source_tree(tmp_path)
     monkeypatch.setattr(update, '_run', lambda command, **_kwargs: 1 if command[-1].endswith('core') else 0)
     with pytest.raises(RuntimeError, match='failed to build daecore-core'):
-        with update._build_source_wheels(str(source)):
+        with update_build.source_wheels(str(source), run=update._run):
             pytest.fail('a failed build must not yield')
     assert not cache.exists()
 
@@ -101,7 +102,7 @@ def test_an_ambiguous_cache_entry_is_rebuilt_and_left_alone(tmp_path, monkeypatc
         (entry / name).write_bytes(b'?')
     built: list[str] = []
     monkeypatch.setattr(update, '_run', _fake_builder(built))
-    with update._build_source_wheels(str(source)) as (_wheels, _version, core):
+    with update_build.source_wheels(str(source), run=update._run) as (_wheels, _version, core):
         assert core.built is not None
         assert package_build.store_core_wheel(core.identity, core.built) is None
     assert built == ['daecore_core', 'daecore']
@@ -117,7 +118,7 @@ def test_a_foreign_wheel_in_an_entry_is_not_reused(tmp_path, monkeypatch, cache)
     (entry / 'something_else-0.1.0-py3-none-any.whl').write_bytes(b'?')
     built: list[str] = []
     monkeypatch.setattr(update, '_run', _fake_builder(built))
-    with update._build_source_wheels(str(source)) as (wheels, _version, core):
+    with update_build.source_wheels(str(source), run=update._run) as (wheels, _version, core):
         assert core.built is not None
         assert [Path(wheel).name for wheel in wheels] == [
             'daecore-0.1.0-py3-none-any.whl', 'daecore_core-0.1.0-py3-none-any.whl',
@@ -130,11 +131,11 @@ def test_a_copy_that_fails_rebuilds_instead(tmp_path, monkeypatch, cache):
     source = _source_tree(tmp_path)
     built: list[str] = []
     monkeypatch.setattr(update, '_run', _fake_builder(built))
-    with update._build_source_wheels(str(source)) as (_wheels, _version, core):
+    with update_build.source_wheels(str(source), run=update._run) as (_wheels, _version, core):
         package_build.store_core_wheel(core.identity, core.built)
     built.clear()
-    monkeypatch.setattr(update, 'atomic_copy_file', lambda _source, _target: False)
-    with update._build_source_wheels(str(source)) as (_wheels, _version, core):
+    monkeypatch.setattr(update_build, 'atomic_copy_file', lambda _source, _target: False)
+    with update_build.source_wheels(str(source), run=update._run) as (_wheels, _version, core):
         assert core.built is not None
     assert built == ['daecore_core', 'daecore']
 
@@ -154,11 +155,11 @@ def test_publication_keeps_only_the_newest_entries(tmp_path, cache):
 def test_reuse_keeps_an_entry_from_being_pruned(tmp_path, monkeypatch, cache):
     source = _source_tree(tmp_path)
     monkeypatch.setattr(update, '_run', _fake_builder([]))
-    with update._build_source_wheels(str(source)) as (_wheels, _version, core):
+    with update_build.source_wheels(str(source), run=update._run) as (_wheels, _version, core):
         package_build.store_core_wheel(core.identity, core.built)
     old = 1_000_000
     os.utime(cache / core.identity, (old, old))
-    with update._build_source_wheels(str(source)):
+    with update_build.source_wheels(str(source), run=update._run):
         pass
     assert (cache / core.identity).stat().st_mtime > old, 'reuse refreshes the entry'
 

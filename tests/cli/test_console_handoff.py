@@ -186,8 +186,8 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
         encoding='utf-8',
     )
     driver = (
-        observe + '\nfrom daecore.cli.commands.update import _build_source_wheels\n'
-        f'with _build_source_wheels({str(source)!r}) as result:\n'
+        observe + '\nfrom daecore.cli.commands.update import _run\nfrom daecore.cli.update_build import source_wheels\n'
+        f'with source_wheels({str(source)!r}, run=_run) as result:\n'
         '    assert len(result[0]) == 1 and result[1] == "0.0.0"\n'
     )
     user = ctypes.WinDLL('user32', use_last_error=True)

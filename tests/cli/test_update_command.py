@@ -236,7 +236,7 @@ class CmdUpdateFlowTests:
                     side_effect=lambda: promoted_target[0],
                 ))
                 patches.enter_context(mock.patch.object(
-                    up, '_build_source_wheels', return_value=contextlib.nullcontext(None),
+                    up.update_build, 'source_wheels', return_value=contextlib.nullcontext(None),
                 ))
                 patches.enter_context(mock.patch(
                     'daecore.daemon.update.poll_pypi_latest',
@@ -442,13 +442,16 @@ class CmdUpdateFlowTests:
         assert request.skip_models
         assert str(request.predecessor_exe).endswith('daecore.exe') or str(request.predecessor_exe).endswith('daecore')
 
-    def test_source_wheels_feed_a_pip_install_closure(self):
+    @pytest.mark.parametrize('activation_fails', [False, True])
+    def test_source_wheels_live_through_activation_and_then_close(self, activation_fails):
         # A local --source tree builds its wheel exactly once and hands the
         # transition owner a REAL pip_install closure (not None) — the
         # `_runtime_pip_install` seam wires up. Distinct from the published
         # spec below, which passes pip_install=None and lets the owner's own
         # default seam resolve `daecore==<version>`.
         requests: list = []
+        wheels: list[Path] = []
+        installed: list[Path] = []
         with tempfile.TemporaryDirectory() as tmp:
             ws = Path(tmp)
             src = ws / 'src-tree'
@@ -459,6 +462,28 @@ class CmdUpdateFlowTests:
             (package / '__init__.py').write_text('', encoding='utf-8')
             promoted = [None]
 
+            @contextlib.contextmanager
+            def build_source(_install_spec, *, run):
+                with tempfile.TemporaryDirectory() as build_dir:
+                    wheel = Path(build_dir) / 'daecore-9.9.9-py3-none-any.whl'
+                    wheel.write_bytes(b'candidate wheel')
+                    wheels.append(wheel)
+                    yield (str(wheel),), '9.9.9', None
+
+            def install_wheels(_python, artifacts):
+                for artifact in artifacts:
+                    wheel = Path(artifact)
+                    assert wheel.read_bytes() == b'candidate wheel'
+                    installed.append(wheel)
+
+            def activate(request, **kwargs):
+                assert request.pip_install is not None
+                request.pip_install(ws / 'candidate', request.candidate_version)
+                if activation_fails:
+                    requests.append(request)
+                    return _outcome('failed')
+                return _committed_transition(requests, promoted)(request, **kwargs)
+
             with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
                  mock.patch(
                      'daecore.daemon.runtime.current_target',
@@ -466,12 +491,13 @@ class CmdUpdateFlowTests:
                  ), \
                  mock.patch(
                      'daecore.daemon.activation.run_update_transition',
-                     side_effect=_committed_transition(requests, promoted),
+                     side_effect=activate,
                  ), \
                  mock.patch.object(
-                     up, '_build_source_wheels',
-                     return_value=contextlib.nullcontext((('C:/fake/daecore-9.9.9-py3-none-any.whl',), '9.9.9', None)),
+                     up.update_build, 'source_wheels',
+                     side_effect=build_source,
                  ) as build_once, \
+                 mock.patch('daecore.package_install.install_wheels', side_effect=install_wheels), \
                  mock.patch(
                      'daecore.inference.hardware.detect_runtime_mode',
                      return_value='cpu',
@@ -481,9 +507,11 @@ class CmdUpdateFlowTests:
                  mock.patch.object(up.Path, 'cwd', return_value=ws), \
                  mock.patch.object(up, '_run', return_value=0):
                 rc = up.cmd_update(self._args(source=str(src), no_restart=True))
-            assert rc == 0
+            assert (rc == 0) == (not activation_fails)
             build_once.assert_called_once()
             assert requests[0].pip_install is not None
+            assert installed == wheels and len(wheels) == 1
+            assert not wheels[0].exists(), 'the command releases its wheels after either outcome'
 
     def test_a_core_built_this_run_is_published_only_for_a_selected_runtime_that_records_it(self, subtests):
         # The cache must never serve a core no update has run: a wheel that
@@ -531,7 +559,7 @@ class CmdUpdateFlowTests:
             with mock.patch.object(up, '_venv_root', return_value=Path('C:/u/pipx/venvs/daecore')), \
                  mock.patch('daecore.daemon.runtime.current_target', side_effect=lambda: promoted[0]), \
                  mock.patch('daecore.daemon.activation.run_update_transition', side_effect=transition), \
-                 mock.patch.object(up, '_build_source_wheels', return_value=contextlib.nullcontext(built)), \
+                 mock.patch.object(up.update_build, 'source_wheels', return_value=contextlib.nullcontext(built)), \
                  mock.patch.object(package_build, 'store_core_wheel', return_value=None) as store, \
                  mock.patch('daecore.inference.hardware.detect_runtime_mode', return_value='cpu'), \
                  mock.patch.object(up, '_installed_version', return_value='9.9.9'), \
@@ -544,7 +572,7 @@ class CmdUpdateFlowTests:
 
     def test_published_spec_never_builds_a_wheel_and_passes_no_pip_install_override(self):
         # No --source, no recorded source receipt -> the published `daecore`
-        # spec: `_build_source_wheels` is still called (unconditionally) but its
+        # spec: `source_wheels` is still called (unconditionally) but its
         # own `os.path.isdir` guard makes it a real no-op (no wheel built, no
         # subprocess spawned) -- left UNMOCKED here on purpose so that guard is
         # exercised for real. The owner must get pip_install=None so its OWN
@@ -716,12 +744,12 @@ class CmdUpdateFlowTests:
             'time',
             SimpleNamespace(monotonic=_clock, time=lambda: 100.0),
         ), \
-             mock.patch.object(up, '_update_receipt') as receipt:
+             mock.patch.object(up.update_receipt, 'render_receipt') as receipt:
             rc, _calls = self._run_full()
 
         assert rc == 0
         assert events == ['clock', 'clock']
-        assert receipt.call_args.args[2] == '5.0s'
+        assert receipt.call_args.args[0].elapsed == '5.0s'
 
     # --- Post-commit convergence: still the installation's, not the pair's. ---
 

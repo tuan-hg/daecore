@@ -23,12 +23,14 @@ pytestmark = pytest.mark.usefixtures('runtime_replacement_authority')
 
 
 def test_model_preparation_cannot_be_skipped_during_profile_activation():
-    reason = up._skip_models_refusal_reason(
-        skip_models=True,
+    execution = up.update_profile.ExecutionUpdate(
+        accelerator_mode='cpu', requested_mode='cpu', requested_source='operator',
         accelerator_pending=True,
         profile_state_pending=False,
         embedding_execution_change=False,
+        activation_unproven=False,
     )
+    reason = execution.models_refusal(skip_models=True)
     assert 'activation prerequisite' in reason
 
 
@@ -65,7 +67,7 @@ class RenderedTransitionOutcomeTests:
              mock.patch.object(package_build, 'source_tree_hash', return_value=None), \
              mock.patch.object(up, '_published_code_current', return_value=False), \
              mock.patch.object(daemon_update, 'index_embedding_identity', **identity), \
-             mock.patch.object(up, '_build_source_wheels', return_value=contextlib.nullcontext(None)), \
+             mock.patch.object(up.update_build, 'source_wheels', return_value=contextlib.nullcontext(None)), \
              mock.patch.object(up, '_installed_version', return_value='9.9.8'), \
              mock.patch('daecore.daemon.runtime.current_target', return_value=None), \
              mock.patch('daecore.daemon.runtime.detect_seed_drift', return_value=None), \

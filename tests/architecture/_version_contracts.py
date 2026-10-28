@@ -820,7 +820,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
     }),
     **_literal_group(disposition='cli-finalization', test_owner='tests/packaging/test_core_build_environment.py', rows={
         # Optional native-build timing diagnostics; unknown versions are ignored.
-        'src/daecore/cli/commands/update.py:reader:schema=1': 1,
+        'src/daecore/cli/update_build.py:reader:schema=1': 1,
     }),
     **_literal_group(disposition='assurance-maintenance', rows={
         'src/daecore/assurance/catalog.py:default:schema_version=2': 1,

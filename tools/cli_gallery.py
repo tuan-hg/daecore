@@ -292,7 +292,7 @@ def lifecycle():
 
 
 def update():
-    from daecore.cli.commands.update import _update_receipt
+    from daecore.cli.update_receipt import UpdateReceipt, render_receipt
 
     # Online, disabled, online with the index rebuild a new policy needs, and
     # that rebuild held by a durable pause.
@@ -303,23 +303,23 @@ def update():
             flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
             term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
             term.step('info', 'Verifying installation', stream=sys.stdout)
-            _update_receipt('0.2.0', '0.2.0', '2m 40s', host_rc=0, restarted=not disabled,
-                            ok=True, flow=flow, source_refresh=True, remains_disabled=disabled,
-                            index_rebuild=rebuild)
+            render_receipt(UpdateReceipt('0.2.0', '0.2.0', '2m 40s', host_rc=0, restarted=not disabled,
+                                         ok=True, source_refresh=True, remains_disabled=disabled,
+                                         index_rebuild=rebuild), flow=flow)
             flow.finish('complete', title='Updated')
 
 
 def recovery():
     """A new version that failed its check: the worker's failing stage, then the restored verdict."""
-    from daecore.cli.commands.update import _restored_service, render_restored_failure
+    from daecore.cli.update_receipt import render_activation_problem
 
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')
         term.step('info', 'Installing Daecore 0.2.0', stream=sys.stdout)
         term.step('fail', 'Verifying the new version, models and stored data',
                   detail='the new version did not answer its health check', elapsed='12.4s')
-        service = _restored_service(SimpleNamespace(daemon_restarted=True), remains_disabled=False, no_restart=False)
-        render_restored_failure(SimpleNamespace(notes=()), flow=flow, service=service)
+        render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=True),
+                                  flow=flow, remains_disabled=False, no_restart=False)
 
 
 def failure():
@@ -330,7 +330,7 @@ def failure():
     from unittest import mock
 
     from daecore import paths
-    from daecore.cli.commands.update import _restored_service, render_restored_failure
+    from daecore.cli.update_receipt import render_activation_problem
     from daecore.inference.model_preparation import RolePrepareOutcome
     from daecore.inference.model_progress import model_preparation_observer
     from daecore.private_files import ControlCustodyError, custody_refusal
@@ -347,13 +347,13 @@ def failure():
         observe = model_preparation_observer(SimpleNamespace(embedder_model='example'), rerun='daecore update')
         with observe('embedder', 'example') as report:
             report(RolePrepareOutcome('embedder', 'failed', problem, refusal.path, remedy))
-        service = _restored_service(SimpleNamespace(daemon_restarted=False), remains_disabled=True, no_restart=False)
-        render_restored_failure(SimpleNamespace(notes=()), flow=flow, service=service)
+        render_activation_problem(SimpleNamespace(status='failed-restored', notes=(), daemon_restarted=False),
+                                  flow=flow, remains_disabled=True, no_restart=False)
 
 
 def refused():
     """A refusal before any change: the cause with its remedy, then an honest verdict."""
-    from daecore.cli.commands.update import render_not_applied
+    from daecore.cli.update_receipt import render_not_applied
 
     with term.lifecycle(r'Updating from C:\Users\person\daecore', stream=sys.stdout) as flow:
         flow.stage('preflight', 'Preparing the update', settled='New version installed and verified')

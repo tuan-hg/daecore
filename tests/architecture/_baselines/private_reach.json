@@ -54,7 +54,6 @@
  "daecore.cli.commands.update": [
   "_ReconcileAction",
   "_assurance_intent_reconciliation_pending",
-  "_build_source_wheels",
   "_cmd_update",
   "_code_current",
   "_converge_data_migrations",
@@ -66,10 +65,7 @@
   "_remaining_reconcile_rules",
   "_run",
   "_runtime_pip_install",
-  "_skip_models_refusal_reason",
   "_templates_current",
-  "_unfinished_update_detail",
-  "_update_receipt",
   "_venv_root"
  ],
  "daecore.cli.dispatch": [
