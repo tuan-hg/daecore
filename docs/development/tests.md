@@ -123,12 +123,24 @@ state or a timing assumption: fix it rather than moving it to the serial phase.
 Hosted runners prove what a developer machine cannot. The full suite stays the
 developer's gate above for a release; CI runs it once a night.
 
-- **Every push, pull request and Monday**, in minutes: the architecture and
-  packaging contracts and the smoke gate on Linux, Windows and macOS; on Linux,
+- **Every push to main, ordinary pull request, Monday and manual run**, in
+  minutes: the architecture and packaging contracts and the smoke gate on
+  Linux, Windows and macOS; on Linux,
   lint of the source and the workflow files and the attested wheel installed
   with the compiled core and its entry points loaded. The compiled core is
   built for those three systems; wheels are cached by their exact native
   inputs, so only a change to those inputs costs a build.
+- **Routine Dependabot Python pull requests**: Linux lint, workflow validation,
+  dependency-constraint tests and resolution of third-party runtime and development
+  dependencies for Linux/Python 3.12. No core build or platform jobs run before
+  merge for these updates. The merge push to main runs the full per-push tier.
+  [The coverage policy](../../scripts/ci_policy.py) allows only version-constraint
+  changes to listed routine runtime and development packages in `pyproject.toml`,
+  authored by Dependabot in the same repository. Conditional requirements and
+  other optional groups need full verification. Native and platform-sensitive packages, ONNX Runtime,
+  qualified MCP and document-parser pins, workflow changes, mixed changes and
+  unknown packages retain full verification before merge. Missing or ambiguous
+  change evidence also selects full verification.
 - **Every night**, on Windows: the whole suite through
   `scripts/run_full_suite.py`, its main phase split by test file across four
   machines (`--phases main --shard K/4`) and the evaluation and `perf` phases
@@ -146,7 +158,13 @@ developer's gate above for a release; CI runs it once a night.
   compiled core before the main package that requires it.
 
 `ci-gate` is the one aggregator; a branch rule that requires anything should
-require only that name.
+require only that name. Cheap preflight checks must succeed before expensive
+jobs start. The gate requires every job selected by that preflight to succeed;
+only jobs deliberately excluded from the lightweight tier may be skipped.
+Dependency resolution proves that version constraints can be satisfied, not
+that the updated libraries behave correctly. Routine updates can therefore
+first expose a runtime or platform regression on main after merge; they are
+not approved for automatic merging by this policy.
 
 Per-push verification retains its native wheels, source distribution and rehearsal
 custody bundle for one day. These artifacts pass exact build bytes between jobs;

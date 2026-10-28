@@ -297,16 +297,17 @@ def test_the_per_push_tier_tests_every_platform_and_never_the_whole_suite(test_w
                 assert '-m smoke' in invocation, f'{job_name} runs the whole suite: {invocation}'
 
 
-def test_verification_jobs_are_independent_of_each_other(test_workflow) -> None:
-    """One failure must not suppress every other piece of evidence.
+def test_full_verification_waits_for_preflight_and_its_required_artifacts(test_workflow) -> None:
+    """Cheap failures stop expensive work; independent full-tier jobs still run.
 
-    The contract and wheel jobs consume the compiled core from this candidate
-    and the wheel job consumes the attested main package. Nothing else is
-    coupled, so a lint failure cannot suppress runtime evidence.
+    Preflight owns the coverage decision. After it succeeds, a failed platform
+    build must not suppress evidence from the other platforms or packaging.
     """
     allowed = {
-        'contracts': {'native'},
-        'wheel': {'package', 'native'},
+        'native': {'lint'},
+        'package': {'lint'},
+        'contracts': {'lint', 'native'},
+        'wheel': {'lint', 'package', 'native'},
     }
     coupled = {
         name: set([job['needs']] if isinstance(job['needs'], str) else job['needs'])
@@ -314,8 +315,10 @@ def test_verification_jobs_are_independent_of_each_other(test_workflow) -> None:
         if job.get('needs') and name != 'ci-gate'
     }
     assert coupled == allowed, coupled
-    assert test_workflow['jobs']['contracts']['if'] == '${{ !cancelled() }}'
-    assert test_workflow['jobs']['wheel']['if'] == "${{ !cancelled() && needs.package.result == 'success' }}"
+    selected = "!cancelled() && needs.lint.result == 'success' && needs.lint.outputs.coverage == 'full'"
+    for name in ('native', 'package', 'contracts'):
+        assert test_workflow['jobs'][name]['if'] == '${{ ' + selected + ' }}'
+    assert test_workflow['jobs']['wheel']['if'] == '${{ ' + selected + " && needs.package.result == 'success' }}"
     steps = test_workflow['jobs']['contracts']['steps']
     install = steps[_index(steps, run=".[dev]'")]
     smoke = steps[_index(steps, run='-m smoke')]
@@ -331,9 +334,10 @@ def test_a_single_stable_aggregator_reports_the_verdict(test_workflow) -> None:
     )
     others = set(test_workflow['jobs']) - {'ci-gate'}
     assert set(gate['needs']) == others, f'the aggregator does not cover every job: missing {sorted(others - set(gate["needs"]))}'
-    body = _runs(test_workflow, 'ci-gate')
-    for outcome in ('failure', 'cancelled', 'skipped'):
-        assert outcome in body, f'the aggregator does not treat a {outcome} dependency as a failure'
+    verdict = next(step for step in gate['steps'] if 'ci_policy.py gate' in step.get('run', ''))
+    assert verdict['env'] == {'CI_NEEDS': '${{ toJSON(needs) }}'}
+    # test_ci_policy.py exercises failures, cancellation, missing results and
+    # required versus deliberately skipped jobs through this same owner.
 
 
 def test_verification_never_requests_write_or_publishing_permission(test_workflow) -> None:
@@ -353,8 +357,31 @@ def test_lint_installs_the_ruff_range_the_project_declares(test_workflow) -> Non
     """A second copy of Ruff's range in the workflow kept linting with an older
     release after the project adopted a newer one."""
     body = _runs(test_workflow, 'lint')
-    assert "['optional-dependencies']['dev']" in body and 'pyproject.toml' in body
-    assert 'ruff>' not in body and 'ruff<' not in body and 'ruff=' in body
+    assert 'ci_policy.py tooling' in body
+    assert 'pip install -r "$RUNNER_TEMP/preflight.txt"' in body
+    assert 'ruff>' not in body and 'ruff<' not in body
+    # The tooling-output test compares actual requirements with pyproject.toml.
+
+
+def test_preflight_runs_metadata_checks_and_resolves_only_the_light_tier(test_workflow) -> None:
+    lint = test_workflow['jobs']['lint']
+    assert lint['outputs'] == {'coverage': '${{ steps.policy.outputs.coverage }}'}
+    checkout = next(step for step in lint['steps'] if step.get('uses', '').startswith('actions/checkout@'))
+    assert checkout['with']['fetch-depth'] == 2
+    plan = next(step for step in lint['steps'] if step.get('id') == 'policy')
+    assert plan['run'] == 'python scripts/ci_policy.py plan'
+    assert 'if' not in plan
+    constraints = next(step for step in lint['steps'] if '--confcutdir' in step.get('run', ''))
+    assert 'if' not in constraints
+    for check in ('test_ci_policy.py', 'test_model_transfer_dependencies.py',
+                  'test_cpu_onnx_runtime_matches_the_execution_profile_contract',
+                  'test_native_storage_is_one_pinned_runtime_dependency'):
+        assert check in constraints['run']
+    resolution = next(step for step in lint['steps'] if 'uv pip compile' in step.get('run', ''))
+    assert resolution['if'] == "steps.policy.outputs.coverage == 'light'"
+    for argument in ('ci_policy.py requirements', '--only-binary :all:', '--python-version 3.12',
+                     '--python-platform x86_64-unknown-linux-gnu'):
+        assert argument in resolution['run']
 
 
 def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> None:
@@ -514,7 +541,7 @@ def test_native_builds_every_tested_platform(test_workflow, core_build_workflow)
     native = test_workflow['jobs']['native']
     assert native['uses'] == './.github/workflows/core-build.yml'
     assert yaml.safe_load(native['with']['platforms']) == TESTED_PLATFORMS
-    assert 'needs' not in native
+    assert native['needs'] == 'lint'
     platforms = core_build_workflow['on']['workflow_call']['inputs']['platforms']
     assert yaml.safe_load(platforms['default']) == ALL_PLATFORMS
     matrix = core_build_workflow['jobs']['wheels']['strategy']['matrix']['os']
