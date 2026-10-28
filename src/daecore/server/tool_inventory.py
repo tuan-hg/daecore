@@ -14,13 +14,13 @@ def _authority_tool_names() -> frozenset[str]:
 
 PUBLIC_MCP_TOOL_NAMES = _authority_tool_names()
 
-# Tools whose served schemas also meet both providers' strict tool mode: every
-# property required, every object closed. Anthropic caps a request's strict
-# schemas at 24 optional and 16 union-typed parameters. Inspect's optional
-# reviewed-state guard uses the ordinary typed schema, keeping room for the
-# write preconditions without changing token-or-null inputs. Every tool still
-# validates its inputs on the server; this selection only shapes generation.
-STRICT_MCP_TOOL_NAMES = frozenset({'recall', 'remember', 'supersede_memory', 'health'})
+# The served schema leaves null out of an argument whose null only means "not
+# given": an omitted argument says that, and some hosts mishandle nullable
+# unions. An argument whose null means something of its own, such as "nothing
+# names the model", carries this mark, which keeps its null and is never
+# served itself. A null an argument's type accepted before is still accepted;
+# only the served schema stops offering it.
+KEEP_NULL = {'x-daecore-keep-null': True}
 
 
 def registered_mcp_tool_names(server: Any) -> frozenset[str]:
@@ -71,7 +71,7 @@ def write_audit_tools() -> frozenset[str]:
 
 
 __all__ = [
-    'STRICT_MCP_TOOL_NAMES',
+    'KEEP_NULL',
     'PUBLIC_MCP_TOOL_NAMES',
     'registered_mcp_tool_names',
     'require_public_mcp_tool_inventory',

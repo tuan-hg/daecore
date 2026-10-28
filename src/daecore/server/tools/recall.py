@@ -158,11 +158,11 @@ def recall(
     ))] = ID_PREFIXES,
     recorded_from: Annotated[str | None, Field(description=(
         'Inclusive YYYY-MM-DD local day: owned memory by when saved, imported text by its source write time, '
-        "passages by their own or document date; undated passages fall outside. Null for none."
+        "passages by their own or document date; undated passages fall outside. Omit for none."
     ))] = None,
     recorded_to: Annotated[str | None, Field(description=(
         'Inclusive YYYY-MM-DD local day: rank only evidence dated on or before it, read as `recorded_from` is. '
-        'Null for none.'
+        'Omit for none.'
     ))] = None,
     ctx: Context | None = None,
 ) -> RecallPacket:

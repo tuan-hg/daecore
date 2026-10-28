@@ -37,7 +37,7 @@ adding. Editing uses the same slot; withdrawal frees it.
 Withdrawing removes the note and its citations from the active view;
 every version stays retained in history.
 
-An edit replaces the note text. Omitted or null `citations` keeps the
+An edit replaces the note text. Omitted `citations` keeps the
 existing citations only if every `source_quote` still occurs once in the
 edited note; `[]` clears its citations but keeps the note, and a list
 replaces its citation set.
@@ -59,83 +59,38 @@ retry or what to fix.
   "additionalProperties": false,
   "properties": {
     "annotation_event_id": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "For edit and withdraw: the note's `annotation_event_id`, as inspect's `notes` or its last result shows it."
+      "description": "For edit and withdraw: the note's `annotation_event_id`, as inspect's `notes` or its last result shows it.",
+      "type": "string"
     },
     "annotation_revision": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "For edit and withdraw: the note's full `annotation_revision`, as inspect's `notes` or its last result shows it."
+      "description": "For edit and withdraw: the note's full `annotation_revision`, as inspect's `notes` or its last result shows it.",
+      "type": "string"
     },
     "citations": {
-      "anyOf": [
-        {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "source_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "target_id": {
-                "type": "string"
-              },
-              "target_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "target_id"
-            ],
-            "type": "object"
+      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "source_quote": {
+            "type": "string"
           },
-          "type": "array"
+          "target_id": {
+            "type": "string"
+          },
+          "target_quote": {
+            "type": "string"
+          }
         },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof."
+        "required": [
+          "target_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
     "content": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "The note, at most 512 characters, for add/edit. For withdrawal, set operation=\"withdraw\" and content=null."
+      "description": "The note, at most 512 characters, for add and edit; omit it when withdrawing.",
+      "type": "string"
     },
     "id": {
       "description": "The owned `mem_` or imported `imp_` memory the note belongs to; the short form shown or a unique prefix of at least 8 characters works.",
@@ -169,7 +124,6 @@ retry or what to fix.
   },
   "required": [
     "id",
-    "content",
     "model",
     "memory_revision"
   ],
@@ -225,26 +179,36 @@ the retry or repair action.
   "additionalProperties": false,
   "properties": {
     "cursor": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "The `cursor` the previous page returned, with the same filters, order and workspaces; `include` may change. Omit to start."
+      "description": "The `cursor` the previous page returned, with the same filters, order and workspaces; `include` may change. Omit to start.",
+      "type": "string"
     },
     "filters": {
-      "anyOf": [
-        {
+      "additionalProperties": false,
+      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `label`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `label`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true adds passages of archived documents (an `archive` or `archived` folder, configuration, or an opening status such as Superseded), each marked `archived: true`.",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "contains": {
+          "type": "string"
+        },
+        "contributed_by": {
           "additionalProperties": false,
           "properties": {
-            "archived": {
-              "type": "boolean"
+            "action": {
+              "enum": [
+                "created",
+                "reaffirmed",
+                "readopted",
+                "reinforced",
+                "annotated",
+                "superseded",
+                "reverted",
+                "cited"
+              ],
+              "type": "string"
             },
-            "contains": {
+            "client": {
               "anyOf": [
                 {
                   "type": "string"
@@ -254,215 +218,174 @@ the retry or repair action.
                 }
               ]
             },
-            "contributed_by": {
-              "additionalProperties": false,
-              "properties": {
-                "action": {
-                  "enum": [
-                    "created",
-                    "reaffirmed",
-                    "readopted",
-                    "reinforced",
-                    "annotated",
-                    "superseded",
-                    "reverted",
-                    "cited"
-                  ],
+            "from": {
+              "type": "string"
+            },
+            "model": {
+              "anyOf": [
+                {
                   "type": "string"
                 },
-                "client": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "from": {
-                  "type": "string"
-                },
-                "model": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "to": {
-                  "type": "string"
+                {
+                  "type": "null"
                 }
-              },
-              "type": "object"
+              ]
             },
-            "created_by": {
-              "additionalProperties": false,
-              "properties": {
-                "client": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+            "to": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "created_by": {
+          "additionalProperties": false,
+          "properties": {
+            "client": {
+              "anyOf": [
+                {
+                  "type": "string"
                 },
-                "model": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                {
+                  "type": "null"
                 }
-              },
-              "type": "object"
+              ]
             },
-            "id_prefix": {
-              "items": {
-                "enum": [
-                  "mem_",
-                  "imp_",
-                  "corp_"
-                ],
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "label": {
-              "enum": [
-                "trap",
-                "decision",
-                "constraint",
-                "mechanism",
-                "procedure",
-                "observation"
-              ],
-              "type": "string"
-            },
-            "lifecycle": {
-              "enum": [
-                "active",
-                "dormant"
-              ],
-              "type": "string"
-            },
-            "links": {
-              "additionalProperties": false,
-              "properties": {
-                "absent": {
-                  "type": "boolean"
-                },
-                "direction": {
-                  "enum": [
-                    "out",
-                    "in",
-                    "both"
-                  ],
+            "model": {
+              "anyOf": [
+                {
                   "type": "string"
                 },
-                "moved": {
-                  "const": true,
-                  "type": "boolean"
-                },
-                "status": {
-                  "enum": [
-                    "current",
-                    "modified",
-                    "stale",
-                    "unresolved"
-                  ],
-                  "type": "string"
-                },
-                "type": {
-                  "enum": [
-                    "cites",
-                    "links_to",
-                    "replaced_by",
-                    "any"
-                  ],
-                  "type": "string"
+                {
+                  "type": "null"
                 }
-              },
-              "type": "object"
-            },
-            "match": {
-              "enum": [
-                "all",
-                "any",
-                "phrase"
-              ],
-              "type": "string"
-            },
-            "origin_workspace": {
-              "type": "string"
-            },
-            "recorded_from": {
-              "type": "string"
-            },
-            "recorded_to": {
-              "type": "string"
-            },
-            "scored": {
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "id_prefix": {
+          "items": {
+            "enum": [
+              "mem_",
+              "imp_",
+              "corp_"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "label": {
+          "enum": [
+            "trap",
+            "decision",
+            "constraint",
+            "mechanism",
+            "procedure",
+            "observation"
+          ],
+          "type": "string"
+        },
+        "lifecycle": {
+          "enum": [
+            "active",
+            "dormant"
+          ],
+          "type": "string"
+        },
+        "links": {
+          "additionalProperties": false,
+          "properties": {
+            "absent": {
               "type": "boolean"
             },
-            "source_provider": {
+            "direction": {
+              "enum": [
+                "out",
+                "in",
+                "both"
+              ],
               "type": "string"
             },
-            "state": {
+            "moved": {
+              "const": true,
+              "type": "boolean"
+            },
+            "status": {
               "enum": [
                 "current",
-                "retired",
-                "all"
+                "modified",
+                "stale",
+                "unresolved"
               ],
               "type": "string"
             },
-            "strict": {
-              "type": "boolean"
-            },
-            "tier": {
+            "type": {
               "enum": [
-                "short",
-                "long"
+                "cites",
+                "links_to",
+                "replaced_by",
+                "any"
               ],
               "type": "string"
             }
           },
           "type": "object"
         },
-        {
-          "type": "null"
+        "match": {
+          "enum": [
+            "all",
+            "any",
+            "phrase"
+          ],
+          "type": "string"
+        },
+        "origin_workspace": {
+          "type": "string"
+        },
+        "recorded_from": {
+          "type": "string"
+        },
+        "recorded_to": {
+          "type": "string"
+        },
+        "scored": {
+          "type": "boolean"
+        },
+        "source_provider": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "current",
+            "retired",
+            "all"
+          ],
+          "type": "string"
+        },
+        "strict": {
+          "type": "boolean"
+        },
+        "tier": {
+          "enum": [
+            "short",
+            "long"
+          ],
+          "type": "string"
         }
-      ],
-      "default": null,
-      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `label`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `label`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; null or blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true adds passages of archived documents (an `archive` or `archived` folder, configuration, or an opening status such as Superseded), each marked `archived: true`."
+      },
+      "type": "object"
     },
     "include": {
-      "anyOf": [
-        {
-          "items": {
-            "enum": [
-              "record_facts",
-              "full_text",
-              "totals"
-            ],
-            "type": "string"
-          },
-          "type": "array"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Distinct names. `record_facts` adds, by item id in item order, each applicable classification state, citation count, lifecycle and tier; a complete classification is a stored stamp, not a claim about truth or currency. `full_text` adds each item's whole body in place of its preview, so a page may hold fewer items. `totals` counts every page exactly, or says why it could not."
+      "description": "Distinct names. `record_facts` adds, by item id in item order, each applicable classification state, citation count, lifecycle and tier; a complete classification is a stored stamp, not a claim about truth or currency. `full_text` adds each item's whole body in place of its preview, so a page may hold fewer items. `totals` counts every page exactly, or says why it could not.",
+      "items": {
+        "enum": [
+          "record_facts",
+          "full_text",
+          "totals"
+        ],
+        "type": "string"
+      },
+      "type": "array"
     },
     "order": {
       "default": "newest_first",
@@ -487,13 +410,10 @@ the retry or repair action.
             "type": "string"
           },
           "type": "array"
-        },
-        {
-          "type": "null"
         }
       ],
       "default": "current",
-      "description": "Whose source documents count: `current` or null (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
+      "description": "Whose source documents count: `current` (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
     }
   },
   "type": "object"
@@ -550,16 +470,8 @@ a retry may help, and for a root or cursor an `action` saying what to do.
   "additionalProperties": false,
   "properties": {
     "cursor": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "The `cursor` the previous page returned, with every other argument unchanged. Omit to start."
+      "description": "The `cursor` the previous page returned, with every other argument unchanged. Omit to start.",
+      "type": "string"
     },
     "depth": {
       "default": 1,
@@ -609,13 +521,10 @@ a retry may help, and for a root or cursor an `action` saying what to do.
             "type": "string"
           },
           "type": "array"
-        },
-        {
-          "type": "null"
         }
       ],
       "default": "current",
-      "description": "Whose source documents count: `current` or null (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
+      "description": "Whose source documents count: `current` (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
     }
   },
   "required": [
@@ -663,14 +572,32 @@ Read-only: no lifecycle credit.
   "additionalProperties": false,
   "properties": {
     "filters": {
-      "anyOf": [
-        {
+      "additionalProperties": false,
+      "description": "The closed filter object `browse` takes; as there, `state` defaults to `current`, so retired revisions count only under `retired` or `all`. Its `strict` decides which records a `label` filter selects; the report counts both cuts either way.",
+      "properties": {
+        "archived": {
+          "type": "boolean"
+        },
+        "contains": {
+          "type": "string"
+        },
+        "contributed_by": {
           "additionalProperties": false,
           "properties": {
-            "archived": {
-              "type": "boolean"
+            "action": {
+              "enum": [
+                "created",
+                "reaffirmed",
+                "readopted",
+                "reinforced",
+                "annotated",
+                "superseded",
+                "reverted",
+                "cited"
+              ],
+              "type": "string"
             },
-            "contains": {
+            "client": {
               "anyOf": [
                 {
                   "type": "string"
@@ -680,247 +607,198 @@ Read-only: no lifecycle credit.
                 }
               ]
             },
-            "contributed_by": {
-              "additionalProperties": false,
-              "properties": {
-                "action": {
-                  "enum": [
-                    "created",
-                    "reaffirmed",
-                    "readopted",
-                    "reinforced",
-                    "annotated",
-                    "superseded",
-                    "reverted",
-                    "cited"
-                  ],
+            "from": {
+              "type": "string"
+            },
+            "model": {
+              "anyOf": [
+                {
                   "type": "string"
                 },
-                "client": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "from": {
-                  "type": "string"
-                },
-                "model": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "to": {
-                  "type": "string"
+                {
+                  "type": "null"
                 }
-              },
-              "type": "object"
+              ]
             },
-            "created_by": {
-              "additionalProperties": false,
-              "properties": {
-                "client": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+            "to": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "created_by": {
+          "additionalProperties": false,
+          "properties": {
+            "client": {
+              "anyOf": [
+                {
+                  "type": "string"
                 },
-                "model": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
+                {
+                  "type": "null"
                 }
-              },
-              "type": "object"
+              ]
             },
-            "id_prefix": {
-              "items": {
-                "enum": [
-                  "mem_",
-                  "imp_",
-                  "corp_"
-                ],
-                "type": "string"
-              },
-              "type": "array"
-            },
-            "label": {
-              "enum": [
-                "trap",
-                "decision",
-                "constraint",
-                "mechanism",
-                "procedure",
-                "observation"
-              ],
-              "type": "string"
-            },
-            "lifecycle": {
-              "enum": [
-                "active",
-                "dormant"
-              ],
-              "type": "string"
-            },
-            "links": {
-              "additionalProperties": false,
-              "properties": {
-                "absent": {
-                  "type": "boolean"
-                },
-                "direction": {
-                  "enum": [
-                    "out",
-                    "in",
-                    "both"
-                  ],
+            "model": {
+              "anyOf": [
+                {
                   "type": "string"
                 },
-                "moved": {
-                  "const": true,
-                  "type": "boolean"
-                },
-                "status": {
-                  "enum": [
-                    "current",
-                    "modified",
-                    "stale",
-                    "unresolved"
-                  ],
-                  "type": "string"
-                },
-                "type": {
-                  "enum": [
-                    "cites",
-                    "links_to",
-                    "replaced_by",
-                    "any"
-                  ],
-                  "type": "string"
+                {
+                  "type": "null"
                 }
-              },
-              "type": "object"
-            },
-            "match": {
-              "enum": [
-                "all",
-                "any",
-                "phrase"
-              ],
-              "type": "string"
-            },
-            "origin_workspace": {
-              "type": "string"
-            },
-            "recorded_from": {
-              "type": "string"
-            },
-            "recorded_to": {
-              "type": "string"
-            },
-            "scored": {
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "id_prefix": {
+          "items": {
+            "enum": [
+              "mem_",
+              "imp_",
+              "corp_"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "label": {
+          "enum": [
+            "trap",
+            "decision",
+            "constraint",
+            "mechanism",
+            "procedure",
+            "observation"
+          ],
+          "type": "string"
+        },
+        "lifecycle": {
+          "enum": [
+            "active",
+            "dormant"
+          ],
+          "type": "string"
+        },
+        "links": {
+          "additionalProperties": false,
+          "properties": {
+            "absent": {
               "type": "boolean"
             },
-            "source_provider": {
+            "direction": {
+              "enum": [
+                "out",
+                "in",
+                "both"
+              ],
               "type": "string"
             },
-            "state": {
+            "moved": {
+              "const": true,
+              "type": "boolean"
+            },
+            "status": {
               "enum": [
                 "current",
-                "retired",
-                "all"
+                "modified",
+                "stale",
+                "unresolved"
               ],
               "type": "string"
             },
-            "strict": {
-              "type": "boolean"
-            },
-            "tier": {
+            "type": {
               "enum": [
-                "short",
-                "long"
+                "cites",
+                "links_to",
+                "replaced_by",
+                "any"
               ],
               "type": "string"
             }
           },
           "type": "object"
         },
-        {
-          "type": "null"
+        "match": {
+          "enum": [
+            "all",
+            "any",
+            "phrase"
+          ],
+          "type": "string"
+        },
+        "origin_workspace": {
+          "type": "string"
+        },
+        "recorded_from": {
+          "type": "string"
+        },
+        "recorded_to": {
+          "type": "string"
+        },
+        "scored": {
+          "type": "boolean"
+        },
+        "source_provider": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "current",
+            "retired",
+            "all"
+          ],
+          "type": "string"
+        },
+        "strict": {
+          "type": "boolean"
+        },
+        "tier": {
+          "enum": [
+            "short",
+            "long"
+          ],
+          "type": "string"
         }
-      ],
-      "default": null,
-      "description": "The closed filter object `browse` takes; as there, `state` defaults to `current`, so retired revisions count only under `retired` or `all`. Its `strict` decides which records a `label` filter selects; the report counts both cuts either way."
+      },
+      "type": "object"
     },
     "group_by": {
-      "anyOf": [
-        {
-          "items": {
-            "enum": [
-              "id_prefix",
-              "creator_client",
-              "creator_model",
-              "contributor_client",
-              "contributor_model",
-              "contributor_action",
-              "source_provider",
-              "label",
-              "strict_label",
-              "lifecycle",
-              "tier",
-              "origin_workspace"
-            ],
-            "type": "string"
-          },
-          "type": "array"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, contributor_action, source_provider, label (stored labels), strict_label (contract cut), lifecycle, tier, origin_workspace. Contributor dimensions keep same-event correlation and can overlap, so their buckets need not sum to the total. Unknown attribution, or the strict label of a record the current classifier never scored, is an explicit null bucket; a value a record kind cannot carry is `inapplicable`."
+      "description": "At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, contributor_action, source_provider, label (stored labels), strict_label (contract cut), lifecycle, tier, origin_workspace. Contributor dimensions keep same-event correlation and can overlap, so their buckets need not sum to the total. Unknown attribution, or the strict label of a record the current classifier never scored, is an explicit null bucket; a value a record kind cannot carry is `inapplicable`.",
+      "items": {
+        "enum": [
+          "id_prefix",
+          "creator_client",
+          "creator_model",
+          "contributor_client",
+          "contributor_model",
+          "contributor_action",
+          "source_provider",
+          "label",
+          "strict_label",
+          "lifecycle",
+          "tier",
+          "origin_workspace"
+        ],
+        "type": "string"
+      },
+      "type": "array"
     },
     "include": {
-      "anyOf": [
-        {
-          "items": {
-            "enum": [
-              "attribution",
-              "classification",
-              "citations",
-              "labels",
-              "links",
-              "snapshot"
-            ],
-            "type": "string"
-          },
-          "type": "array"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic host-agent fallback is unknown unless a retained event names the client); classification (current records labeled under the current classifier contract); citations (current owned bodies with at least one citation); labels (loose stored labels, strict current-classifier contract labels and unscored records; one record can carry several); links (body and note citations by indexed status, including pending and probable moves, and written links in owned bodies, active notes and selected source files by what they resolve to for this reader); snapshot (the memory and index revisions read). Each report's `population` field is its denominator; `more` names omitted reports. Duplicates are invalid_request."
+      "description": "Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic host-agent fallback is unknown unless a retained event names the client); classification (current records labeled under the current classifier contract); citations (current owned bodies with at least one citation); labels (loose stored labels, strict current-classifier contract labels and unscored records; one record can carry several); links (body and note citations by indexed status, including pending and probable moves, and written links in owned bodies, active notes and selected source files by what they resolve to for this reader); snapshot (the memory and index revisions read). Each report's `population` field is its denominator; `more` names omitted reports. Duplicates are invalid_request.",
+      "items": {
+        "enum": [
+          "attribution",
+          "classification",
+          "citations",
+          "labels",
+          "links",
+          "snapshot"
+        ],
+        "type": "string"
+      },
+      "type": "array"
     },
     "workspaces": {
       "anyOf": [
@@ -936,13 +814,10 @@ Read-only: no lifecycle credit.
             "type": "string"
           },
           "type": "array"
-        },
-        {
-          "type": "null"
         }
       ],
       "default": "current",
-      "description": "Whose source documents count: `current` or null (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
+      "description": "Whose source documents count: `current` (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
     }
   },
   "type": "object"
@@ -997,9 +872,6 @@ appear only with `telemetry`.
       "type": "boolean"
     }
   },
-  "required": [
-    "telemetry"
-  ],
   "type": "object"
 }
 ```
@@ -1058,16 +930,8 @@ No lifecycle credit or model.
   "additionalProperties": false,
   "properties": {
     "cursor": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "The preceding reply's cursor; with links: true, links.cursor. Keep id and include unchanged. Null to start. Events, lineage and bodies share one cursor; finished sections do not restart."
+      "description": "The preceding reply's cursor; with links: true, links.cursor. Keep id and include unchanged. Omit to start. Events, lineage and bodies share one cursor; finished sections do not restart.",
+      "type": "string"
     },
     "history": {
       "default": false,
@@ -1104,16 +968,8 @@ No lifecycle credit or model.
       "type": "boolean"
     },
     "memory_revision": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Optional: require the exact memory state returned by an earlier read. If it changed, inspection refuses rather than substituting another state. Omit to read the current retained instance by id."
+      "description": "Optional: require the exact memory state returned by an earlier read. If it changed, inspection refuses rather than substituting another state. Omit to read the current retained instance by id.",
+      "type": "string"
     },
     "workspaces": {
       "anyOf": [
@@ -1129,13 +985,10 @@ No lifecycle credit or model.
             "type": "string"
           },
           "type": "array"
-        },
-        {
-          "type": "null"
         }
       ],
       "default": "current",
-      "description": "With links only: whose documents count, `current` or null (default: the request's own workspace, which the reply names in `workspace`), `all`, or a list of exact workspace names. Broaden only for a reason in the task; an empty result alone is not one."
+      "description": "With links only: whose documents count, `current` (default: the request's own workspace, which the reply names in `workspace`), `all`, or a list of exact workspace names. Broaden only for a reason in the task; an empty result alone is not one."
     }
   },
   "required": [
@@ -1193,48 +1046,26 @@ fix.
   "additionalProperties": false,
   "properties": {
     "citations": {
-      "anyOf": [
-        {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "source_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "target_id": {
-                "type": "string"
-              },
-              "target_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "target_id"
-            ],
-            "type": "object"
+      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Omitted, the citations of the memories being corrected that still resolve carry over, as they were made; [] carries none.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "source_quote": {
+            "type": "string"
           },
-          "type": "array"
+          "target_id": {
+            "type": "string"
+          },
+          "target_quote": {
+            "type": "string"
+          }
         },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Null carries the citations of the memories being corrected that still resolve, as they were made; [] carries none."
+        "required": [
+          "target_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
     "correction_reason": {
       "description": "Why, in at most 256 characters after trimming outer whitespace: what is being consolidated, into what. Longer reasons are refused, never shortened.",
@@ -1270,60 +1101,30 @@ fix.
       "type": "string"
     },
     "reason_citations": {
-      "anyOf": [
-        {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "source_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "target_id": {
-                "type": "string"
-              },
-              "target_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "target_id"
-            ],
-            "type": "object"
+      "description": "Evidence for the correction reason itself, in the same shape as `citations`; kept on the correction, never on the new body.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "source_quote": {
+            "type": "string"
           },
-          "type": "array"
+          "target_id": {
+            "type": "string"
+          },
+          "target_quote": {
+            "type": "string"
+          }
         },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Evidence for the correction reason itself, in the same shape as `citations`; kept on the correction, never on the new body."
+        "required": [
+          "target_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
     "replacement_revision": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too. Leave null for a new replacement or a retirement."
+      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too. Omit it for a new replacement or a retirement.",
+      "type": "string"
     }
   },
   "required": [
@@ -1419,28 +1220,12 @@ or proof.
       "type": "string"
     },
     "recorded_from": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Inclusive YYYY-MM-DD local day: owned memory by when saved, imported text by its source write time, passages by their own or document date; undated passages fall outside. Null for none."
+      "description": "Inclusive YYYY-MM-DD local day: owned memory by when saved, imported text by its source write time, passages by their own or document date; undated passages fall outside. Omit for none.",
+      "type": "string"
     },
     "recorded_to": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Inclusive YYYY-MM-DD local day: rank only evidence dated on or before it, read as `recorded_from` is. Null for none."
+      "description": "Inclusive YYYY-MM-DD local day: rank only evidence dated on or before it, read as `recorded_from` is. Omit for none.",
+      "type": "string"
     },
     "workspaces": {
       "anyOf": [
@@ -1456,22 +1241,14 @@ or proof.
             "type": "string"
           },
           "type": "array"
-        },
-        {
-          "type": "null"
         }
       ],
       "default": "current",
-      "description": "Whose source documents count: `current` or null (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
+      "description": "Whose source documents count: `current` (default: the request's own workspace, named in the reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory are installation-global whatever this says."
     }
   },
   "required": [
-    "query",
-    "focus",
-    "workspaces",
-    "id_prefix",
-    "recorded_from",
-    "recorded_to"
+    "query"
   ],
   "type": "object"
 }
@@ -1524,16 +1301,8 @@ notice. Read-only: no model runs and nothing earns lifecycle credit.
   "additionalProperties": false,
   "properties": {
     "cursor": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "The `cursor` an earlier page returned, for the next 10 older changes. Omit to start."
+      "description": "The `cursor` an earlier page returned, for the next 10 older changes. Omit to start.",
+      "type": "string"
     }
   },
   "type": "object"
@@ -1596,33 +1365,17 @@ Errors say whether to retry or what to fix.
         "additionalProperties": false,
         "properties": {
           "source_quote": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string"
           },
           "target_id": {
             "type": "string"
           },
           "target_quote": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string"
           }
         },
         "required": [
-          "target_id",
-          "source_quote",
-          "target_quote"
+          "target_id"
         ],
         "type": "object"
       },
@@ -1644,38 +1397,28 @@ Errors say whether to retry or what to fix.
       "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
     },
     "readopt": {
-      "anyOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "correction_reason": {
-              "description": "Why this retained wording applies again; nonempty, at most 256 characters after trimming outer whitespace. Longer reasons are refused.",
-              "type": "string"
-            },
-            "retirement_revision": {
-              "description": "The exact retirement_revision from inspection or the refused exact save you reviewed.",
-              "type": "string"
-            }
-          },
-          "required": [
-            "retirement_revision",
-            "correction_reason"
-          ],
-          "type": "object"
+      "additionalProperties": false,
+      "description": "Deliberately make exact retained wording current again after reviewing its retirement. Omit it for ordinary saves. A current replacement requires supersede or merge instead.",
+      "properties": {
+        "correction_reason": {
+          "description": "Why this retained wording applies again; nonempty, at most 256 characters after trimming outer whitespace. Longer reasons are refused.",
+          "type": "string"
         },
-        {
-          "type": "null"
+        "retirement_revision": {
+          "description": "The exact retirement_revision from inspection or the refused exact save you reviewed.",
+          "type": "string"
         }
+      },
+      "required": [
+        "retirement_revision",
+        "correction_reason"
       ],
-      "default": null,
-      "description": "Deliberately make exact retained wording current again after reviewing its retirement. Leave null for ordinary saves. A current replacement requires supersede or merge instead."
+      "type": "object"
     }
   },
   "required": [
     "content",
-    "model",
-    "citations",
-    "readopt"
+    "model"
   ],
   "type": "object"
 }
@@ -1794,50 +1537,26 @@ whether to retry or what to fix.
   "additionalProperties": false,
   "properties": {
     "citations": {
-      "anyOf": [
-        {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "source_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "target_id": {
-                "type": "string"
-              },
-              "target_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "target_id",
-              "source_quote",
-              "target_quote"
-            ],
-            "type": "object"
+      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Omitted, the citations of the memories being corrected that still resolve carry over, as they were made; [] carries none.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "source_quote": {
+            "type": "string"
           },
-          "type": "array"
+          "target_id": {
+            "type": "string"
+          },
+          "target_quote": {
+            "type": "string"
+          }
         },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Null carries the citations of the memories being corrected that still resolve, as they were made; [] carries none."
+        "required": [
+          "target_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
     "correction_reason": {
       "description": "Why, in at most 256 characters after trimming outer whitespace: what is wrong and, ideally, what is true. Longer reasons are refused, never shortened.",
@@ -1881,60 +1600,32 @@ whether to retry or what to fix.
         "additionalProperties": false,
         "properties": {
           "source_quote": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string"
           },
           "target_id": {
             "type": "string"
           },
           "target_quote": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string"
           }
         },
         "required": [
-          "target_id",
-          "source_quote",
-          "target_quote"
+          "target_id"
         ],
         "type": "object"
       },
       "type": "array"
     },
     "replacement_revision": {
-      "anyOf": [
-        {
-          "type": "string"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too. Leave null for a new replacement or a retirement."
+      "description": "When new_content matches an existing memory, its reviewed memory_revision is required too. Omit it for a new replacement or a retirement.",
+      "type": "string"
     }
   },
   "required": [
     "id",
     "correction_reason",
     "model",
-    "memory_revision",
-    "replacement_revision",
-    "new_content",
-    "citations",
-    "reason_citations"
+    "memory_revision"
   ],
   "type": "object"
 }
@@ -1957,7 +1648,7 @@ notes stay as they were. Change the text with `supersede_memory`; edit
 a note's citations with `annotate_memory`. Imported and source evidence
 cannot be edited here.
 
-`add` and `remove` are lists. Omitted, null or [] changes nothing on that
+`add` and `remove` are lists. Omitted or [] changes nothing on that
 side; an empty request is refused. Citations you do not mention stay.
 To replace evidence, remove its old `edge_` id and add the replacement
 together: all changes succeed or none do. At most 32 changes per call
@@ -1984,48 +1675,26 @@ say whether to retry or what to fix.
   "additionalProperties": false,
   "properties": {
     "add": {
-      "anyOf": [
-        {
-          "items": {
-            "additionalProperties": false,
-            "properties": {
-              "source_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "target_id": {
-                "type": "string"
-              },
-              "target_quote": {
-                "anyOf": [
-                  {
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "required": [
-              "target_id"
-            ],
-            "type": "object"
+      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "source_quote": {
+            "type": "string"
           },
-          "type": "array"
+          "target_id": {
+            "type": "string"
+          },
+          "target_quote": {
+            "type": "string"
+          }
         },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof."
+        "required": [
+          "target_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
     "citations_revision": {
       "description": "The full token inspect or the memory's last write returned for its current citation set.",
@@ -2051,19 +1720,11 @@ say whether to retry or what to fix.
       "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
     },
     "remove": {
-      "anyOf": [
-        {
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null,
-      "description": "`edge_` ids of this memory's citations to retract, as inspect shows them. Omitted, null or [] removes nothing."
+      "description": "`edge_` ids of this memory's citations to retract, as inspect shows them. Omitted or [] removes nothing.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     }
   },
   "required": [

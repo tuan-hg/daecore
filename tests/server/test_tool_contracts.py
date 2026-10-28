@@ -11,15 +11,12 @@ We conservatively count the complete published schema, including fields a
 host might remove. These are size checks, not proof of what an installed
 host displays.
 
-The selected tools also meet strict tool mode on both providers. OpenAI requires every property of every
-object listed as required and closed, with null marking an optional value,
-and refuses keywords such as `uniqueItems` and `minProperties`. Anthropic
-refuses numeric and length bounds, `minItems` above 1 and open objects, and
-caps one request's strict schemas at 20 tools, 24 optional parameters and
-16 parameters typed by `anyOf` or a type list (checked 2026-10-23 at
-https://platform.claude.com/docs/en/build-with-claude/structured-outputs#schema-complexity-limits).
-Inspection keeps ordinary validated inputs so its optional reviewed-state
-guard does not consume the critical tools' combined strict-schema allowance.
+No host sends MCP tools to its model in strict tool mode (checked 2026-10-28:
+Codex and VS Code Copilot send `strict: false`, Claude Code sets it only for
+its own built-in tools). So an argument with a default is optional, and a
+null that only means "not given" is left out of the served schema, because
+omitting the argument says it and some hosts mishandle nullable unions. Such
+a null is still accepted wherever the argument's type accepted it before.
 """
 from __future__ import annotations
 
@@ -29,21 +26,12 @@ import json
 
 from daecore.agent_use.features import AgentFeatures
 from daecore.server.application import create_application
-from daecore.server.tool_inventory import PUBLIC_MCP_TOOL_NAMES, STRICT_MCP_TOOL_NAMES
+from daecore.server.tool_inventory import KEEP_NULL, PUBLIC_MCP_TOOL_NAMES
 from daecore.server.tools._arguments import Workspaces
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 CLAUDE_CODE_DESCRIPTION_CHARS = 2_048
 CODEX_SCHEMA_BYTES = 5_000
-STRICT_TOOLS_MAX = 20
-STRICT_UNIONS_MAX = 16
-# Keywords outside either provider's strict subset.
-STRICT_UNSUPPORTED = frozenset({
-    'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'minLength', 'maxLength',
-    'maxItems', 'uniqueItems', 'contains', 'minContains', 'maxContains', 'unevaluatedItems',
-    'minProperties', 'maxProperties', 'propertyNames', 'patternProperties', 'unevaluatedProperties',
-    '$ref', '$defs', 'allOf', 'not', 'if', 'then', 'else',
-})
 
 
 def _served_tools():
@@ -83,14 +71,13 @@ def test_fetch_stats_states_the_filter_defaults_an_agent_needs_without_browse():
     assert '`state` defaults to `current`' in description and '`all`' in description
 
 
-def test_every_workspaces_argument_offers_the_same_choices_null_included():
+def test_every_workspaces_argument_offers_the_same_choices():
     """One shared definition serves each tool's `workspaces`, so a choice means the same everywhere."""
     holders = {tool.name: tool.input_schema['properties']['workspaces']
                for tool in _served_tools() if 'workspaces' in tool.input_schema['properties']}
     assert set(holders) == {'browse', 'explore_link', 'fetch_stats', 'inspect', 'recall'}
     choices = {json.dumps(spec['anyOf'], sort_keys=True) for spec in holders.values()}
-    assert len(choices) == 1 and {'type': 'null'} in holders['recall']['anyOf']
-    assert all('null' in spec['description'] for spec in holders.values())
+    assert len(choices) == 1 and {'type': 'null'} not in holders['recall']['anyOf']
 
 
 def test_a_null_workspace_choice_arrives_as_the_requests_own_workspace():
@@ -114,60 +101,53 @@ def test_a_null_workspace_choice_arrives_as_the_requests_own_workspace():
     assert received == ['current', 'current', 'all', ['docs']]
 
 
-def _properties(schema: dict):
-    """Each object's properties at any depth, with the object holding them."""
-    if isinstance(schema, dict):
-        if 'properties' in schema:
-            for name, spec in schema['properties'].items():
-                yield schema, name, spec
-        for key, value in schema.items():
-            if key == 'properties':
-                for spec in value.values():
-                    yield from _properties(spec)
-            elif key in ('items', 'anyOf'):
-                for child in value if isinstance(value, list) else [value]:
-                    yield from _properties(child)
+# Where a null means something of its own: nothing names the writing model, a
+# filter matches unknown attribution, or a correction retires its memory.
+MEANINGFUL_NULLS = {
+    *((tool, 'model') for tool in ('annotate_memory', 'merge_memories', 'remember', 'revert_correction',
+                                    'supersede_memory', 'update_citations')),
+    *((tool, f'filters.{holder}.{field}') for tool in ('browse', 'fetch_stats')
+      for holder in ('created_by', 'contributed_by') for field in ('client', 'model')),
+    ('supersede_memory', 'new_content'),
+}
 
 
-def _keywords(schema) -> set[str]:
+def _nullable_arguments(schema: dict, path: tuple[str, ...] = ()):
+    """The dotted path of every argument, at any depth, whose served schema offers null."""
+    for name, spec in schema.get('properties', {}).items():
+        here = (*path, name)
+        branches = spec.get('anyOf', [spec])
+        if {'type': 'null'} in branches:
+            yield '.'.join(here)
+        for branch in branches:
+            yield from _nullable_arguments(branch, here)
+            if isinstance(branch.get('items'), dict):
+                yield from _nullable_arguments(branch['items'], here)
+
+
+def _served_marks(schema) -> set[str]:
+    """The internal schema marks left anywhere in ``schema``."""
     if isinstance(schema, list):
-        return set().union(*map(_keywords, schema)) if schema else set()
+        return set().union(*map(_served_marks, schema))
     if not isinstance(schema, dict):
         return set()
-    names: set[str] = set()
-    for key, value in schema.items():
-        if key == 'properties':
-            names |= set().union(*(_keywords(spec) for spec in value.values())) if value else set()
-        elif key not in ('enum', 'default', 'required', 'description'):
-            names.add(key)
-            names |= _keywords(value)
-    return names
+    return (schema.keys() & KEEP_NULL.keys()).union(*map(_served_marks, schema.values()))
 
 
-def test_the_strict_tools_meet_both_providers_strict_mode():
-    tools = {tool.name: tool for tool in _served_tools()}
-    assert len(STRICT_MCP_TOOL_NAMES) <= STRICT_TOOLS_MAX and STRICT_MCP_TOOL_NAMES <= set(tools)
-    optional = unions = 0
-    for name in sorted(STRICT_MCP_TOOL_NAMES):
-        schema = tools[name].input_schema
-        assert schema['additionalProperties'] is False and schema['required'] == list(schema['properties']), name
-        for holder, argument, spec in _properties(schema):
-            assert holder.get('additionalProperties') is False, (name, argument)
-            optional += argument not in holder.get('required', ())
-            unions += 'anyOf' in spec or isinstance(spec.get('type'), list)
-        assert not _keywords(schema) & STRICT_UNSUPPORTED, (name, _keywords(schema) & STRICT_UNSUPPORTED)
-        assert all(spec.get('minItems', 0) <= 1 for _holder, _argument, spec in _properties(schema)), name
-    # Every property is required, so none counts toward the 24 optional ones a request may hold.
-    assert optional == 0 and unions <= STRICT_UNIONS_MAX, (optional, unions)
+def test_null_is_offered_only_where_it_means_something():
+    assert _served_marks({'properties': {'model': {'items': [{'type': 'null', **KEEP_NULL}]}}}) == set(KEEP_NULL)
+    offered = set()
+    for tool in _served_tools():
+        assert not _served_marks(tool.input_schema), tool.name
+        offered |= {(tool.name, path) for path in _nullable_arguments(tool.input_schema)}
+    assert offered == MEANINGFUL_NULLS
 
 
-def test_non_strict_tools_keep_their_declared_required_and_optional_arguments():
+def test_only_arguments_without_a_default_are_required():
     for installed in (False, True):
         application = create_application(AgentFeatures(classifier_installed=installed))
         functions = {tool.name: tool.fn for tool in application._tool_manager.list_tools()}
         for tool in asyncio.run(application.list_tools()):
-            if tool.name in STRICT_MCP_TOOL_NAMES:
-                continue
             parameters = inspect.signature(functions[tool.name]).parameters
             required = {name for name in tool.input_schema['properties']
                         if parameters[name].default is inspect.Parameter.empty}

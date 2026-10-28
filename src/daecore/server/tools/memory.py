@@ -56,7 +56,7 @@ def remember(
     citations: CitationList = (),
     readopt: Annotated[Readopt | None, Field(description=(
         'Deliberately make exact retained wording current again after reviewing its retirement. '
-        'Leave null for ordinary saves. A current replacement requires supersede or merge instead.'
+        'Omit it for ordinary saves. A current replacement requires supersede or merge instead.'
     ))] = None,
     ctx: Context | None = None,
 ) -> RememberPacket:
@@ -253,7 +253,7 @@ def update_citations(
     memory_revision: MemoryRevision,
     add: Citations = None,
     remove: Annotated[list[str] | None, Field(description=(
-        "`edge_` ids of this memory's citations to retract, as inspect shows them. Omitted, null or [] removes nothing."
+        "`edge_` ids of this memory's citations to retract, as inspect shows them. Omitted or [] removes nothing."
     ))] = None,
     ctx: Context | None = None,
 ) -> CitationsPacket:
@@ -267,7 +267,7 @@ def update_citations(
     a note's citations with `annotate_memory`. Imported and source evidence
     cannot be edited here.
 
-    `add` and `remove` are lists. Omitted, null or [] changes nothing on that
+    `add` and `remove` are lists. Omitted or [] changes nothing on that
     side; an empty request is refused. Citations you do not mention stay.
     To replace evidence, remove its old `edge_` id and add the replacement
     together: all changes succeed or none do. At most 32 changes per call

@@ -144,7 +144,7 @@ def browse(
         'erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory '
         "attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 "
         'characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` '
-        'or `-` matches only that whole identifier; null or blank adds no word filter. `match`, with '
+        'or `-` matches only that whole identifier; blank adds no word filter. `match`, with '
         '`contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in '
         'order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a '
         'memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` '

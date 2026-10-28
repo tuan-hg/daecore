@@ -24,7 +24,7 @@ from daecore.relay_support import protocol
 from daecore.server import content_access, tool_audit, tool_runtime
 from daecore.server.lifecycle import get_context
 from daecore.server.tool_codes import MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE
-from daecore.server.tool_inventory import STRICT_MCP_TOOL_NAMES
+from daecore.server.tool_inventory import KEEP_NULL
 
 
 @dataclass(frozen=True)
@@ -183,18 +183,30 @@ class ToolRequestMiddleware:
 
 # Keywords whose values are data rather than schemas, copied as they are.
 _DATA_KEYWORDS = frozenset({'default', 'enum', 'const', 'examples', 'required'})
+_NULL = {'type': 'null'}
+(_KEEP_NULL_KEY,) = KEEP_NULL
 
 
-def _served_schema(schema: dict, *, strict: bool = False) -> dict:
+def _without_null(node: dict) -> dict:
+    """``node`` with a null branch, and the null default that goes with it, left out."""
+    branches = node.get('anyOf')
+    if not isinstance(branches, list) or _NULL not in branches:
+        return node
+    kept = [branch for branch in branches if branch != _NULL]
+    shown = {key: value for key, value in node.items()
+             if key != 'anyOf' and not (key == 'default' and value is None)}
+    return {**kept[0], **shown} if len(kept) == 1 else {**shown, 'anyOf': kept}
+
+
+def _served_schema(schema: dict) -> dict:
     """``schema`` as hosts receive it: each local ``$ref`` replaced by its
-    definition, and without the titles that only repeat a property's name.
-    ``strict`` lists every property of every object as required, as strict
-    tool mode demands; the tool still accepts an omitted one at its default.
+    definition, without the titles that only repeat a property's name, and
+    without a null that only means "not given" (see ``KEEP_NULL``).
 
-    Several hosts resolve references poorly or not at all, and every byte of
-    a tool list is sent with each model request. No argument type refers to
-    itself; one that did would have no finite inline form and fails
-    construction here.
+    Several hosts resolve references poorly or not at all, some reject
+    nullable unions, and every byte of a tool list is sent with each model
+    request. No argument type refers to itself; one that did would have no
+    finite inline form and fails construction here.
     """
     definitions = schema.get('$defs', {})
 
@@ -218,9 +230,7 @@ def _served_schema(schema: dict, *, strict: bool = False) -> dict:
                 raise RuntimeError(f'argument schema reference {reference!r} cannot be inlined')
             # Keys beside the reference, such as its description, describe this use.
             shown = {**resolve(definitions[name], (*path, name)), **shown}
-        if strict and 'properties' in shown:
-            shown['required'] = list(shown['properties'])
-        return shown
+        return shown if shown.pop(_KEEP_NULL_KEY, False) else _without_null(shown)
 
     return resolve(schema, ())
 
@@ -246,7 +256,7 @@ def harden_registered_tool_arguments(fastmcp: Any) -> ToolArguments:
             raise RuntimeError(f'MCPServer tool {name!r} has no argument model')
         model.model_config['extra'] = 'forbid'
         model.model_rebuild(force=True)
-        parameters = _served_schema(model.model_json_schema(by_alias=True), strict=name in STRICT_MCP_TOOL_NAMES)
+        parameters = _served_schema(model.model_json_schema(by_alias=True))
         if parameters.get('additionalProperties') is not False:
             raise RuntimeError(
                 f'MCPServer tool {name!r} did not reject unknown arguments'

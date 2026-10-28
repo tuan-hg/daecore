@@ -42,6 +42,7 @@ from daecore.server.packets import (
     exception_outcome,
     failure_text,
 )
+from daecore.server.tool_inventory import KEEP_NULL
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import (
     AnnotationOperation,
@@ -202,7 +203,7 @@ def supersede_memory(
     new_content: Annotated[str | None, Field(description=(
         'The corrected body. Give it to replace the memory; leave it null to retire a claim that is simply '
         'wrong.'
-    ))] = None,
+    ), json_schema_extra=KEEP_NULL)] = None,
     citations: CarriedCitations = None,
     reason_citations: Annotated[Sequence[Citation], Field(description=(
         'Evidence for the correction reason itself, in the same shape as `citations`; a `source_quote` must '
@@ -727,11 +728,11 @@ def annotate_memory(
         'The owned `mem_` or imported `imp_` memory the note belongs to; the short form shown or a unique '
         'prefix of at least 8 characters works.'
     ))],
-    content: Annotated[str | None, Field(description=(
-        'The note, at most 512 characters, for add/edit. For withdrawal, set operation="withdraw" and content=null.'
-    ))],
     model: Model,
     memory_revision: MemoryRevision,
+    content: Annotated[str | None, Field(description=(
+        'The note, at most 512 characters, for add and edit; omit it when withdrawing.'
+    ))] = None,
     operation: Annotated[AnnotationOperation, Field(description='`add` (default), `edit` or `withdraw`.')] = 'add',
     annotation_event_id: Annotated[str | None, Field(description=(
         "For edit and withdraw: the note's `annotation_event_id`, as inspect's `notes` or its last result "
@@ -766,7 +767,7 @@ def annotate_memory(
     Withdrawing removes the note and its citations from the active view;
     every version stays retained in history.
 
-    An edit replaces the note text. Omitted or null `citations` keeps the
+    An edit replaces the note text. Omitted `citations` keeps the
     existing citations only if every `source_quote` still occurs once in the
     edited note; `[]` clears its citations but keeps the note, and a list
     replaces its citation set.

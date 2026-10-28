@@ -183,8 +183,9 @@ names multiple workspaces that saved identical memory text; it is not a count
 of independent confirmations.
 
 The generated [tool reference](reference/mcp-tools.md) owns exact schemas and
-limits. Send every property a schema marks required, including a nullable
-property when its value is null; do not substitute an empty string for null.
+limits. Send every property a schema marks required and omit an optional one
+you do not need. `model` takes null when nothing names the model; never
+substitute an empty string for a value.
 
 ## Workspace documents
 

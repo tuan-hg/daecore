@@ -20,6 +20,10 @@ from pydantic import AfterValidator, ConfigDict, Field, with_config
 
 from daecore.memory.records.contracts import CORRECTION_REASON_MAX
 from daecore.server.reply_contracts import BrowseSection, InspectSection, StatsSection
+from daecore.server.tool_inventory import KEEP_NULL
+
+# A null that matches records whose attribution is unknown.
+_UnknownOrName = Annotated[str | None, Field(json_schema_extra=KEEP_NULL)]
 
 IdPrefix = Literal['mem_', 'imp_', 'corp_']
 RecordState = Literal['current', 'retired', 'all']
@@ -60,15 +64,14 @@ class Readopt(TypedDict):
 
 @with_config(ConfigDict(extra='forbid'))
 class AttributionFilter(TypedDict, total=False):
-    # A null matches unknown attribution.
-    client: str | None
-    model: str | None
+    client: _UnknownOrName
+    model: _UnknownOrName
 
 
 # `from` is a keyword, so this one is declared by its keys.
 ContributionFilter = with_config(ConfigDict(extra='forbid'))(TypedDict('ContributionFilter', {
-    'client': NotRequired[str | None],
-    'model': NotRequired[str | None],
+    'client': NotRequired[_UnknownOrName],
+    'model': NotRequired[_UnknownOrName],
     'action': NotRequired[ContributionAction],
     'from': NotRequired[str],
     'to': NotRequired[str],
@@ -115,7 +118,7 @@ Workspaces = Annotated[
     Literal['current', 'all'] | list[str] | None,
     AfterValidator(_own_workspace_when_null),
     Field(description=(
-        "Whose source documents count: `current` or null (default: the request's own workspace, named in the "
+        "Whose source documents count: `current` (default: the request's own workspace, named in the "
         "reply's `workspace`), `all`, or a list of exact enabled workspace names; any other is refused. "
         "Broaden only for a reason in the task; an empty result alone is not one. Saved and imported memory "
         "are installation-global whatever this says."
@@ -128,7 +131,7 @@ Model = Annotated[str | None, Field(description=(
     'null only when nothing names it, never a guess from the host name, a default setting or another '
     'agent. A supported host may attach call-bound model evidence; both are kept as provenance, never '
     'treated as verified identity.'
-))]
+), json_schema_extra=KEEP_NULL)]
 
 MemoryRevision = Annotated[str, Field(description=(
     'The exact memory_revision from the memory you reviewed. A changed, removed or recreated instance '
@@ -136,7 +139,7 @@ MemoryRevision = Annotated[str, Field(description=(
 ))]
 ReplacementRevision = Annotated[str | None, Field(description=(
     'When new_content matches an existing memory, its reviewed memory_revision is required too. '
-    'Leave null for a new replacement or a retirement.'
+    'Omit it for a new replacement or a retirement.'
 ))]
 
 _CITATIONS = (
@@ -149,12 +152,12 @@ _CITATIONS = (
     'link, never proof.'
 )
 Citations = Annotated[list[Citation] | None, Field(description=_CITATIONS)]
-# A correction's list, where null and [] differ: omitting evidence keeps what still holds.
+# A correction's list, where omitted and [] differ: omitting evidence keeps what still holds.
 CarriedCitations = Annotated[list[Citation] | None, Field(description=(
-    f'{_CITATIONS} Null carries the citations of the memories being corrected that still resolve, as they were '
-    'made; [] carries none.'
+    f'{_CITATIONS} Omitted, the citations of the memories being corrected that still resolve carry over, as '
+    'they were made; [] carries none.'
 ))]
-# A strict tool's list: every argument is sent, and an empty one cites nothing.
+# A list whose absence cites nothing.
 CitationList = Annotated[Sequence[Citation], Field(description=_CITATIONS)]
 
 __all__ = [

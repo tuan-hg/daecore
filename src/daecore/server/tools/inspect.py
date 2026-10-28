@@ -54,7 +54,7 @@ def inspect(
     ))] = (),
     cursor: Annotated[str | None, Field(description=(
         'The preceding reply\'s cursor; with links: true, links.cursor. Keep id and include unchanged. '
-        'Null to start. Events, lineage and bodies share one cursor; finished sections do not restart.'
+        'Omit to start. Events, lineage and bodies share one cursor; finished sections do not restart.'
     ))] = None,
     links: Annotated[bool, Field(description=(
         "List the item's connections instead of its evidence."
@@ -63,7 +63,7 @@ def inspect(
         'With links only: include retired memories and archived sources. Keep unchanged when continuing.'
     ))] = False,
     workspaces: Annotated[Workspaces, Field(description=(
-        'With links only: whose documents count, `current` or null (default: the request\'s own workspace, '
+        'With links only: whose documents count, `current` (default: the request\'s own workspace, '
         'which the reply names in `workspace`), `all`, or a list of exact workspace names. Broaden only for a '
         'reason in the task; an empty result alone is not one.'
     ))] = 'current',

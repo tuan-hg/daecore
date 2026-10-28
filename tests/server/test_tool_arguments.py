@@ -94,7 +94,10 @@ def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
                         ('contributed_by', filtering._CONTRIBUTION_KEYS), ('links', filtering._LINK_KEYS)):
         nested = _branch(filters['properties'][name], 'object')
         assert nested['additionalProperties'] is False and set(nested['properties']) == owner, name
-    assert _branch(served['fetch_stats']['properties']['filters'], 'object') == filters
+    # The same closed object; each tool describes it in its own words.
+    shared = {key: value for key, value in filters.items() if key != 'description'}
+    stats = _branch(served['fetch_stats']['properties']['filters'], 'object')
+    assert {key: value for key, value in stats.items() if key != 'description'} == shared
     for tool, argument in (('remember', 'citations'), ('supersede_memory', 'citations'),
                            ('supersede_memory', 'reason_citations'), ('merge_memories', 'citations'),
                            ('merge_memories', 'reason_citations'), ('annotate_memory', 'citations'),

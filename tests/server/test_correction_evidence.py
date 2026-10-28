@@ -58,7 +58,7 @@ def test_citations_do_not_copy_retained_text_from_an_ineligible_workspace(correc
     assert corpus_citation_resolver((CitationInput(reference),))(reference) is not None
     citation = {'target_id': reference, 'target_quote': 'Private disabled source words.'}
     allowed = shown_packet(correction.annotate_memory(
-        target.id, 'This citation is allowed while its workspace serves.', model='claude-test',
+        target.id, content='This citation is allowed while its workspace serves.', model='claude-test',
         citations=[citation],
         **tool_revision_arguments(target.id),
     ))
@@ -73,7 +73,7 @@ def test_citations_do_not_copy_retained_text_from_an_ineligible_workspace(correc
     save_registry(replace(registry, workspaces=entries))
     before = store.get(target.id).to_dict()
     result = shown_packet(correction.annotate_memory(
-        target.id, 'A note referencing a disabled source.', model='claude-test',
+        target.id, content='A note referencing a disabled source.', model='claude-test',
         citations=[citation],
         **tool_revision_arguments(target.id),
     ))
@@ -85,7 +85,7 @@ def test_an_absent_reference_never_schedules_an_index_build(correction_store, mo
     serving, store, target = correction_store
     builds = []
     monkeypatch.setattr(serving.index_rebuilds, 'rebuild', lambda: builds.append(True))
-    result = shown_packet(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': corp_ref('missing')}],
+    result = shown_packet(correction.annotate_memory(target.id, content='A supporting note.', model='claude-test', citations=[{'target_id': corp_ref('missing')}],
         **tool_revision_arguments(target.id),
     ))
     serving.close()
@@ -141,7 +141,7 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
 
     monkeypatch.setattr(searcher, 'read_snapshot', counted)
     result = shown_packet(correction.annotate_memory(
-        target.id, 'A note with several sources.', model='claude-test',
+        target.id, content='A note with several sources.', model='claude-test',
         citations=[{'target_id': ref} for ref in [*refs, refs[0]]],
         **tool_revision_arguments(target.id),
     ))
@@ -184,7 +184,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
 
     def annotate(content, citations):
         return shown_packet(correction.annotate_memory(
-            target.id, content, model='claude-test', citations=citations,
+            target.id, content=content, model='claude-test', citations=citations,
             **tool_revision_arguments(target.id),
         ))
 
@@ -283,7 +283,7 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         return value
 
     monkeypatch.setattr(reference_module, 'resolve_evidence_reference', flip_between_reads)
-    result = shown_packet(correction.annotate_memory(target.id, 'A supporting note.', model='claude-test', citations=[{'target_id': reference}],
+    result = shown_packet(correction.annotate_memory(target.id, content='A supporting note.', model='claude-test', citations=[{'target_id': reference}],
         **tool_revision_arguments(target.id),
     ))
     assert len(calls) >= 2, 'the retired reader was not retried'
