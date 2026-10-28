@@ -70,8 +70,8 @@ from daecore.inference.sessions.accelerator_worker import (
 from daecore.inference.sessions.locked_session import LockedSession
 from daecore.model_ids import RERANKER_MODEL_ID
 from daecore.observability import profile_io as _profile_io
+from daecore.operation_files import replace_file
 from daecore.relay_support.diagnostics import stderr_note
-from daecore.work import replace_file
 
 
 def _emit_init(stage: str, dt_ms: float | None = None) -> None:

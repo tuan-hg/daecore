@@ -20,6 +20,7 @@ from typing import Any
 
 from daecore import term
 from daecore._exclusive_lock import LockHeldError
+from daecore.operation_files import WorkError
 from daecore.transfer.contracts import (
     SEND_WINDOW,
     ReceiveRequest,
@@ -48,7 +49,6 @@ from daecore.transfer.wire import (
     write_chunk,
     write_frame,
 )
-from daecore.work import WorkError
 
 Progress = Callable[[str, str], None]
 

@@ -87,7 +87,7 @@ def checkpoint_digest(path: Path) -> str:
 
 def inspect_retirement(home: Path, root: Path, predecessor: Path, identity) -> dict:
     """A renamed runtime is still retained until its detached directory is gone."""
-    from daecore.work import WorkArea
+    from daecore.operation_files import WorkArea
 
     locations = []
 

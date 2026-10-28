@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from daecore import exception_text, file_probe
+from daecore.operation_files import WorkArea, WorkResult
 from daecore.transfer.contracts import TransferRefusal, is_hex64
 from daecore.transfer.request import (
     PHASE_BOUND,
@@ -22,7 +23,6 @@ from daecore.transfer.request import (
     request_dir,
     transfer_root,
 )
-from daecore.work import WorkArea, WorkResult
 
 
 @contextmanager

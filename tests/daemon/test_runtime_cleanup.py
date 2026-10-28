@@ -9,8 +9,8 @@ import pytest
 
 from daecore.daemon.runtime import restore_current_target
 from daecore.daemon.switching import collect_runtime_artifacts, gc_runtimes
+from daecore.operation_files import WorkArea
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
-from daecore.work import WorkArea
 
 pytestmark = pytest.mark.usefixtures('artifact_prune_authority')
 

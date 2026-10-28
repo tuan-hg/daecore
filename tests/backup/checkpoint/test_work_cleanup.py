@@ -11,8 +11,8 @@ import pytest
 
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.backup.checkpoint.verify import verify_checkpoint
+from daecore.operation_files import WorkArea
 from daecore.testing.crashpoints import CRASH_EXIT_CODE
-from daecore.work import WorkArea
 
 
 @pytest.mark.parametrize('boundary', [

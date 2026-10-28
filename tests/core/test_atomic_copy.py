@@ -35,13 +35,13 @@ def test_copy_streams_one_stable_source_and_preserves_previous_destination(tmp_p
 
 
 def test_created_private_descriptor_cannot_be_redirected_by_a_later_name_swap(tmp_path, monkeypatch):
-    from daecore import work
+    from daecore import operation_files
 
     source, destination, protected = (tmp_path / name for name in ('source', 'destination', 'protected'))
     source.write_bytes(b'private payload')
     destination.write_bytes(b'previous complete file')
     protected.write_bytes(b'protected bytes')
-    create = work.open_private
+    create = operation_files.open_private
     substituted = []
 
     def swap(path, **kwargs):
@@ -52,7 +52,7 @@ def test_created_private_descriptor_cannot_be_redirected_by_a_later_name_swap(tm
             substituted.append(path)
         return fd
 
-    monkeypatch.setattr(work, 'open_private', swap)
+    monkeypatch.setattr(operation_files, 'open_private', swap)
     assert atomic_copy_file(source, destination) is False
     assert protected.read_bytes() == b'protected bytes'
     assert destination.read_bytes() == b'previous complete file'

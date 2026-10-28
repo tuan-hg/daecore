@@ -8,7 +8,7 @@ import pytest
 from daecore.daemon import relocation, relocation_retirement
 from daecore.daemon.relocation_copy import read_relocation_record, relocation_work_home
 from daecore.home_activation import apply_activation, restore_activation
-from daecore.work import WorkArea
+from daecore.operation_files import WorkArea
 
 pytestmark = pytest.mark.usefixtures('isolated_home_profiles')
 

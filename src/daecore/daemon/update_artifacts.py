@@ -27,7 +27,7 @@ _COMPLETED_RESULTS_KEPT = 5
 
 def _update_directory_identity(home, directory):
     """Bind removal to this home's physical update record directory."""
-    from daecore.work import WorkError
+    from daecore.operation_files import WorkError
 
     root = Path(home).resolve() / 'recovery' / 'updates'
     directory = Path(directory).absolute()
@@ -45,7 +45,7 @@ def _update_directory_identity(home, directory):
 
 def release_preimages(home, directory, *, deadline=None):
     from daecore._exclusive_lock import LockHeldError
-    from daecore.work import WorkArea, WorkError, WorkResult
+    from daecore.operation_files import WorkArea, WorkError, WorkResult
 
     identity = _update_directory_identity(home, directory)
     deadline = time.monotonic() + 2.0 if deadline is None else deadline
@@ -145,7 +145,7 @@ class _Receipt:
 
 def _completed_result(home, directory, observations, *, checkpoint_only=False, read_metadata=None):
     """Validate one terminal receipt for retention and measured update reads."""
-    from daecore.work import WorkResult
+    from daecore.operation_files import WorkResult
 
     try:
         identity = _update_result_identity(home, directory, checkpoint_only=checkpoint_only)
@@ -255,7 +255,7 @@ def observe_update_artifacts(home: Path, budget: ObservationBudget) -> UpdateArt
 
 def _completed_results(home, *, checkpoint_only=False):
     """Inspect only this protocol's bounded, verified terminal receipts."""
-    from daecore.work import WorkResult
+    from daecore.operation_files import WorkResult
 
     root = home / 'recovery' / 'updates'
     completed, observations = [], []
@@ -369,7 +369,7 @@ def next_completed_order(home, directory):
     success. Bootstrap from older receipts only when the record is absent.
     Failure protects the new receipt from pruning and cannot revoke success.
     """
-    from daecore.work import WorkError
+    from daecore.operation_files import WorkError
 
     try:
         identity = _update_directory_identity(home, directory)
@@ -399,7 +399,7 @@ def next_completed_order(home, directory):
 
 def checkpoint_retention_blockers(home: Path):
     """Keep recovery snapshots while an update's release cannot be proved."""
-    from daecore.work import WorkResult
+    from daecore.operation_files import WorkResult
 
     try:
         (home / 'runtime-update.json').lstat()
@@ -428,7 +428,7 @@ class _RetentionRun:
 
     def release_snapshots(self, recoveries) -> None:
         from daecore._exclusive_lock import LockHeldError
-        from daecore.work import WorkError, WorkResult
+        from daecore.operation_files import WorkError, WorkResult
 
         for _order, directory, identity, _result, _request in recoveries:
             if time.monotonic() >= self.deadline:
@@ -446,7 +446,7 @@ class _RetentionRun:
 
     def retire_receipts(self, completed) -> None:
         from daecore._exclusive_lock import LockHeldError
-        from daecore.work import WorkArea, WorkError, WorkResult
+        from daecore.operation_files import WorkArea, WorkError, WorkResult
 
         for index, (order, directory, identity, _result, _request) in enumerate(completed):
             if time.monotonic() >= self.deadline:
@@ -476,9 +476,9 @@ def collect_update_artifacts(home: Path):
     """Release completed recovery copies; keep five compact terminal receipts."""
     from daecore.daemon.switching import update_lock_path
     from daecore.held_lock import acquire_held_lock
+    from daecore.operation_files import WorkResult
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
-    from daecore.work import WorkResult
 
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
     home = Path(home).absolute()

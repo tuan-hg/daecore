@@ -20,6 +20,7 @@ from daecore.admission.discovery import (
 )
 from daecore.admission.report_codec import report_from_payload, report_to_payload
 from daecore.config import SourceConfig
+from daecore.operation_files import WorkArea
 from daecore.parsers.auto import parse_auto_outcome
 from daecore.paths import home
 from daecore.retrieval import workspace_resolution
@@ -27,7 +28,6 @@ from daecore.retrieval.build import ingest as build_ingest
 from daecore.retrieval.workspace_resolution import sources_to_manifest_data
 from daecore.setup import refresh_snapshot
 from daecore.storage.index import chunk_projection, connections, ingestion_reports, model_policy
-from daecore.work import WorkArea
 from daecore.workspace.registry import Registry, WorkspaceEntry
 
 

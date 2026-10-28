@@ -10,6 +10,7 @@ from typing import Any
 from daecore import file_probe, term
 from daecore._exclusive_lock import LockHeldError
 from daecore.file_read import read_bounded_regular
+from daecore.operation_files import WorkError, WorkResult
 from daecore.private_files import control_directory
 from daecore.transfer.contracts import (
     PUBLICATION_JOURNAL_KIND,
@@ -31,7 +32,6 @@ from daecore.transfer.request import (
     remove_request_state,
     request_dir,
 )
-from daecore.work import WorkError, WorkResult
 
 
 def recorded_receipt(state: ReceiveRequestState) -> tuple[dict[str, Any], PublicationReceipt]:

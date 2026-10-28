@@ -25,8 +25,8 @@ from daecore.daemon.relocation_state import (
     publish_relocation_marker,
     relocation_staging_path,
 )
+from daecore.operation_files import WorkArea
 from daecore.operations.recovery_contracts import OperationRecoveryError, OperationRecoveryPlan
-from daecore.work import WorkArea
 
 JOURNAL_KIND = 'home-relocation-v2'
 OPERATION_TYPE = 'daecore.cli.store.relocate.apply'

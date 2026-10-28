@@ -15,8 +15,8 @@ from daecore.daemon.relocation_copy import (
     relocation_work_home,
 )
 from daecore.daemon.relocation_state import RELOCATION_MARKER_NAME, relocation_paths_equal
+from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.private_files import create_private_directory
-from daecore.work import WorkArea, WorkError, WorkResult
 
 
 def _candidate(record):

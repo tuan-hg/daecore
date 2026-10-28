@@ -127,10 +127,10 @@ def test_preflight_cleanup_uses_its_own_admission_without_widening_readonly_auth
     tmp_path, monkeypatch, operation, allowed,
 ):
     from daecore.artifact_cleanup import prepare_capacity
+    from daecore.operation_files import WorkArea
     from daecore.operations.context import current_operation_context
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
-    from daecore.work import WorkArea
 
     home = tmp_path / 'home'
     monkeypatch.setenv('DAECORE_HOME', str(home))

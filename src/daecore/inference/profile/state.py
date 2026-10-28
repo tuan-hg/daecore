@@ -670,7 +670,7 @@ def remove_state(home: Path | None = None) -> None:
         except FileNotFoundError:
             pass
         else:
-            from daecore.work import sync_parent
+            from daecore.operation_files import sync_parent
 
             sync_parent(path)
     invalidate_cache()

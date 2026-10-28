@@ -251,7 +251,7 @@ def test_external_index_counts_current_quarantine_and_nested_diagnostic_evidence
 @pytest.mark.parametrize('registered', [True, False])
 def test_registered_external_work_is_observed_and_measured_without_collecting(tmp_path, monkeypatch, registered):
     from daecore.daemon.relocation_copy import relocation_work_home
-    from daecore.work import WorkArea
+    from daecore.operation_files import WorkArea
 
     home, config = _environment(tmp_path, monkeypatch)
     area = WorkArea(home, root=tmp_path / WorkArea._publication_name(home))

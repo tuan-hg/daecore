@@ -34,6 +34,7 @@ from daecore.daemon.maintenance.manifest import (
 )
 from daecore.daemon.maintenance.records import MaintenancePhase
 from daecore.lifecycle_gate import LifecycleMode, acquire_lifecycle_lease
+from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.operations.context import OperationContext, current_operation_context
 from daecore.operations.contract import Initiator, Posture
 from daecore.operations.lease import acquire_operation_admission_lease
@@ -43,7 +44,6 @@ from daecore.operations.recovery import (
     verify_operation_recovery,
 )
 from daecore.operations.recovery_contracts import OperationRecoveryError
-from daecore.work import WorkArea, WorkError, WorkResult
 
 
 def collect_completed_operation_work(home: Path) -> tuple[WorkResult, ...]:

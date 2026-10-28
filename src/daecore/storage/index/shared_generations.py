@@ -398,6 +398,7 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
     lengths. Physical allocation is measured by resource observations.
     """
     from daecore.disk_capacity import logical_file_bytes
+    from daecore.operation_files import WorkResult
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.storage.database import (
@@ -405,7 +406,6 @@ def collect_shared_storage(base: Path, *, seconds: float = 2.0):
         open_encrypted_db,
     )
     from daecore.storage.index.key import key_for_open
-    from daecore.work import WorkResult
 
     require_operation_authority(Authority.INDEX_GENERATION, Effect.DESTROY)
     deadline = time.monotonic() + seconds

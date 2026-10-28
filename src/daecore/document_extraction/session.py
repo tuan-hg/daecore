@@ -15,10 +15,10 @@ from daecore.document_extraction import limits
 from daecore.document_extraction.result import DocumentExtractionError, read_result
 from daecore.file_hash import sha256_file
 from daecore.input_budget import CaptureBudget, DocumentLimitExceeded, InputBudgetExceeded
+from daecore.operation_files import WorkArea
 from daecore.paths import home
 from daecore.relay_support.environment import child_environment
 from daecore.subprocesses import no_window_kwargs, python_module_command, stop_process_tree
-from daecore.work import WorkArea
 
 _LOCK = threading.RLock()
 _ACTIVE_RESOURCES = None

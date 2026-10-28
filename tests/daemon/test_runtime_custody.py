@@ -283,7 +283,7 @@ class SelectedRelayPublicationTests:
     def test_refuses_a_stable_copy_published_while_the_relay_is_staged(self, selected, monkeypatch, seen):
         """The stable copy is compared at the replace, so a copy another writer
         publishes while the new bytes are staged is kept, not overwritten."""
-        from daecore.work import WorkArea
+        from daecore.operation_files import WorkArea
 
         approved = hashlib.sha256(selected.read_bytes()).hexdigest()
         stable = relay_script_path()

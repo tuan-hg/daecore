@@ -15,14 +15,14 @@ from pathlib import Path
 import pytest
 
 from daecore.filesystem_walk import logical_path
-from daecore.work import PreimageChanged, WorkArea, WorkError, replace_file
+from daecore.operation_files import PreimageChanged, WorkArea, WorkError, replace_file
 
 
 def _child(home: Path, body: str, *, wait: bool = True):
     script = """
 import os
 from pathlib import Path
-from daecore.work import WorkArea
+from daecore.operation_files import WorkArea
 home = Path(os.environ['TEST_WORK_HOME'])
 area = WorkArea(home)
 """ + textwrap.dedent(body)
@@ -348,13 +348,21 @@ def test_deadline_does_not_release_a_dependency(tmp_path, state):
 @pytest.mark.parametrize("boundary", ["before-record", "record-temporary", "after-payload"])
 def test_real_process_death_at_allocation_and_publication_is_reclaimed(tmp_path, boundary):
     before = """
-WorkArea._write = lambda *args: os._exit(77)
+import tempfile
+create_temporary = tempfile.mkstemp
+def before_record(*args, **kwargs):
+    if kwargs.get('prefix') == '.control.json.':
+        os._exit(77)
+    return create_temporary(*args, **kwargs)
+tempfile.mkstemp = before_record
 """
     temporary = """
-from daecore import work
-def die(source, destination):
-    os._exit(77)
-work.replace_file = die
+replace = os.replace
+def before_replace(source, destination, **kwargs):
+    if Path(destination).name == 'control.json':
+        os._exit(77)
+    return replace(source, destination, **kwargs)
+os.replace = before_replace
 """
     setup = (
         before
@@ -375,7 +383,11 @@ with area.allocate('snapshot', reason='scratch') as group:
     )
     assert child.returncode == 77, child.stderr
     area = WorkArea(tmp_path)
-    assert _payload_groups(area)
+    [group] = _payload_groups(area)
+    assert (group / 'payload').exists() is (boundary == 'after-payload')
+    assert (group / 'control.json').exists() is (boundary == 'after-payload')
+    temporaries = list(group.glob('.control.json.*.tmp'))
+    assert bool(temporaries) is (boundary == 'record-temporary')
     assert {item.status for item in area.collect()} == {"removed"}
     assert _payload_groups(area) == []
 
@@ -711,20 +723,20 @@ def test_published_external_bytes_do_not_wait_for_registry_cleanup(tmp_path, mon
     from contextlib import ExitStack
     from time import monotonic
 
-    from daecore import work
+    from daecore import operation_files
     from daecore._exclusive_lock import acquire_lease
 
     home = tmp_path / 'home'
     area = WorkArea(home, root=tmp_path / 'exports' / WorkArea._publication_name(home))
     destination = area.root.parent / 'snapshot'
-    replace_file = work.replace_file
+    replace_file = operation_files.replace_file
     with ExitStack() as blocker:
         def publish_then_contend(source, target, **options):
             replace_file(source, target, **options)
             if target == destination:
                 blocker.enter_context(acquire_lease(home / 'work' / '.publication.lock', exclusive=True))
 
-        monkeypatch.setattr(work, 'replace_file', publish_then_contend)
+        monkeypatch.setattr(operation_files, 'replace_file', publish_then_contend)
         started = monotonic()
         assert area.publish_bytes(destination, b'published')
         assert monotonic() - started < 1.0

@@ -45,8 +45,8 @@ from daecore.file_hash import sha256_file
 from daecore.filesystem_walk import physical_path
 from daecore.inference.model._file_identity import FileStamp
 from daecore.inference.model._file_identity import file_stamp as _artifact_stamp
+from daecore.operation_files import replace_file
 from daecore.paths import models_home
-from daecore.work import replace_file
 
 
 def _relative_artifact_path(value: str) -> str:

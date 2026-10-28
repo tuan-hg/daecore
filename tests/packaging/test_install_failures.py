@@ -178,8 +178,8 @@ def test_failure_output_does_not_wait_for_operation_allocation(tmp_path, monkeyp
     import io
 
     from daecore._exclusive_lock import acquire_lease
+    from daecore.operation_files import WorkArea
     from daecore.subprocesses import failure_output
-    from daecore.work import WorkArea
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     with WorkArea(tmp_path).allocate('snapshot', reason='unrelated operation'):
@@ -194,8 +194,8 @@ def test_failure_output_does_not_wait_for_operation_allocation(tmp_path, monkeyp
 def test_interrupted_diagnostic_copy_is_owned_and_reclaimed(tmp_path, monkeypatch):
     import os
 
+    from daecore.operation_files import WorkArea
     from daecore.subprocesses import failure_output
-    from daecore.work import WorkArea
 
     code = '''import io, os, shutil
 from daecore.subprocesses import failure_output

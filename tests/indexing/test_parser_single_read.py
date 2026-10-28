@@ -254,8 +254,8 @@ def test_a_partial_copy_failure_rejects_the_input_and_releases_the_copy(tmp_path
 
 
 def test_cleanup_failure_preserves_the_parse_and_the_collector_can_retry(tmp_path, monkeypatch):
+    from daecore.operation_files import WorkArea
     from daecore.paths import home
-    from daecore.work import WorkArea
 
     path = tmp_path / 'rows.jsonl'
     data = b'{"body":"Evidence remains in the source."}\n'

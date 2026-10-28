@@ -4,8 +4,8 @@ import pytest
 
 import daecore.storage.database as database
 from daecore.daemon import relocation
+from daecore.operation_files import WorkArea
 from daecore.storage.database import FsSafetyVerdict
-from daecore.work import WorkArea
 
 pytestmark = pytest.mark.usefixtures("isolated_home_profiles")
 

@@ -181,8 +181,8 @@ def _input_snapshot(filepath: Path, repo_root: Path):
         yield _inspect_input(filepath, retain=retain,
                              root=repo_root if resolve_source_path(filepath) == logical else None)
         return
+    from daecore.operation_files import WorkArea
     from daecore.paths import home
-    from daecore.work import WorkArea
 
     with WorkArea(home()).allocate('parser-input', reason='parser input copy is no longer in use') as work:
         with work.payload.open('xb') as target:

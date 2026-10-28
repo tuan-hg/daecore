@@ -454,6 +454,7 @@ class _TransferPublicationRecoveryAdapter:
 
 def _release_completed_transfer(home: Path, completion):
     """Complete only the request bound to this retired maintenance proof."""
+    from daecore.operation_files import WorkArea, WorkResult
     from daecore.security.key_material import derive_transfer_key, resolve_master
     from daecore.transfer.cleanup import receive_lock
     from daecore.transfer.completion import (
@@ -471,7 +472,6 @@ def _release_completed_transfer(home: Path, completion):
         remove_request_state,
         request_dir,
     )
-    from daecore.work import WorkArea, WorkResult
 
     journal_id = completion.operation_journal_id
     snapshot = rollback_dir_path(home, journal_id)

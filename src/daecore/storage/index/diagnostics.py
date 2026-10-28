@@ -21,8 +21,8 @@ from pathlib import Path
 from daecore import file_probe
 from daecore._atomic_file import publish_bytes
 from daecore.file_read import read_bounded_regular
+from daecore.operation_files import WorkError, WorkResult
 from daecore.private_files import control_directory
-from daecore.work import WorkError, WorkResult
 
 SCHEMA = 1
 RETENTION_SECONDS = 7 * 86400.0

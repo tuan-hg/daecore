@@ -98,7 +98,7 @@ def _failure_logs(directory: Path) -> tuple[list[tuple[int, Path]], bool]:
 
 
 def _remove_failure_logs(logs):
-    from daecore.work import WorkResult
+    from daecore.operation_files import WorkResult
 
     results = []
     deadline = time.monotonic() + _FAILURE_CENSUS_SECONDS
@@ -122,7 +122,7 @@ def _remove_failure_logs(logs):
 
 def collect_failure_logs(home: Path):
     """Retry completed diagnostic retention without another failing command."""
-    from daecore.work import WorkResult
+    from daecore.operation_files import WorkResult
 
     directory = Path(home) / 'update-errors'
     try:
@@ -152,7 +152,7 @@ def failure_output(transcript) -> str:
     import shutil
 
     from daecore import paths
-    from daecore.work import WorkArea, sync_parent
+    from daecore.operation_files import WorkArea, sync_parent
 
     length = transcript.seek(0, os.SEEK_END)
     if not length:

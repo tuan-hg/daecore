@@ -95,7 +95,7 @@ ALLOWED: dict[str, set[str]] = {
         "operations",
         "security",
         "storage",
-        "work",
+        "operation_files",
     },
     # Operator plane: CLI may wire to any subsystem it fronts. Sentinel
     # probes are call-time imports now — no module-level edge remains.
@@ -142,15 +142,15 @@ ALLOWED: dict[str, set[str]] = {
         "security",  # Serving verifies the master key before opening stores.
         "storage",  # Serving and relocation verify filesystem safety.
         "subprocesses",
-        "work",
+        "operation_files",
         "workspace",  # Offline refresh recovery completes publication for the registry.
     },
     # Doctor owns the backup-backed proof session. Feature-specific probes
     # are function-scoped so importing Doctor stays neutral.
     "doctor": {"assurance", "assurance_runtime", "backup"},
     # Native decoders run in bounded child processes with managed projection files.
-    "document_extraction": {"subprocesses", "work"},
-    "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "work"},
+    "document_extraction": {"subprocesses", "operation_files"},
+    "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "operation_files"},
     # operations: guarded store writers require admitted operation authority.
     # chunking: native parsing shares the pure structural header-boundary validator.
     "memory": {"assurance", "chunking", "operations", "storage", "workspace"},
@@ -200,7 +200,7 @@ ALLOWED: dict[str, set[str]] = {
         "assurance",
         "config",  # Setup parses its plane through the configuration interface.
         "memory",
-        "work",  # Frozen approved sources hold reader leases until apply/cancel.
+        "operation_files",  # Frozen approved sources hold reader leases until apply/cancel.
         "observability",  # Host-integration health reads write-audit model evidence.
         "operations",
         "security",
@@ -213,9 +213,9 @@ ALLOWED: dict[str, set[str]] = {
     # adapter binds the journal-bound rollback-snapshot primitives, while its
     # wire validator uses memory's canonical record/reference rules; its
     # fresh-process verifier runs without a window.
-    "transfer": {"_atomic_file", "memory", "operations", "subprocesses", "work"},
+    "transfer": {"_atomic_file", "memory", "operations", "subprocesses", "operation_files"},
     # operations: canonical-store and recovery-artifact guards on writers.
-    "storage": {"_atomic_file", "assurance", "operations", "work"},
+    "storage": {"_atomic_file", "assurance", "operations", "operation_files"},
     # Workspace identity reads git without a console window.
     "workspace": {"subprocesses"},
 }

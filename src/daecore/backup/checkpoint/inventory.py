@@ -25,8 +25,8 @@ from daecore.backup.checkpoint.contracts import (
     require_aware,
 )
 from daecore.backup.checkpoint.verify import authenticate_manifest, load_manifest
+from daecore.operation_files import WorkResult
 from daecore.time_utils import utc_now
-from daecore.work import WorkResult
 
 
 @dataclass(frozen=True, slots=True)

@@ -35,6 +35,7 @@ from daecore.backup.checkpoint.contracts import (
 )
 from daecore.file_hash import sha256_file
 from daecore.memory.canonical.access_lock import StoreAccessBusyError, store_access
+from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
@@ -47,7 +48,6 @@ from daecore.storage.encrypted_snapshot import (
 )
 from daecore.storage.meta_store import open_meta_store
 from daecore.time_utils import utc_now
-from daecore.work import WorkArea, WorkError, WorkResult
 
 from . import inspection
 from . import inventory as checkpoint_inventory

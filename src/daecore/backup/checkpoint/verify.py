@@ -38,6 +38,7 @@ from daecore.backup.checkpoint.contracts import (
 )
 from daecore.file_hash import sha256_file
 from daecore.file_read import read_bounded_regular
+from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.operations.contract import Authority, Effect
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import domain_authority_scope
@@ -46,7 +47,6 @@ from daecore.security.key_material import derive_meta_key
 from daecore.sqlite_identity import require_database_integrity, semantic_database_digest
 from daecore.storage.database import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
-from daecore.work import WorkArea, WorkError, WorkResult
 
 
 class CheckpointInUse(CheckpointError):

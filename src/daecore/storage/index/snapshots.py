@@ -74,10 +74,10 @@ def snapshot_family(source: Path, directory: Path) -> list[dict]:
 
 
 def restore_families(items: list[dict], directory: Path) -> None:
+    from daecore.operation_files import WorkArea
     from daecore.paths import home
     from daecore.storage.index.generations import _replace_with_retry
     from daecore.storage.index.shared_generations import protect_index_move
-    from daecore.work import WorkArea
 
     for item in items:
         if item.get('format') not in {'metadata', 'file'}:

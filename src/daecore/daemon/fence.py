@@ -44,11 +44,11 @@ from daecore.lifecycle_gate import (
     LifecycleMode,
     acquire_lifecycle_lease,
 )
+from daecore.operation_files import WorkArea
 from daecore.operations.context import OperationContext, current_operation_context
 from daecore.operations.contract import Posture
 from daecore.operations.lease import acquire_operation_admission_lease
 from daecore.operations.recovery import recovery_work_releaser
-from daecore.work import WorkArea
 
 
 class MaintenanceFenceError(RuntimeError):

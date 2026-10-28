@@ -383,8 +383,8 @@ def test_actual_allocation_contention_cannot_revoke_update_completion(installati
     import contextlib
     import time
 
+    from daecore.operation_files import WorkArea
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
-    from daecore.work import WorkArea
 
     item = installation
     verify = transaction._verify_candidate
@@ -462,8 +462,8 @@ def test_update_inventory_reports_root_inspection_failure(installation, monkeypa
 def test_receipt_replacement_after_inspection_is_preserved(installation, monkeypatch):
     import contextlib
 
+    from daecore.operation_files import WorkArea
     from daecore.operations.registry import BACKGROUND_ENTRYPOINT_OPERATION_TYPES
-    from daecore.work import WorkArea
 
     item = installation
     transaction._execute(item.payload, item.directory)

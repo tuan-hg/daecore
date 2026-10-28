@@ -300,7 +300,7 @@ def test_invitation_retry_preserves_changed_files_and_unknown_ownership(homes, c
 
 
 def test_unrecordable_invitation_retry_keeps_the_large_input_and_historical_success(homes):
-    from daecore.work import WorkArea
+    from daecore.operation_files import WorkArea
 
     request_id, _key, _document, state_path, proof = _published(homes)
     with WorkArea(homes.destination).allocate(

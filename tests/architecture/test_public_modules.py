@@ -59,6 +59,7 @@ from tests.architecture import _census
 
 # Package -> the modules code outside it may import.
 PUBLIC_MODULES = {
+    'daecore.operation_files': frozenset({'daecore.operation_files'}),
     'daecore.status': frozenset({'daecore.status', 'daecore.status.memory_health', 'daecore.status.process_memory',
                                  'daecore.status.snapshot', 'daecore.status.sources', 'daecore.status.watch'}),
     'daecore.resources': frozenset({'daecore.resources', 'daecore.resources.artifacts'}),

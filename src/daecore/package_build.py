@@ -256,7 +256,7 @@ def _prune(cache: Path, *, keep: int):
     died before renaming it into place, and goes too. Returns what was removed
     or could not be, as work results.
     """
-    from daecore.work import WorkResult
+    from daecore.operation_files import WorkResult
 
     try:
         children = list(cache.iterdir())

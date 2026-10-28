@@ -64,7 +64,7 @@ def test_receive_measures_rollback_on_its_destination_volume(
 
 
 def _released_work(home):
-    from daecore.work import WorkArea
+    from daecore.operation_files import WorkArea
 
     with WorkArea(home).allocate('capacity-proof', reason='completed scratch', cleanup_on_exit=False) as group:
         group.payload.write_bytes(b'eligible disposable bytes')

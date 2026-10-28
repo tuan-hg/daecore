@@ -366,8 +366,8 @@ def prepare_publication(config, *, home, state, master_key, plan: PublicationPla
     """Prove the whole encrypted candidate before irreversible acceptance."""
     from daecore.memory.exclusion_recovery import converge_exclusions
     from daecore.memory.store import MemoryStore
+    from daecore.operation_files import WorkArea
     from daecore.security.key_material import derive_memory_key
-    from daecore.work import WorkArea
     from daecore.workspace.registry import load_registry
 
     source, erasure, refused, arrival = plan.source, plan.erasure, plan.refused, plan.arrival

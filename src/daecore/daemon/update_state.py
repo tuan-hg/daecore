@@ -9,9 +9,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from daecore._atomic_file import atomic_write_bytes
+from daecore.operation_files import sync_parent
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
-from daecore.work import sync_parent
 
 UPDATE_STATE_SCHEMA_VERSION = 1
 

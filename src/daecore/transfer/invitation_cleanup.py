@@ -8,10 +8,10 @@ from pathlib import Path
 from daecore import file_probe
 from daecore._exclusive_lock import LockHeldError
 from daecore.file_read import read_bounded_regular
+from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.private_files import control_directory
 from daecore.relay_support.protocol import is_lower_hex
 from daecore.transfer.request import remove_receive_file_if_owned
-from daecore.work import WorkArea, WorkError, WorkResult
 
 SCHEMA = 1
 _KIND = 'transfer-invitation'

@@ -84,19 +84,19 @@ def test_an_older_attempt_cannot_clear_or_replace_a_newer_failure(tmp_path, olde
 
 
 def test_an_unsaved_task_outcome_does_not_skip_other_reserved_callbacks(tmp_path, monkeypatch):
-    from daecore import work
+    from daecore import operation_files
 
     path = tmp_path / 'scheduler_state.json'
     scheduler = Scheduler(path)
     ran = []
-    replace_file = work.replace_file
+    replace_file = operation_files.replace_file
 
     def refuse_outcome(source, destination, **options):
         if destination == path and path.exists():
             raise PermissionError('outcome write unavailable')
         return replace_file(source, destination, **options)
 
-    monkeypatch.setattr(work, 'replace_file', refuse_outcome)
+    monkeypatch.setattr(operation_files, 'replace_file', refuse_outcome)
 
     def fail():
         raise OSError('first owner failed')

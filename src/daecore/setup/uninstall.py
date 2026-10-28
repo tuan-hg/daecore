@@ -42,6 +42,7 @@ from typing import Any
 from daecore import exception_text, file_probe
 from daecore._atomic_file import publish_bytes
 from daecore.filesystem_walk import physical_path
+from daecore.operation_files import PreimageChanged, require_preimage
 from daecore.paths import home
 from daecore.sentinel.header import parse_header_ownership
 from daecore.sentinel.types import SentinelKey
@@ -59,7 +60,6 @@ from daecore.setup.merge.markdown_section import MarkdownSectionEngine
 from daecore.setup.merge.toml_block import TomlBlockEngine
 from daecore.setup.merge.types import SetupError
 from daecore.setup.merge.whole_file_sentinel import SUFFIX_COMMENT_PREFIX
-from daecore.work import PreimageChanged, require_preimage
 
 # === Orphaned memory bundle ===
 # `daecore uninstall` removes the entire system EXCEPT the orphaned memory

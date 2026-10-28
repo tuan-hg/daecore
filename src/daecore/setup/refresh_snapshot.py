@@ -12,6 +12,7 @@ from typing import Any
 
 from daecore import exception_text
 from daecore._atomic_file import atomic_write_bytes
+from daecore.operation_files import WorkArea
 from daecore.paths import home
 from daecore.retrieval.source_snapshots import (
     export_workspace_snapshot,
@@ -19,7 +20,6 @@ from daecore.retrieval.source_snapshots import (
     root_exclusion,
 )
 from daecore.subprocesses import python_module_command, run_captured
-from daecore.work import WorkArea
 
 # Root exclusions are explicit approved inputs, never an absent source plan.
 _SCHEMA_VERSION = 5

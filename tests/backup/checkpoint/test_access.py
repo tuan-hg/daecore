@@ -32,7 +32,7 @@ def test_checkpoint_access_preserves_errors_from_the_caller(tmp_path):
 def test_checkpoint_creation_reports_work_contention_through_its_error_contract(tmp_path, monkeypatch):
     from daecore._exclusive_lock import LockHeldError
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.work import WorkArea
+    from daecore.operation_files import WorkArea
 
     def busy(*_args, **_kwargs):
         raise LockHeldError('checkpoint work is busy')

@@ -713,7 +713,7 @@ def _prune_state(base: Path):
 
 
 def _prune_generation_results(base: Path, *, keep: int = DEFAULT_KEEP, deadline=None):
-    from daecore.work import WorkResult
+    from daecore.operation_files import WorkResult
 
     state = _prune_state(base)
     pointer, unusable = state
@@ -744,10 +744,10 @@ def _prune_generation_results(base: Path, *, keep: int = DEFAULT_KEEP, deadline=
 
 def collect_generation_artifacts(base: Path, *, seconds: float = 2.0):
     """Retry numeric retirement under the same builder and reader boundaries."""
+    from daecore.operation_files import WorkResult
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
     from daecore.private_files import control_directory
-    from daecore.work import WorkResult
 
     require_operation_authority(Authority.INDEX_GENERATION, Effect.DESTROY)
     base = Path(base).absolute()
@@ -779,10 +779,10 @@ def numeric_generations(base: str | Path) -> list[tuple[int, Path]]:
 def remove_generation_family(base: Path, victim: Path, *, authorize=None, deadline=None):
     """Remove one exact family under root leases, keeping sidecar retry anchors."""
     from daecore._exclusive_lock import LockHeldError
+    from daecore.operation_files import WorkResult
     from daecore.private_files import control_directory
     from daecore.storage.index.diagnostics import source_blocker
     from daecore.storage.index.shared_generations import protect_index_removal
-    from daecore.work import WorkResult
 
     def identity(path):
         try:

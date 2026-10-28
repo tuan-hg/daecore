@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 from daecore.admission.discovery import DiscoveryContentSnapshotStore
 from daecore.paths import home
-from daecore.work import WorkArea
+from daecore.operation_files import WorkArea
 root = Path(sys.argv[1])
 store = DiscoveryContentSnapshotStore()
 store.freeze_source_plan(root, {'notes': (root / 'notes.md',)})
@@ -49,7 +49,7 @@ elif sys.argv[2] == 'hard-exit':
     assert result.returncode == (57 if ending == 'hard-exit' else 0), result.stderr
     snapshot = Path(json.loads(result.stdout)['snapshot'])
     if ending == 'hard-exit':
-        from daecore.work import WorkArea
+        from daecore.operation_files import WorkArea
 
         assert snapshot.read_bytes() == b'original discovery input'
         assert any(item.status == 'removed' for item in WorkArea(home).collect())

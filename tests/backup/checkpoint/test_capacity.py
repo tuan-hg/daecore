@@ -8,11 +8,11 @@ from daecore import disk_capacity
 from daecore.backup.checkpoint.contracts import CheckpointError, CheckpointScratchUnavailable
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from daecore.backup.checkpoint.verify import verify_checkpoint
+from daecore.operation_files import WorkArea
 from daecore.operations.contract import Initiator
 from daecore.operations.registry import INTERNAL_OPERATION_TYPES
 from daecore.operations.runtime import operation_scope
 from daecore.security.key_material import resolve_master
-from daecore.work import WorkArea
 from tests._helpers.checkpoints import MASTER_KEY, seed_governed_state
 
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')

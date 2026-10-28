@@ -23,6 +23,7 @@ from typing import Any
 
 from daecore import file_probe
 from daecore._exclusive_lock import LockHeldError
+from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.paths import TRANSFER_WORK_KIND, transfer_request_directory, transfer_state_paths
 from daecore.relay_support.protocol import is_lower_hex
 from daecore.transfer.contracts import (
@@ -42,7 +43,6 @@ from daecore.transfer.contracts import (
     parse_utc,
     sha256_hex,
 )
-from daecore.work import WorkArea, WorkError, WorkResult
 
 TRANSFER_DIRNAME = 'transfer'
 STATE_FILENAME = 'state.enc'

@@ -314,9 +314,9 @@ def test_an_edit_saved_while_the_payload_is_staged_is_refused_and_kept(
     No filesystem offers a compare-and-swap rename, so the comparison narrows
     the window to the rename itself; it does not close it.
     """
+    from daecore.operation_files import WorkArea
     from daecore.setup.execute import apply_plans
     from daecore.setup.plan import HostPlan, PlanItem
-    from daecore.work import WorkArea
 
     engine = WholeFileSentinelEngine('.js')
     target = tmp_path / 'hook.js'

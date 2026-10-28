@@ -112,9 +112,9 @@ def collect_artifacts(config, home: Path, *,
     from daecore.daemon.runtime import observe_runtime_artifacts
     from daecore.daemon.update_artifacts import observe_update_artifacts
     from daecore.inference.model.cache import observe_model_artifacts
+    from daecore.operation_files import WorkArea
     from daecore.resources.artifacts import build_observation
     from daecore.storage.index.generations import observe_generation_artifacts
-    from daecore.work import WorkArea
 
     budget = budget or ObservationBudget()
     runtime_roles = {}

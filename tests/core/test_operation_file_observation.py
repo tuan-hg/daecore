@@ -2,7 +2,7 @@
 import pytest
 
 from daecore.artifact_observation import ObservationBudget
-from daecore.work import WorkArea
+from daecore.operation_files import WorkArea
 
 
 @pytest.mark.parametrize('state', ['ready', 'retained'])

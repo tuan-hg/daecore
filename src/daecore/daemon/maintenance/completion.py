@@ -8,9 +8,9 @@ from pathlib import Path
 from daecore import file_probe
 from daecore.daemon.maintenance.manifest import MaintenanceManifestError, read_maintenance_manifest
 from daecore.daemon.maintenance.records import MaintenancePhase
+from daecore.operation_files import WorkArea, WorkError, WorkResult
 from daecore.operations.recovery import recovery_work_releaser
 from daecore.relay_support.protocol import is_lower_hex
-from daecore.work import WorkArea, WorkError, WorkResult
 
 MAINTENANCE_RELEASE_KIND = 'maintenance-release'
 

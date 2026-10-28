@@ -9,10 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.operation_files import WorkArea
 from daecore.transfer.cleanup import collect_transfer_artifacts
 from daecore.transfer.contracts import Endpoint
 from daecore.transfer.request import ReceiveRequestState, new_receive_request, receive_file_bytes
-from daecore.work import WorkArea
 
 
 @pytest.mark.parametrize('phase,expired,removed', [

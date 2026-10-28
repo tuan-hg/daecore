@@ -870,10 +870,10 @@ def _finalize(directory: Path, state: dict) -> None:
 def _cleanup_committed(request, directory, state):
     from daecore._exclusive_lock import LockHeldError
     from daecore.daemon.switching import _emit_flip_event, _emit_rollback_event, gc_runtimes
+    from daecore.operation_files import WorkError
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect, Initiator
     from daecore.operations.runtime import operation_scope
-    from daecore.work import WorkError
 
     if not state.get("decided"):
         raise RuntimeError("update cleanup requires a durable domain decision")

@@ -36,8 +36,8 @@ def server_config(app, *, host: str, port: int, certificate: str, private_key: b
     """Load the server TLS context, then retire its private staging before bind."""
     import uvicorn
 
+    from daecore.operation_files import WorkArea
     from daecore.paths import home
-    from daecore.work import WorkArea
 
     area = WorkArea(home())
     with area.atomic_file() as cert, area.atomic_file() as key:

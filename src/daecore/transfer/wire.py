@@ -18,6 +18,7 @@ from typing import Any
 
 from daecore import exception_text
 from daecore._exclusive_lock import LockHeldError
+from daecore.operation_files import WorkError
 from daecore.transfer.contracts import (
     MAX_CHUNK_BYTES,
     MAX_FRAME_BYTES,
@@ -28,7 +29,6 @@ from daecore.transfer.contracts import (
     is_hex64,
     sha256_hex,
 )
-from daecore.work import WorkError
 
 FRAME_TYPES_FROM_SOURCE = frozenset({'hello', 'manifest', 'chunk', 'complete', 'refuse'})
 FRAME_TYPES_FROM_DESTINATION = frozenset({'welcome', 'accept', 'ack', 'receipt', 'refuse'})

@@ -91,10 +91,10 @@ def test_relocation_recovery_owns_partial_host_publication(
     from daecore import home_activation
     from daecore.daemon.automatic_recovery import attempt_automatic_maintenance_recovery
     from daecore.daemon.relocation import plan_relocate_home, relocate_home
+    from daecore.operation_files import WorkArea
     from daecore.operations.contract import Initiator
     from daecore.operations.runtime import operation_scope
     from daecore.relay_support import identity
-    from daecore.work import WorkArea
 
     monkeypatch.setattr(home_activation, 'apply_activation', apply_activation)
     monkeypatch.setattr(home_activation, 'restore_activation', restore_activation)

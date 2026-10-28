@@ -115,7 +115,7 @@ def _copy_encrypted_store(source, source_path: Path, dest_path: Path, key: bytes
 
     from daecore._atomic_file import publication_area
     from daecore._exclusive_lock import LockHeldError
-    from daecore.work import WorkArea, WorkError
+    from daecore.operation_files import WorkArea, WorkError
 
     if source_path.resolve() == dest_path.resolve() or (
         file_probe.path_exists(dest_path) and source_path.samefile(dest_path)

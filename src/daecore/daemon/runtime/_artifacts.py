@@ -34,9 +34,9 @@ from pathlib import Path
 from daecore import file_probe
 from daecore._atomic_file import atomic_copy_file, publish_bytes
 from daecore.daemon._version_util import parse_version_tuple
+from daecore.operation_files import PreimageChanged
 from daecore.paths import relay_script_path
 from daecore.relay_support.environment import handoff_value
-from daecore.work import PreimageChanged
 
 
 class RuntimeCustodyError(RuntimeError):

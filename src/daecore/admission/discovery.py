@@ -248,8 +248,8 @@ class DiscoveryContentSnapshotStore:
 
     def __init__(self) -> None:
         from daecore.document_extraction.session import ExtractionSession
+        from daecore.operation_files import WorkArea
         from daecore.paths import home
-        from daecore.work import WorkArea
 
         context = WorkArea(home()).allocate('discovery', reason='discovery input copies are no longer in use')
         work = context.__enter__()

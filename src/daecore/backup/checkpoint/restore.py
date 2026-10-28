@@ -740,8 +740,8 @@ def _keep_damaged_aside(
     """
     if not damaged:
         return None
+    from daecore.operation_files import sync_parent
     from daecore.private_files import control_directory, create_private_directory, open_private
-    from daecore.work import sync_parent
 
     kept = home / 'recovery' / f'damaged-{journal_id}'
     with control_directory(kept.parent, create=True):
@@ -839,7 +839,7 @@ def _restore_checkpoint_owned(
 
         ensure_active_store_fs(home, ack_present=read_virtualization_ack() is not None)
         from daecore.memory.publication import exclusive_publication
-        from daecore.work import WorkArea
+        from daecore.operation_files import WorkArea
 
         with (
             exclusive_publication(),

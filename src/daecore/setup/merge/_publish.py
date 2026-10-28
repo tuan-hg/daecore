@@ -34,7 +34,7 @@ import stat
 from pathlib import Path
 
 from daecore._atomic_file import publish_bytes
-from daecore.work import PreimageChanged, require_preimage
+from daecore.operation_files import PreimageChanged, require_preimage
 
 from .types import SetupError
 

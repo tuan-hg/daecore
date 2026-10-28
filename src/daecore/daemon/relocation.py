@@ -211,7 +211,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         )
     # The work area is reached only on this path, as in every other
     # command module that touches it.
-    from daecore.work import WorkArea, WorkError
+    from daecore.operation_files import WorkArea, WorkError
 
     try:
         WorkArea(source).require_relocation_ready()
@@ -380,7 +380,7 @@ def move_home_payload(
 
     # The coordinator already holds the offline fence. Recheck work before
     # creating the rollback backup or changing the source.
-    from daecore.work import WorkArea, WorkError
+    from daecore.operation_files import WorkArea, WorkError
 
     try:
         WorkArea(source).require_relocation_ready()

@@ -766,7 +766,7 @@ def test_prune_failure_preserves_the_ring_and_leaves_retryable_disposal(
     from pathlib import Path
 
     from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
-    from daecore.work import WorkArea
+    from daecore.operation_files import WorkArea
 
     now = datetime(2026, 8, 14, tzinfo=UTC)
     managed_root = tmp_path / "managed"

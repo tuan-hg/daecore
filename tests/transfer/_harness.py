@@ -1295,9 +1295,9 @@ class TransferHomes:
     def capture_snapshot(self, request) -> tuple[Any, list[bytes]]:
         """Stage the source's snapshot for a hand-driven client. Returns (manifest, chunk bodies)."""
         from daecore.config import load_config
+        from daecore.operation_files import WorkArea
         from daecore.security.key_material import derive_transfer_key, resolve_master
         from daecore.transfer.snapshot import capture_source_snapshot
-        from daecore.work import WorkArea
 
         with self.as_source(), cli_operation('memory send'):
             config = load_config()

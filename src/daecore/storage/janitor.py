@@ -21,10 +21,10 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore.file_hash import sha256_file
+from daecore.operation_files import WorkArea, WorkError, WorkRemoval, WorkResult
 from daecore.operations.context import require_operation_authority
 from daecore.operations.contract import Authority, Effect
 from daecore.paths import home as default_home
-from daecore.work import WorkArea, WorkError, WorkRemoval, WorkResult
 
 SECONDS_PER_DAY: float = 86400.0
 _AUDIT_SCHEMA_VERSION = 2
@@ -748,7 +748,7 @@ def _audited(audit_path, run):
             with audit_path.open('ab') as handle:
                 handle.flush()
                 os.fsync(handle.fileno())
-            from daecore.work import sync_parent
+            from daecore.operation_files import sync_parent
             sync_parent(audit_path)
             # One serialized sink has at most one pending receipt. Its fixed
             # record is outside the operation quota, so a full work area can

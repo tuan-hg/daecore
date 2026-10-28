@@ -16,7 +16,7 @@ def atomic_copy_file(source: Path, dest: Path) -> bool:
     written and fsynced temp file reaches the final ``os.replace``.
     """
     from daecore.file_read import open_checked_regular
-    from daecore.work import replace_file, sync_parent
+    from daecore.operation_files import replace_file, sync_parent
 
     try:
         dest = Path(dest).absolute()
@@ -59,7 +59,7 @@ def publish_bytes(dest: Path, payload: bytes, *, overwrite: bool = True, mode: i
     Failures raise OSError. The caller chooses the required creation mode;
     ordinary configuration and private custody records keep their own policy.
     ``replaces`` publishes only over a destination still holding bytes with
-    that SHA-256, raising ``daecore.work.PreimageChanged`` otherwise.
+    that SHA-256, raising ``daecore.operation_files.PreimageChanged`` otherwise.
     """
     try:
         # Keep the selected namespace; publication refuses directory aliases.
@@ -73,8 +73,8 @@ def publish_bytes(dest: Path, payload: bytes, *, overwrite: bool = True, mode: i
 
 def publication_area(destination: Path, *, owner_home: Path | None = None):
     """Choose the same-volume work owner for a file's publication policy."""
+    from daecore.operation_files import WorkArea
     from daecore.paths import home
-    from daecore.work import WorkArea
 
     destination = Path(destination)
     destination = destination.parent.resolve() / destination.name
@@ -142,7 +142,7 @@ def _external_owner(*, create: bool = False, removable_home: Path | None = None)
 
 def collect_publication_work():
     """Retry publication outside the home through the existing scheduler."""
-    from daecore.work import WorkArea
+    from daecore.operation_files import WorkArea
 
     area = WorkArea(_external_owner())
     return (*area.collect(), *area.collect_publications())

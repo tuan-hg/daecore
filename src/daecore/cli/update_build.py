@@ -120,9 +120,9 @@ def source_wheels(install_spec: str, *, run):
     if not file_probe.path_is_dir(install_spec):
         yield None
         return
+    from daecore.operation_files import WorkArea
     from daecore.package_install import require_uv
     from daecore.paths import home
-    from daecore.work import WorkArea
 
     uv = require_uv(sys.executable)
     source = _source_projects(Path(install_spec).resolve())

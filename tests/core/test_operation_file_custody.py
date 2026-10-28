@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from daecore.operation_files import PreimageChanged, WorkArea, replace_file, require_preimage
 from daecore.private_files import control_descriptor
-from daecore.work import PreimageChanged, WorkArea, replace_file, require_preimage
 
 
 @pytest.mark.parametrize('overwrite', [False, True])

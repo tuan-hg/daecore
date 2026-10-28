@@ -62,9 +62,9 @@ from daecore.daemon.runtime._use import (
     prepare_runtime_candidate,
     record_runtime_outcome,
 )
+from daecore.operation_files import replace_file, sync_parent
 from daecore.paths import home
 from daecore.relay_support import identity
-from daecore.work import replace_file, sync_parent
 
 
 class RuntimeState(Enum):
@@ -488,9 +488,9 @@ def _flip_pointer(link: Path, target: Path) -> None:
     ``os.replace`` is atomic across both representations — a text file
     replacing a symlink (or vice versa) works transparently.
     """
+    from daecore.operation_files import WorkArea
     from daecore.operations.context import require_operation_authority
     from daecore.operations.contract import Authority, Effect
-    from daecore.work import WorkArea
 
     require_operation_authority(Authority.RUNTIME, Effect.REPLACE)
     with WorkArea.for_publication(home(), link).allocate('runtime-pointer', reason='runtime pointer publication finished') as work:

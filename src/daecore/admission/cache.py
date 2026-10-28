@@ -203,7 +203,7 @@ class AdmissionDecisionCache:
 
     def collect(self):
         """Reclaim expired/overflow cache rows without opening a model or store."""
-        from daecore.work import WorkResult
+        from daecore.operation_files import WorkResult
 
         if not self.path.exists():
             return WorkResult(self.path, 'absent', 'admission cache is absent')
@@ -506,7 +506,7 @@ class PrototypeCache:
     def collect(self, *, now: float | None = None):
         """Bound owned entries without loading their vector arrays or a model."""
         from daecore._exclusive_lock import LockHeldError
-        from daecore.work import WorkResult
+        from daecore.operation_files import WorkResult
 
         if not self.root.exists():
             return (WorkResult(self.root, 'absent', 'prototype cache is absent'),)

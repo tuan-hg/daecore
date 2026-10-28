@@ -174,7 +174,7 @@ def _retire_unselected_runtimes(home: Path, root_info: os.stat_result, *, keep=(
     scheduled pass, at most five minutes later, plans it against the current
     selection. Unreadable protection raises, so nothing is planned."""
     from daecore.daemon.runtime import pointer_target
-    from daecore.work import WorkError, WorkResult
+    from daecore.operation_files import WorkError, WorkResult
 
     root = home / 'runtime'
     selected = pointer_target(root)
@@ -203,7 +203,7 @@ def _retire_unselected_runtimes(home: Path, root_info: os.stat_result, *, keep=(
 def _release_runtime_trees(home: Path, paths: tuple[Path, ...], *, root_identity: tuple[int, int], deadline: float):
     from daecore._exclusive_lock import LockHeldError
     from daecore.inference.profile import ProfileStateError
-    from daecore.work import WorkArea, WorkError, WorkResult
+    from daecore.operation_files import WorkArea, WorkError, WorkResult
 
     root = home / 'runtime'
     results = []
@@ -258,7 +258,7 @@ def _runtime_retirement_name(name):
 def _runtime_retirement_selection(root):
     """Distinguish an unchanged selection from leaving it and selecting it again."""
     from daecore.daemon.runtime import pointer_target
-    from daecore.work import WorkError
+    from daecore.operation_files import WorkError
 
     pointer = root / 'current'
     try:
@@ -276,7 +276,7 @@ def _runtime_retirement_selection(root):
 
 
 def _runtime_retirement_intent(group):
-    from daecore.work import WorkError
+    from daecore.operation_files import WorkError
 
     try:
         intent = json.loads(group.reference)
@@ -304,8 +304,8 @@ def _runtime_retirement_intent(group):
 def _retire_runtime_group(home, group, *, deadline):
     """Retry exact directory identities recorded before the first rename."""
     from daecore.inference.model.cache import release_retired_runtime_lease
+    from daecore.operation_files import WorkError, WorkResult
     from daecore.testing.crashpoints import crashpoint
-    from daecore.work import WorkError, WorkResult
 
     intent = _runtime_retirement_intent(group)
     group.payload.mkdir(exist_ok=True)
@@ -399,7 +399,7 @@ def _retry_runtime_retirements(home, deadline):
     """Retry existing intents before allocating more work for the same files."""
     from daecore._exclusive_lock import LockHeldError
     from daecore.inference.profile import ProfileStateError
-    from daecore.work import WorkArea, WorkError, WorkResult
+    from daecore.operation_files import WorkArea, WorkError, WorkResult
 
     primary = WorkArea(home)
     results, pending_names = [], set()
@@ -447,8 +447,8 @@ def collect_runtime_artifacts(home: Path):
     its last process ends. Runs the same pass as :func:`gc_runtimes` after
     taking the transition locks the update already holds."""
     from daecore.held_lock import acquire_held_lock
+    from daecore.operation_files import WorkResult
     from daecore.operations.context import require_operation_authority
-    from daecore.work import WorkResult
 
     require_operation_authority(Authority.RECOVERY_ARTIFACT, Effect.DESTROY)
     home = Path(home).absolute()

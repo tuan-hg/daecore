@@ -442,7 +442,7 @@ continuation or rollback. Ambiguous, incompatible or invalid evidence leaves the
 installation blocked with an action, rather than allowing generic lock deletion
 to reopen partially replaced data.
 
-Temporary operation files use [leased work areas](https://github.com/tuan-hg/daecore/blob/main/src/daecore/work.py).
+Temporary operation files use [leased work areas](https://github.com/tuan-hg/daecore/blob/main/src/daecore/operation_files/__init__.py).
 The operation decides when a retained dependency ends; the collector performs
 bounded, restartable removal only within the owned area. It does not infer that
 recovery evidence expired because its process disappeared. `daecore status -v`

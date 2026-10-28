@@ -4,8 +4,8 @@ import os
 
 import pytest
 
+from daecore.operation_files import WorkArea
 from daecore.operations.rollback_snapshot import RollbackSnapshotFamily
-from daecore.work import WorkArea
 
 
 class SnapshotError(RuntimeError):

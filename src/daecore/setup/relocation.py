@@ -157,7 +157,7 @@ def host_changes_from_payload(value) -> tuple[HostPathChange, ...]:
 
 def publish_host_path_changes(changes, *, owner_home: Path, restore: bool = False) -> None:
     """Publish exact owned pre/postimages; retries preserve later user edits."""
-    from daecore.work import WorkArea
+    from daecore.operation_files import WorkArea
 
     if not changes:
         return

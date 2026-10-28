@@ -44,9 +44,9 @@ def _configure(mode, lock, flow, *, expected_profile=None, requested_source='exp
     from daecore.enablement import sentinel_state
     from daecore.inference import profile
     from daecore.inference.accelerator import runtime_install_plan, verify_runtime_provider
+    from daecore.operation_files import WorkArea
     from daecore.package_install import install_wheels, runtime_executable
     from daecore.paths import home
-    from daecore.work import WorkArea
 
     recovered = update_transaction.recover_pending(update_lock=lock)
     if recovered is not None and recovered.status not in {'committed', 'failed-restored'}:

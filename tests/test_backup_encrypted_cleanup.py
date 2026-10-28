@@ -153,9 +153,9 @@ def test_published_backup_survives_sidecar_cleanup_failure(
 
 
 def test_snapshot_uses_its_explicit_home_before_resolving_an_ambient_home(tmp_path, monkeypatch):
+    from daecore.operation_files import WorkArea
     from daecore.storage.database import open_encrypted_db
     from daecore.storage.encrypted_snapshot import backup_encrypted_store
-    from daecore.work import WorkArea
 
     owner = tmp_path / 'selected-home'
     source, destination = owner / 'source.enc', tmp_path / 'export.enc'
@@ -239,7 +239,7 @@ def test_process_death_before_backup_publication_preserves_target_and_reclaims_s
     import subprocess
     import sys
 
-    from daecore.work import WorkArea
+    from daecore.operation_files import WorkArea
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     destination = tmp_path / 'backup.enc'
