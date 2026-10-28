@@ -292,13 +292,15 @@ def index_document_judge(index_path):
         from daecore.memory.records.citations import CitationError
         from daecore.storage.index import connections, profiles
 
-        profile = profiles.read_index_profile(index_path)
-        if not profile.exists:
-            raise CitationError('citation_lookup_failed',
-                                'no source index has been built yet; build it, then retry', retryable=True)
-        roots = workspace_roots()
         try:
+            profile = profiles.read_index_profile(index_path)
+            if not profile.exists:
+                raise CitationError('citation_lookup_failed',
+                                    'no source index has been built yet; build it, then retry', retryable=True)
+            roots = workspace_roots()
             conn = connections.open_db_readonly(profile.resolved_index_path, allow_wal=True)
+        except CitationError:
+            raise
         except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a stale citation
             raise CitationError('citation_lookup_failed', 'citations could not be judged because the source index '
                                 'could not be read; retry', retryable=True) from exc

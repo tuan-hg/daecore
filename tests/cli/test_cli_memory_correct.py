@@ -129,3 +129,99 @@ def test_a_retired_target_is_refused_by_the_shared_checks(store, capsys):
 
     error = json.loads(out)
     assert code == exit_codes.FAILED and error['code'].startswith('correct.action_preflight')
+
+
+@pytest.mark.parametrize(('module', 'name', 'code'), [
+    ('daecore.memory.records.revisions', 'MemoryRevisionError', 'memory_changed'),
+    ('daecore.memory.records.citations', 'CitationError', 'citation_lookup_failed'),
+    ('daecore.memory.canonical.retry_outcomes', 'MutationRetryError', 'mutation_in_progress'),
+], ids=['changed-target', 'citation-lookup', 'retry-slot'])
+def test_a_refusal_raised_while_applying_keeps_its_own_code(store, capsys, monkeypatch, module, name, code):
+    """These errors are ValueErrors too, so the generic usage handler must not swallow them first."""
+    import importlib
+
+    from daecore.memory import correction_request
+
+    raised = getattr(importlib.import_module(module), name)(code, 'It cannot apply now.')
+    target = store.remember('The service listens on port 3001.').record
+
+    def refuse(*_args, **_kwargs):
+        raise raised
+
+    monkeypatch.setattr(correction_request, 'apply_correction', refuse)
+    returned, out = _run(capsys, _args(target.id, retire=True))
+
+    error = json.loads(out)
+    assert returned == exit_codes.FAILED and error['code'] == f'correct.{code}'
+    assert store.get(target.id).is_current
+
+
+def test_padded_text_reuses_the_existing_memory_it_names(store, capsys):
+    """The review finds an existing memory by the trimmed text the correction applies."""
+    target = store.remember('The cache holds 256 entries.').record
+    existing = store.remember('The cache holds 512 entries.').record
+
+    code, out = _run(capsys, _args(target.id, replace='  The cache holds 512 entries.\n'))
+
+    payload = json.loads(out)
+    assert code == exit_codes.OK and (payload['outcome'], payload['id']) == ('replaced', existing.id)
+    assert not store.get(target.id).is_current and store.get(existing.id).is_current
+
+
+def test_text_erased_after_it_was_read_is_never_shown(store, capsys, monkeypatch):
+    """The review is stamped before reading, so a later erasure withholds it and nothing applies."""
+    from daecore.memory.publication import PublicationStamp
+
+    target = store.remember('The staging password rotates weekly.').record
+    monkeypatch.setattr(PublicationStamp, 'is_current', lambda _stamp: False)
+
+    code, out = _run(capsys, _args(target.id, retire=True, json_mode=False))
+
+    assert code == exit_codes.FAILED and 'changed before it could be shown' in out
+    assert 'The staging password rotates weekly.' not in out
+    assert store.get(target.id).is_current
+
+
+def test_an_interrupted_prompt_releases_the_store(store, capsys, monkeypatch):
+    target = store.remember('The service listens on port 3001.').record
+    closes = []
+    close = store.close
+
+    def counted_close():
+        closes.append(True)
+        close()
+
+    def interrupt(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(store, 'close', counted_close)
+    monkeypatch.setattr('daecore.term.prompts.confirm', interrupt)
+    code, _out = _run(capsys, _args(target.id, retire=True, yes=False, json_mode=False))
+
+    assert code == exit_codes.INTERRUPTED and closes
+    assert store.get(target.id).is_current
+
+
+@pytest.mark.parametrize('failing', ['profile', 'roots'])
+def test_an_unreadable_index_is_a_retryable_lookup_failure(tmp_path, monkeypatch, failing):
+    """However the index fails to open, carried document citations are never judged stale."""
+    import sqlite3
+
+    from daecore.memory import citation_upkeep
+    from daecore.memory.records.citations import CitationError
+    from daecore.storage.index import profiles
+
+    def fail(*_args, **_kwargs):
+        raise PermissionError('denied') if failing == 'profile' else sqlite3.DatabaseError('malformed')
+
+    if failing == 'profile':
+        monkeypatch.setattr(profiles, 'read_index_profile', fail)
+    else:
+        monkeypatch.setattr(profiles, 'read_index_profile',
+                            lambda _path: types.SimpleNamespace(exists=True, resolved_index_path=tmp_path / 'i.db'))
+        monkeypatch.setattr(citation_upkeep, 'workspace_roots', fail)
+
+    with pytest.raises(CitationError) as caught:
+        citation_upkeep.index_document_judge(tmp_path / 'index.db')([{'target_id': 'doc_x'}])
+
+    assert caught.value.code == 'citation_lookup_failed' and caught.value.retryable

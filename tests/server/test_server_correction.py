@@ -159,6 +159,20 @@ class SupersedeValidationTests(_CorrectionToolCase):
         assert 'action_preflight.target_missing' in result
         assert f"memory record {mem_ref('phantom')!r}" in result
 
+    def test_a_retirement_with_citations_refuses_before_the_store_is_used(self, monkeypatch):
+        """Argument refusals come first, so a store fault can never replace them."""
+        from daecore.memory import correction_request
+
+        monkeypatch.setattr(correction_request, 'apply_correction',
+                            lambda *_args, **_kwargs: pytest.fail('the correction reached the store'))
+        result = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='retire', correction_reason='x',
+            targets=[{'id': mem_ref('x'), 'memory_revision': 'mrv1_' + '0' * 64}],
+            citations=[{'target_id': mem_ref('y')}],
+        )))
+        assert result['error']['code'] == 'invalid_request'
+        assert 'citations need new_content' in result['error']['message']
+
 
 class CitationCarryOverTests(_CorrectionToolCase):
     """A correction that names no citations keeps the evidence that still holds."""

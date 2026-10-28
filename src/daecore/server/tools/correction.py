@@ -218,6 +218,7 @@ def _apply(packet, operation, targets, *, new_content, correction_reason, model,
         CorrectionAuthor,
         CorrectionRefused,
         apply_correction,
+        require_citable,
         require_reason,
     )
     from daecore.memory.records.citations import CitationError
@@ -237,6 +238,10 @@ def _apply(packet, operation, targets, *, new_content, correction_reason, model,
         packet, None if reason_citations is None else list(reason_citations), name='reason_citations')
     if refusal is not None:
         return refusal
+    try:
+        require_citable(citations, new_content, merge=operation == 'merge')
+    except CorrectionRefused as refusal:
+        return _failed(packet, refusal.code, str(refusal), refused=refusal.refused)
 
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     author = CorrectionAuthor(producer_id=memory_producer_id(agent_runtime), client=declared_client(agent_runtime),

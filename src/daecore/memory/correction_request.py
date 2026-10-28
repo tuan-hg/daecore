@@ -64,6 +64,20 @@ def require_reason(reason, *, merge: bool) -> None:
                                 + ('merge.' if merge else 'correction.'))
 
 
+def require_citable(citations, new_content, *, merge: bool) -> None:
+    """Citations need a replacement body; a caller may check this before opening the store."""
+    if not merge and citations and not (isinstance(new_content, str) and new_content.strip()):
+        raise CorrectionRefused('invalid_request',
+                                'citations need new_content; a retire has no replacement body to cite from.')
+
+
+def replacement_content(new_content: str) -> str:
+    """The body a correction's new text becomes: trimmed and validated, as the correction applies it."""
+    from daecore.memory.records.schema import validate_memory_content
+
+    return validate_memory_content(new_content.strip())
+
+
 def reviewed_targets(store, target_ids, values, *, replacement_id=None, replacement_revision=None):
     """Bind supplied observations before a compound mutation stages any writes.
 
@@ -195,14 +209,11 @@ def apply_correction(
     )
     from daecore.memory.records.citations import CitationError
     from daecore.memory.records.contracts import memory_id
-    from daecore.memory.records.schema import validate_memory_content
 
     merge = operation == 'merge'
     verb = 'merge' if merge else 'supersede'
     require_reason(reason, merge=merge)
-    if not merge and citations and not (isinstance(new_content, str) and new_content.strip()):
-        raise CorrectionRefused('invalid_request',
-                                'citations need new_content; a retire has no replacement body to cite from.')
+    require_citable(citations, new_content, merge=merge)
 
     prepared = prepare_memory_action(
         MemoryActionIntent.MERGE if merge else MemoryActionIntent.SUPERSEDE,
@@ -247,7 +258,7 @@ def apply_correction(
         # record. winner_created binds ownership, so it is true ONLY for a
         # genuinely new record: a revert removing a collapse would remove a bystander.
         try:
-            accepted_content = validate_memory_content(new_content)
+            accepted_content = replacement_content(new_content)
         except ValueError as exc:
             raise CorrectionRefused('invalid_content', str(exc)) from exc
         prospective_id = memory_id(accepted_content)
@@ -303,5 +314,6 @@ def apply_correction(
 
 __all__ = [
     'AppliedCorrection', 'CorrectionAuthor', 'CorrectionRefused', 'Operation', 'apply_correction',
-    'check_replacement', 'prepare_replacement', 'require_reason', 'reviewed_targets',
+    'check_replacement', 'prepare_replacement', 'replacement_content', 'require_citable', 'require_reason',
+    'reviewed_targets',
 ]

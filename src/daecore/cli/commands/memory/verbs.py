@@ -159,12 +159,10 @@ def _correction_receipt(applied):
 
 
 def _close_quietly(store) -> None:
-    """Release the store after a refusal; the refusal stays the reported outcome."""
-    if store is None:
-        return
+    """Release the store on any exit; a close failure never replaces the reported outcome."""
     try:
         store.close()
-    except Exception:  # noqa: BLE001 - the refusal already describes the outcome
+    except Exception:  # noqa: BLE001 - the reported outcome stands
         pass
 
 
@@ -193,23 +191,41 @@ def cmd_memory_correct(args):
         CorrectionAuthor,
         CorrectionRefused,
         apply_correction,
+        replacement_content,
     )
     from daecore.memory.records.citations import CitationError
     from daecore.memory.records.contracts import memory_id
     from daecore.memory.records.revisions import MemoryRevisionError
-    from daecore.memory.records.schema import validate_memory_content
     from daecore.memory.reference import resolve_record_reference
     from daecore.term.prompts import confirm
     from daecore.workspace.registry import current_process_scope
 
     json_mode = bool(getattr(args, 'json', False))
 
-    def refused(message, code, *, fix='daecore memory correct --help', status=exit_codes.FAILED):
-        if json_mode:
-            machine.emit_error(message, schema_version=CORRECT_RESULT_SCHEMA_VERSION, code=f'correct.{code}')
+    def refused(message, code, *, fix='daecore memory correct --help', status=exit_codes.FAILED, guarded=False):
+        def show(shown):
+            if json_mode:
+                machine.emit_error(shown, schema_version=CORRECT_RESULT_SCHEMA_VERSION, code=f'correct.{code}')
+            else:
+                term.step('fail', 'Nothing corrected', detail=shown, fix=fix, stream=sys.stdout)
+        # A refusal that names stored memory is withheld if that memory was erased since it was read.
+        if guarded:
+            emit_content(lambda: show(message),
+                         lambda: show('The correction was refused; its details are no longer available.'))
         else:
-            term.step('fail', 'Nothing corrected', detail=message, fix=fix, stream=sys.stdout)
+            show(message)
         return status
+
+    def review(observed, reused, text):
+        for current in observed:
+            term.step('info', 'Current' if current.record.is_current else 'Already retired',
+                      detail=f'{current.record.id}: {current.record.content}', persistent=True, stream=sys.stdout)
+        if text is not None:
+            term.step('info', 'Reuses' if reused is not None else 'New text',
+                      detail=f'{reused.record.id}: {text}' if reused is not None else text,
+                      persistent=True, stream=sys.stdout)
+        term.step('info', 'Reason', detail=args.reason, persistent=True, stream=sys.stdout)
+        return True
 
     try:
         operation, references, text = _correct_request(args)
@@ -221,10 +237,14 @@ def cmd_memory_correct(args):
 
     title = {'replace': 'Replacing a memory', 'retire': 'Retiring a memory', 'merge': 'Merging memories'}[operation]
     with ExitStack() as resources, (nullcontext() if json_mode else term.lifecycle(title, stream=sys.stdout)) as flow:
-        store = None
         try:
             with term.loading('Reading the memories to correct', flow=flow):
                 store = _memory_store()
+                # Released on every exit, an interrupted prompt included; closing again
+                # after the write's own close is harmless.
+                resources.callback(_close_quietly, store)
+                # Stamped before reading, so text erased meanwhile is never shown.
+                resources.enter_context(preparation_scope(store.authority_config, store))
                 ids, observed = [], []
                 for reference in references:
                     full = resolve_record_reference(store, reference, expected={EvidenceKind.MEMORY},
@@ -234,27 +254,19 @@ def cmd_memory_correct(args):
                         raise CorrectionRefused('not_found', f'memory record {reference!r} not found.')
                     ids.append(full)
                     observed.append(current)
-                reused = store.observe(memory_id(validate_memory_content(text))) if text is not None else None
+                # The id the correction will give this text, so an existing memory is found as it will be.
+                reused = store.observe(memory_id(replacement_content(text))) if text is not None else None
             # What this command shows is the reviewed state: a change after the
             # prompt refuses instead of applying to text nobody reviewed.
-            if not json_mode:
-                for current in observed:
-                    term.step('info', 'Current' if current.record.is_current else 'Already retired',
-                              detail=f'{current.record.id}: {current.record.content}', persistent=True,
-                              stream=sys.stdout)
-                if text is not None:
-                    term.step('info', 'Reuses' if reused is not None else 'New text',
-                              detail=f'{reused.record.id}: {text}' if reused is not None else text,
-                              persistent=True, stream=sys.stdout)
-                term.step('info', 'Reason', detail=args.reason, persistent=True, stream=sys.stdout)
+            if not json_mode and not emit_content(lambda: review(observed, reused, text), lambda: False):
+                return refused('a memory changed before it could be shown; nothing was corrected',
+                               'content_unavailable', fix='run the command again to review the current text')
             try:
                 approved = confirm('Apply this correction?', assume_yes=args.yes, stream=sys.stdout)
             except RuntimeError as exc:
-                _close_quietly(store)
                 return refused(str(exc), 'confirmation_required', fix='pass --yes to apply it without a prompt',
                                status=exit_codes.USAGE)
             if not approved:
-                _close_quietly(store)
                 flow.finish('skipped', title='Nothing corrected')
                 return exit_codes.OK
 
@@ -296,53 +308,63 @@ def cmd_memory_correct(args):
                 flow.finish('interrupted', detail=note)
             return exit_codes.INTERRUPTED
         except CorrectionRefused as exc:
-            _close_quietly(store)
-            return refused(str(exc), exc.code)
-        except (EvidenceIdentityError, ValueError) as exc:
-            _close_quietly(store)
-            return refused(str(exc), 'invalid_request')
+            return refused(str(exc), exc.code, guarded=True)
         except MemoryRevisionError as exc:
-            _close_quietly(store)
             return refused(f'{exc} Nothing was applied.', 'memory_changed',
-                           fix='run the command again to review the current text')
+                           fix='run the command again to review the current text', guarded=True)
         except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError,
                 MutationRetryError) as exc:
-            _close_quietly(store)
             retryable = getattr(exc, 'retryable', False)
-            return refused(str(exc), getattr(exc, 'code', 'refused'),
+            return refused(str(exc), getattr(exc, 'code', 'refused'), guarded=True,
                            fix='retry the identical command' if retryable else 'daecore memory correct --help')
         except MemoryRecoveryRequired as exc:
-            _close_quietly(store)
             return refused(str(exc), exc.code, fix='daecore doctor')
         except MEMORY_STORE_ACQUISITION_ERRORS as exc:
-            _close_quietly(store)
             lock = isinstance(exc, MemoryStoreLockError)
             return refused(shown_error(exc), 'store_lock_failed' if lock else 'store_busy',
                            fix='daecore doctor' if lock else 'retry the identical command')
+        # Last: the specific errors above are ValueErrors too.
+        except (EvidenceIdentityError, ValueError) as exc:
+            return refused(str(exc), 'invalid_request')
 
-        if json_mode:
-            machine.emit_success({**result, 'replayed': replayed, **({'warnings': [warning]} if warning else {})},
-                                 schema_version=CORRECT_RESULT_SCHEMA_VERSION)
-            return exit_codes.OK
-        if replayed:
-            term.step('info', 'Already applied', detail='the identical command ran within the hour; nothing changed now',
-                      persistent=True, stream=sys.stdout)
-            if result.get('result_availability') != 'unchanged':
-                term.step('warn', 'These memories changed since', detail='the result below is as first applied',
-                          fix='daecore search to read their current state', persistent=True, stream=sys.stdout)
-        verdict = {'replaced': 'Replaced', 'retired': 'Retired', 'merged': 'Merged'}.get(result.get('outcome'),
-                                                                                      'Corrected')
-        term.step('info', verdict, detail=', '.join(result.get('retired', ())), persistent=True, stream=sys.stdout)
-        if result.get('id'):
-            term.step('info', 'Now current', detail=result['id'], persistent=True, stream=sys.stdout)
-        if result.get('notes_left'):
-            term.step('warn', 'Notes stay on the retired memory', detail=', '.join(result['notes_left']),
-                      fix='add what still holds to the new memory', persistent=True, stream=sys.stdout)
-        if result.get('correction_id'):
-            term.step('info', 'Undo', fix=f'daecore memory revert {result["correction_id"]}', persistent=True,
+        def render():
+            if json_mode:
+                machine.emit_success({**result, 'replayed': replayed, **({'warnings': [warning]} if warning else {})},
+                                     schema_version=CORRECT_RESULT_SCHEMA_VERSION)
+                return
+            if replayed:
+                term.step('info', 'Already applied',
+                          detail='the identical command ran within the hour; nothing changed now',
+                          persistent=True, stream=sys.stdout)
+                if result.get('result_availability') != 'unchanged':
+                    term.step('warn', 'These memories changed since', detail='the result below is as first applied',
+                              fix='daecore search to read their current state', persistent=True, stream=sys.stdout)
+            verdict = {'replaced': 'Replaced', 'retired': 'Retired', 'merged': 'Merged'}.get(result.get('outcome'),
+                                                                                          'Corrected')
+            term.step('info', verdict, detail=', '.join(result.get('retired', ())), persistent=True,
                       stream=sys.stdout)
-        if warning:
-            term.step('warn', 'The correction committed; store cleanup needs review', fix='daecore doctor',
-                      persistent=True, stream=sys.stdout)
-        flow.finish('complete', title='Correction applied')
+            if result.get('id'):
+                term.step('info', 'Now current', detail=result['id'], persistent=True, stream=sys.stdout)
+            if result.get('notes_left'):
+                term.step('warn', 'Notes stay on the retired memory', detail=', '.join(result['notes_left']),
+                          fix='add what still holds to the new memory', persistent=True, stream=sys.stdout)
+            if result.get('correction_id'):
+                term.step('info', 'Undo', fix=f'daecore memory revert {result["correction_id"]}', persistent=True,
+                          stream=sys.stdout)
+
+        def unavailable():
+            if json_mode:
+                machine.emit_success({'outcome': result.get('outcome'), 'replayed': replayed,
+                                      'result_availability': 'unavailable',
+                                      **({'warnings': [warning]} if warning else {})},
+                                     schema_version=CORRECT_RESULT_SCHEMA_VERSION)
+            else:
+                term.step('info', 'Correction applied', detail='The state changed before its details could be shown.',
+                          persistent=True, stream=sys.stdout)
+        emit_content(render, unavailable)
+        if not json_mode:
+            if warning:
+                term.step('warn', 'The correction committed; store cleanup needs review', fix='daecore doctor',
+                          persistent=True, stream=sys.stdout)
+            flow.finish('complete', title='Correction applied')
     return exit_codes.OK
