@@ -257,3 +257,63 @@ def _applied_erasure(config, store) -> int:
     if erasure_convergence_required(config, store=store):
         raise RuntimeError(_ERASURE_OWED)
     return store.backend.erasure_generation_floor()
+
+
+def workspace_roots() -> dict[str, str]:
+    """Each registered workspace's root, which decides the workspace owning a path."""
+    from daecore.workspace.registry import load_registry_cached
+
+    return {entry.workspace_id: entry.root_path for entry in load_registry_cached().workspaces if entry.root_path}
+
+
+def judge_document_entries(index_conn, entries, *, roots) -> list[str | None]:
+    """Each stored document citation's status, judged in one open index snapshot.
+
+    A carried citation keeps its original binding, so it is judged rather than
+    resolved again, as the index's writers judge it: across every workspace it
+    holds, with ``roots`` deciding which workspace owns a path.
+    """
+    from daecore.storage.index.citation_reading import IndexCitationView
+
+    view = IndexCitationView(index_conn, None, roots=roots)
+    return [view.read(entry['target_binding'], quote=entry.get('target_quote'), edge_id=entry['edge_id']).status
+            for entry in entries]
+
+
+def index_document_judge(index_path):
+    """Judge document citations against the published index without a server.
+
+    Each call reads one read-only snapshot, as the server's judge reads its
+    searcher's. An index that is missing or cannot be read is a retryable
+    lookup failure: dropping the citations instead would lose evidence the
+    index may still hold.
+    """
+    def judge(entries):
+        from daecore.memory.records.citations import CitationError
+        from daecore.storage.index import connections, profiles
+
+        profile = profiles.read_index_profile(index_path)
+        if not profile.exists:
+            raise CitationError('citation_lookup_failed',
+                                'no source index has been built yet; build it, then retry', retryable=True)
+        roots = workspace_roots()
+        try:
+            conn = connections.open_db_readonly(profile.resolved_index_path, allow_wal=True)
+        except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a stale citation
+            raise CitationError('citation_lookup_failed', 'citations could not be judged because the source index '
+                                'could not be read; retry', retryable=True) from exc
+        try:
+            conn.execute('BEGIN')
+            return judge_document_entries(conn, entries, roots=roots)
+        except CitationError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a stale citation
+            raise CitationError('citation_lookup_failed', 'citations could not be judged because the source index '
+                                'could not be read; retry', retryable=True) from exc
+        finally:
+            try:
+                conn.rollback()
+            finally:
+                conn.close()
+
+    return judge

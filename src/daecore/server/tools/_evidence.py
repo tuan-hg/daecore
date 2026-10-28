@@ -60,9 +60,8 @@ def judge_document_citations(entries: Sequence[dict]) -> list[str | None]:
     generation that cannot be read is a retryable failure, as for a lookup:
     dropping the citations instead would lose evidence the index may still hold.
     """
+    from daecore.memory.citation_upkeep import judge_document_entries, workspace_roots
     from daecore.retrieval.searcher import RetrievalStateChanged
-    from daecore.storage.index.citation_reading import IndexCitationView
-    from daecore.workspace.registry import load_registry_cached
 
     for _attempt in range(2):
         try:
@@ -71,12 +70,9 @@ def judge_document_citations(entries: Sequence[dict]) -> list[str | None]:
                 raise CitationError('citation_lookup_failed',
                                     'no serving source index is available; retry when the index is ready',
                                     retryable=True)
-            roots = {workspace.workspace_id: workspace.root_path
-                     for workspace in load_registry_cached().workspaces if workspace.root_path}
+            roots = workspace_roots()
             with searcher.read_snapshot(include_memory=False, include_vectors=False):
-                view = IndexCitationView(searcher.conn, None, roots=roots)
-                return [view.read(entry['target_binding'], quote=entry.get('target_quote'),
-                                  edge_id=entry['edge_id']).status for entry in entries]
+                return judge_document_entries(searcher.conn, entries, roots=roots)
         except RetrievalStateChanged:
             continue
         except CitationError:

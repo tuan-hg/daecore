@@ -113,6 +113,36 @@ def _wire_memory(memory_sub):
         memory_func=lazy('commands.memory.reclassify', 'cmd_reclassify'),
     )
 
+    memory_correct_p = memory_sub.add_parser(
+        'correct',
+        help='Replace, retire or merge memories after reviewing them',
+        description=(
+            'Replace one memory with corrected text, retire one from recall, or merge two or more '
+            'memories that state one fact into one. It shows the current text first and asks before '
+            'applying; the earlier memories stay retained, and `daecore memory revert` undoes it.'
+        ),
+    )
+    memory_correct_p.add_argument('ids', nargs='+', metavar='ID',
+                                  help='The memory to correct, or for --merge each one to merge')
+    correct_operation = memory_correct_p.add_mutually_exclusive_group(required=True)
+    correct_operation.add_argument('--replace', metavar='TEXT', help='Replace the memory with this text')
+    correct_operation.add_argument('--retire', action='store_true',
+                                   help='Retire the memory from recall without a replacement')
+    correct_operation.add_argument('--merge', metavar='TEXT',
+                                   help='Merge the memories into one memory with this text')
+    memory_correct_p.add_argument('--reason', required=True, help='Why, in at most 256 characters')
+    memory_correct_p.add_argument(
+        '--yes', action='store_true',
+        help='Apply the correction without prompting',
+    )
+    memory_correct_p.add_argument(
+        '--json', action='store_true',
+        help='Emit a versioned JSON result; requires --yes',
+    )
+    memory_correct_p.set_defaults(
+        memory_func=lazy('commands.memory.verbs', 'cmd_memory_correct'),
+    )
+
     memory_revert_p = memory_sub.add_parser(
         'revert',
         help='Undo a correction and restore the earlier memory',

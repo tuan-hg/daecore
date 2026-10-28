@@ -26,7 +26,10 @@ from daecore.cli.commands.forget import FORGET_RESULT_SCHEMA_VERSION
 from daecore.cli.commands.memory.backup import BACKUP_SCHEMA_VERSION, RESTORE_SCHEMA_VERSION
 from daecore.cli.commands.memory.reclassify import RECLASSIFY_RESULT_SCHEMA_VERSION
 from daecore.cli.commands.memory.remember import REMEMBER_RESULT_SCHEMA_VERSION
-from daecore.cli.commands.memory.verbs import REVERT_RESULT_SCHEMA_VERSION
+from daecore.cli.commands.memory.verbs import (
+    CORRECT_RESULT_SCHEMA_VERSION,
+    REVERT_RESULT_SCHEMA_VERSION,
+)
 from daecore.cli.commands.remove import REMOVE_SCHEMA_VERSION
 from daecore.cli.commands.retrieval.search import SEARCH_JSON_SCHEMA_VERSION
 from daecore.daemon.relocation import RELOCATE_SCHEMA_VERSION
@@ -194,6 +197,7 @@ def test_real_admission_refusals_keep_machine_results(crash_home, monkeypatch):
     ('add', ADD_SCHEMA_VERSION), ('remember', REMEMBER_RESULT_SCHEMA_VERSION),
     ('forget', FORGET_RESULT_SCHEMA_VERSION), ('memory reclassify', RECLASSIFY_RESULT_SCHEMA_VERSION),
     ('memory revert', REVERT_RESULT_SCHEMA_VERSION), ('memory health', MEMORY_HEALTH_SCHEMA_VERSION),
+    ('memory correct', CORRECT_RESULT_SCHEMA_VERSION),
     ('status', STATUS_SCHEMA_VERSION),
     ('sources', SOURCES_SCHEMA_VERSION), ('sync', SYNC_RESULT_SCHEMA_VERSION), ('remove', REMOVE_SCHEMA_VERSION),
     ('doctor', DOCTOR_JSON_SCHEMA_VERSION), ('search', SEARCH_JSON_SCHEMA_VERSION),

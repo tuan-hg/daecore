@@ -332,6 +332,21 @@ Label memories and documents that are not labeled yet, here and now. Daecore doe
 | `--dry-run` | Report what is not labeled yet without labeling anything |
 | `--json` | Emit a versioned JSON result |
 
+## `daecore memory correct`
+
+Replace one memory with corrected text, retire one from recall, or merge two or more memories that state one fact into one. It shows the current text first and asks before applying; the earlier memories stay retained, and `daecore memory revert` undoes it.
+
+| Argument | Meaning |
+|---|---|
+| `-h, --help` | Show help |
+| `ID` | The memory to correct, or for --merge each one to merge |
+| `--replace TEXT` | Replace the memory with this text |
+| `--retire` | Retire the memory from recall without a replacement |
+| `--merge TEXT` | Merge the memories into one memory with this text |
+| `--reason REASON` | Why, in at most 256 characters |
+| `--yes` | Apply the correction without prompting |
+| `--json` | Emit a versioned JSON result; requires --yes |
+
 ## `daecore memory revert`
 
 Undo a correction and restore the earlier memory

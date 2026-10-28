@@ -24,7 +24,7 @@ def test_bare_group_lists_visible_members_and_keeps_usage_exit():
     assert result.returncode == 2 and not result.stdout
     assert 'needs a subcommand' in result.stderr
     # reclassify is listed only while the optional classifier is installed.
-    assert _screen_commands(result.stderr) == {'health', 'backup', 'send', 'receive', 'revert'}
+    assert _screen_commands(result.stderr) == {'health', 'backup', 'send', 'receive', 'correct', 'revert'}
     assert 'restore' not in _screen_commands(result.stderr)
 
 

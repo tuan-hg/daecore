@@ -142,6 +142,9 @@ daecore search "why do Cedar previews use a temporary directory?"
 the write succeeded. Your agent can use the `remember` tool for the same purpose.
 For corrections, ask it to inspect the existing memory and use the appropriate
 [correction tool](reference/mcp-tools.md), retaining the reason for the change.
+To correct one yourself, `daecore memory correct ID --replace TEXT --reason WHY`
+(or `--retire`, or `--merge TEXT` with two or more IDs) shows the current text and
+asks before applying; `daecore memory revert` undoes it.
 
 Search includes saved and imported memory alongside files from the workspace
 resolved from your current directory. Outside a registered workspace, no workspace

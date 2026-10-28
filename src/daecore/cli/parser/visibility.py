@@ -84,6 +84,7 @@ _MEMORY_COMMAND_VISIBILITY: dict[str, VisibilityClass] = {
     'send': VisibilityClass.OPERATOR,
     'receive': VisibilityClass.OPERATOR,
     'reclassify': VisibilityClass.OPERATOR,
+    'correct': VisibilityClass.OPERATOR,
     'revert': VisibilityClass.OPERATOR,
 }
 

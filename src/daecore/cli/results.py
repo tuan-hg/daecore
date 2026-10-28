@@ -33,6 +33,10 @@ def _shared_version(route: str) -> int | None:
             from daecore.cli.commands.memory.reclassify import RECLASSIFY_RESULT_SCHEMA_VERSION
 
             return RECLASSIFY_RESULT_SCHEMA_VERSION
+        case 'memory correct':
+            from daecore.cli.commands.memory.verbs import CORRECT_RESULT_SCHEMA_VERSION
+
+            return CORRECT_RESULT_SCHEMA_VERSION
         case 'memory revert':
             from daecore.cli.commands.memory.verbs import REVERT_RESULT_SCHEMA_VERSION
 

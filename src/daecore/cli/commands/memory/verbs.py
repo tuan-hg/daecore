@@ -109,3 +109,240 @@ def cmd_correction_revert(args):
         if flow is not None:
             flow.finish('complete', title='Correction reverted')
     return exit_codes.OK
+
+
+CORRECT_RESULT_SCHEMA_VERSION = 1
+
+
+def _correct_request(args):
+    """The operation, memory IDs and new text the flags name; a mistaken shape refuses."""
+    if args.replace is not None:
+        operation, text = 'replace', args.replace
+    elif args.merge is not None:
+        operation, text = 'merge', args.merge
+    else:
+        operation, text = 'retire', None
+    references = [reference.strip() for reference in args.ids]
+    if operation == 'merge' and len(references) < 2:
+        raise ValueError('--merge takes two or more memory IDs; use --replace or --retire for one')
+    if operation != 'merge' and len(references) != 1:
+        raise ValueError(f'--{operation} takes exactly one memory ID; use --merge for two or more')
+    for index, reference in enumerate(references):
+        if reference in references[:index]:
+            raise ValueError(f'{reference} is named twice; name each memory once')
+    if text is not None and not text.strip():
+        raise ValueError(f'--{operation} needs the corrected text')
+    return operation, references, text
+
+
+def _correction_receipt(applied):
+    """The committed outcome under the field names the MCP tool's receipt uses, and its records."""
+    result = applied.result
+    revisions = dict(result['memory_revisions'])
+    receipt = {'tool': 'correct_memory', 'ok': True, 'outcome': applied.outcome,
+               'correction_id': result['correction_id'], 'retired': applied.target_ids}
+    if applied.winner_id is not None:
+        receipt['id'] = applied.winner_id
+        if applied.winner_id in revisions:
+            receipt['memory_revision'] = revisions.pop(applied.winner_id)
+    if revisions:
+        receipt['memory_revisions'] = revisions
+    if result.get('notes_left'):
+        receipt['notes_left'] = dict(result['notes_left'])
+    if 'citations_carried' in result:
+        receipt['citations_carried'] = list(result['citations_carried'])
+        receipt['citations_dropped'] = list(result['citations_dropped'])
+    records = {*applied.target_ids, *revisions}
+    if applied.winner_id is not None:
+        records.add(applied.winner_id)
+    return receipt, records
+
+
+def _close_quietly(store) -> None:
+    """Release the store after a refusal; the refusal stays the reported outcome."""
+    if store is None:
+        return
+    try:
+        store.close()
+    except Exception:  # noqa: BLE001 - the refusal already describes the outcome
+        pass
+
+
+def cmd_memory_correct(args):
+    """Replace, retire or merge owned memory after showing what will change.
+
+    It applies the same correction as the agents' tool, in one transaction
+    with a one-hour receipt, so the identical command repeated within the hour
+    reports the first result instead of applying it twice. Human output is a
+    rail; ``--json`` prints the correction record instead and requires --yes.
+    """
+    from daecore.cli.common import shown_error
+    from daecore.config import load_config
+    from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind
+    from daecore.memory.canonical.access_lock import MEMORY_STORE_ACQUISITION_ERRORS
+    from daecore.memory.canonical.errors import (
+        MemoryRecoveryRequired,
+        MemoryStoreLockError,
+        MemoryWriteTimeError,
+    )
+    from daecore.memory.canonical.retry_outcomes import MutationInvocation, MutationRetryError
+    from daecore.memory.citation_upkeep import index_document_judge
+    from daecore.memory.correction import CorrectionTargetChangedError
+    from daecore.memory.correction_dependencies import CorrectionIsolationError
+    from daecore.memory.correction_request import (
+        CorrectionAuthor,
+        CorrectionRefused,
+        apply_correction,
+    )
+    from daecore.memory.records.citations import CitationError
+    from daecore.memory.records.contracts import memory_id
+    from daecore.memory.records.revisions import MemoryRevisionError
+    from daecore.memory.records.schema import validate_memory_content
+    from daecore.memory.reference import resolve_record_reference
+    from daecore.term.prompts import confirm
+    from daecore.workspace.registry import current_process_scope
+
+    json_mode = bool(getattr(args, 'json', False))
+
+    def refused(message, code, *, fix='daecore memory correct --help', status=exit_codes.FAILED):
+        if json_mode:
+            machine.emit_error(message, schema_version=CORRECT_RESULT_SCHEMA_VERSION, code=f'correct.{code}')
+        else:
+            term.step('fail', 'Nothing corrected', detail=message, fix=fix, stream=sys.stdout)
+        return status
+
+    try:
+        operation, references, text = _correct_request(args)
+    except ValueError as exc:
+        return refused(str(exc), 'invalid_request', status=exit_codes.USAGE)
+    if json_mode and not args.yes:
+        return refused('--json applies the correction without a prompt, so it also requires --yes',
+                       'confirmation_required', status=exit_codes.USAGE)
+
+    title = {'replace': 'Replacing a memory', 'retire': 'Retiring a memory', 'merge': 'Merging memories'}[operation]
+    with ExitStack() as resources, (nullcontext() if json_mode else term.lifecycle(title, stream=sys.stdout)) as flow:
+        store = None
+        try:
+            with term.loading('Reading the memories to correct', flow=flow):
+                store = _memory_store()
+                ids, observed = [], []
+                for reference in references:
+                    full = resolve_record_reference(store, reference, expected={EvidenceKind.MEMORY},
+                                                    operation='memory correct')
+                    current = store.observe(full)
+                    if current is None:
+                        raise CorrectionRefused('not_found', f'memory record {reference!r} not found.')
+                    ids.append(full)
+                    observed.append(current)
+                reused = store.observe(memory_id(validate_memory_content(text))) if text is not None else None
+            # What this command shows is the reviewed state: a change after the
+            # prompt refuses instead of applying to text nobody reviewed.
+            if not json_mode:
+                for current in observed:
+                    term.step('info', 'Current' if current.record.is_current else 'Already retired',
+                              detail=f'{current.record.id}: {current.record.content}', persistent=True,
+                              stream=sys.stdout)
+                if text is not None:
+                    term.step('info', 'Reuses' if reused is not None else 'New text',
+                              detail=f'{reused.record.id}: {text}' if reused is not None else text,
+                              persistent=True, stream=sys.stdout)
+                term.step('info', 'Reason', detail=args.reason, persistent=True, stream=sys.stdout)
+            try:
+                approved = confirm('Apply this correction?', assume_yes=args.yes, stream=sys.stdout)
+            except RuntimeError as exc:
+                _close_quietly(store)
+                return refused(str(exc), 'confirmation_required', fix='pass --yes to apply it without a prompt',
+                               status=exit_codes.USAGE)
+            if not approved:
+                _close_quietly(store)
+                flow.finish('skipped', title='Nothing corrected')
+                return exit_codes.OK
+
+            scope = current_process_scope()
+            workspace_id = scope.workspace_id if scope.resolved else None
+            revisions = {full: current.memory_revision for full, current in zip(ids, observed, strict=True)}
+            # The receipt names the command as typed, never the revisions this run
+            # read: rerunning an interrupted command reports its first result.
+            arguments = {'operation': operation, 'ids': ids, 'new_content': text, 'correction_reason': args.reason}
+            judge = index_document_judge(load_config().index_path)
+
+            def action():
+                resources.enter_context(preparation_scope(store.authority_config, store))
+                with MutationInvocation(store, 'correct_memory', arguments, agent='cli',
+                                        workspace_id=workspace_id) as invocation:
+                    if invocation.replay is not None:
+                        return True, {**invocation.replay, 'result_availability': invocation.availability}
+                    applied = apply_correction(
+                        store, operation, ids, revisions, new_content=text, reason=args.reason,
+                        replacement_revision=reused.memory_revision if reused is not None else None, citations=(),
+                        reason_citations=(), carry_citations=True,
+                        author=CorrectionAuthor(producer_id='cli', client='operator', session=None, model=None,
+                                                workspace_id=workspace_id),
+                        # Nothing new is cited, so no corpus target needs resolving.
+                        corpus_resolver_for=lambda _inputs: (lambda _reference: None),
+                        judge_documents=judge,
+                    )
+                    receipt, records = _correction_receipt(applied)
+                    invocation.complete(receipt, records)
+                    return False, receipt
+
+            with term.loading('Applying the correction', flow=flow):
+                (replayed, result), warning = complete_memory_write(store, action)
+        except KeyboardInterrupt:
+            note = 'a completed correction may remain; inspect the memory before retrying'
+            if json_mode:
+                machine.emit_error(note, schema_version=CORRECT_RESULT_SCHEMA_VERSION, code='correct.interrupted')
+            else:
+                flow.finish('interrupted', detail=note)
+            return exit_codes.INTERRUPTED
+        except CorrectionRefused as exc:
+            _close_quietly(store)
+            return refused(str(exc), exc.code)
+        except (EvidenceIdentityError, ValueError) as exc:
+            _close_quietly(store)
+            return refused(str(exc), 'invalid_request')
+        except MemoryRevisionError as exc:
+            _close_quietly(store)
+            return refused(f'{exc} Nothing was applied.', 'memory_changed',
+                           fix='run the command again to review the current text')
+        except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError,
+                MutationRetryError) as exc:
+            _close_quietly(store)
+            retryable = getattr(exc, 'retryable', False)
+            return refused(str(exc), getattr(exc, 'code', 'refused'),
+                           fix='retry the identical command' if retryable else 'daecore memory correct --help')
+        except MemoryRecoveryRequired as exc:
+            _close_quietly(store)
+            return refused(str(exc), exc.code, fix='daecore doctor')
+        except MEMORY_STORE_ACQUISITION_ERRORS as exc:
+            _close_quietly(store)
+            lock = isinstance(exc, MemoryStoreLockError)
+            return refused(shown_error(exc), 'store_lock_failed' if lock else 'store_busy',
+                           fix='daecore doctor' if lock else 'retry the identical command')
+
+        if json_mode:
+            machine.emit_success({**result, 'replayed': replayed, **({'warnings': [warning]} if warning else {})},
+                                 schema_version=CORRECT_RESULT_SCHEMA_VERSION)
+            return exit_codes.OK
+        if replayed:
+            term.step('info', 'Already applied', detail='the identical command ran within the hour; nothing changed now',
+                      persistent=True, stream=sys.stdout)
+            if result.get('result_availability') != 'unchanged':
+                term.step('warn', 'These memories changed since', detail='the result below is as first applied',
+                          fix='daecore search to read their current state', persistent=True, stream=sys.stdout)
+        verdict = {'replaced': 'Replaced', 'retired': 'Retired', 'merged': 'Merged'}.get(result.get('outcome'),
+                                                                                      'Corrected')
+        term.step('info', verdict, detail=', '.join(result.get('retired', ())), persistent=True, stream=sys.stdout)
+        if result.get('id'):
+            term.step('info', 'Now current', detail=result['id'], persistent=True, stream=sys.stdout)
+        if result.get('notes_left'):
+            term.step('warn', 'Notes stay on the retired memory', detail=', '.join(result['notes_left']),
+                      fix='add what still holds to the new memory', persistent=True, stream=sys.stdout)
+        if result.get('correction_id'):
+            term.step('info', 'Undo', fix=f'daecore memory revert {result["correction_id"]}', persistent=True,
+                      stream=sys.stdout)
+        if warning:
+            term.step('warn', 'The correction committed; store cleanup needs review', fix='daecore doctor',
+                      persistent=True, stream=sys.stdout)
+        flow.finish('complete', title='Correction applied')
+    return exit_codes.OK
