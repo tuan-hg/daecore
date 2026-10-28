@@ -36,6 +36,7 @@ from daecore.memory.canonical.reference_cleanup import (
 from daecore.memory.canonical.retry_outcome_schema import (
     MUTATION_TOOLS,
     RETRY_WINDOW_MS,
+    TOOL_OPERATIONS,
     canonical_json,
 )
 from daecore.operations.context import require_operation_authority
@@ -180,7 +181,7 @@ def _recover_cancellation_audit(backend, connection, decision, audit):
         'SELECT operation,created_ms,outcome FROM mutation_invocations WHERE request_digest=?',
         (audit.retry_digest,),
     ).fetchone()
-    if (row is None or row['operation'] != 'revert_correction' or row['outcome'] is not None
+    if (row is None or row['operation'] != TOOL_OPERATIONS['revert_correction'] or row['outcome'] is not None
             or _now_ms() - int(row['created_ms']) >= RETRY_WINDOW_MS):
         return
     from daecore.memory.canonical._revisions import receipt_revisions
@@ -229,16 +230,18 @@ def recover_cancellation_outcome(backend, connection, decision):
 class MutationInvocation:
     """Installation-local request recognition, atomic completion and guarded replay."""
 
-    def __init__(self, store, operation: str, arguments: dict, *, agent=None, workspace_id=None,
+    def __init__(self, store, tool: str, arguments: dict, *, agent=None, workspace_id=None,
                  model_attribution=None, authoring_client=None):
-        if operation not in MUTATION_TOOLS:
+        if tool not in MUTATION_TOOLS:
             raise ValueError('not a registered memory mutation')
-        self.store, self.backend, self.operation = store, store.backend, operation
+        # Replies name the public tool; the receipt and its request key, the stable operation.
+        self.store, self.backend, self.tool = store, store.backend, tool
+        self.operation = TOOL_OPERATIONS[tool]
         self.workspace_id = workspace_id
         self.model_attribution = deepcopy(model_attribution)
         self.authoring_client = authoring_client
         arguments = dict(arguments)
-        if operation == 'remember' and arguments.get('readopt') is None:
+        if tool == 'remember' and arguments.get('readopt') is None:
             # No adoption intent has one representation. Existing one-hour
             # receipts must still recognize an ordinary save after this
             # optional argument is added to the tool's bound defaults.
@@ -247,7 +250,7 @@ class MutationInvocation:
         # authenticates nothing.
         try:
             encoded = canonical_json({
-                'operation': operation, 'arguments': arguments, 'agent': agent, 'workspace': workspace_id,
+                'operation': self.operation, 'arguments': arguments, 'agent': agent, 'workspace': workspace_id,
             }).encode('utf-8')
         except (TypeError, ValueError) as exc:
             raise MutationRetryError('invalid_request', 'Mutation arguments must be finite, valid UTF-8 JSON values.') from exc
@@ -387,7 +390,7 @@ class MutationInvocation:
                 ))
             return saved
         self.availability = 'unavailable'
-        return {'tool': self.operation, 'outcome': row['outcome'], 'ok': True, 'duration_ms': 0.0}
+        return {'tool': self.tool, 'outcome': row['outcome'], 'ok': True, 'duration_ms': 0.0}
 
     def expect_revisions(self, revisions: dict[str, str], *, absent=()) -> None:
         """Bind reviewed preimages before a compound correction stages any write.
@@ -498,7 +501,7 @@ class MutationInvocation:
         """Save an already validated, body-free successful outcome atomically."""
         from daecore.memory.consent import imported_record_is_eligible
 
-        if not packet['ok'] or packet['tool'] != self.operation:
+        if not packet['ok'] or packet['tool'] != self.tool:
             raise ValueError('only this invocation\'s successful outcome may commit')
         self.begin_write()  # successful no-ops still get a durable outcome
         required = set(record_ids)

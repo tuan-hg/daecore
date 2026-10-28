@@ -87,6 +87,19 @@ def test_lost_response_reopens_original_outcome_without_reaffirmation(store):
     assert census(store)[1] == before[1] + 1
 
 
+def test_a_receipt_records_the_stable_operation_and_replays_the_tools_reply(store):
+    """Renaming a tool changes only the tool-to-operation map, never what receipts store."""
+    from daecore.memory.canonical.retry_outcomes import TOOL_OPERATIONS
+
+    original, _, _ = remember(store)
+
+    stored = store.backend._connection().execute('SELECT operation FROM mutation_invocations').fetchall()
+    assert [row[0] for row in stored] == ['memory.remember']
+    assert remember(store)[0]['tool'] == original['tool'] == 'remember'
+    assert all(operation.startswith('memory.') and operation not in TOOL_OPERATIONS
+               for operation in TOOL_OPERATIONS.values())
+
+
 def test_request_identity_covers_arguments_agent_and_workspace(store):
     remember(store)
     assert not remember(store, 'A different claim is a different request.')[1]

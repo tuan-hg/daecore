@@ -3,10 +3,18 @@ import json
 
 from daecore.evidence_identity import EvidenceKind, sql_reference_check
 
-MUTATION_TOOLS = frozenset({
-    'remember', 'update_citations', 'correct_memory',
-    'annotate_memory', 'revert_correction',
-})
+# The stable operation each memory-changing tool's retry receipts record. A
+# receipt names the operation, never the public tool, so renaming a tool changes
+# only this map: stored receipts and the store's schema stay as they are.
+TOOL_OPERATIONS = {
+    'annotate_memory': 'memory.annotate',
+    'correct_memory': 'memory.correct',
+    'remember': 'memory.remember',
+    'revert_correction': 'memory.revert',
+    'update_citations': 'memory.citations',
+}
+MUTATION_TOOLS = frozenset(TOOL_OPERATIONS)
+MUTATION_OPERATIONS = frozenset(TOOL_OPERATIONS.values())
 RETRY_WINDOW_MS = 60 * 60 * 1000
 
 
@@ -22,13 +30,12 @@ def _hex_digest(column: str) -> str:
 INVOCATIONS_DDL = f"""
 CREATE TABLE IF NOT EXISTS mutation_invocations (
     request_digest TEXT NOT NULL PRIMARY KEY CHECK ({_hex_digest('request_digest')}),
-    operation TEXT NOT NULL CHECK (operation IN ({','.join(repr(x) for x in sorted(MUTATION_TOOLS))})),
+    operation TEXT NOT NULL CHECK (operation IN ({','.join(repr(x) for x in sorted(MUTATION_OPERATIONS))})),
     created_ms INTEGER NOT NULL CHECK (typeof(created_ms) = 'integer' AND created_ms >= 0),
     outcome TEXT CHECK (outcome IS NULL OR length(outcome) > 0),
     result_json TEXT CHECK (result_json IS NULL OR COALESCE((
         json_valid(result_json) AND json_type(result_json) = 'object'
         AND json_extract(result_json, '$.ok') = 1
-        AND json_extract(result_json, '$.tool') = operation
         AND json_extract(result_json, '$.outcome') = outcome
     ), 0)),
     CHECK (outcome IS NOT NULL OR result_json IS NULL)

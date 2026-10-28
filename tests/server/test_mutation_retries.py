@@ -16,7 +16,7 @@ from daecore.memory.canonical.errors import (
     MemoryStoreLockTimeout,
     MemoryStoreWriteError,
 )
-from daecore.memory.canonical.retry_outcomes import MUTATION_TOOLS, RETRY_WINDOW_MS
+from daecore.memory.canonical.retry_outcomes import MUTATION_TOOLS, RETRY_WINDOW_MS, TOOL_OPERATIONS
 from daecore.memory.records.citations import citations_revision_for
 from daecore.memory.store import MemoryStore
 from daecore.server.lifecycle import get_context
@@ -89,7 +89,7 @@ def test_every_mutator_replays_its_committed_outcome_without_domain_effects(harn
     original = call(manager, operation, **arguments)
     assert original['ok'] and not original['retry']['replayed'], original
     saved_rows = store.backend._connection().execute(
-        'SELECT result_json FROM mutation_invocations WHERE operation=?', (operation,)).fetchall()
+        'SELECT result_json FROM mutation_invocations WHERE operation=?', (TOOL_OPERATIONS[operation],)).fetchall()
     (saved,) = [json.loads(row[0]) for row in saved_rows]
     # The replay ledger keeps full identities; only the delivered response is compact.
     reference_fields = ('id', 'correction_id', 'annotation_event_id', 'added', 'removed',
