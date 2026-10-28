@@ -133,7 +133,8 @@ def test_background_child_uses_isolated_environment_and_is_reaped_on_failure(box
                 assert actual.pid == child.pid, 'the owned process must be the script interpreter'
                 environment = observed['environment']
                 assert environment['DAECORE_HOME'] == str(box.home)
-                assert environment['USERPROFILE'] == str(box.profile)
+                # Each platform redirects its own profile variable.
+                assert environment['USERPROFILE' if os.name == 'nt' else 'HOME'] == str(box.profile)
                 assert 'PYTHONPATH' not in environment
                 raise RuntimeError('proof failed')
         assert child.poll() is not None

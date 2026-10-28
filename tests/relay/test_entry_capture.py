@@ -183,6 +183,8 @@ def test_seed_redirect_delivers_only_the_commands_handoffs(monkeypatch, entry_va
             return 1
 
         monkeypatch.setattr(ctypes, 'windll', SimpleNamespace(kernel32=SimpleNamespace(GetConsoleWindow=console_window)), raising=False)
+        # Simulated on another platform, the Windows-only launch flag must exist too.
+        monkeypatch.setattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000, raising=False)
         monkeypatch.setattr(subprocess, 'run', launched)
     with pytest.raises(ReachedBoundary):
         _daecore_entry.main()
