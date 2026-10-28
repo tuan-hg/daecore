@@ -1,6 +1,6 @@
 ---
 trigger: always_on
-description: Use Daecore for durable memory and continuity across agents.
+description: Daecore is your durable memory across sessions, models and hosts.
 metadata:
   _daecore_owned: antigravity.rules.continuity@1
 ---

@@ -276,8 +276,8 @@ def test_edited_owned_section_is_reported_customized_and_left_alone(user_env):
     agents = user_env['codex'] / 'AGENTS.md'
     agents.write_text(
         agents.read_text(encoding='utf-8').replace(
-            'Daecore is the agent',
-            'Daecore is the operator-edited agent',
+            'Daecore is your durable memory',
+            'Daecore is your operator-edited durable memory',
         ),
         encoding='utf-8',
     )

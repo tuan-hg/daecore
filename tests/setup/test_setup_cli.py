@@ -66,7 +66,7 @@ def _edit_installed_section(path: Path) -> bytes:
     """Edit inside a Daecore-owned markdown section, leaving markers intact."""
     path.write_text(
         path.read_text(encoding='utf-8').replace(
-            'Daecore is the agent', 'Daecore is the operator-edited agent',
+            'Daecore is your durable memory', 'Daecore is your operator-edited durable memory',
         ),
         encoding='utf-8',
     )

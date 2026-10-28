@@ -72,7 +72,7 @@ def _build_instructions(features: AgentFeatures) -> str:
             "contracts, and run `daecore doctor` to diagnose capability discovery.\n"
         )
     fixed = (
-        "Daecore keeps memory and continuity; hosts and models are temporary.\n"
+        "Daecore is your durable memory across sessions, models and hosts; this conversation is your working context.\n"
         f"{constitution_identity()}.\n\n"
         # The evidence posture rides in the block itself so a host that has
         # not installed the constitution body still receives it before its

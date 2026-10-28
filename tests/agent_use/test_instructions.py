@@ -34,8 +34,8 @@ def test_server_instructions_carry_identity_procedure_and_capability_map() -> No
         assert sentence in instructions
     assert render_compact_capability_summary(snapshot) in instructions
     assert render_common_routes(AgentFeatures(classifier_installed=True)) in instructions
-    assert "Daecore keeps memory and continuity" in instructions
-    assert "hosts and models are temporary" in instructions
+    assert "Daecore is your durable memory across sessions, models and hosts" in instructions
+    assert "this conversation is your working context" in instructions
     # Priority order inside the window a cutting host leaves: identity, then
     # the procedure, then the capability map, then the routes.
     assert instructions.index(constitution_identity()) < instructions.index(
