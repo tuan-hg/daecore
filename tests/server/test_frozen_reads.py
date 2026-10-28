@@ -515,7 +515,8 @@ def test_an_idle_forget_releases_the_view_without_a_request(frozen_world, monkey
 def test_health_upkeep_uses_the_captured_snapshot(frozen_world):
     world = frozen_world
     assert world.health_reads == [1]
-    world.view.call('health')
+    # The capture read citations through the shared reader, its erasure check included.
+    assert 'citations' in internal_packet(world.view.call('health'))
     assert len(world.health_reads) == 1, 'health reopened live evidence instead of using the captured packet'
 
 

@@ -187,6 +187,35 @@ def test_status_shows_the_newest_automatic_checkpoint_apart_from_manual_backups(
     assert 'manual backup none yet' in flattened
 
 
+@pytest.mark.parametrize(('attention', 'issues', 'shown'), [
+    (2, [], '▲ 2 retained files need attention — daecore status -v lists them'),
+    (1, ['the census reached its time limit'], '▲ at least 1 retained file needs attention — daecore status -v lists them'),
+    (0, ['the census reached its time limit'], '· Retained files only partly checked — daecore status -v says why'),
+    (0, [], None),
+])
+def test_plain_status_flags_retained_files_that_need_attention(tmp_path, attention, issues, shown):
+    from daecore.artifact_observation import ArtifactObservation, ArtifactSize
+
+    def artifact(name, **changes):
+        return ArtifactObservation(**{
+            'path': str(tmp_path / name), 'owner': 'runtimes', 'role': 'retained_runtime', 'identity': name,
+            'purpose': 'Executable environment', 'compatibility_reason': 'Schema mismatch.',
+            'retention_reason': 'Kept for rollback.', 'next_action': 'None.',
+            'size': ArtifactSize(logical=1 << 20, unique=1 << 20), **changes}).as_dict()
+
+    items = [*(artifact(f'old-{number}', compatibility='incompatible') for number in range(attention)),
+             artifact('current', role='active_runtime')]
+    snapshot = replace(status_snapshot(), resources={'artifacts': {
+        'state': 'available', 'observed_at': '2026-10-27T12:00:00+00:00', 'items': items, 'issues': issues}})
+    plain = _flat(snapshot)
+    if shown is None:
+        assert 'retained file' not in plain.lower()
+    else:
+        assert shown in plain
+    # Verbose output lists the files themselves instead.
+    assert 'attention — daecore status -v' not in _flat(snapshot, verbose=True)
+
+
 @pytest.mark.parametrize(('artifacts', 'shown'), [
     ({'state': 'available', 'observed_at': '2026-10-14T00:00:00+00:00', 'items': [], 'issues': []}, 'none yet'),
     ({'state': 'unavailable', 'detail': 'Not yet measured by Daecore.'}, 'not yet checked'),

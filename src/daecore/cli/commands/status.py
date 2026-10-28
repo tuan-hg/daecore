@@ -218,6 +218,20 @@ def _resource_rows(snapshot, dot):
     return rows
 
 
+def _retained_note(artifacts, stream) -> None:
+    """One line when retained files need attention, which -v lists; an incomplete list may hold more."""
+    from daecore.resources.artifacts import artifact_counts
+
+    attention = artifact_counts(artifacts).get('needs_attention')
+    partial = bool(artifacts.get('issues'))
+    if attention:
+        headline = term.count(attention, 'retained file') + (' needs' if attention == 1 else ' need') + ' attention'
+        term.step('warn', ('at least ' if partial else '') + headline, detail='daecore status -v lists them',
+                  stream=stream)
+    elif partial:
+        term.step('info', 'Retained files only partly checked', detail='daecore status -v says why', stream=stream)
+
+
 def _memory_use_rows(memory, dot):
     """Each part's private RAM and the most it has held since it started."""
     def detail(part, *extra):
@@ -483,6 +497,8 @@ def render_status(snapshot, *, verbose=False, stream=None):
         ('compute', _compute_label(snapshot, dot)),
     ], stream=stream)
     term.panel('Resources', _resource_rows(snapshot, dot), stream=stream)
+    if not verbose:
+        _retained_note(snapshot.resources.get('artifacts') or {}, stream)
     term.panel('Agents', _agent_rows(snapshot, dot, verbose=verbose), stream=stream)
     errors = snapshot.tool_usage.get('recent', {}).get('errors') if snapshot.tool_usage.get('state') == 'available' else None
     if errors:

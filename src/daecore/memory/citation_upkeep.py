@@ -19,7 +19,7 @@ from daecore.memory.records.contracts import ANNOTATIONS_KEY
 
 SUPPORT_PRIORITY = ('gone', 'changed', 'moved')
 # Why nothing was read: the memories a forget erases are never shown first.
-_ERASURE_OWED = 'a forget is due but not yet applied; Daecore applies it before its next agent request'
+_ERASURE_OWED = 'a forget is due but not yet applied; Daecore applies it before its next search or save'
 
 
 class CitationRepair(TypedDict):

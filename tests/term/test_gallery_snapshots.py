@@ -52,7 +52,7 @@ def _render(name: str, stream) -> str:
     with redirect_stdout(stream), redirect_stderr(stream):
         GALLERY.SCREENS[name]()
     # Normalize only this fixture's drive/separators; retain every path component.
-    return re.sub(r'(?:C:|/_)[\\/]state[\\/]daecore(?:[\\/][\w.-]+)*',
+    return re.sub(r'(?:C:|/_)[\\/](?:state[\\/]daecore|work[\\/]repo)(?:[\\/][\w.-]+)*',
                   lambda match: match[0].replace('\\', '/')[2:], stream.getvalue())
 
 

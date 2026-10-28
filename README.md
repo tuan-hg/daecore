@@ -229,9 +229,9 @@ provides automatic synchronization between machines.
 | Preview removal | `daecore uninstall --dry-run` |
 
 Status shows recent agent activity, saved and imported memory, the documents in
-each workspace, and the RAM, GPU memory and disk space Daecore uses. Use
-`daecore status -v` for each model, a breakdown of memory and disk use, tool use
-and retained files that need attention.
+each workspace, and the RAM, GPU memory and disk space Daecore uses, with a
+warning when retained files need attention. Use `daecore status -v` for each
+model, a breakdown of memory and disk use, tool use and those retained files.
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/terminal/status-mobile-dark.png">

@@ -69,7 +69,7 @@ def sources():
 def status(*, verbose=False):
     from daecore.cli.commands.status import render_status
     from daecore.model_ids import CLASSIFIER_MODEL_ID, EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
-    from tests._helpers.recovery_gallery import recovery_gallery
+    from tests._helpers.recovery_gallery import DISPLAY_HOME, recovery_gallery
     from tests._helpers.status import status_snapshot
 
     snapshot = status_snapshot()
@@ -104,15 +104,22 @@ def status(*, verbose=False):
     gpu = {'provider': 'CUDAExecutionProvider'}
     profile = {'mode': 'cuda', 'roles': {job: gpu for job in (
         'corpus_embedding', 'query_embedding', 'reranking', 'bulk_classification')}}
-    # Figures measured on a reference installation with three agent apps open.
+    # Figures measured on a reference installation with three agent apps open, on its 8 GiB GPU.
     memory = {'service': {'processes': 1, 'private_bytes': 341 << 20, 'peak_bytes': 1024 << 20},
               'workers': {'processes': 2, 'private_bytes': 60 << 20, 'peak_bytes': 1229 << 20},
               'connections': {'processes': 3, 'private_bytes': 58 << 20, 'peak_bytes': 126 << 20},
-              'gpu': {'used_bytes': 1843 << 20, 'total_bytes': 16 << 30}, 'committed_bytes': 6 << 30}
+              'gpu': {'used_bytes': 1843 << 20, 'total_bytes': 8 << 30}, 'committed_bytes': 6 << 30}
+    # The workspace this folder belongs to, as the Service panel names it, beside the fixture home.
+    workspaces = [{'workspace_id': snapshot.workspace.workspace_id, 'name': snapshot.workspace.name,
+                   'root': str(DISPLAY_HOME.parent.parent / 'work' / 'repo'), 'disabled': False,
+                   'availability': 'available'}]
+    corpus = {'generation': 7, 'chunks': 986, 'files': 124, 'workspaces': [
+        {'workspace_id': snapshot.workspace.workspace_id, 'live_files': 124, 'live_chunks': 986, 'sealed_chunks': 0}]}
     recovery = recovery_gallery()
     render_status(replace(snapshot, version='0.2.0', tool_usage=usage, operations=operations,
-                          resources=recovery.resources, daecore_home=recovery.home.as_posix(),
-                          daemon=replace(snapshot.daemon, execution_profile=profile, device='NVIDIA GeForce RTX 4080',
+                          resources=recovery.resources, daecore_home=recovery.home.as_posix(), workspaces=workspaces,
+                          inventory={**snapshot.inventory, 'corpus': {**snapshot.inventory['corpus'], 'data': corpus}},
+                          daemon=replace(snapshot.daemon, execution_profile=profile, device='NVIDIA GeForce RTX 3060 Ti',
                                          attachments={'attachments': {'conversation': 2, 'operation': 0}},
                                          uptime_sec=18_840, process_memory=memory),
                           models=replace(snapshot.models, posture='ready', roles=roles),

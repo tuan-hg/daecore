@@ -6,11 +6,11 @@ Installation
   automatic backup  20 Oct 10:00
      manual backup  none yet · daecore memory backup <path>
     automatic sync  on
-           compute  NVIDIA GeForce RTX 4080 · CUDA · 3 models ready
+           compute  NVIDIA GeForce RTX 3060 Ti · CUDA · 3 models ready
 
 Resources
          RAM  459 MiB · Daecore 401 MiB · 3 agent connections 58 MiB
-  GPU memory  1.8 GiB of 16.0 GiB
+  GPU memory  1.8 GiB of 8.0 GiB
         disk  10.2 GiB · measured 4 days ago (stale)
 
 Agents
@@ -30,6 +30,9 @@ Local models
 Memory
      saved  982 · 24 long-term · 958 short-term
   imported  266 · Claude Code 200 · Codex 66
+
+Workspaces
+  repo  124 files · 986 chunks · /work/repo
 
 System
      hardware  not yet measured
@@ -78,4 +81,4 @@ Retained files
   · 6 more retained files listed in status --json -v
   · Workspace file updates — 2 queued · 1 in flight
 
-✓ 0 workspaces · 1,248 usable memories · <t>
+✓ 1 workspace · 1,248 usable memories · <t>
