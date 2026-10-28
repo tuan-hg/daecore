@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler
 import pytest
 
 from daecore.daemon import pidfile as daemon_pidfile
-from daecore.relay_support import identity, protocol, startup, transport
+from daecore.relay_support import conversation, identity, protocol, startup, transport
 from tests.relay._attachment_support import TOKEN, TicketVerifier
 from tests.relay._http import install_json_transport
 from tests.relay._support import load_relay as _load_relay
@@ -150,7 +150,7 @@ def test_conversation_attachment_acquires_renews_and_releases(
 
 def test_conversation_attachment_reacquires_after_renewal_fails(monkeypatch):
     posts: list[tuple[str, str | None]] = []
-    attachment = transport._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    attachment = conversation.ConversationAttachment("127.0.0.1", 7424, 1.0)
     monkeypatch.setattr(
         identity,
         "attachment_credentials",
@@ -183,7 +183,7 @@ def test_conversation_attachment_reacquires_after_renewal_fails(monkeypatch):
 
 
 def test_conversation_attachment_survives_an_expiry_beyond_float_range(monkeypatch):
-    attachment = transport._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    attachment = conversation.ConversationAttachment("127.0.0.1", 7424, 1.0)
     monkeypatch.setattr(
         identity,
         "attachment_credentials",
@@ -219,7 +219,7 @@ def test_conversation_attachment_survives_an_expiry_beyond_float_range(monkeypat
 
 def test_conversation_attachment_reports_each_acquisition_and_renewal(monkeypatch):
     events: list[str] = []
-    attachment = transport._ConversationAttachment(
+    attachment = conversation.ConversationAttachment(
         "127.0.0.1", 7424, 1.0, on_available=lambda: events.append("attached"),
     )
     monkeypatch.setattr(
@@ -250,7 +250,7 @@ def test_conversation_attachment_reports_each_acquisition_and_renewal(monkeypatc
 @pytest.mark.parametrize('version', [protocol.UPDATE_WINDOW_VERSION, True, 99, None])
 def test_frozen_availability_announces_tools_without_acquiring_a_lease(monkeypatch, version):
     available, posts = [], []
-    attachment = transport._ConversationAttachment('127.0.0.1', 7424, 1,
+    attachment = conversation.ConversationAttachment('127.0.0.1', 7424, 1,
                                                     on_available=lambda: available.append(True))
     monkeypatch.setattr(identity, 'attachment_credentials', lambda *_: ('127.0.0.1', 7424, TOKEN))
 
@@ -269,7 +269,7 @@ def test_frozen_availability_announces_tools_without_acquiring_a_lease(monkeypat
 def test_a_later_disable_releases_the_conversation_lease(monkeypatch):
     posts: list[str] = []
     disabled: list[bool] = []
-    attachment = transport._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    attachment = conversation.ConversationAttachment("127.0.0.1", 7424, 1.0)
     monkeypatch.setattr(
         identity,
         "attachment_credentials",
@@ -297,7 +297,7 @@ def test_a_later_disable_releases_the_conversation_lease(monkeypatch):
 
 
 def test_disabled_conversation_is_neither_probed_nor_held(monkeypatch):
-    attachment = transport._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    attachment = conversation.ConversationAttachment("127.0.0.1", 7424, 1.0)
     monkeypatch.setattr(startup, "native_lifecycle_disabled", lambda: True)
     for owner, name in (
         (identity, "attachment_credentials"), (identity, "tcp_alive"), (startup, "maybe_spawn_daemon"),
@@ -331,7 +331,7 @@ def test_unavailable_attachment_boundary_backs_off_instead_of_busy_polling(
         "attachment_credentials",
         lambda *_args, **_kwargs: None,
     )
-    attachment = transport._ConversationAttachment(
+    attachment = conversation.ConversationAttachment(
         "127.0.0.1",
         7424,
         1.0,
@@ -357,7 +357,7 @@ def test_attachment_auto_spawn_stops_after_one_bounded_recovery_episode(
 ):
     attempts: list[float] = []
     monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "30")
-    attachment = transport._ConversationAttachment(
+    attachment = conversation.ConversationAttachment(
         "127.0.0.1", 7424, 60.0,
     )
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
@@ -383,7 +383,7 @@ def test_a_peers_start_is_never_charged_as_the_workers_own_attempt(monkeypatch, 
     attempts: list[float] = []
     in_flight, peer_holds_election = [True], [False]
     monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "30")
-    attachment = transport._ConversationAttachment("127.0.0.1", 7424, 60.0)
+    attachment = conversation.ConversationAttachment("127.0.0.1", 7424, 60.0)
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
     monkeypatch.setattr(startup, "native_lifecycle_disabled", lambda: False)
     monkeypatch.setattr(startup, "update_in_progress", lambda _home: False)
@@ -435,7 +435,7 @@ def test_a_start_running_on_another_thread_is_not_waited_for_when_asked(monkeypa
 def test_successful_attachment_reopens_the_budget_for_a_later_outage(monkeypatch):
     attempts: list[float] = []
     monkeypatch.setenv("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", "30")
-    attachment = transport._ConversationAttachment(
+    attachment = conversation.ConversationAttachment(
         "127.0.0.1", 7424, 1.0,
     )
     monkeypatch.setattr(identity, "tcp_alive", lambda *_a, **_k: False)
@@ -457,17 +457,17 @@ def test_successful_attachment_reopens_the_budget_for_a_later_outage(monkeypatch
 
 def test_close_catches_a_lease_published_at_the_join_boundary(monkeypatch):
     releases: list[str] = []
-    attachment = transport._ConversationAttachment(
+    attachment = conversation.ConversationAttachment(
         "127.0.0.1", 7424, 1.0,
     )
 
     class _Thread:
         def join(self, *, timeout):
-            assert timeout == transport._ATTACH_CLOSE_WAIT_SEC
+            assert timeout == conversation._ATTACH_CLOSE_WAIT_SEC
             attachment._lease = ("127.0.0.1", 7424, "late-lease", TOKEN)
 
     def _post(_host, _port, path, _token, payload, *, timeout):
-        assert timeout == transport._ATTACH_RELEASE_TIMEOUT_SEC
+        assert timeout == conversation._ATTACH_RELEASE_TIMEOUT_SEC
         if path == "/attach/release":
             releases.append(payload["attachment_id"])
         return 200, {}

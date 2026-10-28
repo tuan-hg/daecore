@@ -132,7 +132,8 @@ from daecore.memory.store import MemoryStore
 from daecore.security import key_material
 from daecore.server import transport, return_credit, response_write
 from daecore.server.packets import ToolPacket, envelope, PendingToolResult
-from daecore.relay_support.transport import _RelayState, _stamp_daemon_meta, _daemon_headers, _parse_response_body
+from daecore.relay_support.transport import _RelayState, _stamp_daemon_meta
+from daecore.relay_support.http_transport import daemon_headers, parse_response_body
 from tests.server._auth_support import ticket_header_bytes
 from daecore.server.reads import service
 from daecore.retrieval.contracts import RetrievalRequest, RetrievalResponse
@@ -208,7 +209,7 @@ async def drive(*, fail=False):
     scope={'type':'http','http_version':'1.1','method':'POST','path':ROUTE,'raw_path':ROUTE.encode(),
         'query_string':b'','scheme':'http','server':('127.0.0.1',7424),'client':('127.0.0.1',1234),'root_path':'',
         'headers':[ticket_header_bytes(registry,'test-token'), *[(k.lower().encode(),v.encode())
-            for k,v in {**_daemon_headers(frame),'Host':'127.0.0.1:7424','Content-Length':str(len(raw))}.items()]]}
+            for k,v in {**daemon_headers(frame),'Host':'127.0.0.1:7424','Content-Length':str(len(raw))}.items()]]}
     try:
         await app(scope,receive,send)
     except Exception:
@@ -219,7 +220,7 @@ async def drive(*, fail=False):
         wire=b''.join(message.get('body',b'') for message in messages if message['type']=='http.response.body')
         content_type=dict(start['headers']).get(b'content-type',b'').decode()
         if ROUTE == '/mcp':
-            answer=next(row for row in _parse_response_body(wire.decode(),content_type) if row.get('id')==7)
+            answer=next(row for row in parse_response_body(wire.decode(),content_type) if row.get('id')==7)
             assert len(answer['result']['content']) == 1 and not answer['result'].get('structuredContent'), answer
             assert json.loads(answer['result']['content'][0]['text'])['items'][0]['content'] == body, answer
             assert not answer['result'].get('isError'), answer

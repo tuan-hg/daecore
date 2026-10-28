@@ -99,12 +99,12 @@ def run_pump(relay, frames, transport, *, url="http://x/mcp"):
     transport._endpoint_changed = relay._EndpointChanged
     incoming = io.StringIO("".join(json.dumps(frame) + "\n" for frame in frames))
     outgoing = io.StringIO()
-    original_post = relay._post_jsonrpc
-    relay._post_jsonrpc = transport
+    original_post = relay.post_jsonrpc
+    relay.post_jsonrpc = transport
     try:
         relay.run_relay(incoming, outgoing, url=url, timeout=5.0)
     finally:
-        relay._post_jsonrpc = original_post
+        relay.post_jsonrpc = original_post
     return [json.loads(line) for line in outgoing.getvalue().splitlines() if line.strip()]
 
 

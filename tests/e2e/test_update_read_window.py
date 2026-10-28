@@ -23,7 +23,7 @@ from daecore.daemon.maintenance.intent import read_maintenance_intent
 from daecore.daemon.maintenance.status import read_maintenance_status
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
-from daecore.relay_support import protocol, transport
+from daecore.relay_support import http_transport, protocol, transport
 
 home = Path(sys.argv[1])
 scenario = sys.argv[2]
@@ -38,7 +38,7 @@ process = subprocess.Popen([sys.executable, '-m', 'daecore.cli', 'serve', '--hos
 def call(name):
     frame = {'jsonrpc': '2.0', 'id': 7, 'method': 'tools/call', 'params': {'name': name, 'arguments': {}}}
     transport._stamp_daemon_meta(frame, transport._RelayState())
-    return next(row for row in transport._post_jsonrpc(url, frame, timeout=10) if row.get('id') == 7)
+    return next(row for row in http_transport.post_jsonrpc(url, frame, timeout=10) if row.get('id') == 7)
 
 try:
     deadline = time.monotonic() + 45
@@ -69,7 +69,7 @@ try:
                 frame = {'jsonrpc': '2.0', 'id': 8, 'method': 'tools/call',
                          'params': {'name': 'health', 'arguments': {}}}
                 transport._stamp_daemon_meta(frame, transport._RelayState())
-                replies = transport._post_jsonrpc(url, frame, timeout=10)
+                replies = http_transport.post_jsonrpc(url, frame, timeout=10)
                 assert any(row.get('error') == protocol.update_window_refusal(5) for row in replies), replies
                 stopped = fence.quiesce_and_stop_daemon(read_maintenance_intent(), timeout_sec=10)
                 assert stopped.was_running

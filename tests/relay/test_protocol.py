@@ -58,7 +58,7 @@ _DAEMON_DISCOVER = {
 
 def test_daemon_headers_carry_version_method_and_name():
     relay = _load_relay()
-    headers = relay._daemon_headers(
+    headers = relay.daemon_headers(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "recall_decisions"}},
     )
     assert headers["MCP-Protocol-Version"] == "2026-07-28"
@@ -66,7 +66,7 @@ def test_daemon_headers_carry_version_method_and_name():
     assert headers["Mcp-Name"] == "recall_decisions"
     assert "Mcp-Session-Id" not in headers
 
-    listing = relay._daemon_headers(
+    listing = relay.daemon_headers(
         {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
     )
     assert listing["MCP-Protocol-Version"] == "2026-07-28"
@@ -79,7 +79,7 @@ def test_daemon_headers_resources_read_names_by_uri():
     emit/validate table); omitting or misreading it fails every resource read
     with HEADER_MISMATCH daemon-side."""
     relay = _load_relay()
-    headers = relay._daemon_headers(
+    headers = relay.daemon_headers(
         {
             "jsonrpc": "2.0",
             "id": 1,
@@ -89,12 +89,12 @@ def test_daemon_headers_resources_read_names_by_uri():
     )
     assert headers["Mcp-Name"] == "daecore://sources"
     # prompts/get still names by ``name``.
-    prompts = relay._daemon_headers(
+    prompts = relay.daemon_headers(
         {"jsonrpc": "2.0", "id": 2, "method": "prompts/get", "params": {"name": "daecore-brief"}},
     )
     assert prompts["Mcp-Name"] == "daecore-brief"
     # Non-name-bearing methods never get the header, even with a name param.
-    listing = relay._daemon_headers(
+    listing = relay.daemon_headers(
         {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {"name": "stray"}},
     )
     assert "Mcp-Name" not in listing
@@ -106,7 +106,7 @@ def test_daemon_headers_skip_values_that_cannot_ride_a_header():
     except-contract); the header is skipped so the daemon answers with a
     structured rejection instead of the relay crashing."""
     relay = _load_relay()
-    headers = relay._daemon_headers(
+    headers = relay.daemon_headers(
         {
             "jsonrpc": "2.0",
             "id": 1,
@@ -115,7 +115,7 @@ def test_daemon_headers_skip_values_that_cannot_ride_a_header():
         },
     )
     assert "Mcp-Name" not in headers
-    unicode_headers = relay._daemon_headers(
+    unicode_headers = relay.daemon_headers(
         {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "nhớ_lại"}},
     )
     assert "Mcp-Name" not in unicode_headers
@@ -174,7 +174,7 @@ def test_discover_caches_the_daemon_result():
             }
         ]
 
-    relay._post_jsonrpc = _fake_post
+    relay.post_jsonrpc = _fake_post
     relay._discover("http://x/mcp", state, session)
     assert session["attached"] is True
     assert session["discover"]["instructions"] == "policy"
@@ -200,7 +200,7 @@ def test_discover_leaves_no_capability_cache_for_a_process_that_is_not_a_daemon(
             }
         ]
 
-    relay._post_jsonrpc = _fake_post
+    relay.post_jsonrpc = _fake_post
     relay._discover("http://x/mcp", relay._RelayState(), session)
     assert session["attached"] is True
     assert session["discover"] is None
@@ -222,7 +222,7 @@ def test_discover_keeps_the_daemons_typed_refusal_of_the_probe():
                       "data": {"kind": relay.UNAUTHENTICATED_KIND}},
         }]
 
-    relay._post_jsonrpc = _fake_post
+    relay.post_jsonrpc = _fake_post
     relay._discover("http://x/mcp", relay._RelayState(), session)
     assert session["attached"] is True
     assert session["discover"] is None
@@ -245,7 +245,7 @@ def test_discover_with_no_correlated_answer_is_the_recovery_paths_case(frames):
     def _fake_post(url, payload, *, timeout, explicit=None):
         return list(frames)
 
-    relay._post_jsonrpc = _fake_post
+    relay.post_jsonrpc = _fake_post
     with pytest.raises(relay._DaemonUnreachable) as unreachable:
         relay._discover("http://x/mcp", relay._RelayState(), session)
     assert unreachable.value.never_sent is True
@@ -263,7 +263,7 @@ def test_discover_lets_an_unreachable_daemon_propagate():
     def _fake_post(url, payload, *, timeout, explicit=None):
         raise relay._DaemonUnreachable("down", never_sent=True)
 
-    relay._post_jsonrpc = _fake_post
+    relay.post_jsonrpc = _fake_post
     with pytest.raises(relay._DaemonUnreachable):
         relay._discover("http://x/mcp", relay._RelayState(), session)
     assert session["attached"] is False
@@ -599,7 +599,7 @@ def test_reattach_records_the_generation_and_synthesizes_the_handshake():
     def _fake_post(url, payload, *, timeout, explicit=None):
         return [{"jsonrpc": "2.0", "id": payload["id"], "result": {"capabilities": {"tools": {}}}}]
 
-    relay._post_jsonrpc = _fake_post
+    relay.post_jsonrpc = _fake_post
     relay._daemon_generation_from_pidfile = lambda url: "G2"
     init_response = relay._reattach("http://x/mcp", state, session)
     assert session["daemon_generation"] == "G2"
@@ -618,7 +618,7 @@ def test_reattach_synthesizes_nothing_without_discover():
     def _fake_post(url, payload, *, timeout, explicit=None):
         return [{"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "bad"}}]
 
-    relay._post_jsonrpc = _fake_post
+    relay.post_jsonrpc = _fake_post
     relay._daemon_generation_from_pidfile = lambda url: "G1"
     assert relay._reattach("http://x/mcp", state, session) is None
     assert session["discover"] is None
@@ -626,7 +626,7 @@ def test_reattach_synthesizes_nothing_without_discover():
 
 
 class _EmptyListTransport(_FakeTransport):
-    """Returns zero frames for tools/list -- the shape _post_jsonrpc produces
+    """Returns zero frames for tools/list -- the shape post_jsonrpc produces
     for a bodyless HTTP error or malformed 2xx body."""
 
     def __call__(self, url, payload, *, timeout, explicit=None):
@@ -676,7 +676,7 @@ def test_post_jsonrpc_404_with_body_delivers_error_frames():
         _http_error(404, error_body)
     )
     try:
-        frames = relay._post_jsonrpc(
+        frames = relay.post_jsonrpc(
             "http://x/mcp",
             {"jsonrpc": "2.0", "id": 7, "method": "logging/setLevel", "params": {"level": "info"}},
             timeout=5.0,
@@ -697,7 +697,7 @@ def test_post_jsonrpc_bodyless_404_raises_endpoint_changed():
     )
     try:
         with pytest.raises(relay._EndpointChanged):
-            relay._post_jsonrpc(
+            relay.post_jsonrpc(
                 "http://x/mcp",
                 {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
                 timeout=5.0,

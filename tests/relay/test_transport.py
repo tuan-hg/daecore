@@ -51,7 +51,7 @@ def test_parse_response_body_plain_json():
     """If an operator flips json_response=True daemon-side, a plain JSON body is
     a single frame."""
     relay = _load_relay()
-    frames = relay._parse_response_body('{"jsonrpc":"2.0","id":3,"result":5}', "application/json")
+    frames = relay.parse_response_body('{"jsonrpc":"2.0","id":3,"result":5}', "application/json")
     assert frames == [{"jsonrpc": "2.0", "id": 3, "result": 5}]
 
 
@@ -271,12 +271,12 @@ def test_run_relay_reads_past_the_fixed_tool_deadline(monkeypatch, tmp_path):
         json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {}}) + "\n"
     )
     out_stream = io.StringIO()
-    saved = relay._post_jsonrpc
-    relay._post_jsonrpc = _capture
+    saved = relay.post_jsonrpc
+    relay.post_jsonrpc = _capture
     try:
         relay.run_relay(in_stream, out_stream, url="http://x/mcp", host="127.0.0.1", port=7424)
     finally:
-        relay._post_jsonrpc = saved
+        relay.post_jsonrpc = saved
 
     assert relay.TOOL_TIMEOUT_SEC == 30.0
     assert ("tools/call", 45.0) in posts
@@ -520,11 +520,11 @@ def _run_pump_with_recovery(
         spawn_calls["n"] += 1
         return spawn_result
 
-    saved_post = relay._post_jsonrpc
+    saved_post = relay.post_jsonrpc
     saved_spawn = relay.maybe_spawn_daemon
     saved_update = relay._update_in_progress
     saved_tcp, saved_identity = relay.tcp_alive, relay._local_daemon_identity
-    relay._post_jsonrpc = transport
+    relay.post_jsonrpc = transport
     relay.maybe_spawn_daemon = _fake_spawn
     relay._update_in_progress = lambda: in_progress
     relay.tcp_alive = relay._local_daemon_identity = lambda *a, **kw: daemon_alive
@@ -539,7 +539,7 @@ def _run_pump_with_recovery(
             spawn_timeout=1.0,
         )
     finally:
-        relay._post_jsonrpc = saved_post
+        relay.post_jsonrpc = saved_post
         relay.maybe_spawn_daemon = saved_spawn
         relay._update_in_progress = saved_update
         relay.tcp_alive, relay._local_daemon_identity = saved_tcp, saved_identity
@@ -626,11 +626,11 @@ def test_pump_unreachable_respawns_but_fails_back_tools_call_at_most_once():
     ]
     in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
-    saved_post = relay._post_jsonrpc
+    saved_post = relay.post_jsonrpc
     saved_spawn = relay.maybe_spawn_daemon
     saved_update = relay._update_in_progress
     saved_tcp = relay.tcp_alive
-    relay._post_jsonrpc = transport
+    relay.post_jsonrpc = transport
     relay.maybe_spawn_daemon = _heal_on_spawn
     relay._update_in_progress = lambda: False
     relay.tcp_alive = lambda *a, **kw: False  # daemon down -> spawn
@@ -645,7 +645,7 @@ def test_pump_unreachable_respawns_but_fails_back_tools_call_at_most_once():
             spawn_timeout=1.0,
         )
     finally:
-        relay._post_jsonrpc = saved_post
+        relay.post_jsonrpc = saved_post
         relay.maybe_spawn_daemon = saved_spawn
         relay._update_in_progress = saved_update
         relay.tcp_alive = saved_tcp
@@ -729,12 +729,12 @@ def test_pump_refused_tools_call_replays_exactly_once():
     in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
     saved = (
-        relay._post_jsonrpc,
+        relay.post_jsonrpc,
         relay.maybe_spawn_daemon,
         relay._update_in_progress,
         relay.tcp_alive,
     )
-    relay._post_jsonrpc = transport
+    relay.post_jsonrpc = transport
     relay.maybe_spawn_daemon = _heal_on_spawn
     relay._update_in_progress = lambda: False
     relay.tcp_alive = lambda *a, **kw: False  # down -> spawn
@@ -750,7 +750,7 @@ def test_pump_refused_tools_call_replays_exactly_once():
         )
     finally:
         (
-            relay._post_jsonrpc,
+            relay.post_jsonrpc,
             relay.maybe_spawn_daemon,
             relay._update_in_progress,
             relay.tcp_alive,
@@ -786,11 +786,11 @@ def test_pump_unreachable_protocol_read_recovers_after_spawn():
     transport._endpoint_changed = relay._EndpointChanged
     in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
-    saved_post = relay._post_jsonrpc
+    saved_post = relay.post_jsonrpc
     saved_spawn = relay.maybe_spawn_daemon
     saved_update = relay._update_in_progress
     saved_tcp = relay.tcp_alive
-    relay._post_jsonrpc = transport
+    relay.post_jsonrpc = transport
     relay.maybe_spawn_daemon = _heal_on_spawn
     relay._update_in_progress = lambda: False
     relay.tcp_alive = lambda *a, **kw: False  # daemon down -> spawn
@@ -805,7 +805,7 @@ def test_pump_unreachable_protocol_read_recovers_after_spawn():
             spawn_timeout=1.0,
         )
     finally:
-        relay._post_jsonrpc = saved_post
+        relay.post_jsonrpc = saved_post
         relay.maybe_spawn_daemon = saved_spawn
         relay._update_in_progress = saved_update
         relay.tcp_alive = saved_tcp
@@ -913,12 +913,12 @@ def test_cancel_during_tool_call_is_dropped_after_the_call_completes():
     ]
     in_stream = io.StringIO("".join(json.dumps(f) + "\n" for f in frames))
     out_stream = io.StringIO()
-    saved = relay._post_jsonrpc
-    relay._post_jsonrpc = _transport
+    saved = relay.post_jsonrpc
+    relay.post_jsonrpc = _transport
     try:
         relay.run_relay(in_stream, out_stream, url="http://x/mcp", timeout=5.0)
     finally:
-        relay._post_jsonrpc = saved
+        relay.post_jsonrpc = saved
 
     # The tools/call was forwarded and answered; the cancel never reached the
     # daemon, and the call's answer proves it was not read mid-call.

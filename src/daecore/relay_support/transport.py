@@ -24,7 +24,7 @@ is a deliberate reimplementation of the MCP streamable-HTTP CLIENT transport in
 the standard library.
 
 The relay's source modules import only the standard library and each other,
-and ``scripts/relay_bundle.py`` inlines all four into ``daecore/relay.py``,
+and ``scripts/relay_bundle.py`` inlines them into ``daecore/relay.py``,
 which therefore imports NOTHING from ``daecore`` and NOTHING from
 site-packages. DO NOT add any other ``daecore`` import or a third-party import:
 either re-locks a venv ``.pyd`` and silently defeats the whole fix. The
@@ -85,7 +85,6 @@ reader can act on an out-of-band cancel while a call is outstanding.
 from __future__ import annotations
 
 import json
-import math
 import os
 import sys
 import threading
@@ -93,17 +92,21 @@ import time
 import uuid
 from pathlib import Path
 
-from daecore.relay_support import diagnostics, environment, identity, protocol, startup
+from daecore.relay_support import (
+    conversation,
+    diagnostics,
+    environment,
+    http_transport,
+    identity,
+    protocol,
+    startup,
+)
 
 # MCP protocol version the relay echoes to a host whose initialize named none.
 # The host-facing handshake is answered locally: the daemon speaks the
 # sessionless protocol and has no initialize to forward.
 _MCP_PROTOCOL_VERSION = "2025-06-18"
 
-# The daemon's MCP protocol. The SDK server routes on the
-# ``MCP-Protocol-Version`` HTTP header: this value selects the 2026-07-28
-# sessionless path (no initialize, no ``Mcp-Session-Id``).
-_DAEMON_MCP_PROTOCOL_VERSION = "2026-07-28"
 _DISCOVER_ID_PREFIX = "daecore-relay-discover-"
 # The initialize answer when the process at the daemon address answered no
 # ``server/discover``: it is not a daemon this relay can serve.
@@ -120,16 +123,93 @@ _UNSERVICEABLE_ERROR_CODE = -32001
 _EPISODE = str(uuid.uuid4())
 
 
-def _env_float(name: str, default: float) -> float:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
+def _readiness_endpoint(host: str, port: int, record):
+    """Bind a local readiness credential to its exact published endpoint."""
+    token = None
+    target_host = host
+    target_port = port
+    if record is not None and record["kind"] == "current":
+        fields = record["fields"]
+        try:
+            published_host = str(fields["host"])
+            raw_port = fields["port"]
+            if isinstance(raw_port, bool):
+                raise ValueError("boolean port")
+            published_port = int(raw_port)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        if (
+            not published_host.strip()
+            or not 1 <= published_port <= 65535
+            or not identity.same_daemon_endpoint(
+                host, port, published_host, published_port,
+            )
+        ):
+            # An explicit URL may name another Daecore daemon (or another
+            # service entirely). The local pidfile token is not a bearer
+            # credential for that endpoint and must never be disclosed.
+            return None
+        token = fields.get("attach_token")
+        # Equivalent loopback spellings are accepted for matching, but
+        # the bearer token is sent only to the exact endpoint that
+        # published it. IPv4 and IPv6 loopback can host different
+        # listeners on the same port.
+        target_host = published_host
+        target_port = published_port
+    elif record is not None:
+        # A newer-schema daemon: no boundary this client can wait on.
+        return None
+    return target_host, target_port, token
+
+
+def _tokenless_readiness_wait(host, port, record, tokenless_alive_since):
+    """Track the existing short grace for a live endpoint without a usable token."""
+    if record is not None and record["state"] == protocol.PIDFILE_STATE_SHUTDOWN_INCOMPLETE:
+        # An interrupted-shutdown marker never gains an attach token;
+        # waiting cannot help.
+        return True, tokenless_alive_since
+    # Cold spawn: the pidfile (and its token) appear moments after
+    # the port binds — keep waiting. But a daemon that is ALREADY
+    # serving while no usable token exists (foreign-home explicit
+    # URL, a recovery record without a token) can never
+    # authenticate: give it a short grace, then proceed.
+    if identity.tcp_alive(host, port, timeout=0.4):
+        now = time.monotonic()
+        if tokenless_alive_since is None:
+            tokenless_alive_since = now
+        elif now - tokenless_alive_since > 5.0:
+            return True, tokenless_alive_since
+    else:
+        tokenless_alive_since = None
+    return False, tokenless_alive_since
+
+
+def _terminal_readiness_refusal(exc) -> bool:
+    """Stop polling a generation whose drain or maintenance refusal is terminal."""
     try:
-        value = float(raw)
-    except ValueError:
-        return default
-    # "nan" and "inf" parse, but no setting can use them.
-    return value if math.isfinite(value) else default
+        refusal = json.loads(
+            exc.read().decode("utf-8", errors="replace")
+        )
+    except (OSError, ValueError, UnicodeError):
+        refusal = {}
+    if (
+        isinstance(refusal, dict)
+        and refusal.get("error") == protocol.DRAIN_REFUSAL_ERROR
+    ):
+        # This daemon cannot become ready again. The caller will
+        # re-resolve after the replacement/final-detach boundary;
+        # do not hammer a known draining process for the rest of
+        # the readiness budget.
+        return True
+    if (
+        isinstance(refusal, dict)
+        and refusal.get("kind") == protocol.LIFECYCLE_MAINTENANCE_KIND
+    ):
+        # Maintenance owns this daemon generation. Re-polling its
+        # readiness boundary cannot help and would hammer the
+        # control plane until the whole diagnostic budget elapsed.
+        return True
+    return False
 
 
 def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
@@ -159,62 +239,20 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
         if remaining <= 0:
             return last_payload
         record = identity._read_pidfile_record()
-        token = None
-        target_host = host
-        target_port = port
-        if record is not None and record["kind"] == "current":
-            fields = record["fields"]
-            try:
-                published_host = str(fields["host"])
-                raw_port = fields["port"]
-                if isinstance(raw_port, bool):
-                    raise ValueError("boolean port")
-                published_port = int(raw_port)
-            except (KeyError, TypeError, ValueError, OverflowError):
-                return None
-            if (
-                not published_host.strip()
-                or not 1 <= published_port <= 65535
-                or not identity.same_daemon_endpoint(
-                    host, port, published_host, published_port,
-                )
-            ):
-                # An explicit URL may name another Daecore daemon (or another
-                # service entirely). The local pidfile token is not a bearer
-                # credential for that endpoint and must never be disclosed.
-                return None
-            token = fields.get("attach_token")
-            # Equivalent loopback spellings are accepted for matching, but
-            # the bearer token is sent only to the exact endpoint that
-            # published it. IPv4 and IPv6 loopback can host different
-            # listeners on the same port.
-            target_host = published_host
-            target_port = published_port
-        elif record is not None:
-            # A newer-schema daemon: no boundary this client can wait on.
+        endpoint = _readiness_endpoint(host, port, record)
+        if endpoint is None:
             return None
+        target_host, target_port, token = endpoint
         if not identity._usable_attach_token(token):
-            if record is not None and record["state"] == protocol.PIDFILE_STATE_SHUTDOWN_INCOMPLETE:
-                # An interrupted-shutdown marker never gains an attach token;
-                # waiting cannot help.
+            finished, tokenless_alive_since = _tokenless_readiness_wait(
+                host, port, record, tokenless_alive_since,
+            )
+            if finished:
                 return None
-            # Cold spawn: the pidfile (and its token) appear moments after
-            # the port binds — keep waiting. But a daemon that is ALREADY
-            # serving while no usable token exists (foreign-home explicit
-            # URL, a recovery record without a token) can never
-            # authenticate: give it a short grace, then proceed.
-            if identity.tcp_alive(host, port, timeout=0.4):
-                now = time.monotonic()
-                if tokenless_alive_since is None:
-                    tokenless_alive_since = now
-                elif now - tokenless_alive_since > 5.0:
-                    return None
-            else:
-                tokenless_alive_since = None
             time.sleep(0.2)
             continue
         tokenless_alive_since = None
-        raw_pid = fields.get("pid") if record is not None else None
+        raw_pid = record["fields"].get("pid") if record is not None else None
         if isinstance(raw_pid, bool) or not isinstance(raw_pid, int) or raw_pid <= 0:
             return None
         health = identity.read_daemon_health(
@@ -257,30 +295,8 @@ def _wait_daemon_ready(host: str, port: int, timeout_sec: float) -> dict | None:
                 auth_rejections += 1
                 if auth_rejections >= 5:
                     return None
-            if exc.code == 503:
-                try:
-                    refusal = json.loads(
-                        exc.read().decode("utf-8", errors="replace")
-                    )
-                except (OSError, ValueError, UnicodeError):
-                    refusal = {}
-                if (
-                    isinstance(refusal, dict)
-                    and refusal.get("error") == protocol.DRAIN_REFUSAL_ERROR
-                ):
-                    # This daemon cannot become ready again. The caller will
-                    # re-resolve after the replacement/final-detach boundary;
-                    # do not hammer a known draining process for the rest of
-                    # the readiness budget.
-                    return None
-                if (
-                    isinstance(refusal, dict)
-                    and refusal.get("kind") == protocol.LIFECYCLE_MAINTENANCE_KIND
-                ):
-                    # Maintenance owns this daemon generation. Re-polling its
-                    # readiness boundary cannot help and would hammer the
-                    # control plane until the whole diagnostic budget elapsed.
-                    return None
+            if exc.code == 503 and _terminal_readiness_refusal(exc):
+                return None
             time.sleep(0.2)
             continue
         except (OSError, ValueError):
@@ -334,295 +350,6 @@ def start_readiness_reporter(
     return thread
 
 
-def _post_attachment(
-    host: str,
-    port: int,
-    path: str,
-    token: str,
-    payload: dict,
-    *,
-    timeout: float,
-) -> tuple[int, dict]:
-    """POST one authenticated lifetime request, returning status and JSON."""
-    from urllib.error import HTTPError
-
-    credential = identity.credential_header(host, port, token, timeout=max(0.1, timeout))
-    if credential is None:
-        # The listener did not prove it holds this run's secret; nothing
-        # derived from the secret is sent. Status 0 is a transport-level
-        # failure the lease machinery already treats as "not renewed".
-        return 0, {"error": "daemon identity unproven"}
-    request = identity._build_request(
-        protocol.http_url(host, port, path),
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", **credential},
-        method="POST",
-    )
-    try:
-        with identity.urlopen(request, timeout=max(0.1, timeout)) as response:  # noqa: S310 - localhost daemon
-            status = int(response.status)
-            raw = response.read()
-    except HTTPError as exc:
-        status = int(exc.code)
-        raw = exc.read()
-    try:
-        decoded = json.loads(raw.decode("utf-8", errors="replace"))
-    except (ValueError, UnicodeError):
-        decoded = {}
-    return status, decoded if isinstance(decoded, dict) else {}
-
-
-_ATTACH_CONTROL_TIMEOUT_SEC = 5.0
-_ATTACH_RELEASE_TIMEOUT_SEC = 2.0
-_ATTACH_CLOSE_WAIT_SEC = (
-    _ATTACH_CONTROL_TIMEOUT_SEC + _ATTACH_RELEASE_TIMEOUT_SEC + 1.0
-)
-_ATTACH_SPAWN_ATTEMPT_LIMIT = 3
-
-
-class _ConversationAttachment:
-    """Renew one stdio-host conversation lease until the pipe closes.
-
-    A live stdio relay is a proved host-session boundary: stdin EOF is the
-    detach signal, while process death is handled by the server-side TTL.  The
-    worker never blocks MCP initialize and reacquires after a daemon restart.
-    ``on_available`` runs after acquisition or renewal, and when the daemon
-    refuses a lease but advertises its negotiated frozen reads.
-    """
-
-    def __init__(
-        self,
-        host: str,
-        port: int,
-        spawn_timeout: float,
-        *,
-        allow_spawn: bool = True,
-        on_available=None,
-    ) -> None:
-        self._host = host
-        self._port = port
-        self._spawn_timeout = spawn_timeout
-        self._allow_spawn = bool(allow_spawn)
-        self._on_available = on_available
-        self._spawn_budget_sec = max(
-            0.0,
-            _env_float("DAECORE_LAUNCHER_SPAWN_BUDGET_SEC", 30.0),
-        )
-        self._spawn_budget_started_at: float | None = None
-        self._spawn_attempts = 0
-        self._spawn_give_up_reported = False
-        self._stop = threading.Event()
-        self._lock = threading.Lock()
-        self._lease: tuple[str, int, str, str] | None = None
-        self._thread = threading.Thread(
-            target=self._run,
-            name="daecore-relay-attachment",
-            daemon=True,
-        )
-
-    def start(self) -> None:
-        self._thread.start()
-
-    def close(self) -> None:
-        self._stop.set()
-        self._release_current()
-        # The worker can be inside one bounded 5s attach POST followed by its
-        # compensating 2s release. Wait long enough for that exact sequence,
-        # then make one final release pass for a lease published at the edge.
-        self._thread.join(timeout=_ATTACH_CLOSE_WAIT_SEC)
-        self._release_current()
-
-    def _set_lease(
-        self,
-        host: str,
-        port: int,
-        attachment_id: str,
-        token: str,
-    ) -> bool:
-        with self._lock:
-            if self._stop.is_set():
-                return False
-            self._lease = (host, port, attachment_id, token)
-            return True
-
-    def _release_current(self) -> None:
-        with self._lock:
-            lease = self._lease
-            self._lease = None
-        if lease is None:
-            return
-        host, port, attachment_id, token = lease
-        try:
-            _post_attachment(
-                host,
-                port,
-                protocol.ATTACH_ROUTE_RELEASE,
-                token,
-                {"attachment_id": attachment_id},
-                timeout=_ATTACH_RELEASE_TIMEOUT_SEC,
-            )
-        except (OSError, ValueError):
-            # A dead or replaced daemon has already discarded the in-memory
-            # lease.  A live daemon expires it by TTL if this best effort fails.
-            pass
-
-    def _report_spawn_give_up(self) -> None:
-        if self._spawn_give_up_reported:
-            return
-        self._spawn_give_up_reported = True
-        diagnostics.stderr_note(
-            "daecore relay: Daecore stopped restarting itself after repeated "
-            "failures; run `daecore restart`, then reconnect this MCP server.",
-            bounded=True,
-        )
-
-    def _reset_spawn_budget(self) -> None:
-        self._spawn_budget_started_at = None
-        self._spawn_attempts = 0
-        self._spawn_give_up_reported = False
-
-    def _ensure_daemon(self) -> None:
-        if not self._allow_spawn:
-            # An explicit URL may be remote or proxy-owned. The relay can
-            # connect through its ordinary pump, but the lifetime worker must
-            # not probe or try to recreate that endpoint as a local daemon.
-            return
-        if (
-            startup.native_lifecycle_disabled()
-            or startup._update_in_progress()
-            # Another start in this relay, such as the handshake's, is still
-            # running: waiting behind it must not spend this worker's budget.
-            or startup.spawn_in_flight()
-            or identity.tcp_alive(self._host, self._port, timeout=0.4)
-        ):
-            return
-        if self._spawn_attempts >= _ATTACH_SPAWN_ATTEMPT_LIMIT:
-            self._report_spawn_give_up()
-            return
-        # The budget is the recovery episode's wall clock from this worker's
-        # first own attempt; a peer's start running meanwhile counts as time,
-        # never as one of its attempts.
-        started_at = self._spawn_budget_started_at
-        if started_at is None:
-            started_at = time.monotonic()
-        remaining = self._spawn_budget_sec - (time.monotonic() - started_at)
-        if remaining <= 0:
-            self._report_spawn_give_up()
-            return
-        started = startup.maybe_spawn_daemon(
-            self._host,
-            self._port,
-            min(self._spawn_timeout, remaining),
-            wait_for_peer=False,
-        )
-        if started is None:
-            return  # a peer took the election after the check above
-        self._spawn_budget_started_at = started_at
-        self._spawn_attempts += 1
-        elapsed = time.monotonic() - started_at
-        if not started and (
-            self._spawn_attempts >= _ATTACH_SPAWN_ATTEMPT_LIMIT
-            or elapsed >= self._spawn_budget_sec
-        ):
-            self._report_spawn_give_up()
-
-    def _available(self) -> None:
-        if self._on_available is not None:
-            self._on_available()
-
-    def _run(self) -> None:
-        retry_delay = 0.5
-        while not self._stop.is_set():
-            # A disabled installation or workspace is neither probed nor held
-            # resident by this conversation.
-            credentials = (
-                None if startup.native_lifecycle_disabled()
-                else identity.attachment_credentials(self._host, self._port)
-            )
-            if credentials is None:
-                self._ensure_daemon()
-                self._stop.wait(retry_delay)
-                retry_delay = min(5.0, retry_delay * 2.0)
-                continue
-            attach_host, attach_port, token = credentials
-            try:
-                status, payload = _post_attachment(
-                    attach_host,
-                    attach_port,
-                    protocol.ATTACH_ROUTE_ACQUIRE,
-                    token,
-                    {"kind": "conversation"},
-                    timeout=_ATTACH_CONTROL_TIMEOUT_SEC,
-                )
-            except (OSError, ValueError):
-                self._stop.wait(retry_delay)
-                retry_delay = min(5.0, retry_delay * 2.0)
-                continue
-            attachment_id = payload.get("attachment_id")
-            if status != 200 or not isinstance(attachment_id, str) or not attachment_id:
-                if status == 503 and protocol.supports_update_window(payload.get('capabilities')):
-                    self._available()
-                self._stop.wait(retry_delay)
-                retry_delay = min(5.0, retry_delay * 2.0)
-                continue
-            retry_delay = 0.5
-            if not self._set_lease(
-                attach_host, attach_port, attachment_id, token,
-            ):
-                try:
-                    _post_attachment(
-                        attach_host,
-                        attach_port,
-                        protocol.ATTACH_ROUTE_RELEASE,
-                        token,
-                        {"attachment_id": attachment_id},
-                        timeout=_ATTACH_RELEASE_TIMEOUT_SEC,
-                    )
-                except (OSError, ValueError):
-                    pass
-                return
-            self._reset_spawn_budget()
-            self._available()
-
-            expires = payload.get("expires_in_sec")
-            try:
-                renew_after = max(1.0, min(30.0, float(expires) / 3.0))
-            except (TypeError, ValueError, OverflowError):
-                renew_after = 30.0
-            while not self._stop.wait(renew_after):
-                if startup.native_lifecycle_disabled():
-                    break  # a later disable releases the lease below
-                current = identity.attachment_credentials(self._host, self._port)
-                if current is None or current != (attach_host, attach_port, token):
-                    break
-                try:
-                    renew_status, renewed = _post_attachment(
-                        attach_host,
-                        attach_port,
-                        protocol.ATTACH_ROUTE_RENEW,
-                        token,
-                        {"attachment_id": attachment_id},
-                        timeout=_ATTACH_CONTROL_TIMEOUT_SEC,
-                    )
-                except (OSError, ValueError):
-                    break
-                if renew_status != 200:
-                    break
-                self._available()
-                try:
-                    renew_after = max(
-                        1.0,
-                        min(30.0, float(renewed.get("expires_in_sec")) / 3.0),
-                    )
-                except (TypeError, ValueError, OverflowError):
-                    renew_after = 30.0
-            # A transient renewal failure must not leave an old lease behind
-            # while the worker acquires a replacement.  Release is harmless
-            # when the daemon generation already disappeared.
-            self._release_current()
-        self._release_current()
-
-
 # The relay's HTTP read timeout: the daemon's tool deadline plus headroom, so
 # the daemon's own timeout error always arrives first (see run_relay).
 _READ_TIMEOUT_SEC = protocol.TOOL_RESPONSE_TIMEOUT_SEC
@@ -631,367 +358,6 @@ _READ_TIMEOUT_SEC = protocol.TOOL_RESPONSE_TIMEOUT_SEC
 # --------------------------------------------------------------------------- #
 # stdlib SSE / JSON-RPC POST transport.
 # --------------------------------------------------------------------------- #
-
-class _EndpointChanged(Exception):
-    """The daemon address answered a POST with a bodyless HTTP 404: the
-    process behind it no longer serves the sessionless MCP surface, so the
-    cached ``server/discover`` result is stale and the relay must re-attach."""
-
-
-class _DaemonUnreachable(Exception):
-    """The POST could not reach the daemon (connection refused / reset / timeout).
-
-    ``never_sent`` is True ONLY for a provable non-execution: a REFUSED
-    connection (the OS rejected the SYN, so the request body was never
-    delivered), a pre-dispatch gate refusal (drain / maintenance, which
-    answer 503 before any tool runs), or an unproven listener (no proved
-    secret, or a failed challenge, so the frame was never built) -- safe to
-    replay exactly once. A
-    connect/read TIMEOUT or a mid-flight reset leaves ``never_sent=False``:
-    the POST may have been received and applied, so a non-idempotent
-    tools/call must NOT be auto-replayed.
-
-    ``draining`` marks the drain-gate refusal specifically: the daemon is
-    exiting but still TCP-bound, so recovery must wait for the port to drop
-    before demand-starting the successor.
-    """
-
-    def __init__(self, *args, never_sent: bool = False, draining: bool = False):
-        super().__init__(*args)
-        self.never_sent = never_sent
-        self.draining = draining
-
-
-def _is_connection_refused(exc: BaseException) -> bool:
-    """True only for a REFUSED connection -- the peer rejected the SYN, so the
-    request body was never transmitted and a tool on the other side never ran.
-    urllib wraps it as ``URLError(reason=ConnectionRefusedError)``; a bare
-    ``ConnectionRefusedError`` can also surface. A timeout (connect OR read) and a
-    reset are NOT refused (the POST may already have landed), so they return
-    False -- the conservative side for an at-most-once write."""
-    if isinstance(exc, ConnectionRefusedError):
-        return True
-    return isinstance(getattr(exc, 'reason', None), ConnectionRefusedError)
-
-
-def _parse_sse_frames(body: str) -> list[dict]:
-    """Extract every JSON object carried by ``data:`` lines in an SSE body.
-
-    With ``json_response=False`` the daemon answers each POST with a buffered
-    ``text/event-stream`` body. A synchronous tool yields exactly one ``data:``
-    event today, but parsing EVERY event (not just the first ``data:`` line)
-    keeps the relay correct if a future tool emits a
-    notification before its result -- otherwise that notification would be
-    silently dropped. A multi-line ``data:`` field per the SSE spec is the
-    newline-join of its ``data:`` lines within one event (blank-line delimited).
-    """
-    frames: list[dict] = []
-    data_lines: list[str] = []
-
-    def _flush() -> None:
-        if not data_lines:
-            return
-        payload = "\n".join(data_lines)
-        try:
-            obj = json.loads(payload)
-        except ValueError:
-            obj = None
-        if isinstance(obj, dict):
-            frames.append(obj)
-        data_lines.clear()
-
-    for raw_line in body.splitlines():
-        line = raw_line.rstrip("\r")
-        if line == "":
-            _flush()
-            continue
-        if line.startswith(":"):
-            continue  # SSE comment / keep-alive
-        if line.startswith("data:"):
-            data_lines.append(line[5:].lstrip(" "))
-        # event:/id:/retry: fields carry no JSON-RPC payload for this relay.
-    _flush()
-    return frames
-
-
-def _parse_response_body(body: str, content_type: str) -> list[dict]:
-    """Return the JSON-RPC frames in a daemon POST response.
-
-    Handles both response modes the daemon may use: SSE (default,
-    ``json_response=False``) and plain ``application/json`` (if an operator flips
-    ``json_response=True`` daemon-side). A plain-JSON body is a single object.
-    """
-    ctype = (content_type or "").lower()
-    stripped = body.strip()
-    if "text/event-stream" in ctype or stripped.startswith(("event:", "data:", ":")):
-        return _parse_sse_frames(body)
-    if not stripped:
-        return []
-    try:
-        obj = json.loads(stripped)
-    except ValueError:
-        return []
-    return [obj] if isinstance(obj, dict) else []
-
-
-# Method -> params key whose value is mirrored as the ``Mcp-Name`` header.
-# Mirrors the SDK's shared client-emit / server-validate table so both ends
-# agree on the field by construction (``resources/read`` names by ``uri``).
-_NAME_BEARING_METHODS = {
-    "tools/call": "name",
-    "prompts/get": "name",
-    "resources/read": "uri",
-}
-
-
-def _header_value_safe(value: str) -> bool:
-    """True when a host-controlled string can ride an HTTP header unmangled.
-
-    ``http.client`` rejects CR/LF in a header value with ``ValueError``
-    (header-injection guard) and encodes values latin-1 (``UnicodeEncodeError``
-    above U+00FF); neither is in the transport's except-contract, so unsafe
-    values must never reach ``urlopen``. Printable ASCII covers every
-    legitimate tool/prompt name and resource URI.
-    """
-    return all(31 < ord(ch) < 127 for ch in value)
-
-
-class _Unproven(Exception):
-    """The listener did not prove this run's secret; nothing was sent."""
-
-    def __init__(self, reason: str) -> None:
-        super().__init__(reason)
-        self.reason = reason
-
-
-class _Unauthenticated(Exception):
-    """The daemon's authentication gate refused a frame before dispatch.
-
-    Carries the daemon's typed error frames so the caller can settle the
-    request with the reconnect instruction when no fresh credential exists.
-    """
-
-    def __init__(self, frames: list[dict]) -> None:
-        super().__init__("transport authentication refused")
-        self.frames = frames
-# Endpoints the operator named explicitly (``DAECORE_DAEMON_URL`` or a
-# caller-supplied URL). Such an endpoint is an operator decision the relay
-# does not spawn automatically. Explicit selection still requires a local
-# certificate pin; it does not permit plaintext, proxying, or redirects.
-_EXPLICIT_URLS: set[str] = set()
-
-
-def _post_jsonrpc(
-    url: str,
-    payload: dict,
-    *,
-    timeout: float,
-    explicit: bool | None = None,
-) -> list[dict]:
-    """POST one JSON-RPC frame carrying a per-frame ticket for this run's secret.
-
-    No content leaves for the default endpoint without a proved secret: the
-    secret comes from one pidfile snapshot bound to the listener's health PID,
-    and each frame first challenges the listener and sends only when the
-    server proof matches. A listener that cannot be proved (no pidfile, a
-    squatter, a daemon without the challenge route) is ``_DaemonUnreachable``
-    with ``never_sent`` set: the frame provably never left, and recovery may
-    wait for or start the real daemon. Because a respawned daemon mints a new
-    secret, an unproven challenge first forgets the cached secret and re-reads
-    the pidfile once.
-
-    An operator-explicit endpoint (``explicit``, or a URL ``run_relay`` was
-    handed) still needs an endpoint-bound local TLS certificate. If it has a
-    pin but no usable attach secret, its gate can answer a credential-free
-    frame with a typed refusal. Selection never disables transport identity.
-
-    The daemon's authentication gate refuses before dispatch, so its typed
-    401 is provable non-execution too: the relay forgets the cached secret,
-    re-reads the pidfile once, mints a fresh ticket, and resends once. A
-    second refusal settles the frame with the daemon's reconnect error so the
-    host sees the cause instead of a silent stall.
-    """
-    try:
-        host, port = protocol.parse_host_port(url)
-    except ValueError:
-        raise _DaemonUnreachable("daemon endpoint unparseable", never_sent=True) from None
-    if explicit is None:
-        explicit = url in _EXPLICIT_URLS
-
-    def _send(secret: str | None) -> list[dict]:
-        headers = _daemon_headers(payload)
-        if secret is not None:
-            ticket, reason = identity.acquire_ticket_detail(host, port, secret, timeout=min(timeout, 5.0))
-            if ticket is None:
-                raise _Unproven(reason)
-            headers.update(protocol.ticket_header(ticket))
-        return _post_jsonrpc_once(url, payload, timeout=timeout, headers=headers)
-
-    def _fresh_secret(previous: str) -> str | None:
-        identity._forget_secret(host, port)
-        fresh = identity._secret_credential(host, port)
-        return fresh if fresh and fresh != previous else None
-
-    secret = identity._secret_credential(host, port)
-    if secret is None:
-        if not explicit:
-            raise _DaemonUnreachable("daemon identity unproven", never_sent=True)
-        try:
-            return _send(None)
-        except _Unauthenticated as refused:
-            return refused.frames
-    try:
-        return _send(secret)
-    except _Unproven as first:
-        fresh = _fresh_secret(secret)
-        if fresh is None:
-            raise _DaemonUnreachable(
-                f"daemon identity unproven ({first.reason})", never_sent=True,
-            ) from first
-        try:
-            return _send(fresh)
-        except _Unproven as again:
-            raise _DaemonUnreachable(
-                f"daemon identity unproven ({again.reason})", never_sent=True,
-            ) from again
-    except _Unauthenticated as refused:
-        identity._forget_secret(host, port)
-        fresh = identity._secret_credential(host, port)
-        if fresh is None:
-            return refused.frames
-        try:
-            return _send(fresh)
-        except _Unauthenticated as again:
-            return again.frames
-        except _Unproven as again:
-            raise _DaemonUnreachable(
-                f"daemon identity unproven ({again.reason})", never_sent=True,
-            ) from again
-
-
-def _daemon_headers(payload: dict) -> dict:
-    """HTTP headers for one JSON-RPC POST to the daemon.
-
-    The SDK routes on ``MCP-Protocol-Version`` (the 2026-07-28 sessionless
-    path) and the spec requires ``Mcp-Method`` (+ ``Mcp-Name`` for named
-    calls). A value that cannot ride a header is skipped (the daemon then
-    rejects the request with a structured error frame instead of the relay
-    crashing in ``http.client``); ``_forward_request`` pre-empts that case
-    with an invalid-params answer before the POST.
-    """
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "MCP-Protocol-Version": _DAEMON_MCP_PROTOCOL_VERSION,
-    }
-    method = payload.get("method")
-    if isinstance(method, str) and method and _header_value_safe(method):
-        headers["Mcp-Method"] = method
-    params = payload.get("params")
-    name_key = _NAME_BEARING_METHODS.get(method) if isinstance(method, str) else None
-    name = params.get(name_key) if name_key and isinstance(params, dict) else None
-    if isinstance(name, str) and name and _header_value_safe(name):
-        headers["Mcp-Name"] = name
-    return headers
-
-
-def _post_jsonrpc_once(
-    url: str,
-    payload: dict,
-    *,
-    timeout: float,
-    headers: dict,
-) -> list[dict]:
-    """POST one JSON-RPC frame; return the daemon's response frames.
-
-    ``headers`` is the complete envelope (daemon headers plus any credential);
-    a typed 401 raises ``_Unauthenticated`` for ``_post_jsonrpc`` to settle.
-
-    The frames are the JSON-RPC objects the daemon returned for this request
-    (empty for a 202 with no body). An HTTP 404 with a JSON-RPC error body is
-    the SDK's METHOD_NOT_FOUND answer and is delivered like any other; a
-    BODYLESS 404 means the process at the address no longer serves the
-    sessionless surface and raises ``_EndpointChanged``.
-    ``_DaemonUnreachable`` on a transport failure.
-    """
-    from http.client import HTTPException
-    from urllib.error import HTTPError
-
-    data = json.dumps(payload).encode("utf-8")
-    request = identity._build_request(url, data=data, headers=headers, method="POST")
-    try:
-        with identity.urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
-            status = response.status
-            content_type = response.headers.get("Content-Type", "")
-            raw = response.read()
-    except HTTPError as exc:
-        try:
-            body = exc.read().decode("utf-8", errors="replace")
-        except (OSError, ValueError, HTTPException):
-            body = ""
-        error_frames = _parse_response_body(body, exc.headers.get("Content-Type", ""))
-        if exc.code == 404:
-            if error_frames:
-                # METHOD_NOT_FOUND: the daemon's real answer for a method the
-                # 2026 surface does not define.
-                return error_frames
-            raise _EndpointChanged() from exc
-        if exc.code == 503:
-            refusal = None
-            try:
-                refusal = json.loads(body)
-            except ValueError:
-                refusal = None
-            if isinstance(refusal, dict) and refusal.get("error") == protocol.DRAIN_REFUSAL_ERROR:
-                # The drain gate refused BEFORE dispatch, so the tool provably
-                # never ran — the same non-execution proof as a refused
-                # connection. Route into unreachable recovery as never-sent
-                # AND draining: recovery first waits for the draining daemon
-                # to release the port (a draining listener still accepts TCP,
-                # so a plain aliveness probe would skip the respawn), then
-                # delivers the frame exactly once to the successor.
-                raise _DaemonUnreachable(
-                    protocol.DRAIN_REFUSAL_ERROR, never_sent=True, draining=True,
-                ) from exc
-            if (
-                isinstance(refusal, dict)
-                and refusal.get("kind") == protocol.LIFECYCLE_MAINTENANCE_KIND
-            ):
-                # The maintenance gate also refuses before dispatch — provable
-                # non-execution — but the daemon is deliberately held, not
-                # exiting: recovery must neither wait for the port to drop
-                # nor spawn a sibling. Without this classification the raw
-                # refusal body would be forwarded to the host as a frame
-                # that is not JSON-RPC at all.
-                raise _DaemonUnreachable(
-                    "daemon in maintenance", never_sent=True,
-                ) from exc
-        if exc.code == 401:
-            refusal = None
-            try:
-                refusal = json.loads(body)
-            except ValueError:
-                refusal = None
-            if protocol.is_unauthenticated_refusal(refusal):
-                # The authentication gate refused BEFORE dispatch: provable
-                # non-execution, so the caller may resend once with a fresh
-                # credential. The frames are the daemon's typed reconnect
-                # error, delivered to the host when no resend is possible.
-                raise _Unauthenticated(error_frames) from exc
-        # Other HTTP errors still carry a JSON-RPC body in many cases; surface
-        # the frames so an error reply reaches the host instead of a silent stall.
-        return error_frames
-    except OSError as exc:
-        raise _DaemonUnreachable(
-            str(exc), never_sent=_is_connection_refused(exc),
-        ) from exc
-
-    if status == 202:
-        # Accepted notification / response with no body.
-        return []
-    body_text = raw.decode("utf-8", errors="replace")
-    return _parse_response_body(body_text, content_type)
-
 
 # --------------------------------------------------------------------------- #
 # Relay protocol state carried across daemon generations.
@@ -1199,7 +565,7 @@ def _deliver_responses(
     """Relay the daemon's response frames and NEVER leave a request hanging.
 
     A bodyless HTTP error, a malformed 2xx body, or a 202 answered to a
-    request all yield zero correlated frames from ``_post_jsonrpc``; without
+    request all yield zero correlated frames from ``http_transport.post_jsonrpc``; without
     a backstop the host's pending id would wait forever — the silent stall
     the relay exists to prevent. When the inbound frame is a request and no
     response carried its id, settle it with retry-me. Notifications (no id)
@@ -1293,7 +659,7 @@ def _stamp_daemon_meta(frame: dict, state: _RelayState) -> dict:
         meta = {}
         params["_meta"] = meta
     meta.setdefault(
-        "io.modelcontextprotocol/protocolVersion", _DAEMON_MCP_PROTOCOL_VERSION,
+        "io.modelcontextprotocol/protocolVersion", http_transport._DAEMON_MCP_PROTOCOL_VERSION,
     )
     info, caps = _client_identity_from_state(state)
     meta.setdefault("io.modelcontextprotocol/clientInfo", info)
@@ -1304,6 +670,25 @@ def _stamp_daemon_meta(frame: dict, state: _RelayState) -> dict:
 # --------------------------------------------------------------------------- #
 # Reconnect.
 # --------------------------------------------------------------------------- #
+
+def _discovery_answers(frames, request_id):
+    """Collect discovery replies without letting unrelated frames replace them."""
+    result = error = uncorrelated = None
+    for response in frames:
+        if not isinstance(response, dict):
+            continue
+        if protocol.is_unauthenticated_refusal(response):
+            error = response.get("error")
+            continue
+        if _frame_id(response) == request_id:
+            if isinstance(response.get("result"), dict):
+                result = response["result"]
+            elif isinstance(response.get("error"), dict):
+                error = response["error"]
+        elif _frame_id(response) is None and isinstance(response.get("error"), dict):
+            uncorrelated = response["error"]
+    return result, error, uncorrelated
+
 
 def _discover(url: str, state: _RelayState, session: dict) -> None:
     """Refresh the daemon's ``server/discover`` result for this attachment.
@@ -1323,9 +708,9 @@ def _discover(url: str, state: _RelayState, session: dict) -> None:
       kept as ``discover_error`` for the host's ``initialize`` answer. The
       daemon spoke, so the relay relays;
     - no correlated frame at all (an empty body, a 503 body that is not
-      JSON-RPC): ``_DaemonUnreachable`` with the caller's frame never sent,
+      JSON-RPC): ``http_transport._DaemonUnreachable`` with the caller's frame never sent,
       so the recovery path waits for or starts the daemon and re-attaches.
-      ``_DaemonUnreachable`` from the transport propagates the same way.
+      ``http_transport._DaemonUnreachable`` from the transport propagates the same way.
     """
     seq = int(session.get("discover_seq", 0))
     session["discover_seq"] = seq + 1
@@ -1345,25 +730,12 @@ def _discover(url: str, state: _RelayState, session: dict) -> None:
     session["discover_error"] = None
     session["unserviceable"] = None
     try:
-        frames = _post_jsonrpc(url, frame, timeout=session["timeout"])
-    except _EndpointChanged:
+        frames = http_transport.post_jsonrpc(url, frame, timeout=session["timeout"])
+    except http_transport._EndpointChanged:
         session["attached"] = True
         session["unserviceable"] = "answered server/discover with a bodyless HTTP 404"
         return
-    result = error = uncorrelated = None
-    for response in frames:
-        if not isinstance(response, dict):
-            continue
-        if protocol.is_unauthenticated_refusal(response):
-            error = response.get("error")
-            continue
-        if _frame_id(response) == frame["id"]:
-            if isinstance(response.get("result"), dict):
-                result = response["result"]
-            elif isinstance(response.get("error"), dict):
-                error = response["error"]
-        elif _frame_id(response) is None and isinstance(response.get("error"), dict):
-            uncorrelated = response["error"]
+    result, error, uncorrelated = _discovery_answers(frames, frame["id"])
     if result is not None:
         session["attached"] = True
         session["discover"] = result
@@ -1383,7 +755,7 @@ def _discover(url: str, state: _RelayState, session: dict) -> None:
             f"({uncorrelated.get('message')!r})"
         )
         return
-    raise _DaemonUnreachable("server/discover drew no answer", never_sent=True)
+    raise http_transport._DaemonUnreachable("server/discover drew no answer", never_sent=True)
 
 
 def _initialize_result_from_discover(discover: dict | None, host_init: dict | None) -> dict:
@@ -1519,6 +891,56 @@ def _resume_after_reconnect(
 # Main pump.
 # --------------------------------------------------------------------------- #
 
+def _answer_initialize(frame: dict, state: _RelayState, session: dict, out) -> None:
+    """Answer the host's handshake with the discovered surface or its typed refusal."""
+    rid = _frame_id(frame)
+    state.settle(rid)
+    discover = session.get("discover")
+    if discover is None:
+        # Relay the daemon's own refusal instead of fabricating a result or
+        # replacing its cause with a generic retry instruction.
+        error = session.get("discover_error")
+        if isinstance(error, dict):
+            _write_frame(out, {"jsonrpc": "2.0", "id": rid, "error": dict(error)})
+        else:
+            _write_frame(out, _retry_me_error(rid))
+        return
+    _write_frame(out, {
+        "jsonrpc": "2.0", "id": rid,
+        "result": _initialize_result_from_discover(discover, frame),
+    })
+
+
+def _reject_unsendable_name(frame: dict, state: _RelayState, out) -> bool:
+    """Settle a named request whose name cannot ride the required HTTP header."""
+    global _RETRY_ME_COUNT
+    method = _frame_method(frame)
+    name_key = http_transport._NAME_BEARING_METHODS.get(method) if isinstance(method, str) else None
+    if not name_key:
+        return False
+    params = frame.get("params")
+    value = params.get(name_key) if isinstance(params, dict) else None
+    if not isinstance(value, str) or not value or http_transport.header_value_safe(value):
+        return False
+    # The value must ride Mcp-Name verbatim. Fail honestly before http.client
+    # raises inside POST and the host loops on an impossible retry.
+    rid = _frame_id(frame)
+    _RETRY_ME_COUNT += 1
+    state.settle(rid)
+    _write_frame(out, {
+        "jsonrpc": "2.0", "id": rid,
+        "error": {
+            "code": -32602,
+            "message": (
+                f"request {name_key!r} value contains characters that "
+                "cannot be sent as an HTTP header (Mcp-Name); the "
+                "call cannot succeed as issued"
+            ),
+        },
+    })
+    return True
+
+
 def _forward_request(
     url: str,
     frame: dict,
@@ -1543,7 +965,7 @@ def _forward_request(
     no cancellation handling for ``notifications/cancelled`` either way.
     Everything else posts with the daemon envelope. If the pidfile already
     proves a generation change before this frame is posted, the relay
-    re-discovers first. ``_DaemonUnreachable`` propagates unchanged so
+    re-discovers first. ``http_transport._DaemonUnreachable`` propagates unchanged so
     run_relay's recovery path applies. Every frame settled without reaching
     the daemon counts as relay-authored, so it never closes an outage.
     """
@@ -1590,65 +1012,54 @@ def _forward_request(
             _write_frame(out, _unserviceable_error(rid, reason))
         return
     if method == "initialize" and rid is not None:
-        state.settle(rid)
-        discover = session.get("discover")
-        if discover is None:
-            # The daemon refused the probe with its own typed error: relay
-            # it as the handshake's answer rather than a fabricated result
-            # or a retry-me that hides the cause.
-            error = session.get("discover_error")
-            if isinstance(error, dict):
-                _write_frame(out, {"jsonrpc": "2.0", "id": rid, "error": dict(error)})
-            else:
-                _write_frame(out, _retry_me_error(rid))
-            return
-        _write_frame(out, {
-            "jsonrpc": "2.0", "id": rid,
-            "result": _initialize_result_from_discover(discover, frame),
-        })
+        _answer_initialize(frame, state, session, out)
         return
     if method == "ping":
         _answer_locally(out, state, rid, {})
         return
-    name_key = _NAME_BEARING_METHODS.get(method) if isinstance(method, str) else None
-    if name_key:
-        params = frame.get("params")
-        value = params.get(name_key) if isinstance(params, dict) else None
-        if isinstance(value, str) and value and not _header_value_safe(value):
-            # The value must ride the Mcp-Name header verbatim; an unsendable
-            # value can never succeed, so answer honestly instead of letting
-            # http.client raise inside the POST and the host loop on retry-me.
-            _RETRY_ME_COUNT += 1
-            state.settle(rid)
-            _write_frame(out, {
-                "jsonrpc": "2.0", "id": rid,
-                "error": {
-                    "code": -32602,
-                    "message": (
-                        f"request {name_key!r} value contains characters that "
-                        "cannot be sent as an HTTP header (Mcp-Name); the "
-                        "call cannot succeed as issued"
-                    ),
-                },
-            })
-            return
+    if _reject_unsendable_name(frame, state, out):
+        return
     _stamp_daemon_meta(frame, state)
     try:
-        frames = _post_jsonrpc(url, frame, timeout=session["timeout"])
-    except _EndpointChanged as exc:
+        frames = http_transport.post_jsonrpc(url, frame, timeout=session["timeout"])
+    except http_transport._EndpointChanged as exc:
         # A BODYLESS 404: the process behind this URL no longer serves the
         # sessionless surface (the daemon's METHOD_NOT_FOUND 404 carries a
-        # JSON-RPC body and is delivered as a normal answer by _post_jsonrpc).
+        # JSON-RPC body and is delivered as a normal answer by http_transport.post_jsonrpc).
         # The attachment is gone; the one recovery path owns what follows:
         # it opens the outage episode, proves the listener's identity,
         # re-attaches, replays a protocol read once, and fails a tools/call
         # back because a 404 does not prove the call never ran.
         session["attached"] = False
         session["discover"] = None
-        raise _DaemonUnreachable(
+        raise http_transport._DaemonUnreachable(
             "daemon endpoint changed shape (bodyless HTTP 404)",
         ) from exc
     _deliver_responses(out, state, frame, frames)
+
+
+def _wait_for_draining_endpoint(host, port, spawn_timeout) -> bool:
+    """Wait within the existing drain budget and report whether the endpoint survived."""
+    drain_deadline = time.monotonic() + min(30.0, max(5.0, spawn_timeout))
+    while time.monotonic() < drain_deadline:
+        if not identity.tcp_alive(host, port, timeout=0.5):
+            break
+        time.sleep(0.25)
+    return identity.tcp_alive(host, port)
+
+
+def _replay_recovered_frame(url, frame, state, session, out, request_id) -> bool:
+    """Replay an admitted frame once, settling delivery failures exactly once."""
+    _stamp_daemon_meta(frame, state)
+    try:
+        frames = http_transport.post_jsonrpc(url, frame, timeout=session["timeout"])
+        _deliver_responses(out, state, frame, frames)
+        return True
+    except (http_transport._EndpointChanged, http_transport._DaemonUnreachable):
+        if request_id is not None:
+            state.settle(request_id)
+            _write_frame(out, _retry_me_error(request_id))
+        return False
 
 
 def _recover_unreachable_daemon(
@@ -1706,12 +1117,7 @@ def _recover_unreachable_daemon(
         # then take the ordinary demand-start path so the never-sent frame
         # really is delivered exactly once to the successor. The handshake
         # does not wait: the drain refusal settles it without tools.
-        drain_deadline = time.monotonic() + min(30.0, max(5.0, spawn_timeout))
-        while time.monotonic() < drain_deadline:
-            if not identity.tcp_alive(host, port, timeout=0.5):
-                break
-            time.sleep(0.25)
-        daemon_alive = identity.tcp_alive(host, port)
+        daemon_alive = _wait_for_draining_endpoint(host, port, spawn_timeout)
     if daemon_alive and allow_spawn and not identity._local_daemon_identity(host, port):
         # The locally managed endpoint is not identified by TCP occupancy.
         # A different process can take the old port between daemon death and
@@ -1746,9 +1152,9 @@ def _recover_unreachable_daemon(
     # any POST left the relay.
     try:
         init_response = _reattach(url, state, session)
-    except (_EndpointChanged, _DaemonUnreachable):
+    except (http_transport._EndpointChanged, http_transport._DaemonUnreachable):
         # Daemon died during the discover. Settle the frame rather than
-        # letting the raise escape run_relay's `except _DaemonUnreachable`
+        # letting the raise escape run_relay's `except http_transport._DaemonUnreachable`
         # handler (which does NOT re-catch) and kill the relay pump -> host
         # MCP dead.
         _settle_unavailable(out, state, session, frame)
@@ -1772,16 +1178,7 @@ def _recover_unreachable_daemon(
             # where the first call would otherwise ALWAYS fail back. A timeout or
             # reset leaves never_sent=False, so a maybe-applied call still fails
             # back below.
-            _stamp_daemon_meta(frame, state)
-            try:
-                frames = _post_jsonrpc(url, frame, timeout=session["timeout"])
-                _deliver_responses(out, state, frame, frames)
-                return True
-            except (_EndpointChanged, _DaemonUnreachable):
-                if request_id is not None:
-                    state.settle(request_id)
-                    _write_frame(out, _retry_me_error(request_id))
-                return False
+            return _replay_recovered_frame(url, frame, state, session, out, request_id)
         # maybe-applied tools/call: reconcile the swap (fails this call back with
         # retry-me via split_pending's fail-back + nudges a tool re-list). NOT
         # replayed -- the POST may already have applied.
@@ -1799,16 +1196,7 @@ def _recover_unreachable_daemon(
             _write_frame(out, _retry_me_error(request_id))
         return False
     # Replay-safe protocol read: re-drive in-band under the fresh attachment.
-    _stamp_daemon_meta(frame, state)
-    try:
-        frames = _post_jsonrpc(url, frame, timeout=session["timeout"])
-        _deliver_responses(out, state, frame, frames)
-        return True
-    except (_EndpointChanged, _DaemonUnreachable):
-        if request_id is not None:
-            state.settle(request_id)
-            _write_frame(out, _retry_me_error(request_id))
-        return False
+    return _replay_recovered_frame(url, frame, state, session, out, request_id)
 
 
 def _notify_observer(observer, event: str, **fields) -> None:
@@ -1821,6 +1209,56 @@ def _notify_observer(observer, event: str, **fields) -> None:
         observer(event, **fields)
     except Exception:  # noqa: BLE001 — telemetry must never break the transport
         pass
+
+
+def _start_relay_attachment(host, port, spawn_timeout, session, out_stream, *, allow_spawn):
+    """Start the renewable conversation lease; the pump retains EOF cleanup ownership."""
+    def _announce_tools() -> None:
+        # The worker attached: a session that awaits its tools learns they
+        # exist, unless Daecore was disabled meanwhile.
+        if not session.get("awaiting_tools") or startup.native_lifecycle_disabled():
+            return
+        session["awaiting_tools"] = False
+        try:
+            _write_frame(out_stream, _list_changed_notification())
+        except (OSError, ValueError):
+            pass  # The host is gone; the pump ends at EOF.
+
+    attachment = conversation.ConversationAttachment(
+        host, port, spawn_timeout, allow_spawn=allow_spawn,
+        on_available=_announce_tools,
+    )
+    try:
+        attachment.start()
+    except RuntimeError as exc:
+        # A helper-thread allocation failure must not kill the MCP pump.
+        # Request spans and demand-start recovery remain available, even
+        # though quiet-session residency is degraded for this relay.
+        diagnostics.stderr_note(
+            f"daecore relay: this session could not attach to Daecore "
+            f"({diagnostics.exception_reason(exc)}); reconnect this MCP server once Daecore is running.",
+            bounded=True,
+        )
+        attachment = None
+        # Nothing can announce tools later, so a handshake the daemon
+        # cannot answer is refused rather than accepted without them.
+        session["installation_endpoint"] = False
+    return attachment
+
+
+def _relay_frames(in_stream):
+    """Read one valid object frame at a time, skipping the existing malformed inputs."""
+    for raw_line in in_stream:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            frame = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(frame, dict):
+            continue
+        yield frame
 
 
 def run_relay(
@@ -1870,20 +1308,20 @@ def run_relay(
         explicit = caller_url or resolved_explicit
     if explicit:
         # An operator-named endpoint: frames may go bare when no local secret
-        # describes it (see ``_post_jsonrpc``). The default endpoint is never
+        # describes it (see ``http_transport.post_jsonrpc``). The default endpoint is never
         # marked, so its content leaves only behind a proved secret.
-        _EXPLICIT_URLS.add(url)
+        http_transport._EXPLICIT_URLS.add(url)
     if timeout is None:
         # Headroom over the daemon's per-tool execution cap: the daemon enforces
         # its effective tool timeout and returns a clean JSON-RPC timeout error
         # at that bound. If the relay's HTTP read timed out at the SAME value it
         # would race the daemon -- a tool finishing near the cap could trip the
-        # relay's _DaemonUnreachable (and spurious respawn) against a daemon that
+        # relay's http_transport._DaemonUnreachable (and spurious respawn) against a daemon that
         # is alive and about to answer. The buffer lets the daemon's own error
         # always arrive first.
         timeout = _READ_TIMEOUT_SEC
     if spawn_timeout is None:
-        spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
+        spawn_timeout = conversation._env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
     state = _RelayState()
     session: dict = {
@@ -1905,52 +1343,13 @@ def run_relay(
     # never actually restored service does not report a recovery.
     outage_open = False
 
-    def _announce_tools() -> None:
-        # The worker attached: a session that awaits its tools learns they
-        # exist, unless Daecore was disabled meanwhile.
-        if not session.get("awaiting_tools") or startup.native_lifecycle_disabled():
-            return
-        session["awaiting_tools"] = False
-        try:
-            _write_frame(out_stream, _list_changed_notification())
-        except (OSError, ValueError):
-            pass  # The host is gone; the pump ends at EOF.
-
     attachment = (
-        _ConversationAttachment(
-            host, port, spawn_timeout, allow_spawn=allow_spawn,
-            on_available=_announce_tools,
-        )
-        if hold_conversation
-        else None
+        _start_relay_attachment(
+            host, port, spawn_timeout, session, out_stream, allow_spawn=allow_spawn,
+        ) if hold_conversation else None
     )
-    if attachment is not None:
-        try:
-            attachment.start()
-        except RuntimeError as exc:
-            # A helper-thread allocation failure must not kill the MCP pump.
-            # Request spans and demand-start recovery remain available, even
-            # though quiet-session residency is degraded for this relay.
-            diagnostics.stderr_note(
-                f"daecore relay: this session could not attach to Daecore "
-                f"({diagnostics.exception_reason(exc)}); reconnect this MCP server once Daecore is running.",
-                bounded=True,
-            )
-            attachment = None
-            # Nothing can announce tools later, so a handshake the daemon
-            # cannot answer is refused rather than accepted without them.
-            session["installation_endpoint"] = False
     try:
-        for raw_line in in_stream:
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                frame = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(frame, dict):
-                continue
+        for frame in _relay_frames(in_stream):
             try:
                 retry_marks_before = _RETRY_ME_COUNT
                 _forward_request(url, frame, state, session, out_stream)
@@ -1960,7 +1359,7 @@ def run_relay(
                     # close the outage as recovered.
                     outage_open = False
                     _notify_observer(observer, "recovered")
-            except _DaemonUnreachable as exc:
+            except http_transport._DaemonUnreachable as exc:
                 if not outage_open:
                     outage_open = True
                     _notify_observer(
@@ -2115,7 +1514,7 @@ def main() -> None:
     except (TypeError, ValueError) as exc:
         diagnostics.stderr_note(f"daecore relay: the Daecore address setting is invalid ({exc}).", bounded=True)
         sys.exit(2)
-    spawn_timeout = _env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
+    spawn_timeout = conversation._env_float("DAECORE_SPAWN_TIMEOUT", 60.0)
 
     available = False
     lifecycle = startup.native_lifecycle_state()

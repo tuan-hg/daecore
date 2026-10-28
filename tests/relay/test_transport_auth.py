@@ -111,8 +111,8 @@ def test_every_frame_carries_a_fresh_ticket_bound_to_the_pidfile_secret(
     daemon = _FakeDaemon(relay)
     monkeypatch.setattr(relay, "urlopen", daemon)
 
-    relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
-    relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
+    relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
+    relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
 
     tickets = [daemon.ticket_of(seen) for seen in daemon.frames]
     assert len(daemon.challenges) == 2
@@ -135,7 +135,7 @@ class TestUnproven:
         monkeypatch.setattr(relay, "urlopen", daemon)
 
         with pytest.raises(relay._DaemonUnreachable) as refused:
-            relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
+            relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
 
         assert refused.value.never_sent is True
         assert "unproven" in str(refused.value)
@@ -151,7 +151,7 @@ class TestUnproven:
         monkeypatch.setattr(relay, "urlopen", daemon)
 
         with pytest.raises(relay._DaemonUnreachable) as refused:
-            relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
+            relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
 
         assert refused.value.never_sent is True
         assert daemon.frames == []
@@ -161,7 +161,7 @@ class TestUnproven:
         monkeypatch.setattr(relay, "urlopen", daemon)
 
         with pytest.raises(relay._DaemonUnreachable) as refused:
-            relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
+            relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
 
         assert refused.value.never_sent is True
         assert daemon.frames == [] and daemon.challenges == []
@@ -174,7 +174,7 @@ class TestUnproven:
         monkeypatch.setattr(relay, "urlopen", daemon)
 
         with pytest.raises(relay._DaemonUnreachable):
-            relay._post_jsonrpc(
+            relay.post_jsonrpc(
                 f"http://{LOOPBACK}:7999/mcp", _FRAME, timeout=5.0,
             )
 
@@ -187,14 +187,14 @@ class TestUnproven:
         write_pidfile(tmp_path, current_pidfile_document())
         daemon = _FakeDaemon(relay)
         monkeypatch.setattr(relay, "urlopen", daemon)
-        relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
+        relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
 
         # The daemon exited and respawned: new secret in the pidfile, new
         # secret behind the challenge, same endpoint.
         write_pidfile(tmp_path, current_pidfile_document(attach_token="second-run"))
         daemon.secret = "second-run"
 
-        frames = relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
+        frames = relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
 
         assert frames[0].get("result") == {}
         assert len(daemon.frames) == 2
@@ -217,7 +217,7 @@ class TestTyped401:
 
         daemon.on_frame = on_frame
 
-        frames = relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
+        frames = relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
 
         assert frames[0].get("result") == {}
         assert len(daemon.frames) == 2
@@ -240,7 +240,7 @@ class TestTyped401:
 
         daemon.on_frame = on_frame
 
-        frames = relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
+        frames = relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
 
         assert frames[0].get("result") == {}
         assert _mac_secret_of(relay, daemon, daemon.frames[1], [TOKEN, "rotated"]) == "rotated"
@@ -257,7 +257,7 @@ class TestTyped401:
 
         daemon.on_frame = on_frame
 
-        frames = relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
+        frames = relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
 
         assert len(daemon.frames) == 2
         assert frames[0]["id"] == 5 and relay.is_unauthenticated_refusal(frames[0])
@@ -274,7 +274,7 @@ class TestTyped401:
 
         daemon.on_frame = on_frame
 
-        frames = relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
+        frames = relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
 
         assert len(daemon.frames) == 1
         assert frames[0]["error"]["code"] == -32000
@@ -295,7 +295,7 @@ def test_a_draining_daemon_is_addressed_with_a_ticket_and_classified_as_draining
     daemon.on_frame = on_frame
 
     with pytest.raises(relay._DaemonUnreachable) as unreachable:
-        relay._post_jsonrpc(_URL, _FRAME, timeout=5.0)
+        relay.post_jsonrpc(_URL, _FRAME, timeout=5.0)
 
     assert unreachable.value.draining is True and unreachable.value.never_sent is True
     assert daemon.frames and daemon.frames[0] is not None
@@ -377,7 +377,7 @@ class TestExplicitEndpoint:
         daemon = _FakeDaemon(relay)
         monkeypatch.setattr(relay, "urlopen", daemon)
 
-        frames = relay._post_jsonrpc(
+        frames = relay.post_jsonrpc(
             _URL, _FRAME, timeout=5.0, explicit=True,
         )
 
@@ -414,7 +414,7 @@ class TestExplicitEndpoint:
 
         daemon.on_frame = on_frame
 
-        frames = relay._post_jsonrpc(
+        frames = relay.post_jsonrpc(
             _URL, _FRAME, timeout=5.0, explicit=True,
         )
 

@@ -552,7 +552,7 @@ def test_attachment_posts_to_the_endpoint_that_published_the_token(
         return 200, {}
 
     monkeypatch.setattr(relay, "_post_attachment", _post)
-    attachment = relay._ConversationAttachment("127.0.0.1", 7424, 1.0)
+    attachment = relay.ConversationAttachment("127.0.0.1", 7424, 1.0)
 
     def _stop_after_acquire(_timeout):
         attachment._stop.set()
@@ -568,7 +568,7 @@ def test_attachment_posts_to_the_endpoint_that_published_the_token(
 
 
 def test_explicit_endpoint_attachment_worker_never_probes_or_spawns(relay, monkeypatch):
-    attachment = relay._ConversationAttachment(
+    attachment = relay.ConversationAttachment(
         "remote.example",
         7424,
         1.0,
@@ -627,7 +627,7 @@ def _post(relay, host, port, timeout=5.0):
 
     record = relay.parse_pidfile_document(_current_document(host=host, port=port))
     with patch.object(relay, '_read_pidfile_record', return_value=record):
-        return relay._post_jsonrpc(
+        return relay.post_jsonrpc(
             f"https://{host}:{port}/mcp",
             {
                 "jsonrpc": "2.0",

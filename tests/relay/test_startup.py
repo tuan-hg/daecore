@@ -192,7 +192,7 @@ def test_attachment_thread_start_failure_does_not_kill_the_pump(
         def close(self):
             pytest.fail("an attachment that never started must not be closed")
 
-    monkeypatch.setattr(relay, "_ConversationAttachment", _Attachment)
+    monkeypatch.setattr(relay, "ConversationAttachment", _Attachment)
 
     relay.run_relay(
         io.StringIO(""),
@@ -220,7 +220,7 @@ def test_without_its_worker_a_relay_refuses_a_handshake_it_cannot_serve(relay, m
         def start(self):
             raise RuntimeError("thread unavailable")
 
-    monkeypatch.setattr(relay, "_ConversationAttachment", _Attachment)
+    monkeypatch.setattr(relay, "ConversationAttachment", _Attachment)
     monkeypatch.setattr(relay, "native_lifecycle_state", lambda: "disabled")
     initialize = {
         "jsonrpc": "2.0", "id": 0, "method": "initialize",

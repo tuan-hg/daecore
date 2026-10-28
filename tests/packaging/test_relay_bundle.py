@@ -19,6 +19,8 @@ _SOURCES = {
         'from pathlib import Path\n\nfrom daecore.relay_support import identity\n\n\n'
         f'{_PATH_RULE}\n\ndef start():\n    return identity.url()\n'
     ),
+    'conversation': 'class ConversationAttachment: pass\n',
+    'http_transport': 'def post_jsonrpc(): return []\n',
     'transport': (
         'from daecore.relay_support import startup\n\n\ndef main():\n    return startup.start()\n\n\n'
         'if __name__ == "__main__":\n    main()\n'
