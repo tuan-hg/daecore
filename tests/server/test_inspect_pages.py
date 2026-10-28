@@ -204,7 +204,7 @@ def test_document_pages_recheck_workspace_access_and_recover(served, access):
         for continuation in (None, cursor):
             page = rendered(tools['inspect'](id=value, cursor=continuation))
             assert page['outcome'] == ('error' if access == 'unreadable' else 'refused')
-            assert page['error']['code'] == ('inspection_unavailable' if access == 'unreadable' else 'stale_id')
+            assert page['error']['code'] == ('inspection_unavailable' if access == 'unreadable' else 'not_found')
             assert page['error']['retryable'] is (access == 'unreadable')
             assert 'content' not in page and 'Retained workspace text' not in repr(page)
     path.write_bytes(original)
@@ -235,7 +235,7 @@ def test_imported_document_pages_recheck_source_consent(served, tmp_path):
     for value in (reference, reference[:20]):
         for continuation in (None, cursor):
             refused = rendered(tools['inspect'](id=value, cursor=continuation))
-            assert refused['outcome'] == 'refused' and refused['error']['code'] == 'stale_id'
+            assert refused['outcome'] == 'refused' and refused['error']['code'] == 'not_found'
             assert 'content' not in refused and 'Provider snapshot' not in repr(refused)
 
 

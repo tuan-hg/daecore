@@ -28,6 +28,24 @@ _AMBIGUOUS_ACTION = 'call inspect again with one of the ids the error names'
 _DAECORE_FAILURES = frozenset({'inspection_unavailable', 'inspection_invalid', 'memory_store_integrity'})
 
 
+_INVALID_ID_ACTION = 'use an id exactly as a read tool returned it'
+
+
+def _id_refusal(exc: Exception) -> tuple[str, str]:
+    """The code and fix for an id that names nothing inspect can read: each cause has its own fix."""
+    from daecore.evidence_identity import UnknownEvidenceReference
+    from daecore.memory.evidence_inspection import StaleEvidenceReference
+
+    if isinstance(exc, StaleEvidenceReference):
+        return 'stale_id', ('nothing current has this id: the memory may have been erased, its source '
+                            'changed, or the id is wrong; run recall again for a current id')
+    if isinstance(exc, UnknownEvidenceReference):
+        return 'not_found', ('nothing you can read here matches this id; check it, and the workspaces it '
+                             'came from, against the reply that returned it, and if that reply is old, run '
+                             'recall again')
+    return 'invalid_id', _INVALID_ID_ACTION
+
+
 @mcp_tool_guard('inspect', breach_check=True)
 def inspect(
     id: Annotated[str, Field(description=(
@@ -157,7 +175,7 @@ def inspect(
         hits = 0
     except RetrievalContractError as exc:
         request = None
-        failure = ('invalid_id', str(exc), 'use an exact id returned by recall')
+        failure = ('invalid_id', str(exc), _INVALID_ID_ACTION)
         hits = 0
     try:
         if request is not None:
@@ -187,7 +205,8 @@ def inspect(
         failure = ('ambiguous_id', str(exc), _AMBIGUOUS_ACTION)
         hits = 0
     except (EvidenceIdentityError, StaleEvidenceReference) as exc:
-        failure = ('stale_id', str(exc), 'run recall again for a current id')
+        code, action = _id_refusal(exc)
+        failure = (code, str(exc), action)
         hits = 0
     except RetrievalContractError as exc:
         failure = ('inspection_invalid', str(exc), 'run daecore doctor')
@@ -264,8 +283,11 @@ def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memo
                        'call inspect again without a cursor' if restart else 'retry shortly')
         except AmbiguousEvidenceReference as exc:
             failure = ('refused', 'ambiguous_id', str(exc), _AMBIGUOUS_ACTION)
-        except (EvidenceIdentityError, WalkRootError) as exc:
-            failure = ('refused', getattr(exc, 'code', 'stale_id'), str(exc), 'use an id a read tool returned')
+        except WalkRootError as exc:
+            failure = ('refused', exc.code, str(exc), 'use an id a read tool returned')
+        except EvidenceIdentityError as exc:
+            code, action = _id_refusal(exc)
+            failure = ('refused', code, str(exc), action)
         except ReadPoolUnavailable as exc:
             retryable = True
             failure = ('error', 'index_busy', str(exc), 'retry shortly')

@@ -263,17 +263,37 @@ def _backlog(*, current=0, gone=0, changed=0, moved=0, pending=0, recheck=()):
               'checked': current + gone + changed + moved}
     if recheck:
         # Replies show the 16-character short id that inspect takes.
-        counts['recheck'] = [{'id': memory_id[:20], 'status': status} for memory_id, status in recheck]
+        counts['recheck'] = [{'memory_id': memory_id[:20], 'status': status} for memory_id, status in recheck]
     return counts
 
 
-def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypatch):
-    assert surfaces()[0]['citations'] == _backlog()
-    observed = []
-    memories = [{'id': 'mem_' + f'{number:02x}' * 32, 'status': status, 'content': 'A cited claim.'}
-                for number, status in enumerate(('moved', 'gone', 'changed') * 4, start=1)]
+# What an agent needs to repair the citation without reading the memory first.
+_REPAIR_KEYS = {'status', 'memory_id', 'memory_revision', 'edge_id', 'target_id', 'owner', 'tool', 'more'}
 
-    def count(store_conn, index_conn, *, scopes, roots, consent, flagged=None):
+
+def _citations(packet=None):
+    """Health's citation block, each recheck entry reduced to whom and how bad once it proves complete."""
+    shown = (packet or surfaces()[0])['citations']
+    if 'recheck' not in shown:
+        return shown
+    for entry in shown['recheck']:
+        assert _REPAIR_KEYS <= entry.keys(), entry
+    return {**shown, 'recheck': [{'memory_id': entry['memory_id'], 'status': entry['status']}
+                                 for entry in shown['recheck']]}
+
+
+def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypatch):
+    assert _citations() == _backlog()
+    observed = []
+    memories = []
+    for number, status in enumerate(('moved', 'gone', 'changed') * 4, start=1):
+        memory_id = 'mem_' + f'{number:02x}' * 32
+        repair = {'status': status, 'memory_id': memory_id, 'memory_revision': 'mrv1_' + '0' * 64,
+                  'edge_id': 'edge_' + f'{number:02x}' * 8, 'target_id': 'corp_' + '1' * 32, 'owner': 'body',
+                  'tool': 'update_citations', 'more': False, 'citations_revision': '2' * 32}
+        memories.append({'id': memory_id, 'status': status, 'content': 'A cited claim.', 'repair': repair})
+
+    def count(store_conn, index_conn, *, scopes, roots, consent, flagged=None, observe=None):
         assert roots['ws-test'] == (indexed.repo_root / 'workspace').as_posix()
         assert 'ws-test' in scopes and 'src_' + '0' * 32 not in scopes
         observed.append((store_conn, index_conn))
@@ -282,12 +302,12 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
 
     monkeypatch.setattr('daecore.memory.citation_upkeep.citation_backlog', count)
     packet, _ = surfaces()
-    # The first ten to recheck, worst first, by the short ids inspect takes.
+    # The first five to recheck, worst first, each with its repair.
     worst = sorted(memories, key=lambda item: (('gone', 'changed', 'moved').index(item['status']), item['id']))
-    assert packet['citations'] == {
+    assert _citations(packet) == {
         **_backlog(gone=4, changed=4, moved=4, pending=3, current=3),
-        'recheck': [{'id': item['id'][:20], 'status': item['status']} for item in worst[:10]],
-        'recheck_more': 2,
+        'recheck': [{'memory_id': item['id'][:20], 'status': item['status']} for item in worst[:5]],
+        'recheck_more': 7,
     }
     assert len(observed) == 1
 
@@ -299,6 +319,46 @@ def test_an_unreadable_citation_count_leaves_the_rest_of_health(indexed, monkeyp
     monkeypatch.setattr('daecore.memory.citation_upkeep.citation_backlog', unreadable)
     packet, _ = surfaces()
     assert 'citations' not in packet and packet['readiness']['index'] == 'ready'
+
+
+def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
+    """Health names the citation, its repair tool and every token that tool needs, so no inspect comes first."""
+    import hashlib
+
+    from daecore.documents.identity import document_id
+    from daecore.documents.outline import outline_document
+    from daecore.memory import index_projection
+    from daecore.memory.records.citations import CitationInput
+    from daecore.server.tools.memory import update_citations
+    from daecore.storage.index.document_writers import (
+        IndexedDocument,
+        delete_document,
+        write_document,
+    )
+    from tests._helpers.document_targets import document_target
+
+    text = '# Guide\n\nVerify the deployment.\n'
+    with closing(MemoryStore(indexed)) as store:
+        record = store.remember(
+            'A deployment rule.', citations=(CitationInput(document_id('ws-test', 'guide.md')),),
+            corpus_resolver=lambda reference: document_target(reference, text, scope='ws-test', path='guide.md'),
+        ).record
+        with closing(connections.open_db(indexed.index_path)) as conn:
+            write_document(conn, IndexedDocument(
+                workspace_id='ws-test', source_path='guide.md', corpus_state='live',
+                input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
+            ))
+            index_projection.project_record(conn, record, [0.25] * 3)
+            delete_document(conn, 'ws-test', 'guide.md')
+            conn.commit()
+    (entry,) = surfaces()[0]['citations']['recheck']
+    assert (entry['status'], entry['owner'], entry['tool']) == ('gone', 'body', 'update_citations')
+    result = update_citations(id=entry['memory_id'], memory_revision=entry['memory_revision'],
+                              citations_revision=entry['citations_revision'], remove=[entry['edge_id']],
+                              model='claude-test')
+    packet = json.loads('\n'.join(item.text for item in result.content if getattr(item, 'text', None)))
+    assert packet['outcome'] == 'updated', packet
+    assert _citations() == _backlog()
 
 
 def test_health_filters_held_citations_before_projection_and_restores_them_on_release(indexed):
@@ -338,7 +398,7 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
             delete_document(conn, 'ws-test', 'guide.md')
             conn.commit()
         expected = _backlog(gone=1, recheck=[(record.id, 'gone')])
-        assert surfaces()[0]['citations'] == expected
+        assert _citations() == expected
         canonical = store.backend._connection()
         payload = canonical.execute('SELECT payload FROM records WHERE id=?', (record.id,)).fetchone()[0]
         identity = runtime_identity()
@@ -346,10 +406,10 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
                            failure=PayloadFailure('payload_schema_invalid', record.schema_version),
                            current_runtime_identity=identity)
         canonical.commit()
-        assert surfaces()[0]['citations'] == _backlog()
+        assert _citations() == _backlog()
         release_hold(canonical, record_id=record.id, raw_hash=payload_sha256(payload), current_runtime_identity=identity)
         canonical.commit()
-        assert surfaces()[0]['citations'] == expected
+        assert _citations() == expected
 
 
 def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reconnected(indexed, tmp_path):
@@ -409,19 +469,19 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
         with closing(connections.open_db(indexed.index_path)) as conn:
             index_projection.project_record(conn, record, [0.25] * 3)
             conn.commit()
-    assert surfaces()[0]['citations'] == _backlog(current=1)
+    assert _citations() == _backlog(current=1)
     with (patch('daecore.memory.native_import.native_mirror_record_ids', return_value=()),
           patch('daecore.memory.native_import.remove_native_mirror')):
         assert apply_disconnect(plan_disconnect('codex')).reconciled
-    present = surfaces()[0]['citations']
+    present = _citations()
     mirror(False)
-    assert present == surfaces()[0]['citations'] == _backlog()
+    assert present == _citations() == _backlog()
     with patch('daecore.memory.native_import.refresh_native_memory_source', return_value=source):
         apply_connect(plan_connect('codex'))
     # Reconnected before its mirror is rebuilt: the citation is the reader's again, and gone.
-    assert surfaces()[0]['citations'] == _backlog(gone=1, recheck=[(record.id, 'gone')])
+    assert _citations() == _backlog(gone=1, recheck=[(record.id, 'gone')])
     mirror(True)
-    assert surfaces()[0]['citations'] == _backlog(current=1)
+    assert _citations() == _backlog(current=1)
 
 
 @pytest.mark.parametrize('access', ['disabled', 'unregistered'])
@@ -454,18 +514,18 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
             ))
             index_projection.project_record(conn, record, [0.25] * 3)
             conn.commit()
-        assert surfaces()[0]['citations'] == _backlog(current=1)
+        assert _citations() == _backlog(current=1)
         registry = load_registry()
         hidden = (tuple(replace(entry, disabled=True) for entry in registry.workspaces)
                   if access == 'disabled' else ())
         save_registry(replace(registry, workspaces=hidden))
-        assert surfaces()[0]['citations'] == _backlog()
+        assert _citations() == _backlog()
         with closing(connections.open_db(indexed.index_path)) as conn:
             delete_document(conn, 'ws-test', 'guide.md')
             conn.commit()
-        assert surfaces()[0]['citations'] == _backlog()
+        assert _citations() == _backlog()
         save_registry(registry)
-        assert surfaces()[0]['citations'] == _backlog(gone=1, recheck=[(record.id, 'gone')])
+        assert _citations() == _backlog(gone=1, recheck=[(record.id, 'gone')])
 
 
 def test_health_counts_only_the_passages_recall_can_return(indexed):

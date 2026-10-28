@@ -20,8 +20,8 @@ from daecore.server.tool_runtime import mcp_tool_guard
 logger = logging.getLogger(__name__)
 # The operator's figures, which a reply carries only on request.
 TELEMETRY = ('performance', 'faults', 'storage', 'capacity', 'index')
-# Memories to recheck that one reply names; inspect gives each one's repair.
-RECHECK_SHOWN = 10
+# Memories to recheck that one reply names, each with the repair its worst citation needs.
+RECHECK_SHOWN = 5
 
 
 def _number(value, convert):
@@ -48,7 +48,7 @@ def _citation_backlog(resolved_index_path) -> dict | None:
             logger.warning('citation upkeep could not be read', exc_info=True)
         return None
     if flagged:
-        report['recheck'] = [{'id': item['id'], 'status': item['status']} for item in flagged[:RECHECK_SHOWN]]
+        report['recheck'] = [item['repair'] for item in flagged[:RECHECK_SHOWN]]
         if len(flagged) > RECHECK_SHOWN:
             report['recheck_more'] = len(flagged) - RECHECK_SHOWN
     return report
@@ -167,8 +167,11 @@ def health(
     pending or failed; `models` names each model and its configured routes,
     not a fresh inference test. `citations` counts current body and note
     citations needing rechecking (`gone`, `changed` or probably `moved`), and
-    `recheck` names the first ten memories holding them, worst first, for
-    `inspect`, which gives each repair; `pending` is not yet judged. These are
+    `recheck` gives the first five memories holding them, worst first, each
+    with the repair its worst citation needs: the citation, the repair tool
+    and its revision tokens, as recall's `support` shows them. A body
+    citation needs no `inspect` first; editing a note's citations also
+    needs the note's text, which inspect shows. `pending` is not yet judged. These are
     indexed support judgments, within this reader's visibility. `archive` lists, for each enabled
     workspace that has any, the archived documents and passages current
     recall leaves out; an empty list means none. A block that could not be

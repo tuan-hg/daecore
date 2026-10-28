@@ -421,7 +421,7 @@ def test_link_reads_without_a_memory_store_still_serve_documents(tool, monkeypat
     inspected = _links(tool, GUIDE_ID[:12])
     assert inspected['ok'] and inspected['inspection']['links']['of']['id'] == shown(GUIDE_ID)
     missing = _links(tool, 'mem_12345678')
-    assert (missing['ok'], missing['code'], missing['outcome']) == (False, 'stale_id', 'refused')
+    assert (missing['ok'], missing['code'], missing['outcome']) == (False, 'not_found', 'refused')
 
 
 def _links(tool, reference, **arguments) -> dict:
@@ -666,7 +666,7 @@ def test_passage_ids_resolve_only_among_passages_a_reader_can_reach(tool):
     hidden = inspected(ids['ws-off'][:14])
     assert (hidden['ok'], hidden['outcome']) == (False, 'refused')
     assert shown(ids['ws-off']) not in json.dumps(hidden)
-    assert inspected(ids['ws-off'])['code'] == 'stale_id'
+    assert inspected(ids['ws-off'])['code'] == 'not_found'
 
 
 def test_a_walk_whose_links_changed_still_completes_and_says_so(tool):

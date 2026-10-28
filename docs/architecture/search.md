@@ -262,8 +262,11 @@ does not establish a complete total.
 `doc_` file or heading is read from its indexed text, in bounded pages; memory's
 optional related `bodies` page separately from its own whole body. See
 [inspection and continuation](../usage.md#read-beyond-a-preview). Exact inspection
-does not replace a stale identity with similar content: `error.code: "stale_id"`
-asks you to obtain a current one. These reads do not award the lifecycle credit
+does not replace a stale identity with similar content. Each refused identity
+names what is known: `invalid_id` for text no read tool returns, `not_found` for
+a short id or prefix that matches nothing the reader can see, and `stale_id` for
+a full id that names nothing current. Either absence can mean an erased memory, a
+changed source or a wrong id. These reads do not award the lifecycle credit
 that a qualifying completed recall response can earn for owned memory.
 
 Finally, earlier states are read from retained history, not reconstructed.

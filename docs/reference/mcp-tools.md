@@ -97,7 +97,7 @@ retry or what to fix.
       "type": "string"
     },
     "memory_revision": {
-      "description": "The exact memory_revision from the memory you reviewed. A changed, removed or recreated instance refuses the write; inspect again before deciding. Never shorten or manufacture this token.",
+      "description": "The exact memory_revision of the memory you reviewed, as recall, browse or inspect returned it. A changed, removed or recreated instance refuses the write; after that refusal, inspect it again before deciding. Never shorten or manufacture this token.",
       "type": "string"
     },
     "model": {
@@ -846,8 +846,11 @@ return, archived ones apart; `memory_search` shows search updates still
 pending or failed; `models` names each model and its configured routes,
 not a fresh inference test. `citations` counts current body and note
 citations needing rechecking (`gone`, `changed` or probably `moved`), and
-`recheck` names the first ten memories holding them, worst first, for
-`inspect`, which gives each repair; `pending` is not yet judged. These are
+`recheck` gives the first five memories holding them, worst first, each
+with the repair its worst citation needs: the citation, the repair tool
+and its revision tokens, as recall's `support` shows them. A body
+citation needs no `inspect` first; editing a note's citations also
+needs the note's text, which inspect shows. `pending` is not yet judged. These are
 indexed support judgments, within this reader's visibility. `archive` lists, for each enabled
 workspace that has any, the archived documents and passages current
 recall leaves out; an empty list means none. A block that could not be
@@ -1157,7 +1160,8 @@ imported memory, `corp_` source passage), `content`, `source_path`,
 `origin_workspaces` lists known corroborating origins. A partial origin
 list gives its total and `origin_details` route. Origin does not limit applicability. A
 memory adds its local `recorded_at` (when saved or an import's text written,
-per `time_basis`); a replacement adds `first_recorded_at`.
+per `time_basis`); a replacement adds `first_recorded_at`. Its
+`memory_revision` goes straight into an edit.
 `shortened` with `original_chars` marks a passage cut to
 fit (inspect reads it whole); `below_relevance_threshold` a weak match.
 Where they apply: `corrected` and `correction` (exact decisions, reasons,
@@ -1567,7 +1571,7 @@ whether to retry or what to fix.
       "type": "string"
     },
     "memory_revision": {
-      "description": "The exact memory_revision from the memory you reviewed. A changed, removed or recreated instance refuses the write; inspect again before deciding. Never shorten or manufacture this token.",
+      "description": "The exact memory_revision of the memory you reviewed, as recall, browse or inspect returned it. A changed, removed or recreated instance refuses the write; after that refusal, inspect it again before deciding. Never shorten or manufacture this token.",
       "type": "string"
     },
     "model": {
@@ -1705,7 +1709,7 @@ say whether to retry or what to fix.
       "type": "string"
     },
     "memory_revision": {
-      "description": "The exact memory_revision from the memory you reviewed. A changed, removed or recreated instance refuses the write; inspect again before deciding. Never shorten or manufacture this token.",
+      "description": "The exact memory_revision of the memory you reviewed, as recall, browse or inspect returned it. A changed, removed or recreated instance refuses the write; after that refusal, inspect it again before deciding. Never shorten or manufacture this token.",
       "type": "string"
     },
     "model": {

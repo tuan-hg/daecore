@@ -55,11 +55,12 @@ class CitationBacklog(TypedDict):
 
 
 class FlaggedMemory(TypedDict):
-    """A memory with citations needing rechecking, under its worst state."""
+    """A memory with citations needing rechecking, under its worst state, with that citation's repair."""
 
     id: str
     status: Literal['gone', 'changed', 'moved']
     content: str
+    repair: CitationRepair
 
 
 def support_state(status: str | None, *, moved: bool = False) -> str:
@@ -148,11 +149,13 @@ def citation_support(observation, view, record_for, admit) -> CitationSupport | 
 
 
 def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
-                     flagged: list[FlaggedMemory] | None = None) -> CitationBacklog:
+                     flagged: list[FlaggedMemory] | None = None, observe=None) -> CitationBacklog:
     """Current visible bodies and notes, in bounded pages under held snapshots.
 
     ``flagged``, when given, receives each memory holding a citation that
-    needs rechecking, once, with the worst state among its citations.
+    needs rechecking, once, with the worst state among its citations and the
+    repair that citation needs. ``observe`` reads a memory and its edit token
+    in the same snapshot; a memory it withholds is counted but not flagged.
     """
     from daecore.memory.policy import canonical_selection_sql, record_is_consented
     from daecore.memory.records.schema import MemoryRecord
@@ -187,7 +190,7 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
             citations = record_citations(record)
             view.prefetch(entry for _, entry in citations if cites_document(entry))
             found = []
-            for _, entry in citations:
+            for owner, entry in citations:
                 state = citation_state(entry, view, record_for, lambda target: record_is_consented(target, consent))
                 if state == 'unavailable':
                     continue
@@ -195,10 +198,11 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
                 counts['checked'] += int(state != 'pending')
                 counts['needs_rechecking'] += int(state in SUPPORT_PRIORITY)
                 if state in SUPPORT_PRIORITY:
-                    found.append(state)
-            if flagged is not None and found:
-                worst = min(found, key=SUPPORT_PRIORITY.index)
-                flagged.append({'id': record.id, 'status': worst, 'content': record.content})
+                    found.append((state, owner, entry))
+            if flagged is not None and found and (observation := observe(record.id)) is not None:
+                worst, owner, entry = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
+                flagged.append({'id': record.id, 'status': worst, 'content': record.content,
+                                'repair': citation_repair(observation, owner, entry, worst, more=len(found) > 1)})
             after = str(reference)
     return counts
 
@@ -232,7 +236,7 @@ def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemo
         try:
             conn.execute('BEGIN')
             counts = citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
-                                      consent=consent, flagged=found)
+                                      consent=consent, flagged=found, observe=reader.observe_record)
         finally:
             try:
                 conn.rollback()

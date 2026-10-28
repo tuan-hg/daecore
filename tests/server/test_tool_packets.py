@@ -690,11 +690,13 @@ def test_inspection_packets_on_every_branch(harness):
     stale = _checked(harness['inspect'], harness['inspect'](id=mem_ref('phantom')),
                      tool='inspect')
     assert (stale['outcome'], stale['code'], stale['by']) == ('refused', 'stale_id', 'agent')
-    assert not {'inspection', 'requested_id'} & stale.keys() and stale['action'] == 'run recall again for a current id'
+    assert not {'inspection', 'requested_id'} & stale.keys() and stale['action'] == (
+        'nothing current has this id: the memory may have been erased, its source changed, or the id is '
+        'wrong; run recall again for a current id')
 
     invalid = _checked(harness['inspect'], harness['inspect'](id=''), tool='inspect')
     assert invalid['outcome'] == 'refused' and invalid['code'] == 'invalid_id'
-    assert invalid['action'] == 'use an exact id returned by recall' and 'requested_id' not in invalid
+    assert invalid['action'] == 'use an id exactly as a read tool returned it' and 'requested_id' not in invalid
 
     eventless = _checked(harness['inspect'], harness['inspect'](id=record.id, cursor='not-a-cursor'),
                          tool='inspect')

@@ -178,7 +178,8 @@ def recall(
     `origin_workspaces` lists known corroborating origins. A partial origin
     list gives its total and `origin_details` route. Origin does not limit applicability. A
     memory adds its local `recorded_at` (when saved or an import's text written,
-    per `time_basis`); a replacement adds `first_recorded_at`.
+    per `time_basis`); a replacement adds `first_recorded_at`. Its
+    `memory_revision` goes straight into an edit.
     `shortened` with `original_chars` marks a passage cut to
     fit (inspect reads it whole); `below_relevance_threshold` a weak match.
     Where they apply: `corrected` and `correction` (exact decisions, reasons,

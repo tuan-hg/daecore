@@ -134,8 +134,9 @@ Model = Annotated[str | None, Field(description=(
 ), json_schema_extra=KEEP_NULL)]
 
 MemoryRevision = Annotated[str, Field(description=(
-    'The exact memory_revision from the memory you reviewed. A changed, removed or recreated instance '
-    'refuses the write; inspect again before deciding. Never shorten or manufacture this token.'
+    'The exact memory_revision of the memory you reviewed, as recall, browse or inspect returned it. A '
+    'changed, removed or recreated instance refuses the write; after that refusal, inspect it again before '
+    'deciding. Never shorten or manufacture this token.'
 ))]
 ReplacementRevision = Annotated[str | None, Field(description=(
     'When new_content matches an existing memory, its reviewed memory_revision is required too. '

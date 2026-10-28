@@ -20,7 +20,7 @@ from functools import lru_cache
 from typing import Any, Literal, NotRequired, TypedDict, get_type_hints
 
 from daecore.documents.excerpts import bounded_prefix
-from daecore.memory.citation_upkeep import CitationBacklog
+from daecore.memory.citation_upkeep import CitationBacklog, CitationRepair
 from daecore.memory.read_facts import MemoryReadFacts
 from daecore.retrieval.presentation import (
     OPTIONAL_METADATA,
@@ -987,14 +987,10 @@ class ArchiveCounts(TypedDict):
     passages: int
 
 
-class CitationRecheck(TypedDict):
-    # A memory holding a citation to recheck, under its worst one; inspect gives the repair.
-    id: str
-    status: Literal['gone', 'changed', 'moved']
-
-
 class HealthCitations(CitationBacklog):
-    recheck: NotRequired[list[CitationRecheck]]
+    # Each a memory holding a citation to recheck, as the repair of its worst one,
+    # in the shape recall's `support` gives it.
+    recheck: NotRequired[list[CitationRepair]]
     # How many more memories to recheck than `recheck` names.
     recheck_more: NotRequired[int]
 

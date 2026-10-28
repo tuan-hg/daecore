@@ -106,7 +106,7 @@ def test_inspect_returns_a_bounded_invalid_id_result(monkeypatch) -> None:
 
     payload = shown_packet(result)
     assert payload['code'] == 'invalid_id'
-    assert payload['action'] == 'use an exact id returned by recall'
+    assert payload['action'] == 'use an id exactly as a read tool returned it'
     # A failure never echoes what was asked.
     assert 'requested_id' not in payload
     assert result.is_error is True
@@ -176,7 +176,7 @@ def test_workspace_access_applies_to_both_id_forms_and_recovers(served, access):
     for value in forms:
         packet = inspect(value)
         assert packet['ok'] is False and content not in repr(packet)
-        assert packet['code'] == ('inspection_unavailable' if access == 'unreadable' else 'stale_id')
+        assert packet['code'] == ('inspection_unavailable' if access == 'unreadable' else 'not_found')
         assert bool(packet.get('retryable')) is (access == 'unreadable')
     for value in (memory.id, abbreviate(memory.id)):
         packet = inspect(value)

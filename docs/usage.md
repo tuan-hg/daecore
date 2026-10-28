@@ -111,8 +111,10 @@ and cannot undo it; an unavailable summary is reported separately.
 
 `health` and `daecore memory health` count visible current citations whose
 support is changed, gone or probably moved. Pending evaluation is separate.
-`health` names the first ten memories holding them, worst first, for `inspect`
-to give each repair; `daecore memory health -v` lists every one. These counts
+`health` gives the first five memories holding them, worst first, each with the
+repair its worst citation needs: the citation, the repair tool and its revision
+tokens; a note's citation also needs the note's text, which `inspect` shows.
+`daecore memory health -v` lists every one. These counts
 describe indexed support, not verified truth. While a forget is due but not
 yet applied, both leave citations out rather than read memory it will erase.
 
