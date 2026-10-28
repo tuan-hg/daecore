@@ -15,7 +15,7 @@ import time
 import pytest
 
 from daecore.daemon import process_control
-from daecore.relay_support import startup
+from daecore.relay_support import spawn_tracking, startup
 from tests._helpers.processes import kill_process_tree
 from tests.relay._support import RELAY_FILE, load_relay
 
@@ -297,7 +297,7 @@ def test_a_refused_settlement_is_never_retried_as_contention(monkeypatch):
             attempts.append(elected)
         return False
 
-    monkeypatch.setattr(startup, 'settle_pending_spawn', refuse)
+    monkeypatch.setattr(spawn_tracking, 'settle_pending_spawn', refuse)
     with process_control.spawn_lock(timeout_sec=1.0) as held:
         assert held is False
     assert attempts == [False]
@@ -355,7 +355,7 @@ def test_a_record_fault_or_failed_settlement_releases_the_lock(monkeypatch, caps
         raise RuntimeError('settlement failed')
 
     with monkeypatch.context() as patched:
-        patched.setattr(startup, 'settle_pending_spawn', broken)
+        patched.setattr(spawn_tracking, 'settle_pending_spawn', broken)
         with pytest.raises(RuntimeError, match='settlement failed'), process_control.spawn_lock(timeout_sec=1.0):
             pass
     with relay.daemon_spawn_election(relay.daecore_home()) as elected:

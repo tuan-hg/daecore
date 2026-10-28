@@ -31,7 +31,7 @@ from typing import Literal, NamedTuple
 
 from daecore import envconf, exception_text
 from daecore.paths import home, paths_equal
-from daecore.relay_support import identity, protocol, startup
+from daecore.relay_support import identity, protocol, spawn_tracking, startup, startup_files
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.environment import child_environment
 
@@ -1003,7 +1003,7 @@ def spawn_detached(
 
         spawn_env[INSTALL_TRANSACTION_ENV_VAR] = install_transaction_id
 
-    boot_log = startup.open_daemon_boot_log(cmd, home())
+    boot_log = startup_files.open_daemon_boot_log(cmd, home())
     accepted, process = startup.spawn_daemon_process(
         cmd,
         env=spawn_env,
@@ -1073,7 +1073,7 @@ def wait_for_daemon(
     deadline = time.monotonic() + timeout_sec
     tcp_seen = False
     while time.monotonic() < deadline:
-        disposition = startup.spawn_wait_disposition(spawned_process)
+        disposition = spawn_tracking.spawn_wait_disposition(spawned_process)
         if disposition == 'stop':
             return False
         if not tcp_seen and identity.tcp_alive(host, port, timeout=1.0):
@@ -1122,7 +1122,7 @@ def spawn_lock(timeout_sec: float = 5.0) -> Iterator[bool]:
                 )
                 break
             else:
-                yield startup.settle_pending_spawn(home())
+                yield spawn_tracking.settle_pending_spawn(home())
                 return
         if last_permission_error is not None:
             stderr_note(
@@ -1192,14 +1192,14 @@ def wait_for_peer_daemon(
             return False
         time.sleep(min(.25, max(0.0, deadline - time.monotonic())))
         remaining = max(0.0, deadline - time.monotonic())
-    pending = startup.pending_spawn_message(home())
+    pending = spawn_tracking.pending_spawn_message(home())
     if pending:
         stderr_note(pending, bounded=True)
         return False
     stderr_note(
         f'daecore: another Daecore start failed or timed out — '
         f'Daecore did not become ready at {host}:{port} within {timeout:g}s; '
-        f'check {startup.boot_log_path(home())}', bounded=True,
+        f'check {startup_files.boot_log_path(home())}', bounded=True,
     )
     return False
 
@@ -1314,7 +1314,7 @@ def spawn_and_wait(
                     return False
                 if _is_spawn_process_monitor(spawn_refusal):
                     spawned_process = spawn_refusal
-                    cleanup.callback(startup.finish_spawn_attempt, spawned_process)
+                    cleanup.callback(spawn_tracking.finish_spawn_attempt, spawned_process)
                 elif spawn_refusal is not None:
                     if is_peer_startup(spawn_refusal):
                         return wait_for_peer_daemon(
@@ -1342,10 +1342,10 @@ def spawn_and_wait(
                 # startup publication. A second probe can transiently fail after
                 # that success, outside the wait's retry and deadline handling.
                 return True
-            if startup.spawn_wait_disposition(spawned_process) != 'wait':
+            if spawn_tracking.spawn_wait_disposition(spawned_process) != 'wait':
                 stderr_note(
                     'daecore: Daecore refused or exited during startup; check '
-                    f'{startup.boot_log_path(home())} for the startup result.',
+                    f'{startup_files.boot_log_path(home())} for the startup result.',
                     bounded=True,
                 )
                 return False

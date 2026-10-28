@@ -91,7 +91,7 @@ class ServeKeyMaterialTests:
         import daecore.daemon.serve as daemon_serve
         import daecore.daemon.services as daemon_services
         import daecore.security.key_material as key_material
-        from daecore.relay_support import startup
+        from daecore.relay_support import spawn_tracking
         from daecore.relay_support.environment import handoff_value
         from daecore.security import lock_state
         from daecore.security.key_material import KeyMaterialUnavailableError
@@ -116,9 +116,9 @@ class ServeKeyMaterialTests:
         lease = mock.MagicMock()
         missing = KeyMaterialUnavailableError('test key unavailable')
         env = {}
-        attempt = startup.DaemonSpawnAttempt(env)
-        register_current_receiver(startup, monkeypatch, env)
-        monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, env[startup.SPAWN_OUTCOME_ENV])
+        attempt = spawn_tracking.DaemonSpawnAttempt(env)
+        register_current_receiver(spawn_tracking, monkeypatch, env)
+        monkeypatch.setenv(spawn_tracking.SPAWN_OUTCOME_ENV, env[spawn_tracking.SPAWN_OUTCOME_ENV])
         capture_handoffs(monkeypatch)
         real_thread = threading.Thread
         thread = mock.MagicMock()
@@ -144,11 +144,11 @@ class ServeKeyMaterialTests:
                 writer()
                 # A child started after publication inherits no startup
                 # channel, and returning from serving must not publish failed.
-                assert startup.SPAWN_OUTCOME_ENV not in os.environ.copy()
-                assert handoff_value(startup.SPAWN_OUTCOME_ENV) is None
+                assert spawn_tracking.SPAWN_OUTCOME_ENV not in os.environ.copy()
+                assert handoff_value(spawn_tracking.SPAWN_OUTCOME_ENV) is None
             else:
-                assert startup.SPAWN_OUTCOME_ENV not in os.environ
-                assert handoff_value(startup.SPAWN_OUTCOME_ENV) == str(attempt.path)
+                assert spawn_tracking.SPAWN_OUTCOME_ENV not in os.environ
+                assert handoff_value(spawn_tracking.SPAWN_OUTCOME_ENV) == str(attempt.path)
 
         from daecore.inference.memory_budget import gpu_reserve_mb, pin_gpu_reserve_mb
 
@@ -193,7 +193,7 @@ class ServeKeyMaterialTests:
             ), mock.patch(
                 'daecore.server.transport.run_http', side_effect=run_service,
             ) as run_http:
-                rc = startup.report_spawn_failure(daemon_serve._serve_with_lifecycle_lease)(
+                rc = spawn_tracking.report_spawn_failure(daemon_serve._serve_with_lifecycle_lease)(
                     host=args.host, port=args.port, pidfile=args.pidfile,
                     allow_remote=args.allow_remote, startup_lease=lease,
                 )

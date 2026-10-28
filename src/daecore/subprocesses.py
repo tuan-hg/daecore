@@ -21,7 +21,7 @@ _FAILURE_LOG = re.compile(r'failure-([0-9]{20})(?:-[a-z0-9_]{8})?\.log\Z')
 
 def executable_path(name: str) -> str:
     """Resolve a helper from explicit absolute PATH entries, never cwd."""
-    from daecore.relay_support.startup import find_executable
+    from daecore.relay_support.spawn_broker import find_executable
 
     executable = find_executable(name)
     if executable is None:

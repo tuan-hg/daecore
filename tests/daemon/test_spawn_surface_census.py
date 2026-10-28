@@ -100,7 +100,7 @@ def test_process_spawn_site_census_is_exact() -> None:
     # runtime through child startup and exit.
     assert _qualified_popen_sites() == {'src/daecore/runtime_use.py::runtime_popen'}
     assert _qualified_named_call_sites('runtime_popen') == {
-        f'{RELAY_STARTUP}::tracked_daemon_popen',
+        'src/daecore/relay_support/spawn_tracking.py::tracked_daemon_popen',
         # Synchronous native probes retain admission until confirmed child
         # exit; tests/inference/test_probe_process.py covers their OS lifetime.
         'src/daecore/inference/probe.py::run_python_probe',
@@ -141,7 +141,7 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     }
     assert _qualified_named_call_sites('tracked_daemon_popen') == {
         'src/daecore/daemon/spawn_guard.py::hand_off_serve_to_current',
-        f'{RELAY_STARTUP}::_run_daemon_spawn_broker',
+        'src/daecore/relay_support/spawn_broker.py::_run_daemon_spawn_broker',
         f'{RELAY_STARTUP}::spawn_daemon_process',
     }
     # Relocation restarts through the shared selected-runtime owner, which

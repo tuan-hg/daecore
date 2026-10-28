@@ -113,13 +113,13 @@ def running_relay_source() -> Path:
     """The relay module of the ``daecore`` package this process imported.
 
     Located beside the imported package by the rule the Windows broker launches
-    (``relay_support.startup.relay_artifact_path``), so every installation
+    (``relay_support.spawn_broker.relay_artifact_path``), so every installation
     layout the interpreter can import from is covered without a layout rule.
     Raises when the package carries no relay module.
     """
-    from daecore.relay_support import startup
+    from daecore.relay_support import spawn_broker
 
-    source = startup.relay_artifact_path()
+    source = spawn_broker.relay_artifact_path()
     if not file_probe.path_is_file(source):
         raise RuntimeCustodyError(
             f'the running daecore package at {source.parent} has no relay module'
@@ -460,7 +460,7 @@ def seed_launcher_from_path(launcher: Path) -> Path | None:
 
 def launcher_conflict_hint() -> str | None:
     """Explain a PATH conflict during an explicit installer handover."""
-    from daecore.relay_support.startup import find_executable
+    from daecore.relay_support.spawn_broker import find_executable
 
     seed = recorded_seed_venv()
     command = find_executable('daecore')

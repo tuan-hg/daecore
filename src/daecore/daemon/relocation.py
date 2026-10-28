@@ -219,7 +219,7 @@ def plan_relocate_home(source: Path, target: Path) -> RelocatePlan:
         return _work_refusal(source, target, exc)
     try:
         from daecore.lifecycle_gate import lifecycle_state_dir
-        from daecore.relay_support.startup import validate_external_control_dir
+        from daecore.relay_support.startup_files import validate_external_control_dir
 
         validate_external_control_dir(lifecycle_state_dir(), (source, target))
         from daecore.daemon.relocation_capacity import assess_relocation_capacity

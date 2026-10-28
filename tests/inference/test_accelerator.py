@@ -245,7 +245,7 @@ def test_windows_hardware_probe_does_not_allocate_a_console(monkeypatch):
     monkeypatch.setattr(hardware.sys, "platform", "win32")
     monkeypatch.setattr(subprocesses.sys, "platform", "win32")
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
-    monkeypatch.setattr('daecore.relay_support.startup.find_executable', lambda name: "powershell.exe" if name in {"powershell", "pwsh"} else None)
+    monkeypatch.setattr('daecore.relay_support.spawn_broker.find_executable', lambda name: "powershell.exe" if name in {"powershell", "pwsh"} else None)
 
     def _run(*args, **kwargs):
         calls.append((args, kwargs))
@@ -309,7 +309,7 @@ def _linux_drm(tmp_path, monkeypatch, *adapters):
                 (folder / name).write_text(value + '\n', encoding='ascii')
         nodes.append(folder)
     monkeypatch.setattr(hardware.sys, 'platform', 'linux')
-    monkeypatch.setattr('daecore.relay_support.startup.find_executable', lambda _name: None)
+    monkeypatch.setattr('daecore.relay_support.spawn_broker.find_executable', lambda _name: None)
     original = Path.glob
     def glob(path, pattern):
         if str(path).replace('\\', '/') == '/sys/class/drm':

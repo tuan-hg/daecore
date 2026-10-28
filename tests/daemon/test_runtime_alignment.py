@@ -16,7 +16,7 @@ import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes
 from daecore.daemon import identity, process_control, spawn_guard, uninstall_transaction
 from daecore.relay_support import identity as relay_identity
-from daecore.relay_support import startup
+from daecore.relay_support import spawn_tracking, startup
 from tests._helpers.daemon_tls import fixture_certificate
 from tests._helpers.runtime_targets import make_runtime_target
 from tests.relay._spawn import capture_spawn_commands
@@ -55,14 +55,14 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
     monkeypatch.setattr(daemon_serve, '_serve_with_lifecycle_lease', lambda *_a, **_kw: started.append(selected) or 0)
     monkeypatch.setattr(startup, '_windows_process_in_job', lambda: False)
 
-    dispatch = startup.tracked_daemon_popen
+    dispatch = spawn_tracking.tracked_daemon_popen
 
     def enter_selected_serve(command, **kwargs):
         assert Path(command[0]).parent.parent == selected
         assert command[1:] == ['-I', '-m', 'daecore.cli', 'serve']
         process = dispatch(command, **kwargs)
         with monkeypatch.context() as child:
-            child.setenv(startup.SPAWN_OUTCOME_ENV, kwargs['env'][startup.SPAWN_OUTCOME_ENV])
+            child.setenv(spawn_tracking.SPAWN_OUTCOME_ENV, kwargs['env'][spawn_tracking.SPAWN_OUTCOME_ENV])
             from tests._helpers.handoffs import capture_handoffs
 
             capture_handoffs(child)
@@ -70,7 +70,7 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
         return process
 
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: None))
-    monkeypatch.setattr(startup, 'tracked_daemon_popen', enter_selected_serve)
+    monkeypatch.setattr(spawn_tracking, 'tracked_daemon_popen', enter_selected_serve)
     commands = capture_spawn_commands()
     assert len(commands) == 1
     assert commands[0][-5:] == ['serve', '--host', '127.0.0.1', '--port', '1']

@@ -62,13 +62,13 @@ def test_uv_launchers_resolve_without_default_directory_layout(tmp_path):
 
 
 def test_explicit_new_launcher_warns_about_the_old_path_entry(tmp_path, monkeypatch):
-    from daecore.relay_support import startup
+    from daecore.relay_support import spawn_broker
 
     seed = tmp_path / 'uv'
     seed.mkdir()
     uv_receipt(seed)
     monkeypatch.setattr(sys, 'executable', str(seed / 'Scripts' / 'python.exe'))
-    monkeypatch.setattr(startup, 'find_executable', lambda _name: str(tmp_path / 'old-pipx.exe'))
+    monkeypatch.setattr(spawn_broker, 'find_executable', lambda _name: str(tmp_path / 'old-pipx.exe'))
     hint = runtime.launcher_conflict_hint()
     assert 'old-pipx.exe' in hint and 'Keep the Daecore home' in hint
     assert runtime.uninstall_hint().startswith('Run `uv tool uninstall daecore`')

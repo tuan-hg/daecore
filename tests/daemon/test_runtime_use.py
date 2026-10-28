@@ -241,7 +241,7 @@ def test_uppercase_interpreter_path_still_acquires_its_startup_pin(managed_runti
 def test_runtime_is_pinned_before_base_or_venv_python_bootstraps(managed_runtime, monkeypatch, caller):
     from daecore.daemon import process_control
     from daecore.inference import probe
-    from daecore.relay_support import identity, startup
+    from daecore.relay_support import identity, spawn_tracking
 
     root = managed_runtime
     executable = str(runtime_executable(root, 'python'))
@@ -266,7 +266,7 @@ def test_runtime_is_pinned_before_base_or_venv_python_bootstraps(managed_runtime
         assert Path(selected.python).parent != root / 'Scripts'
         env = {**os.environ, '__PYVENV_LAUNCHER__': selected.pyvenv_launcher}
         env.pop('DAECORE_SPAWN_OUTCOME', None)
-        prove(startup.tracked_daemon_popen([selected.python, '-I', '-m', 'daecore.cli', 'serve'],
+        prove(spawn_tracking.tracked_daemon_popen([selected.python, '-I', '-m', 'daecore.cli', 'serve'],
                                           env=env, creationflags=suspended))
     else:
         launch = runtime_use.runtime_popen
@@ -319,7 +319,7 @@ def test_relocated_runtime_starts_with_an_independent_process_gate(tmp_path, mon
 @pytest.mark.skipif(os.name != 'nt', reason='Windows broker environment and suspended creation')
 @pytest.mark.parametrize('different_child_environment', [False, True])
 def test_broker_child_and_collector_share_the_enrolled_gate(managed_runtime, tmp_path, monkeypatch, different_child_environment):
-    from daecore.relay_support import identity, startup
+    from daecore.relay_support import identity, spawn_tracking
 
     root = managed_runtime
     pool = Path(runtime_use.runtime_use_record(root)['control'])
@@ -332,7 +332,7 @@ def test_broker_child_and_collector_share_the_enrolled_gate(managed_runtime, tmp
     base = identity.venv_base_python(root)
     assert base is not None
     command = [str(base), '-I', '-c', 'import sys; print(sys._daecore_runtime_pin.gate.parent)']
-    child = startup.tracked_daemon_popen(command, env=child_env,
+    child = spawn_tracking.tracked_daemon_popen(command, env=child_env,
                                         creationflags=subprocess.CREATE_NO_WINDOW | 4)
     try:
         assert child.poll() is None
@@ -343,7 +343,7 @@ def test_broker_child_and_collector_share_the_enrolled_gate(managed_runtime, tmp
         child.kill()
         child.wait(timeout=15)
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'broker-environment'))
-    child = startup.tracked_daemon_popen(command, env=child_env, stdout=subprocess.PIPE,
+    child = spawn_tracking.tracked_daemon_popen(command, env=child_env, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True)
     stdout, stderr = child.communicate(timeout=15)
     assert child.returncode == 0, stderr

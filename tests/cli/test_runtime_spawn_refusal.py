@@ -11,7 +11,7 @@ from daecore import exit_codes
 from daecore.cli.commands import restart as restart_commands
 from daecore.cli.commands.lifecycle import cmd_enable
 from daecore.daemon import process_control, spawn_guard
-from daecore.relay_support import identity, startup
+from daecore.relay_support import identity, spawn_tracking, startup
 from daecore.scripts import mcp_launcher
 
 
@@ -59,7 +59,7 @@ def test_broken_managed_installation_is_a_controlled_startup_failure(tmp_path, m
 def test_pending_start_is_reported_once_with_its_remaining_wait(tmp_path, monkeypatch, capsys, caller):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(startup.time, 'time', lambda: 1800000000.0)
-    attempt = startup.DaemonSpawnAttempt({})
+    attempt = spawn_tracking.DaemonSpawnAttempt({})
     attempt.reserve()
     state = attempt.state_path.read_bytes()
     attempt.state_path.unlink()

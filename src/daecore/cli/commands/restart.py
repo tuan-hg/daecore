@@ -55,7 +55,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         is_peer_startup,
         render_daemon_spawn_refusal,
     )
-    from daecore.relay_support import identity, startup
+    from daecore.relay_support import identity, spawn_tracking
 
     url, host, port, explicit_url = control.resolve_endpoint()
     refusal = daemon_spawn_refusal()
@@ -246,7 +246,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
         if not ready:
             from daecore.paths import home
 
-            if startup.pending_spawn_message(home()):
+            if spawn_tracking.pending_spawn_message(home()):
                 # The coordinator already named the earlier start and its
                 # remaining wait. Preserve that cause instead of replacing it.
                 step.stop('fail', detail='an earlier start is still in progress')

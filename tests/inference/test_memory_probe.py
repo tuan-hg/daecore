@@ -15,7 +15,7 @@ import pytest
 
 from daecore.inference import hardware
 from daecore.inference.hardware import MemorySnapshot
-from daecore.relay_support import startup
+from daecore.relay_support import spawn_broker
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +25,7 @@ def isolated_probes(monkeypatch):
     monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(
         virtual_memory=lambda: _raise(RuntimeError("unavailable")),
     ))
-    monkeypatch.setattr(startup, "find_executable", lambda _name: None)
+    monkeypatch.setattr(spawn_broker, "find_executable", lambda _name: None)
     monkeypatch.setattr(hardware.subprocess, "run", lambda *_a, **_k: pytest.fail("unconfigured shell"))
     with monkeypatch.context() as patch:
         patch.setenv("DAECORE_RESIDENCY_PROBE", "off")
@@ -39,7 +39,7 @@ def isolated_probes(monkeypatch):
 def _shell_probes(monkeypatch, *, smi=None, registry=None):
     monkeypatch.setattr(hardware, "sys", types.SimpleNamespace(platform="win32"))
     executables = {"nvidia-smi": smi, "powershell": registry}
-    monkeypatch.setattr(startup, "find_executable", lambda name: name if executables.get(name) else None)
+    monkeypatch.setattr(spawn_broker, "find_executable", lambda name: name if executables.get(name) else None)
     calls = []
 
     def run(args, **_kwargs):
@@ -226,7 +226,7 @@ def test_probe_never_raises_when_a_rung_raises_outright(monkeypatch):
 def test_nvidia_smi_parses_total_and_free(monkeypatch):
     """Behavior: the two-field CSV 'total, free' line parses to (total, free) MiB.
     Mutation killed: parsing only the first column, or swapping the fields."""
-    monkeypatch.setattr(startup, "find_executable", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
+    monkeypatch.setattr(spawn_broker, "find_executable", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
     monkeypatch.setattr(
         hardware.subprocess, "run",
         lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="8192, 6144\n"),
@@ -239,7 +239,7 @@ def test_nvidia_smi_parses_total_and_free(monkeypatch):
 def test_nvidia_smi_nonzero_exit_is_none(monkeypatch):
     """Behavior: a nonzero nvidia-smi exit yields None (fall-through). Mutation
     killed: trusting stdout regardless of returncode."""
-    monkeypatch.setattr(startup, "find_executable", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
+    monkeypatch.setattr(spawn_broker, "find_executable", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
     monkeypatch.setattr(
         hardware.subprocess, "run",
         lambda *a, **k: types.SimpleNamespace(returncode=9, stdout="8192, 6144"),
@@ -251,7 +251,7 @@ def test_nvidia_smi_nonzero_exit_is_none(monkeypatch):
 def test_nvidia_smi_absent_is_none(monkeypatch):
     """Behavior: no nvidia-smi on PATH -> None without shelling out. Mutation
     killed: attempting subprocess.run on a None executable."""
-    monkeypatch.setattr(startup, "find_executable", lambda name: None)
+    monkeypatch.setattr(spawn_broker, "find_executable", lambda name: None)
     snapshot = hardware.probe_memory_snapshot(refresh=True)
     assert snapshot.vram_source == "none" and snapshot.vram_total_mb is None
 
@@ -259,7 +259,7 @@ def test_nvidia_smi_absent_is_none(monkeypatch):
 def test_nvidia_smi_subprocess_error_is_none(monkeypatch):
     """Behavior: a subprocess failure (timeout/OSError) is swallowed to None.
     Mutation killed: narrowing the except would let the error escape."""
-    monkeypatch.setattr(startup, "find_executable", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
+    monkeypatch.setattr(spawn_broker, "find_executable", lambda name: "nvidia-smi" if name == "nvidia-smi" else None)
     monkeypatch.setattr(
         hardware.subprocess, "run", lambda *a, **k: _raise(OSError("boom")),
     )
@@ -314,7 +314,7 @@ def test_off_hook_forces_disabled_without_probing(monkeypatch):
         raise AssertionError("rung ran while residency probe was disabled")
 
     events = _install_fake_pynvml(monkeypatch, init=forbidden)
-    monkeypatch.setattr(startup, "find_executable", forbidden)
+    monkeypatch.setattr(spawn_broker, "find_executable", forbidden)
     monkeypatch.setitem(sys.modules, "psutil", types.SimpleNamespace(virtual_memory=forbidden))
     monkeypatch.setenv("DAECORE_RESIDENCY_PROBE", "off")
 

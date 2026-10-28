@@ -99,6 +99,7 @@ from daecore.relay_support import (
     http_transport,
     identity,
     protocol,
+    spawn_broker,
     startup,
 )
 
@@ -1580,6 +1581,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == startup._SPAWN_REQUEST_ARG:
-        raise SystemExit(startup._run_daemon_spawn_broker(Path(sys.argv[2])))
+    if len(sys.argv) == 3 and sys.argv[1] == spawn_broker._SPAWN_REQUEST_ARG:
+        raise SystemExit(spawn_broker._run_daemon_spawn_broker(Path(sys.argv[2])))
     main()

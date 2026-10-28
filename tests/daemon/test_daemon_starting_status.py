@@ -8,7 +8,7 @@ import pytest
 
 from daecore import lifecycle_gate
 from daecore.daemon.status import build_snapshot
-from daecore.relay_support import identity, startup
+from daecore.relay_support import identity, spawn_tracking, startup_files
 
 
 @pytest.fixture
@@ -51,7 +51,7 @@ def test_unverified_lease_metadata_cannot_report_starting(home, monkeypatch):
 
 @pytest.mark.parametrize('observed', ['same', 'reused', 'unobservable', 'gone'])
 def test_pending_start_requires_a_live_process_incarnation_and_never_adopts_it(home, monkeypatch, observed):
-    attempt = startup.DaemonSpawnAttempt({})
+    attempt = spawn_tracking.DaemonSpawnAttempt({})
     attempt.reserve()
     paths = [attempt.path, attempt.state_path, attempt.pending_path]
     before = {path: path.read_bytes() for path in paths}
@@ -72,7 +72,7 @@ def test_pending_start_requires_a_live_process_incarnation_and_never_adopts_it(h
 
 @pytest.mark.parametrize('damaged', [False, True])
 def test_stale_or_damaged_pending_bytes_cannot_invent_a_start(home, damaged):
-    path = startup.lifecycle_control_dir(home) / 'spawn-pending.json'
+    path = startup_files.lifecycle_control_dir(home) / 'spawn-pending.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = '{broken' if damaged else json.dumps({
         'attempt': 'a' * 32, 'owner': {'pid': os.getpid(), 'start': 'stale-incarnation'},
@@ -86,7 +86,7 @@ def test_stale_or_damaged_pending_bytes_cannot_invent_a_start(home, damaged):
 
 
 def test_a_live_pending_child_is_observed_after_its_spawner_exits(home):
-    attempt = startup.DaemonSpawnAttempt({})
+    attempt = spawn_tracking.DaemonSpawnAttempt({})
     attempt.reserve()
     pending_bytes, state_bytes = attempt.pending_path.read_bytes(), attempt.state_path.read_bytes()
     try:
@@ -109,7 +109,7 @@ def test_a_live_pending_child_is_observed_after_its_spawner_exits(home):
 
 @pytest.mark.parametrize('terminal', ['settled', 'cancelled'])
 def test_a_finished_attempt_is_not_starting_even_while_its_owner_lives(home, terminal):
-    attempt = startup.DaemonSpawnAttempt({})
+    attempt = spawn_tracking.DaemonSpawnAttempt({})
     attempt.reserve()
     try:
         state = json.loads(attempt.state_path.read_bytes())

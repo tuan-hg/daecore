@@ -64,7 +64,7 @@ def test_spawn_refusal_without_stderr_never_writes_to_stdout(monkeypatch, capsys
                                   'launcher-peer-timeout', 'launcher-spawn-refusal', 'stdio'])
 def test_lifecycle_refusal_finishes_with_a_full_stderr_pipe(tmp_path, monkeypatch, entry):
     from daecore.daemon import automatic_recovery, process_control, spawn_guard
-    from daecore.relay_support import identity, startup
+    from daecore.relay_support import identity, spawn_tracking, startup
     from daecore.server import transport
     from tests.scripts.mcp_launcher._support import load_launcher
 
@@ -87,7 +87,7 @@ def test_lifecycle_refusal_finishes_with_a_full_stderr_pipe(tmp_path, monkeypatc
             monkeypatch.setattr(process_control, 'spawn_lock',
                                 lambda **_kw: nullcontext(entry == 'launcher-spawn-refusal'))
             monkeypatch.setattr(process_control, 'peer_spawn_wait_timeout', lambda: 0)
-            monkeypatch.setattr(startup, 'pending_spawn_message', lambda *_a: None)
+            monkeypatch.setattr(spawn_tracking, 'pending_spawn_message', lambda *_a: None)
 
             def cannot_spawn(*_args, **_kwargs):
                 raise identity.DaemonRuntimeError('runtime is not available')

@@ -12,7 +12,7 @@ from daecore.daemon import services
 from daecore.daemon.identity import runtime_fingerprint
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.protocol import maintenance_refusal
-from daecore.relay_support.startup import (
+from daecore.relay_support.spawn_tracking import (
     publish_spawn_outcome,
     relinquish_spawn_outcome,
     report_spawn_failure,
@@ -229,7 +229,7 @@ def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote
         publish_spawn_outcome('failed')
         return exit_codes.FAILED
     if divergence is not None:
-        from daecore.relay_support.startup import serve_handoff_received
+        from daecore.relay_support.spawn_tracking import serve_handoff_received
 
         already_handed_off = serve_handoff_received()
         handed_off = False

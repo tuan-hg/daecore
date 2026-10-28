@@ -50,7 +50,7 @@ class MemorySnapshot:
 
 
 def _nvidia_smi_gpu() -> str | None:
-    from daecore.relay_support.startup import find_executable
+    from daecore.relay_support.spawn_broker import find_executable
 
     exe = find_executable("nvidia-smi")
     if not exe:
@@ -75,7 +75,7 @@ def _nvidia_smi_gpu() -> str | None:
 
 
 def _windows_video_controller() -> str | None:
-    from daecore.relay_support.startup import find_executable
+    from daecore.relay_support.spawn_broker import find_executable
 
     if sys.platform != "win32":
         return None
@@ -150,7 +150,7 @@ def _windows_registry_vram_gb() -> float | None:
     (a uint32 that wraps). Takes the max across adapters so a discrete GPU wins
     over an iGPU. Any failure (no key, no PowerShell) returns None.
     """
-    from daecore.relay_support.startup import find_executable
+    from daecore.relay_support.spawn_broker import find_executable
 
     if sys.platform != "win32":
         return None
@@ -220,7 +220,7 @@ def _nvidia_smi_vram_mb() -> tuple[float, float] | None:
     Queries both fields in one shot; nvidia-smi emits ``"<total>, <free>"`` per
     line under ``--format=csv,noheader,nounits`` (values in MiB).
     """
-    from daecore.relay_support.startup import find_executable
+    from daecore.relay_support.spawn_broker import find_executable
 
     exe = find_executable("nvidia-smi")
     if not exe:

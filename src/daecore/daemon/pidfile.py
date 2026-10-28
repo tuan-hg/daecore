@@ -53,7 +53,7 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore._atomic_file import atomic_write_bytes
-from daecore.relay_support import identity, protocol, startup
+from daecore.relay_support import identity, protocol, spawn_process
 from daecore.relay_support.protocol import PIDFILE_KNOWN_STATES as _KNOWN_STATES
 from daecore.relay_support.protocol import PIDFILE_SCHEMA
 from daecore.relay_support.protocol import PIDFILE_STATE_DRAINING as STATE_DRAINING
@@ -63,7 +63,7 @@ from daecore.relay_support.protocol import (
 )
 
 _PIDFILE_WRITE_LOCK = threading.RLock()
-_PIDFILE_WRITE_RETRY_DELAYS = startup.PIDFILE_WRITE_RETRY_DELAYS
+_PIDFILE_WRITE_RETRY_DELAYS = spawn_process.PIDFILE_WRITE_RETRY_DELAYS
 
 
 def _publish_payload(path: Path, payload: bytes, *, readers=()) -> None:
@@ -174,7 +174,7 @@ def write_pidfile(path: Path, record: dict, *, readers=()) -> None:
     with _PIDFILE_WRITE_LOCK:
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = json.dumps(record, indent=2).encode('utf-8')
-        with startup.pidfile_publication_lock(path):
+        with spawn_process.pidfile_publication_lock(path):
             _publish_payload(path, payload, readers=readers)
 
 
@@ -188,7 +188,7 @@ def remove_pidfile(path: Path, *, expected_pid: int) -> bool:
     was unreadable or now belongs to another process and was left untouched.
     """
     with _PIDFILE_WRITE_LOCK:
-        with startup.pidfile_publication_lock(path):
+        with spawn_process.pidfile_publication_lock(path):
             record = read_pidfile(path)
             if record is None:
                 return not file_probe.path_exists(path)
@@ -212,7 +212,7 @@ def transition_state(path: Path, state: str, *, pid: int, readers=()) -> None:
     if state not in _KNOWN_STATES:
         raise ValueError(f'unknown pidfile state: {state!r}')
     with _PIDFILE_WRITE_LOCK:
-        with startup.pidfile_publication_lock(path):
+        with spawn_process.pidfile_publication_lock(path):
             existing = None
             for delay in _PIDFILE_WRITE_RETRY_DELAYS:
                 if delay:

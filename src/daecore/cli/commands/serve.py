@@ -16,7 +16,7 @@ def cmd_serve(args):
     except RegistryRenameRequiredError as exc:
         from daecore import exit_codes
         from daecore.relay_support.diagnostics import stderr_note
-        from daecore.relay_support.startup import publish_spawn_outcome
+        from daecore.relay_support.spawn_tracking import publish_spawn_outcome
 
         stderr_note(str(exc), bounded=True)
         publish_spawn_outcome('failed')

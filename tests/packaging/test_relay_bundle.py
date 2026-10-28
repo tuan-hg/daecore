@@ -15,9 +15,12 @@ _SOURCES = {
     'protocol': 'ROUTE = "/mcp"\n',
     'identity': ('from daecore.relay_support import protocol\n\n\ndef url():\n    return protocol.ROUTE\n'
                  '\n\ndef venv_base_python(runtime_root):\n    return None\n'),
+    'startup_files': '',
+    'spawn_process': 'def process_status():\n    return None\n',
+    'spawn_tracking': 'def start_tracking():\n    return None\n',
+    'spawn_broker': f'from pathlib import Path\n\n{_PATH_RULE}\n',
     'startup': (
-        'from pathlib import Path\n\nfrom daecore.relay_support import identity\n\n\n'
-        f'{_PATH_RULE}\n\ndef start():\n    return identity.url()\n'
+        'from daecore.relay_support import identity\n\n\ndef start():\n    return identity.url()\n'
     ),
     'conversation': 'class ConversationAttachment: pass\n',
     'http_transport': 'def post_jsonrpc(): return []\n',
@@ -91,7 +94,7 @@ def test_the_sources_flatten_into_one_module_that_runs_without_daecore(relay_bun
      'defines no top-level'),
     ('identity', _SOURCES['identity'] + '\n\ndef f(ROUTE):\n    return protocol.ROUTE\n', 'would capture'),
     ('protocol', 'if __name__ == "__main__":\n    pass\n', '__main__ block'),
-    ('startup', _SOURCES['startup'].replace('.parent.parent / "relay.py"', ''), 'relay_artifact_path must'),
+    ('spawn_broker', _SOURCES['spawn_broker'].replace('.parent.parent / "relay.py"', ''), 'relay_artifact_path must'),
 ])
 def test_the_generator_refuses_what_it_cannot_flatten(relay_bundle, tmp_path, module, body, refusal):
     with pytest.raises(relay_bundle.BundleError, match=refusal):

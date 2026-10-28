@@ -166,7 +166,8 @@ def build_snapshot(
 def _starting(home: Path) -> bool:
     """Startup custody is advisory; it never grants endpoint or attach identity."""
     from daecore.lifecycle_gate import LifecycleGateError, LifecycleMode, read_lifecycle_decision
-    from daecore.relay_support.startup import UnsafeControlPathError, pending_spawn_active
+    from daecore.relay_support.spawn_tracking import pending_spawn_active
+    from daecore.relay_support.startup_files import UnsafeControlPathError
 
     try:
         decision = read_lifecycle_decision()

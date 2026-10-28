@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from daecore import file_probe, runtime_use
 from daecore.private_files import control_directory, create_private_directory
 from daecore.relay_support.environment import child_environment
-from daecore.relay_support.startup import find_executable
+from daecore.relay_support.spawn_broker import find_executable
 from daecore.subprocesses import failure_output, no_window_kwargs
 
 

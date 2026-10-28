@@ -22,7 +22,7 @@ from daecore.agent_use.constitution import render_constitution
 from daecore.agent_use.features import INSTALLED_FEATURES, AgentFeatures
 from daecore.config import SetupConfig
 from daecore.paths import relay_script_path
-from daecore.relay_support.startup import find_executable
+from daecore.relay_support.spawn_broker import find_executable
 
 
 @dataclass(frozen=True)

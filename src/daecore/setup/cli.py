@@ -1351,7 +1351,7 @@ def _cursor_node_advisory(plans: list[HostPlan]) -> str | None:
     read back as a green check. PATH here is a heuristic for the PATH Cursor
     spawns hooks under, so this warns and never blocks.
     """
-    from daecore.relay_support.startup import find_executable
+    from daecore.relay_support.spawn_broker import find_executable
 
     if not any(plan.enabled and plan.host == 'cursor' for plan in plans):
         return None

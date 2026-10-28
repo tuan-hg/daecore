@@ -13,7 +13,7 @@ import daecore.cli.commands.serve as serve_command
 import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes, lifecycle_gate
 from daecore.daemon import automatic_recovery, spawn_guard, uninstall_transaction
-from daecore.relay_support import environment, identity, startup
+from daecore.relay_support import environment, identity, spawn_tracking
 from tests._helpers.broken_stream import BrokenStream
 from tests._helpers.handoffs import capture_handoffs
 
@@ -22,11 +22,11 @@ from tests._helpers.handoffs import capture_handoffs
 def attempt(monkeypatch, tmp_path):
     monkeypatch.setenv("DAECORE_HOME", str(tmp_path))
     env = {}
-    result = startup.DaemonSpawnAttempt(env)
+    result = spawn_tracking.DaemonSpawnAttempt(env)
     with monkeypatch.context() as launch:
         launch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(pid=os.getpid(), poll=lambda: None))
-        startup.tracked_daemon_popen(['synthetic-daemon'], env=env)
-    monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, env[startup.SPAWN_OUTCOME_ENV])
+        spawn_tracking.tracked_daemon_popen(['synthetic-daemon'], env=env)
+    monkeypatch.setenv(spawn_tracking.SPAWN_OUTCOME_ENV, env[spawn_tracking.SPAWN_OUTCOME_ENV])
     capture_handoffs(monkeypatch)
     monkeypatch.setattr(uninstall_transaction, 'recover_uninstall_transaction', lambda: SimpleNamespace(spawn_allowed=True))
     monkeypatch.setattr(uninstall_transaction, 'completed_uninstall_allows_install_start', lambda *_a, **_k: False)
@@ -99,28 +99,28 @@ def test_successor_outcome_survives_predecessor_exit(
 ):
     _handoff_target(monkeypatch, tmp_path)
 
-    dispatch = startup.tracked_daemon_popen
+    dispatch = spawn_tracking.tracked_daemon_popen
 
     def start_successor(argv, **kwargs):
         assert attempt.outcome() == 'handed-off'
-        assert kwargs['env'][startup.SPAWN_OUTCOME_ENV] == str(attempt.path)
+        assert kwargs['env'][spawn_tracking.SPAWN_OUTCOME_ENV] == str(attempt.path)
         process = dispatch(argv, **kwargs)
         if successor_outcome == 'failed':
             # A successor can fail before it classifies its own admission.
-            startup.report_spawn_failure(lambda: exit_codes.FAILED)()
+            spawn_tracking.report_spawn_failure(lambda: exit_codes.FAILED)()
         else:
-            startup.publish_spawn_outcome(successor_outcome)
+            spawn_tracking.publish_spawn_outcome(successor_outcome)
         return process
 
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: SimpleNamespace(poll=lambda: 1))
-    monkeypatch.setattr(startup, 'tracked_daemon_popen', start_successor)
+    monkeypatch.setattr(spawn_tracking, 'tracked_daemon_popen', start_successor)
     monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda *_a: handed_off)
     code = serve_command.cmd_serve(SimpleNamespace())
     assert code == (exit_codes.OK if handed_off else exit_codes.FAILED)
     assert attempt.outcome() == successor_outcome
-    assert startup.SPAWN_OUTCOME_ENV not in os.environ
-    assert environment.handoff_value(startup.SPAWN_OUTCOME_ENV) is None
-    startup.publish_spawn_outcome("failed")
+    assert spawn_tracking.SPAWN_OUTCOME_ENV not in os.environ
+    assert environment.handoff_value(spawn_tracking.SPAWN_OUTCOME_ENV) is None
+    spawn_tracking.publish_spawn_outcome("failed")
     assert attempt.outcome() == successor_outcome
 
 
@@ -130,9 +130,9 @@ def test_handoff_without_a_successor_records_failure(attempt, monkeypatch, tmp_p
     if failure == 'missing-interpreter':
         executable.unlink()
     elif failure == 'handoff-loop':
-        startup.publish_spawn_outcome('handed-off')
+        spawn_tracking.publish_spawn_outcome('handed-off')
         monkeypatch.setenv('DAECORE_SERVE_HANDOFF', '1')
-        monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, str(attempt.path))
+        monkeypatch.setenv(spawn_tracking.SPAWN_OUTCOME_ENV, str(attempt.path))
         capture_handoffs(monkeypatch)
 
     def no_child(*_a, **_k):
@@ -150,7 +150,7 @@ def test_unconfirmed_handoff_keeps_waiting_for_successor(attempt, monkeypatch, t
     monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', lambda *_a: False)
     assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.FAILED
     assert attempt.outcome() == 'handed-off'
-    assert startup.spawn_wait_disposition(attempt) == 'wait'
+    assert spawn_tracking.spawn_wait_disposition(attempt) == 'wait'
 
 
 @pytest.mark.parametrize('mode', [lifecycle_gate.LifecycleMode.STARTUP, lifecycle_gate.LifecycleMode.MAINTENANCE, None])
@@ -229,7 +229,7 @@ def test_retired_registry_stops_startup_with_a_terminal_outcome(attempt, tmp_pat
 
     assert serve_command.cmd_serve(SimpleNamespace(port=port)) == exit_codes.FAILED
     assert attempt.outcome() == 'failed'
-    assert startup.spawn_wait_disposition(attempt) == 'stop'
+    assert spawn_tracking.spawn_wait_disposition(attempt) == 'stop'
     assert capsys.readouterr().err.strip() == (
         f'rename {tmp_path / "config.toml"} to workspaces.toml with the daemon stopped'
     )

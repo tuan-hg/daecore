@@ -266,7 +266,7 @@ def test_parent_exit_cannot_be_lost_to_its_note(
 
 @pytest.mark.parametrize('artifact', [False, True], ids=['source', 'bundle'])
 def test_full_pipe_cannot_deadlock_interpreter_exit_or_grow_note_workers(artifact):
-    from daecore.relay_support.startup import relay_artifact_path
+    from daecore.relay_support.spawn_broker import relay_artifact_path
 
     load = (
         f"import runpy; note = runpy.run_path({str(relay_artifact_path())!r})['stderr_note']"

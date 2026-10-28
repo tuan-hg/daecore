@@ -21,7 +21,7 @@ from typing import Any, BinaryIO
 from daecore import exception_text
 from daecore._exclusive_lock import LifecycleLockError, LockFault, lock_contended, lock_operations
 from daecore.private_files import control_descriptor, control_directory
-from daecore.relay_support import protocol, startup
+from daecore.relay_support import protocol, startup_files
 
 _SCHEMA_VERSION = 1
 _HEARTBEAT_SECONDS = 2.0
@@ -101,18 +101,18 @@ def _external_dir(builder) -> Path:
 
     try:
         return builder(home())
-    except startup.UnsafeControlPathError as exc:
+    except startup_files.UnsafeControlPathError as exc:
         raise UnsafeControlPathError(str(exc)) from exc
 
 
 def lifecycle_control_dir() -> Path:
     """Return the per-user OS-lease directory independent of Daecore homes."""
-    return _external_dir(startup.lifecycle_control_dir)
+    return _external_dir(startup_files.lifecycle_control_dir)
 
 
 def lifecycle_state_dir() -> Path:
     """Return durable per-user lifecycle state that survives a POSIX reboot."""
-    return _external_dir(startup.lifecycle_state_dir)
+    return _external_dir(startup_files.lifecycle_state_dir)
 
 
 def lifecycle_lock_path() -> Path:
@@ -128,7 +128,7 @@ def spawn_lock_path() -> Path:
     non-removable control namespace means home overrides cannot create
     parallel spawn domains.
     """
-    return _external_dir(startup.spawn_lock_path)
+    return _external_dir(startup_files.spawn_lock_path)
 
 
 def host_config_lock_path() -> Path:

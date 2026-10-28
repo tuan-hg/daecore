@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from daecore.relay_support import startup
+from daecore.relay_support import spawn_broker
 from tests.relay._support import load_relay
 
 
 @pytest.mark.parametrize('bundled', [False, True])
 def test_lookup_skips_an_inaccessible_absolute_path_entry(tmp_path, monkeypatch, bundled):
-    resolve = (load_relay() if bundled else startup).find_executable
+    resolve = (load_relay() if bundled else spawn_broker).find_executable
     denied, readable = tmp_path / 'denied', tmp_path / 'readable'
     denied.mkdir()
     readable.mkdir()
@@ -61,7 +61,7 @@ def test_seed_launch_falls_back_from_an_inaccessible_explicit_override(tmp_path,
 @pytest.mark.parametrize('bundled', [False, True])
 @pytest.mark.parametrize('name', ['uv', 'powershell', 'nvidia-smi', 'daecore', 'git', 'taskkill'])
 def test_lookup_skips_current_and_relative_directories(tmp_path, monkeypatch, bundled, name):
-    resolve = (load_relay() if bundled else startup).find_executable
+    resolve = (load_relay() if bundled else spawn_broker).find_executable
     monkeypatch.chdir(tmp_path)
     suffix = '.exe' if os.name == 'nt' else ''
     local = tmp_path / (name + suffix)

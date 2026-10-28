@@ -30,7 +30,7 @@ SAFETY_OWNERS = (
     'server/maintenance.py', 'inference/model/cache.py', 'inference/model/blob_store.py',
     'inference/assurance_provider.py', '_atomic_file.py', 'private_files.py', 'paths.py',
     'path_lock.py', 'home_activation.py', 'work.py', 'subprocesses.py', 'doctor/identity.py', 'disk_capacity.py',
-    'status/inventory.py', 'status/snapshot.py', 'relay_support/identity.py', 'relay_support/startup.py',
+    'status/inventory.py', 'status/snapshot.py', 'relay_support/identity.py', 'relay_support/startup.py', 'relay_support/spawn_process.py', 'relay_support/startup_files.py', 'relay_support/spawn_tracking.py', 'relay_support/spawn_broker.py',
     'observability/rotate.py', 'observability/telemetry_seal.py',
     'assurance_runtime/provider_set.py', 'inference/memory_budget.py',
     'inference/roles/classifier_artifacts.py', 'package_build.py',
@@ -47,7 +47,7 @@ SUPPRESSED = frozenset({
 # retain cached metadata and the domain's explicit link-following policy.
 DIRECTORY_ENTRIES = {
     ('operations/rollback_snapshot.py', 'tree_snapshot_entries', 'child'),
-    ('relay_support/startup.py', '_sweep_stale', 'entry'),
+    ('relay_support/spawn_tracking.py', '_sweep_stale', 'entry'),
     ('memory/native_import/discovery.py', '_discover_claude_sources', 'entry'),
 }
 

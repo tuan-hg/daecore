@@ -16,7 +16,7 @@ import pytest
 from daecore.daemon import process_control as control
 from daecore.daemon import retrieval_client
 from daecore.paths import home as daecore_home
-from daecore.relay_support import identity, startup
+from daecore.relay_support import identity, startup, startup_files
 
 HOST, PORT = "127.0.0.1", 7424
 ENDPOINT = ("http://127.0.0.1:7424/mcp", HOST, PORT, False)
@@ -134,11 +134,11 @@ class SpawnDetachedTests:
 
         stderr = captured["stderr"]
         assert stderr is not subprocess.DEVNULL
-        assert Path(stderr.name) == startup.boot_log_path(daecore_home())
+        assert Path(stderr.name) == startup_files.boot_log_path(daecore_home())
         assert stderr.closed, "parent must release its boot-log handle after spawn"
         if os.name == "nt":
             assert captured["creationflags"] & subprocess.CREATE_BREAKAWAY_FROM_JOB
-        text = startup.boot_log_path(daecore_home()).read_text(encoding="utf-8")
+        text = startup_files.boot_log_path(daecore_home()).read_text(encoding="utf-8")
         assert text.startswith("--- spawn ")
         assert "serve" in text
 

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore import subprocesses
-from daecore.relay_support import environment, startup
+from daecore.relay_support import environment, spawn_tracking
 from tests._helpers.handoffs import capture_handoffs, register_current_receiver
 from tests.relay._support import load_relay
 
@@ -82,9 +82,9 @@ if __name__ == '__main__':
 
 def current_receiver(monkeypatch):
     env = {}
-    attempt = startup.DaemonSpawnAttempt(env)
-    register_current_receiver(startup, monkeypatch, env)
-    monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, str(attempt.path))
+    attempt = spawn_tracking.DaemonSpawnAttempt(env)
+    register_current_receiver(spawn_tracking, monkeypatch, env)
+    monkeypatch.setenv(spawn_tracking.SPAWN_OUTCOME_ENV, str(attempt.path))
     capture_handoffs(monkeypatch)
     return attempt
 
@@ -111,8 +111,8 @@ def test_invalid_outcome_authority_is_silent_and_never_changes_result(tmp_path, 
         attempt.state_path.unlink()
     before = attempt.path.read_bytes()
     try:
-        startup.publish_spawn_outcome('disabled')
-        assert startup.spawn_outcome_channel() is None
+        spawn_tracking.publish_spawn_outcome('disabled')
+        assert spawn_tracking.spawn_outcome_channel() is None
         assert attempt.path.read_bytes() == before
         assert capsys.readouterr() == ('', '')
     finally:
@@ -122,32 +122,32 @@ def test_invalid_outcome_authority_is_silent_and_never_changes_result(tmp_path, 
 def test_handoff_marker_requires_a_live_child_and_handed_off_result(monkeypatch):
     monkeypatch.setenv('DAECORE_SERVE_HANDOFF', '1')
     capture_handoffs(monkeypatch)
-    assert not startup.serve_handoff_received()
+    assert not spawn_tracking.serve_handoff_received()
     monkeypatch.setenv('DAECORE_SERVE_HANDOFF', '1')
     attempt = current_receiver(monkeypatch)
     try:
-        assert not startup.serve_handoff_received()
-        startup.publish_spawn_outcome('handed-off')
-        assert startup.serve_handoff_received()
-        startup.relinquish_spawn_outcome()
-        startup.publish_spawn_outcome('failed')
+        assert not spawn_tracking.serve_handoff_received()
+        spawn_tracking.publish_spawn_outcome('handed-off')
+        assert spawn_tracking.serve_handoff_received()
+        spawn_tracking.relinquish_spawn_outcome()
+        spawn_tracking.publish_spawn_outcome('failed')
         assert attempt.outcome() == 'handed-off'
-        assert startup.SPAWN_OUTCOME_ENV not in os.environ
-        assert environment.handoff_value(startup.SPAWN_OUTCOME_ENV) is None
+        assert spawn_tracking.SPAWN_OUTCOME_ENV not in os.environ
+        assert environment.handoff_value(spawn_tracking.SPAWN_OUTCOME_ENV) is None
     finally:
         attempt.close()
 
 
 def test_fast_child_waits_until_its_identity_is_recorded(monkeypatch):
     env = {}
-    attempt = startup.DaemonSpawnAttempt(env)
-    monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, str(attempt.path))
+    attempt = spawn_tracking.DaemonSpawnAttempt(env)
+    monkeypatch.setenv(spawn_tracking.SPAWN_OUTCOME_ENV, str(attempt.path))
     capture_handoffs(monkeypatch)
     entered, finished = threading.Event(), threading.Event()
 
     def publish():
         entered.set()
-        startup.publish_spawn_outcome('disabled')
+        spawn_tracking.publish_spawn_outcome('disabled')
         finished.set()
 
     child = threading.Thread(target=publish)
@@ -160,7 +160,7 @@ def test_fast_child_waits_until_its_identity_is_recorded(monkeypatch):
 
     monkeypatch.setattr(subprocess, 'Popen', launch)
     try:
-        startup.tracked_daemon_popen(['synthetic-daemon'], env=env)
+        spawn_tracking.tracked_daemon_popen(['synthetic-daemon'], env=env)
         child.join(3)
         assert finished.is_set()
         assert attempt.outcome() == 'disabled'
@@ -204,7 +204,7 @@ def test_macos_spawn_identity_uses_native_start_time(monkeypatch, response, owne
 def test_looping_outcome_hint_is_silently_ignored(monkeypatch, tmp_path, capsys):
     from pathlib import Path
 
-    monkeypatch.setenv(startup.SPAWN_OUTCOME_ENV, str(tmp_path / 'loop/.daemon-outcome-' ) + 'a' * 32 + '.json')
+    monkeypatch.setenv(spawn_tracking.SPAWN_OUTCOME_ENV, str(tmp_path / 'loop/.daemon-outcome-' ) + 'a' * 32 + '.json')
     capture_handoffs(monkeypatch)
     resolve = Path.resolve
 
@@ -214,8 +214,8 @@ def test_looping_outcome_hint_is_silently_ignored(monkeypatch, tmp_path, capsys)
         return resolve(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, 'resolve', resolve_loop)
-    startup.publish_spawn_outcome('failed')
-    assert startup.spawn_outcome_channel() is None
+    spawn_tracking.publish_spawn_outcome('failed')
+    assert spawn_tracking.spawn_outcome_channel() is None
     assert capsys.readouterr() == ('', '')
 
 
@@ -253,9 +253,9 @@ def test_capture_transfer_drains_its_source_and_removes_case_variants():
 
 @pytest.mark.parametrize('bundled', [False, True])
 def test_redirector_publisher_remains_recorded_after_it_exits(monkeypatch, bundled):
-    from daecore.relay_support import identity
+    from daecore.relay_support import identity, spawn_process
 
-    owner = load_relay() if bundled else startup
+    owner = load_relay() if bundled else spawn_tracking
     evidence = owner if bundled else identity
     capture = owner if bundled else environment
     env = {}
@@ -272,7 +272,7 @@ def test_redirector_publisher_remains_recorded_after_it_exits(monkeypatch, bundl
     current = [publisher['pid']]
     monkeypatch.setattr(owner, 'os', SimpleNamespace(**(vars(os) | {'getpid': lambda: current[0]})))
     monkeypatch.setattr(evidence, 'process_start_token', lambda pid: tokens.get(pid, ''))
-    monkeypatch.setattr(owner, '_spawn_descendants', lambda record: [publisher] if record == redirector else [])
+    monkeypatch.setattr(owner if bundled else spawn_process, '_spawn_descendants', lambda record: [publisher] if record == redirector else [])
     monkeypatch.setenv(owner.SPAWN_OUTCOME_ENV, str(attempt.path))
     capture_handoffs(monkeypatch, capture)
     replace = os.replace

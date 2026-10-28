@@ -332,7 +332,7 @@ class LockContractIntegrationTests:
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
         fake_target = make_runtime_target(tmp_path, 'daecore-test')
-        from daecore.relay_support.startup import relay_artifact_path
+        from daecore.relay_support.spawn_broker import relay_artifact_path
 
         next(fake_target.rglob('__init__.py')).with_name('relay.py').write_bytes(relay_artifact_path().read_bytes())
         (tmp_path / 'runtime' / 'current').write_text(str(fake_target) + '\n')

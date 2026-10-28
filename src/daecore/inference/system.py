@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from daecore.relay_support.environment import child_environment
-from daecore.relay_support.startup import find_executable
+from daecore.relay_support.spawn_broker import find_executable
 from daecore.subprocesses import no_window_kwargs
 
 

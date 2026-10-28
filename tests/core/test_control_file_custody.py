@@ -73,7 +73,10 @@ def test_lifecycle_heartbeat_cannot_overwrite_a_preplaced_hardlink(tmp_path, mon
 
 
 def test_control_path_validation_preserves_the_selected_namespace(tmp_path):
-    from daecore.relay_support.startup import UnsafeControlPathError, validate_external_control_dir
+    from daecore.relay_support.startup_files import (
+        UnsafeControlPathError,
+        validate_external_control_dir,
+    )
 
     protected, control = tmp_path / 'private', tmp_path / 'control'
     protected.mkdir()

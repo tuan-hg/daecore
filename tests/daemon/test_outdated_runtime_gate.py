@@ -276,7 +276,7 @@ def test_dead_successor_with_a_dead_port_reports_failure():
 
 def test_manual_custom_pidfile_handoff_has_no_launcher_cancellation_owner(monkeypatch, tmp_path):
     from daecore.daemon import spawn_guard
-    from daecore.relay_support import startup
+    from daecore.relay_support import spawn_tracking, startup_files
     from daecore.subprocesses import no_window_kwargs
 
     # Own a harmless real child so an accidental settlement cannot pass merely
@@ -293,17 +293,17 @@ def test_manual_custom_pidfile_handoff_has_no_launcher_cancellation_owner(monkey
             return child
 
         monkeypatch.setattr(subprocess, 'Popen', successor)
-        monkeypatch.delenv(startup.SPAWN_OUTCOME_ENV, raising=False)
+        monkeypatch.delenv(spawn_tracking.SPAWN_OUTCOME_ENV, raising=False)
         assert spawn_guard.hand_off_serve_to_current(
             divergence, host='127.0.0.1', port=7424, pidfile=str(tmp_path / 'custom.pid'),
         )
         (command, kwargs), = calls
         assert command[command.index('--pidfile') + 1] == str(tmp_path / 'custom.pid')
         assert child.poll() is None, 'successful manual successor was terminated'
-        channel = Path(kwargs['env'][startup.SPAWN_OUTCOME_ENV])
+        channel = Path(kwargs['env'][spawn_tracking.SPAWN_OUTCOME_ENV])
         assert not channel.exists()
         assert not channel.with_name(channel.name.replace('outcome-', 'start-')).exists()
-        assert not (startup.lifecycle_control_dir(tmp_path) / 'spawn-pending.json').exists()
+        assert not (startup_files.lifecycle_control_dir(tmp_path) / 'spawn-pending.json').exists()
     finally:
         if child.poll() is None:
             child.kill()
@@ -315,14 +315,14 @@ def test_manual_custom_pidfile_handoff_has_no_launcher_cancellation_owner(monkey
 @pytest.mark.parametrize('error', [OSError, KeyboardInterrupt, RuntimeError])
 def test_manual_attempt_closes_on_spawn_or_wait_failure(monkeypatch, tmp_path, phase, error):
     from daecore.daemon import spawn_guard
-    from daecore.relay_support import startup
+    from daecore.relay_support import spawn_tracking, startup_files
 
     divergence, _calls, _confirmed, _exe = _handoff_scaffold(monkeypatch, tmp_path)
     channels = []
     failure = error('interrupted handoff')
 
     def create(_command, **kwargs):
-        channels.append(Path(kwargs['env'][startup.SPAWN_OUTCOME_ENV]))
+        channels.append(Path(kwargs['env'][spawn_tracking.SPAWN_OUTCOME_ENV]))
         if phase == 'create':
             raise failure
         return _RunningProc()
@@ -330,7 +330,7 @@ def test_manual_attempt_closes_on_spawn_or_wait_failure(monkeypatch, tmp_path, p
     def wait(*_args):
         raise failure
 
-    monkeypatch.setattr(startup, 'tracked_daemon_popen', create)
+    monkeypatch.setattr(spawn_tracking, 'tracked_daemon_popen', create)
     monkeypatch.setattr(spawn_guard, '_wait_for_successor_bind', wait)
     if phase == 'create' and error is OSError:
         assert not spawn_guard.hand_off_serve_to_current(divergence, host='127.0.0.1', port=7424)
@@ -341,4 +341,4 @@ def test_manual_attempt_closes_on_spawn_or_wait_failure(monkeypatch, tmp_path, p
     channel, = channels
     assert not channel.exists()
     assert not channel.with_name(channel.name.replace('outcome-', 'start-')).exists()
-    assert not (startup.lifecycle_control_dir(tmp_path) / 'spawn-pending.json').exists()
+    assert not (startup_files.lifecycle_control_dir(tmp_path) / 'spawn-pending.json').exists()

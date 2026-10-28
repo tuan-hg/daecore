@@ -297,13 +297,13 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
 ) -> None:
     from daecore.daemon import process_control as control
     from daecore.daemon.uninstall_transaction import INSTALL_TRANSACTION_ENV_VAR
-    from daecore.relay_support import startup
+    from daecore.relay_support import spawn_tracking
 
     rebuilt_home = tmp_path / 'rebuilt-home'
     rebuilt_home.mkdir()
     monkeypatch.setenv('DAECORE_HOME', str(rebuilt_home))
     monkeypatch.delenv(INSTALL_TRANSACTION_ENV_VAR, raising=False)
-    monkeypatch.delenv(startup.SPAWN_OUTCOME_ENV, raising=False)
+    monkeypatch.delenv(spawn_tracking.SPAWN_OUTCOME_ENV, raising=False)
     if os.name == 'nt':
         monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'local-app-data'))
     else:
@@ -330,20 +330,20 @@ def test_sdk_launcher_scopes_completed_uninstall_bypass_to_approved_install_chil
         install_transaction_id='completed-purge',
     )
 
-    assert isinstance(decision, startup.DaemonSpawnAttempt)
+    assert isinstance(decision, spawn_tracking.DaemonSpawnAttempt)
     try:
         assert decision.process is child
         assert len(spawned) == 1
         child_env = spawned[0]['env']
         assert child_env[INSTALL_TRANSACTION_ENV_VAR] == 'completed-purge'
-        assert child_env[startup.SPAWN_OUTCOME_ENV] == str(decision.path)
+        assert child_env[spawn_tracking.SPAWN_OUTCOME_ENV] == str(decision.path)
         assert decision.path.parent == rebuilt_home / 'relay'
         reservation = json.loads(decision.path.read_text(encoding='utf-8'))
         assert reservation['attempt'] == decision.identity
         assert reservation['outcome'] == 'pending'
-        assert startup.spawn_wait_disposition(decision) == 'wait'
+        assert spawn_tracking.spawn_wait_disposition(decision) == 'wait'
         assert INSTALL_TRANSACTION_ENV_VAR not in os.environ
-        assert startup.SPAWN_OUTCOME_ENV not in os.environ
+        assert spawn_tracking.SPAWN_OUTCOME_ENV not in os.environ
     finally:
         decision.close()
     assert not decision.path.exists()

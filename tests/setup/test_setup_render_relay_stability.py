@@ -120,7 +120,7 @@ class SetupCliProvisionsStableRelayEndToEndTests:
         monkeypatch.chdir(tmp_path)
 
     def test_setup_run_leaves_the_stable_relay_copy_on_disk(self, monkeypatch, tmp_path):
-        from daecore.relay_support import startup
+        from daecore.relay_support import spawn_broker
 
         self._wire_fake_home(monkeypatch, tmp_path)
 
@@ -129,7 +129,7 @@ class SetupCliProvisionsStableRelayEndToEndTests:
         assert rc == 0
         stable = relay_script_path()
         assert stable.is_file(), 'daecore setup must provision the stable relay copy'
-        assert stable.read_bytes() == startup.relay_artifact_path().read_bytes()
+        assert stable.read_bytes() == spawn_broker.relay_artifact_path().read_bytes()
 
     def test_check_does_not_provision_the_stable_relay_copy(self, monkeypatch, tmp_path):
 

@@ -299,14 +299,14 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
         test_owner='tests/relay/test_protocol.py', rows={
-            'src/daecore/relay_support/startup.py:_SPAWN_REQUEST_SCHEMA':
+            'src/daecore/relay_support/spawn_broker.py:_SPAWN_REQUEST_SCHEMA':
                 'relay.spawn-request',
         },
     ),
     **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
         test_owner='tests/relay/test_spawn_outcomes.py', rows={
-            'src/daecore/relay_support/startup.py:SPAWN_OUTCOME_SCHEMA_VERSION':
+            'src/daecore/relay_support/spawn_tracking.py:SPAWN_OUTCOME_SCHEMA_VERSION':
                 'daemon.spawn-outcome',
         },
     ),

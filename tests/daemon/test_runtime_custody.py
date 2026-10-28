@@ -86,9 +86,9 @@ class RelaySourceResolutionTests:
         assert runtime.running_relay_source() == Path(daecore.__file__).resolve().parent / 'relay.py'
 
     def test_running_relay_refuses_a_package_without_its_relay(self, monkeypatch, tmp_path):
-        from daecore.relay_support import startup
+        from daecore.relay_support import spawn_broker
 
-        monkeypatch.setattr(startup, 'relay_artifact_path', lambda: tmp_path / 'relay.py')
+        monkeypatch.setattr(spawn_broker, 'relay_artifact_path', lambda: tmp_path / 'relay.py')
         with pytest.raises(runtime.RuntimeCustodyError, match='has no relay module'):
             runtime.running_relay_source()
 

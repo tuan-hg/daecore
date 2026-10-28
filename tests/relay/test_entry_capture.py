@@ -82,9 +82,9 @@ def test_update_continuation_captures_before_custody(monkeypatch, entry_probe, p
 @pytest.mark.parametrize('bundled', [False, True])
 @pytest.mark.parametrize('broker', [False, True])
 def test_relay_entries_capture_before_threads_or_request_reads(monkeypatch, entry_probe, bundled, broker):
-    from daecore.relay_support import startup, transport
+    from daecore.relay_support import spawn_broker, transport
 
-    owner = load_relay() if bundled else (startup if broker else transport)
+    owner = load_relay() if bundled else (spawn_broker if broker else transport)
     probe = entry_probe(owner if bundled else environment)
     with pytest.raises(ReachedBoundary):
         if broker:

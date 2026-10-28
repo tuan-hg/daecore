@@ -147,7 +147,7 @@ def hand_off_serve_to_current(
 
     from daecore.paths import home
     from daecore.relay_support.identity import select_runtime
-    from daecore.relay_support.startup import (
+    from daecore.relay_support.spawn_tracking import (
         SPAWN_OUTCOME_ENV,
         DaemonSpawnAttempt,
         publish_spawn_outcome,

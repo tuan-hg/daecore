@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import pytest
 
 from daecore.daemon import process_control, spawn_guard
+from daecore.relay_support import spawn_tracking, startup_files
 from tests._helpers.broken_stream import BrokenStream
 
 
@@ -13,7 +14,7 @@ from tests._helpers.broken_stream import BrokenStream
 def test_start_failure_note_keeps_its_result(tmp_path, monkeypatch, capsys, stream, outcome):
     monkeypatch.setattr(spawn_guard, 'daemon_spawn_refusal', lambda **kwargs: None)
     monkeypatch.setattr(process_control, 'wait_for_daemon', lambda *args, **kwargs: False)
-    monkeypatch.setattr(process_control.startup, 'pending_spawn_message', lambda *_: None)
+    monkeypatch.setattr(spawn_tracking, 'pending_spawn_message', lambda *_: None)
     monkeypatch.setattr(process_control, 'home', lambda: tmp_path)
     monkeypatch.setattr(process_control, 'spawn_lock', lambda **kwargs: nullcontext(outcome == 'runtime'))
     monkeypatch.setattr(process_control.identity, 'tcp_alive', lambda *_: False)
@@ -36,7 +37,7 @@ def test_start_failure_note_keeps_its_result(tmp_path, monkeypatch, capsys, stre
         if outcome == 'peer':
             assert 'another Daecore start failed or timed out' in output.err
             assert 'Daecore did not become ready at 127.0.0.1:49371 within ' in output.err
-            assert str(process_control.startup.boot_log_path(tmp_path)) in output.err
+            assert str(startup_files.boot_log_path(tmp_path)) in output.err
         else:
             assert 'Daecore start refused' in output.err
             assert 'runtime selection unavailable' in output.err
