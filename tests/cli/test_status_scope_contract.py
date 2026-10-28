@@ -123,7 +123,6 @@ def test_status_shows_the_registry_rename_instead_of_an_empty_installation(tmp_p
 def test_status_exposes_failed_background_work_without_mutating_it(
     tmp_path, monkeypatch, capsys, daemon_scheduler_authority,
 ) -> None:
-    import json
     from argparse import Namespace
 
     from daecore.cli.commands.status import cmd_status
@@ -580,7 +579,6 @@ def test_full_doctor_dispatch_does_not_provision_missing_authorities(
 
     assert cli_dispatch._dispatch() == 1
 
-    import json
 
     # Full Doctor records operation custody, unlike the retired cached report.
     # Missing configuration, keys and encrypted authorities stay missing.

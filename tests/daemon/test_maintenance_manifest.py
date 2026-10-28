@@ -329,7 +329,7 @@ def test_same_recovery_lease_reuses_exact_adoption(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_lease, intent, original = _begin_pair()
-    original = _transition(
+    _transition(
         first_lease,
         original,
         MaintenancePhase.FENCED,
@@ -366,7 +366,7 @@ def test_adoption_rejects_a_decision_staled_by_manifest_change(
         installation_identity=_identity(),
     )
     decision = _adjudicate(monkeypatch, intent)
-    original = _transition(first_lease, original, MaintenancePhase.CUTOVER)
+    _transition(first_lease, original, MaintenancePhase.CUTOVER)
     first_lease.release()
     before_intent = maintenance_intent_path().read_bytes()
     before_manifest = maintenance_manifest_path().read_bytes()
@@ -389,7 +389,7 @@ def test_adoption_requires_existing_valid_intent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_lease, intent, original = _begin_pair()
-    original = _transition(
+    _transition(
         first_lease,
         original,
         MaintenancePhase.FENCED,
@@ -480,7 +480,7 @@ def test_adoption_publication_failure_preserves_original_manifest(
     from daecore.daemon.maintenance import manifest as manifest_module
 
     first_lease, intent, original = _begin_pair()
-    original = _transition(
+    _transition(
         first_lease,
         original,
         MaintenancePhase.FENCED,
@@ -712,7 +712,7 @@ def test_adjudicated_recovery_resumes_only_verification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     first_lease, intent, original = _begin_pair()
-    original = _transition(
+    _transition(
         first_lease,
         original,
         MaintenancePhase.FENCED,

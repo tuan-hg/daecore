@@ -758,7 +758,6 @@ def _deduplicate_model_candidates(
         )
         representative = representative_by_key.get(key) if key is not None else None
         if representative is None:
-            representative = candidate
             representatives.append(candidate)
             groups[candidate.rel_path] = [candidate]
             if key is not None:

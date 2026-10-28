@@ -19,7 +19,7 @@ class CliDispatchContractTests(unittest.TestCase):
         from daecore.cli.parser import build_parser
 
         parser = build_parser()
-        self.assertTrue({'serve', 'relocate', 'refresh'} <= _subparser_choices(parser))
+        self.assertLessEqual({'serve', 'relocate', 'refresh'}, _subparser_choices(parser))
         self.assertNotIn('--all', parser._option_string_actions)
 
     def test_nested_groups_fail_closed_on_unknown_subcommand(self) -> None:

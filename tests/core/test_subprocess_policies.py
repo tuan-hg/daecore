@@ -107,7 +107,6 @@ def test_capture_cancellation_cleans_group_after_leader_exit(tmp_path, monkeypat
 
 @pytest.mark.parametrize('cleanup_fault', ['none', 'missing', 'timeout', 'refused'] if os.name == 'nt' else ['none'])
 def test_capture_timeout_terminates_the_owned_process_tree(tmp_path, monkeypatch, cleanup_fault):
-    import json
 
     import psutil
 

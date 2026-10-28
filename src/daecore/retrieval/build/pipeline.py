@@ -778,7 +778,6 @@ def run_candidate_pipeline(
             )
         )
         reuse_activity_open = False
-        embed_seconds = 0.0
         with Progress(
             "Embedding texts", missing, work_total=embed_units, stream=sys.stderr,
         ) as ingest_progress:

@@ -650,7 +650,7 @@ def _exercise_lifecycle(drive: runner.Runner, args: argparse.Namespace) -> bool:
     profile = drive.run('setup', '--accelerator', 'cpu', timeout=2400)
     drive.step('cpu_profile_setup', profile, proof='same-release CPU runtime prepared and verified')
     if not profile.ok:
-        return
+        return False
     install = drive.run(
         'setup', '--yes', '--host', 'codex',
         timeout=2400,

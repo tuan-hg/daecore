@@ -458,7 +458,6 @@ def test_checkout_payload_leaves_out_what_the_build_excludes(tmp_path):
 def test_frozen_source_keeps_the_repeat_update_independent_of_checkout_edits(tmp_path):
     import hashlib
     import io
-    import json
     import tarfile
 
     from installation_verifier import equivalence

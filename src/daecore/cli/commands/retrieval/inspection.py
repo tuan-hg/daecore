@@ -37,7 +37,6 @@ def render_inspection_markdown(payload: dict) -> str:
         peers.extend([event['correction_id'], *event['replaces']])
         if event.get('replacement'):
             peers.append(event['replacement'])
-    record = payload.get('record') or {}
     retirement = payload.get('retirement') or {}
     adoption = payload.get('adoption') or retirement.get('adoption') or {}
     peers.extend(value for value in (retirement.get('current_id'), retirement.get('correction_id'),

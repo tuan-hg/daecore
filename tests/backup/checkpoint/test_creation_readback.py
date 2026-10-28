@@ -163,7 +163,7 @@ def test_changed_source_cannot_be_certified_by_an_old_inspection(tmp_path, monke
 
 def test_ciphertext_tampered_after_manifest_sealing_refuses_publication(tmp_path):
     home = tmp_path / 'home'
-    owner = _prepared(home)
+    _prepared(home)
     changed = []
 
     def tamper():

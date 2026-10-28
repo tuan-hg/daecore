@@ -201,7 +201,6 @@ def test_verifying_the_current_state_leaves_its_one_capture_to_the_verifier(
 def test_process_death_after_completion_leaves_a_collectable_rollback_copy(
     isolated_control, tmp_path, monkeypatch,
 ):
-    import json
     import subprocess
     import sys
 
@@ -252,7 +251,6 @@ with operation_scope('daecore.cli.store.restore', initiator=Initiator.CLI) as op
 def test_changed_completion_proof_cannot_release_a_retained_snapshot(
     isolated_control, tmp_path, monkeypatch,
 ):
-    import json
 
     from daecore.backup import core
     from daecore.daemon.recovery import collect_completed_operation_work

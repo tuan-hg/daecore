@@ -340,7 +340,6 @@ class Engine:
             ),
         )
         origin, origin_subtype = authored_origin(producer_id)
-        created_at = now or utc_now()
         metadata = dict(metadata or {})
         record_id = memory_id(content)
         if _pending_winner_for is not None:

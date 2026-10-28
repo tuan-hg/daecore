@@ -277,7 +277,7 @@ def test_a_provider_that_did_not_load_is_an_environment_fault(
 ):
     """ONNX Runtime quietly builds a CPU session when a provider library
     fails to load; that must not read as misplaced work."""
-    ort, np, _options, _constructed = fake_ort(
+    fake_ort(
         monkeypatch, tmp_path, realized=[CPU], events=[_event(CPU, 'MatMul')],
     )
 

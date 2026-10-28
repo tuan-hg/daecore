@@ -461,7 +461,7 @@ def test_word_bookmarks_and_external_hyperlinks_keep_their_targets(tmp_path):
         hyperlink.append(run)
         paragraph._p.append(hyperlink)
     heading = document.add_heading('Recovery', 1)
-    paragraph = document.add_paragraph('Use the previous release.')
+    document.add_paragraph('Use the previous release.')
     bookmark = OxmlElement('w:bookmarkStart')
     bookmark.set(qn('w:id'), '1')
     bookmark.set(qn('w:name'), 'recovery')

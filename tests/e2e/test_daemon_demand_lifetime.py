@@ -397,7 +397,6 @@ def test_renewable_lease_holds_past_grace_and_reconnect_cancels_shutdown(tmp_pat
 
 
 def test_shipped_stdio_relay_holds_until_its_pipe_closes(tmp_path):
-    import json
 
     result = _run(tmp_path, 'relay_holds', timeout=180.0)
     _assert_boundary(result)

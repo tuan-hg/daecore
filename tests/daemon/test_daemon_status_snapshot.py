@@ -114,7 +114,6 @@ def test_health_probe_uses_the_bounded_one_second_budget(monkeypatch, tmp_path):
 
 
 def test_health_probe_mints_a_ticket_from_the_pidfile_secret(monkeypatch, tmp_path) -> None:
-    import json
 
     from daecore.relay_support import protocol
 
@@ -156,7 +155,6 @@ def test_health_probe_mints_a_ticket_from_the_pidfile_secret(monkeypatch, tmp_pa
 def test_health_probe_reports_an_unproven_listener_instead_of_reading_its_public_tier(
     monkeypatch, tmp_path,
 ) -> None:
-    import json
 
     from daecore.relay_support import protocol
 

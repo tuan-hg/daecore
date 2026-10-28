@@ -69,7 +69,6 @@ class RecallSurfaceTests(unittest.TestCase):
         a host without persistent instructions reads the cross-capability
         rules here.
         """
-        import json
         constitution = json.loads(server_application.resource_capabilities(server_application.AgentFeatures(classifier_installed=True)))['constitution']
         return ' '.join(constitution.lower().split())
 

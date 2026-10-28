@@ -25,8 +25,6 @@ from daecore.inference.model import registry as mr
 
 MODEL = "daecore/embeddinggemma-300m-memory-ft-v2"
 
-_RAW_TC = json.dumps({"model_max_length": 512, "pad_token": "[PAD]"}).encode("utf-8")
-
 
 def _fixture_spec(*, max_seq_len: int = 512) -> tuple[mr.EmbedModelSpec, dict[str, bytes]]:
     """A small registered spec whose manifest matches its fixture bytes."""

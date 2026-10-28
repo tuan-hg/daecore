@@ -593,7 +593,6 @@ def _is_daecore_manifest(path: Path) -> bool:
     """True when ``path`` is a Daecore ``orphaned.json`` bundle manifest — it
     parses as JSON carrying the Daecore manifest ``schema`` marker. A foreign
     file that merely shares the name never qualifies."""
-    import json
     try:
         data = json.loads(path.read_text(encoding='utf-8'))
     except (OSError, ValueError):

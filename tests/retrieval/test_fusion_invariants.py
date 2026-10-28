@@ -50,23 +50,6 @@ _ROWIDS = st.lists(
     unique=True,
 )
 
-_SCORE = st.floats(
-    min_value=-100.0, max_value=100.0,
-    allow_nan=False, allow_infinity=False,
-)
-
-_SCORED_PAIRS = st.lists(
-    st.tuples(st.integers(min_value=0, max_value=999), _SCORE),
-    min_size=0,
-    max_size=20,
-    unique_by=lambda p: p[0],
-)
-
-_ALPHA = st.floats(
-    min_value=0.0, max_value=1.0,
-    allow_nan=False, allow_infinity=False,
-)
-
 
 # ===========================================================================
 # RRF — _rrf_fuse

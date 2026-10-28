@@ -398,7 +398,6 @@ class LockContractIntegrationTests:
         """
         monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
 
-        import daecore.cli.commands.serve as serve_command
         from daecore.daemon_lock import acquire_exclusive
         from daecore.paths import home
         from daecore.server import transport as srv_mod

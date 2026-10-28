@@ -37,9 +37,6 @@ _PROFILE = settings(max_examples=40, deadline=2000)
 _SEGMENT = st.text(alphabet=string.ascii_letters + string.digits + '_-', min_size=1, max_size=12)
 _VERSION = st.text(alphabet=string.ascii_letters + string.digits + '_.-', min_size=1, max_size=8)
 _HEX = st.text(alphabet='0123456789abcdef', min_size=1, max_size=8)
-# Content with no '#' and no newlines so it cannot inject a second
-# ownership/marker line into the rendered block.
-_CONTENT = st.text(alphabet=string.ascii_letters + string.digits + ' _-', max_size=48)
 
 
 @pytest.mark.property

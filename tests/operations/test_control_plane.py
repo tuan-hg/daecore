@@ -768,7 +768,6 @@ def test_failed_child_and_failed_readmission_preserve_both_failures(
     class ResumeFailure(RuntimeError):
         pass
 
-    parent = None
     monkeypatch.setattr(
         runtime,
         'resume_operation_admission',
@@ -801,7 +800,6 @@ def test_successful_child_cannot_leave_a_failed_parent_suspended(
     class ResumeFailure(RuntimeError):
         pass
 
-    parent = None
     monkeypatch.setattr(
         runtime,
         'resume_operation_admission',

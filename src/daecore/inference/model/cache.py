@@ -890,7 +890,6 @@ def _tree_size(path: Path) -> int:
 
 
 def _latest_mtime(path: Path) -> float:
-    latest = 0.0
     try:
         info = path.stat()
         latest = info.st_mtime

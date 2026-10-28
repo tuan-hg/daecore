@@ -342,7 +342,7 @@ def test_recall_query_log_stamps_the_corpus_embedder_outage(fused_recall, monkey
     of the identical channel_status already stamps it, and one logged row
     contradicting itself sent an operator hunting a phantom asymmetry.
     """
-    srv, _reranker = fused_recall()
+    fused_recall()
     empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
     monkeypatch.setattr(
         'daecore.retrieval.context_composer.prepare_memory_context',
@@ -370,7 +370,7 @@ def test_separate_passages_keep_valid_query_log_counts(
     """A parent never absorbs another selected passage or its delivery row."""
     from daecore.observability.telemetry_seal import configure_telemetry_key
 
-    srv, _reranker = fused_recall()
+    fused_recall()
     empty_memory = {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
     monkeypatch.setattr(
         'daecore.retrieval.context_composer.prepare_memory_context',
@@ -471,7 +471,7 @@ def test_recall_scores_both_channels_on_a_keyword_query(fused_recall, monkeypatc
 
 def test_recall_hands_scored_hits_to_the_store_side_stages(fused_recall, monkeypatch):
     """Store-side lifecycle gating stays downstream; retrieval must not repeat."""
-    srv, _reranker = fused_recall()
+    fused_recall()
     seen = {}
 
     def _capture(_query, **kwargs):
@@ -889,7 +889,7 @@ def test_recall_store_outage_is_not_reported_as_an_absent_projection(
     stage must not even run: a second open attempt can succeed and mint
     exactly that mislabel.
     """
-    srv, _reranker = fused_recall()
+    fused_recall()
 
     def _broken(*, prepare=True, **_kwargs):
         # Content access checks erasure with an unprepared open first; the

@@ -286,7 +286,6 @@ def test_global_ignore_rejects_empty_pattern() -> None:
 
 @pytest.mark.parametrize('pattern', [' padded/ ', '# not a rule', '!'])
 def test_global_ignore_rejects_noncanonical_pattern_entries(pattern: str) -> None:
-    import json
 
     payload = (
         'schema_version = 2\n[ignore]\npatterns = '

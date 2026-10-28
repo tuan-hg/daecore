@@ -1304,7 +1304,6 @@ class TomlBlockTests:
         Removing only the base would orphan them transport-less and brick Codex.
         `remove` must strip the whole `mcp_servers.daecore` subtree so nothing
         dangles — and leave unrelated user tables intact."""
-        import tomllib
         existing = "model = 'gpt'\n\n" + TOML_TEMPLATE_MULTI + '\n[user.keep]\nvalue = 1\n'
         result, removed = TomlBlockEngine().remove(existing, ['codex.mcp_servers.daecore@1'])
         assert removed is True
@@ -1316,7 +1315,6 @@ class TomlBlockTests:
         """A user hand-added `[mcp_servers.daecore.tools.custom]` (no sentinel)
         must not survive the server's removal transport-less — the structural
         sweep drops any residual `mcp_servers.daecore*` table."""
-        import tomllib
         existing = (
             TOML_TEMPLATE_MULTI
             + '\n[mcp_servers.daecore.tools.custom]\napproval_mode = "auto"\n'
@@ -1329,7 +1327,6 @@ class TomlBlockTests:
         """A base table PRESENT but transport-less (its `command` rendered to '')
         cannot be healed by appending — it must be REPLACED. `plan` must return a
         STALE_REFRESH whose payload restores the transport, never raise."""
-        import tomllib
         broken = TOML_TEMPLATE_MULTI.replace("command = 'py'", "command = ''")
         plan = TomlBlockEngine().plan(
             broken, TOML_TEMPLATE_MULTI, '1.0.0', template_hash='aa11bb22',

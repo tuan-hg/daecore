@@ -194,7 +194,6 @@ def test_live_registration_is_validated_without_another_literal_inventory():
 
 
 def test_the_pinned_sdk_exposes_one_registration_per_name():
-    import asyncio
 
     from mcp.server import MCPServer
 

@@ -171,7 +171,6 @@ def test_missing_evidence_does_not_hide_an_incomplete_scan_or_blocker(blocked):
 
 
 def test_doctor_check_data_is_escaped_before_styling(monkeypatch):
-    import re
 
     from daecore.assurance.contracts import AssuranceArea
     from daecore.doctor.contracts import CheckResult, DoctorVerdict

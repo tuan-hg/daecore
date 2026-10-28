@@ -15,7 +15,6 @@ import pytest
 from daecore.relay_support import protocol
 from daecore.server import auth_gate
 
-_SECRET = 'per-run-attach-secret'
 _TICKET = 'ticket-under-test'
 
 

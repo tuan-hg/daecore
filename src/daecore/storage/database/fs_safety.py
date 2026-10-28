@@ -88,7 +88,6 @@ def _resolve_final(path: Path) -> Path:
 
 def _drive_type(root: str) -> int:
     """Return the Windows drive type for ``root``."""
-    import ctypes
 
     return int(ctypes.windll.kernel32.GetDriveTypeW(str(root)))
 
