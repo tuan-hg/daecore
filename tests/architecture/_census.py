@@ -512,7 +512,9 @@ _VERSION_FIELD_NAMES = frozenset({
 })
 _IDENTITY_VERSION = re.compile(
     r'^(?:daecore\.)?[A-Za-z0-9_-]+'
-    r'(?:[.-][A-Za-z0-9_-]+)*\.v\d+(?:[.:_-].*)?$'
+    # A hyphen is already a segment character, so only a dot separates
+    # segments: one split per name keeps matching linear.
+    r'(?:\.[A-Za-z0-9_-]+)*\.v\d+(?:[.:_-].*)?$'
 )
 
 

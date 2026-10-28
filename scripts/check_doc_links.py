@@ -17,9 +17,11 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = ('docs/master-design', 'eval/private')
+# A backslash only starts an escape, so no text can match two alternatives and
+# backtracking stays linear.
 INLINE_LINK = re.compile(
     r'!?\[(?:\\.|[^\]\\])*\]\(\s*'
-    r'(?P<url><[^>\n]*>|(?:\\.|[^()\s]|\([^()\n]*\))+?)'
+    r'(?P<url><[^>\n]*>|(?:\\.|[^()\s\\]|\([^()\n]*\))+?)'
     r'(?:\s+["\'][^\n]*["\'])?\s*\)'
 )
 REFERENCE = re.compile(r'^ {0,3}\[([^\]]+)\]:\s*(<[^>]*>|\S+)', re.MULTILINE)
