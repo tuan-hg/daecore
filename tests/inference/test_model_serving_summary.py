@@ -10,9 +10,19 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from daecore.inference import model_status, profile
 from daecore.inference.model_status import RoleServingState, serving_summary
 from daecore.model_ids import CLASSIFIER_MODEL_ID, EMBEDDER_MODEL_ID, RERANKER_MODEL_ID
+
+
+@pytest.fixture(autouse=True)
+def installed_classifier(configuration_authority):
+    """Setup installs the optional classifier by default."""
+    from daecore.classifier_installation import publish_installation
+
+    publish_installation(True)
 
 
 class _Bundle:
@@ -95,6 +105,15 @@ def test_missing_classifier_is_a_documented_degradation():
     summary = _summary('ready', 'ready', 'missing')
     assert summary.posture == 'degraded'
     assert 'classifier missing' in summary.detail
+
+
+def test_an_uninstalled_classifier_is_neither_listed_nor_a_degradation():
+    from daecore.classifier_installation import publish_installation
+
+    publish_installation(False)
+    summary = _summary('ready', 'ready', 'missing')
+    assert summary.posture == 'ready'
+    assert [role.role for role in summary.roles] == ['embedder', 'reranker']
 
 
 def test_inapplicable_reranker_does_not_degrade_the_posture():

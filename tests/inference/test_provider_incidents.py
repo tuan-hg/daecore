@@ -30,6 +30,14 @@ HALF_OPEN_WAIT_SECONDS = 30 * 60.0
 CAMPAIGN_BATCHES = 25
 
 
+def _install_classifier(home) -> None:
+    """Record the classifier as installed in ``home``; its circuits show only then."""
+    from daecore.classifier_installation import INSTALLATION_SCHEMA_VERSION
+
+    record = {'schema': INSTALLATION_SCHEMA_VERSION, 'installed': True, 'generation': 1, 'cleanup_pending': False}
+    (home / 'classifier-installation.json').write_text(json.dumps(record), encoding='utf-8')
+
+
 class _Clock:
     def __init__(self, start: float = 1_000_000.0) -> None:
         self.now = start
@@ -151,6 +159,7 @@ def test_a_malformed_ledger_is_ignored_not_fatal(tmp_path, capsys):
 def test_unreadable_accelerator_ledger_does_not_degrade_cpu_placement(tmp_path):
     from daecore.inference import profile
 
+    _install_classifier(tmp_path)
     ProviderCircuits(tmp_path).path().mkdir()
     snapshot = profile.status_snapshot(tmp_path, include_live=False)
     assert snapshot['provider_circuits']['ledger']['state'] == 'unavailable'
@@ -245,6 +254,8 @@ def test_a_status_snapshot_reads_the_circuits_of_the_home_it_describes(tmp_path,
     execution_profile.reset_provider_circuits_for_tests()
     home = tmp_path / 'home'
     home.mkdir()
+    for installed_home in (home, tmp_path):
+        _install_classifier(installed_home)
     execution_profile.circuits_for(home).note_incident(ROLE, CUDA, 'one')
     assert execution_profile.circuits_for(home) is execution_profile.circuits_for(home)
     assert execution_profile.circuits_for(home) is not execution_profile.circuits_for(tmp_path)
