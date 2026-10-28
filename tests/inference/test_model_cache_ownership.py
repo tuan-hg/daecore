@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,7 +78,8 @@ def test_runtime_bundle_claim_is_additive_and_proved_under_the_cache_guard(
     real_ready = assets_mod.bundle_ready
 
     def guarded_ready(bundle):
-        assert cache_mod._CACHE_THREAD_LOCK.locked()
+        with pytest.raises(TimeoutError, match="model cache lock timed out"):
+            record_runtime_lease((), runtime_path=runtime, lock_timeout=0)
         return real_ready(bundle)
 
     monkeypatch.setattr(assets_mod, "bundle_ready", guarded_ready)
@@ -111,15 +113,30 @@ def test_an_unchanged_claim_needs_no_lease_rewrite(
 
 
 def test_deadline_bound_claim_refuses_a_busy_cache_guard_without_waiting(
-    models_home,
+    models_home, monkeypatch, tmp_path,
 ) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
     bundle = _bundle("embedder", _REV_A, b"embedder")
-    cache_mod._CACHE_THREAD_LOCK.acquire()
-    try:
-        with pytest.raises(TimeoutError, match="model cache lock timed out"):
-            record_runtime_bundle(bundle, wait=False)
-    finally:
-        cache_mod._CACHE_THREAD_LOCK.release()
+    entered, release = Event(), Event()
+    real_write = cache_mod.atomic_write_bytes
+
+    def held_write(*args):
+        entered.set()
+        assert release.wait(5), 'the competing claim did not finish'
+        return real_write(*args)
+
+    monkeypatch.setattr(cache_mod, 'atomic_write_bytes', held_write)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        writer = executor.submit(record_runtime_lease, (), runtime_path=tmp_path / 'runtime')
+        try:
+            assert entered.wait(5), 'the lease writer did not acquire ownership'
+            with pytest.raises(TimeoutError, match="model cache lock timed out"):
+                record_runtime_bundle(bundle, wait=False)
+        finally:
+            release.set()
+        assert writer.result().is_file()
 
 
 @pytest.mark.parametrize('cache_wait', [False, True])
@@ -320,7 +337,7 @@ def test_blob_collection_does_not_hold_the_global_cache_guard(
     @contextlib.contextmanager
     def guard(_digest, *, wait):
         assert wait is False
-        assert not cache_mod._CACHE_THREAD_LOCK.locked()
+        assert record_runtime_lease((), runtime_path=runtime, lock_timeout=0).is_file()
         yield None
 
     monkeypatch.setattr(blob_store, "blob_guard", guard)
@@ -343,15 +360,15 @@ def test_failed_recursive_removal_never_restores_a_partial_serving_bundle(
         next(Path(path).rglob("model.onnx")).unlink()
         raise OSError("interrupted recursive delete")
 
-    real_rmtree = cache_mod.shutil.rmtree
-    monkeypatch.setattr(cache_mod.shutil, "rmtree", partial_failure)
+    real_rmtree = shutil.rmtree
+    monkeypatch.setattr(shutil, "rmtree", partial_failure)
     report = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
 
     assert not bundle.dir().exists()
     residues = list(bundle.dir().parent.glob(f".{bundle.dir().name}.gc-*"))
     assert residues
     assert any("interrupted recursive delete" in error for error in report.errors)
-    monkeypatch.setattr(cache_mod.shutil, "rmtree", real_rmtree)
+    monkeypatch.setattr(shutil, "rmtree", real_rmtree)
     _age(residues[0], 1_000.0)
     repaired = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=0)
     assert repaired.deleted_staging == 1 and not residues[0].exists()

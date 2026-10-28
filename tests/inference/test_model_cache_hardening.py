@@ -82,7 +82,7 @@ def test_bundle_inventory_accepts_a_lexically_unresolved_models_home(
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"payload"))
     stage_managed_bundle(bundle, quiet=True)
     aliased = models_home / "unused-component" / ".."
-    monkeypatch.setattr(cache_mod, "models_home", lambda: aliased)
+    monkeypatch.setattr("daecore.paths.models_home", lambda: aliased)
 
     inventory = inspect_model_cache(runtime_targets=lease_runtime_targets)
     assert inventory.managed_bundles == 1

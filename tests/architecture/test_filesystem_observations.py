@@ -27,7 +27,7 @@ SAFETY_OWNERS = (
     'daemon/maintenance/', 'daemon/assurance_provider.py', 'daemon/runtime/', 'daemon/pidfile.py',
     'setup/uninstall', 'setup/execute.py', 'setup/bootstrap/',
     'server/boot.py', 'server/native_sync.py', 'server/corpus_mutation.py', 'server/watch_routing.py',
-    'server/maintenance.py', 'inference/model/cache.py', 'inference/model/blob_store.py',
+    'server/maintenance.py', 'inference/model/cache/', 'inference/model/blob_store.py',
     'inference/assurance_provider.py', '_atomic_file.py', 'private_files.py', 'paths.py',
     'path_lock.py', 'home_activation.py', 'operation_files/', 'subprocesses.py', 'doctor/identity.py', 'disk_capacity.py',
     'status/inventory.py', 'status/snapshot.py', 'relay_support/identity.py', 'relay_support/startup.py', 'relay_support/spawn_process.py', 'relay_support/startup_files.py', 'relay_support/spawn_tracking.py', 'relay_support/spawn_broker.py',
@@ -71,7 +71,7 @@ class _Probes(_census._PrivateReachVisitor):
         resolved = self._resolve(node.func) or ''
         member = node.func.attr if isinstance(node.func, ast.Attribute) else resolved.rsplit('.', 1)[-1]
         if resolved == 'os.walk' and not (
-            self.path == 'inference/model/cache.py' and '_tree_size' in self.functions
+            self.path == 'inference/model/cache/_storage.py' and '_tree_size' in self.functions
         ):
             self.failures.append(f'{self.path}:{node.lineno}: os.walk suppresses scan errors without onerror')
         if member in SUPPRESSED:

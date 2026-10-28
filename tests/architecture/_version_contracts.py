@@ -440,8 +440,8 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/inference/test_model_cache_ownership.py', rows={
-            'src/daecore/inference/model/cache.py:_LEASE_SCHEMA': 'model.runtime-lease',
-            'src/daecore/inference/model/cache.py:_ABSENCE_SCHEMA':
+            'src/daecore/inference/model/cache/_records.py:_LEASE_SCHEMA': 'model.runtime-lease',
+            'src/daecore/inference/model/cache/_records.py:_ABSENCE_SCHEMA':
                 'model.runtime-absence',
         },
     ),
