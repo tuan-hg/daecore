@@ -316,7 +316,8 @@ def _fair_share(sizes: list[int], budget: int) -> int | None:
 
 
 # Over the budget, the lowest ranks are shortened first. Every item keeps
-# MIN_EXCERPT_BYTES; items then regain text in rank order up to
+# MIN_EXCERPT_BYTES, or its whole excerpt when shorter, as a tail item's
+# TAIL_EXCERPT_BYTES excerpt is; items then regain text in rank order up to
 # RANK_EXCERPT_BYTES each, so the top ranks are protected up to that cap; only
 # when every item has its cap does any regain more, again in rank order. A
 # lower rank never keeps more of its passage than the cap while a higher one

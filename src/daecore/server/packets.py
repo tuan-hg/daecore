@@ -61,6 +61,8 @@ FAILURE_OUTCOMES = ('refused', 'error')
 REQUEST_CODES = frozenset({
     'invalid_request', 'invalid_cursor', 'cursor_stale', 'invalid_filter', 'invalid_group',
     'group_cardinality', 'walk_expired', 'query_too_long', 'response_limit',
+    # A walk that must restart without its cursor.
+    'path_changed', 'scope_changed', 'generation_retired',
     # A walk's starting item that cannot be walked as asked.
     'retired', 'archived', 'ambiguous_root', 'root_too_large', 'not_available',
 })

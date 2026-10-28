@@ -1,4 +1,4 @@
-"""Working scenarios across all fourteen tools, through a real MCP client.
+"""Working scenarios across every served tool, through a real MCP client.
 
 Every call travels over the SDK's in-memory transport to the registered
 server, so arguments are checked against the published schemas and each

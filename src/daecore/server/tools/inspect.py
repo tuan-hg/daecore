@@ -29,6 +29,11 @@ _DAECORE_FAILURES = frozenset({'inspection_unavailable', 'inspection_invalid', '
 
 
 _INVALID_ID_ACTION = 'use an id exactly as a read tool returned it'
+# A link view's root that exists but needs history to be shown.
+_LINK_ROOT_ACTIONS = {
+    'retired': 'call inspect again with links=true and history=true',
+    'archived': 'call inspect again with links=true and history=true',
+}
 
 
 def _id_refusal(exc: Exception) -> tuple[str, str]:
@@ -268,7 +273,12 @@ def inspect(
 
 def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memory_revision):
     """One page of the links around one item, or the refusal naming why not."""
-    from daecore.evidence_identity import AmbiguousEvidenceReference, EvidenceIdentityError
+    from daecore.evidence_identity import (
+        AmbiguousEvidenceReference,
+        EvidenceIdentityError,
+        EvidenceKind,
+        require_kind,
+    )
     from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
     from daecore.server.attribution import request_cwd
     from daecore.server.lifecycle import get_context
@@ -289,6 +299,9 @@ def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memo
         failure = ('refused', 'invalid_request', str(exc), 'name an exact id and valid workspaces')
     if failure is None:
         try:
+            # The same kind gate as the evidence view, so a wrong-kind id is invalid in both.
+            require_kind(str(reference), {EvidenceKind.MEMORY, EvidenceKind.IMPORTED, EvidenceKind.CORPUS,
+                                          EvidenceKind.DOCUMENT}, operation='link inspection')
             searcher = get_context().searcher(allow_build=False)
             if searcher is None:
                 raise LinkReadError('links_unavailable', 'the search index is not available; retry shortly',
@@ -306,7 +319,7 @@ def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memo
         except AmbiguousEvidenceReference as exc:
             failure = ('refused', 'ambiguous_id', str(exc), _AMBIGUOUS_ACTION)
         except WalkRootError as exc:
-            failure = ('refused', exc.code, str(exc), 'use an id a read tool returned')
+            failure = ('refused', exc.code, str(exc), _LINK_ROOT_ACTIONS.get(exc.code, 'use an id a read tool returned'))
         except EvidenceIdentityError as exc:
             code, action = _id_refusal(exc)
             failure = ('refused', code, str(exc), action)

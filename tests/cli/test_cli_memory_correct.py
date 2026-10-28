@@ -281,3 +281,77 @@ def test_an_unreadable_index_is_a_retryable_lookup_failure(tmp_path, monkeypatch
         citation_upkeep.index_document_judge(tmp_path / 'index.db')([{'target_id': 'doc_x'}])
 
     assert caught.value.code == 'citation_lookup_failed' and caught.value.retryable
+
+
+def test_a_refusal_after_an_erasure_since_the_read_never_names_the_expanded_id(store, capsys, monkeypatch):
+    """The write step stamps again for its own result. A refusal names what was read
+    before that, so an erasure completed in between withholds the refusal's details."""
+    from contextlib import contextmanager
+
+    from daecore.memory import correction_request
+    from daecore.memory.publication import PublicationStamp, current_stamp
+
+    target = store.remember('The service listens on port 3001.').record
+    stamps, erased = [], {'after_read': False}
+    scope = verbs.preparation_scope
+
+    @contextmanager
+    def recorded_scope(config, store):
+        with scope(config, store):
+            stamps.append(current_stamp())
+            yield
+
+    # Only the stamp taken before reading predates the erasure; the write step's is fresh.
+    monkeypatch.setattr(verbs, 'preparation_scope', recorded_scope)
+    monkeypatch.setattr(PublicationStamp, 'is_current', lambda stamp: not (erased['after_read'] and stamp is stamps[0]))
+
+    def erased_after_the_read(*_args, **_kwargs):
+        erased['after_read'] = True
+        return True
+
+    def refuse(*_args, **_kwargs):
+        raise correction_request.CorrectionRefused('not_found', f'memory record {target.id!r} not found.')
+
+    monkeypatch.setattr('daecore.term.prompts.confirm', erased_after_the_read)
+    monkeypatch.setattr(correction_request, 'apply_correction', refuse)
+
+    code, out = _run(capsys, _args(target.id[:12], retire=True))
+
+    error = json.loads(out)
+    assert code == exit_codes.FAILED and 'no longer available' in error['error']
+    assert target.id not in out
+
+
+def test_one_memory_named_by_two_prefixes_is_refused_before_anything_applies(store, capsys):
+    first = store.remember('The cache holds 256 entries.').record
+    second = store.remember('The cache size is 256 entries.').record
+
+    code, out = _run(capsys, _args(first.id[:12], first.id, second.id,
+                                   merge='The cache holds 256 entries in total.'))
+
+    error = json.loads(out)
+    assert code == exit_codes.FAILED and error['code'] == 'correct.action_preflight.invalid_target'
+    assert 'names the same memory' in error['error']
+    assert store.get(first.id).is_current and store.get(second.id).is_current
+
+
+def test_rerunning_a_committed_correction_reports_its_result_without_asking_again(store, capsys, monkeypatch):
+    """A retired target leaves nothing to approve, so the rerun replays instead of prompting."""
+    target = store.remember('The deploy runs on Fridays.').record
+    first = json.loads(_run(capsys, _args(target.id, retire=True))[1])
+    monkeypatch.setattr('daecore.term.prompts.confirm', lambda *_args, **_kwargs: pytest.fail('asked again'))
+
+    code, out = _run(capsys, _args(target.id, retire=True, yes=False, json_mode=False))
+
+    assert code == exit_codes.OK and first['correction_id'] in out
+
+
+def test_a_correction_the_shared_checks_refuse_is_refused_before_the_prompt(store, capsys, monkeypatch):
+    target = store.remember('The service listens on port 3001.').record
+    monkeypatch.setattr('daecore.term.prompts.confirm', lambda *_args, **_kwargs: pytest.fail('asked first'))
+
+    code, out = _run(capsys, _args(target.id, replace='The service listens on port 3001.', yes=False,
+                                   json_mode=False))
+
+    assert code == exit_codes.FAILED and 'identical' in out
+    assert store.get(target.id).is_current

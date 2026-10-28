@@ -71,11 +71,107 @@ def require_citable(citations, new_content, *, merge: bool) -> None:
                                 'citations need new_content; a retire has no replacement body to cite from.')
 
 
+def require_shape(operation, target_count: int, new_content) -> None:
+    """Each operation's own rules, so no caller can turn one into another."""
+    if operation not in ('replace', 'retire', 'merge'):
+        raise CorrectionRefused('invalid_request', f'operation must be replace, retire or merge, not {operation!r}.')
+    if operation == 'retire':
+        if new_content is not None:
+            raise CorrectionRefused('invalid_request',
+                                    'retire takes no new_content; replace the memory to give it new text.')
+    elif not (isinstance(new_content, str) and new_content.strip()):
+        raise CorrectionRefused('invalid_request', f'{operation} needs new_content.')
+    if operation == 'merge' and target_count < 2:
+        raise CorrectionRefused('invalid_request', 'merge takes two or more targets.')
+    if operation != 'merge' and target_count != 1:
+        raise CorrectionRefused('invalid_request', f'{operation} takes exactly one target.')
+
+
 def replacement_content(new_content: str) -> str:
     """The body a correction's new text becomes: trimmed and validated, as the correction applies it."""
     from daecore.memory.records.schema import validate_memory_content
 
     return validate_memory_content(new_content.strip())
+
+
+@dataclass(frozen=True)
+class CheckedCorrection:
+    """A correction that passed every check made before anything is written."""
+
+    target_ids: tuple[str, ...]
+    targets: tuple[Any, ...]
+    content: str | None
+    reason: str
+
+
+def check_correction(
+    store, operation: Operation, references: Sequence[str], *, new_content: str | None, reason: str,
+    citations: tuple = (),
+) -> CheckedCorrection:
+    """Every check a correction passes before it writes; refusals raise :class:`CorrectionRefused`.
+
+    The operation's own rules, its reason and citability, each target's
+    identity, authority and state, and replacement text that differs from
+    every target. A caller that asks for confirmation runs these before
+    asking, and :func:`apply_correction` runs them before it mints anything.
+    """
+    from daecore.memory.action_preflight import (
+        MemoryActionIntent,
+        MemoryActionRefusal,
+        prepare_memory_action,
+    )
+    from daecore.memory.correction import is_source_anchored
+    from daecore.memory.records.contracts import memory_id
+
+    merge = operation == 'merge'
+    require_shape(operation, len(references), new_content)
+    require_reason(reason, merge=merge)
+    require_citable(citations, new_content, merge=merge)
+
+    prepared = prepare_memory_action(
+        MemoryActionIntent.MERGE if merge else MemoryActionIntent.SUPERSEDE,
+        store=store,
+        target_memory_ids=list(references),
+        content=new_content,
+        correction_reason=reason,
+    )
+    if isinstance(prepared, MemoryActionRefusal):
+        raise CorrectionRefused(prepared.code, prepared.message)
+    target_ids = tuple(prepared.target_memory_ids)
+    assert prepared.correction_reason is not None
+
+    # Cheap deterministic guards before any mint: exists, owned and current. The
+    # core checks again under the commit lock; refusing here means a refused
+    # correction never leaves an orphan replacement.
+    targets = []
+    for target_id in target_ids:
+        target = store.get(target_id)
+        if target is None:
+            raise CorrectionRefused('not_found', f"memory record {target_id!r} not found.")
+        if is_source_anchored(target):
+            raise CorrectionRefused('source_anchored', (
+                f"`{target_id}` is source-anchored ({target.origin.value}). Its content re-syncs from the source "
+                "document, so a correction would be undone by the next reindex — edit the source document instead."
+            ))
+        if not target.is_current:
+            raise CorrectionRefused('already_retired', f"`{target_id}` is already retired; " + (
+                'cannot merge a retired memory.' if merge else 'nothing to correct.'))
+        targets.append(target)
+
+    content = None
+    if prepared.content is not None and prepared.content.strip():
+        # Mirror remember's content-addressed id to detect a replacement identical
+        # to a target and a fresh mint as opposed to a collapse onto an existing record.
+        try:
+            content = replacement_content(prepared.content)
+        except ValueError as exc:
+            raise CorrectionRefused('invalid_content', str(exc)) from exc
+        if memory_id(content) in set(target_ids):
+            raise CorrectionRefused('identical_content', (
+                'new_content is identical to one of the merge targets. Change it so the consolidated memory is '
+                'distinct from every target.' if merge else
+                'new_content is identical to the target memory. Change it, or retire the memory instead.'))
+    return CheckedCorrection(target_ids, tuple(targets), content, prepared.correction_reason)
 
 
 def reviewed_targets(store, target_ids, values, *, replacement_id=None, replacement_revision=None):
@@ -196,76 +292,25 @@ def apply_correction(
     and store-acquisition failures propagate to the invocation that owns the
     transaction, which rolls back any replacement already minted.
     """
-    from daecore.memory.action_preflight import (
-        MemoryActionIntent,
-        MemoryActionRefusal,
-        prepare_memory_action,
-    )
-    from daecore.memory.correction import (
-        CorrectionError,
-        is_source_anchored,
-        merge_records,
-        supersede_record,
-    )
+    from daecore.memory.correction import CorrectionError, merge_records, supersede_record
     from daecore.memory.records.citations import CitationError
     from daecore.memory.records.contracts import memory_id
 
+    checked = check_correction(store, operation, references, new_content=new_content, reason=reason,
+                               citations=citations)
     merge = operation == 'merge'
-    require_reason(reason, merge=merge)
-    require_citable(citations, new_content, merge=merge)
-
-    prepared = prepare_memory_action(
-        MemoryActionIntent.MERGE if merge else MemoryActionIntent.SUPERSEDE,
-        store=store,
-        target_memory_ids=list(references),
-        content=new_content,
-        correction_reason=reason,
-    )
-    if isinstance(prepared, MemoryActionRefusal):
-        raise CorrectionRefused(prepared.code, prepared.message)
-    target_ids = list(prepared.target_memory_ids)
-    new_content = prepared.content
-    assert prepared.correction_reason is not None
-    reason = prepared.correction_reason
-
-    # Cheap deterministic guards before any mint: exists, owned and current. The
-    # core checks again under the commit lock; refusing here means a refused
-    # correction never leaves an orphan replacement.
-    targets = []
-    for target_id in target_ids:
-        target = store.get(target_id)
-        if target is None:
-            raise CorrectionRefused('not_found', f"memory record {target_id!r} not found.")
-        if is_source_anchored(target):
-            raise CorrectionRefused('source_anchored', (
-                f"`{target_id}` is source-anchored ({target.origin.value}). Its content re-syncs from the source "
-                "document, so a correction would be undone by the next reindex — edit the source document instead."
-            ))
-        if not target.is_current:
-            raise CorrectionRefused('already_retired', f"`{target_id}` is already retired; " + (
-                'cannot merge a retired memory.' if merge else 'nothing to correct.'))
-        targets.append(target)
+    target_ids, targets, reason = list(checked.target_ids), list(checked.targets), checked.reason
 
     now = utc_now()
     # The replace path keys its reviewed revision by the resolved id, a merge by
     # the references as named; both resolve to the same records.
     reviewed = revisions if merge else {targets[0].id: revisions[references[0]]}
     winner, winner_created, expected = None, False, None
-    if new_content is not None and new_content.strip():
-        # Mirror remember's content-addressed id to detect a replacement identical
-        # to a target and a fresh mint as opposed to a collapse onto an existing
-        # record. winner_created binds ownership, so it is true ONLY for a
-        # genuinely new record: a revert removing a collapse would remove a bystander.
-        try:
-            accepted_content = replacement_content(new_content)
-        except ValueError as exc:
-            raise CorrectionRefused('invalid_content', str(exc)) from exc
+    if checked.content is not None:
+        # winner_created binds ownership, so it is true ONLY for a genuinely new
+        # record: a revert removing a collapse would remove a bystander.
+        accepted_content = checked.content
         prospective_id = memory_id(accepted_content)
-        if prospective_id in set(target_ids):
-            raise CorrectionRefused('identical_content', (
-                'new_content is identical to one of the merge targets. Change it so the consolidated memory is '
-                'distinct from every target.' if merge else
-                'new_content is identical to the target memory. Change it, or retire the memory instead.'))
         source = SimpleNamespace(id=prospective_id, content=accepted_content, incarnation_id='0' * 64)
         check_replacement(store, citations=citations, source=source, reason_citations=reason_citations,
                           reason=reason, corpus_resolver=corpus_resolver_for((*citations, *reason_citations)),
@@ -312,7 +357,7 @@ def apply_correction(
 
 
 __all__ = [
-    'AppliedCorrection', 'CorrectionAuthor', 'CorrectionRefused', 'Operation', 'apply_correction',
-    'check_replacement', 'prepare_replacement', 'replacement_content', 'require_citable', 'require_reason',
-    'reviewed_targets',
+    'AppliedCorrection', 'CheckedCorrection', 'CorrectionAuthor', 'CorrectionRefused', 'Operation',
+    'apply_correction', 'check_correction', 'check_replacement', 'prepare_replacement', 'replacement_content',
+    'require_citable', 'require_reason', 'require_shape', 'reviewed_targets',
 ]

@@ -327,6 +327,8 @@ def test_a_saved_walk_with_unavailable_evidence_returns_a_restart_instruction(to
     refused = _packet(tool, root='docs/guide.md', direction='incoming', cursor=first['cursor'])
     assert (refused['ok'], refused['code'], refused['retryable']) == (False, 'path_changed', False)
     assert refused['action'] == 'call explore_link again without a cursor'
+    # Restarting is the agent's to do, so the walk refuses rather than reports a failure.
+    assert refused['outcome'] == 'refused'
 
 
 @pytest.mark.parametrize('surface', ['walk', 'inspect'])
@@ -736,3 +738,36 @@ def test_an_internal_failure_is_not_reported_as_the_callers_request(tool, monkey
     # The request's own shape is still the caller's to fix.
     refused = _packet(tool, root='docs/guide.md', direction='sideways')
     assert refused['code'] == 'invalid_request'
+
+
+@pytest.mark.usefixtures('canonical_store_authority')
+def test_link_inspection_refuses_ids_as_the_evidence_view_does_and_routes_a_retired_root_to_history(tool):
+    """A wrong-kind id is invalid in both views, and a retired memory is named as retired,
+    with the history route, rather than as an id nothing matches."""
+    from daecore.memory.correction import supersede_record
+
+    wrong_kind = _links(tool, 'corr_' + '0' * 16)
+    assert (wrong_kind['ok'], wrong_kind['code']) == (False, 'invalid_id')
+    (memory,) = _citing(tool, 1)
+    supersede_record(tool.store, memory, reason='No longer applies.',
+                     expected_revisions=reviewed_revisions(tool.store, memory))
+
+    retired = _links(tool, memory)
+
+    assert (retired['ok'], retired['code']) == (False, 'retired')
+    assert retired['action'] == 'call inspect again with links=true and history=true'
+    assert _links(tool, memory, history=True)['ok']
+
+
+def test_a_busy_index_says_retry_rather_than_restart(tool, monkeypatch):
+    from daecore.server.reads import links
+    from daecore.server.reads.link_walks import WalkRestart
+
+    def busy(*_args, **_kwargs):
+        raise WalkRestart('index_busy', 'the index kept changing while the page was read; retry')
+
+    monkeypatch.setattr(links, 'explore_page', busy)
+
+    packet = _packet(tool, root='docs/guide.md')
+
+    assert (packet['code'], packet['retryable'], packet['action']) == ('index_busy', True, 'retry shortly')

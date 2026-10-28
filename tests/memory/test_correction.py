@@ -817,3 +817,36 @@ def test_correction_refuses_an_unusable_replacement_without_retiring_targets(sto
 
     assert ({record.id: record.to_dict() for record in store.list_records(include_inactive=True)},
             len(store.list_events())) == before
+
+
+@pytest.mark.parametrize(('operation', 'count', 'new_content'), [
+    ('retire', 1, 'The cache holds 512 entries.'),
+    ('replace', 1, None),
+    ('replace', 2, 'The cache holds 512 entries.'),
+    ('merge', 1, 'The cache holds 512 entries.'),
+    ('merge', 2, None),
+], ids=['retire-with-text', 'replace-without-text', 'replace-two', 'merge-one', 'merge-without-text'])
+def test_the_shared_correction_refuses_what_its_operation_does_not_allow(store, operation, count, new_content):
+    """Every caller gets each operation's rules, not only the callers that check them first."""
+    from daecore.memory.correction_request import (
+        CorrectionAuthor,
+        CorrectionRefused,
+        apply_correction,
+    )
+
+    targets = [_remember(store, f'The cache holds {256 * (number + 1)} items.') for number in range(count)]
+    references = [target.id for target in targets]
+
+    with pytest.raises(CorrectionRefused) as refused:
+        apply_correction(
+            store, operation, references, {reference: store.observe(reference).memory_revision
+                                           for reference in references},
+            new_content=new_content, reason='the cache size changed', replacement_revision=None,
+            citations=(), reason_citations=(), carry_citations=True,
+            author=CorrectionAuthor(producer_id='test', client=None, session=None, model=None, workspace_id=None),
+            corpus_resolver_for=lambda _inputs: (lambda _reference: None),
+            judge_documents=lambda documents: [None] * len(documents),
+        )
+
+    assert refused.value.code == 'invalid_request'
+    assert all(store.get(reference).is_current for reference in references)

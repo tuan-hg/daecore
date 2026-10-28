@@ -185,7 +185,8 @@ def explore_link(
             exc.code, 'start from an id a read tool returned, or an indexed workspace file path',
         ))
     except WalkRestart as exc:
-        return failed(exc.code, str(exc), retryable=exc.code == 'index_busy', action=_RESTART)
+        busy = exc.code == 'index_busy'
+        return failed(exc.code, str(exc), retryable=busy, action='retry shortly' if busy else _RESTART)
     except LinkReadError as exc:
         return failed(exc.code, str(exc), retryable=exc.retryable)
     except ReadPoolUnavailable as exc:

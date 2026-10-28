@@ -8,7 +8,7 @@ from daecore import exit_codes, term
 from daecore.cli import machine
 from daecore.cli.commands.memory.common import _memory_store, complete_memory_write
 from daecore.cli.content_output import emit_content
-from daecore.memory.publication import preparation_scope
+from daecore.memory.publication import current_stamp, preparation_scope
 
 REVERT_RESULT_SCHEMA_VERSION = 2
 
@@ -191,6 +191,7 @@ def cmd_memory_correct(args):
         CorrectionAuthor,
         CorrectionRefused,
         apply_correction,
+        check_correction,
         replacement_content,
     )
     from daecore.memory.records.citations import CitationError
@@ -201,6 +202,9 @@ def cmd_memory_correct(args):
     from daecore.workspace.registry import current_process_scope
 
     json_mode = bool(getattr(args, 'json', False))
+    # The stamp taken before reading. A refusal names what was read then, so it is
+    # checked against this stamp, never a later one the write step takes for itself.
+    read = {}
 
     def refused(message, code, *, fix='daecore memory correct --help', status=exit_codes.FAILED, guarded=False):
         def show(shown):
@@ -211,7 +215,8 @@ def cmd_memory_correct(args):
         # A refusal that names stored memory is withheld if that memory was erased since it was read.
         if guarded:
             emit_content(lambda: show(message),
-                         lambda: show('The correction was refused; its details are no longer available.'))
+                         lambda: show('The correction was refused; its details are no longer available.'),
+                         stamp=read.get('stamp'))
         else:
             show(message)
         return status
@@ -245,6 +250,7 @@ def cmd_memory_correct(args):
                 resources.callback(_close_quietly, store)
                 # Stamped before reading, so text erased meanwhile is never shown.
                 resources.enter_context(preparation_scope(store.authority_config, store))
+                read['stamp'] = current_stamp()
                 ids, observed, missing = [], [], []
                 for reference in references:
                     full = resolve_record_reference(store, reference, expected={EvidenceKind.MEMORY},
@@ -294,14 +300,19 @@ def cmd_memory_correct(args):
                 if not json_mode and not emit_content(lambda: review(observed, reused, text), lambda: False):
                     return refused('a memory changed before it could be shown; nothing was corrected',
                                    'content_unavailable', fix='run the command again to review the current text')
-                try:
-                    approved = confirm('Apply this correction?', assume_yes=args.yes, stream=sys.stdout)
-                except RuntimeError as exc:
-                    return refused(str(exc), 'confirmation_required', fix='pass --yes to apply it without a prompt',
-                                   status=exit_codes.USAGE)
-                if not approved:
-                    flow.finish('skipped', title='Nothing corrected')
-                    return exit_codes.OK
+                # A retired target leaves nothing to approve: the identical command's earlier
+                # result replays, or the shared checks refuse it. Otherwise those checks run
+                # before the question, so a refusal never follows an approval.
+                if all(current.record.is_current for current in observed):
+                    check_correction(store, operation, ids, new_content=text, reason=args.reason)
+                    try:
+                        approved = confirm('Apply this correction?', assume_yes=args.yes, stream=sys.stdout)
+                    except RuntimeError as exc:
+                        return refused(str(exc), 'confirmation_required',
+                                       fix='pass --yes to apply it without a prompt', status=exit_codes.USAGE)
+                    if not approved:
+                        flow.finish('skipped', title='Nothing corrected')
+                        return exit_codes.OK
                 revisions = {full: current.memory_revision for full, current in zip(ids, observed, strict=True)}
                 judge = index_document_judge(load_config().index_path)
 

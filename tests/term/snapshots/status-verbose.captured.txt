@@ -16,7 +16,7 @@ Resources
 Agents
        sessions  2 connected now
       last call  2 min ago · recall
-  last 24 hours  75 recorded MCP calls · 8 of 13 tools
+  last 24 hours  75 recorded MCP calls · 8 of 12 tools
    recall speed  median <t> · slowest <t> · 14 recalls
 
 Local models

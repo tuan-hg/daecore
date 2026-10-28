@@ -258,7 +258,8 @@ def inspect_links(reference: str, *, cursor: str | None, searcher, store, access
             with link_snapshot(searcher, store, access) as (conn, snapshot):
                 request = WalkRequest(reference, workspaces=access.workspaces, history=history)
                 graph = _graph(conn, snapshot, request, access)
-                exact = graph.resolve_reference(reference, memory_available=store is not None)
+                # Retired memory resolves too, so its root check can say history shows it.
+                exact = graph.resolve_reference(reference, memory_available=store is not None, current=False)
                 request_key = digest(['inspect_links', exact, list(access.workspaces), history])
                 if page is not None and page['request'] != request_key:
                     raise LinkReadError(

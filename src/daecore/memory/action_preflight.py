@@ -145,8 +145,15 @@ def _target_records(
                 "action_preflight.invalid_target",
                 f"{field}: {exc}",
             )
-        if canonical not in resolved_ids:
-            resolved_ids.append(canonical)
+        if canonical in resolved_ids:
+            # Two names for one memory would drop one reviewed revision unchecked.
+            return None, None, _refuse(
+                action,
+                "action_preflight.invalid_target",
+                f"targets[{index}].id names the same memory as "
+                f"targets[{resolved_ids.index(canonical)}].id; name each memory once.",
+            )
+        resolved_ids.append(canonical)
     distinct = tuple(sorted(resolved_ids))
     if len(distinct) < minimum:
         return None, None, _refuse(

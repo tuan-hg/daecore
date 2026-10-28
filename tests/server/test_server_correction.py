@@ -1061,6 +1061,25 @@ class SupersedeOrphanGuardTests(_CorrectionToolCase):
 
 
 class MergeToolTests(_CorrectionToolCase):
+    def test_one_memory_named_by_two_prefixes_is_refused_before_anything_applies(self):
+        """A repeat the request text does not show still names one memory twice."""
+        store = self._fresh_store()
+        a = store.remember('Logs ship to stdout.').record
+        b = store.remember('Logs ship to a file.').record
+        arguments = correction_arguments([a.id, b.id], 'Logs ship to stdout and a file.')
+        revision = arguments['targets'][0]['memory_revision']
+        arguments['targets'].insert(1, {'id': a.id[:12], 'memory_revision': revision})
+
+        reply = json.loads(_text(server_tools_correction.correct_memory(
+            model='claude-test', operation='merge', new_content='Logs ship to stdout and a file.',
+            correction_reason='consolidate log sinks', **arguments,
+        )))
+
+        assert reply['error']['code'] == 'action_preflight.invalid_target'
+        assert 'names the same memory' in reply['error']['message']
+        after = self._fresh_store()
+        assert after.get(a.id).is_current and after.get(b.id).is_current
+
     def test_merge_consolidates_and_activates_winner(self):
         store = self._fresh_store()
         a = store.remember('Logs ship to stdout.').record
