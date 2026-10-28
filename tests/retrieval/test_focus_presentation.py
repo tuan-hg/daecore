@@ -73,7 +73,7 @@ def test_a_focus_strength_needs_the_broader_label_not_only_the_strict_role():
     item = atom(1, 'decision')
     item['content_types'] = ['constraint']
     presented = packaged(compose([item], 'decision'))['items'][0]
-    assert presented['roles'] == ['decision'] and 'focus_strength' not in presented
+    assert presented['labels'] == ['decision'] and 'focus_strength' not in presented
 
 
 @pytest.mark.parametrize('damage', ['missing', 'partial', 'stale', 'nan', 'boolean'])
@@ -90,7 +90,7 @@ def test_incomplete_or_unqualified_classifier_evidence_never_becomes_a_label(dam
     assert strict_roles(item) == []
     packet = packaged(compose([item], 'constraint'))
     # Unknown labels are disclosed as unknown, never as an absent role.
-    assert packet['items'][0]['roles'] is None and 'focus_strength' not in packet['items'][0]
+    assert packet['items'][0]['labels'] is None and 'focus_strength' not in packet['items'][0]
     assert 'focus_coverage' not in packet
 
 
@@ -186,8 +186,10 @@ def test_attached_notes_keep_their_text_in_every_focus(focus):
     assert packet['items'][0]['annotations'] == shown, 'latest change first, whole notes only'
     assert packet['items'][0]['content'] == item['text']
     assert 'correction' not in packet['items'][0]
+    # The reply publishes the internal `roles` as `labels`.
     assert TypeAdapter(PresentedEvidence).validate_python(
-        {key: value for key, value in packet['items'][0].items() if key != 'content'}, strict=True,
+        {('roles' if key == 'labels' else key): value
+         for key, value in packet['items'][0].items() if key != 'content'}, strict=True,
     )['annotations'] == shown
 
 
