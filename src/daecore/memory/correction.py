@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import nullcontext
-from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
 from typing import Any
@@ -25,16 +25,29 @@ from daecore.memory.citation_resolution import (
     resolve_note_citation_entries,
     resolve_reason_citation_entries,
 )
+from daecore.memory.correction_dates import _first_recorded_dates, first_recorded_at
 from daecore.memory.correction_dependencies import (
-    CorrectionIsolationError,
     canonical_dependencies,
     dependency_scope,
     encode_dependencies,
     require_proof_budget,
 )
+from daecore.memory.correction_errors import (
+    CorrectionDependencyError,
+    CorrectionError,
+    CorrectionTargetChangedError,
+    CurrentReplacementRequiredError,
+    PendingCorrectionCollisionError,
+)
 from daecore.memory.correction_state import (
     resolve_successor,
     review_retirement,
+)
+from daecore.memory.correction_undo import (
+    prepare_cancellation_inverse as prepare_cancellation_inverse,
+)
+from daecore.memory.correction_undo import (
+    revert_correction as revert_correction,
 )
 from daecore.memory.records.annotations import (
     AnnotationError,
@@ -44,17 +57,17 @@ from daecore.memory.records.annotations import (
     stale_annotations,
 )
 from daecore.memory.records.authorship import (
-    AUTHORS_CAP,
     AUTHORS_KEY,
+    append_author,
     assertion_provenance,
     author_chain,
+    build_author_entry,
     reaffirm_provenance,
 )
 from daecore.memory.records.citation_changes import apply_citation_delta
 from daecore.memory.records.citations import (
     CITATIONS_PER_RECORD_MAX,
     cites_document,
-    correction_citation_inverse,
     rebind_citation_entry,
     rebind_note_citation_entries,
     refuse_held_retired_targets,
@@ -64,7 +77,6 @@ from daecore.memory.records.contracts import (
     ANNOTATION_CONTENT_MAX,
     ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
-    ASSERTION_EVENT_TYPES,
     SAC_CORRECTION_PROVENANCE_KEY,
     SAC_FIRST_RECORDED_KEY,
     MemoryEventType,
@@ -73,14 +85,11 @@ from daecore.memory.records.contracts import (
     normalize_correction_reason,
 )
 from daecore.memory.records.contracts import annotation_revision as annotation_revision_of
-from daecore.memory.records.correction_effects import canceled_assertion_ids
 from daecore.memory.records.correction_occurrences import (
     CORRECTION_OCCURRENCE_SCHEMA_VERSION,
     REOPENED_INCARNATION_KEY,
     CorrectionHistoryError,
     WinnerDisposition,
-    owned_winner_effects,
-    read_occurrence,
     retirement_snapshot,
     retirement_state,
     winner_snapshot,
@@ -96,7 +105,6 @@ from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
     format_time,
-    parse_time,
     utc_now,
 )
 
@@ -106,35 +114,6 @@ SAC_REPLACEMENT_MARKER = '_sac_corrects'
 
 # The corresponding birth provenance for a consolidated memory.
 SAC_MERGE_MARKER = '_sac_merges'
-
-
-class CorrectionError(ValueError):
-    """A supersede/revert was structurally refused — unknown/already-superseded
-    target, source-anchored class, or unknown correction."""
-
-
-class CorrectionTargetChangedError(CorrectionError):
-    """A prepared correction's target or replacement is no longer eligible."""
-
-    code = 'correction_target_changed'
-
-
-class PendingCorrectionCollisionError(CorrectionTargetChangedError):
-    """The requested replacement belongs to a different unfinished correction."""
-
-    code = 'pending_correction_collision'
-
-
-class CorrectionDependencyError(CorrectionError):
-    """An undo would invalidate independent work or lacks retained inverse facts."""
-
-    code = 'correction_has_dependents'
-
-
-class CurrentReplacementRequiredError(CorrectionTargetChangedError):
-    """Reopening an ancestor must explicitly replace its current successor."""
-
-    code = 'current_replacement_required'
 
 
 def _required_reason(reason: str) -> str:
@@ -266,29 +245,6 @@ def _carry_to_winner(
     return [event], list(dict.fromkeys(entry['target_id'] for entry in entries)), dropped
 
 
-def _uncite_winner(
-    store: Any,
-    winner: MemoryRecord,
-    *,
-    correction_id: str,
-    effect_ids: frozenset[str],
-    runtime: str | None,
-    session: str | None,
-    model: str | None,
-    now: datetime,
-) -> tuple[list[MemoryEvent], list[str]]:
-    """Remove from a surviving winner only the citations this correction alone introduced."""
-    history = store.subject_events_for_record(winner.id)
-    restored, exclusive = correction_citation_inverse(winner, history, effect_ids=effect_ids)
-    if not restored and not exclusive:
-        return [], []
-    event = apply_citation_delta(
-        winner, operation='revert', added=restored, removed=exclusive,
-        client=runtime, model=model, session=session, now=now, correction_id=correction_id,
-    )
-    return [event], exclusive
-
-
 def is_source_anchored(record: MemoryRecord) -> bool:
     """Return whether external source authority denies supersede/merge."""
 
@@ -315,64 +271,6 @@ def new_correction_id() -> str:
     with an identical injected ``now`` would then reuse the id and make the
     second correction appear already reverted."""
     return mint(EvidenceKind.CORRECTION)
-
-
-# --------------------------------------------------------------------------
-# Authorship chain (metadata['authors'])
-# --------------------------------------------------------------------------
-
-def build_author_entry(
-    *,
-    runtime: str | None,
-    session: str | None,
-    action: str,
-    now: datetime,
-    correction_id: str | None = None,
-    model: str | None = None,
-) -> dict[str, Any]:
-    """One authorship-chain entry. `action` is one of authored/superseded/reverted.
-
-    ``runtime`` is the client the host declared and ``model`` the authoring
-    model the caller declared; an unknown value is stored as null.
-    """
-    entry: dict[str, Any] = {
-        'client': runtime or None,
-        'model': model,
-        'session': session,
-        'action': action,
-        'at': format_time(now),
-    }
-    if correction_id:
-        entry['correction_id'] = correction_id
-    return entry
-
-
-def append_author(record: MemoryRecord, entry: dict[str, Any]) -> None:
-    """Append `entry` to the record's authorship chain (FIFO-capped)."""
-    chain = author_chain(record)
-    chain.append(entry)
-    if len(chain) > AUTHORS_CAP:
-        chain = chain[-AUTHORS_CAP:]
-    meta = dict(record.metadata or {})
-    meta[AUTHORS_KEY] = chain
-    record.metadata = meta
-
-
-# --------------------------------------------------------------------------
-# Revert snapshot — the exact pre-mutation fields revert restores
-# --------------------------------------------------------------------------
-
-def _restore_snapshot(record: MemoryRecord, snapshot: dict[str, Any], *, now: datetime) -> None:
-    from daecore.memory.records.succession import SuccessionEndpoint
-
-    record.superseded_by = snapshot.get('superseded_by')
-    record.succession = (SuccessionEndpoint.from_dict(snapshot['succession'])
-                         if snapshot['succession'] is not None else None)
-    record.invalid_at = (
-        parse_time(snapshot['invalid_at']) if snapshot.get('invalid_at') else None
-    )
-    record.closed_by = snapshot['closed_by']
-    record.updated_at = max(record.updated_at, now)
 
 
 # --------------------------------------------------------------------------
@@ -520,6 +418,237 @@ def _require_correction_winner(
     return fresh
 
 
+@dataclass
+class _CorrectionParticipants:
+    targets: list[MemoryRecord]
+    winner: MemoryRecord | None
+    snapshots: dict
+    disposition: WinnerDisposition
+    before: dict | None
+    incoming_before: Any
+
+
+@dataclass
+class _CorrectionWrite:
+    """One correction intent, applied to fresh participants under the writer lock."""
+
+    store: Any
+    targets: list[str]
+    merge: bool
+    reason: str
+    winner: MemoryRecord | None
+    winner_created: bool
+    winner_id: str | None
+    activate_winner: bool
+    runtime: str | None
+    session: str | None
+    model: str | None
+    producer_id: str
+    workspace_id: str | None
+    citations: tuple[Any, ...]
+    reason_citations: tuple[Any, ...]
+    corpus_resolver: Any | None
+    carry_citations: bool
+    judge_documents: Callable | None
+    correction_id: str
+    source_references: Any
+    proof_deadline: float | None
+
+    @property
+    def verb(self):
+        return 'merge' if self.merge else 'supersede'
+
+    def _participants(self, get_record):
+        def read_winner():
+            return (_require_correction_winner(
+                self.winner, get_record(self.winner_id), target_ids=set(self.targets), activate=self.activate_winner,
+                get_record=get_record,
+            ) if self.winner is not None else None)
+
+        fresh_winner = read_winner() if self.merge else None
+        resolved: list[MemoryRecord] = []
+        for tid in self.targets:
+            target = get_record(tid)
+            if target is None:
+                raise CorrectionTargetChangedError(f'{self.verb} target {tid!r} not found')
+            if not target.is_current:
+                raise CorrectionTargetChangedError(f'{tid!r} is already retired; nothing to {self.verb}')
+            if is_source_anchored(target):
+                raise CorrectionError(
+                    f'{tid!r} is source-anchored ({target.origin.value}); edit the '
+                    f'source document instead — a {self.verb} would be undone by the next reindex'
+                )
+            resolved.append(target)
+        if not self.merge:
+            fresh_winner = read_winner()
+
+        return resolved, fresh_winner
+
+    def _capture(self, resolved, fresh_winner):
+        # Every participant is read under the writer lock. Refuse before changing
+        # any of them, then capture each target's preimage before field changes.
+        if fresh_winner is not None:
+            refuse_held_retired_targets(fresh_winner, frozenset(self.targets))
+        snapshots = {target.id: retirement_snapshot(target) for target in resolved}
+        disposition = WinnerDisposition.NONE
+        before = None
+        if fresh_winner is not None:
+            if self.winner_created or fresh_winner.pending_winner_for in self.targets:
+                disposition = WinnerDisposition.CREATED
+            else:
+                disposition = (WinnerDisposition.REUSED_CURRENT if fresh_winner.is_current
+                               else WinnerDisposition.REOPENED_RETIRED)
+                before = winner_snapshot(fresh_winner)
+        incoming_before = None
+        if disposition is WinnerDisposition.REOPENED_RETIRED:
+            if self.proof_deadline is None:
+                raise CorrectionTargetChangedError('replacement changed after preparation; read it again')
+            incoming_before = encode_dependencies(self.source_references(fresh_winner.id) | canonical_dependencies(
+                self.store, fresh_winner.id, deadline=self.proof_deadline,
+            ))
+        return _CorrectionParticipants(resolved, fresh_winner, snapshots, disposition, before, incoming_before)
+
+    def _prepare_winner(self, change, now):
+        # Clear a reopened ancestor's old effective edge in the same write that
+        # closes the explicit targets. Historical occurrences retain that edge.
+        if change.disposition is WinnerDisposition.REOPENED_RETIRED:
+            change.winner.invalid_at = change.winner.superseded_by = change.winner.closed_by = None
+            change.winner.succession = None
+        apply_supersession_fields(change.targets, change.winner, now=now, closed_by=self.correction_id)
+        assertion_events: list[MemoryEvent] = []
+        if change.winner is not None:
+            wmeta = dict(change.winner.metadata or {})
+            if self.activate_winner and not change.winner.is_current and change.winner.pending_winner_for in self.targets:
+                # A pending winner opens only in the same commit that closes all
+                # targets. An already-current reused winner is never birth-marked.
+                change.winner.invalid_at = None
+                change.winner.superseded_by = None
+                change.winner.succession = None
+                change.winner.closed_by = None
+                change.winner.pending_winner_for = None
+                change.winner.updated_at = now
+            if change.disposition is WinnerDisposition.CREATED:
+                # A retry can activate its earlier pending mint without creating
+                # a row. It still owns that winner, so its inverse must retire it.
+                if self.merge:
+                    wmeta[SAC_MERGE_MARKER] = list(self.targets)
+                    ancestry = {'target_ids': list(self.targets)}
+                else:
+                    wmeta[SAC_REPLACEMENT_MARKER] = self.targets[0]
+                    ancestry = {'target_id': self.targets[0]}
+                wmeta[SAC_CORRECTION_PROVENANCE_KEY] = {
+                    **ancestry, 'reason': self.reason, 'correction_id': self.correction_id, 'at': format_time(now),
+                }
+            wmeta[SAC_FIRST_RECORDED_KEY] = {
+                **_first_recorded_dates(wmeta),
+                self.correction_id: format_time(min(first_recorded_at(target) for target in change.targets)),
+            }
+            change.winner.metadata = wmeta
+
+            if change.disposition in {WinnerDisposition.REUSED_CURRENT, WinnerDisposition.REOPENED_RETIRED}:
+                origin, subtype = authored_origin(self.producer_id)
+                reaffirm_provenance(
+                    change.winner, evidence=None, origin=origin, origin_subtype=subtype,
+                    created_at=now, workspace_id=self.workspace_id,
+                )
+                assertion = MemoryEvent(
+                    record_id=change.winner.id, event_type=MemoryEventType.REAFFIRMED, created_at=now,
+                    reason='correction deliberately adopted retained memory',
+                    metadata={
+                        'correction_id': self.correction_id, 'client': self.runtime, 'model': self.model, 'session': self.session,
+                        'assertion': assertion_provenance(origin=origin, origin_subtype=subtype, workspace_id=self.workspace_id),
+                    },
+                )
+                assertion_events.append(assertion)
+                materialize_lifecycle(change.winner, events=[*self.store.subject_events_for_record(change.winner.id), assertion],
+                                      now=now)
+
+        return assertion_events
+
+    def _events(self, change, assertion_events, citation_events, reason_entries, now):
+        target_event_ids = {target.id: memory_event_id() for target in change.targets}
+        head_id = target_event_ids[self.targets[0]]
+        operation = {
+            'schema_version': CORRECTION_OCCURRENCE_SCHEMA_VERSION,
+            'target_ids': list(self.targets), 'winner_disposition': change.disposition.value,
+            'winner_incarnation_id': change.winner.incarnation_id if change.winner is not None else None,
+            'winner_before': change.before,
+            'incoming_before': change.incoming_before,
+            'owned_event_ids': [event.event_id for event in (*assertion_events, *citation_events)],
+        }
+        for assertion in assertion_events:
+            assertion.metadata['operation_head'] = head_id
+            assertion.metadata['operation_head_target'] = self.targets[0]
+            if change.disposition is WinnerDisposition.REOPENED_RETIRED:
+                assertion.metadata[REOPENED_INCARNATION_KEY] = change.winner.incarnation_id
+        events: list[MemoryEvent] = []
+        for target in change.targets:
+            append_author(target, build_author_entry(
+                runtime=self.runtime, session=self.session, model=self.model, action='superseded',
+                now=now, correction_id=self.correction_id,
+            ))
+            events.append(MemoryEvent(
+                event_id=target_event_ids[target.id],
+                record_id=target.id,
+                event_type=MemoryEventType.SUPERSEDED,
+                created_at=now,
+                reason=self.reason,
+                metadata={
+                    'correction_id': self.correction_id,
+                    'mode': 'merge' if self.merge else 'replace' if self.winner_id is not None else 'retire',
+                    'target_id': target.id,
+                    'winner_id': self.winner_id,
+                    'winner_incarnation_id': change.winner.incarnation_id if change.winner is not None else None,
+                    'winner_disposition': change.disposition.value,
+                    'operation_head': head_id,
+                    'operation_head_target': self.targets[0],
+                    **({'operation': operation} if target.id == self.targets[0] else {}),
+                    'snapshot': change.snapshots[target.id],
+                    'reason_citations': reason_entries,
+                    'client': self.runtime,
+                    'model': self.model,
+                    'session': self.session,
+                },
+            ))
+        return [*events, *assertion_events, *citation_events]
+
+    def mutate(self, get_record, now):
+        reason_entries = resolve_reason_citation_entries(
+            self.reason_citations, correction_id=self.correction_id, reason=self.reason,
+            store=self.store, corpus_resolver=self.corpus_resolver, now=now,
+        )
+
+        resolved, fresh_winner = self._participants(get_record)
+        change = self._capture(resolved, fresh_winner)
+        assertion_events = self._prepare_winner(change, now)
+        carried = None
+        if self.carry_citations and change.winner is not None:
+            citation_events, *carried = _carry_to_winner(
+                change.winner, change.targets, get_record=get_record, judge_documents=self.judge_documents,
+                correction_id=self.correction_id, runtime=self.runtime, session=self.session, model=self.model, now=now,
+                retired=frozenset(self.targets),
+            )
+        else:
+            citation_events = _cite_winner(
+                change.winner, self.citations, store=self.store, corpus_resolver=self.corpus_resolver,
+                correction_id=self.correction_id, runtime=self.runtime, session=self.session, model=self.model, now=now,
+                retired=frozenset(self.targets),
+            )
+        events = self._events(change, assertion_events, citation_events, reason_entries, now)
+        result = {
+            'correction_id': self.correction_id,
+            **({'target_ids': list(self.targets)} if self.merge else {'target_id': self.targets[0]}),
+            'winner_id': self.winner_id,
+            'mode': 'merge' if self.merge else 'replace' if self.winner_id is not None else 'retire',
+            'notes_left': _notes_left(change.targets),
+        }
+        if carried is not None:
+            result['citations_carried'], result['citations_dropped'] = carried
+        changed = [*change.targets, change.winner] if change.winner is not None else change.targets
+        return events, result, changed
+
+
+
 def _apply_correction(
     store: Any,
     targets: list[str],
@@ -550,188 +679,37 @@ def _apply_correction(
     """
     correction_id = new_correction_id()
     winner_id = winner.id if winner is not None else None
-    verb = 'merge' if merge else 'supersede'
-
-    def _mutate(get_record, now):
-        reason_entries = resolve_reason_citation_entries(
-            reason_citations, correction_id=correction_id, reason=reason,
-            store=store, corpus_resolver=corpus_resolver, now=now,
-        )
-
-        def read_winner():
-            return (_require_correction_winner(
-                winner, get_record(winner_id), target_ids=set(targets), activate=activate_winner,
-                get_record=get_record,
-            ) if winner is not None else None)
-
-        fresh_winner = read_winner() if merge else None
-        resolved: list[MemoryRecord] = []
-        for tid in targets:
-            target = get_record(tid)
-            if target is None:
-                raise CorrectionTargetChangedError(f'{verb} target {tid!r} not found')
-            if not target.is_current:
-                raise CorrectionTargetChangedError(f'{tid!r} is already retired; nothing to {verb}')
-            if is_source_anchored(target):
-                raise CorrectionError(
-                    f'{tid!r} is source-anchored ({target.origin.value}); edit the '
-                    f'source document instead — a {verb} would be undone by the next reindex'
-                )
-            resolved.append(target)
-        if not merge:
-            fresh_winner = read_winner()
-
-        # Every participant is read under the writer lock. Refuse before changing
-        # any of them, then capture each target's preimage before field changes.
-        if fresh_winner is not None:
-            refuse_held_retired_targets(fresh_winner, frozenset(targets))
-        snapshots = {target.id: retirement_snapshot(target) for target in resolved}
-        disposition = WinnerDisposition.NONE
-        before = None
-        if fresh_winner is not None:
-            if winner_created or fresh_winner.pending_winner_for in targets:
-                disposition = WinnerDisposition.CREATED
-            else:
-                disposition = (WinnerDisposition.REUSED_CURRENT if fresh_winner.is_current
-                               else WinnerDisposition.REOPENED_RETIRED)
-                before = winner_snapshot(fresh_winner)
-        incoming_before = None
-        if disposition is WinnerDisposition.REOPENED_RETIRED:
-            if proof_deadline is None:
-                raise CorrectionTargetChangedError('replacement changed after preparation; read it again')
-            incoming_before = encode_dependencies(source_references(fresh_winner.id) | canonical_dependencies(
-                store, fresh_winner.id, deadline=proof_deadline,
-            ))
-        # Clear a reopened ancestor's old effective edge in the same write that
-        # closes the explicit targets. Historical occurrences retain that edge.
-        if disposition is WinnerDisposition.REOPENED_RETIRED:
-            fresh_winner.invalid_at = fresh_winner.superseded_by = fresh_winner.closed_by = None
-            fresh_winner.succession = None
-        apply_supersession_fields(resolved, fresh_winner, now=now, closed_by=correction_id)
-        assertion_events: list[MemoryEvent] = []
-        if fresh_winner is not None:
-            wmeta = dict(fresh_winner.metadata or {})
-            if activate_winner and not fresh_winner.is_current and fresh_winner.pending_winner_for in targets:
-                # A pending winner opens only in the same commit that closes all
-                # targets. An already-current reused winner is never birth-marked.
-                fresh_winner.invalid_at = None
-                fresh_winner.superseded_by = None
-                fresh_winner.succession = None
-                fresh_winner.closed_by = None
-                fresh_winner.pending_winner_for = None
-                fresh_winner.updated_at = now
-            if disposition is WinnerDisposition.CREATED:
-                # A retry can activate its earlier pending mint without creating
-                # a row. It still owns that winner, so its inverse must retire it.
-                if merge:
-                    wmeta[SAC_MERGE_MARKER] = list(targets)
-                    ancestry = {'target_ids': list(targets)}
-                else:
-                    wmeta[SAC_REPLACEMENT_MARKER] = targets[0]
-                    ancestry = {'target_id': targets[0]}
-                wmeta[SAC_CORRECTION_PROVENANCE_KEY] = {
-                    **ancestry, 'reason': reason, 'correction_id': correction_id, 'at': format_time(now),
-                }
-            wmeta[SAC_FIRST_RECORDED_KEY] = {
-                **_first_recorded_dates(wmeta),
-                correction_id: format_time(min(first_recorded_at(target) for target in resolved)),
-            }
-            fresh_winner.metadata = wmeta
-
-            if disposition in {WinnerDisposition.REUSED_CURRENT, WinnerDisposition.REOPENED_RETIRED}:
-                origin, subtype = authored_origin(producer_id)
-                reaffirm_provenance(
-                    fresh_winner, evidence=None, origin=origin, origin_subtype=subtype,
-                    created_at=now, workspace_id=workspace_id,
-                )
-                assertion = MemoryEvent(
-                    record_id=fresh_winner.id, event_type=MemoryEventType.REAFFIRMED, created_at=now,
-                    reason='correction deliberately adopted retained memory',
-                    metadata={
-                        'correction_id': correction_id, 'client': runtime, 'model': model, 'session': session,
-                        'assertion': assertion_provenance(origin=origin, origin_subtype=subtype, workspace_id=workspace_id),
-                    },
-                )
-                assertion_events.append(assertion)
-                materialize_lifecycle(fresh_winner, events=[*store.subject_events_for_record(fresh_winner.id), assertion],
-                                      now=now)
-
-        carried = None
-        if carry_citations and fresh_winner is not None:
-            citation_events, *carried = _carry_to_winner(
-                fresh_winner, resolved, get_record=get_record, judge_documents=judge_documents,
-                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
-                retired=frozenset(targets),
-            )
-        else:
-            citation_events = _cite_winner(
-                fresh_winner, citations, store=store, corpus_resolver=corpus_resolver,
-                correction_id=correction_id, runtime=runtime, session=session, model=model, now=now,
-                retired=frozenset(targets),
-            )
-        target_event_ids = {target.id: memory_event_id() for target in resolved}
-        head_id = target_event_ids[targets[0]]
-        operation = {
-            'schema_version': CORRECTION_OCCURRENCE_SCHEMA_VERSION,
-            'target_ids': list(targets), 'winner_disposition': disposition.value,
-            'winner_incarnation_id': fresh_winner.incarnation_id if fresh_winner is not None else None,
-            'winner_before': before,
-            'incoming_before': incoming_before,
-            'owned_event_ids': [event.event_id for event in (*assertion_events, *citation_events)],
-        }
-        for assertion in assertion_events:
-            assertion.metadata['operation_head'] = head_id
-            assertion.metadata['operation_head_target'] = targets[0]
-            if disposition is WinnerDisposition.REOPENED_RETIRED:
-                assertion.metadata[REOPENED_INCARNATION_KEY] = fresh_winner.incarnation_id
-        events: list[MemoryEvent] = []
-        for target in resolved:
-            append_author(target, build_author_entry(
-                runtime=runtime, session=session, model=model, action='superseded',
-                now=now, correction_id=correction_id,
-            ))
-            events.append(MemoryEvent(
-                event_id=target_event_ids[target.id],
-                record_id=target.id,
-                event_type=MemoryEventType.SUPERSEDED,
-                created_at=now,
-                reason=reason,
-                metadata={
-                    'correction_id': correction_id,
-                    'mode': 'merge' if merge else 'replace' if winner_id is not None else 'retire',
-                    'target_id': target.id,
-                    'winner_id': winner_id,
-                    'winner_incarnation_id': fresh_winner.incarnation_id if fresh_winner is not None else None,
-                    'winner_disposition': disposition.value,
-                    'operation_head': head_id,
-                    'operation_head_target': targets[0],
-                    **({'operation': operation} if target.id == targets[0] else {}),
-                    'snapshot': snapshots[target.id],
-                    'reason_citations': reason_entries,
-                    'client': runtime,
-                    'model': model,
-                    'session': session,
-                },
-            ))
-        result = {
-            'correction_id': correction_id,
-            **({'target_ids': list(targets)} if merge else {'target_id': targets[0]}),
-            'winner_id': winner_id,
-            'mode': 'merge' if merge else 'replace' if winner_id is not None else 'retire',
-            'notes_left': _notes_left(resolved),
-        }
-        if carried is not None:
-            result['citations_carried'], result['citations_dropped'] = carried
-        changed = [*resolved, fresh_winner] if fresh_winner is not None else resolved
-        return [*events, *assertion_events, *citation_events], result, changed
 
     reviewed = (*targets, *((winner.id,) if winner is not None and not winner_created else ()))
     scope = (dependency_scope(store)
              if winner is not None and winner.invalid_at is not None and winner.pending_winner_for is None
              else nullcontext((None, None)))
     with scope as (source_references, proof_deadline):
+        mutation = _CorrectionWrite(
+            store=store,
+            targets=targets,
+            merge=merge,
+            reason=reason,
+            winner=winner,
+            winner_created=winner_created,
+            winner_id=winner_id,
+            activate_winner=activate_winner,
+            runtime=runtime,
+            session=session,
+            model=model,
+            producer_id=producer_id,
+            workspace_id=workspace_id,
+            citations=citations,
+            reason_citations=reason_citations,
+            corpus_resolver=corpus_resolver,
+            carry_citations=carry_citations,
+            judge_documents=judge_documents,
+            correction_id=correction_id,
+            source_references=source_references,
+            proof_deadline=proof_deadline,
+        )
         return _commit_correction_under_lock(
-            store, _mutate, now=now, reviewed_ids=reviewed, expected_revisions=expected_revisions,
+            store, mutation.mutate, now=now, reviewed_ids=reviewed, expected_revisions=expected_revisions,
             proof_deadline=proof_deadline,
         )
 
@@ -966,376 +944,6 @@ def merge_records(
 # --------------------------------------------------------------------------
 
 
-def _inverse_retirement_winner(store, event: MemoryEvent) -> str | None:
-    """The exact disposition, including a retained memory deliberately reopened."""
-    occurrence = read_occurrence(store.backend.correction_events(event.metadata['correction_id']))
-    if occurrence.winner_disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}:
-        return occurrence.winner_id
-    return None
-
-
-def _refuse_undo_dependencies(store: Any, correction_id: str, event: MemoryEvent) -> None:
-    """Under the writer lock, require dependents to be undone before their basis.
-
-    A later retirement can restore the winner on undo; reuse can leave another
-    target pointing at it. Both depend on an authored winner surviving. A reused
-    winner is not retired by this inverse, regardless of its older birth markers.
-    """
-    ordered: list[str] = []
-    visited: set[str] = set()
-    pending = [(correction_id, event, False)]
-    while pending:
-        current_id, current_event, expanded = pending.pop()
-        if expanded:
-            if current_id != correction_id:
-                ordered.append(current_id)
-            continue
-        if current_id in visited:
-            continue
-        visited.add(current_id)
-        pending.append((current_id, current_event, True))
-        if winner_id := _inverse_retirement_winner(store, current_event):
-            for dependent in store.backend.correction_dependents(current_id, winner_id):
-                pending.append((dependent.metadata['correction_id'], dependent, False))
-    if ordered:
-        raise CorrectionDependencyError(
-            'Later corrections depend on this correction. Revert these first, in order: '
-            + ', '.join(ordered) + f'; then revert {correction_id}. Nothing was changed.'
-        )
-
-
-def _read_correction(store, correction_id):
-    try:
-        occurrence = read_occurrence(store.backend.correction_events(correction_id))
-    except (ValueError, TypeError, KeyError) as exc:
-        raise CorrectionDependencyError('The retained correction history cannot prove a safe inverse; inspect it.') from exc
-    if occurrence.canceled:
-        raise CorrectionError(f'correction {correction_id!r} has already been reverted')
-    if not occurrence.complete:
-        raise CorrectionDependencyError('The correction lacks complete retained inverse evidence; inspect its history.')
-    return occurrence
-
-
-def _restore_winner_provenance(store, winner, before, history, assertions, *, exclusions):
-    """Recompute from before the earliest canceled assertion, in append order.
-
-    Restoring a later snapshot verbatim could reintroduce an earlier cancellation.
-    A retained earlier descriptor supplies that base; missing evidence refuses.
-    """
-    from daecore.memory.records.continuity_provenance import is_native_absorption
-    from daecore.memory.records.exclusion_identity import instance_commitment
-
-    if not assertions:
-        return
-    canceled = canceled_assertion_ids(history) | {event.event_id for event in assertions}
-    positions = {event.event_id: index for index, event in enumerate(history)}
-    boundary = min(positions[identity] for identity in canceled)
-    first = history[boundary]
-    if first.event_id not in {event.event_id for event in assertions}:
-        identity = first.metadata['correction_id']
-        decision = exclusions.cancellations.get(identity)
-        if decision is not None:
-            part = decision.winner
-            if part is None or part.commitment != instance_commitment(winner.id, winner.incarnation_id):
-                raise CorrectionDependencyError('An earlier cancellation belongs to another winner instance.')
-            before = decision.snapshot(part, exclusions=exclusions)
-            effects = decision.winner_effects(history, winner=winner)
-        else:
-            # Undos completed before durable cancellation retain their original
-            # header as the only supported restoration basis.
-            earlier = read_occurrence(store.backend.correction_events(identity))
-            before = earlier.winner_before
-            effects = (owned_winner_effects(earlier, history)
-                       if earlier.header is not None and earlier.winner_incarnation_id == winner.incarnation_id else [])
-        if before is None or first.event_id not in {effect.event_id for effect in effects}:
-            raise CorrectionDependencyError('An earlier canceled assertion lacks its retained provenance basis.')
-    for key in ('producer_history', 'corroboration_origins'):
-        if key in before['provenance']:
-            winner.metadata[key] = deepcopy(before['provenance'][key])
-        else:
-            winner.metadata.pop(key, None)
-    for event in history[boundary + 1:]:
-        if event.event_id in canceled or event.event_type not in ASSERTION_EVENT_TYPES:
-            continue
-        if is_native_absorption(event):
-            continue
-        fields = event.metadata.get('assertion')
-        if not isinstance(fields, dict) or set(fields) != {'origin', 'origin_subtype', 'workspace_id'}:
-            raise CorrectionDependencyError('Later assertion provenance cannot be reconstructed safely.')
-        fields = assertion_provenance(**fields)
-        reaffirm_provenance(winner, evidence=None, created_at=event.created_at, **fields)
-
-
-def prepare_cancellation_inverse(
-    store, decision, participants, *, exclusions, source_references, proof_deadline,
-    runtime=None, session=None, model=None, recovery=False, applied_cancellations=(), removing_instances=frozenset(),
-):
-    """Prepare one sealed inverse in the caller's canonical writer snapshot.
-
-    Recovery restores only retirement still owned by this exact occurrence.
-    Missing instances require exclusion evidence; independently saved copies
-    never stand in for a participant. No body is reconstructed from a snapshot.
-    """
-    from daecore.memory.correction_dependencies import prove_winner_isolation
-    from daecore.memory.records.exclusion_identity import instance_commitment
-
-    now = parse_time(decision.canceled_at)
-    if recovery:
-        runtime, model, session = decision.actor
-    refs = decision.reference_map
-    record_cache = {record.id: record for record in participants.values() if record is not None}
-
-    def get_record(identity):
-        if identity not in record_cache:
-            record_cache[identity] = store.backend.get_record(identity)
-        return record_cache[identity]
-
-    targets = []
-    unexplained = []
-    for part in decision.targets:
-        record = participants.get(part.commitment)
-        if record is None:
-            if part.commitment not in exclusions.instances:
-                if recovery and not store.backend.correction_events(decision.correction_id):
-                    unexplained.append(part.commitment)
-                    continue
-                raise CorrectionDependencyError('This correction no longer owns every target; a target is unavailable without an exclusion proof.')
-            continue
-        if instance_commitment(record.id, record.incarnation_id) != part.commitment:
-            raise CorrectionDependencyError('A cancellation target belongs to another saved instance.')
-        owns = record.closed_by == decision.correction_id and format_time(record.invalid_at) == decision.original_at
-        if owns:
-            route = record.succession
-            expected = decision.winner.commitment if decision.winner is not None else None
-            actual = (instance_commitment(route.target_id, route.target_incarnation_id)
-                      if route is not None and route.target_id is not None else None)
-            owned_route = actual == expected
-            if recovery and expected is not None and expected in exclusions.instances:
-                owned_route = owned_route or route is not None and route.state == 'unavailable' and actual is None
-            owns = owned_route
-        if not owns:
-            if recovery:
-                continue  # An already restored or later independently changed state wins.
-            raise CorrectionDependencyError('This correction no longer owns every target; inspect their current states.')
-        targets.append((part, record))
-
-    winner_part = decision.winner
-    winner = participants.get(winner_part.commitment) if winner_part is not None else None
-    winner_ref = refs[winner_part.commitment] if winner_part is not None else None
-    history = store.subject_events_for_record(winner.id) if winner is not None else []
-    applied = {event.event_id for event in history} & set(decision.owned_event_ids)
-    removal = decision.winner_disposition is WinnerDisposition.CREATED
-    if unexplained and (targets or applied or removal and winner is not None):
-        raise CorrectionDependencyError('A cancellation target is missing from a snapshot that contains its correction.')
-    closing_winner = removal or decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED
-    operation_history = store.backend.correction_events(decision.correction_id)
-    inverse_ids = {decision.inverse_event_id(part) for part in decision.participants}
-    already_canceled = any(event.event_id in inverse_ids for event in operation_history)
-    if recovery and already_canceled:
-        if removal and winner is not None:
-            raise CorrectionDependencyError('A completed cancellation still retains its removed instance.')
-        return [], [], {}, set()
-    if recovery and not targets and not applied and not (removal and winner is not None):
-        return [], [], {}, set()
-    if winner_part is not None and winner is None and winner_part.commitment not in exclusions.instances:
-        raise CorrectionDependencyError('The cancellation winner is unavailable without an exclusion proof.')
-    effects = decision.winner_effects(history, winner=winner) if winner is not None else []
-    dependencies = set()
-    if closing_winner and winner is not None:
-        try:
-            dependencies = prove_winner_isolation(
-                store, winner, correction_id=decision.correction_id,
-                owned_events={part.event_id for part in decision.targets} | set(decision.owned_event_ids),
-                restored_targets={record.id for _part, record in targets}, incoming_before=decision.incoming_before,
-                source_references=source_references, deadline=proof_deadline,
-                exclusions=exclusions, applied_cancellations=applied_cancellations, removing_instances=removing_instances,
-            )
-        except CorrectionIsolationError as exc:
-            if exc.code == 'correction_isolation_unavailable':
-                raise
-            raise CorrectionDependencyError(str(exc)) from exc
-    changed, events_out = [], []
-    head_target = refs[decision.targets[0].commitment].record_id
-    base = {'correction_id': decision.correction_id, 'operation_head': decision.header_id,
-            'operation_head_target': head_target, 'mode': decision.mode,
-            'cancellation_commitment': decision.commitment,
-            'client': runtime, 'model': model, 'session': session}
-    if head_target is None:
-        base['operation_head_erased'] = True
-    for part, target in targets:
-        if part.before is None:
-            continue  # The complete transition removes this explained intermediate.
-        before = decision.snapshot(part, exclusions=exclusions)
-        _restore_snapshot(target, before, now=now)
-        target.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
-        append_author(target, build_author_entry(runtime=runtime, session=session, model=model,
-                                                action='reverted', now=now, correction_id=decision.correction_id))
-        changed.append(target)
-        events_out.append(MemoryEvent(
-            record_id=target.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=now,
-            event_id=decision.inverse_event_id(part),
-            metadata={**base, 'target_id': target.id, 'winner_id': winner_ref.record_id if winner_ref and not removal else None,
-                      'state_after': retirement_state(target)},
-        ))
-    citations_removed = []
-    if winner is not None and not removal:
-        citation_effects = [event for event in effects if event.event_type is MemoryEventType.CITATIONS_CHANGED]
-        assertions = [event for event in effects if event.event_type is MemoryEventType.REAFFIRMED]
-        citation_events, citations_removed = _uncite_winner(
-            store, winner, correction_id=decision.correction_id,
-            effect_ids=frozenset(event.event_id for event in citation_effects),
-            runtime=runtime, session=session, model=model, now=now,
-        )
-        for event in citation_events:
-            event.event_id = decision.inverse_event_id(winner_part, effect='citations')
-        events_out.extend(citation_events)
-        before = decision.snapshot(winner_part, exclusions=exclusions)
-        _restore_winner_provenance(store, winner, before, history, assertions, exclusions=exclusions)
-        added_links = {refs[part.commitment].record_id for part in decision.targets} - set(before['linked_memory_ids'])
-        winner.linked_memory_ids = [identity for identity in winner.linked_memory_ids if identity not in added_links]
-        if decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED:
-            _restore_snapshot(winner, before, now=now)
-            winner.metadata[AUTHORS_KEY] = deepcopy(before['authors'])
-        canceled = MemoryEvent(
-            record_id=winner.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=now,
-            event_id=decision.inverse_event_id(winner_part),
-            metadata={**base, 'winner_id': winner.id, 'role': 'winner',
-                      'winner_disposition': decision.winner_disposition.value, 'state_after': retirement_state(winner),
-                      'canceled_assertions': {'operation_head': decision.header_id,
-                                             'event_ids': [event.event_id for event in assertions]},
-                      'canceled_citations': {'operation_head': decision.header_id,
-                                            'event_ids': [event.event_id for event in citation_effects]}},
-        )
-        events_out.append(canceled)
-        # A received cancellation can predate independent later work on a
-        # surviving winner. Retain that work's clock and lifecycle credit;
-        # the undo audit itself still records its actual original instant.
-        horizon = max(now, winner.updated_at, *(event.created_at for event in history))
-        materialize_lifecycle(winner, events=[*history, canceled], now=horizon)
-        _take_back_first_recorded(winner, decision.correction_id)
-        changed.append(winner)
-        winner.updated_at = max(winner.updated_at, now)
-    changed.extend(_refresh_carried_dates(
-        store, get_record, canceled={decision.correction_id, *(item.correction_id for item in applied_cancellations)},
-    ))
-    if removal and winner is not None:
-        changed = [record for record in changed if record.id != winner.id]
-    if events_out:
-        events_out[0].metadata['inverse_effect_ids'] = [event.event_id for event in events_out
-                                                      if event.event_type is not MemoryEventType.CORRECTION_REVERTED]
-    first = targets[0][1] if targets else None
-    attention = first.attention_state(now) if first else None
-    result = {'correction_id': decision.correction_id, 'target_id': first.id if first else None,
-              'restored_attention': attention.value if attention else None, 'restored_current': bool(first and first.is_current),
-              'replacement_retired': decision.winner_disposition is WinnerDisposition.REOPENED_RETIRED,
-              'winner_id': winner.id if winner and not removal else None, 'citations_removed': citations_removed}
-    if decision.mode == 'merge':
-        result.update(target_ids=[target.id for _part, target in targets], mode='merge')
-    return list({record.id: record for record in changed}.values()), events_out, result, dependencies
-
-
-def revert_correction(
-    store: Any, correction_id: str, *, runtime: str | None = None,
-    session: str | None = None, model: str | None = None, now: datetime | None = None,
-) -> dict[str, Any]:
-    """Cancel an isolated accidental correction; never author a later policy change.
-
-    A replacement created by this correction is removed. A retained winner
-    survives, with only this operation's effects undone. The durable decision
-    also governs older backups and explicit device transfers.
-    """
-    from contextlib import ExitStack
-
-    from daecore.memory.canonical.erasure_ledger import ErasureAuthority, ErasureTarget
-    from daecore.memory.canonical.errors import CancellationRecoveryPending, MemoryWriteTimeError
-    from daecore.memory.canonical.retry_outcomes import current_invocation
-    from daecore.memory.correction_dependencies import decode_dependencies
-    from daecore.memory.publication import exclusive_publication
-    from daecore.memory.records.cancellation import Cancellation
-    from daecore.memory.records.validation import validate_record
-
-    prepared = _read_correction(store, correction_id)
-    closing_winner = prepared.winner_disposition in {WinnerDisposition.CREATED, WinnerDisposition.REOPENED_RETIRED}
-    invocation = current_invocation(store.backend)
-    at = now or utc_now()
-    with ExitStack() as resources:
-        publication = exclusive_publication(timeout_seconds=store.lock_timeout_seconds)
-        try:
-            if invocation is None:
-                resources.enter_context(publication)
-            else:
-                invocation.retain_before_write(publication)
-        except TimeoutError as exc:
-            raise CorrectionIsolationError('Content publication is busy; retry cancellation.',
-                                           unavailable=True, retryable=True) from exc
-        proof = dependency_scope(store) if closing_winner else nullcontext((None, None))
-        source_references, deadline = resources.enter_context(proof)
-        with store._locked():
-            authority_resource = ErasureAuthority.open(store._access_home, key_config=store.authority_config, create=True)
-            authority = (resources.enter_context(authority_resource) if invocation is None
-                         else invocation.retain_before_write(authority_resource))
-            pending = authority.pending_cancellations()
-            if pending:
-                raise CancellationRecoveryPending(pending[0], authority.generation())
-            if store.backend.erasure_generation_floor() < authority.generation():
-                raise CorrectionDependencyError('Apply pending exclusion recovery before canceling another correction.')
-            before = authority.exclusions()
-            sealed = None
-            admitted_generation = None
-
-            def prepare():
-                nonlocal sealed
-                occurrence = _read_correction(store, correction_id)
-                header = occurrence.header
-                if at < header.created_at:
-                    # A clock behind the correction is the operator's to fix, as for any other write.
-                    raise MemoryWriteTimeError.precedes(header.record_id, at, header.created_at)
-                _refuse_undo_dependencies(store, correction_id, occurrence.targets[0])
-                prior = (decode_dependencies(occurrence.header.metadata['operation']['incoming_before'])
-                         if occurrence.winner_disposition is WinnerDisposition.REOPENED_RETIRED else ())
-                decision = Cancellation.capture(
-                    occurrence, canceled_at=at, incoming_before=prior,
-                    retry_digest=invocation.request_digest if invocation else None, actor=(runtime, model, session),
-                )
-                participants = {ref.commitment: store.backend.get_record(ref.record_id) for ref in decision.references}
-                authority.require_available(ErasureTarget(ref.record_id, ref.incarnation_id)
-                                            for ref in decision.references)
-                records, events, result, dependencies = prepare_cancellation_inverse(
-                    store, decision, participants, exclusions=before,
-                    source_references=source_references, proof_deadline=deadline,
-                    runtime=runtime, session=session, model=model,
-                )
-                sealed = decision.with_dependencies(dependencies & before.cancellations.keys())
-                for event in events:
-                    if 'cancellation_commitment' in event.metadata:
-                        event.metadata['cancellation_commitment'] = sealed.commitment
-                store.backend.require_write_time((record.id for record in records), at)
-                for record in records:
-                    validate_record(record)
-                if deadline is not None:
-                    require_proof_budget(deadline)
-                removals = {}
-                if decision.winner_disposition is WinnerDisposition.CREATED:
-                    ref = decision.reference_map[decision.winner.commitment]
-                    removals[ref.record_id] = ref.incarnation_id
-                return sealed, records, events, removals, result
-
-            def admit(decision):
-                nonlocal admitted_generation
-                admitted_generation = authority.begin_cancellation(decision)
-                return admitted_generation
-
-            def complete():
-                from daecore.operations.context import current_operation_context
-
-                context = current_operation_context()
-                if context is not None:
-                    context.note_content_commit(str(store._access_home.resolve()), admitted_generation)
-                authority.complete_cancellation(sealed.correction_id, at=at)
-
-            return store.backend.commit_cancellation(prepare, admit, complete)
-
-
 # --------------------------------------------------------------------------
 # Annotate (additive context)
 # --------------------------------------------------------------------------
@@ -1347,102 +955,6 @@ def _set_active_annotations(record: MemoryRecord, entries: list[dict[str, Any]])
     else:
         meta.pop(ANNOTATIONS_KEY, None)
     record.metadata = meta
-
-
-def _first_recorded_dates(metadata) -> dict[str, Any]:
-    """The first-recorded dates corrections carried onto a winner, by correction id."""
-    dates = (metadata or {}).get(SAC_FIRST_RECORDED_KEY)
-    return dict(dates) if isinstance(dates, dict) else {}
-
-
-def _take_back_first_recorded(winner: MemoryRecord, correction_id: str) -> bool:
-    """Remove the date a reverted correction carried onto ``winner``; True when one was there."""
-    dates = _first_recorded_dates(winner.metadata)
-    if dates.pop(correction_id, None) is None:
-        return False
-    meta = dict(winner.metadata or {})
-    if dates:
-        meta[SAC_FIRST_RECORDED_KEY] = dates
-    else:
-        meta.pop(SAC_FIRST_RECORDED_KEY, None)
-    winner.metadata = meta
-    return True
-
-
-def _refresh_carried_dates(store: Any, get_record, *, canceled: set[str]) -> list[MemoryRecord]:
-    """Recompute copied dates by occurrence dependencies, including repeated IDs.
-
-    Each occurrence captures the earlier date contributions it actually read.
-    Those edges form an operation DAG even when memory identities recur. A
-    deliberately incomplete historical group retains its opaque date, as dates
-    already outlive forgotten targets; no missing history is fabricated.
-    """
-    cache_dates = {}
-    dependencies = {}
-
-    def evaluate(correction_id, fallback):
-        root = (correction_id, fallback)
-        pending, visiting = [(root, False)], set()
-        while pending:
-            key, expanded = pending.pop()
-            if key in cache_dates:
-                continue
-            identity, opaque = key
-            if identity in canceled:
-                cache_dates[key] = None
-                continue
-            if expanded:
-                base, children = dependencies[key]
-                values = [base, *(cache_dates[child] for child in children if cache_dates[child] is not None)]
-                cache_dates[key] = min(values)
-                visiting.remove(key)
-                continue
-            if key in visiting:
-                raise CorrectionDependencyError('The carried-date history contains a cycle; inspect its correction history.')
-            history = store.backend.correction_events(identity)
-            occurrence = read_occurrence(history) if history else None
-            if occurrence is None or not occurrence.complete or occurrence.legacy:
-                cache_dates[key] = parse_time(opaque)
-                continue
-            if occurrence.canceled:
-                cache_dates[key] = None
-                continue
-            bases = [event.metadata['snapshot']['first_recorded'] for event in occurrence.targets]
-            children = [(parent, instant) for basis in bases for parent, instant in basis['carried'].items()]
-            dependencies[key] = min(parse_time(basis['created_at']) for basis in bases), children
-            visiting.add(key)
-            pending.append((key, True))
-            pending.extend((child, False) for child in reversed(children))
-        return cache_dates[root]
-
-    changed = []
-    for identity, stored_dates in store.backend.carried_correction_dates():
-        computed = {correction: format_time(value) for correction, prior in stored_dates.items()
-                    if (value := evaluate(correction, prior)) is not None}
-        if computed == stored_dates:
-            continue
-        record = get_record(identity)
-        if record is None:
-            raise CorrectionDependencyError('A carried-date participant is unavailable; repair it before undo.')
-        if computed:
-            record.metadata[SAC_FIRST_RECORDED_KEY] = computed
-        else:
-            record.metadata.pop(SAC_FIRST_RECORDED_KEY, None)
-        changed.append(record)
-    return changed
-
-
-def first_recorded_at(record: MemoryRecord) -> datetime:
-    """When ``record``'s claim was first recorded: the earliest creation among the
-    memories corrections replaced with it, else its own. The date outlives those
-    memories being forgotten, and a revert takes back what its correction carried."""
-    earliest = record.created_at
-    for carried in _first_recorded_dates(record.metadata).values():
-        try:
-            earliest = min(earliest, parse_time(carried))
-        except (TypeError, ValueError):
-            continue
-    return earliest
 
 
 def correction_summary(record: MemoryRecord) -> dict[str, Any] | None:

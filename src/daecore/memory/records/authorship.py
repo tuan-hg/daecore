@@ -79,3 +79,43 @@ def author_chain(record: MemoryRecord) -> list[dict[str, Any]]:
 
 
 __all__ = ['AUTHORS_CAP', 'AUTHORS_KEY', 'assertion_provenance', 'author_chain', 'reaffirm_provenance']
+
+
+def build_author_entry(
+    *,
+    runtime: str | None,
+    session: str | None,
+    action: str,
+    now: datetime,
+    correction_id: str | None = None,
+    model: str | None = None,
+) -> dict[str, Any]:
+    """One authorship-chain entry. `action` is one of authored/superseded/reverted.
+
+    ``runtime`` is the client the host declared and ``model`` the authoring
+    model the caller declared; an unknown value is stored as null.
+    """
+    from daecore.time_utils import format_time
+
+    entry: dict[str, Any] = {
+        'client': runtime or None,
+        'model': model,
+        'session': session,
+        'action': action,
+        'at': format_time(now),
+    }
+    if correction_id:
+        entry['correction_id'] = correction_id
+    return entry
+
+
+
+def append_author(record: MemoryRecord, entry: dict[str, Any]) -> None:
+    """Append `entry` to the record's authorship chain (FIFO-capped)."""
+    chain = author_chain(record)
+    chain.append(entry)
+    if len(chain) > AUTHORS_CAP:
+        chain = chain[-AUTHORS_CAP:]
+    meta = dict(record.metadata or {})
+    meta[AUTHORS_KEY] = chain
+    record.metadata = meta
