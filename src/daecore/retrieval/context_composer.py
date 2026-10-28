@@ -40,8 +40,13 @@ CONTEXT_SCHEMA_VERSION = 10
 # and the wrapper using the same prefix fitter. Hosts still require separate
 # qualification. The CLI requests whole passages. Overflow uses a fair share;
 # no selected identity is dropped.
-CONTEXT_BUDGET_POLICY_ID = 'whole-passage-fair-overflow'
+CONTEXT_BUDGET_POLICY_ID = 'top-ten-whole-tail-excerpts'
 RESPONSE_BUDGET_BYTES = 40_000
+# A bounded reply gives the first WHOLE_RANKS results whole and every later
+# one an excerpt of at most TAIL_EXCERPT_BYTES: agents act on the top results
+# and inspect a later one when they need it (operator, 2026-10-27).
+WHOLE_RANKS = 10
+TAIL_EXCERPT_BYTES = 500
 PENDING_BUDGET_BYTES = 800
 INSPECTION_HINT = 'inspect(id) returns a shortened passage whole, with its metadata and any retained history.'
 # The newest unprojected writes the pending sidecar considers; it shows at most one.
@@ -379,9 +384,10 @@ def passage_body(passage: dict) -> str:
 
 def _pack_passages(items: list[dict], budget: int | None) -> list[dict]:
     prepared = []
-    for item in items:
+    for rank, item in enumerate(items, 1):
         body = passage_body(item)
-        prepared.append({**item, 'excerpt': body, 'original_length': len(body), 'excerpt_exact': True})
+        excerpt = body if budget is None or rank <= WHOLE_RANKS else _bounded_prefix(body, TAIL_EXCERPT_BYTES)
+        prepared.append({**item, 'excerpt': excerpt, 'original_length': len(body), 'excerpt_exact': excerpt == body})
     if budget is not None:
         fit_excerpts(prepared, budget)
     return prepared

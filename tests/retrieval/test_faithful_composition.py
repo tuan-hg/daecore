@@ -108,6 +108,32 @@ def test_default_budget_preserves_twenty_long_passages_and_their_framing(focus):
     assert all(later <= earlier + 8 for earlier, later in zip(lengths, lengths[1:], strict=False))
 
 
+def test_the_top_ten_arrive_whole_and_later_results_as_short_excerpts():
+    items = [_item(index, f'Evidence {index}. ' + 'alpha beta gamma delta ' * 60) for index in range(20)]
+    bundle = _compose(items)
+    top, tail = bundle['items'][:composer.WHOLE_RANKS], bundle['items'][composer.WHOLE_RANKS:]
+    assert [packed['excerpt'] for packed in top] == [source['text'] for source in items[:composer.WHOLE_RANKS]]
+    for source, packed in zip(items[composer.WHOLE_RANKS:], tail, strict=True):
+        assert not packed['excerpt_exact'] and source['text'].startswith(packed['excerpt'])
+        assert composer.TAIL_EXCERPT_BYTES * 3 // 4 <= composer.evidence_size([packed]) \
+            <= composer.TAIL_EXCERPT_BYTES
+        assert packed['original_length'] == len(source['text'])
+    packet = packaged(bundle)
+    assert [bool(row.get('shortened')) for row in packet['items']] == [False] * 10 + [True] * 10
+    assert all(row['original_chars'] == len(source['text'])
+               for source, row in zip(items[10:], packet['items'][10:], strict=True))
+
+
+def test_a_short_later_result_stays_whole_and_the_cli_keeps_every_passage_whole():
+    items = [_item(index, f'Evidence {index}. ' + ('alpha ' * 200 if index == 15 else 'short'))
+             for index in range(20)]
+    bundle = _compose(items)
+    assert [packed['excerpt_exact'] for packed in bundle['items']] == [index != 15 for index in range(20)]
+    whole = _compose(items, bounded=False)
+    assert [packed['excerpt'] for packed in whole['items']] == [source['text'] for source in items]
+    assert whole['budget']['policy_id'] == 'whole-passages'
+
+
 def test_focus_only_changes_cues_and_every_selected_identity_remains():
     items = [_item(0, 'first'), _item(1, 'second')]
     baseline = None
@@ -167,7 +193,8 @@ def test_pending_previews_disclose_only_actual_shortening(text):
 def test_final_shortening_disclosures_fit_the_metadata_budget(monkeypatch):
     from daecore.server import packets
 
-    items = [_item(number, str(number) + ' evidence ' * 170) for number in range(20)]
+    # The ranks the composer keeps whole, nearly filling the evidence budget.
+    items = [_item(number, str(number) + ' evidence ' * 390) for number in range(composer.WHOLE_RANKS)]
     for number, item in enumerate(items):
         item.update(source_path='docs/' + 'x' * 140 + f'/{number}.md', section_path='# ' + 'y' * 116)
     bundle = _compose(items)
@@ -242,7 +269,8 @@ def test_twenty_memory_passages_do_not_overflow_from_repeated_framing(monkeypatc
 
     # Force text overflow while keeping correction facts and inspection references.
     monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', 24_000)
-    items = [_item(i, f'Useful evidence {i}. ' * 40) for i in range(20)]
+    # Long enough that the ranks kept whole overflow too, so every item is cut.
+    items = [_item(i, f'Useful evidence {i}. ' * 150) for i in range(20)]
     for i, item in enumerate(items):
         item.update(memory_id=mem_ref(f'primary-{i}'), chunk_id=None, channel='generated_memory',
                     kind='owned_memory', origin='owned', source_path=None,

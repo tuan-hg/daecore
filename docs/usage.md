@@ -177,7 +177,8 @@ Follow those fields and any `notices`; an error does not establish an empty
 population or prove that an uncertain write did nothing. Connection and protocol
 errors can arrive without this object; retain their diagnostic details.
 
-Returned text is `content`. `shortened` marks a cut preview or fragment;
+Returned text is `content`. Recall gives its first ten results whole and later
+ones as excerpts of about 500 bytes. `shortened` marks a cut preview or fragment;
 evidence excerpts that expose `original_chars` report the full text's length.
 Prefer `inspect` when the missing words matter. A displayed workspace is
 attribution, not a restriction on shared memory. Optional `origin_workspaces`

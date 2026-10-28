@@ -175,19 +175,19 @@ def recall(
     `items`, in rank order, carry a short `id` (`mem_` owned memory, `imp_`
     imported memory, `corp_` source passage), `content`, `source_path`,
     `section_path` and, when not the reply's, its `workspace` of origin;
-    `origin_workspaces` lists known corroborating origins. A partial origin
+    `origin_workspaces` lists known corroborating origins. A partial
     list gives its total and `origin_details` route. Origin does not limit applicability. A
     memory adds its local `recorded_at` (when saved or an import's text written,
     per `time_basis`); a replacement adds `first_recorded_at`. Its
-    `memory_revision` goes straight into an edit.
-    `shortened` with `original_chars` marks a passage cut to
-    fit (inspect reads it whole); `below_relevance_threshold` a weak match.
+    `memory_revision` goes straight into an edit. Results after the tenth are
+    about 500-byte excerpts; `shortened` with `original_chars` marks any cut
+    (inspect reads it whole); `below_relevance_threshold` a weak match.
     Where they apply: `corrected` and `correction` (exact decisions, reasons,
     current replacement and history completeness), `annotations` (count, whole dated
     notes when space permits), `support`
     (status `changed`, `gone` or probably `moved`, edge id, owner, repair tool
     and revision token; `more` means further flagged citations; `unavailable`
-    means the lookup could not establish support). Check the
+    means support could not be checked). Check the
     source, then repair that body or note's citations, or correct a wrong claim.
     `links` names a memory's `cites` and `links_to`; `file_links` names links in
     a passage's file. `relevance` appears when the match is unconfirmed or
