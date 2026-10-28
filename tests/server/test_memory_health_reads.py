@@ -1,7 +1,9 @@
 """Memory health reads the population agents count through fetch_stats, from one canonical store."""
 from __future__ import annotations
 
+import json
 from contextlib import closing
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +11,7 @@ import pytest
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.status.memory_health import build_memory_health, report_complete
 from daecore.storage.index import chunk_projection, connections
+from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import stored
 from tests._helpers.memory_revisions import tool_revision_arguments
 from tests._helpers.replies import shown_packet
@@ -88,3 +91,48 @@ def test_a_memory_citing_a_retired_memory_is_on_the_worklist(served):
     assert item['opening'] == 'the cache sizes its worker pool from the…'
     # Saving with a citation records the citation too.
     assert report['changes']['actions'] == {'created': 2, 'cited': 1, 'superseded': 1}
+
+
+def test_memory_a_due_forget_will_erase_is_never_read(served):
+    from daecore.memory.forget import FORGET_DELAY, plan_forget, schedule_forget
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
+
+    _with_index(served.config)
+    remember, supersede = served.tools['remember'], served.tools['supersede_memory']
+    cited = _call(remember, content='the pool size is ten', model='claude-test', ctx=_ctx('Codex'))['id']
+    citing = _call(remember, content='the cache sizes its worker pool from the configured pool size setting',
+                   model='claude-test', citations=[{'target_id': cited, 'source_quote': None, 'target_quote': None}],
+                   ctx=_ctx('Codex'))['id']
+    _call(supersede, id=cited, correction_reason='the pool size is not fixed', new_content=None,
+          model='claude-test', citations=None, ctx=_ctx('Codex'), **tool_revision_arguments(cited))
+    assert build_memory_health(store=served.store)['citations']['memories']
+    # Asked long enough ago to be due now, though nothing has applied it yet.
+    asked = utc_now() - FORGET_DELAY - timedelta(minutes=1)
+    target = stored(served.store, citing)
+    with operation_scope('daecore.cli.forget.schedule', initiator=Initiator.CLI):
+        schedule_forget(served.config, plan_forget(served.config, reference=target, now=asked), now=asked)
+    applied = served.store.backend.erasure_generation_floor()
+
+    report = build_memory_health(store=served.store)
+    assert report['citations']['state'] == 'unavailable' and 'forget' in report['citations']['error']
+    assert 'worker pool' not in json.dumps(report)
+    # MCP health reads through the same owner and leaves the block out.
+    assert 'citations' not in _call(served.tools['health'])
+    # Reading applied nothing; erasing stays with the forget's own sweep.
+    assert served.store.backend.erasure_generation_floor() == applied
+    assert served.store.get(target) is not None
+
+
+def test_recent_changes_and_ages_count_only_their_own_days(served):
+    long_ago = utc_now() - timedelta(days=60)
+    served.store.remember('the build cache lives under the home folder', now=long_ago)
+    retired = served.store.remember('the retry budget is five', now=long_ago).record
+    _call(served.tools['supersede_memory'], id=retired.id, correction_reason='the budget changed',
+          new_content=None, model='claude-test', citations=None, ctx=_ctx('Codex'),
+          **tool_revision_arguments(retired.id))
+
+    report = build_memory_health(store=served.store)
+    # Saved two months ago and retired today: only the retirement changed this week.
+    assert report['changes']['actions'] == {'superseded': 1}
+    assert [bucket['count'] for bucket in report['age']['buckets']] == [0, 0, 1, 0]

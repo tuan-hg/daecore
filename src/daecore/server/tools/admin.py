@@ -38,10 +38,11 @@ def _citation_backlog(resolved_index_path) -> dict | None:
 
     flagged = []
     try:
-        with get_context().inspection_store() as store:
+        context = get_context()
+        with context.inspection_store() as store:
             if store is None:
                 return None
-            report = dict(read_citation_upkeep(store.backend, resolved_index_path, flagged=flagged))
+            report = dict(read_citation_upkeep(store, resolved_index_path, config=context.config(), flagged=flagged))
     except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
         if not read_posture.active():
             logger.warning('citation upkeep could not be read', exc_info=True)

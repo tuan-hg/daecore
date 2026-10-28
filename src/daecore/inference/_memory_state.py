@@ -55,6 +55,13 @@ def read_journal(directory):
     """The newest published state, or None before any; never creates, maps or changes the file."""
     try:
         with open(directory / _FILENAME, 'rb') as handle:
+            # A worker creates the file before sizing it; any other size is damage, which writers refuse too.
+            length = os.fstat(handle.fileno()).st_size
+            if length == 0:
+                return None
+            if length != _FILE_BYTES:
+                raise RuntimeError('Invalid model memory journal size')
+
             def read(offset, size):
                 handle.seek(offset)
                 return handle.read(size)

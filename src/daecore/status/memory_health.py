@@ -90,7 +90,7 @@ def _citations(store, config) -> dict:
         # Support judgments live in the index; memory alone has none to read.
         raise _NotApplicable('no search index has been built yet')
     flagged = []  # worst first, as MCP health lists them
-    counts = read_citation_upkeep(store.backend, profile.resolved_index_path, flagged=flagged)
+    counts = read_citation_upkeep(store, profile.resolved_index_path, config=config, flagged=flagged)
     memories = []
     for item in flagged:
         text = ' '.join(item['content'].split())
@@ -124,18 +124,22 @@ def _composition(store, now) -> dict:
 
 
 def _age(store, today) -> dict:
-    """Current saved memories by how long ago each was saved."""
-    if store is None:
-        return {'buckets': [{'from_days': low, 'to_days': high, 'count': 0}
-                            for low, high in zip((0, *AGE_BOUNDS), (*AGE_BOUNDS, None), strict=True)]}
-    total = _stats(store, {'id_prefix': ['mem_']})['totals']['records']
-    # Saved within each bound, today included: a running total, then differences.
-    within = [_stats(store, {'id_prefix': ['mem_'],
-                             'recorded_from': (today - timedelta(days=days - 1)).isoformat()})['totals']['records']
-              for days in AGE_BOUNDS]
-    counts = [later - earlier for earlier, later in zip((0, *within), (*within, total), strict=True)]
-    return {'buckets': [{'from_days': low, 'to_days': high, 'count': count}
-                        for low, high, count in zip((0, *AGE_BOUNDS), (*AGE_BOUNDS, None), counts, strict=True)]}
+    """Current saved memories by how long ago each was saved.
+
+    Each bucket counts its own days, so a memory saved while the counts run
+    can never make another bucket negative.
+    """
+    def count(low, high):
+        if store is None:
+            return 0
+        # Saved `low` days ago through the day before `high` days ago; today is day 0.
+        days = {'recorded_from': (today - timedelta(days=high - 1)).isoformat()} if high is not None else {}
+        if low:
+            days['recorded_to'] = (today - timedelta(days=low)).isoformat()
+        return _stats(store, {'id_prefix': ['mem_'], **days})['totals']['records']
+
+    return {'buckets': [{'from_days': low, 'to_days': high, 'count': count(low, high)}
+                        for low, high in zip((0, *AGE_BOUNDS), (*AGE_BOUNDS, None), strict=True)]}
 
 
 def _creators(store, dimension: str) -> dict:
@@ -150,15 +154,21 @@ def _creators(store, dimension: str) -> dict:
 
 
 def _changes(store, today) -> dict:
-    """Saved memories changed in the window, by kind of change; zero kinds are absent."""
+    """Saved memories changed in the window, by kind of change; zero kinds are absent.
+
+    Each kind counts the memories with that change inside the window; grouping
+    one windowed count by kind would also count each matching memory's older
+    changes, so a memory saved long ago and annotated today would read as saved.
+    """
+    from daecore.memory.filtering import ACTIONS
+
     if store is None:
         return {'days': CHANGE_DAYS, 'actions': {}}
     window = {'from': (today - timedelta(days=CHANGE_DAYS - 1)).isoformat(), 'to': today.isoformat()}
-    buckets = _stats(store, {'id_prefix': ['mem_'], 'state': 'all', 'contributed_by': window},
-                     group_by=('contributor_action',))['groups']['buckets']
-    return {'days': CHANGE_DAYS,
-            'actions': {bucket['key']['contributor_action']: bucket['records'] for bucket in buckets
-                        if bucket['records']}}
+    counts = {action: _stats(store, {'id_prefix': ['mem_'], 'state': 'all',
+                                     'contributed_by': {**window, 'action': action}})['totals']['records']
+              for action in ACTIONS}
+    return {'days': CHANGE_DAYS, 'actions': {action: count for action, count in counts.items() if count}}
 
 
 def _stats(store, raw_filters, *, group_by=(), include=()) -> dict:

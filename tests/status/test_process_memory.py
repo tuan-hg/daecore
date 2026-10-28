@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import psutil
 
+from daecore.lifecycle_gate import lifecycle_control_dir
 from daecore.paths import relay_script_path
 from daecore.status.process_memory import measure_process_memory
 from daecore.subprocesses import no_window_kwargs
@@ -90,6 +91,7 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     monkeypatch.setattr(psutil, 'Process', {fake.pid: fake for fake in (service, worker, console)}.__getitem__)
     monkeypatch.setattr(psutil, 'process_iter', lambda attrs=None: [relay, elsewhere, Fake(6, 'chrome.exe')])
     monkeypatch.setattr(budget, 'private_resident_bytes', lambda pid: pid << 20)
+    recorded = budget.recorded_gpu_use
     asked = []
     monkeypatch.setattr(budget, 'recorded_gpu_use',
                         lambda identities: asked.append(sorted(identities)) or {'used_bytes': 5, 'total_bytes': 8})
@@ -99,3 +101,11 @@ def test_a_console_host_is_no_worker_and_gpu_use_counts_only_daecores_processes(
     # Only the service and its worker hold Daecore's GPU memory.
     assert asked == [[(1, 11.0), (2, 12.0)]] and memory['gpu'] == {'used_bytes': 5, 'total_bytes': 8}
     assert memory['committed_bytes'] == 3 << 20
+    # A damaged journal makes GPU memory unknown; the rest of status still reads.
+    monkeypatch.setattr(budget, 'recorded_gpu_use', recorded)
+    journal = lifecycle_control_dir() / 'model-memory.state'
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_bytes(bytes(100))
+    memory = measure_process_memory(1, 100.0, tmp_path)
+    assert memory['gpu'] == {'used_bytes': None, 'total_bytes': None}
+    assert memory['service']['processes'] == 1

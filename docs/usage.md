@@ -113,7 +113,8 @@ and cannot undo it; an unavailable summary is reported separately.
 support is changed, gone or probably moved. Pending evaluation is separate.
 `health` names the first ten memories holding them, worst first, for `inspect`
 to give each repair; `daecore memory health -v` lists every one. These counts
-describe indexed support, not verified truth.
+describe indexed support, not verified truth. While a forget is due but not
+yet applied, both leave citations out rather than read memory it will erase.
 
 `recent_context` is for a task that needs recent changes, not a session-start
 routine. A memory retired without replacement appears as `retired` with its

@@ -88,6 +88,20 @@ def test_status_reads_what_named_processes_recorded_without_changing_the_journal
     assert recorded_gpu_use([tuple(me), tuple(stranger)]) == {'used_bytes': None, 'total_bytes': 8000}
 
 
+def test_status_reads_a_journal_not_yet_sized_as_no_record_and_a_short_one_as_damaged():
+    from daecore.inference.memory_budget import recorded_gpu_use
+
+    directory = lifecycle_control_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    me = [(os.getpid(), psutil.Process().create_time())]
+    # A starting worker creates the journal before sizing it.
+    (directory / 'model-memory.state').write_bytes(b'')
+    assert recorded_gpu_use(me) is None
+    (directory / 'model-memory.state').write_bytes(bytes(100))
+    with pytest.raises(RuntimeError, match='Invalid model memory journal size'):
+        recorded_gpu_use(me)
+
+
 def test_two_processes_share_footprints_and_dead_owners_are_pruned(tmp_path):
     children = []
     try:

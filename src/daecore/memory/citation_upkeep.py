@@ -18,6 +18,8 @@ from daecore.memory.records.citations import (
 from daecore.memory.records.contracts import ANNOTATIONS_KEY
 
 SUPPORT_PRIORITY = ('gone', 'changed', 'moved')
+# Why nothing was read: the memories a forget erases are never shown first.
+_ERASURE_OWED = 'a forget is due but not yet applied; Daecore applies it before its next agent request'
 
 
 class CitationRepair(TypedDict):
@@ -201,14 +203,17 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
     return counts
 
 
-def read_citation_upkeep(backend, index_path, *, flagged: list[FlaggedMemory] | None = None) -> CitationBacklog:
+def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemory] | None = None) -> CitationBacklog:
     """The visible citation backlog in one canonical snapshot and one index read.
 
     The citing memory must be visible, and so must the scope it cites: a
-    disconnected source's files are not this reader's. ``backend`` is an open
-    canonical store backend and ``index_path`` the index holding the support
-    judgments. ``flagged`` receives the memories to recheck, worst first and
-    then by id. Errors propagate so each caller keeps its own read policy.
+    disconnected source's files are not this reader's. Nothing is read while a
+    forget is due or not yet applied, since its memories must be erased before
+    any read shows them, and a forget applied during the read discards it.
+    ``store`` is an open canonical store, ``index_path`` the index holding the
+    support judgments and ``config`` the settings naming the erasure ledger.
+    ``flagged`` receives the memories to recheck, worst first and then by id.
+    Errors propagate so each caller keeps its own read policy.
     """
     from daecore.memory.consent import consent_state
     from daecore.memory.policy import consented_source_ids
@@ -220,17 +225,31 @@ def read_citation_upkeep(backend, index_path, *, flagged: list[FlaggedMemory] | 
     scopes = frozenset((*consented_source_ids(consent),
                         *(entry.workspace_id for entry in registry.workspaces if not entry.disabled)))
     roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
-    with backend.query_snapshot() as reader:
+    found: list[FlaggedMemory] = []
+    applied = _applied_erasure(config, store)
+    with store.backend.query_snapshot() as reader:
         conn = connections.open_db_readonly(index_path, allow_wal=True, metadata_only=True)
         try:
             conn.execute('BEGIN')
             counts = citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
-                                      consent=consent, flagged=flagged)
+                                      consent=consent, flagged=found)
         finally:
             try:
                 conn.rollback()
             finally:
                 conn.close()
+    # A forget applied while the snapshot was open may have erased a memory it read.
+    if _applied_erasure(config, store) != applied:
+        raise RuntimeError(_ERASURE_OWED)
     if flagged is not None:
-        flagged.sort(key=lambda item: (SUPPORT_PRIORITY.index(item['status']), item['id']))
+        flagged.extend(sorted(found, key=lambda item: (SUPPORT_PRIORITY.index(item['status']), item['id'])))
     return counts
+
+
+def _applied_erasure(config, store) -> int:
+    """How many erasures the store has applied; a forget still owed refuses the read."""
+    from daecore.memory.forget import erasure_convergence_required
+
+    if erasure_convergence_required(config, store=store):
+        raise RuntimeError(_ERASURE_OWED)
+    return store.backend.erasure_generation_floor()
