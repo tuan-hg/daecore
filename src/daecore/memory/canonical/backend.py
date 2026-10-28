@@ -1842,9 +1842,9 @@ class SqlcipherBackend:
     def correction_reference_records(self) -> Iterable[str]:
         """Every retained body and note, including retired and unprojected rows.
 
-        A raw substring predicate cannot cover the written-link parser's URL
-        escapes and HTML entities. Only parsing every retained body can prove
-        absence without a separately qualified link index.
+        A raw substring predicate in SQL cannot cover the written-link parser's
+        URL escapes and HTML entities, so every body is read; the dependency
+        proof decodes those spellings before deciding which bodies to parse.
         """
         rows = self._connection().execute('SELECT payload FROM records ORDER BY id')
         yield from (str(row[0]) for row in rows)

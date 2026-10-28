@@ -7,14 +7,21 @@ writer lock is acquired; unindexed files remain outside this proof.
 """
 from __future__ import annotations
 
+import html
 import json
 import time
 from contextlib import closing, contextmanager
 from hashlib import sha256
+from urllib.parse import unquote
 
 from daecore.documents.links import written_links
 from daecore.documents.text import normalize_document_text
-from daecore.evidence_identity import EvidenceIdentityError, EvidenceKind, parse_lookup
+from daecore.evidence_identity import (
+    MINIMUM_LOOKUP_LENGTH,
+    EvidenceIdentityError,
+    EvidenceKind,
+    parse_lookup,
+)
 from daecore.memory.canonical.reference_cleanup import (
     structural_reference_signatures,
     written_body_parts,
@@ -47,6 +54,35 @@ def require_proof_budget(deadline):
                                        unavailable=True, retryable=True)
 
 
+def _proof_deadline(store, context):
+    if context is not None and context.deadline_monotonic is not None:
+        return context.deadline_monotonic
+    return time.monotonic() + store.lock_timeout_seconds
+
+
+def _decoded(text):
+    """Text with every decoding the link parser can apply to a written ID.
+
+    Link destinations resolve HTML entities and backslash escapes, then percent
+    escapes; mentions match the text as written. Any memory ID the parser reads
+    therefore appears in this view, so text whose view lacks an ID's shortest
+    spelling cannot name that ID and needs no parse.
+    """
+    if '&' in text:
+        text = html.unescape(text)
+    if '%' in text:
+        text = unquote(text)
+    return text.replace('\\', '')
+
+
+def _shortest_spelling(target_id):
+    prefix, _, body = target_id.partition('_')
+    return f'{prefix}_{body[:MINIMUM_LOOKUP_LENGTH]}'
+
+
+_MEMORY_SPELLING = f'{EvidenceKind.MEMORY.value}_'
+
+
 def _written_memory_references(text, *, markdown=True):
     found = []
     for link in written_links(normalize_document_text(text), markdown_text=markdown, id_mentions=True):
@@ -69,6 +105,8 @@ def _written_memory_references(text, *, markdown=True):
 
 
 def _written_signatures(text, target_id, *, markdown=True):
+    if _shortest_spelling(target_id) not in _decoded(text):
+        return set()
     return {signature for reference, signature in _written_memory_references(text, markdown=markdown)
             if target_id.startswith(reference)}
 
@@ -98,15 +136,34 @@ def decode_dependencies(entries):
 
 
 def source_dependencies(texts, *, deadline):
-    """Collect complete parser-unit references from either a retained or staged source view."""
-    references = []
+    """Collect complete parser-unit references from either a retained or staged source view.
+
+    Only units whose decoded text spells a memory ID are kept. Each is parsed the
+    first time a target's shortest spelling appears in it, so a check reads every
+    unit but parses only those that could name its targets.
+    """
+    units = []
     for unit, document_id, source_format, digest, content in texts:
         require_proof_budget(deadline)
-        for reference, signature in _written_memory_references(content, markdown=source_format == 'markdown'):
-            references.append((reference, ('document', unit, document_id,
-                                           sha256((digest + signature).encode()).hexdigest())))
+        decoded = _decoded(content)
+        if _MEMORY_SPELLING in decoded:
+            units.append((unit, document_id, source_format == 'markdown', digest, content, decoded))
     require_proof_budget(deadline)
-    return lambda target: {entry for reference, entry in references if target.startswith(reference)}
+    parsed = {}
+
+    def references(target):
+        spelling = _shortest_spelling(target)
+        found = set()
+        for index, (unit, document_id, markdown, digest, content, decoded) in enumerate(units):
+            if spelling not in decoded:
+                continue
+            if index not in parsed:
+                parsed[index] = _written_memory_references(content, markdown=markdown)
+            found.update(('document', unit, document_id, sha256((digest + signature).encode()).hexdigest())
+                         for reference, signature in parsed[index] if target.startswith(reference))
+        return found
+
+    return references
 
 
 @contextmanager
@@ -126,8 +183,7 @@ def _pinned_sources(store):
     )
 
     context = current_operation_context()
-    deadline = (context.deadline_monotonic if context is not None and context.deadline_monotonic is not None
-                else time.monotonic() + store.lock_timeout_seconds)
+    deadline = _proof_deadline(store, context)
     try:
         with generation_lease(store.correction_index_path):
             references = source_dependencies((), deadline=deadline)
@@ -145,7 +201,9 @@ def _pinned_sources(store):
                     unavailable=True,
                 ) from exc
             require_proof_budget(deadline)
-            yield references, deadline
+            # Reading every retained source can use most of its budget; the
+            # proof that follows under the writer lock gets a budget of its own.
+            yield references, _proof_deadline(store, context)
     except GenerationLeaseHeldError as exc:
         raise CorrectionIsolationError('Source publication is busy; retry the dependency check when it finishes.',
                                        unavailable=True, retryable=True) from exc

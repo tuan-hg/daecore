@@ -20,6 +20,11 @@ def cmd_correction_revert(args):
 
     Human output is a rail; ``--json`` prints the revert record instead."""
     from daecore.cli.common import shown_error
+    from daecore.memory.action_preflight import (
+        MemoryActionIntent,
+        MemoryActionRefusal,
+        prepare_memory_action,
+    )
     from daecore.memory.canonical.access_lock import StoreAccessBusyError
     from daecore.memory.canonical.errors import CancellationRecoveryPending, MemoryRecoveryRequired
     from daecore.memory.correction import CorrectionError, revert_correction
@@ -35,7 +40,12 @@ def cmd_correction_revert(args):
 
                 def action():
                     resources.enter_context(preparation_scope(store.authority_config, store))
-                    return revert_correction(store, args.correction_id, runtime='operator')
+                    # Resolve a short id and refuse a missing or inactive correction as the agent tool does.
+                    prepared = prepare_memory_action(MemoryActionIntent.REVERT, store=store,
+                                                     correction_id=args.correction_id)
+                    if isinstance(prepared, MemoryActionRefusal):
+                        raise CorrectionError(prepared.message)
+                    return revert_correction(store, prepared.correction_id, runtime='operator')
 
                 result, warning = complete_memory_write(store, action)
         except KeyboardInterrupt:

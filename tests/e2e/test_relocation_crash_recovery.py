@@ -37,12 +37,35 @@ _DRIVER = textwrap.dedent('''
     Path.home = classmethod(lambda cls: profiles)
     home_activation.os = SimpleNamespace(name='posix', access=os.access, W_OK=os.W_OK)
 
-    if action.startswith('refuse-'):
+    if action == 'occupied-before-start':
         from daecore.daemon import fence as fence_module
         approved = relocation.plan_relocate_home(source, target)
         assert approved.allowed
         target.mkdir()
         (target / 'foreign').write_bytes(b'keep foreign data')
+
+        def no_maintenance(*args, **kwargs):
+            raise AssertionError('an occupied target entered maintenance')
+
+        fence_module.enter_offline_maintenance = no_maintenance
+        refused = relocation.relocate_home(approved)
+        print('RESULT ' + json.dumps({'moved': refused.moved, 'detail': refused.detail,
+                                      'barrier': read_maintenance_manifest() is not None}))
+        raise SystemExit(0)
+    if action.startswith('refuse-'):
+        from daecore.daemon import fence as fence_module
+        approved = relocation.plan_relocate_home(source, target)
+        assert approved.allowed
+        enter = fence_module.enter_offline_maintenance
+
+        def occupy_then_enter(*args, **kwargs):
+            # Foreign data that appears after the preflight is refused inside
+            # maintenance; data present before it is refused without entering.
+            target.mkdir()
+            (target / 'foreign').write_bytes(b'keep foreign data')
+            return enter(*args, **kwargs)
+
+        fence_module.enter_offline_maintenance = occupy_then_enter
         if action == 'refuse-verification':
             def fail_verification(*args, **kwargs):
                 raise RuntimeError('cannot verify cancellation now')
@@ -191,6 +214,19 @@ def test_crash_before_payload_reopens_the_unchanged_home_without_a_backup(tmp_pa
     assert recovered['activation'] is None
     assert recovered['home'] == str(source)
     assert (source / 'operator-note').read_bytes() == b'unchanged'
+
+
+def test_a_target_occupied_before_the_move_is_refused_without_maintenance(tmp_path):
+    source = tmp_path / 'source'
+    source.mkdir()
+    (source / 'operator-note').write_bytes(b'unchanged')
+    (tmp_path / 'profiles').mkdir()
+    refused = result(run_driver(_DRIVER, source, 'occupied-before-start'))
+    assert refused['moved'] is False and refused['detail']
+    assert refused['barrier'] is False
+    assert not (source / 'daecore.retired.json').exists()
+    assert (source / 'operator-note').read_bytes() == b'unchanged'
+    assert (tmp_path / 'target' / 'foreign').read_bytes() == b'keep foreign data'
 
 
 @pytest.mark.parametrize('stage', ['selected', 'verification', 'entry'])

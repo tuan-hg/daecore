@@ -75,6 +75,48 @@ def test_visible_revert_correction_command_restores_the_exact_target(
         store.close()
 
 
+def test_revert_accepts_the_short_correction_id_replies_show(tmp_path, monkeypatch) -> None:
+    from daecore import exit_codes
+    from daecore.cli.commands.memory import verbs
+    from daecore.memory.correction import supersede_record
+    from daecore.memory.store import MemoryStore
+
+    store = MemoryStore(store_config(tmp_path))
+    try:
+        target = store.remember('the retained correction target').record
+        correction = supersede_record(store, target.id, reason='retire an incorrect statement',
+                                      expected_revisions=reviewed_revisions(store, target.id))
+        monkeypatch.setattr(verbs, '_memory_store', lambda: store)
+
+        code = verbs.cmd_correction_revert(types.SimpleNamespace(correction_id=correction['correction_id'][:21]))
+
+        assert code == exit_codes.OK
+        assert store.get(target.id).is_current
+    finally:
+        store.close()
+
+
+def test_revert_names_an_unknown_correction_plainly(tmp_path, monkeypatch, capsys) -> None:
+    import json
+
+    from daecore import exit_codes
+    from daecore.cli.commands.memory import verbs
+    from daecore.memory.store import MemoryStore
+
+    store = MemoryStore(store_config(tmp_path))
+    try:
+        store.remember('an unrelated memory')
+        monkeypatch.setattr(verbs, '_memory_store', lambda: store)
+
+        code = verbs.cmd_correction_revert(types.SimpleNamespace(correction_id='corr_' + '0' * 16, json=True))
+
+        payload = json.loads(capsys.readouterr().out)
+        assert code == exit_codes.FAILED and payload['code'] == 'revert.refused'
+        assert 'corr_' + '0' * 16 in payload['error'] and 'safe inverse' not in payload['error']
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize('close_fails', [False, True])
 def test_revert_json_prints_only_the_record_on_stdout(tmp_path, monkeypatch, capsys, close_fails) -> None:
     import json
@@ -342,6 +384,7 @@ def test_a_failed_json_revert_prints_one_error_envelope(monkeypatch, capsys, tmp
 
     from daecore import exit_codes
     from daecore.cli.commands.memory.verbs import cmd_correction_revert
+    from daecore.memory.action_preflight import MemoryActionIntent, PreparedMemoryAction
     from daecore.memory.correction import CorrectionError
     from daecore.memory.store import MemoryStore
 
@@ -349,6 +392,8 @@ def test_a_failed_json_revert_prints_one_error_envelope(monkeypatch, capsys, tmp
         raise CorrectionError('correction has already been reverted')
 
     monkeypatch.setattr('daecore.cli.commands.memory.verbs._memory_store', lambda: MemoryStore(store_config(tmp_path)))
+    monkeypatch.setattr('daecore.memory.action_preflight.prepare_memory_action', lambda *_args, **_kwargs:
+                        PreparedMemoryAction(MemoryActionIntent.REVERT, correction_id=corr_ref('123')))
     monkeypatch.setattr('daecore.memory.correction.revert_correction', _refuse)
 
     code = cmd_correction_revert(types.SimpleNamespace(correction_id=corr_ref('123'), reason=None, json=True))
