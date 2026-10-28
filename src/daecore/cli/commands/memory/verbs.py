@@ -245,61 +245,87 @@ def cmd_memory_correct(args):
                 resources.callback(_close_quietly, store)
                 # Stamped before reading, so text erased meanwhile is never shown.
                 resources.enter_context(preparation_scope(store.authority_config, store))
-                ids, observed = [], []
+                ids, observed, missing = [], [], []
                 for reference in references:
                     full = resolve_record_reference(store, reference, expected={EvidenceKind.MEMORY},
                                                     operation='memory correct')
                     current = store.observe(full)
-                    if current is None:
-                        raise CorrectionRefused('not_found', f'memory record {reference!r} not found.')
                     ids.append(full)
-                    observed.append(current)
+                    if current is None:
+                        missing.append(reference)
+                    else:
+                        observed.append(current)
                 # The id the correction will give this text, so an existing memory is found as it will be.
                 reused = store.observe(memory_id(replacement_content(text))) if text is not None else None
-            # What this command shows is the reviewed state: a change after the
-            # prompt refuses instead of applying to text nobody reviewed.
-            if not json_mode and not emit_content(lambda: review(observed, reused, text), lambda: False):
-                return refused('a memory changed before it could be shown; nothing was corrected',
-                               'content_unavailable', fix='run the command again to review the current text')
-            try:
-                approved = confirm('Apply this correction?', assume_yes=args.yes, stream=sys.stdout)
-            except RuntimeError as exc:
-                return refused(str(exc), 'confirmation_required', fix='pass --yes to apply it without a prompt',
-                               status=exit_codes.USAGE)
-            if not approved:
-                flow.finish('skipped', title='Nothing corrected')
-                return exit_codes.OK
 
             scope = current_process_scope()
             workspace_id = scope.workspace_id if scope.resolved else None
-            revisions = {full: current.memory_revision for full, current in zip(ids, observed, strict=True)}
             # The receipt names the command as typed, never the revisions this run
             # read: rerunning an interrupted command reports its first result.
             arguments = {'operation': operation, 'ids': ids, 'new_content': text, 'correction_reason': args.reason}
-            judge = index_document_judge(load_config().index_path)
 
-            def action():
-                resources.enter_context(preparation_scope(store.authority_config, store))
-                with MutationInvocation(store, 'correct_memory', arguments, agent='cli',
-                                        workspace_id=workspace_id) as invocation:
-                    if invocation.replay is not None:
-                        return True, {**invocation.replay, 'result_availability': invocation.availability}
-                    applied = apply_correction(
-                        store, operation, ids, revisions, new_content=text, reason=args.reason,
-                        replacement_revision=reused.memory_revision if reused is not None else None, citations=(),
-                        reason_citations=(), carry_citations=True,
-                        author=CorrectionAuthor(producer_id='cli', client='operator', session=None, model=None,
-                                                workspace_id=workspace_id),
-                        # Nothing new is cited, so no corpus target needs resolving.
-                        corpus_resolver_for=lambda _inputs: (lambda _reference: None),
-                        judge_documents=judge,
-                    )
-                    receipt, records = _correction_receipt(applied)
-                    invocation.complete(receipt, records)
-                    return False, receipt
+            def start_invocation():
+                return MutationInvocation(store, 'correct_memory', arguments, agent='cli', workspace_id=workspace_id)
 
-            with term.loading('Applying the correction', flow=flow):
-                (replayed, result), warning = complete_memory_write(store, action)
+            def recorded(started):
+                # A correction holds while its targets stay retired; a current one
+                # means it was undone or overridden since, so its result is stale.
+                if started.availability != 'unchanged' and any(
+                        (state := store.observe(full)) is not None and state.record.is_current for full in ids):
+                    raise CorrectionRefused('correction_no_longer_applies', (
+                        'This identical command ran within the hour, but its correction no longer '
+                        'holds: a target is current again. Nothing was applied.'))
+                return True, {**started.replay, 'result_availability': started.availability}
+
+            if missing:
+                # A missing target cannot be reviewed, but the identical command may have
+                # committed before it went missing: report that result instead.
+                def action():
+                    with start_invocation() as started:
+                        if started.replay is None:
+                            raise CorrectionRefused('not_found', f'memory record {missing[0]!r} not found.')
+                        return recorded(started)
+
+                with term.loading("Reading this command's earlier result", flow=flow):
+                    (replayed, result), warning = complete_memory_write(store, action)
+            else:
+                # What this command shows is the reviewed state: a change after the
+                # prompt refuses instead of applying to text nobody reviewed.
+                if not json_mode and not emit_content(lambda: review(observed, reused, text), lambda: False):
+                    return refused('a memory changed before it could be shown; nothing was corrected',
+                                   'content_unavailable', fix='run the command again to review the current text')
+                try:
+                    approved = confirm('Apply this correction?', assume_yes=args.yes, stream=sys.stdout)
+                except RuntimeError as exc:
+                    return refused(str(exc), 'confirmation_required', fix='pass --yes to apply it without a prompt',
+                                   status=exit_codes.USAGE)
+                if not approved:
+                    flow.finish('skipped', title='Nothing corrected')
+                    return exit_codes.OK
+                revisions = {full: current.memory_revision for full, current in zip(ids, observed, strict=True)}
+                judge = index_document_judge(load_config().index_path)
+
+                def action():
+                    resources.enter_context(preparation_scope(store.authority_config, store))
+                    with start_invocation() as started:
+                        if started.replay is not None:
+                            return recorded(started)
+                        applied = apply_correction(
+                            store, operation, ids, revisions, new_content=text, reason=args.reason,
+                            replacement_revision=reused.memory_revision if reused is not None else None,
+                            citations=(), reason_citations=(), carry_citations=True,
+                            author=CorrectionAuthor(producer_id='cli', client='operator', session=None, model=None,
+                                                    workspace_id=workspace_id),
+                            # Nothing new is cited, so no corpus target needs resolving.
+                            corpus_resolver_for=lambda _inputs: (lambda _reference: None),
+                            judge_documents=judge,
+                        )
+                        receipt, records = _correction_receipt(applied)
+                        started.complete(receipt, records)
+                        return False, receipt
+
+                with term.loading('Applying the correction', flow=flow):
+                    (replayed, result), warning = complete_memory_write(store, action)
         except KeyboardInterrupt:
             note = 'a completed correction may remain; inspect the memory before retrying'
             if json_mode:
@@ -308,9 +334,12 @@ def cmd_memory_correct(args):
                 flow.finish('interrupted', detail=note)
             return exit_codes.INTERRUPTED
         except CorrectionRefused as exc:
-            return refused(str(exc), exc.code, guarded=True)
+            fix = ('rerun it with a different --reason to apply it again'
+                   if exc.code == 'correction_no_longer_applies' else 'daecore memory correct --help')
+            return refused(str(exc), exc.code, fix=fix, guarded=True)
         except MemoryRevisionError as exc:
-            return refused(f'{exc} Nothing was applied.', 'memory_changed',
+            # The tool's own wording names its arguments; a rerun reviews the current text.
+            return refused('A memory changed after the review; nothing was applied.', exc.code,
                            fix='run the command again to review the current text', guarded=True)
         except (CitationError, MemoryWriteTimeError, CorrectionTargetChangedError, CorrectionIsolationError,
                 MutationRetryError) as exc:
@@ -323,8 +352,11 @@ def cmd_memory_correct(args):
             lock = isinstance(exc, MemoryStoreLockError)
             return refused(shown_error(exc), 'store_lock_failed' if lock else 'store_busy',
                            fix='daecore doctor' if lock else 'retry the identical command')
-        # Last: the specific errors above are ValueErrors too.
-        except (EvidenceIdentityError, ValueError) as exc:
+        # Last: the specific errors above are ValueErrors too. An identity refusal can
+        # name stored ids, such as an ambiguous prefix's matches, so it is guarded.
+        except EvidenceIdentityError as exc:
+            return refused(str(exc), 'invalid_request', guarded=True)
+        except ValueError as exc:
             return refused(str(exc), 'invalid_request')
 
         def render():

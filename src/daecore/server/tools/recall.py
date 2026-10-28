@@ -212,9 +212,10 @@ def recall(
     rather than rephrasing. Dormant memory is searched too.
 
     Refusals: an over-long query (`invalid_request`): shorten it to one
-    question; an unknown argument such as `limit` (`invalid_arguments`): drop
-    it; an unknown workspace: use a name the refusal lists; a malformed or
-    reversed date range: correct it. When search is busy or still starting,
+    question. An unknown argument such as `limit` is rejected before the
+    search with the accepted arguments listed: drop it. An unknown workspace:
+    use a name the refusal lists; a malformed or reversed date range: correct
+    it. When search is busy or still starting,
     the refusal is `retryable`: retry shortly. Every refusal says whether a
     retry can help and, where one exists, the `action` to take.
 

@@ -133,9 +133,10 @@ def test_a_retired_target_is_refused_by_the_shared_checks(store, capsys):
 
 @pytest.mark.parametrize(('module', 'name', 'code'), [
     ('daecore.memory.records.revisions', 'MemoryRevisionError', 'memory_changed'),
+    ('daecore.memory.records.revisions', 'MemoryRevisionError', 'memory_revision_required'),
     ('daecore.memory.records.citations', 'CitationError', 'citation_lookup_failed'),
     ('daecore.memory.canonical.retry_outcomes', 'MutationRetryError', 'mutation_in_progress'),
-], ids=['changed-target', 'citation-lookup', 'retry-slot'])
+], ids=['changed-target', 'replacement-saved-since', 'citation-lookup', 'retry-slot'])
 def test_a_refusal_raised_while_applying_keeps_its_own_code(store, capsys, monkeypatch, module, name, code):
     """These errors are ValueErrors too, so the generic usage handler must not swallow them first."""
     import importlib
@@ -154,6 +155,61 @@ def test_a_refusal_raised_while_applying_keeps_its_own_code(store, capsys, monke
     error = json.loads(out)
     assert returned == exit_codes.FAILED and error['code'] == f'correct.{code}'
     assert store.get(target.id).is_current
+
+
+def test_a_correction_undone_since_is_never_reported_as_applied(store, capsys):
+    """Rerunning the command after its correction was reverted refuses instead of replaying success."""
+    target = store.remember('The deploy runs on Fridays.').record
+    first = json.loads(_run(capsys, _args(target.id, retire=True))[1])
+    verbs.cmd_correction_revert(types.SimpleNamespace(correction_id=first['correction_id'], json=True))
+    capsys.readouterr()
+    assert store.get(target.id).is_current
+
+    code, out = _run(capsys, _args(target.id, retire=True))
+
+    error = json.loads(out)
+    assert code == exit_codes.FAILED and error['code'] == 'correct.correction_no_longer_applies'
+    assert store.get(target.id).is_current
+    # A new reason makes a new command, which applies.
+    code, out = _run(capsys, _args(target.id, retire=True, reason='the deploy day really moved'))
+    assert code == exit_codes.OK and json.loads(out)['replayed'] is False
+    assert not store.get(target.id).is_current
+
+
+def test_a_missing_target_still_reports_the_identical_commands_earlier_result(store, capsys, monkeypatch):
+    """After a committed correction, its target can go missing, as erasure does; a rerun
+    naming the full id reports that result, and a command with no receipt refuses."""
+    target = store.remember('The deploy runs on Fridays.').record
+    first = json.loads(_run(capsys, _args(target.id, retire=True))[1])
+    observe = store.observe
+    monkeypatch.setattr(store, 'observe', lambda record_id: None if record_id == target.id else observe(record_id))
+
+    code, out = _run(capsys, _args(target.id, retire=True))
+    again = json.loads(out)
+    assert code == exit_codes.OK and again['replayed'] is True
+    assert again['correction_id'] == first['correction_id']
+
+    code, out = _run(capsys, _args(target.id, retire=True, reason='a different command'))
+    assert code == exit_codes.FAILED and json.loads(out)['code'] == 'correct.not_found'
+
+
+def test_an_identity_refusal_naming_stored_ids_is_withheld_after_erasure(store, capsys, monkeypatch):
+    from daecore.evidence_identity import AmbiguousEvidenceReference
+    from daecore.memory import reference
+    from daecore.memory.publication import PublicationStamp
+
+    matches = ('mem_' + 'a' * 64, 'mem_' + 'a' * 63 + 'b')
+
+    def ambiguous(*_args, **_kwargs):
+        raise AmbiguousEvidenceReference(f'mem_aaaaaaaa matches {", ".join(matches)}', matches)
+
+    monkeypatch.setattr(reference, 'resolve_record_reference', ambiguous)
+    monkeypatch.setattr(PublicationStamp, 'is_current', lambda _stamp: False)
+
+    code, out = _run(capsys, _args('mem_aaaaaaaa', retire=True, json_mode=False))
+
+    assert code == exit_codes.FAILED and 'no longer available' in out
+    assert not any(match in out for match in matches)
 
 
 def test_padded_text_reuses_the_existing_memory_it_names(store, capsys):

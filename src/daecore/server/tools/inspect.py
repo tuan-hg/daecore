@@ -126,7 +126,8 @@ def inspect(
 
     Effective use: for how a decision changed, request include=["lineage"]
     (reasons, dates and merge branches), then ["bodies"] for earlier wording;
-    for who wrote it and where it came from, ["provenance", "events"]. Follow
+    for a memory's author and origin, ["provenance", "events"]; for where a
+    passage occurs in its source, ["occurrence"]. Follow
     `cursor` until none is returned, keeping `include` unchanged: events,
     lineage and bodies share one cursor, and bodies page up to 32 whole
     records toward 24,000 bytes.

@@ -56,7 +56,10 @@ lifecycle, tier, classification and ranking unchanged; recall shows a
 bounded preview and inspect every note. An identical retry within an hour
 replays the committed result (`retry.replayed`).
 
-Refusals: four active notes (`annotation_capacity`): the refusal lists them
+Refusals: an unknown memory (`action_preflight.target_missing`) or a
+`corp_` passage (`action_preflight.invalid_target`): use an owned or
+imported memory id a read tool returned; a passage changes at its source.
+Four active notes (`annotation_capacity`): the refusal lists them
 in `notes` with their handles; edit one, or withdraw one before adding. A
 note changed since you read it (`annotation_revision_stale`,
 `annotation_stale`) or a changed memory (`memory_changed`): inspect again
@@ -206,8 +209,10 @@ A `cursor` means more may remain, even after a short or empty page. No
 cursor ends the scan; its notices name what it could not read, and nothing
 outside the selection was searched.
 
-Refusals: a broken filter rule (`invalid_filter`) or an unknown or repeated
-section (`invalid_request`): fix what the message names. A cursor whose
+Refusals: an unknown filter key or value, order or section fails argument
+validation (`invalid_arguments`), which names the accepted values. A
+broken filter rule (`invalid_filter`) or a repeated section
+(`invalid_request`): fix what the message names. A cursor whose
 selection changed (`invalid_cursor`, `cursor_stale`): start again without
 it. A busy read (`retrieval_busy`) is `retryable`: retry shortly. An empty
 listing's `next` suggests filter changes.
@@ -488,8 +493,8 @@ object of `id` and the `memory_revision` you reviewed: exactly one for
 `replace` and `retire`, two or more distinct ones for `merge`. A recall
 item's `memory_revision` goes in directly. `correction_reason` (required):
 at most 256 characters: what is wrong or duplicated and, ideally, what is
-true. `model` (required): the model making the change, as your request,
-session or instructions name it, or null when nothing names it.
+true. `model` (required): the model making the change, as named to you,
+or null when nothing names it.
 `new_content` (required for `replace` and `merge`, refused for `retire`):
 the corrected body. `replacement_revision` (default none): only when
 `new_content` exactly matches an existing memory, that memory's reviewed
@@ -500,13 +505,13 @@ none; a list cites exactly those, in the shape `remember` takes.
 `source_quote` occurs once in the reason.
 
 Effective use: read each target's current text first; recall, browse and
-inspect all give its id and revision. Merge only memories that state one
+inspect give its id and revision. Merge only memories that state one
 fact: similar headings or neighboring passages are not duplicates, and
-independent decisions stay separate, each correctable on its own;
-workspace origins may differ. A merge must include each target's current
-replacement. A target's notes stay with it, so fold what still holds into
-`new_content` or add a note to the replacement. Exact wording of a
-retained memory reuses it, with its dated context, as a new decision.
+independent decisions stay separate; workspace origins may differ. A
+target's notes stay with it, so fold what still holds into `new_content`
+or add a note to the replacement. Exact wording of a retained memory
+reuses it, with its dated context, as a new decision; if a later memory
+replaced that one, the later memory must be a target.
 
 Reading the reply: `outcome` is `replaced`, `retired` or `merged`, with
 `correction_id` (what `revert_correction` takes), the `retired` targets
@@ -514,20 +519,24 @@ and, with a replacement, its short `id`, `memory_revision` and
 `citations_revision`. `citations_dropped` names stale citations, any
 citing a target and any past the limit; `notes_left` counts the notes left
 on targets. `referrers` shows up to five current citations or mentions of
-retired targets, which may need follow-up. An identical retry within an
+retired targets to follow up. An identical retry within an
 hour replays the committed result (`retry.replayed`).
 
-Refusals: a target changed since you read it (`memory_changed`,
-`correction_target_changed`): read it again and decide again. A target
-with a current replacement (`current_replacement_required`): target the
-replacement it names, or include it in the merge. Exact wording of an
-existing memory: pass its `replacement_revision`. A target already retired
-(`already_retired`), one that re-syncs from a source document
-(`source_anchored`), or text identical to a target (`identical_content`):
-change the request as the message says. A wrong target count, a repeated
-target, or text missing or given against the operation
-(`invalid_request`): fix the call. A reason over 256 characters is
-refused, never shortened.
+Refusals: an unknown, retired or replaced target
+(`action_preflight.target_missing`, `action_preflight.target_ineligible`):
+correct the current memory, such as inspect's `current_id`. An id that is not owned memory (`action_preflight.invalid_target`)
+or one that re-syncs from a source document
+(`action_preflight.authority_denied`): change it at its source. An empty
+or over-long reason (`action_preflight.invalid_reason`), a merge naming
+fewer than two distinct memories (`action_preflight.invalid_target_count`),
+a wrong target count, a repeated target, or text missing or given against
+the operation (`invalid_request`): fix the call. A target changed since you read it (`memory_changed`,
+`correction_target_changed`): read it again and decide again. Exact
+wording of an existing memory without its `replacement_revision`
+(`memory_revision_required`): pass that memory's revision, and if it has a
+current replacement (`current_replacement_required` names it), make that
+replacement a target. Text identical to a target (`identical_content`):
+change the text, or retire instead.
 ```
 
 <details>
@@ -825,8 +834,10 @@ sum to the totals. Passages of archived documents count only with
 `archived`; `health` counts them per workspace. `more` names the reports
 not requested.
 
-Refusals: an unknown or repeated dimension (`invalid_group`) or more than
-two (`group_cardinality`): fix `group_by`; more buckets than a reply holds
+Refusals: an unknown dimension or report fails argument validation
+(`invalid_arguments`), which names the accepted values. A repeated
+dimension (`invalid_group`) or more than two (`group_cardinality`): fix
+`group_by`; more buckets than a reply holds
 (`group_cardinality`): narrow the filters; a repeated report
 (`invalid_request`) or a broken filter rule (`invalid_filter`): fix what
 the message names; `snapshot_changed` or a busy read: retry. Read-only: no
@@ -1208,7 +1219,8 @@ or heading within 24,000 bytes: join `content` in `offset_chars` order;
 
 Effective use: for how a decision changed, request include=["lineage"]
 (reasons, dates and merge branches), then ["bodies"] for earlier wording;
-for who wrote it and where it came from, ["provenance", "events"]. Follow
+for a memory's author and origin, ["provenance", "events"]; for where a
+passage occurs in its source, ["occurrence"]. Follow
 `cursor` until none is returned, keeping `include` unchanged: events,
 lineage and bodies share one cursor, and bodies page up to 32 whole
 records toward 24,000 bytes.
@@ -1358,9 +1370,10 @@ topic oldest first with `state` `all`. Narrow by date, kind or workspace
 rather than rephrasing. Dormant memory is searched too.
 
 Refusals: an over-long query (`invalid_request`): shorten it to one
-question; an unknown argument such as `limit` (`invalid_arguments`): drop
-it; an unknown workspace: use a name the refusal lists; a malformed or
-reversed date range: correct it. When search is busy or still starting,
+question. An unknown argument such as `limit` is rejected before the
+search with the accepted arguments listed: drop it. An unknown workspace:
+use a name the refusal lists; a malformed or reversed date range: correct
+it. When search is busy or still starting,
 the refusal is `retryable`: retry shortly. Every refusal says whether a
 retry can help and, where one exists, the `action` to take.
 
@@ -1673,13 +1686,18 @@ to its prior retirement (`retired`), and `citations_removed`. An
 identical retry within an hour replays the committed result
 (`retry.replayed`).
 
-Refusals: later corrections, authored edits, citations or written
-references that rely on the replacement block undo
+Refusals: a memory id or malformed id
+(`action_preflight.invalid_correction`): the message names the correction
+that last changed that memory. An unknown id
+(`action_preflight.correction_missing`): check it against the correction's
+reply or a target's history. A correction already reverted, or whose
+targets are current again (`action_preflight.correction_inactive`):
+nothing is left to undo. Later corrections, authored edits, citations or
+written references that rely on the replacement
 (`correction_has_dependents`): make a new correction instead; reads and
 deliveries never block. A complete check covers retained memory, note
 history and indexed sources; incomplete or busy evidence refuses with
-`correction_isolation_unavailable` and a repair or retry action. An
-already reverted correction is refused.
+`correction_isolation_unavailable` and a repair or retry action.
 ```
 
 <details>

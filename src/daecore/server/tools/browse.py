@@ -222,8 +222,10 @@ def browse(
     cursor ends the scan; its notices name what it could not read, and nothing
     outside the selection was searched.
 
-    Refusals: a broken filter rule (`invalid_filter`) or an unknown or repeated
-    section (`invalid_request`): fix what the message names. A cursor whose
+    Refusals: an unknown filter key or value, order or section fails argument
+    validation (`invalid_arguments`), which names the accepted values. A
+    broken filter rule (`invalid_filter`) or a repeated section
+    (`invalid_request`): fix what the message names. A cursor whose
     selection changed (`invalid_cursor`, `cursor_stale`): start again without
     it. A busy read (`retrieval_busy`) is `retryable`: retry shortly. An empty
     listing's `next` suggests filter changes.
@@ -334,8 +336,10 @@ def fetch_stats(
     `archived`; `health` counts them per workspace. `more` names the reports
     not requested.
 
-    Refusals: an unknown or repeated dimension (`invalid_group`) or more than
-    two (`group_cardinality`): fix `group_by`; more buckets than a reply holds
+    Refusals: an unknown dimension or report fails argument validation
+    (`invalid_arguments`), which names the accepted values. A repeated
+    dimension (`invalid_group`) or more than two (`group_cardinality`): fix
+    `group_by`; more buckets than a reply holds
     (`group_cardinality`): narrow the filters; a repeated report
     (`invalid_request`) or a broken filter rule (`invalid_filter`): fix what
     the message names; `snapshot_changed` or a busy read: retry. Read-only: no

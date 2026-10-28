@@ -96,7 +96,9 @@ def test_every_route_names_only_what_the_served_contracts_define() -> None:
     defined |= _schema_words([entry["schema"] for entry in replies.values()])
 
     named = {word for route in COMMON_ROUTES for word in re.findall(r"`([^`]+)`", route)}
-    assert named - defined == set()
+    # Quoted words are argument values and keys, such as "oldest_first" or "totals".
+    quoted = {word for route in COMMON_ROUTES for word in re.findall(r'"([^"]+)"', route)} - {"..."}
+    assert (named | quoted) - defined == set()
     assert set(PUBLIC_MCP_TOOL_NAMES) <= named
 
 

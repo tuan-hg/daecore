@@ -649,8 +649,8 @@ COMMON_ROUTES = (
     '"all"}, or `inspect` a corrected memory with include ["lineage"], then ["bodies"].',
     "Exact counts: `fetch_stats` with the same filters, grouped by up to two dimensions.",
     "What changed since the last session: `recent_context`, then `inspect` what matters.",
-    'Where one item came from: `inspect` with include ["provenance", "events"]; what relies on a file: '
-    '`explore_link` from its path with direction "incoming".',
+    'Where a memory came from: `inspect` it with include ["provenance", "events"]; a passage\'s source: '
+    'include ["occurrence"]; what relies on a file: `explore_link` from its path with direction "incoming".',
     "A settled fact to keep: `recall` first, then `remember` one fact with citations and compare its "
     "`related_memories`.",
     "A wrong, stale or duplicated memory: `correct_memory` (`replace`, `retire` or `merge`) with each "
