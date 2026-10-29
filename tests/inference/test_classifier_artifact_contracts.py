@@ -9,46 +9,10 @@ import pytest
 
 from daecore.classifier_facets import CLASSIFIER_FACETS as FACETS
 from daecore.inference.roles.classifier_artifacts import (
-    TAU_CONTRACT,
-    TAU_RECALL_LEANING,
-    TAU_VERSION_CONTRACT,
-    TAU_VERSION_RECALL_LEANING,
     resolve_artifact_contract,
-    resolve_entailment_index,
     validate_onnx_session_geometry,
 )
 from tests._helpers.classifier_artifacts import write_artifact_metadata, write_gliclass_artifact
-
-
-class EntailmentIndexResolutionTests:
-    def test_lowercase_label_resolves(self):
-        assert resolve_entailment_index({'entailment': 0, 'not_entailment': 1}) == 0
-
-    def test_uppercase_label_resolves_case_insensitively(self):
-        assert resolve_entailment_index({'CONTRADICTION': 0, 'ENTAILMENT': 2, 'NEUTRAL': 1}) == 2
-
-    def test_swapped_label_order_resolves_by_name_not_position(self):
-        # index 0 is commonly the contradiction class on NLI heads — a
-        # positional default would invert every posterior.
-        assert resolve_entailment_index({'not_entailment': 0, 'entailment': 1}) == 1
-
-    def test_missing_entailment_label_fails_closed(self):
-        with pytest.raises(ValueError):
-            resolve_entailment_index({'positive': 0, 'negative': 1})
-
-    def test_empty_or_none_label_map_fails_closed(self):
-        with pytest.raises(ValueError):
-            resolve_entailment_index({})
-        with pytest.raises(ValueError):
-            resolve_entailment_index(None)
-
-
-class ThresholdContractTests:
-    def test_tau_tables_match_the_calibration(self):
-        assert TAU_RECALL_LEANING == {'trap': 0.6419, 'decision': 0.4152, 'constraint': 0.7226, 'mechanism': 0.7077, 'procedure': 0.0602}
-        assert TAU_CONTRACT == {'trap': 0.8315, 'decision': 0.5773, 'constraint': 0.8878, 'mechanism': 0.7077, 'procedure': 0.287}
-        assert TAU_VERSION_RECALL_LEANING == 'mb5-v0-interim-recall'
-        assert TAU_VERSION_CONTRACT == 'mb5-v0-interim-contract'
 
 
 class ArtifactMetadataContractTests:
@@ -84,7 +48,7 @@ class ArtifactMetadataContractTests:
                 with pytest.raises(ValueError, match='classifier metadata'):
                     resolve_artifact_contract(d)
 
-    def test_metadata_free_direct_head_is_not_mistaken_for_legacy_nli(self):
+    def test_a_bundle_without_metadata_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             (d / 'config.json').write_text(
@@ -98,14 +62,8 @@ class ArtifactMetadataContractTests:
             with pytest.raises(ValueError, match='classifier metadata'):
                 resolve_artifact_contract(d)
 
-    def test_direct_artifact_rejects_legacy_or_missing_calibration(self, subtests):
-        bad_calibrations = (
-            {},
-            {
-                'tau': {facet: 0.5 for facet in FACETS},
-                'tau_version': TAU_VERSION_RECALL_LEANING,
-            },
-        )
+    def test_direct_artifact_rejects_missing_calibration(self, subtests):
+        bad_calibrations = ({},)
         for calibration in bad_calibrations:
             with (
                 subtests.test(calibration=calibration),
@@ -157,28 +115,17 @@ class ArtifactMetadataContractTests:
                 with pytest.raises(ValueError, match='config'):
                     resolve_artifact_contract(d)
 
-    def test_gliclass_requires_its_own_two_threshold_tables(self):
+    def test_gliclass_requires_distinct_threshold_table_versions(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
             metadata = write_gliclass_artifact(d)
-            metadata['threshold_tables']['recall_leaning']['version'] = (
-                TAU_VERSION_RECALL_LEANING
-            )
+            tables = metadata['threshold_tables']
+            tables['recall_leaning']['version'] = tables['contract']['version']
             (d / 'classifier-metadata.json').write_text(
                 json.dumps(metadata),
                 encoding='utf-8',
             )
-            with pytest.raises(ValueError, match='GLiClass.*threshold'):
-                resolve_artifact_contract(d)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            d = Path(tmp)
-            write_gliclass_artifact(
-                d,
-                recall_tau=TAU_RECALL_LEANING,
-                contract_tau=TAU_CONTRACT,
-            )
-            with pytest.raises(ValueError, match='interim NLI'):
+            with pytest.raises(ValueError, match='GLiClass threshold tables require distinct version'):
                 resolve_artifact_contract(d)
 
     @pytest.mark.parametrize("replacement,diagnostic", [(b"changed-gliclass-onnx", "size"),

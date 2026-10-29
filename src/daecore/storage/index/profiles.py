@@ -15,15 +15,6 @@ from daecore.storage.index.metadata import get_meta
 from daecore.storage.index.model_policy import EMBED_DIM
 from daecore.storage.index.schema import SCHEMA_VERSION, chunk_column_diff, schema_version_fault
 
-PARENT_GEOMETRY_COLUMNS = frozenset({
-    "geometry_version",
-    "parent_id",
-    "parent_qrel_target_id_bytes",
-    "parent_content_hash_bytes",
-    "passage_ordinal",
-    "passage_count",
-})
-
 
 def _count_rows(conn: sqlite3.Connection, table: str) -> int:
     row = conn.execute(f'SELECT COUNT(*) AS n FROM {table}').fetchone()

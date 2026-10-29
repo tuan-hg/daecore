@@ -5,7 +5,7 @@ import stat
 import pytest
 
 from daecore.private_files import create_private_directory
-from daecore.tree_copy import copy_private_file, copy_private_tree, remove_control_tree
+from daecore.tree_copy import copy_private_tree, remove_control_tree
 
 
 def test_copy_tree_exclusions_match_exact_relative_paths_at_each_depth(tmp_path):
@@ -48,7 +48,7 @@ def test_copy_tree_refuses_destination_aliases_without_writing_outside(tmp_path,
     assert list(outside.iterdir()) == []
 
 
-def test_copy_file_refuses_existing_hardlink_and_tree_copy_preserves_bytes(tmp_path):
+def test_tree_copy_preserves_bytes_and_refuses_an_occupied_destination(tmp_path):
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     (source / 'nested').mkdir()
@@ -59,47 +59,12 @@ def test_copy_file_refuses_existing_hardlink_and_tree_copy_preserves_bytes(tmp_p
     assert (target / 'nested' / 'secret').read_bytes() == payload
     sentinel = tmp_path / 'unrelated'
     sentinel.write_bytes(b'keep')
-    os.link(sentinel, target / 'occupied')
+    again = tmp_path / 'again'
+    create_private_directory(again)
+    os.link(sentinel, again / 'nested')
     with pytest.raises(FileExistsError):
-        copy_private_file(source / 'nested' / 'secret', target / 'occupied')
+        copy_private_tree(source, again)
     assert sentinel.read_bytes() == b'keep'
-
-
-def test_an_interrupted_copy_resumes_instead_of_leaving_a_partial_target(tmp_path, monkeypatch):
-    """A copy killed before publication must not occupy the final name."""
-    source, target = tmp_path / 'source', tmp_path / 'target'
-    source.mkdir()
-    payload = b'private contents' * 10000
-    (source / 'store.enc').write_bytes(payload)
-    create_private_directory(target)
-
-    def crash(_fd):
-        raise KeyboardInterrupt
-
-    with monkeypatch.context() as patch:
-        patch.setattr(os, 'fsync', crash)
-        with pytest.raises(KeyboardInterrupt):
-            copy_private_file(source / 'store.enc', target / 'store.enc')
-    assert not (target / 'store.enc').exists()
-    copy_private_file(source / 'store.enc', target / 'store.enc')
-    assert (target / 'store.enc').read_bytes() == payload
-    assert [path.name for path in target.iterdir()] == ['store.enc']
-
-
-def test_a_copy_never_removes_a_restored_entry_named_like_its_staging(tmp_path):
-    """A restored payload may carry any name, another copy's staging name included."""
-    source, target = tmp_path / 'source', tmp_path / 'target'
-    source.mkdir()
-    for name, body in [('.data.recovering', b'restored first'), ('data', b'restored second')]:
-        (source / name).write_bytes(body)
-    create_private_directory(target)
-
-    for name in ('.data.recovering', 'data'):
-        copy_private_file(source / name, target / name)
-
-    assert {path.name: path.read_bytes() for path in target.iterdir()} == {
-        '.data.recovering': b'restored first', 'data': b'restored second',
-    }
 
 
 def test_remove_tree_does_not_descend_a_directory_alias(tmp_path):
@@ -114,8 +79,7 @@ def test_remove_tree_does_not_descend_a_directory_alias(tmp_path):
 
 
 @pytest.mark.skipif(os.name == 'nt', reason='POSIX executable permissions')
-@pytest.mark.parametrize('copy_tree', [False, True])
-def test_private_copies_preserve_only_owner_execute(tmp_path, copy_tree):
+def test_private_copies_preserve_only_owner_execute(tmp_path):
     source, target = tmp_path / 'source', tmp_path / 'target'
     source.mkdir()
     create_private_directory(target)
@@ -123,11 +87,7 @@ def test_private_copies_preserve_only_owner_execute(tmp_path, copy_tree):
         path = source / name
         path.write_bytes(b'copied bytes')
         path.chmod(mode)
-    if copy_tree:
-        copy_private_tree(source, target)
-    else:
-        for path in source.iterdir():
-            copy_private_file(path, target / path.name)
+    copy_private_tree(source, target)
     for name, expected in [('program', 0o700), ('data', 0o600)]:
         assert stat.S_IMODE((target / name).stat().st_mode) == expected
         assert (target / name).read_bytes() == b'copied bytes'

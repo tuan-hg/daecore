@@ -476,16 +476,6 @@ def verify_stage_membership(
         )
 
 
-def _has_table(conn: sqlite3.Connection, name: str) -> bool:
-    return (
-        conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-            (name,),
-        ).fetchone()
-        is not None
-    )
-
-
 def _publication_columns(conn):
     return tuple(str(row[1]) for row in conn.execute('PRAGMA table_info(build_publication)').fetchall())
 

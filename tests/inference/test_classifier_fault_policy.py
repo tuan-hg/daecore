@@ -299,8 +299,8 @@ def test_cold_classify_does_not_restore_the_provider_that_just_failed_constructi
     classifier._architecture = classifier_artifacts.ARCHITECTURE_DIRECT_MULTILABEL
     classifier._fixed_rows = 1
     classifier._version = 'test-classifier'
-    classifier.tau = classifier_artifacts.TAU_RECALL_LEANING
-    classifier.tau_version = classifier_artifacts.TAU_VERSION_RECALL_LEANING
+    classifier.tau = {facet: 0.5 for facet in classifier_artifacts.FACETS}
+    classifier.tau_version = 'test-thresholds'
     monkeypatch.setattr(classifier, '_load_onnx', classifier._build_on_current_tier)
     monkeypatch.setattr(classifier, '_direct_probs_onnx', _faulting([]))
     assert len(classifier.classify_batch(['first'])) == 1

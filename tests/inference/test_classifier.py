@@ -14,36 +14,30 @@ import pytest
 import daecore.inference.roles.classifier as cc
 from daecore.inference.roles import classifier_artifacts
 from daecore.inference.roles.classifier import (
-    FACET_HYPOTHESES,
     FACETS,
     FacetClassifier,
     stamps_from_posteriors,
 )
-from daecore.inference.roles.classifier_artifacts import (
-    GLICLASS_LABEL_PROMPTS,
-    TAU_CONTRACT,
-    TAU_RECALL_LEANING,
-)
+from daecore.inference.roles.classifier_artifacts import GLICLASS_LABEL_PROMPTS
 from tests._helpers.classifier_artifacts import write_artifact_metadata, write_gliclass_artifact
 
 
 class InstrumentContractTests:
-    """Pin the training-instrument constants byte-for-byte. The τ tables were
-    calibrated against EXACTLY these hypothesis strings; a drifted word
-    silently invalidates every threshold, so the contract is asserted here."""
+    """Pin the facet order every bound artifact maps its outputs to."""
 
     def test_facet_set_and_order(self):
         assert FACETS == ('trap', 'decision', 'constraint', 'mechanism', 'procedure')
 
-    def test_hypotheses_are_byte_identical_to_the_calibrated_instrument(self):
-        assert FACET_HYPOTHESES == {'trap': 'This text warns about a specific bug, mistake, or pitfall.', 'decision': 'This text records a decision that chooses one option over alternatives, with a reason.', 'constraint': 'This text states a rule, constraint, policy, convention, or invariant that must be followed.', 'mechanism': 'This text explains how a system, component, schema, API, or mechanism is structured, connected, or works.', 'procedure': 'This text gives sequenced actions, commands, or checklist steps for carrying out a task, runbook, operation, or migration.'}
+
+_TAU = {facet: 0.5 for facet in FACETS}
+
 
 class StampThresholdingTests:
     def test_facets_clearing_tau_become_the_stamp_set(self):
         s = stamps_from_posteriors(
             {'trap': 0.9, 'decision': 0.3, 'constraint': 0.1,
              'mechanism': 0.99, 'procedure': 0.01},
-            tau=TAU_RECALL_LEANING, classifier_version='v', tau_version='t',
+            tau=_TAU, classifier_version='v', tau_version='t',
         )
         assert s.content_types == ('mechanism', 'trap')
         assert set(s.posteriors) == set(FACETS)
@@ -51,7 +45,7 @@ class StampThresholdingTests:
     def test_nothing_clearing_tau_yields_observation_residual(self):
         s = stamps_from_posteriors(
             {f: 0.0 for f in FACETS},
-            tau=TAU_CONTRACT, classifier_version='v', tau_version='t',
+            tau=_TAU, classifier_version='v', tau_version='t',
         )
         assert s.content_types == ('observation',)
 
@@ -74,10 +68,23 @@ class OnnxConstructionBoundaryTests:
             def no_padding(self):
                 pass
 
+        class _Node:
+            def __init__(self, name, shape, type_name):
+                self.name, self.shape, self.type = name, shape, type_name
+
         class _Session:
             @staticmethod
             def get_providers():
                 return ['WebGpuExecutionProvider', 'CPUExecutionProvider']
+
+            @staticmethod
+            def get_inputs():
+                return [_Node(name, ['batch', 'sequence'], 'tensor(int64)')
+                        for name in ('input_ids', 'attention_mask')]
+
+            @staticmethod
+            def get_outputs():
+                return [_Node('logits', ['batch', len(FACETS)], 'tensor(float)')]
 
             def device_memory(self):
                 return None
@@ -90,14 +97,14 @@ class OnnxConstructionBoundaryTests:
         with tempfile.TemporaryDirectory() as tmp:
             model_dir = Path(tmp)
             (model_dir / 'config.json').write_text(
-                json.dumps({'label2id': {'entailment': 0}}),
+                json.dumps({'label2id': {facet: index for index, facet in enumerate(FACETS)}}),
                 encoding='utf-8',
             )
             (model_dir / 'tokenizer.json').write_text('{}', encoding='utf-8')
             (model_dir / 'model.onnx').write_bytes(b'graph')
             classifier = object.__new__(FacetClassifier)
             classifier.model_dir = model_dir
-            classifier._architecture = classifier_artifacts.ARCHITECTURE_NLI_PAIR
+            classifier._architecture = classifier_artifacts.ARCHITECTURE_DIRECT_MULTILABEL
             classifier._max_length = classifier_artifacts.MAX_LEN
             classifier._providers = [
                 'WebGpuExecutionProvider',
@@ -105,7 +112,6 @@ class OnnxConstructionBoundaryTests:
             ]
             classifier._session = None
             classifier._tok = None
-            classifier._entail_idx = None
             classifier._role = cc.ModelRole.BULK_CLASSIFICATION
             classifier._tiers = None
             classifier._tier_index = 0
@@ -185,6 +191,7 @@ class VersionIdentityTests:
     def test_version_prefers_safetensors_hash(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
+            write_artifact_metadata(d, architecture='direct-multilabel')
             (d / 'model.safetensors').write_bytes(b'weights')
             (d / 'model.onnx').write_bytes(b'engine')
             v1 = FacetClassifier(d).version
@@ -197,64 +204,10 @@ class VersionIdentityTests:
     def test_version_falls_back_to_onnx_hash_without_safetensors(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
+            write_artifact_metadata(d, architecture='direct-multilabel')
             (d / 'model.onnx').write_bytes(b'engine')
             v = FacetClassifier(d).version
         assert '@' in v
-
-
-class ClassifyBatchOrderTests:
-    """classify_batch iterates premises length-sorted (padding efficiency);
-    the posteriors MUST scatter back to input positions — a shifted index
-    would stamp one chunk with another chunk's facets."""
-
-    def _classifier(self, tmp):
-        d = Path(tmp)
-        (d / 'model.onnx').write_bytes(b'engine')
-        (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
-        write_artifact_metadata(d, architecture='nli-pair')
-        # Keep batch-order checks independent of model loading.
-        clf = FacetClassifier(d)
-        clf._load = lambda: None  # no model: probs are faked per test
-        return clf
-
-    def test_posteriors_scatter_back_to_input_positions(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            clf = self._classifier(tmp)
-            seen_batches = []
-
-            def fake_probs(premises, hypothesis):
-                seen_batches.append([len(p) for p in premises])
-                # Each premise's posterior encodes its own length — any
-                # scatter mistake lands the wrong value on a text.
-                return [len(p) / 10000.0 for p in premises]
-
-            clf._entail_probs_onnx = fake_probs
-            texts = ['a' * n for n in (5, 900, 30, 1200, 1, 400, 77, 640)]
-            with mock.patch.object(cc, 'BATCH_SIZE', 3):
-                stamps = clf.classify_batch(texts)
-
-        for t, s in zip(texts, stamps, strict=False):
-            expected = min(len(t), cc.PREMISE_CHARS) / 10000.0
-            for facet in FACETS:
-                assert s.posteriors[facet] == pytest.approx(expected, abs=5e-8)
-        # And the pass really ran length-descending within each facet.
-        per_facet = len(seen_batches) // len(FACETS)
-        flat = [n for batch in seen_batches[:per_facet] for n in batch]
-        assert flat == sorted(flat, reverse=True)
-
-    def test_progress_units_unchanged_by_sorting(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            clf = self._classifier(tmp)
-            clf._entail_probs_onnx = lambda premises, hypothesis: [0.0] * len(premises)
-            calls = []
-            with mock.patch.object(cc, 'BATCH_SIZE', 3):
-                clf.classify_batch(
-                    ['x' * n for n in (5, 900, 30, 1200)],
-                    on_progress=lambda done, total: calls.append((done, total)),
-                )
-        # ceil(4/3)=2 batches x 5 facets = 10 units, monotonically advanced.
-        assert calls[-1] == (10, 10)
-        assert [d for d, _ in calls] == list(range(1, 11))
 
 
 class DirectMultilabelServingTests:
@@ -299,9 +252,6 @@ class DirectMultilabelServingTests:
         clf._load = lambda: None
         clf._tok = self._Tokenizer()
         clf._session = self._Session(output)
-        # Keeps the pre-change NLI path executable so the intended RED is the
-        # five-pass behavior, not an unrelated missing-fixture error.
-        clf._entail_idx = 0
         return clf
 
     def test_direct_mode_runs_once_per_text_batch_and_preserves_facet_order(self):
@@ -417,34 +367,3 @@ class GLiClassServingTests:
 
         expected = round(float(1.0 / (1.0 + np.exp(-1.0))), 6)
         assert stamp.posteriors == {facet: expected for facet in FACETS}
-
-class LegacyNliPreservationTests:
-    def test_metadata_free_entailment_head_keeps_five_hypothesis_passes(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            d = Path(tmp)
-            (d / 'model.onnx').write_bytes(b'engine')
-            (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
-            (d / 'config.json').write_text(
-                json.dumps({
-                    'label2id': {'entailment': 0, 'not_entailment': 1},
-                }),
-                encoding='utf-8',
-            )
-            clf = FacetClassifier(d)
-            clf._load = lambda: None
-            calls = []
-
-            def fake_probs(premises, hypothesis):
-                calls.append((list(premises), hypothesis))
-                return [
-                    (list(FACET_HYPOTHESES.values()).index(hypothesis) + 1) / 10
-                    for _ in premises
-                ]
-
-            clf._entail_probs_onnx = fake_probs
-            text = 'x' * (cc.PREMISE_CHARS + 50)
-            stamp = clf.classify(text)
-
-        assert [hypothesis for _, hypothesis in calls] == list(FACET_HYPOTHESES.values())
-        assert all(premises == ['x' * cc.PREMISE_CHARS] for premises, _ in calls)
-        assert stamp.posteriors == {facet: (index + 1) / 10 for index, facet in enumerate(FACETS)}

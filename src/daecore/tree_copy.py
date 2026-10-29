@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -89,40 +89,6 @@ def _copy_file(source: Path, target: Path, source_parent: int | None, target_par
         after = os.fstat(input_fd)
         if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
             raise OSError(f'recovery source changed during copy: {source}')
-
-
-def copy_private_file(source: Path, target: Path) -> None:
-    """Copy a missing recovery file, refusing an occupied destination of any kind.
-
-    Bytes land in a private, uniquely named sibling and are published without
-    replacement, so an interrupted copy never leaves a partial file under the
-    final name for a later recovery attempt to reject as divergent. No existing
-    entry is removed, since any name, a staging name included, may be restored
-    payload; a copy killed outright leaves its private partial sibling behind.
-    """
-    staged = target.with_name(f'.{target.name}.{os.urandom(8).hex()}.recovering')
-    with control_directory(source.parent) as source_parent, control_directory(target.parent, trusted=True) as target_parent:
-        def name(path: Path):
-            return path if target_parent is None else path.name
-
-        try:
-            os.lstat(name(target), dir_fd=target_parent)
-        except FileNotFoundError:
-            pass
-        else:
-            raise FileExistsError(str(target))
-        try:
-            _copy_file(source, staged, source_parent, target_parent)
-            if target_parent is None:
-                os.rename(staged, target)  # Windows rename never replaces.
-            else:
-                os.link(staged.name, target.name, src_dir_fd=target_parent, dst_dir_fd=target_parent,
-                        follow_symlinks=False)
-                os.unlink(staged.name, dir_fd=target_parent)
-        except BaseException:
-            with suppress(OSError):
-                os.unlink(name(staged), dir_fd=target_parent)
-            raise
 
 
 def copy_private_tree(source: Path, target: Path, *, excluded: frozenset[str] = frozenset()) -> None:

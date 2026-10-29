@@ -676,10 +676,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'classifier.gliclass-metadata',
             'src/daecore/inference/roles/classifier_artifacts.py:GLICLASS_PREPROCESSING_SCHEMA':
                 'classifier.preprocessing',
-            'src/daecore/inference/roles/classifier_artifacts.py:TAU_VERSION_RECALL_LEANING':
-                'classifier.recall-threshold',
-            'src/daecore/inference/roles/classifier_artifacts.py:TAU_VERSION_CONTRACT':
-                'classifier.contract-threshold',
             'src/daecore/retrieval/build/metrics.py:BUILD_METRICS_SCHEMA_VERSION':
                 'evaluation.candidate-build-metrics',
         },
@@ -712,7 +708,6 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/cli/machine.py:CONTRACTED': 'command classification set',
     'src/daecore/cli/machine.py:DIRECT_CONTRACTED': 'command classification set',
     'src/daecore/config/authority.py:_GLOBAL_TABLE_SCHEMA': 'field schema registry',
-    'src/daecore/inference/roles/classifier_artifacts.py:TAU_CONTRACT': 'threshold table',
     'src/daecore/inference/profile/registry.py:COMPATIBILITY_CONTRACTS':
         'compatibility registry',
     'src/daecore/memory/canonical/_facet_labels.py:LABEL_REVISION_KEY': 'field name',

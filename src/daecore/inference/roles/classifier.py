@@ -7,24 +7,16 @@ routing: stamps come from what the text SAYS, never from where it lives. Provena
 epistemic class) stays deterministic-bridge-only; the classifier writes WHAT,
 never WHERE-FROM.
 
-Serving supports three explicitly identified artifact architectures. The
-release classifier is ``gliclass-single-pass``; ``nli-pair`` and metadata-free
-bundles remain for evaluation parity:
-  - ``nli-pair`` preserves the earlier pairwise NLI contract exactly:
-    premise = first PREMISE_CHARS characters, one per-facet hypothesis pass,
-    and posterior = softmax(logits)[entailment];
+Serving supports two architectures, each bound with its output order in
+``classifier-metadata.json``; a bundle without that metadata is refused.
+The release classifier is ``gliclass-single-pass``:
   - ``direct-multilabel`` tokenizes each text once, runs one forward pass per
     text batch, and maps sigmoid(logits) to the frozen FACETS order.
   - ``gliclass-single-pass`` reproduces GLiClass's prompt-first uni-encoder
     input exactly, runs one forward pass, and maps its five logits to the
     metadata-bound facet order.
 
-New artifacts bind their architecture and output order in
-``classifier-metadata.json``. Metadata-free bundles are treated as legacy NLI
-only when their config names an entailment class, so a direct or otherwise
-unsupported head cannot be silently served through the pairwise path.
-
-ONNX Runtime serves all three architectures from model.onnx and tokenizer.json,
+ONNX Runtime serves both architectures from model.onnx and tokenizer.json,
 using the same provider selection as the embedder. Torch remains in the
 separate training and export tools.
 
@@ -91,22 +83,9 @@ from daecore.relay_support.diagnostics import stderr_note
 # its threshold — general pool, never routed.
 FACETS: tuple[str, ...] = CLASSIFIER_FACETS
 
-# Per-facet NLI hypotheses — load-bearing instrument constants. The pinned τ
-# tables in classifier_artifacts were calibrated against EXACTLY these strings; changing a word
-# invalidates every threshold.
-FACET_HYPOTHESES: dict[str, str] = {
-    'trap': 'This text warns about a specific bug, mistake, or pitfall.',
-    'decision': 'This text records a decision that chooses one option over alternatives, with a reason.',
-    'constraint': 'This text states a rule, constraint, policy, convention, or invariant that must be followed.',
-    'mechanism': 'This text explains how a system, component, schema, API, or mechanism is structured, connected, or works.',
-    'procedure': 'This text gives sequenced actions, commands, or checklist steps for carrying out a task, runbook, operation, or migration.',
-}
-
-PREMISE_CHARS = 1100
-# Rows per forward pass of the legacy pairwise NLI path and of a lead with no
-# registered realization. The pinned GLiClass realizations carry their own
-# row policy: an accelerated
-# one plans against the live device budget, the CPU one serves single rows.
+# Rows per forward pass of a lead with no registered realization. The pinned
+# GLiClass realizations carry their own row policy: an accelerated one plans
+# against the live device budget, the CPU one serves single rows.
 BATCH_SIZE = 48
 # How often a primary moved off for capacity is re-checked. The check asks the
 # serving worker for free memory only and rebuilds nothing until the device can
@@ -242,68 +221,39 @@ class FacetClassifier:
         # supplies the release bundle tag below.
         self._version_tag = version_tag
         contract = artifacts.resolve_artifact_contract(self.model_dir)
-        self._file_bindings = contract.file_bindings if contract is not None else ()
-        self._architecture = (
-            contract.architecture if contract is not None else None
-        )
-        self._max_length = (
-            contract.max_length if contract is not None else artifacts.MAX_LEN
-        )
-        self._prompt_prefix = (
-            contract.prompt_prefix if contract is not None else None
-        )
-        self._probability_calibration = (
-            contract.probability_calibration
-            if contract is not None
-            else None
-        )
-        if self._architecture in {
-            artifacts.ARCHITECTURE_DIRECT_MULTILABEL,
-            artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS,
-        }:
-            assert contract is not None
-            assert contract.tau is not None
-            assert contract.tau_version is not None
-            if tau is not None and dict(tau) != contract.tau:
-                raise ValueError(
-                    'single-pass thresholds do not match artifact metadata'
-                )
-            if (
-                tau_version is not None
-                and tau_version != contract.tau_version
-            ):
-                raise ValueError(
-                    'single-pass tau_version does not match artifact metadata'
-                )
-            self.tau = dict(contract.tau)
-            self.tau_version = contract.tau_version
-            self.contract_tau = dict(
-                contract.contract_tau or contract.tau
+        if contract is None:
+            raise ValueError(
+                f'{self.model_dir} needs classifier metadata naming a supported architecture'
             )
-            self.contract_tau_version = (
-                contract.contract_tau_version or contract.tau_version
+        assert contract.tau is not None
+        assert contract.tau_version is not None
+        self._file_bindings = contract.file_bindings
+        self._architecture = contract.architecture
+        self._max_length = contract.max_length
+        self._prompt_prefix = contract.prompt_prefix
+        self._probability_calibration = contract.probability_calibration
+        if tau is not None and dict(tau) != contract.tau:
+            raise ValueError(
+                'single-pass thresholds do not match artifact metadata'
             )
-            if contract.classifier_version == artifacts.CLASSIFIER_BUNDLE.classifier_version and (
-                self.contract_tau != artifacts.CLASSIFIER_BUNDLE.contract_tau
-                or self.contract_tau_version != artifacts.CLASSIFIER_BUNDLE.contract_tau_version
-            ):
-                raise ValueError(
-                    'classifier metadata declares the pinned bundle identity '
-                    'but its contract threshold table differs from the pin'
-                )
-        else:
-            self.tau = (
-                dict(tau)
-                if tau is not None
-                else dict(artifacts.TAU_RECALL_LEANING)
+        if tau_version is not None and tau_version != contract.tau_version:
+            raise ValueError(
+                'single-pass tau_version does not match artifact metadata'
             )
-            self.tau_version = (
-                tau_version
-                if tau_version is not None
-                else artifacts.TAU_VERSION_RECALL_LEANING
+        self.tau = dict(contract.tau)
+        self.tau_version = contract.tau_version
+        self.contract_tau = dict(contract.contract_tau or contract.tau)
+        self.contract_tau_version = (
+            contract.contract_tau_version or contract.tau_version
+        )
+        if contract.classifier_version == artifacts.CLASSIFIER_BUNDLE.classifier_version and (
+            self.contract_tau != artifacts.CLASSIFIER_BUNDLE.contract_tau
+            or self.contract_tau_version != artifacts.CLASSIFIER_BUNDLE.contract_tau_version
+        ):
+            raise ValueError(
+                'classifier metadata declares the pinned bundle identity '
+                'but its contract threshold table differs from the pin'
             )
-            self.contract_tau = dict(artifacts.TAU_CONTRACT)
-            self.contract_tau_version = artifacts.TAU_VERSION_CONTRACT
         # Explicit ONNX execution providers, or None for the active profile's
         # placement of `role`.
         self._providers = providers
@@ -342,12 +292,7 @@ class FacetClassifier:
         self._primary_hold_until = 0.0
         self._primary_contended = False
         self._restore_attempted_at: float | None = None
-        self._entail_idx: int | None = None
-        self._version: str | None = (
-            contract.classifier_version
-            if contract is not None
-            else None
-        )
+        self._version: str | None = contract.classifier_version
         self._contract_digest: str | None = None
 
     @property
@@ -396,9 +341,6 @@ class FacetClassifier:
                 'contract_tau': self.contract_tau,
                 'contract_tau_version': self.contract_tau_version,
             }
-            if self._architecture == artifacts.ARCHITECTURE_NLI_PAIR:
-                payload['premise_chars'] = PREMISE_CHARS
-                payload['hypotheses'] = FACET_HYPOTHESES
             encoded = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode('utf-8')
             self._contract_digest = hashlib.sha256(encoded).hexdigest()
         return self._contract_digest
@@ -458,11 +400,7 @@ class FacetClassifier:
         config = json.loads(
             (self.model_dir / 'config.json').read_text(encoding='utf-8'),
         )
-        if self._architecture is None:
-            self._architecture = artifacts.legacy_architecture_from_config(config)
-        if self._architecture == artifacts.ARCHITECTURE_NLI_PAIR:
-            self._entail_idx = artifacts.resolve_entailment_index(config.get('label2id'))
-        elif self._architecture == artifacts.ARCHITECTURE_DIRECT_MULTILABEL:
+        if self._architecture == artifacts.ARCHITECTURE_DIRECT_MULTILABEL:
             artifacts.validate_direct_label_mapping(config)
         elif self._architecture == artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS:
             artifacts.validate_gliclass_config(config)
@@ -473,11 +411,7 @@ class FacetClassifier:
         tok = Tokenizer.from_file(str(self.model_dir / 'tokenizer.json'))
         tok.enable_truncation(
             self._max_length,
-            strategy=(
-                'only_first'
-                if self._architecture == artifacts.ARCHITECTURE_NLI_PAIR
-                else 'longest_first'
-            ),
+            strategy='longest_first',
         )
         pad_token = '[PAD]'
         tok_config_path = self.model_dir / 'tokenizer_config.json'
@@ -505,11 +439,7 @@ class FacetClassifier:
         length_tok = Tokenizer.from_file(str(self.model_dir / 'tokenizer.json'))
         length_tok.enable_truncation(
             self._max_length,
-            strategy=(
-                'only_first'
-                if self._architecture == artifacts.ARCHITECTURE_NLI_PAIR
-                else 'longest_first'
-            ),
+            strategy='longest_first',
         )
         length_tok.no_padding()
         self._length_tok = length_tok
@@ -557,11 +487,7 @@ class FacetClassifier:
             retry_on_crash=geometry is None,
             geometry=geometry.geometry if geometry is not None else None,
         )
-        if self._architecture in {
-            artifacts.ARCHITECTURE_DIRECT_MULTILABEL,
-            artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS,
-        }:
-            artifacts.validate_onnx_session_geometry(session)
+        artifacts.validate_onnx_session_geometry(session)
         if geometry is not None:
             geometry.session_started()
             geometry.observe_budget(session.device_memory())
@@ -570,20 +496,6 @@ class FacetClassifier:
         self._lead_provider = lead
         self._session = LockedSession(session)
         self._session_generation += 1
-
-    def _entail_probs_onnx(self, premises: list[str], hypothesis: str) -> list[float]:
-        import numpy as np
-
-        encs = self._tok.encode_batch([(p, hypothesis) for p in premises])
-        ids = np.array([e.ids for e in encs], dtype=np.int64)
-        mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
-        logits = self._session.run(
-            ['logits'], {'input_ids': ids, 'attention_mask': mask},
-        )[0].astype(np.float32)
-        shifted = logits - logits.max(axis=-1, keepdims=True)
-        exp = np.exp(shifted)
-        probs = exp / exp.sum(axis=-1, keepdims=True)
-        return [float(p) for p in probs[:, self._entail_idx]]
 
     def _direct_probs_onnx(self, texts: list[str]) -> list[list[float]]:
         import numpy as np
@@ -1088,81 +1000,34 @@ class FacetClassifier:
         """Classify texts through the artifact's bound architecture.
 
         ``on_progress(done, total)``, when supplied, is invoked after every
-        forward pass. NLI counts ``facet x batch`` passes; direct multi-label
-        counts one pass per text batch.
+        forward pass; both architectures count one pass per text batch.
         """
         with self._admission():
             already_loaded = self._session is not None
             self._load()
-            if already_loaded and self._architecture in {
-                artifacts.ARCHITECTURE_DIRECT_MULTILABEL, artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS,
-            }:
+            if already_loaded:
                 # A first construction that just fell through is not rebuilt
                 # here: a fault waits for a later call, and a capacity move
                 # for room between batches.
                 self._maybe_restore_primary()
-        if self._architecture in {
-            artifacts.ARCHITECTURE_DIRECT_MULTILABEL,
-            artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS,
-        }:
-            if self._architecture == artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS:
-                direct_probs = self._gliclass_probs_onnx
-            else:
-                direct_probs = self._direct_probs_onnx
-            normalized = [(text or '') for text in texts]
-            posteriors: list[dict[str, float]] = [{} for _ in texts]
-            self._classify_planned(
-                normalized, direct_probs, posteriors, on_progress,
-            )
-            version = self.version
-            return [
-                stamps_from_posteriors(
-                    posterior,
-                    tau=self.tau,
-                    classifier_version=version,
-                    tau_version=self.tau_version,
-                )
-                for posterior in posteriors
-            ]
-        if self._architecture != artifacts.ARCHITECTURE_NLI_PAIR:
-            raise ValueError(
-                f'unsupported classifier architecture {self._architecture!r}'
-            )
-
-        entail_probs = self._entail_probs_onnx
-
-        premises = [(t or '')[:PREMISE_CHARS] for t in texts]
+        if self._architecture == artifacts.ARCHITECTURE_GLICLASS_SINGLE_PASS:
+            direct_probs = self._gliclass_probs_onnx
+        else:
+            direct_probs = self._direct_probs_onnx
+        normalized = [(text or '') for text in texts]
         posteriors: list[dict[str, float]] = [{} for _ in texts]
-        # Length-sorted batching: padding is longest-in-batch, so grouping
-        # like lengths cuts wasted pad compute (the forward pass is the whole
-        # cost). Posteriors scatter back by original index — output order and
-        # batch COUNT are unchanged (same progress-unit total) — and each
-        # pair's logits are batch-independent (padding is attention-masked),
-        # so the pinned tau calibration is untouched.
-        order = sorted(
-            range(len(premises)), key=lambda i: len(premises[i]), reverse=True,
+        self._classify_planned(
+            normalized, direct_probs, posteriors, on_progress,
         )
-        n_batches = (len(premises) + BATCH_SIZE - 1) // BATCH_SIZE
-        total_units = len(FACETS) * n_batches
-        done_units = 0
-        for facet in FACETS:
-            hypothesis = FACET_HYPOTHESES[facet]
-            for start in range(0, len(order), BATCH_SIZE):
-                idxs = order[start:start + BATCH_SIZE]
-                batch = [premises[i] for i in idxs]
-                with inference_batch(final=done_units + 1 == total_units):
-                    for offset, p in enumerate(entail_probs(batch, hypothesis)):
-                        posteriors[idxs[offset]][facet] = float(p)
-                done_units += 1
-                if on_progress is not None:
-                    on_progress(done_units, total_units)
         version = self.version
         return [
             stamps_from_posteriors(
-                p, tau=self.tau,
-                classifier_version=version, tau_version=self.tau_version,
+                posterior,
+                tau=self.tau,
+                classifier_version=version,
+                tau_version=self.tau_version,
             )
-            for p in posteriors
+            for posterior in posteriors
         ]
 
 
@@ -1268,9 +1133,7 @@ __all__ = [
     'BATCH_SIZE',
     'FacetClassifier',
     'FACETS',
-    'FACET_HYPOTHESES',
     'FacetStamps',
-    'PREMISE_CHARS',
     'available',
     'current_contract',
     'load_default',

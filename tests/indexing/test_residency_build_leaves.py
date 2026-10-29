@@ -192,7 +192,9 @@ def test_build_release_keeps_failed_owners_for_retry_and_closes_the_other_sessio
 class TestClassifierRelease:
     def _clf(self, tmp_path):
         from daecore.inference.roles.classifier import FacetClassifier
+        from tests._helpers.classifier_artifacts import write_artifact_metadata
 
+        write_artifact_metadata(tmp_path, architecture='direct-multilabel')
         return FacetClassifier(tmp_path)
 
     def test_release_nulls_the_loaded_session(self, tmp_path):

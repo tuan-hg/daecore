@@ -105,15 +105,14 @@ def test_current_schema_has_overflow_parent_storage_and_passage_coordinates(
         assert "chunk_parents" in tables
         # The parent identities are stored as digest bytes; their hex names
         # are virtual columns, which table_info does not list.
-        assert profiles.PARENT_GEOMETRY_COLUMNS == {
+        assert {
             "geometry_version",
             "parent_content_hash_bytes",
             "parent_id",
             "parent_qrel_target_id_bytes",
             "passage_count",
             "passage_ordinal",
-        }
-        assert profiles.PARENT_GEOMETRY_COLUMNS <= chunk_columns
+        } <= chunk_columns
         assert parent_columns == chunk_columns
     finally:
         conn.close()

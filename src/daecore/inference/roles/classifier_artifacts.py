@@ -30,17 +30,15 @@ MAX_LEN = 320
 ARTIFACT_METADATA_FILENAME = 'classifier-metadata.json'
 ARTIFACT_METADATA_SCHEMA_VERSION = 1
 GLICLASS_METADATA_SCHEMA_VERSION = 3
-ARCHITECTURE_NLI_PAIR = 'nli-pair'
 ARCHITECTURE_DIRECT_MULTILABEL = 'direct-multilabel'
 ARCHITECTURE_GLICLASS_SINGLE_PASS = 'gliclass-single-pass'
 _SUPPORTED_ARCHITECTURES = frozenset({
-    ARCHITECTURE_NLI_PAIR,
     ARCHITECTURE_DIRECT_MULTILABEL,
     ARCHITECTURE_GLICLASS_SINGLE_PASS,
 })
 
-# Exact training prompts for the GLiClass candidate. Unlike the NLI hypotheses,
-# these are concatenated into one prompt-first uni-encoder input.
+# Exact training prompts for the GLiClass candidate, concatenated into one
+# prompt-first uni-encoder input.
 GLICLASS_LABEL_PROMPTS: dict[str, str] = {
     'trap': (
         'This text warns about a specific mistake, hazard, pitfall, '
@@ -88,50 +86,6 @@ class ArtifactContract:
     probability_calibration: dict[str, object] | None = None
     file_bindings: tuple[tuple[str, str, int], ...] = ()
 
-# Default thresholds of the metadata-free NLI-pair architecture, frozen with
-# the retained interim artifact `mb5-v0-interim` (its recall-leaning table
-# stamped the write path; its contract table defined the precision tiers).
-# The pinned GLiClass bundle carries its own two tables and their identities
-# in `classifier-metadata.json`; these constants serve only legacy NLI
-# bundles and the parity harnesses that compare against them.
-TAU_RECALL_LEANING: dict[str, float] = {
-    'trap': 0.6419, 'decision': 0.4152, 'constraint': 0.7226,
-    'mechanism': 0.7077, 'procedure': 0.0602,
-}
-TAU_CONTRACT: dict[str, float] = {
-    'trap': 0.8315, 'decision': 0.5773, 'constraint': 0.8878,
-    'mechanism': 0.7077, 'procedure': 0.2870,
-}
-TAU_VERSION_RECALL_LEANING = 'mb5-v0-interim-recall'
-TAU_VERSION_CONTRACT = 'mb5-v0-interim-contract'
-
-
-def resolve_entailment_index(label2id: dict) -> int:
-    """The entailment class index, resolved case-insensitively. Fails CLOSED:
-    a model whose labels don't identify an entailment class must never serve
-    stamps — for NLI heads, index 0 is commonly the contradiction class, so a
-    silent default would INVERT every posterior and mis-route recall."""
-    for label, idx in (label2id or {}).items():
-        if str(label).strip().lower() == 'entailment':
-            return int(idx)
-    raise ValueError(
-        f'model config has no entailment label (label2id={label2id!r}); '
-        f'refusing to serve facet stamps from an unidentifiable head'
-    )
-
-
-def legacy_architecture_from_config(config: dict) -> str:
-    """Resolve a metadata-free artifact only when it proves the legacy shape."""
-    try:
-        resolve_entailment_index(config.get('label2id'))
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            'classifier metadata is required when config.json does not '
-            'unambiguously identify a legacy NLI entailment head'
-        ) from exc
-    return ARCHITECTURE_NLI_PAIR
-
-
 def _validate_direct_tau(
     tau: object,
     tau_version: object,
@@ -141,10 +95,6 @@ def _validate_direct_tau(
         or set(tau) != set(FACETS)
         or not isinstance(tau_version, str)
         or not tau_version.strip()
-        or tau_version in {
-            TAU_VERSION_RECALL_LEANING,
-            TAU_VERSION_CONTRACT,
-        }
     ):
         raise ValueError(
             'direct-multilabel metadata requires its own calibrated '
@@ -241,13 +191,6 @@ def _validate_gliclass_threshold_tables(
     if recall_version == contract_version:
         raise ValueError(
             'GLiClass threshold tables require distinct version identities'
-        )
-    if (
-        recall in (TAU_RECALL_LEANING, TAU_CONTRACT)
-        or contract in (TAU_RECALL_LEANING, TAU_CONTRACT)
-    ):
-        raise ValueError(
-            'GLiClass threshold tables must not inherit interim NLI values'
         )
     if any(recall[facet] > contract[facet] for facet in FACETS):
         raise ValueError(
@@ -375,7 +318,7 @@ def resolve_artifact_contract(
 
     ``None`` means the directory does not yet contain enough files to decide;
     model loading will fail normally if it is later used. A present config with
-    no metadata is accepted only when it proves the historical NLI contract.
+    no metadata is refused: every served artifact names its architecture.
     """
     metadata_path = model_dir / ARTIFACT_METADATA_FILENAME
     if file_probe.path_is_file(metadata_path):
@@ -481,27 +424,22 @@ def resolve_artifact_contract(
             raise ValueError(
                 f'classifier metadata facet_order must equal {list(FACETS)!r}'
             )
-        if architecture == ARCHITECTURE_DIRECT_MULTILABEL:
-            tau, tau_version = _validate_direct_tau(
-                payload['tau'],
-                payload['tau_version'],
-            )
-            config = _read_config(model_dir, required=True)
-            assert config is not None
-            validate_direct_label_mapping(config)
-            return ArtifactContract(
-                architecture=str(architecture),
-                tau=tau,
-                tau_version=tau_version,
-            )
-        return ArtifactContract(architecture=str(architecture))
+        tau, tau_version = _validate_direct_tau(
+            payload['tau'],
+            payload['tau_version'],
+        )
+        config = _read_config(model_dir, required=True)
+        assert config is not None
+        validate_direct_label_mapping(config)
+        return ArtifactContract(
+            architecture=ARCHITECTURE_DIRECT_MULTILABEL,
+            tau=tau,
+            tau_version=tau_version,
+        )
 
-    config = _read_config(model_dir, required=False)
-    if config is None:
+    if _read_config(model_dir, required=False) is None:
         return None
-    return ArtifactContract(
-        architecture=legacy_architecture_from_config(config),
-    )
+    raise ValueError('classifier metadata is required to identify the artifact architecture')
 
 
 def validate_direct_label_mapping(config: dict) -> None:
@@ -831,7 +769,6 @@ def resolve_model_dir() -> Path | None:
 __all__ = [
     'ARCHITECTURE_DIRECT_MULTILABEL',
     'ARCHITECTURE_GLICLASS_SINGLE_PASS',
-    'ARCHITECTURE_NLI_PAIR',
     'ARTIFACT_METADATA_FILENAME',
     'ARTIFACT_METADATA_SCHEMA_VERSION',
     'ArtifactContract',
@@ -845,15 +782,9 @@ __all__ = [
     'GLICLASS_PREPROCESSING_SCHEMA',
     'GLICLASS_SEPARATOR_TOKEN',
     'MAX_LEN',
-    'TAU_CONTRACT',
-    'TAU_RECALL_LEANING',
-    'TAU_VERSION_CONTRACT',
-    'TAU_VERSION_RECALL_LEANING',
     'classifier_bundle_ready',
     'filter_classifier_providers',
-    'legacy_architecture_from_config',
     'resolve_artifact_contract',
-    'resolve_entailment_index',
     'resolve_model_dir',
     'stage_classifier_bundle',
     'validate_direct_label_mapping',

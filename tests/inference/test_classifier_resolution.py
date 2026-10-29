@@ -13,6 +13,7 @@ import pytest
 
 from daecore.inference.roles import classifier as C
 from daecore.inference.roles import classifier_artifacts
+from tests._helpers.classifier_artifacts import write_artifact_metadata
 
 
 def _fake_onnx_bundle(d: Path) -> None:
@@ -20,10 +21,7 @@ def _fake_onnx_bundle(d: Path) -> None:
     d.mkdir(parents=True, exist_ok=True)
     (d / 'model.onnx').write_bytes(b'x')
     (d / 'tokenizer.json').write_text('{}', encoding='utf-8')
-    (d / 'config.json').write_text(
-        '{"label2id":{"entailment":0,"not_entailment":1}}',
-        encoding='utf-8',
-    )
+    write_artifact_metadata(d, architecture='direct-multilabel')
 
 
 class ResolutionPrecedenceTests:
