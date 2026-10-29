@@ -795,7 +795,7 @@ def unchanged_source_projection(config: Config, abs_path: Path) -> dict | None:
         db_path = resolve_index_path(Path(config.index_path))
         if not file_probe.path_exists(db_path):
             return None
-        conn = connections.open_db_readonly(str(db_path), allow_wal=True)
+        conn = connections.open_db_readonly(str(db_path), allow_wal=True, require_current_schema=True)
     except Exception:  # noqa: BLE001 - an unreadable index is the delta's to report
         return None
     try:

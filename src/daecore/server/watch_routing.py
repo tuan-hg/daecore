@@ -94,7 +94,7 @@ def _stored_corpus_route(config: Config, rel_path: str) -> str | None:
 
     conn = None
     try:
-        conn = connections.open_db_readonly(config.index_path, allow_wal=True)
+        conn = connections.open_db_readonly(config.index_path, allow_wal=True, require_current_schema=True)
         entries = ingestion_reports.read_ingestion_report_entries(
             conn,
             workspace_id=workspace_id,
@@ -323,7 +323,7 @@ def _workspace_inventory_paths(config: Config) -> list[Path]:
     # recovery pass (the queue converts the raise into a bounded RETRY) —
     # swallowing it would narrow the rescan to surviving files and publish a
     # false `watcher_recovered` receipt while deleted chunks keep serving.
-    conn = connections.open_db_readonly(config.index_path, allow_wal=True)
+    conn = connections.open_db_readonly(config.index_path, allow_wal=True, require_current_schema=True)
     try:
         workspace_id = str(config.workspace_id or '')
         if not workspace_id:

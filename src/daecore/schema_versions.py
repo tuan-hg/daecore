@@ -42,9 +42,10 @@
 # value in its manifest and the destination refuses any other before a member
 # is decoded.
 
-# Index schema 30 retains complete record parser units before search geometry,
-# so source dependency checks cannot lose links crossing an early chunk split.
-INDEX_SCHEMA_VERSION = 30
+# One version covers everything an index saves, including complete record
+# parser units, workspace source manifests, discovery inventories and
+# ingestion reports; served reads that interpret them check it.
+INDEX_SCHEMA_VERSION = 31
 MEMORY_SCHEMA_VERSION = 20
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

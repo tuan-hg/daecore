@@ -113,7 +113,7 @@ def record_against_current_corpus(
     with gens.generation_lease(index_path):
         if not gens.index_exists(index_path):
             raise RuntimeError("cannot record source return without a current index generation")
-        conn = connections.open_db_readonly(index_path, allow_wal=True)
+        conn = connections.open_db_readonly(index_path, allow_wal=True, require_current_schema=True)
         try:
             placeholders = ",".join("?" for _ in source_ids)
             present = {

@@ -69,7 +69,7 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
         names = {entry.workspace_id: display_label(entry, registry)
                  for entry in registry.workspaces if not entry.disabled}
         roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
-        conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
+        conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, require_current_schema=True, metadata_only=True)
         try:
             conn.execute('BEGIN')
             visible, parameters = IndexLinkView(conn, names, roots=roots, history=True).document_selection()
@@ -122,7 +122,7 @@ def _returnable_passages(resolved_index_path) -> int | None:
     try:
         selection = ChunkSelection.corpus() & ChunkSelection.workspaces(
             entry.workspace_id for entry in load_registry_cached().serving_workspaces())
-        conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, metadata_only=True)
+        conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, require_current_schema=True, metadata_only=True)
         try:
             conn.execute('BEGIN')
             return selection.count(conn)

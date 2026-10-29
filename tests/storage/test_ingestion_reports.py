@@ -8,7 +8,6 @@ import pytest
 
 from daecore.storage.index import chunk_projection, connections, ingestion_reports, metadata, schema
 from daecore.storage.index.ingestion_reports import (
-    INGESTION_REPORT_SCHEMA,
     IngestionReportEntry,
     IngestionReportIntegrityError,
 )
@@ -110,7 +109,9 @@ def test_current_schema_creates_generation_report_tables(tmp_path):
         assert metadata.get_meta(conn, "schema_version") == str(schema.SCHEMA_VERSION)
         # Pinned so a schema move forces this test to be re-read rather than
         # carried forward on whatever the code declares.
-        assert schema.SCHEMA_VERSION == 30
+        assert schema.SCHEMA_VERSION == 31
+        # The index version covers report identity; the table carries no stamp.
+        assert 'report_schema' not in {row[1] for row in conn.execute('PRAGMA table_info(ingestion_reports)')}
         columns = {row[1] for row in conn.execute('PRAGMA table_info(documents)')}
         assert {'extraction_json', 'record_units_ref_bytes'} <= columns
     finally:
@@ -156,7 +157,6 @@ def test_report_finalization_persists_counts_and_content_hash(tmp_path):
         summary = ingestion_reports.finalize_ingestion_report(conn, "ws-a")
         conn.commit()
 
-        assert summary.report_schema == INGESTION_REPORT_SCHEMA
         assert summary.complete is True
         assert summary.admission_candidates == 2
         assert summary.admitted_files == 1

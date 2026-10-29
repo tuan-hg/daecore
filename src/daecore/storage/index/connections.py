@@ -90,6 +90,7 @@ def open_db_readonly(
     encryption_key: bytes | None = None,
     allow_wal: bool = False,
     metadata_only: bool = False,
+    require_current_schema: bool = False,
     deadline: float | None = None,
 ) -> sqlite3.Connection:
     """Open an existing index for evidence-only reads without database mutation.
@@ -108,6 +109,10 @@ def open_db_readonly(
     this never grants a database write or provisions an application authority.
     ``deadline`` governs the descriptor connection. Bounded metadata observers
     use ``metadata_only=True`` to avoid opening the separate payload catalog.
+    A reader that interprets the served layout passes
+    ``require_current_schema=True`` and gets ``SchemaMismatchError`` for a
+    generation another layout version wrote, as between an update and the
+    rebuild it schedules. Diagnostics and rebuild planning read any version.
     """
     from daecore.storage.index.key import key_for_open
     from daecore.storage.index.pointer import logical_index_base, resolve_index_path
@@ -137,6 +142,13 @@ def open_db_readonly(
     try:
         if deadline is None:
             conn.execute('PRAGMA busy_timeout=5000')
+        if require_current_schema:
+            from daecore.storage.index.errors import SchemaMismatchError
+            from daecore.storage.index.schema import schema_version_fault
+
+            fault = schema_version_fault(conn)
+            if fault is not None:
+                raise SchemaMismatchError(fault)
         if not metadata_only:
             conn.bind_payloads(resolved, encryption_key, readonly=True)
     except BaseException:

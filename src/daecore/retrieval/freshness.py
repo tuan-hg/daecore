@@ -111,7 +111,7 @@ def index_is_stale(config: Config) -> bool:
     try:
         if not file_probe.path_exists(p):
             return False
-        conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
+        conn = connections.open_db_readonly(str(config.index_path), allow_wal=True, require_current_schema=True)
         index_epoch = indexed_at_threshold(conn)
         stored_config_hash = metadata.get_meta(conn, 'config_hash')
     except Exception:  # noqa: BLE001 - an unreadable index is stale; the rebuild reports why
@@ -364,7 +364,10 @@ def workspace_matches_index(config: Config, *, sweep: SweepReport | None = None)
     report = getattr(config, 'admission_report', None)
     if report is not None and discovery.admission_identity_drift(report, config.embedder_model):
         return False
-    conn = connections.open_db_readonly(str(config.index_path), allow_wal=True)
+    try:
+        conn = connections.open_db_readonly(str(config.index_path), allow_wal=True, require_current_schema=True)
+    except SchemaMismatchError:
+        return False  # An index another layout wrote matches nothing until it is rebuilt.
     try:
         stored = metadata.get_meta(conn, discovery.ws_discovery_inventory_key(str(config.workspace_id)))
     finally:

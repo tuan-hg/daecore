@@ -766,7 +766,7 @@ def test_build_config_groups_by_dir_and_ext_and_pins_excludes():
         walker_excluded=(),
     )
     data = build_config_data(report)
-    assert data["schema_version"] == 1
+    assert set(data) == {"sources"}
     by_glob = {(s["path"], s["glob"]): s for s in data["sources"]}
     # docs/*.txt source excludes the rejected text file, pinning the resolved set.
     text_src = by_glob[("docs", "*.txt")]

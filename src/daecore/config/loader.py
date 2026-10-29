@@ -14,8 +14,6 @@ sections are optional unless marked required). The index always lives at
 ``<home>/index.db``, and model identities are release-fixed; neither is a
 configuration input.
 
-    schema_version = 1                    # SOURCE_CONFIG_SCHEMA_VERSION
-
     [[sources]]                                 # one or more
     name = "decisions"                          # required ingestion/provenance identifier
     path = "docs/decisions/*.md"                # required (or `path_glob`)
@@ -34,7 +32,6 @@ from daecore import file_probe
 from daecore.config.schema import (
     DEFAULT_EMBED_MODEL,
     DEFAULT_RERANKER_MODEL,
-    SOURCE_CONFIG_SCHEMA_VERSION,
     Config,
     ConfigError,
     DaemonConfig,
@@ -318,7 +315,7 @@ def config_from_source_payload(
     repo_root: str | Path | None = None,
     trusted_provenance: bool = False,
 ) -> Config:
-    """Build a Config from a workspace source payload (``schema_version = 1``).
+    """Build a Config from a workspace source payload.
 
     Frozen build inputs and test fixtures carry this shape; the installation
     itself is read through :func:`load_config`. ``trusted_provenance`` admits
@@ -419,15 +416,6 @@ def _build_config(
 ) -> Config:
     validate_current_config_data(data)
     if authority_doc is None:
-        schema_version = data.get(
-            "schema_version", SOURCE_CONFIG_SCHEMA_VERSION,
-        )
-        if type(schema_version) is not int or schema_version != SOURCE_CONFIG_SCHEMA_VERSION:
-            raise ConfigError(
-                f"workspace source input schema_version={schema_version} but "
-                f"version {SOURCE_CONFIG_SCHEMA_VERSION} is required; the live "
-                "installation authority uses schema_version = 2"
-            )
         repo_root = _resolve_repo_root(config_path, explicit_root)
     else:
         # An authority document is schema-gated at parse (schema_version = 2).

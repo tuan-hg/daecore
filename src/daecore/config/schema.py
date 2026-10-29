@@ -14,12 +14,6 @@ from daecore.model_ids import (
 DEFAULT_EMBED_MODEL = EMBEDDER_MODEL_ID
 DEFAULT_RERANKER_MODEL = RERANKER_MODEL_ID
 
-# Shape token for normalized source payloads used by one-time repository
-# intake and generation-pinned source manifests. This is deliberately not the
-# live configuration-authority schema, which is owned by
-# ``config.authority.AUTHORITY_SCHEMA_VERSION``.
-SOURCE_CONFIG_SCHEMA_VERSION = 1
-
 # Every registered workspace shares the installation-global logical index base
 # at ``<home>/index.db``; rows carry workspace provenance and the active
 # pointer selects one immutable generation.

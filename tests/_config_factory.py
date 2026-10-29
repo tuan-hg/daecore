@@ -11,7 +11,6 @@ import tomllib
 from pathlib import Path
 
 from daecore.config import (
-    SOURCE_CONFIG_SCHEMA_VERSION,
     ConfigError,
     config_from_source_payload,
 )
@@ -20,7 +19,6 @@ from daecore.config import (
 def config_section(name: str, section: dict):
     """One table of a source payload, as the config loader parses it."""
     payload = {
-        'schema_version': SOURCE_CONFIG_SCHEMA_VERSION,
         'sources': [{'name': 'docs', 'path': 'docs'}],
         name: section,
     }

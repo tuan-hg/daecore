@@ -25,7 +25,7 @@ TRANSFER_WIRE_VERSION = 3
 TRANSFER_RESULT_SCHEMA_VERSION = 1
 """Public machine-result envelope for both transfer commands."""
 
-TRANSFER_STATE_SCHEMA = 4
+TRANSFER_STATE_SCHEMA = 5
 """Persisted stamp of the destination's private request state."""
 
 PUBLICATION_RECEIPT_SCHEMA_VERSION = 3

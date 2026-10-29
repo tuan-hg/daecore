@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 from typing import Literal
 
 from daecore.chunk_identity import canonical_json, sha256_text
-from daecore.storage.index.schema import INGESTION_REPORT_SCHEMA
 
 EntryKind = Literal["admission", "walker", "parser"]
 _ATTENTION_DISPOSITIONS = ("unreadable", "malformed", "unsupported")
@@ -57,7 +56,6 @@ class IngestionReportEntry:
 @dataclass(frozen=True)
 class IngestionReportSummary:
     workspace_id: str
-    report_schema: str
     admission_snapshot_sha256: str | None
     source_snapshot_sha256: str | None
     ignore_sha256: str | None
@@ -204,7 +202,7 @@ def begin_ingestion_report(
     conn.execute(
         """
         INSERT INTO ingestion_reports (
-            workspace_id, report_schema, admission_snapshot_sha256,
+            workspace_id, admission_snapshot_sha256,
             source_snapshot_sha256, ignore_sha256, source_manifest_sha256,
             enumeration_complete, enumeration_error, directories_seen,
             files_seen, prototype_fingerprint, embedder_fingerprint,
@@ -213,9 +211,8 @@ def begin_ingestion_report(
             admission_candidates, admitted_files, rejected_files, flagged_files,
             walker_excluded, parser_files, nonparsed_files, zero_chunk_files,
             emitted_chunks, complete, report_sha256, finalized_at
-        ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL)
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL)
         ON CONFLICT(workspace_id) DO UPDATE SET
-            report_schema = excluded.report_schema,
             admission_snapshot_sha256 = excluded.admission_snapshot_sha256,
             source_snapshot_sha256 = NULL,
             ignore_sha256 = excluded.ignore_sha256,
@@ -244,7 +241,6 @@ def begin_ingestion_report(
         """,
         (
             workspace_id,
-            INGESTION_REPORT_SCHEMA,
             admission_snapshot_sha256,
             ignore_sha256,
             source_manifest_sha256,
@@ -500,10 +496,6 @@ def _header_row(conn: sqlite3.Connection, workspace_id: str):
 
 
 def _validate_header_row(row, workspace_id: str) -> None:
-    if row["report_schema"] != INGESTION_REPORT_SCHEMA:
-        raise IngestionReportIntegrityError(
-            f"unsupported ingestion report schema {row['report_schema']!r}"
-        )
     if not bool(row["enumeration_complete"]):
         raise IngestionReportIntegrityError(
             f"workspace {workspace_id!r} has an incomplete enumeration receipt"
@@ -711,7 +703,6 @@ def _report_sha256(
     header = _header_row(conn, workspace_id)
     header_payload = {
         "workspace_id": workspace_id,
-        "report_schema": header["report_schema"],
         "admission_snapshot_sha256": header["admission_snapshot_sha256"],
         "source_snapshot_sha256": source_snapshot_sha256,
         "ignore_sha256": header["ignore_sha256"],
@@ -726,7 +717,7 @@ def _report_sha256(
         "entry_accumulator": entry_accumulator,
         **counts,
     }
-    digest = hashlib.sha256(b"ingestion-report.v1\n")
+    digest = hashlib.sha256(b"ingestion-report\n")
     digest.update(canonical_json(header_payload).encode("utf-8"))
     return digest.hexdigest()
 
@@ -987,7 +978,6 @@ def read_ingestion_report_anomalies(
 
 
 __all__ = [
-    "INGESTION_REPORT_SCHEMA",
     "IngestionReportEntry",
     "IngestionReportIntegrityError",
     "IngestionReportSummary",

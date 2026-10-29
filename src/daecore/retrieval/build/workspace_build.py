@@ -242,7 +242,7 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
     ):
         return True
     try:
-        probe = connections.open_db_readonly(serving, allow_wal=True, metadata_only=True)
+        probe = connections.open_db_readonly(serving, allow_wal=True, require_current_schema=True, metadata_only=True)
         try:
             indexed_model = metadata.get_meta(probe, 'embedder_model')
             indexed_embedding_semantics = metadata.get_meta(
@@ -276,7 +276,7 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
         return True
     expected_geometry_meta = freshness.build_contract_meta_values(expected_geometry)
     try:
-        probe = connections.open_db_readonly(serving, allow_wal=True, metadata_only=True)
+        probe = connections.open_db_readonly(serving, allow_wal=True, require_current_schema=True, metadata_only=True)
         try:
             if probe.execute('SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1').fetchone() is None:
                 # An index of memory alone has no passages to cut; the first

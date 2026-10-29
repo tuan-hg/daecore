@@ -59,7 +59,6 @@ from daecore.config.loader import (
 from daecore.config.schema import (
     DEFAULT_EMBED_MODEL,
     DEFAULT_RERANKER_MODEL,
-    SOURCE_CONFIG_SCHEMA_VERSION,
     ArchiveConfig,
     Config,
     ConfigError,
@@ -89,7 +88,6 @@ __all__ = [
     # models and constants
     "DEFAULT_EMBED_MODEL",
     "DEFAULT_RERANKER_MODEL",
-    "SOURCE_CONFIG_SCHEMA_VERSION",
     "ArchiveConfig",
     "Config",
     "ConfigError",

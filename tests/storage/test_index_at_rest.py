@@ -95,6 +95,37 @@ def test_new_index_is_sqlcipher(tmp_path, monkeypatch) -> None:
     assert expected_key
 
 
+def test_a_served_read_refuses_an_index_another_layout_version_wrote(tmp_path, monkeypatch) -> None:
+    from daecore.storage.index import chunk_projection, connections, metadata
+    from daecore.storage.index.errors import SchemaMismatchError
+    from daecore.storage.index.schema import SCHEMA_VERSION
+
+    home = tmp_path / 'home'
+    _install_key(monkeypatch, home, b'k' * 32)
+    db = home / 'index.db.gen-0001'
+    conn = connections.open_db(db)
+    try:
+        chunk_projection.init_schema(conn, embed_dim=4)
+    finally:
+        conn.close()
+    connections.open_db_readonly(db, metadata_only=True, require_current_schema=True).close()
+
+    conn = connections.open_db(db)
+    try:
+        metadata.set_meta(conn, 'schema_version', str(SCHEMA_VERSION - 1))
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(SchemaMismatchError, match=f'expects v{SCHEMA_VERSION}'):
+        connections.open_db_readonly(db, metadata_only=True, require_current_schema=True)
+    # Diagnostics and rebuild planning still read any version.
+    older = connections.open_db_readonly(db, metadata_only=True)
+    try:
+        assert metadata.get_meta(older, 'schema_version') == str(SCHEMA_VERSION - 1)
+    finally:
+        older.close()
+
+
 def test_encryption_probe_accepts_committed_live_wal(tmp_path, monkeypatch) -> None:
     """A healthy serving generation may have committed work in its WAL."""
     from daecore.storage.index import connections

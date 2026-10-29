@@ -84,7 +84,6 @@ from daecore.admission.student import (
     StudentModel,
     load_student_model,
 )
-from daecore.config import SOURCE_CONFIG_SCHEMA_VERSION
 from daecore.cpu_capacity import available_cpu_count
 from daecore.filesystem_walk import resolved_logical_path
 
@@ -1463,4 +1462,4 @@ def build_config_data(report: AdmissionReport) -> dict:
             src['exclude_globs'] = exclude_globs
         sources.append(src)
 
-    return {'schema_version': SOURCE_CONFIG_SCHEMA_VERSION, 'sources': sources}
+    return {'sources': sources}

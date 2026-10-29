@@ -189,7 +189,7 @@ def _pinned_sources(store):
             references = source_dependencies((), deadline=deadline)
             try:
                 if index_exists(store.correction_index_path):
-                    with closing(open_db_readonly(store.correction_index_path, allow_wal=True, deadline=deadline)) as connection:
+                    with closing(open_db_readonly(store.correction_index_path, allow_wal=True, require_current_schema=True, deadline=deadline)) as connection:
                         references = source_dependencies(retained_document_texts(connection), deadline=deadline)
             except CorrectionIsolationError:
                 raise

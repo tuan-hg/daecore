@@ -46,11 +46,6 @@ class LoadConfigTests(unittest.TestCase):
         self.assertEqual(cfg.sources[0].name, 'docs')
         self.assertEqual(cfg.sources[0].parser, 'auto')
 
-    def test_schema_version_mismatch_raises(self):
-        f = self._write('schema_version = 999\n[[sources]]\nname = "x"\npath = "x"\n')
-        with self.assertRaises(config.ConfigError):
-            load_test_config(f)
-
     def test_missing_sources_raises(self):
         f = self._write('schema_version = 1\n')
         with self.assertRaises(config.ConfigError):

@@ -12,8 +12,6 @@ from daecore import file_probe, term
 from daecore.config import Config
 from daecore.parsers import expand_paths
 
-_DISCOVERY_INVENTORY_SCHEMA = 2
-
 
 class DiscoveryInputsChangedError(RuntimeError):
     """Discovery inputs changed after admission and before publication."""
@@ -133,7 +131,6 @@ def discovery_inventory_drift(config: Config, stored_inventory: str | None) -> s
         stored = None
     if (
         not isinstance(stored, dict)
-        or stored.get('schema_version') != _DISCOVERY_INVENTORY_SCHEMA
         or stored.get('complete') is not True
         or not isinstance(stored.get('candidates'), list)
     ):
@@ -148,8 +145,7 @@ def discovery_inventory_drift(config: Config, stored_inventory: str | None) -> s
     if current.get('ignore_sha256') != stored.get('ignore_sha256'):
         return 'workspace ignore policy changed after indexing'
     if (
-        current.get('schema_version') != _DISCOVERY_INVENTORY_SCHEMA
-        or current.get('complete') is not True
+        current.get('complete') is not True
         or not isinstance(current.get('candidates'), list)
     ):
         return 'workspace discovery candidate inventory could not be proven complete'
@@ -181,7 +177,6 @@ def discovery_inventory_drift(config: Config, stored_inventory: str | None) -> s
 def _discovery_inventory_payload(snapshot) -> dict:
     """Serialize an immutable admission snapshot for index metadata."""
     return {
-        'schema_version': _DISCOVERY_INVENTORY_SCHEMA,
         'complete': bool(snapshot.complete),
         'candidates': [
             {'path': item.rel_path, 'sha256': item.sha256}
@@ -198,7 +193,6 @@ def discovery_inventory_identity_payload(snapshot) -> dict:
     """Serialize only facts that identify admission's candidate snapshot."""
 
     return {
-        'schema_version': _DISCOVERY_INVENTORY_SCHEMA,
         'complete': bool(snapshot.complete),
         'candidates': [
             {'path': item.rel_path, 'sha256': item.sha256}
@@ -214,7 +208,6 @@ def _frozen_discovery_inventory(config: Config) -> dict:
     frozen = getattr(config, 'discovery_inventory', None)
     if frozen is None:
         return {
-            'schema_version': _DISCOVERY_INVENTORY_SCHEMA,
             'complete': False,
             'candidates': [],
             'ignore_sha256': None,

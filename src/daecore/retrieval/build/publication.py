@@ -370,7 +370,7 @@ def _interrupted_publication_pointer(config: Config):
         pointer = _pointer.read_pointer(Path(config.index_path))
         if pointer is None:
             return None
-        conn = connections.open_db_readonly(pointer.path, allow_wal=True, metadata_only=True)
+        conn = connections.open_db_readonly(pointer.path, allow_wal=True, require_current_schema=True, metadata_only=True)
         try:
             state = read_earned_publication_state(
                 conn, generation=pointer.generation,

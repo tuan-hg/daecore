@@ -54,12 +54,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
-        test_owner='tests/storage/test_documents.py', rows={
-            'src/daecore/documents/record_units.py:RECORD_UNITS_SCHEMA_VERSION': 'documents.record-units',
-        },
-    ),
-    **_group(
         kind='persisted-schema', compatibility='exact-with-explicit-legacy-facts', disposition='current',
         test_owner='tests/memory/test_correction_effects.py', rows={
             'src/daecore/memory/records/correction_occurrences.py:CORRECTION_OCCURRENCE_SCHEMA_VERSION':
@@ -515,8 +509,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility=None, disposition='source-sync',
         test_owner=None, rows={
-            'src/daecore/config/schema.py:SOURCE_CONFIG_SCHEMA_VERSION':
-                'config.source-payload',
             'src/daecore/config/authority.py:POLICY_HASH_SCHEMA':
                 'config.workspace-policy-identity',
             'src/daecore/config/authority.py:GLOBAL_CORPUS_POLICY_SCHEMA':
@@ -527,10 +519,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'inference.classifier-installation',
             'src/daecore/daemon/sync_policy.py:SYNC_POLICY_SCHEMA_VERSION':
                 'daemon.sync-policy',
-            'src/daecore/retrieval/build/discovery.py:_DISCOVERY_INVENTORY_SCHEMA':
-                'retrieval.discovery-inventory',
-            'src/daecore/retrieval/workspace_resolution.py:_WORKSPACE_MANIFEST_SCHEMA':
-                'retrieval.workspace-source-manifest',
             'src/daecore/corpus_pause.py:SCHEMA_VERSION': 'server.watcher-state',
             'src/daecore/setup/refresh_snapshot.py:_SCHEMA_VERSION':
                 'setup.refresh-snapshot',
@@ -555,8 +543,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'observability.query-result',
             'src/daecore/retrieval/context_composer.py:CONTEXT_SCHEMA_VERSION':
                 'retrieval.context-packet',
-            'src/daecore/storage/index/schema.py:INGESTION_REPORT_SCHEMA':
-                'retrieval.ingestion-report-identity',
         },
     ),
     **_group(

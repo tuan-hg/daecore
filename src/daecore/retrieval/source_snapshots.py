@@ -13,7 +13,6 @@ from daecore.admission.report_codec import (
     report_to_payload,
 )
 from daecore.config import (
-    SOURCE_CONFIG_SCHEMA_VERSION,
     ArchiveConfig,
     DiscoveryConfig,
     config_from_authority,
@@ -83,9 +82,7 @@ def load_workspace_snapshot(item, *, root: Path, registry, authority_doc, embedd
         raise ValueError('approved source snapshots are outside their workspace work directory')
     base = config_from_authority(authority_doc, repo_root, validate_registry=False)
     source_data = item['sources']
-    if (not isinstance(source_data, dict) or set(source_data) != {'schema_version', 'sources'}
-            or type(source_data['schema_version']) is not int
-            or source_data['schema_version'] != SOURCE_CONFIG_SCHEMA_VERSION
+    if (not isinstance(source_data, dict) or set(source_data) != {'sources'}
             or not isinstance(source_data['sources'], list)):
         raise ValueError('approved source declarations have an invalid format or version')
     sources = (() if not source_data['sources'] else

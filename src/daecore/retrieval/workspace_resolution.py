@@ -316,7 +316,6 @@ def sources_to_manifest_data(sources) -> dict:
     `config_from_source_payload` reproduces the same SourceConfig set. `parser` is omitted: it
     is internal and always `auto`.
     """
-    from daecore.config import SOURCE_CONFIG_SCHEMA_VERSION
     out: list[dict] = []
     for s in sources:
         d: dict = {
@@ -339,10 +338,7 @@ def sources_to_manifest_data(sources) -> dict:
         if s.parser_options:
             d['parser_options'] = dict(s.parser_options)
         out.append(d)
-    return {'schema_version': SOURCE_CONFIG_SCHEMA_VERSION, 'sources': out}
-
-
-_WORKSPACE_MANIFEST_SCHEMA = "daecore.workspace-source-manifest.v3"
+    return {'sources': out}
 
 
 def workspace_manifest_payload(sources, admission_report=None) -> dict[str, object]:
@@ -363,7 +359,6 @@ def workspace_manifest_payload(sources, admission_report=None) -> dict[str, obje
     ):
         raise ValueError("discovery source manifests require an admission receipt")
     material: dict[str, object] = {
-        "schema": _WORKSPACE_MANIFEST_SCHEMA,
         "config": sources_to_manifest_data(sources),
         "admission_report": report_payload,
     }
@@ -380,7 +375,7 @@ def workspace_manifest_payload(sources, admission_report=None) -> dict[str, obje
 
 
 def _verified_workspace_manifest(payload: object) -> dict[str, object] | None:
-    if not isinstance(payload, dict) or payload.get("schema") != _WORKSPACE_MANIFEST_SCHEMA:
+    if not isinstance(payload, dict) or set(payload) != {"config", "admission_report", "payload_sha256"}:
         return None
     claimed = payload.get("payload_sha256")
     if not isinstance(claimed, str):
@@ -407,7 +402,7 @@ def workspace_manifest_envelope(workspace_id: str, index_path):
     """
     if not index_exists(index_path):
         return None
-    conn = connections.open_db_readonly(index_path, allow_wal=True)
+    conn = connections.open_db_readonly(index_path, allow_wal=True, require_current_schema=True)
     try:
         raw = metadata.get_meta(conn, ws_source_manifest_key(workspace_id))
     finally:

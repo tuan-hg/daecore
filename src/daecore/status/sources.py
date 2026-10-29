@@ -68,7 +68,7 @@ def _decisions(rows, *, source_path, include_all):
     try:
         snapshot = capture_generation_snapshot(observed_index_base())
         deadline = time.monotonic() + 2.0
-        conn = connections.open_db_readonly(snapshot.path, allow_wal=True, metadata_only=True, deadline=deadline)
+        conn = connections.open_db_readonly(snapshot.path, allow_wal=True, require_current_schema=True, metadata_only=True, deadline=deadline)
         conn.execute('BEGIN')
         for row in corpus:
             try:

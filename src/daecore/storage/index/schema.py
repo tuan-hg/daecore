@@ -18,7 +18,6 @@ from daecore.schema_versions import INDEX_SCHEMA_VERSION as SCHEMA_VERSION
 
 PROJECTION_IDENTITY_SCHEMA = "stable-projection-identity.v1"
 PROJECTION_VERSION = "corpus-projection.v1"
-INGESTION_REPORT_SCHEMA = "ingestion-report.v1"
 
 
 @dataclass(frozen=True)
@@ -147,7 +146,6 @@ CORPUS_DATE_BASIS_KEY = "corpus_date_basis"
 INGESTION_REPORTS_DDL = """
 CREATE TABLE IF NOT EXISTS ingestion_reports (
     workspace_id                  TEXT PRIMARY KEY,
-    report_schema                 TEXT NOT NULL,
     admission_snapshot_sha256     TEXT CHECK (
         admission_snapshot_sha256 IS NULL OR (
             length(admission_snapshot_sha256) = 64
@@ -361,6 +359,17 @@ CREATE TABLE {existence}{table} (
 """
 
 
+def schema_version_fault(conn: sqlite3.Connection) -> str | None:
+    """Why this index's layout version is not the one this runtime reads, or None."""
+    from daecore.storage.index.metadata import get_meta
+
+    existing_version = get_meta(conn, 'schema_version')
+    if existing_version == str(SCHEMA_VERSION):
+        return None
+    return (f'Index schema_version is {existing_version or "pre-versioned"} but '
+            f'this daecore expects v{SCHEMA_VERSION}. Run `daecore refresh --all` to rebuild.')
+
+
 def chunk_column_diff(
     cur: sqlite3.Cursor,
     table: str = 'chunks',
@@ -496,7 +505,6 @@ __all__ = [
     "CorpusRevisionIdentity",
     "INGESTION_REPORT_ENTRIES_DDL",
     "INGESTION_REPORT_PATH_INDEX_DDL",
-    "INGESTION_REPORT_SCHEMA",
     "INGESTION_REPORTS_DDL",
     "MemoryProjectionIdentity",
     "PROJECTION_IDENTITY_SCHEMA",
@@ -504,6 +512,7 @@ __all__ = [
     "SCHEMA_VERSION",
     "chunk_column_diff",
     "chunks_ddl",
+    "schema_version_fault",
     "corpus_revision_identity",
     "digest_bytes",
     "digest_column",

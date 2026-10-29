@@ -232,7 +232,7 @@ def read_citation_upkeep(store, index_path, *, config, flagged: list[FlaggedMemo
     found: list[FlaggedMemory] = []
     applied = _applied_erasure(config, store)
     with store.backend.query_snapshot() as reader:
-        conn = connections.open_db_readonly(index_path, allow_wal=True, metadata_only=True)
+        conn = connections.open_db_readonly(index_path, allow_wal=True, require_current_schema=True, metadata_only=True)
         try:
             conn.execute('BEGIN')
             counts = citation_backlog(reader._connection(), conn, scopes=scopes, roots=roots,
@@ -298,7 +298,7 @@ def index_document_judge(index_path):
                 raise CitationError('citation_lookup_failed',
                                     'no source index has been built yet; build it, then retry', retryable=True)
             roots = workspace_roots()
-            conn = connections.open_db_readonly(profile.resolved_index_path, allow_wal=True)
+            conn = connections.open_db_readonly(profile.resolved_index_path, allow_wal=True, require_current_schema=True)
         except CitationError:
             raise
         except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a stale citation

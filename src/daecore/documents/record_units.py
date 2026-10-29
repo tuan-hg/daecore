@@ -4,8 +4,6 @@ from __future__ import annotations
 import hashlib
 import json
 
-RECORD_UNITS_SCHEMA_VERSION = 1
-
 
 def _validate(units):
     if (not isinstance(units, tuple) or not units
@@ -15,15 +13,13 @@ def _validate(units):
 
 def encode_record_units(units: tuple[str, ...]) -> bytes:
     _validate(units)
-    return json.dumps({'schema_version': RECORD_UNITS_SCHEMA_VERSION, 'units': units}, ensure_ascii=False,
+    return json.dumps({'units': units}, ensure_ascii=False,
                       separators=(',', ':'), allow_nan=False).encode('utf-8')
 
 
 def decode_record_units(data: bytes | str) -> tuple[str, ...]:
     value = json.loads(data)
-    if (not isinstance(value, dict) or set(value) != {'schema_version', 'units'}
-            or type(value['schema_version']) is not int or value['schema_version'] != RECORD_UNITS_SCHEMA_VERSION
-            or not isinstance(value['units'], list)):
+    if not isinstance(value, dict) or set(value) != {'units'} or not isinstance(value['units'], list):
         raise ValueError('invalid or unsupported record dependency text')
     units = tuple(value['units'])
     _validate(units)

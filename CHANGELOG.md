@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: one index version, checked before the served index is read
+  (2026-10-29).** Status, sources, file watching, correction and citation
+  checks, removal and refresh planning now refuse an index another layout
+  version wrote and name `daecore refresh --all`, instead of reading
+  structures they could misinterpret. The index carries one version for
+  everything it saves; its source manifests, discovery inventories,
+  ingestion reports and record texts no longer have versions of their own.
+  The index version rises to 31, so the next update rebuilds the index once,
+  and a pending transfer receive request from an earlier version is refused.
+
 - **Fixed: an update stops before switching when the new runtime cannot
   read a saved file (2026-10-29).** Before switching, `daecore update` now
   has the new runtime read every saved file it accepts at only one version:

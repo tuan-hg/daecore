@@ -85,7 +85,7 @@ def read_corpus_inventory() -> dict:
             raise FileNotFoundError('the published index generation is missing')
         return {'generation': None, 'chunks': 0, 'files': 0, 'workspaces': []}
     deadline = time.monotonic() + 2.0
-    conn = connections.open_db_readonly(snapshot.path, allow_wal=True, metadata_only=True, deadline=deadline)
+    conn = connections.open_db_readonly(snapshot.path, allow_wal=True, require_current_schema=True, metadata_only=True, deadline=deadline)
     try:
         conn.execute('BEGIN')
         workspaces = corpus_counts(conn)

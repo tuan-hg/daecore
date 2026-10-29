@@ -13,7 +13,7 @@ from daecore import file_probe
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 from daecore.storage.index.metadata import get_meta
 from daecore.storage.index.model_policy import EMBED_DIM
-from daecore.storage.index.schema import SCHEMA_VERSION, chunk_column_diff
+from daecore.storage.index.schema import SCHEMA_VERSION, chunk_column_diff, schema_version_fault
 
 PARENT_GEOMETRY_COLUMNS = frozenset({
     "geometry_version",
@@ -105,12 +105,9 @@ def verify_schema(
     if meta_fault is not None:
         raise SchemaMismatchError(meta_fault)
 
-    existing_version = get_meta(conn, 'schema_version')
-    if existing_version != str(SCHEMA_VERSION):
-        raise SchemaMismatchError(
-            f'Index schema_version is {existing_version or "pre-versioned"} but '
-            f'this daecore expects v{SCHEMA_VERSION}. Run `daecore refresh --all` to rebuild.'
-        )
+    version_fault = schema_version_fault(conn)
+    if version_fault is not None:
+        raise SchemaMismatchError(version_fault)
 
     missing_columns, unexpected_columns = chunk_column_diff(cur)
     if missing_columns or unexpected_columns:

@@ -395,7 +395,7 @@ class TestManifestWritten:
         )
         import json
         parsed = json.loads(manifest_val)
-        assert parsed["schema"] == "daecore.workspace-source-manifest.v3"
+        assert set(parsed) == {"config", "admission_report", "payload_sha256"}
         assert parsed["config"]["sources"]
         assert parsed["admission_report"]["discovery_inventory"]["complete"] is True
         assert inventory_val is not None, (

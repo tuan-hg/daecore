@@ -150,7 +150,7 @@ class _CorpusSections:
             yield None
             return
         with generation_lease(self._index_path):
-            conn = connections.open_db_readonly(self._index_path, allow_wal=True)
+            conn = connections.open_db_readonly(self._index_path, allow_wal=True, require_current_schema=True)
             try:
                 yield conn
             finally:
