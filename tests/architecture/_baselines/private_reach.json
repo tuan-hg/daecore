@@ -32,16 +32,6 @@
  "daecore.cli.commands.memory.verbs": [
   "_memory_store"
  ],
- "daecore.cli.commands.retrieval.refresh": [
-  "_artifact_hygiene_enabled",
-  "_cmd_refresh",
-  "_cmd_refresh_offline",
-  "_complete_interrupted_publication",
-  "_refuse_live_residency_escalation",
-  "_render_refresh_build_receipt",
-  "_render_refresh_preflight",
-  "_require_registered_workspace"
- ],
  "daecore.cli.commands.sync": [
   "_approve_plan",
   "_daemon_running",

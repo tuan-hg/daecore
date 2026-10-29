@@ -16,10 +16,8 @@ import pytest
 
 from daecore import config as configuration
 from daecore.cli.commands.retrieval import refresh as retrieval
-from daecore.cli.commands.retrieval.refresh import (
-    _render_refresh_build_receipt,
-    _render_refresh_preflight,
-)
+from daecore.cli.commands.retrieval import refresh_targets
+from daecore.cli.commands.retrieval.refresh_reporting import build_receipt, preflight
 from daecore.retrieval.rebuild import RebuildPreflightState
 from tests.term.shape import closing_verdicts
 
@@ -40,7 +38,7 @@ def _registry_stub(n_workspaces: int):
 
 
 def _gate_entry(name="stub-workspace", root="C:/stub"):
-    """What `_require_registered_workspace` returns for a registered root."""
+    """What the registered-workspace gate returns for a registered root."""
     from daecore.workspace.registry import WorkspaceEntry
 
     return WorkspaceEntry("ws-stubaaaaaaaaaaaaaaaaaaaaaa", name, root, None, "2026-06-19T00:00:00Z")
@@ -129,7 +127,7 @@ def test_refresh_preflight_explains_geometry_migration_reuse_and_resume(
         "daecore.config.effective_embedder_max_seq", lambda _model: 512,
     )
 
-    _render_refresh_preflight(
+    preflight(
         config,
         cold=False,
         refresh_all=True,
@@ -166,7 +164,7 @@ def test_refresh_preflight_warns_when_unserved_candidate_expanded(capsys, monkey
     )
     config = SimpleNamespace(embedder_model="model-a", index_path="index.db")
 
-    _render_refresh_preflight(
+    preflight(
         config,
         cold=False,
         refresh_all=True,
@@ -207,7 +205,7 @@ def test_refresh_cold_preflight_never_promises_reuse(monkeypatch, capsys):
     )
     config = SimpleNamespace(embedder_model="model-a", index_path="index.db")
 
-    _render_refresh_preflight(
+    preflight(
         config,
         cold=True,
         refresh_all=True,
@@ -222,7 +220,7 @@ def test_refresh_cold_preflight_never_promises_reuse(monkeypatch, capsys):
 
 
 def test_refresh_receipt_explains_reused_and_new_vectors_without_debug_syntax(capsys):
-    _render_refresh_build_receipt({
+    build_receipt({
         "chunk_count": 1000,
         "cached": 900,
         "embedded": 100,
@@ -248,12 +246,11 @@ def test_refresh_cold_requires_all_before_workspace_resolution(monkeypatch, caps
     from daecore import exit_codes
 
     monkeypatch.setattr(
-        retrieval,
-        "_require_registered_workspace",
+        refresh_targets, 'require_registered',
         lambda _args: pytest.fail("invalid cold mode reached workspace resolution"),
     )
 
-    rc = retrieval._cmd_refresh(
+    rc = retrieval.cmd_refresh(
         SimpleNamespace(
             cold=True,
             incremental=False,
@@ -368,7 +365,7 @@ def test_approved_install_refresh_stays_scoped_before_the_first_generation(
         ),
     )
 
-    rc = retrieval._cmd_refresh(
+    rc = retrieval.cmd_refresh(
         SimpleNamespace(
             cold=False,
             rebuild_global=False,
@@ -975,7 +972,7 @@ def test_cmd_refresh_always_full_rebuilds_no_incremental_mode(
     # Even if a caller passes the old flag, it must not change behavior.
     args = SimpleNamespace(incremental=True)
 
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
+    monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: cfg)
     monkeypatch.setattr(
         "daecore.inference.accelerator.accelerator_notice",
@@ -1183,7 +1180,7 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
     immediately, instead of the retired static "daemon running on <port>"
     advisory print. Restart is mocked out: a real cmd_restart drains/spawns a
     daemon, which is neither hermetic nor what this unit test is pinning."""
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
+    monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
@@ -1209,7 +1206,7 @@ def test_cmd_refresh_restarts_daemon_when_alive(monkeypatch, tmp_path):
 
 def test_cmd_refresh_reports_partial_when_restart_fails(monkeypatch, tmp_path, capsys):
     """Publication succeeded, but readiness is partial until restart applies."""
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
+    monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
@@ -1239,7 +1236,7 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
     monkeypatch, tmp_path, capsys,
 ):
     """The restart child contributes detail, never a second lifecycle/final."""
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
+    monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
@@ -1282,7 +1279,7 @@ def test_refresh_composes_real_restart_under_one_ordered_terminal_verdict(
 
 def test_cmd_refresh_silent_when_daemon_not_alive(monkeypatch, tmp_path, capsys):
     """When build_snapshot reports alive=False, no daemon notice is printed."""
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
+    monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)
@@ -1306,7 +1303,7 @@ def test_refresh_never_provisions_an_empty_memory_store(
 ):
     """A corpus refresh on a fresh installation never opens or creates memory."""
     monkeypatch.setattr(
-        retrieval, '_require_registered_workspace', lambda _a: _gate_entry(),
+        refresh_targets, 'require_registered', lambda _a: _gate_entry(),
     )
     monkeypatch.setattr(
         configuration, 'load_config', lambda: _make_full_cfg(tmp_path),
@@ -1337,7 +1334,7 @@ def test_refresh_never_provisions_an_empty_memory_store(
 
 def test_cmd_refresh_never_raises_when_build_snapshot_raises(monkeypatch, tmp_path):
     """A crash in build_snapshot must never propagate — cmd_refresh always returns 0."""
-    monkeypatch.setattr(retrieval, "_require_registered_workspace", lambda _a: _gate_entry())
+    monkeypatch.setattr(refresh_targets, 'require_registered', lambda _a: _gate_entry())
     monkeypatch.setattr(configuration, "load_config", lambda: _make_full_cfg(tmp_path))
     monkeypatch.setattr("daecore.inference.accelerator.accelerator_notice", lambda: None)
     _patch_build_global(monkeypatch)

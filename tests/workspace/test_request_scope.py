@@ -174,15 +174,15 @@ class TestResolveRequestScope:
     def test_refresh_uses_the_same_containing_workspace_rule(
         self, tmp_path, monkeypatch,
     ):
-        from daecore.cli.commands.retrieval.refresh import (
-            _require_registered_workspace,
+        from daecore.cli.commands.retrieval.refresh_targets import (
+            require_registered,
         )
 
         reg = self._registry(tmp_path)
         deep = tmp_path / "a" / "src" / "pkg"
         deep.mkdir(parents=True)
         monkeypatch.chdir(deep)
-        assert _require_registered_workspace(SimpleNamespace()) == reg.get("ws-a")
+        assert require_registered(SimpleNamespace()) == reg.get("ws-a")
 
     def test_a_neutral_directory_is_unresolved_not_widened(self, tmp_path):
         reg = self._registry(tmp_path)

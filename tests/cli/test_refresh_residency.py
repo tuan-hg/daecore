@@ -7,7 +7,6 @@ never touched.
 """
 from __future__ import annotations
 
-import importlib
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +16,7 @@ import pytest
 from daecore import config as configuration
 from daecore import exit_codes
 from daecore.cli.commands.retrieval import refresh as retrieval
+from daecore.cli.commands.retrieval import refresh_offline
 from daecore.inference.residency import (
     BuildClass,
     ResidencyDecision,
@@ -147,7 +147,7 @@ def test_offline_branch_enters_fence_with_journal_kind_and_marks_cutover(
     monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _fake_build, raising=False)
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
-    rc = retrieval._cmd_refresh_offline(
+    rc = refresh_offline.run(
         _config(tmp_path), _offline_decision(),
         connected=True,
     )
@@ -185,7 +185,7 @@ def test_offline_branch_completes_interrupted_publication_inside_fence(
     )
     config = _config(tmp_path)
 
-    rc = retrieval._cmd_refresh_offline(
+    rc = refresh_offline.run(
         config,
         _offline_decision(),
         registry_override=registry,
@@ -204,16 +204,13 @@ def test_offline_residency_routes_before_live_publication_recovery(
     tmp_path, monkeypatch,
 ):
     config = _config(tmp_path)
-    refresh_module = importlib.import_module(
-        'daecore.cli.commands.retrieval.refresh'
-    )
     registry = _registry_stub()
     monkeypatch.setattr(configuration, 'load_config', lambda: config)
     monkeypatch.setattr(
         'daecore.workspace.registry.load_registry', lambda: registry,
     )
     monkeypatch.setattr(
-        refresh_module, '_complete_interrupted_publication',
+        'daecore.retrieval.rebuild.complete_interrupted_publication',
         lambda *_a, **_k: pytest.fail(
             'publication recovery ran in the live lane'
         ),
@@ -224,14 +221,14 @@ def test_offline_residency_routes_before_live_publication_recovery(
         captured.update(kwargs)
         return exit_codes.OK
 
-    monkeypatch.setattr(refresh_module, '_cmd_refresh_offline', _offline)
+    monkeypatch.setattr(refresh_offline, 'run', _offline)
     args = SimpleNamespace(
         rebuild_global=True,
         incremental=False,
         _daecore_residency_decision=_offline_decision(),
     )
 
-    rc = retrieval._cmd_refresh(args, connected=True)
+    rc = retrieval.cmd_refresh(args, connected=True)
 
     assert rc == exit_codes.OK
     assert captured['attempt_publication_recovery'] is True
@@ -266,7 +263,7 @@ def test_offline_branch_threads_cold_mode_into_the_build(
         raising=False,
     )
 
-    rc = retrieval._cmd_refresh_offline(
+    rc = refresh_offline.run(
         _config(tmp_path),
         _offline_decision(),
         cold=True,
@@ -289,7 +286,7 @@ def test_offline_branch_binds_the_admitted_decision_into_reopen_evidence(
         rebuild, "rebuild_in_maintenance",
         lambda *a, **k: (_offline_seam["fence"].mark_cutover(), {"chunk_count": 3})[1],
     )
-    rc = retrieval._cmd_refresh_offline(
+    rc = refresh_offline.run(
         _config(tmp_path), decision, connected=True,
     )
     assert rc == exit_codes.OK
@@ -316,7 +313,7 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
         )[1],
     )
 
-    rc = retrieval._cmd_refresh_offline(
+    rc = refresh_offline.run(
         _config(tmp_path),
         _offline_decision(),
         connected=True,
@@ -342,7 +339,7 @@ def test_offline_branch_renders_memory_projection_failure_consistently(
         )[1],
     )
 
-    rc = retrieval._cmd_refresh_offline(
+    rc = refresh_offline.run(
         _config(tmp_path),
         _offline_decision(),
         connected=True,
@@ -369,7 +366,7 @@ def test_offline_branch_failure_before_cutover_reopens_frozen_then_refuses(
     monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _boom, raising=False)
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
-    rc = retrieval._cmd_refresh_offline(
+    rc = refresh_offline.run(
         _config(tmp_path), _offline_decision(),
         connected=True,
     )
@@ -408,7 +405,7 @@ def test_offline_branch_refuses_neutrally_when_fence_entry_is_blocked(
         raising=False,
     )
 
-    rc = retrieval._cmd_refresh_offline(
+    rc = refresh_offline.run(
         _config(tmp_path), _offline_decision(),
         connected=True,
     )
@@ -439,7 +436,7 @@ def test_offline_branch_hands_a_lock_fault_to_the_command_boundary(tmp_path, mon
     )
     # Rerunning refresh cannot cure it, so the boundary, not this surface, names the operator's repair.
     with pytest.raises(MaintenanceFenceError) as raised:
-        retrieval._cmd_refresh_offline(_config(tmp_path), _offline_decision(), connected=True)
+        refresh_offline.run(_config(tmp_path), _offline_decision(), connected=True)
     assert lock_fault(raised.value) is fault
     assert "offline refresh did not complete" not in capsys.readouterr().err
 
@@ -578,7 +575,7 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
 
     monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _fake_build, raising=False)
 
-    rc = retrieval._cmd_refresh_offline(
+    rc = refresh_offline.run(
         SimpleNamespace(index_path=tmp_path / "index.db"),
         _offline_decision(),
         connected=True,
@@ -814,7 +811,7 @@ def test_refresh_execution_reuses_dispatch_resolved_config(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="observed"):
-        retrieval._cmd_refresh(args, connected=True)
+        retrieval.cmd_refresh(args, connected=True)
     assert seen == [config]
 
 
@@ -841,7 +838,7 @@ def test_offline_branch_success_clears_the_daemon_residency_skip(
     monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _fake_build, raising=False)
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
-    rc = retrieval._cmd_refresh_offline(
+    rc = refresh_offline.run(
         _config(tmp_path), _offline_decision(),
         connected=True,
     )
@@ -864,7 +861,7 @@ def test_offline_branch_failure_leaves_the_daemon_residency_skip(
     monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _boom, raising=False)
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
-    rc = retrieval._cmd_refresh_offline(
+    rc = refresh_offline.run(
         _config(tmp_path), _offline_decision(),
         connected=True,
     )
@@ -901,7 +898,7 @@ def test_live_global_refresh_success_clears_the_daemon_residency_skip(tmp_path, 
         lambda *a, **k: {"chunk_count": 6},
         raising=False,
     )
-    rc = retrieval._cmd_refresh(
+    rc = retrieval.cmd_refresh(
         SimpleNamespace(rebuild_global=True, incremental=False),
         connected=True,
     )
@@ -923,7 +920,7 @@ def test_live_global_refresh_failure_leaves_the_daemon_residency_skip(tmp_path, 
         raise ResidencyEscalationRequired(_offline_decision())
 
     monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _raise, raising=False)
-    rc = retrieval._cmd_refresh(
+    rc = retrieval.cmd_refresh(
         SimpleNamespace(rebuild_global=True, incremental=False),
         connected=True,
     )

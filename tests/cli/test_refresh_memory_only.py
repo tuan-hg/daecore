@@ -31,11 +31,11 @@ def test_refresh_all_rebuilds_an_existing_memory_only_index(
     monkeypatch.setattr(configuration, "load_config", lambda: config)
     monkeypatch.setattr(configuration, "hard_refresh_required", lambda _cfg: False)
     monkeypatch.setattr(
-        retrieval, "_complete_interrupted_publication",
+        'daecore.retrieval.rebuild.complete_interrupted_publication',
         lambda _cfg, _registry: None,
     )
     monkeypatch.setattr(
-        "daecore.cli.commands.retrieval.refresh._render_refresh_preflight",
+        "daecore.cli.commands.retrieval.refresh_reporting.preflight",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(

@@ -1,0 +1,402 @@
+"""Refresh preflight observations, build receipts and operator guidance."""
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass
+
+from daecore import exit_codes, term
+from daecore.retrieval import rebuild
+from daecore.retrieval.rebuild import RebuildPreflightState
+
+
+def preflight(
+    config,
+    *,
+    cold: bool,
+    refresh_all: bool,
+    registry,
+    state: RebuildPreflightState | None = None,
+) -> RebuildPreflightState:
+    """Explain what is known, unknown, reusable, and potentially expensive."""
+    from daecore.chunking.contract import CHUNKING_CONTRACT_VERSION, GEOMETRY_VERSION
+    from daecore.config import effective_embedder_max_seq
+    from daecore.inference.accelerator import accelerator_notice
+    from daecore.retrieval import embedders
+    from daecore.storage.index import model_policy
+
+    state = state or rebuild.inspect_rebuild(config)
+    _show_scope(registry, refresh_all)
+    _ComputeObservation.observe(config, model_policy, embedders).show(accelerator_notice)
+    _show_served(state, GEOMETRY_VERSION, CHUNKING_CONTRACT_VERSION)
+    _show_reuse(config, state, cold, model_policy, effective_embedder_max_seq)
+    _show_candidate(state, cold)
+    if state.historical_embed_ms is not None:
+        term.step(
+            "info",
+            "Measured vector rate",
+            detail=(
+                f"{state.historical_embed_ms:.1f} ms/vector on the last comparable "
+                "run; an ETA starts only after exact misses are known"
+            ),
+            stream=sys.stdout,
+        )
+    if state.inspection_error:
+        term.step(
+            "warn",
+            "Preflight evidence incomplete",
+            detail=(
+                f"{state.inspection_error}; the build still validates every reuse "
+                "decision before publishing"
+            ),
+            stream=sys.stdout,
+        )
+    return state
+
+
+def _show_scope(registry, refresh_all):
+    if refresh_all:
+        entries = registry.workspaces if registry is not None else ()
+        count = len(registry.enabled_workspaces()) if registry is not None else 0
+        scope = f"{count} registered workspace{'s' if count != 1 else ''}"
+        if len(entries) != count:
+            scope += f" ({len(entries) - count} disabled, excluded)"
+    else:
+        scope = "current registered workspace"
+    term.step("info", "Scope", detail=scope, stream=sys.stdout)
+
+
+@dataclass(frozen=True)
+class _ComputeObservation:
+    """Display facts about selected and available execution providers."""
+
+    model: str
+    selected: str
+    raw_selected: str
+    device: str
+
+    @classmethod
+    def observe(cls, config, model_policy, embedders):
+        embedder_model = (
+            getattr(config, "embedder_model", None) or model_policy.EMBED_MODEL
+        )
+        raw_providers: tuple[str, ...] = ()
+        try:
+            raw_providers = tuple(embedders.embedder_providers())
+            # Registry-filtered: preflight must name what embedding will actually
+            # run on, and the demotion warning fires here, before the build.
+            providers = tuple(
+                embedders.embed_providers_for_model(embedder_model, raw_providers)
+            )
+        except Exception:  # noqa: BLE001 - the build owns authoritative provider setup
+            providers = ()
+        # Name the actual device, not just the provider family: "GPU selected"
+        # without the hardware identity cannot be checked against reality, and a
+        # silent CPU fallback is exactly the state an operator needs to notice.
+        device = ""
+        try:
+            from daecore.inference.accelerator import detect_accelerator_status
+
+            detail_text = detect_accelerator_status().gpu_hardware_detail or ""
+            device = detail_text.split(" (UUID")[0].strip()
+        except Exception:  # noqa: BLE001 - hardware naming is display-only
+            device = ""
+        # Terse by contract: name the device, nothing else. Explanations belong
+        # to warnings — the only prose here is the one genuinely wrong state
+        # (GPU present, no accelerated provider loaded).
+        selected = providers[0] if providers else ""
+        raw_selected = raw_providers[0] if raw_providers else ""
+        return cls(embedder_model, selected, raw_selected, device)
+
+    def show(self, accelerator_notice):
+        demoted = (
+            self.selected == "CPUExecutionProvider"
+            and self.raw_selected not in ("", "CPUExecutionProvider")
+        )
+        if self.selected == "WebGpuExecutionProvider":
+            compute = f"Vulkan — {self.device}" if self.device else "Vulkan"
+        elif self.selected == "CUDAExecutionProvider":
+            compute = f"CUDA — {self.device}" if self.device else "CUDA"
+        elif demoted:
+            # An accelerated provider IS loaded; the registered graph excludes
+            # it. Distinct from the no-provider state — `daecore doctor` would
+            # find nothing to repair here.
+            label = self.raw_selected.replace("ExecutionProvider", "")
+            compute = (
+                f"CPU — {self.model} is not qualified on {label}"
+            )
+        elif self.device:
+            compute = (
+                f"CPU — {self.device} detected but no accelerated provider loaded; "
+                "run `daecore doctor`"
+            )
+        else:
+            compute = "CPU"
+        term.step(
+            "warn" if (self.device and not self.selected.startswith(("WebGpu", "CUDA"))) else "info",
+            "Indexing compute",
+            detail=compute,
+            stream=sys.stdout,
+        )
+        notice = accelerator_notice()
+        if notice:
+            term.step("info", "Accelerator", detail=notice, stream=sys.stdout)
+
+
+def _show_served(state, geometry_version, chunking_version):
+    if state.served_chunks is None:
+        served_detail = "no readable served corpus"
+    else:
+        served_detail = f"{term.count(state.served_chunks, 'corpus chunk')} currently served"
+    term.step("info", "Served corpus", detail=served_detail, stream=sys.stdout)
+
+    if state.served_chunks:
+        geometry_current = (
+            state.served_geometry_version == str(geometry_version)
+            and state.served_chunking_contract_version
+            == str(chunking_version)
+        )
+        term.step(
+            "info",
+            "Chunk geometry",
+            detail=(
+                "current; source files are still checked for content changes"
+                if geometry_current
+                else (
+                    "geometry migration required; source files must be reparsed; "
+                    "exact new chunk count follows parsing"
+                )
+            ),
+            stream=sys.stdout,
+        )
+
+
+def _show_reuse(config, state, cold, model_policy, effective_embedder_max_seq):
+    if cold:
+        reuse_detail = "disabled by --cold; every candidate vector will be recomputed"
+    elif not state.served_chunks:
+        reuse_detail = "unavailable because no served corpus vectors were found"
+    else:
+        try:
+            shape_matches = (
+                state.served_embedder_model == str(config.embedder_model)
+                and state.served_embedder_dim
+                == str(model_policy.infer_embed_dim(config.embedder_model))
+                and state.served_embedder_max_seq
+                == str(effective_embedder_max_seq(config.embedder_model))
+            )
+        except Exception:  # noqa: BLE001 - build validates the complete contract
+            shape_matches = False
+        if shape_matches and state.served_embedding_semantic_sha256:
+            reuse_detail = (
+                "eligible for byte-identical text after full embedding-contract "
+                "validation; exact reuse count follows preparation"
+            )
+        else:
+            reuse_detail = (
+                "not eligible from the served generation because the embedding "
+                "contract or vector shape changed"
+            )
+    term.step("info", "Vector reuse", detail=reuse_detail, stream=sys.stdout)
+
+
+def _show_candidate(state, cold):
+    if state.candidate_name:
+        durable = "durable work present"
+        if state.candidate_chunks is not None and state.candidate_vectors is not None:
+            durable = (
+                f"{term.count(state.candidate_chunks, 'chunk')} and "
+                f"{term.count(state.candidate_vectors, 'vector')} already durable"
+            )
+        candidate_detail = (
+            f"{state.candidate_name}: {durable}; "
+            + (
+                "--cold will retire it without reuse"
+                if cold
+                else "resume requires semantic contract validation"
+            )
+        )
+        term.step("info", "Unserved candidate", detail=candidate_detail, stream=sys.stdout)
+        if state.candidate_chunks is not None and state.served_chunks is not None:
+            delta = state.candidate_chunks - state.served_chunks
+            # Growth is the ordinary direction for a corpus (new files, new
+            # workspaces). Only a LARGE relative jump warrants attention —
+            # it can mean the admission cascade started indexing content the
+            # operator did not intend — and the row must name the actual
+            # review command, not a bare instruction to "review admission".
+            large_growth = (
+                delta > 0
+                and (
+                    state.served_chunks == 0
+                    or delta > state.served_chunks // 4
+                )
+            )
+            if delta > 0:
+                size_detail = (
+                    f"{term.count(delta, 'more chunk')} than the served corpus — expected "
+                    "when files or workspaces were added"
+                    + (
+                        "; review the largest prepared sources below; "
+                        "press Ctrl-C now if they are unexpected"
+                        if large_growth
+                        else ""
+                    )
+                )
+            elif delta < 0:
+                size_detail = f"{term.count(abs(delta), 'fewer chunk')} than the served corpus"
+            else:
+                size_detail = "same chunk count as the served corpus"
+            term.step(
+                "warn" if large_growth else "info",
+                "Candidate corpus size",
+                detail=size_detail,
+                stream=sys.stdout,
+            )
+        if state.candidate_top_sources:
+            largest = ", ".join(
+                f"{path} ({count:,})"
+                for path, count in state.candidate_top_sources
+            )
+            term.step(
+                "info",
+                "Largest prepared sources",
+                detail=largest,
+                stream=sys.stdout,
+            )
+
+
+def partial_warnings(
+    *,
+    memory_projection_degraded: bool,
+    publication_incomplete,
+    unavailable_workspaces=None,
+) -> None:
+    """Render the shared partial-publication verdict for every refresh path."""
+
+    if publication_incomplete:
+        term.step(
+            'warn',
+            'Publication did not complete',
+            detail=(
+                f'{publication_incomplete}; the published generation is being '
+                'served and a rerun completes it'
+            ),
+            stream=sys.stderr,
+        )
+    if memory_projection_degraded:
+        term.step(
+            'warn',
+            'Memory left out of the new index',
+            detail='the workspace index was published without memory vectors',
+            stream=sys.stderr,
+        )
+    if publication_incomplete or memory_projection_degraded:
+        term.fix_hint('daecore refresh --all', stream=sys.stderr)
+    if unavailable_workspaces:
+        term.step('warn', 'Some workspace corpus remains unavailable',
+                  detail='; '.join(f'{key}: {value}' for key, value in unavailable_workspaces.items()),
+                  stream=sys.stderr)
+        term.fix_hint('daecore status', stream=sys.stderr)
+
+
+
+def build_receipt(result: dict) -> int:
+    """Render a plain-language receipt for corpus and vector work."""
+    chunk_count = int(result.get('chunk_count', 0) or 0)
+    mode = str(result.get('mode') or 'full')
+    mode_label = {
+        'full': 'full source refresh',
+        'cold': 'cold source refresh',
+        'scoped': 'workspace source refresh',
+    }.get(mode, mode.replace('-', ' ') + ' refresh')
+    term.step(
+        'ok',
+        'Corpus',
+        detail=f"{term.count(chunk_count, 'chunk')} indexed · {mode_label}",
+        stream=sys.stdout,
+    )
+
+    reused = int(result.get('cached', 0) or 0)
+    embedded = int(result.get('embedded', 0) or 0)
+    metrics = result.get('metrics')
+    metrics = metrics if isinstance(metrics, dict) else {}
+    reused_candidate = int(metrics.get('vectors_reused_candidate', 0) or 0)
+    reused_serving = int(metrics.get('vectors_reused_serving', 0) or 0)
+    reuse_breakdown = []
+    if reused_serving:
+        reuse_breakdown.append(f'{reused_serving} by byte-identical text')
+    if reused_candidate:
+        reuse_breakdown.append(f'{reused_candidate} resumed from the candidate')
+    reused_text = f'{reused} reused'
+    if reuse_breakdown:
+        reused_text += f" ({', '.join(reuse_breakdown)})"
+    term.step(
+        'ok',
+        'Vectors',
+        detail=f'{reused_text}; {embedded} newly generated',
+        stream=sys.stdout,
+    )
+    return chunk_count
+
+
+
+def publication_outcome(complete, note):
+    if not complete:
+        term.step(
+            'fail',
+            'Interrupted publication not completed',
+            detail=note,
+            stream=sys.stderr,
+        )
+        term.fix_hint('daecore refresh --all', stream=sys.stderr)
+        return exit_codes.DRIFT, note
+    # A durable receipt, not a routine progress line: this is the only record an
+    # operator gets that the previous refresh never finished publishing.
+    term.step(
+        'ok',
+        'Completed a previously interrupted publication',
+        detail=note,
+        persistent=True,
+        stream=sys.stdout,
+    )
+    return exit_codes.OK, note
+
+
+
+def residency_refusal(exc) -> int:
+    """Neutral refusal when a LIVE build reports it needs the offline path.
+
+    ``str(exc)`` is the residency decision's neutral one-sentence reason (no raw
+    hardware telemetry, no private paths), safe to show an operator verbatim. No
+    fence is entered from this live scope; a rerun re-resolves residency and
+    enters offline maintenance automatically. That is a real remedy even at the
+    processor-only host-memory floor: the fence stops the daemon and re-probes,
+    so the rerun measures a host this one could not.
+    """
+    term.step(
+        'fail',
+        'Refresh requires exclusive maintenance',
+        detail=str(exc),
+        stream=sys.stderr,
+    )
+    term.fix_hint('daecore refresh', stream=sys.stderr)
+    return exit_codes.FAILED
+
+
+
+def announce_build_wait(budget):
+    term.step(
+        'info', 'Index busy',
+        detail=(
+            'an automatic build owns the generation lifecycle; '
+            'asked it to yield at its next durable batch — '
+            f'waiting up to {int(budget)}s'
+        ),
+        stream=sys.stderr,
+    )
+
+
+
+def no_workspace_registered(*, stream) -> None:
+    """Render the empty-registry precondition shared by refresh paths."""
+    term.step('fail', 'No workspace registered', stream=stream)
+    term.fix_hint('daecore add <path>', stream=stream)
