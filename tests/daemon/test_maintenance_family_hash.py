@@ -24,7 +24,7 @@ def capture_family(tmp_path, monkeypatch):
     def unreadable_index(*_args, **_kwargs):
         raise OSError('unreadable index fixture')
 
-    monkeypatch.setattr(connections, 'open_db', unreadable_index)
+    monkeypatch.setattr(connections, 'open_db_readonly', unreadable_index)
 
     def capture(path, resource):
         def unreadable_store():

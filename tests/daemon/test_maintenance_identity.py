@@ -119,6 +119,9 @@ def test_index_snapshot_binds_pointer_generation_rows_and_watermark(
         )
 
     monkeypatch.setattr(store_module, "MemoryStore", open_store)
+    # Identity capture only reads, so the writable index opener stays unused.
+    monkeypatch.setattr(connections, "open_db", lambda *_args, **_kwargs: pytest.fail(
+        "identity capture opened the index for writing"))
     snapshot = capture_installation_identity(config)
     assert opened == [{"create": False, "recovery_ro": True}]
     assert closed == [True]

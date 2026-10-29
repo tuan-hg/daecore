@@ -399,9 +399,15 @@ class ReceiveRequestState:
             durability='full',
         )
         if initialize:
-            for statement in _STATE_DDL:
-                self._conn.execute(statement)
-            self._conn.commit()
+            # The caller never receives a half-built state to close, and work
+            # cleanup cannot remove a database that is still open on Windows.
+            try:
+                for statement in _STATE_DDL:
+                    self._conn.execute(statement)
+                self._conn.commit()
+            except BaseException:
+                self._conn.close()
+                raise
 
     # -- lifecycle ---------------------------------------------------------
 

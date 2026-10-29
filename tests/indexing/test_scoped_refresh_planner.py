@@ -126,7 +126,11 @@ def test_scoped_refresh_requires_exact_embedding_and_geometry_identity(
         conn.commit()
     finally:
         conn.close()
-    assert not workspace_build.workspace_refresh_requires_global(config, registry, "ws-a")
+    with monkeypatch.context() as reads_only:
+        # The planner runs before operation admission, so it only reads.
+        reads_only.setattr(connections, "open_db", lambda *_args, **_kwargs: pytest.fail(
+            "the refresh planner opened the index for writing"))
+        assert not workspace_build.workspace_refresh_requires_global(config, registry, "ws-a")
     conn = connections.open_db(db)
     try:
         if old_resolver_contract is None:

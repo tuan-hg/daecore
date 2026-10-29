@@ -600,6 +600,40 @@ def test_private_request_state_never_stores_the_key_in_the_clear(tmp_path) -> No
         reopened.close()
 
 
+def test_a_failed_state_creation_closes_its_database_before_cleanup(tmp_path, monkeypatch) -> None:
+    from daecore.operation_files import WorkArea
+    from daecore.paths import TRANSFER_WORK_KIND
+    from daecore.storage import database
+    from daecore.transfer import request as request_module
+
+    request, private_key = _request()
+    target = tmp_path / 'receive.json'
+    digest = publish_receive_file(target, request)
+    home = tmp_path / 'home'
+    home.mkdir()
+    opened = []
+    real_open = database.open_encrypted_db
+
+    def recording_open(*args, **kwargs):
+        opened.append(real_open(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(database, 'open_encrypted_db', recording_open)
+    monkeypatch.setattr(request_module, '_STATE_DDL', (*request_module._STATE_DDL, 'CREATE TABLE broken ('))
+
+    with pytest.raises(Exception, match='incomplete input'):
+        ReceiveRequestState.create(
+            home, b'k' * 32, request=request, private_key_pem=private_key,
+            receive_file=target, receive_file_sha256=digest,
+        )
+
+    assert len(opened) == 1
+    with pytest.raises(Exception, match='closed'):
+        opened[0].execute('SELECT 1')
+    # Nothing holds the database open, so the incomplete work is removed.
+    assert not list(WorkArea(home).root.glob(f'{TRANSFER_WORK_KIND}-*'))
+
+
 def test_tls_private_temp_cleanup_failure_aborts_then_self_heals(monkeypatch, tmp_path) -> None:
     from daecore.transfer.request import certificate_pem
     from daecore.transfer.wire import server_context

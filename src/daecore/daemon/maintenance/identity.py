@@ -237,10 +237,9 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
     pointer = pointer_path(index_path)
     pointer_sha256 = None if legacy else _sha256_file(pointer)
     try:
-        conn = connections.open_db(snapshot.path)
-        conn.execute("PRAGMA query_only=ON")
-        conn.execute("BEGIN")
+        conn = connections.open_db_readonly(snapshot.path, allow_wal=True)
         try:
+            conn.execute("BEGIN")
             require_database_integrity(conn)
             schema_version = _read_index_meta(conn, "schema_version")
             config_hash = _read_index_meta(conn, "config_hash")
@@ -255,8 +254,10 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
                 conn, exclude_tables=('shared_payloads', 'payload_withdrawals'),
             )
         finally:
-            conn.rollback()
-            conn.close()
+            try:
+                conn.rollback()
+            finally:
+                conn.close()
     except Exception as exc:
         if generation_token(index_path) == snapshot.token:
             from daecore.security.key_material import (
