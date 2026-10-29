@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: a busy model queue no longer drops semantic search from recall
+  (2026-10-28).** When another Daecore process kept the shared model queue
+  busy for more than two seconds, a recall could fall back to keyword
+  matching alone. The query embedding now waits for its turn until 10
+  seconds before the request deadline, and the memory reading that sizes a
+  model batch no longer waits at all, so contention skips only the reranker.
+  A queue that stays busy past that point still leaves a recall to keyword
+  matching, rather than letting it time out.
+
 - **Changed: a workspace scan can visit up to 1,000,000 files
   (2026-10-28).** The scan behind discovery and recursive declared sources
   now stops at 1,000,000 files or 500,000 directories outside excluded

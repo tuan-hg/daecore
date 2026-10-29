@@ -95,7 +95,7 @@ def test_parent_rejects_inconsistent_queue_fault_fields(monkeypatch, fields):
     client._connection = Mock()
     client._connection.poll.return_value = True
     client._connection.recv.return_value = {
-        'schema': 9, 'request_id': 1, 'admission_wait': 0.,
+        'schema': 9, 'request_id': 1, 'admission_wait': 0., 'admission_seconds': 0.,
         'code': 'execution_queue_lock_failed', **fields,
     }
     discard = Mock()

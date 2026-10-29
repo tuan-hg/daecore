@@ -22,11 +22,15 @@ def embed_query_or_degrade(
     embedder's: it reaches the caller, which refuses it.
     """
 
+    from daecore.inference.execution import inference_wait
     from daecore.inference.model.registry import ModelStagingInProgress
     from daecore.inference.sequence_budget import QueryWindowExceeded
 
     try:
-        return get_context().embed(query), None
+        # Dense retrieval is the regular path, so the query embedding waits for
+        # its turn on a busy model queue; only optional reranking is skipped.
+        with inference_wait('required'):
+            return get_context().embed(query), None
     except ModelStagingInProgress:
         if not staging_as_degradation:
             raise

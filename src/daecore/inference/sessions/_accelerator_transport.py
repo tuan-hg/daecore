@@ -243,6 +243,7 @@ class _WorkerTransport:
                 "operation",
                 "memory_decisions",
                 "admission_wait",
+                "admission_seconds",
                 "queue_fault",
             })
         ):
@@ -250,12 +251,12 @@ class _WorkerTransport:
             raise AcceleratorWorkerError(
                 f"Accelerator worker returned an invalid {operation} response"
             )
-        spent = response.get('admission_wait')
+        spent, waited = response.get('admission_wait'), response.get('admission_seconds')
         allowance = 0. if call.admission is None else call.admission['wait_remaining']
-        if not _valid_seconds(spent) or spent > allowance:
+        if not _valid_seconds(spent) or spent > allowance or not _valid_seconds(waited):
             self._discard_locked(terminate=True)
             raise AcceleratorWorkerError('Accelerator worker returned invalid admission wait')
-        call.admission_wait = spent
+        call.admission_wait, call.admission_seconds = spent, waited
         observations = response.get('memory_decisions', [])
         if not isinstance(observations, list) or not all(isinstance(row, dict) for row in observations):
             self._discard_locked(terminate=True)

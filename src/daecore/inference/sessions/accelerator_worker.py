@@ -15,6 +15,7 @@ from __future__ import annotations
 import atexit
 import math
 import threading
+import time
 import uuid
 import weakref
 from contextlib import nullcontext
@@ -29,6 +30,7 @@ from daecore.inference.execution import (
     AcceleratorError,
     final_inference_batch,
     inference_batch,
+    inference_wait,
     is_capacity_refusal,
     request_budget,
     request_lock,
@@ -174,15 +176,18 @@ def _worker_main(connection) -> None:
             native_scope = None
             admission = None
             wait_remaining = 0.
+            admission_started, admission_seconds = time.perf_counter(), None
             try:
-                message, ticket, quiet, admission = _decode_worker_admission(message)
+                message, ticket, quiet, admission, wait_policy = _decode_worker_admission(message)
                 wait_remaining = 0. if admission is None else admission.wait_remaining
                 # Admission and footprint publication belong inside the lease
                 # held by this executor, never its dispatching parent.
                 cleanup = message.get('operation') == 'release_session'
-                with execution.MODEL_SCHEDULER.execute(ticket, cleanup=cleanup, budget=admission, quiet=quiet,
+                with inference_wait(wait_policy), \
+                        execution.MODEL_SCHEDULER.execute(ticket, cleanup=cleanup, budget=admission, quiet=quiet,
                                              background_timeout=None if cleanup else NATIVE_OPERATION_SECONDS) as native_scope, \
                         request_scope(admission):
+                    admission_seconds = time.perf_counter() - admission_started
                     result = _handle_worker_request(message, sessions=sessions)
             except Exception as exc:  # noqa: BLE001 - remote boundary returns typed failure
                 response = _worker_failure(request_id, exc)
@@ -196,6 +201,9 @@ def _worker_main(connection) -> None:
             try:
                 response['memory_decisions'] = native_scope.memory_decisions if native_scope is not None else []
                 response['admission_wait'] = 0. if admission is None else wait_remaining - admission.wait_remaining
+                # Elapsed admission: a required wait can outlast the allowance it charges.
+                response['admission_seconds'] = (time.perf_counter() - admission_started
+                                                 if admission_seconds is None else admission_seconds)
                 connection.send(response)
             except (EOFError, OSError):
                 return  # the parent has retired this connection

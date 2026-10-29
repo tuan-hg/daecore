@@ -11,9 +11,15 @@ from queue import Empty
 
 import pytest
 
-from daecore.inference.execution import AcceleratorError, ModelScheduler, inference_request
+from daecore.inference.execution import (
+    AcceleratorError,
+    ModelScheduler,
+    inference_request,
+    inference_wait,
+)
 from daecore.lifecycle_gate import lifecycle_control_dir
 from daecore.subprocesses import no_window_kwargs
+from tests._helpers.model_queue import busy_model_queue
 
 _HOLDER = """
 import sys
@@ -148,6 +154,30 @@ def test_local_scheduler_locks_cannot_extend_the_request_wait(lock_name):
         result = future.result(timeout=5)
     assert returned_while_held, 'local scheduler initialization ignored the wait allowance'
     assert result == (('ran', .1) if lock_name == '_completion_lock' else ('gpu_queue_timeout', 0.))
+
+
+@pytest.mark.parametrize('policy, request_seconds, expected, remaining', [
+    ('allowance', 15, 'gpu_queue_timeout', 0.),
+    # Required work outlasts the allowance, but never takes the time the rest
+    # of its request needs: late in a request the allowance applies again.
+    ('required', 15, 'ran', 0.),
+    ('required', 10.4, 'gpu_queue_timeout', 0.),
+    # A best-effort turn is free or none, and it spends nothing waiting.
+    ('never', 15, 'gpu_queue_timeout', .3),
+])
+def test_a_wait_policy_bounds_the_wait_for_a_busy_queue(policy, request_seconds, expected, remaining):
+    gate = ModelScheduler()
+    with busy_model_queue(gate, release_after_queued=.8 if expected == 'ran' else None) as release, \
+            inference_request(deadline=time.perf_counter() + request_seconds) as budget, inference_wait(policy):
+        budget.wait_remaining = .3
+        try:
+            with gate.hold(provider='CPUExecutionProvider'):
+                code = 'ran' if release.is_set() else 'overlapped'
+        except AcceleratorError as exc:
+            code = exc.code
+            assert not release.is_set(), 'the refusal waited for the other model to finish'
+        assert code == expected
+        assert budget.wait_remaining == pytest.approx(remaining, abs=.05)
 
 
 class _ClosedStream:
@@ -371,7 +401,8 @@ def _echo_worker(connection):
     worker._worker_main(connection)
 
 
-def test_worker_adoption_uses_and_returns_the_callers_remaining_allowance(monkeypatch):
+@pytest.mark.parametrize('policy', ['allowance', 'required', 'never'])
+def test_worker_adoption_uses_and_returns_the_callers_remaining_allowance(monkeypatch, policy):
     from daecore.inference.execution import MODEL_SCHEDULER
     from daecore.inference.sessions import accelerator_worker as worker
 
@@ -396,15 +427,17 @@ def test_worker_adoption_uses_and_returns_the_callers_remaining_allowance(monkey
 
         monkeypatch.setattr(client, '_execute_locked', contend_after_selection)
         done = threading.Event()
+        queued_ms = []
 
         def request():
             try:
-                with inference_request(deadline=time.perf_counter() + 5) as budget:
+                with inference_request(deadline=time.perf_counter() + 15) as budget, inference_wait(policy):
                     budget.wait_remaining = .1
                     try:
                         result, _ = client.request('run', {}, timeout_sec=5, start=False)
                     except AcceleratorError as exc:
                         result = exc.code
+                    queued_ms.append(budget.batch_waits[-1]['wait_ms'])
                     return result, budget.wait_remaining
             finally:
                 done.set()
@@ -418,8 +451,16 @@ def test_worker_adoption_uses_and_returns_the_callers_remaining_allowance(monkey
                 holder.stdin.flush()
             result = future.result(timeout=5)
         assert holder.wait(timeout=5) == 0
-        assert returned_while_held, 'the worker ignored its caller\'s admission allowance'
-        assert result == ('gpu_queue_timeout', 0.)
+        if policy == 'required':
+            # Required work keeps waiting in the worker too: the allowance is charged, and
+            # the queue time it reports is the whole wait, not just the part it charged.
+            assert not returned_while_held and result == ('run', 0.)
+            assert queued_ms[0] >= 500
+        else:
+            assert returned_while_held, 'the worker ignored its caller\'s admission allowance'
+            # A best-effort call takes a free turn in the worker or none, spending nothing.
+            assert result[0] == 'gpu_queue_timeout'
+            assert result[1] == (pytest.approx(.1, abs=.05) if policy == 'never' else 0.)
         assert client._process.is_alive(), 'queue contention must not retire the worker'
         deadline = time.monotonic() + 2
         while MODEL_SCHEDULER.snapshot()['active'] is not None:

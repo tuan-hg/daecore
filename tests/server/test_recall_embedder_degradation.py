@@ -19,6 +19,7 @@ from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.scoping import CorpusWorkspaceSelection
 from daecore.server.tools import recall as recall_tools
 from tests._helpers.evidence_ids import corp_ref
+from tests._helpers.model_queue import busy_model_queue
 from tests._helpers.search_membership import memory_store_stub
 from tests._server_test_helpers import text_of as _text
 
@@ -158,6 +159,39 @@ def test_healthy_embedder_is_unchanged(recall_boundary, monkeypatch):
     assert "corpus_embedder_unavailable" not in body
     assert seen["embeddings"] == [[('deployment rollback', [0.1])]]
     assert seen["channel_status"]["corpus"]["degraded"] is False
+
+
+def test_a_busy_model_queue_delays_the_query_embedding_instead_of_dropping_it(recall_boundary, monkeypatch):
+    """Dense retrieval is the regular path, so only optional reranking degrades.
+
+    Another model holds the shared queue past the request's two-second
+    allowance; the query embedding waits for its turn rather than leaving the
+    recall to lexical relevance alone.
+    """
+    from daecore.inference.execution import (
+        AVAILABILITY_WAIT_SECONDS,
+        MODEL_SCHEDULER,
+        request_budget,
+    )
+
+    tool, seen = recall_boundary
+    remaining = []
+
+    with busy_model_queue(MODEL_SCHEDULER, release_after_queued=AVAILABILITY_WAIT_SECONDS + .5) as release:
+        def embed(query):
+            # Stands in for the embedder's native batch: a real turn on the shared queue.
+            with MODEL_SCHEDULER.hold(provider='CPUExecutionProvider'):
+                assert release.is_set()
+            remaining.append(request_budget().wait_remaining)
+            return [(query, [0.1])]
+
+        monkeypatch.setattr(serving_context(), 'embed', embed)
+        body = tool("deployment rollback", ctx=None)
+
+    assert "corpus_embedder_unavailable" not in body
+    assert seen["embeddings"] == [[('deployment rollback', [0.1])]]
+    # The wait spent the allowance, so reranking after it gets only what is left.
+    assert remaining == [0.]
 
 
 def test_partial_query_batch_failure_is_an_embedder_fault_and_keeps_lexical_recall(recall_boundary, monkeypatch):

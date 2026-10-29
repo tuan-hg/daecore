@@ -162,7 +162,7 @@ class _WorkerClient(_WorkerTransport):
             if budget is not None and operation not in _MEMORY_PROBES:
                 budget.wait_remaining = max(0., budget.wait_remaining - call.admission_wait)
                 if budget.batch_waits:
-                    budget.batch_waits[-1]['wait_ms'] += call.admission_wait * 1000
+                    budget.batch_waits[-1]['wait_ms'] += call.admission_seconds * 1000
             if call.error is not None:
                 raise call.error
             return call.result

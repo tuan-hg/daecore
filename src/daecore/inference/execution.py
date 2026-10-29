@@ -21,6 +21,9 @@ from daecore.relay_support.diagnostics import stderr_note
 AVAILABILITY_WAIT_SECONDS = 2.0
 NATIVE_OPERATION_SECONDS = 30.0
 RESPONSE_RESERVE_SECONDS = 0.5
+# Required work stops waiting this long before the request deadline, leaving
+# time for the work after it, such as a recall's search and composition.
+REQUIRED_WAIT_RESERVE_SECONDS = 10.0
 QUEUE_FAULT_RETRY_SECONDS = 1.0
 GPU_PROVIDERS = frozenset({'CUDAExecutionProvider', 'WebGpuExecutionProvider'})
 TEMPORARY_ACCELERATOR_CODES = frozenset({
@@ -187,6 +190,8 @@ class RequestBudget:
 
 _REQUEST: ContextVar[RequestBudget | None] = ContextVar('inference_request', default=None)
 _FINAL_BATCH: ContextVar[bool] = ContextVar('inference_final_batch', default=True)
+_WAIT_POLICY: ContextVar[str] = ContextVar('inference_wait_policy', default='allowance')
+WAIT_POLICIES = frozenset({'allowance', 'required', 'never'})
 
 
 @contextmanager
@@ -204,6 +209,47 @@ def inference_batch(*, final: bool):
 def final_inference_batch() -> bool:
     """Unmarked direct session calls are complete single-batch operations."""
     return _FINAL_BATCH.get()
+
+
+@contextmanager
+def inference_wait(policy: str):
+    """How long model admissions in this scope may wait inside an agent's request.
+
+    'allowance' shares the request's availability allowance. 'required' work, which
+    the response cannot do without, may wait until REQUIRED_WAIT_RESERVE_SECONDS
+    before the deadline, never less than the allowance; its waiting still spends the
+    allowance, so optional work after it gets only what is left. 'never' takes a free
+    turn or none. A dispatched call carries its policy to the executor; work outside
+    an agent's request keeps its own limits.
+    """
+    if policy not in WAIT_POLICIES:
+        raise ValueError(f'unknown inference wait policy: {policy!r}')
+    token = _WAIT_POLICY.set(policy)
+    try:
+        yield
+    finally:
+        _WAIT_POLICY.reset(token)
+
+
+def inference_wait_policy() -> str:
+    """This scope's wait policy, which a dispatched call carries to its executor."""
+    return _WAIT_POLICY.get()
+
+
+def _allowance_seconds(budget: RequestBudget) -> float:
+    # Counted from an admission's first contention; 'never' has none.
+    if _WAIT_POLICY.get() == 'never':
+        return 0.
+    return max(0., min(budget.wait_remaining, NATIVE_OPERATION_SECONDS))
+
+
+def _required_until(budget: RequestBudget) -> float | None:
+    """When 'required' work stops waiting: one fixed time, wherever its wait begins."""
+    if _WAIT_POLICY.get() != 'required':
+        return None
+    if budget.deadline is None:
+        return time.perf_counter() + NATIVE_OPERATION_SECONDS - REQUIRED_WAIT_RESERVE_SECONDS
+    return budget.deadline - RESPONSE_RESERVE_SECONDS - REQUIRED_WAIT_RESERVE_SECONDS
 
 
 @contextmanager
@@ -290,7 +336,10 @@ def _wait_seconds() -> float:
     budget = _REQUEST.get()
     if budget is None:
         return NATIVE_OPERATION_SECONDS
-    return max(0., min(budget.wait_remaining, budget.operation_seconds(NATIVE_OPERATION_SECONDS)))
+    seconds = _allowance_seconds(budget)
+    if (until := _required_until(budget)) is not None:
+        seconds = max(seconds, until - time.perf_counter())
+    return min(seconds, budget.operation_seconds(NATIVE_OPERATION_SECONDS))
 
 
 def _spend_wait(started: float, allowance: float | None = None) -> None:
@@ -313,7 +362,8 @@ class _AdmissionWait:
     def __init__(self, budget, background_timeout):
         self.budget = budget
         self.operation_deadline = None if budget is None or budget.deadline is None else budget.deadline - RESPONSE_RESERVE_SECONDS
-        self.seconds = max(0., min(budget.wait_remaining, NATIVE_OPERATION_SECONDS)) if budget is not None else background_timeout
+        self.seconds = _allowance_seconds(budget) if budget is not None else background_timeout
+        self.until = _required_until(budget) if budget is not None else None
         self.started = None
         self.ran_out = False
 
@@ -323,6 +373,9 @@ class _AdmissionWait:
 
     def deadline(self):
         end = None if self.seconds is None else (self.started if self.started is not None else time.perf_counter()) + self.seconds
+        if self.until is not None:
+            # Required work waits until a fixed time, never less than its allowance.
+            end = self.until if end is None else max(end, self.until)
         if self.operation_deadline is not None:
             end = self.operation_deadline if end is None else min(end, self.operation_deadline)
         return end

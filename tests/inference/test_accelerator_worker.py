@@ -174,6 +174,7 @@ def _echo_after_ready(connection) -> None:
             "request_id": message["request_id"],
             "ok": True,
             "admission_wait": 0.,
+            "admission_seconds": 0.,
             "result": message["operation"],
         })
 
@@ -452,10 +453,13 @@ def test_worker_refuses_native_work_without_an_admitted_ticket(monkeypatch, tick
 @pytest.mark.parametrize('limits', [
     {}, {'admission': True}, {'admission': {}},
     {'admission': {'deadline': None}},
-    *({'admission': {'deadline': None, 'wait_remaining': value}}
+    {'admission': {'deadline': None, 'wait_remaining': .1}},
+    *({'admission': {'deadline': None, 'wait_remaining': value, 'wait_policy': 'allowance'}}
       for value in [-1, True, float('nan'), float('inf'), 10 ** 400]),
-    {'admission': {'deadline': False, 'wait_remaining': .1}},
-    {'admission': {'deadline': None, 'wait_remaining': .1, 'unknown': 1}},
+    {'admission': {'deadline': False, 'wait_remaining': .1, 'wait_policy': 'allowance'}},
+    *({'admission': {'deadline': None, 'wait_remaining': .1, 'wait_policy': policy}}
+      for policy in ['eventually', None, ['never']]),
+    {'admission': {'deadline': None, 'wait_remaining': .1, 'wait_policy': 'allowance', 'unknown': 1}},
 ])
 def test_worker_rejects_invalid_admission_limits_before_native_work(monkeypatch, limits):
     from unittest.mock import Mock
@@ -480,12 +484,17 @@ def _invalid_admission_wait_after_ready(connection):
     connection.send({'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'})
     message = connection.recv()
     connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
-                     'ok': True, 'result': None, 'admission_wait': message['bad_wait']})
+                     'ok': True, 'result': None, 'admission_wait': 0., 'admission_seconds': 0.,
+                     message['bad_field']: message['bad_value']})
     connection.recv()  # stay alive until the parent retires the invalid owner
 
 
-@pytest.mark.parametrize('spent', [None, -1, True, float('nan'), float('inf'), 10 ** 400, .2])
-def test_parent_rejects_invalid_worker_wait_accounting(spent):
+@pytest.mark.parametrize('field, spent', [
+    *(('admission_wait', value) for value in [None, -1, True, float('nan'), float('inf'), 10 ** 400, .2]),
+    # Elapsed admission may exceed the allowance, but never be malformed.
+    *(('admission_seconds', value) for value in [None, -1, True, float('nan'), float('inf'), 10 ** 400]),
+])
+def test_parent_rejects_invalid_worker_wait_accounting(field, spent):
     from daecore.inference.execution import inference_request
 
     client = worker._WorkerClient(worker_main=_invalid_admission_wait_after_ready)
@@ -495,7 +504,7 @@ def test_parent_rejects_invalid_worker_wait_accounting(spent):
         with inference_request(deadline=time.perf_counter() + 5) as budget:
             budget.wait_remaining = .1
             with pytest.raises(worker.AcceleratorWorkerError, match='invalid admission wait'):
-                client.request('run', {'bad_wait': spent}, timeout_sec=5, start=False)
+                client.request('run', {'bad_field': field, 'bad_value': spent}, timeout_sec=5, start=False)
         child.join(2)
         assert not child.is_alive()
         assert execution.MODEL_SCHEDULER.snapshot()['active'] is None
@@ -754,7 +763,7 @@ def _release_order_after_ready(connection):
             return
         operations.append(message['operation'])
         connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
-                         'ok': True, 'result': list(operations), 'admission_wait': 0.})
+                         'ok': True, 'result': list(operations), 'admission_wait': 0., 'admission_seconds': 0.})
 
 
 def test_session_release_survives_an_expired_request_and_precedes_replacement(monkeypatch):
@@ -846,7 +855,7 @@ def _delayed_after_ready(connection):
         operations.append(message['operation'])
         time.sleep(message.get('delay', .25 if message['operation'] == 'session_memory' else 0))
         connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
-                         'ok': True, 'result': list(operations), 'admission_wait': 0.})
+                         'ok': True, 'result': list(operations), 'admission_wait': 0., 'admission_seconds': 0.})
 
 
 def test_caller_expiry_preserves_started_work_and_other_resident_sessions():
@@ -1066,7 +1075,7 @@ def _session_after_ready(connection):
         else:
             result = None
         connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'], 'ok': True,
-                         'result': result, 'admission_wait': 0.})
+                         'result': result, 'admission_wait': 0., 'admission_seconds': 0.})
 
 
 def test_close_survives_expired_deadline_and_preserves_started_native_work(monkeypatch, tmp_path):

@@ -10,8 +10,10 @@ from daecore import exception_text, read_posture
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.execution import (
     QUEUE_FAULT_RETRY_SECONDS,
+    WAIT_POLICIES,
     AcceleratorError,
     RequestBudget,
+    inference_wait_policy,
     report_queue_cleanup_fault,
     request_budget,
 )
@@ -73,9 +75,11 @@ class _Call:
         # Keep only the diagnostic policy, never a frozen view's model owners.
         self.quiet = quiet or read_posture.active()
         self.budget = request_budget()
+        # The executor applies the caller's wait policy to its own admission.
         self.admission = (None if self.budget is None else
-                          {'deadline': self.budget.deadline, 'wait_remaining': self.budget.wait_remaining})
-        self.admission_wait = 0.
+                          {'deadline': self.budget.deadline, 'wait_remaining': self.budget.wait_remaining,
+                           'wait_policy': inference_wait_policy()})
+        self.admission_wait = self.admission_seconds = 0.
         self.lock = threading.Lock()
         self.done = threading.Event()
         self.abandoned = False
@@ -95,7 +99,7 @@ def _valid_seconds(value):
 
 
 def _decode_worker_admission(message):
-    admission = None
+    admission, wait_policy = None, 'allowance'
     if not isinstance(message, dict) or message.get('schema') != _PROTOCOL_SCHEMA:
         raise ValueError('Accelerator worker request has an unsupported schema')
     message = dict(message)
@@ -107,12 +111,14 @@ def _decode_worker_admission(message):
         raise ValueError('Accelerator worker request is missing admission limits')
     limits = message.pop('admission')
     if limits is not None:
-        if (not isinstance(limits, dict) or set(limits) != {'deadline', 'wait_remaining'}
+        if (not isinstance(limits, dict) or set(limits) != {'deadline', 'wait_remaining', 'wait_policy'}
                 or not _valid_seconds(limits['wait_remaining'])
-                or (limits['deadline'] is not None and not _valid_seconds(limits['deadline']))):
+                or (limits['deadline'] is not None and not _valid_seconds(limits['deadline']))
+                or not isinstance(limits['wait_policy'], str) or limits['wait_policy'] not in WAIT_POLICIES):
             raise ValueError('Accelerator worker request has invalid admission limits')
-        admission = RequestBudget(**limits)
-    return message, ticket, quiet, admission
+        admission = RequestBudget(limits['deadline'], limits['wait_remaining'])
+        wait_policy = limits['wait_policy']
+    return message, ticket, quiet, admission, wait_policy
 
 
 def _worker_failure(request_id, exc):

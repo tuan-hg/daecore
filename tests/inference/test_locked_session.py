@@ -88,6 +88,25 @@ def test_cpu_call_waits_on_the_same_scheduler_as_gpu_work():
         thread.join(2)
 
 
+@pytest.mark.parametrize('managed', [False, True], ids=['plain', 'managed-memory'])
+def test_a_memory_reading_on_a_busy_scheduler_neither_waits_nor_spends_the_allowance(managed):
+    from daecore.inference.execution import (
+        AVAILABILITY_WAIT_SECONDS,
+        MODEL_SCHEDULER,
+        inference_request,
+    )
+    from daecore.inference.memory_budget import ModelMemory
+    from tests._helpers.model_queue import busy_model_queue
+
+    # In-process CPU sessions carry their own memory owner; both readings take a scheduler turn.
+    memory = ModelMemory('CPUExecutionProvider', None) if managed else None
+    session = LockedSession(_FakeSession(['CPUExecutionProvider']), memory=memory)
+    with busy_model_queue(MODEL_SCHEDULER), inference_request(deadline=time.perf_counter() + 5) as budget:
+        # The reading only sizes a batch; without it the batch is planned conservatively.
+        assert session.device_memory() is None
+        assert budget.wait_remaining == pytest.approx(AVAILABILITY_WAIT_SECONDS, abs=.05)
+
+
 def test_unknown_provider_is_serialized_conservatively():
     sess = _FakeSession(['SomeFutureNpuExecutionProvider', 'CPUExecutionProvider'])
     wrapped = LockedSession(sess)

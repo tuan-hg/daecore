@@ -15,7 +15,9 @@ from typing import Any
 
 from daecore.inference.execution import (
     MODEL_SCHEDULER,
+    AcceleratorError,
     final_inference_batch,
+    inference_wait,
     is_capacity_refusal,
     request_budget,
 )
@@ -95,13 +97,19 @@ class LockedSession:
             return result
 
     def device_memory(self):
-        if self._memory is not None:
-            return self._memory.capacity()
-        if self._remote:
-            return self._session.device_memory()
-        from daecore.inference.memory_budget import MEMORY_BUDGET
+        # A reading only sizes the next batch: it takes a free turn or none, and
+        # without one the batch is planned conservatively instead of delayed.
+        with inference_wait('never'):
+            try:
+                if self._memory is not None:
+                    return self._memory.capacity()
+                if self._remote:
+                    return self._session.device_memory()
+                from daecore.inference.memory_budget import MEMORY_BUDGET
 
-        return MEMORY_BUDGET.observe(self._provider)
+                return MEMORY_BUDGET.observe(self._provider)
+            except AcceleratorError:
+                return None  # like the remote reading, it never owns model recovery
 
     @property
     def execution_identity(self):
