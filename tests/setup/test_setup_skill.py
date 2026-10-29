@@ -13,7 +13,7 @@ from tests._helpers.setup import run_host_setup
 
 @pytest.fixture
 def no_detected_hosts(wired, monkeypatch):
-    monkeypatch.setattr(cli, 'detect_all', lambda: {
+    monkeypatch.setattr('daecore.setup.detection.detect_all', lambda: {
         host: SimpleNamespace(detected=False) for host in HOST_KEYS
     })
     from daecore.operations.contract import Initiator
@@ -59,7 +59,7 @@ def test_custom_client_plan_installs_shared_files_without_changing_detected_host
 
     from daecore.paths import relay_script_path
 
-    monkeypatch.setattr(cli, 'detect_all', lambda: {
+    monkeypatch.setattr('daecore.setup.detection.detect_all', lambda: {
         host: SimpleNamespace(detected=True) for host in HOST_KEYS
     })
     host_paths = [

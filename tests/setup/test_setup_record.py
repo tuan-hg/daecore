@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from daecore.setup import cli, record
+from daecore.setup import record
 from daecore.setup.hosts import CONSTITUTION_SECTION, RemovalSpec
 from daecore.setup.merge.types import SetupError
 from daecore.setup.uninstall import apply_uninstall, build_uninstall_plan
@@ -356,7 +356,7 @@ def test_an_interrupted_apply_leaves_every_planned_target_recorded(wired, monkey
     def interrupted(*_args, **_kwargs):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(cli, 'apply_plans', interrupted)
+    monkeypatch.setattr('daecore.setup.execute.apply_plans', interrupted)
 
     with pytest.raises(KeyboardInterrupt):
         run_host_setup(['--host', 'codex', '--yes'])

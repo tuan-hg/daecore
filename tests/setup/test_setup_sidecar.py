@@ -24,8 +24,8 @@ SRC = ROOT / 'src'
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from daecore.setup.cli import _print_apply_report  # noqa: E402
 from daecore.setup.execute import apply_plans  # noqa: E402
+from daecore.setup.interaction import print_apply_report  # noqa: E402
 from daecore.setup.merge.types import MergeAction, MergePlan  # noqa: E402
 from daecore.setup.plan import HostPlan, PlanItem  # noqa: E402
 
@@ -222,7 +222,7 @@ class ApplyReportSidecarsAccessorTests:
             sidecar_customized=True,
         )
 
-        _print_apply_report(report)
+        print_apply_report(report)
 
         out = capsys.readouterr().out
         assert 'APPLY summary:' in out

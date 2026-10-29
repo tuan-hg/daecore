@@ -230,9 +230,6 @@
   "_active_worker_count",
   "_release_worker_slot"
  ],
- "daecore.setup.cli": [
-  "_print_apply_report"
- ],
  "daecore.storage.database.fs_safety": [
   "_monotonic"
  ],

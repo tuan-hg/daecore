@@ -272,7 +272,7 @@ def test_every_host_refuses_an_editable_runtime_without_opt_in(
     wired, monkeypatch, capsys, host,
 ):
     monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
-    monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
+    monkeypatch.setattr('daecore.setup.render.runtime_project_location', lambda: ROOT)
 
     rc = cli.run(cli.parse_args(['--host', host, '--yes']))
 
@@ -282,7 +282,7 @@ def test_every_host_refuses_an_editable_runtime_without_opt_in(
 
 def test_allow_editable_runtime_opt_in_permits_the_write(wired, monkeypatch):
     monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
-    monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
+    monkeypatch.setattr('daecore.setup.render.runtime_project_location', lambda: ROOT)
 
     rc = cli.run(cli.parse_args(['--host', 'codex', '--yes', '--allow-editable-runtime']))
 
@@ -296,7 +296,7 @@ def test_check_reports_drift_from_a_source_runtime_instead_of_refusing(
     """`--check` writes no host config, so the accidental-wiring refusal has
     nothing to protect: a read-only drift check from a checkout must answer."""
     monkeypatch.delenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raising=False)
-    monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
+    monkeypatch.setattr('daecore.setup.render.runtime_project_location', lambda: ROOT)
 
     rc = cli.run(cli.parse_args(['--host', 'claude', '--check']))
 
@@ -493,7 +493,7 @@ def test_only_install_rebuild_may_apply_setup_behind_completed_uninstall(monkeyp
         lambda **_kwargs: SimpleNamespace(lease=lease, decision=None),
     )
     applied = []
-    monkeypatch.setattr(cli, 'apply_plans', lambda plans, **_kw: applied.append(plans) or ApplyReport())
+    monkeypatch.setattr('daecore.setup.execute.apply_plans', lambda plans, **_kw: applied.append(plans) or ApplyReport())
     plan = cli.ResolvedSetupPlan(
         options=_options(), host_plans=(),
         relay=cli.StableRelayPlan(
@@ -602,6 +602,41 @@ def test_stable_relay_publication_refuses_bytes_the_plan_did_not_approve(
     assert not destination.exists()
 
 
+def test_changed_relay_withholds_dependent_files_but_keeps_recorded_siblings(
+    wired, tmp_path, monkeypatch,
+):
+    from daecore.daemon import runtime
+    from daecore.setup.record import read_record
+
+    source = tmp_path / 'approved-relay.py'
+    source.write_bytes(b'approved relay bytes\n')
+    monkeypatch.setattr(runtime, 'selected_relay_source', lambda: source)
+    plan = cli.resolve_setup_plan(_options(hosts=('claude', 'codex')), connected=True)
+    assert isinstance(plan, cli.ResolvedSetupPlan)
+    planned_paths = {item.target_path for host in plan.host_plans if host.enabled for item in host.items}
+    blocked_paths = {item.target_path for _host, item in plan.relay_dependent_items}
+    assert wired.claude_mcp in blocked_paths
+    assert wired.codex_config in blocked_paths
+    assert wired.claude_rule not in blocked_paths
+
+    publish = runtime.publish_selected_relay
+    observed_records = []
+
+    def publish_after_record(**kwargs):
+        observed_records.append({target.target_path for target in read_record()})
+        return publish(**kwargs)
+
+    monkeypatch.setattr(runtime, 'publish_selected_relay', publish_after_record)
+    source.write_bytes(b'changed after approval\n')
+
+    assert cli.apply_setup_plan(plan) == 1
+    assert observed_records and planned_paths <= observed_records[0]
+    assert not plan.relay.destination.exists()
+    assert all(not path.exists() for path in blocked_paths)
+    assert wired.claude_rule.is_file()
+    assert planned_paths <= {target.target_path for target in read_record()}
+
+
 # === Plan files ===
 
 
@@ -696,7 +731,7 @@ def test_interactive_picker_offers_one_user_scope_group(wired, monkeypatch, caps
         host: SimpleNamespace(detected=host == 'codex') for host in HOST_KEYS
     }
 
-    monkeypatch.setattr(cli, 'detect_all', lambda: signals)
+    monkeypatch.setattr('daecore.setup.detection.detect_all', lambda: signals)
     plan = cli.resolve_setup_plan(_options(interactive=True))
     assert isinstance(plan, cli.ResolvedSetupPlan)
     selected = {host.host: host.enabled for host in plan.host_plans}
@@ -725,7 +760,7 @@ def test_connected_picker_does_not_repeat_the_command_header(wired, monkeypatch,
     ))
     signals = {host: SimpleNamespace(detected=False) for host in HOST_KEYS}
 
-    monkeypatch.setattr(cli, 'detect_all', lambda: signals)
+    monkeypatch.setattr('daecore.setup.detection.detect_all', lambda: signals)
     plan = cli.resolve_setup_plan(_options(interactive=True), connected=True)
     assert isinstance(plan, cli.ResolvedSetupPlan)
     assert not plan.selected_hosts
@@ -832,7 +867,7 @@ def test_plan_discloses_the_selected_hosts_current_platform_sandbox(
 @pytest.mark.parametrize('raw', ['1', 'true', '', 'yes', 'flase'])
 def test_retired_editable_runtime_environment_cannot_authorize_host_writes(wired, monkeypatch, capsys, raw):
     monkeypatch.setenv('DAECORE_SETUP_ALLOW_EDITABLE_RUNTIME', raw)
-    monkeypatch.setattr(cli, 'runtime_project_location', lambda: ROOT)
+    monkeypatch.setattr('daecore.setup.render.runtime_project_location', lambda: ROOT)
     assert cli.run(cli.parse_args(['--host', 'codex', '--yes'])) == 2
     assert 'editable/source Daecore runtime' in capsys.readouterr().err
     assert not wired.codex_config.exists()

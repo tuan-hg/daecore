@@ -345,7 +345,7 @@ def test_back_rebuilds_the_actual_plan_before_the_only_apply(install_project, mo
     from daecore.setup.hosts import HOST_KEYS
     from tests._helpers.install_commands import unreachable_install_commands
 
-    monkeypatch.setattr('daecore.setup.cli.detect_all', lambda: {
+    monkeypatch.setattr('daecore.setup.detection.detect_all', lambda: {
         key: SimpleNamespace(detected=key == 'codex', note='fixture detection') for key in HOST_KEYS})
     raw = TerminalBuffer()
     real_application = prompt_toolkit.application.Application
