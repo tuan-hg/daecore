@@ -44,22 +44,11 @@ from tests._helpers.build_contract import make_build_semantic_contract
 def _source(
     name,
     *,
-    path=None,
-    path_glob=None,
-    glob=None,
-    recursive=False,
-    exclude_globs=(),
+    path,
+    files=(),
     parser="markdown",
 ):
-    return SimpleNamespace(
-        name=name,
-        path=path,
-        path_glob=path_glob,
-        glob=glob,
-        recursive=recursive,
-        exclude_globs=tuple(exclude_globs),
-        parser=parser,
-    )
+    return SimpleNamespace(name=name, path=path, files=tuple(files), parser=parser)
 
 
 def _config(workspace_id, repo_root, sources, store=None):
@@ -96,7 +85,7 @@ def test_capture_equals_independently_sealed_build_sources(tmp_path):
     repo = tmp_path / "repo"
     _seed_tree(repo)
     sources = (
-        _source("docs", path="docs", recursive=True),
+        _source("docs", path="docs", files=("*",)),
         _source("readme", path="README.md"),
     )
     store = DiscoveryContentSnapshotStore()
@@ -151,7 +140,7 @@ def test_diff_detects_created_changed_and_deleted(tmp_path):
     docs.mkdir(parents=True)
     (docs / "keep.md").write_text("keep v1", encoding="utf-8")
     (docs / "gone.md").write_text("gone", encoding="utf-8")
-    config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
+    config = _config("ws", repo, (_source("docs", path="docs", files=("*",)),))
 
     before = capture_current_inventory([config])
 
@@ -175,7 +164,7 @@ def test_diff_detects_created_changed_and_deleted(tmp_path):
 def test_diff_of_unchanged_tree_is_empty(tmp_path):
     repo = tmp_path / "repo"
     _seed_tree(repo)
-    config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
+    config = _config("ws", repo, (_source("docs", path="docs", files=("*",)),))
     inv = capture_current_inventory([config])
     assert diff_inventories(inv, inv).is_empty
 
@@ -187,7 +176,7 @@ def test_diff_of_unchanged_tree_is_empty(tmp_path):
 def test_a_file_removed_after_it_was_listed_is_absent_like_any_deleted_file(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     (repo / "docs").mkdir(parents=True)
-    config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
+    config = _config("ws", repo, (_source("docs", path="docs", files=("*",)),))
     ghost = repo / "docs" / "ghost.md"
     monkeypatch.setattr(inv_mod, "paths_for_source", lambda *a, **k: [ghost])
 
@@ -200,7 +189,7 @@ def test_capture_fails_closed_on_a_file_that_cannot_be_read(tmp_path, monkeypatc
     repo = tmp_path / "repo"
     (repo / "docs").mkdir(parents=True)
     (repo / "docs" / "locked.md").write_text("locked", encoding="utf-8")
-    config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
+    config = _config("ws", repo, (_source("docs", path="docs", files=("*",)),))
 
     def denied(path, **_kwargs):
         raise PermissionError(13, "access denied", str(path))
@@ -215,7 +204,7 @@ def test_a_file_that_keeps_changing_keeps_its_settled_state(tmp_path, monkeypatc
     docs = repo / "docs"
     docs.mkdir(parents=True)
     (docs / "churny.md").write_text("in flux", encoding="utf-8")
-    config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
+    config = _config("ws", repo, (_source("docs", path="docs", files=("*",)),))
     settled = capture_current_inventory([config])
 
     from daecore import source_capture
@@ -244,7 +233,7 @@ def test_capture_retries_then_succeeds_when_file_settles(tmp_path, monkeypatch):
     docs = repo / "docs"
     docs.mkdir(parents=True)
     (docs / "settles.md").write_text("settled bytes", encoding="utf-8")
-    config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
+    config = _config("ws", repo, (_source("docs", path="docs", files=("*",)),))
 
     from daecore import source_capture
 
@@ -278,7 +267,7 @@ def test_a_missing_workspace_root_fails_closed_naming_the_path(tmp_path):
     missing = tmp_path / "vanished-root"
     assert not missing.exists()
     config = _config(
-        "ws", missing, (_source("docs", path="docs", recursive=True),),
+        "ws", missing, (_source("docs", path="docs", files=("*",)),),
     )
 
     with pytest.raises(InventoryUnreadableError, match="vanished-root"):
@@ -296,8 +285,8 @@ def test_a_missing_declared_anchor_fails_closed_naming_the_path(tmp_path):
         "ws",
         repo,
         (
-            _source("docs", path="docs", recursive=True),
-            _source("notes", path="notes-dir", recursive=True),
+            _source("docs", path="docs", files=("*",)),
+            _source("notes", path="notes-dir", files=("*",)),
         ),
     )
 
@@ -311,7 +300,7 @@ def test_a_removed_single_file_source_is_a_deletion_but_a_removed_directory_stil
     (repo / "docs" / "a.md").write_text("alpha", encoding="utf-8")
     (repo / "guide.md").write_text("guide", encoding="utf-8")
     config = _config(
-        "ws", repo, (_source("docs", path="docs", recursive=True), _source("guide", path="guide.md")),
+        "ws", repo, (_source("docs", path="docs", files=("*",)), _source("guide", path="guide.md")),
     )
     settled = capture_current_inventory([config])
     assert {item.normalized_path for item in settled.items} == {"docs/a.md", "guide.md"}
@@ -338,8 +327,8 @@ def test_partial_workspace_loss_fails_closed_despite_live_content_elsewhere(
     (live / "docs" / "keep.md").write_text("keep body", encoding="utf-8")
     gone = tmp_path / "gone"
     assert not gone.exists()
-    cfg_live = _config("ws-live", live, (_source("docs", path="docs", recursive=True),))
-    cfg_gone = _config("ws-gone", gone, (_source("docs", path="docs", recursive=True),))
+    cfg_live = _config("ws-live", live, (_source("docs", path="docs", files=("*",)),))
+    cfg_gone = _config("ws-gone", gone, (_source("docs", path="docs", files=("*",)),))
 
     with pytest.raises(InventoryUnreadableError, match="gone"):
         capture_current_inventory([cfg_live, cfg_gone])
@@ -347,17 +336,19 @@ def test_partial_workspace_loss_fails_closed_despite_live_content_elsewhere(
 
 def test_a_present_anchor_matching_zero_files_is_empty_not_a_failure(tmp_path):
     # The boundary the validation must not cross: an anchor that EXISTS and
-    # legitimately matches nothing (an emptied directory, a glob with no hits)
-    # is an empty capture, not an error — otherwise every emptied workspace
-    # would wedge its own reconcile.
+    # legitimately matches nothing (an emptied directory, `files` lines with no
+    # hits) is an empty capture, not an error — otherwise every emptied
+    # workspace would wedge its own reconcile.
     repo = tmp_path / "repo"
     (repo / "docs").mkdir(parents=True)
+    (repo / "logs").mkdir()
+    (repo / "logs" / "notes.txt").write_text("not taken", encoding="utf-8")
     config = _config(
         "ws",
         repo,
         (
-            _source("docs", path="docs", glob="*.md", recursive=True),
-            _source("logs", path_glob="logs/**/*.md"),
+            _source("docs", path="docs", files=("*.md",)),
+            _source("logs", path="logs", files=("*.md",)),
         ),
     )
 
@@ -377,11 +368,11 @@ def test_the_destructive_override_authorizes_missing_roots_and_anchors(tmp_path)
         "ws-live",
         live,
         (
-            _source("docs", path="docs", recursive=True),
-            _source("notes", path="notes-dir", recursive=True),
+            _source("docs", path="docs", files=("*",)),
+            _source("notes", path="notes-dir", files=("*",)),
         ),
     )
-    cfg_gone = _config("ws-gone", gone, (_source("docs", path="docs", recursive=True),))
+    cfg_gone = _config("ws-gone", gone, (_source("docs", path="docs", files=("*",)),))
 
     inv = capture_current_inventory([cfg_live, cfg_gone], allow_missing_roots=True)
 
@@ -397,7 +388,7 @@ def test_the_destructive_override_authorizes_missing_roots_and_anchors(tmp_path)
 def test_capture_of_empty_workspace_is_empty(tmp_path):
     repo = tmp_path / "repo"
     (repo / "docs").mkdir(parents=True)  # dir exists but holds no files
-    config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
+    config = _config("ws", repo, (_source("docs", path="docs", files=("*",)),))
     inv = capture_current_inventory([config])
     assert inv.is_empty
     assert inv.items == ()
@@ -415,8 +406,8 @@ def test_capture_attributes_items_to_each_workspace(tmp_path):
     (repo_b / "docs").mkdir(parents=True)
     (repo_a / "docs" / "x.md").write_text("in a", encoding="utf-8")
     (repo_b / "docs" / "y.md").write_text("in b", encoding="utf-8")
-    config_a = _config("ws-a", repo_a, (_source("docs", path="docs", recursive=True),))
-    config_b = _config("ws-b", repo_b, (_source("docs", path="docs", recursive=True),))
+    config_a = _config("ws-a", repo_a, (_source("docs", path="docs", files=("*",)),))
+    config_b = _config("ws-b", repo_b, (_source("docs", path="docs", files=("*",)),))
 
     inv = capture_current_inventory([config_a, config_b])
     by_ws = {(i.workspace_id, i.normalized_path) for i in inv.items}
@@ -428,7 +419,7 @@ def test_capture_normalizes_nested_windows_paths_to_forward_slashes(tmp_path):
     nested = repo / "docs" / "sub"
     nested.mkdir(parents=True)
     (nested / "deep.md").write_text("deep", encoding="utf-8")
-    config = _config("ws", repo, (_source("docs", path="docs", recursive=True),))
+    config = _config("ws", repo, (_source("docs", path="docs", files=("*",)),))
 
     inv = capture_current_inventory([config])
     paths = {i.normalized_path for i in inv.items}
@@ -448,7 +439,7 @@ def test_source_inventory_exposes_revision_items_and_content_sensitive_digest(
     config = _config(
         "ws",
         repo,
-        (_source("docs", path="docs", recursive=True), _source("readme", path="README.md")),
+        (_source("docs", path="docs", files=("*",)), _source("readme", path="README.md")),
     )
 
     inv = capture_current_inventory([config])

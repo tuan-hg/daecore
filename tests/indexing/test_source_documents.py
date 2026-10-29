@@ -63,9 +63,9 @@ def _config(repo: Path) -> Config:
         embedder_model=model_policy.DEFAULT_EMBED_MODEL,
         reranker_model=model_policy.DEFAULT_RERANKER_MODEL,
         sources=(
-            SourceConfig(name='docs', path_glob='docs/**/*.md', parser='auto', recursive=True),
-            SourceConfig(name='notes', path_glob='notes/**/*.txt', parser='auto', recursive=True),
-            SourceConfig(name='data', path_glob='data/**/*.jsonl', parser='auto', recursive=True),
+            SourceConfig(name='docs', path='docs', files=('*.md',), parser='auto'),
+            SourceConfig(name='notes', path='notes', files=('*.txt',), parser='auto'),
+            SourceConfig(name='data', path='data', files=('*.jsonl',), parser='auto'),
         ),
         live_reindex=LiveReindexConfig(),
         workspace_id=_WSID,
@@ -167,7 +167,7 @@ def test_a_filename_with_leading_spaces_keeps_its_identity_on_every_build_path(w
 
     source = workspace / ' guide.md'
     source.write_text('# Guide\n\nOriginal evidence.\n', encoding='utf-8')
-    cfg = replace(_config(workspace), sources=(SourceConfig(name='root', path_glob='*.md', parser='auto'),))
+    cfg = replace(_config(workspace), sources=(SourceConfig(name='root', path='.', files=('/*.md',), parser='auto'),))
     _build(cfg)
     first = _documents(cfg)
     assert set(first) == {' guide.md'}

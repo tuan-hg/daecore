@@ -44,8 +44,7 @@ patterns = ["docs/archive/", "!docs/archive/INDEX.md"]
 [[workspace."ws-alpha".sources]]
 name = "notes"
 path = "docs"
-recursive = true
-glob = "*.md"
+files = ["*.md"]
 
 [workspace."ws-beta"]
 """
@@ -171,14 +170,6 @@ def test_stanza_sources_use_shared_source_rules() -> None:
     with pytest.raises(ConfigError, match="must not be empty"):
         parse_authority_document(empty_path, source=None)
 
-    ambiguous_path = (
-        b'schema_version = 2\n'
-        b'[[workspace."ws-alpha".sources]]\n'
-        b'name = "docs"\npath = "docs"\npath_glob = "docs/*.md"\n'
-    )
-    with pytest.raises(ConfigError, match="not both"):
-        parse_authority_document(ambiguous_path, source=None)
-
     non_table = (
         b'schema_version = 2\n'
         b'workspace."ws-alpha".sources = ["docs"]\n'
@@ -202,11 +193,10 @@ def test_global_scalar_types_are_strict(body: str, field: str) -> None:
 
 
 @pytest.mark.parametrize('body', [
-    'live_globs = "docs/current.md"', 'live_globs = [false]',
-    'live_globs = [""]', 'live_globs = [" docs/current.md"]',
-    'live_globs = ["../outside.md"]', 'live_globs = ["/docs/current.md"]',
-    'live_globs = ["C:/docs/current.md"]', 'live_globs = ["!docs/current.md"]',
-    'sealed_globs = ["docs/old.md\\nextra"]', 'live_glob = ["docs/current.md"]',
+    'patterns = "docs/current.md"', 'patterns = [false]',
+    'patterns = [""]', 'patterns = [" docs/current.md"]',
+    'patterns = ["# a comment"]', 'patterns = ["!"]',
+    'patterns = ["docs/old.md\\nextra"]', 'pattern = ["docs/current.md"]',
 ])
 def test_archive_policy_rejects_invalid_or_ambiguous_patterns(body):
     payload = ('schema_version = 2\n[workspace."ws-alpha".archive]\n' + body).encode()
@@ -214,29 +204,21 @@ def test_archive_policy_rejects_invalid_or_ambiguous_patterns(body):
         parse_authority_document(payload, source=None)
 
 
-@pytest.mark.parametrize(('patterns', 'valid'), [
-    pytest.param(['docs/*.md'] * 128, True, id='maximum-pattern-count'),
-    pytest.param(['docs/*.md'] * 129, False, id='too-many-patterns'),
-    pytest.param(['x' * 1024], True, id='maximum-pattern-length'),
-    pytest.param(['x' * 1025], False, id='pattern-too-long'),
-])
-def test_archive_pattern_limits_accept_the_boundary_and_refuse_excess(patterns, valid):
-    payload = ('schema_version = 2\n[workspace."ws-alpha".archive]\nlive_globs = '
+def test_archive_patterns_accept_every_gitignore_line():
+    # Anchors, exceptions and lines that can match nothing are all .gitignore
+    # lines; archive patterns follow the same rules as every other list.
+    patterns = ['/docs/current.md', '!docs/current.md', '../outside.md', 'docs/**', 'x' * 1025]
+    payload = ('schema_version = 2\n[workspace."ws-alpha".archive]\npatterns = '
                + json.dumps(patterns)).encode()
-    if valid:
-        parsed = parse_authority_document(payload, source=None)
-        assert parsed.stanzas['ws-alpha'].archive.live_globs == tuple(patterns)
-    else:
-        with pytest.raises(AuthorityConfigError, match='archive.live_globs'):
-            parse_authority_document(payload, source=None)
+    parsed = parse_authority_document(payload, source=None)
+    assert parsed.stanzas['ws-alpha'].archive.patterns == tuple(patterns)
 
 
 @pytest.mark.parametrize(
     ('field', 'value'),
     [
         ('parser_options', '""'),
-        ('exclude_globs', '""'),
-        ('sealed_globs', '""'),
+        ('files', '""'),
     ],
 )
 def test_source_collection_fields_do_not_coerce_falsey_scalars(

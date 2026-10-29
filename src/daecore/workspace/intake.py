@@ -120,22 +120,13 @@ def _render_workspace_stanza(
     for source in sources:
         lines += ['', f'[[workspace."{workspace_id}".sources]]']
         lines.append(f'name = {_toml_value(source.name)}')
-        if source.path is not None:
-            lines.append(f'path = {_toml_value(source.path)}')
-        if source.path_glob is not None:
-            lines.append(f'path_glob = {_toml_value(source.path_glob)}')
-        if source.glob is not None:
-            lines.append(f'glob = {_toml_value(source.glob)}')
-        if source.recursive:
-            lines.append('recursive = true')
+        lines.append(f'path = {_toml_value(source.path)}')
+        if source.files:
+            lines.append(f'files = {_toml_value(list(source.files))}')
         if source.parser_options:
             lines.append(f'parser_options = {_toml_value(source.parser_options)}')
-        if source.exclude_globs:
-            lines.append(f'exclude_globs = {_toml_value(list(source.exclude_globs))}')
         if source.sealed:
             lines.append('sealed = true')
-        if source.sealed_globs:
-            lines.append(f'sealed_globs = {_toml_value(list(source.sealed_globs))}')
     return '\n'.join(lines) + '\n'
 
 

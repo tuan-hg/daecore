@@ -396,7 +396,7 @@ class _RefreshExecution:
             source_entries = configured_source_entries(self.config)
             term.step(
                 'warn', 'No chunks indexed',
-                detail='configured source paths and globs matched nothing',
+                detail='configured source paths and files matched nothing',
                 stream=sys.stderr,
             )
             term.panel(
@@ -404,8 +404,7 @@ class _RefreshExecution:
                 [
                     (
                         f'{entry.workspace_name}:{s.name}',
-                        f"path={s.path or s.path_glob or '?'} glob={s.glob!r} "
-                        f"recursive={s.recursive}",
+                        f"path={s.path}, files={list(s.files)!r}",
                     )
                     for entry in source_entries
                     for s in (entry.source,)

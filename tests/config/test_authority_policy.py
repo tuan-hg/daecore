@@ -40,8 +40,7 @@ patterns = ["!keep.log", "notes/"]
 [[workspace."ws-alpha".sources]]
 name = "docs"
 path = "docs"
-recursive = true
-glob = "*.md"
+files = ["*.md"]
 
 [workspace."ws-beta"]
 """
@@ -107,8 +106,7 @@ patterns = ["*.log", "build/"]
 [[workspace."ws-alpha".sources]]
 name = "docs"
 path = "docs"
-recursive = true
-glob = "*.md"
+files = ["*.md"]
 """
     )
     # Guard against the replace above accidentally producing the same doc.
@@ -154,7 +152,7 @@ def test_policy_hash_differs_per_workspace_and_flips_on_source_edit() -> None:
     assert workspace_policy_hash(doc, 'ws-alpha') != workspace_policy_hash(
         doc, 'ws-beta'
     )
-    edited = _doc(BASE.replace('glob = "*.md"', 'glob = "*.rst"'))
+    edited = _doc(BASE.replace('files = ["*.md"]', 'files = ["*.rst"]'))
     assert workspace_policy_hash(doc, 'ws-alpha') != workspace_policy_hash(
         edited, 'ws-alpha'
     )

@@ -73,9 +73,9 @@ def _make_config(repo: Path) -> Config:
         sources=(
             SourceConfig(
                 name="docs",
-                path_glob="docs/**/*.md",
+                path="docs",
+                files=("*.md",),
                 parser="auto",
-                recursive=True,
             ),
         ),
         live_reindex=LiveReindexConfig(),
@@ -542,9 +542,9 @@ class DeltaUpdateTests:
             sources=(
                 SourceConfig(
                     name="tables",
-                    path_glob="docs/**/*.csv",
+                    path="docs",
+                    files=("*.csv",),
                     parser="auto",
-                    recursive=True,
                 ),
             ),
         )

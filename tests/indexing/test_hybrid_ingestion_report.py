@@ -45,7 +45,7 @@ def _resolved_hybrid_config(tmp_path: Path):
     entry = _stanza_workspace(
         repo, "ws-hybrid",
         '[[workspace."ws-hybrid".sources]]\nname = "docs"\n'
-        'path_glob = "docs/guide.md"',
+        'path = "docs/guide.md"',
     )
     config = workspace_resolution.resolve_workspace_config(
         entry,
@@ -61,7 +61,7 @@ def test_declared_sources_cannot_hide_an_unqualified_discovery_model(tmp_path):
 
     repo = tmp_path / 'repo'
     repo.mkdir()
-    entry = _stanza_workspace(repo, 'ws-invalid', '[[workspace."ws-invalid".sources]]\nname = "docs"\npath_glob = "docs/*.md"')
+    entry = _stanza_workspace(repo, 'ws-invalid', '[[workspace."ws-invalid".sources]]\nname = "docs"\npath = "docs"\nfiles = ["/*.md"]')
     with pytest.raises(UnqualifiedAdmissionEmbedder, match='qualified models:'):
         workspace_resolution.resolve_workspace_config(entry, embedder_model='unqualified/model', persistent_admission_cache=False)
 
@@ -76,7 +76,7 @@ def test_declared_overlap_stays_single_sourced_with_discovery_remainder(tmp_path
     entry = _stanza_workspace(
         repo, "ws-hybrid",
         '[[workspace."ws-hybrid".sources]]\nname = "covered"\n'
-        'path_glob = "docs/covered.md"',
+        'path = "docs/covered.md"',
     )
     config = workspace_resolution.resolve_workspace_config(
         entry,
@@ -157,7 +157,7 @@ def test_long_declared_overlap_uses_logical_path_identity(tmp_path):
     entry = _stanza_workspace(
         repo, "ws-longhybrid",
         '[[workspace."ws-longhybrid".sources]]\nname = "long_guide"\n'
-        f'path_glob = "{relative.as_posix()}"',
+        f'path = "{relative.as_posix()}"',
     )
 
     config = workspace_resolution.resolve_workspace_config(

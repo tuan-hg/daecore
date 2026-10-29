@@ -14,6 +14,7 @@ from daecore.retrieval.build.rows import (
     stage_chunk_batch,
 )
 from daecore.retrieval.build.state import initialize_build_state, read_stage
+from daecore.retrieval.projection import archive_rules
 from daecore.storage.index import chunk_projection, connections
 from tests._helpers.build_contract import make_build_semantic_contract
 from tests._helpers.chunks import make_chunk, project_chunks
@@ -127,7 +128,7 @@ def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
     class _Projector:
         @staticmethod
         def project_source(chunks, _source, *, archive):
-            assert archive is config.archive
+            assert archive is archive_rules(config)
             projected.extend(dict(chunk) for chunk in chunks)
 
     monkeypatch.setattr(

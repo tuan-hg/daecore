@@ -61,7 +61,7 @@ def _workspace(tmp_path: Path, text: str) -> tuple[Config, Path]:
         memory_root=repo / '.daecore' / 'memory',
         embedder_model=model_policy.DEFAULT_EMBED_MODEL,
         reranker_model=model_policy.DEFAULT_RERANKER_MODEL,
-        sources=(SourceConfig(name='docs', path_glob='docs/**/*.md', parser='auto', recursive=True),),
+        sources=(SourceConfig(name='docs', path='docs', files=('*.md',), parser='auto'),),
         live_reindex=LiveReindexConfig(),
         discovery=DiscoveryConfig(cascade=False),
         workspace_id=_WORKSPACE,

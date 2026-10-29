@@ -42,7 +42,7 @@ def document_workspace(tmp_path):
     return Config(repo_root=root, config_path=None, index_path=root / 'index.db',
                   memory_root=root / '.daecore' / 'memory', workspace_id='ws-documents',
                   embedder_model=model_policy.DEFAULT_EMBED_MODEL, reranker_model=model_policy.DEFAULT_RERANKER_MODEL,
-                  sources=(SourceConfig(name='docs', path='docs', recursive=True, parser='auto'),),
+                  sources=(SourceConfig(name='docs', path='docs', files=('*',), parser='auto'),),
                   live_reindex=LiveReindexConfig())
 
 

@@ -32,7 +32,7 @@ def _config(tmp_path: Path, *, report=None, origin="declared") -> Config:
             SourceConfig(
                 name="docs",
                 path="docs",
-                glob="*.md",
+                files=("/*.md",),
                 parser="auto",
                 origin=origin,
                 origin_subtype=subtype,

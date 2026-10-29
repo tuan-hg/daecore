@@ -21,21 +21,16 @@ def derive_watch_specs(configs: Iterable[object]) -> list[tuple[Path, bool]]:
     """Map every config's sources into ``(abs_dir, recursive)`` watch targets.
 
     Each config is any object exposing ``repo_root`` and ``sources`` (each
-    source exposing ``path``, ``path_glob``, and ``recursive``). ``path`` and
-    ``path_glob`` are independent arms -- a source may contribute via both.
+    source exposing ``path``).
 
     Rules:
       - ``path`` at a file: watch its parent directory, non-recursive.
-      - ``path`` at a directory: watch it with the source's ``recursive`` flag.
-      - ``path_glob``: watch the literal prefix before the first wildcard
-        character (``*``, ``?``, or ``[``); when the glob begins with a wildcard
-        the literal prefix is empty and the repo root is watched. The target is
-        recursive iff the glob contains ``**`` or the source declares
-        ``recursive``.
+      - ``path`` at a directory: watch it recursively. Its ``files`` lines can
+        take a file at any depth, if only through a folder they match.
+      - an absent ``path`` contributes no target.
 
-    Duplicate directories are folded and recursive wins over non-recursive.
-    Existence is intentionally NOT checked: a still-absent ``path_glob`` base is
-    returned so the caller's own existence filter can drop it uniformly.
+    Duplicate directories are folded, recursive wins over non-recursive, and
+    a target inside a recursively watched directory is dropped.
     """
     specs: list[tuple[Path, bool]] = []
     for cfg in configs:
@@ -53,29 +48,23 @@ def derive_watch_specs(configs: Iterable[object]) -> list[tuple[Path, bool]]:
             # the one-file walker and admission cascade before projection.
             specs.append((Path(cfg.repo_root).resolve(), True))
         for source in cfg.sources:
-            if source.path:
-                p = (cfg.repo_root / source.path).resolve()
-                if file_probe.path_is_file(p):
-                    specs.append((p.parent, False))
-                elif file_probe.path_is_dir(p):
-                    specs.append((p, bool(source.recursive)))
-            if source.path_glob:
-                wild = next(
-                    (i for i, ch in enumerate(source.path_glob) if ch in "*?["),
-                    len(source.path_glob),
-                )
-                prefix = source.path_glob[:wild].rstrip("/")
-                base = (
-                    (cfg.repo_root / prefix).resolve()
-                    if prefix
-                    else cfg.repo_root.resolve()
-                )
-                recursive = "**" in source.path_glob or bool(source.recursive)
-                specs.append((base, recursive))
+            p = (cfg.repo_root / source.path).resolve()
+            if file_probe.path_is_file(p):
+                specs.append((p.parent, False))
+            elif file_probe.path_is_dir(p):
+                specs.append((p, True))
     by_dir: dict[Path, bool] = {}
     for directory, recursive in specs:
         by_dir[directory] = by_dir.get(directory, False) or recursive
-    return [(directory, recursive) for directory, recursive in by_dir.items()]
+    covering = [directory for directory, recursive in by_dir.items() if recursive]
+    return [
+        (directory, recursive)
+        for directory, recursive in by_dir.items()
+        if not any(
+            directory != parent and directory.is_relative_to(parent)
+            for parent in covering
+        )
+    ]
 
 
 __all__ = ["derive_watch_specs"]

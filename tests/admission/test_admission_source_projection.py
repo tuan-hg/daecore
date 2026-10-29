@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-import os
 from pathlib import Path
+
+import pytest
 
 from daecore.admission.cascade import AdmissionReport, FileVerdict, build_config_data
 
 
-def _report(*paths: str) -> AdmissionReport:
+def _report(root: Path, *paths: str) -> AdmissionReport:
     return AdmissionReport(
-        root=Path("."),
+        root=root,
         admitted=tuple(
             FileVerdict(path, "admit", "stage1", "test") for path in paths
         ),
@@ -17,34 +18,41 @@ def _report(*paths: str) -> AdmissionReport:
     )
 
 
-def test_source_identity_does_not_renumber_when_sibling_group_disappears():
-    both = build_config_data(_report("docs/guide.md", "docs/notes.txt"))
-    only_text = build_config_data(_report("docs/notes.txt"))
-    both_text = next(row for row in both["sources"] if row["glob"] == "*.txt")
+def test_source_identity_does_not_renumber_when_sibling_group_disappears(tmp_path):
+    both = build_config_data(_report(tmp_path, "docs/guide.md", "docs/notes.txt"))
+    only_text = build_config_data(_report(tmp_path, "docs/notes.txt"))
+    both_text = next(row for row in both["sources"] if row["files"] == ["/*.txt"])
 
     assert both_text["name"] == only_text["sources"][0]["name"]
 
 
-def test_source_projection_preserves_actual_suffix_case():
-    data = build_config_data(_report("docs/Guide.MD"))
+@pytest.mark.parametrize("ignore_case", [True, False])
+def test_every_admitted_suffix_case_lands_in_a_source_that_takes_it(tmp_path, ignore_case):
+    # Suffixes group under the workspace's case rule, the rule each source's
+    # `files` line matches with, so `.MD` and `.md` share a source exactly
+    # when matching ignores case.
+    from daecore.config import Config
+    from daecore.retrieval.build.discovery import paths_for_source
+    from daecore.retrieval.workspace_resolution import sources_from_admission_report
 
-    assert data["sources"][0]["glob"] == f"*{os.path.normcase('.MD')}"
-
-
-def test_source_projection_uses_platform_glob_case_for_excludes():
-    report = AdmissionReport(
-        root=Path("."),
-        admitted=(FileVerdict("docs/guide.md", "admit", "stage1", "test"),),
-        rejected=(FileVerdict("docs/DUMP.MD", "reject", "stage1", "test"),),
-        unsure=(),
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    flag = "true" if ignore_case else "false"
+    (tmp_path / ".git" / "config").write_text(f"[core]\n\tignorecase = {flag}\n", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    for name in ("Guide.MD", "notes.md"):
+        (tmp_path / "docs" / name).write_text("# Note\n", encoding="utf-8")
+    report = _report(tmp_path, "docs/Guide.MD", "docs/notes.md")
+    config = Config(
+        repo_root=tmp_path, config_path=None, index_path=tmp_path / "index.db",
+        embedder_model="test", reranker_model="test",
+        sources=sources_from_admission_report(report), admission_report=report,
     )
 
-    data = build_config_data(report)
-    source = data["sources"][0]
-    if os.path.normcase(".MD") == os.path.normcase(".md"):
-        assert source["exclude_globs"] == ["docs/DUMP.MD"]
-    else:
-        assert "exclude_globs" not in source
+    taken = {source.name: [path.name for path in paths_for_source(config, source)]
+             for source in config.sources}
+    assert sorted(name for names in taken.values() for name in names) == ["Guide.MD", "notes.md"]
+    assert len(taken) == (1 if ignore_case else 2)
 
 
 def test_declared_file_has_no_conflicting_discovery_reject(tmp_path, monkeypatch):
@@ -72,7 +80,7 @@ def test_declared_file_has_no_conflicting_discovery_reject(tmp_path, monkeypatch
         stanza_bodies={
             "ws-a": (
                 '[[workspace."ws-a".sources]]\n'
-                'name = "declared_dump"\npath = "."\nglob = "dump.md"'
+                'name = "declared_dump"\npath = "dump.md"'
             ),
         },
     )

@@ -145,7 +145,7 @@ def test_declared_recursive_limit_raises_instead_of_returning_partial_files(
     monkeypatch.setattr(filesystem_walk, 'MAX_TRAVERSAL_FILES', 1)
 
     with pytest.raises(TraversalIncompleteError) as raised:
-        list(expand_paths('.', None, '*.md', True, tmp_path))
+        list(expand_paths('.', ('*.md',), tmp_path))
 
     assert raised.value.report.complete is False
     assert raised.value.report.files_seen == 2
@@ -261,7 +261,7 @@ def test_long_source_snapshot_manifest_keeps_prefix_free_logical_paths(tmp_path)
     try:
         physical_source.parent.mkdir(parents=True)
         physical_source.write_text('# Knowledge', encoding='utf-8')
-        sources = tuple(expand_paths('docs', None, '*.md', True, tmp_path))
+        sources = tuple(expand_paths('docs', ('*.md',), tmp_path))
 
         store.freeze_source_plan(tmp_path, {'knowledge': sources})
         exported = store.export_to(tmp_path / 'exported')

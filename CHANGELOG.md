@@ -6,6 +6,22 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: declared sources select files with one `files` list
+  (2026-10-29).** A workspace source now names one file or folder in `path`,
+  and a folder lists the files it takes in `files`, read as `.gitignore` lines
+  placed in that folder: `files = ["*.md", "!drafts/**"]`. `glob`,
+  `path_glob`, `recursive` and `exclude_globs` are removed. A folder source
+  without `files` is refused, so a table still written the old way stops with
+  an error instead of taking different files.
+
+- **Changed: archive settings use one `patterns` list (2026-10-29).** The
+  workspace `archive` table replaces `sealed_globs` and `live_globs` with
+  `patterns`, read as `.gitignore` lines from the workspace root: a line
+  archives what it matches, and a `!` line keeps a file current over every
+  other archive rule, such as an `archive` folder name. A source's
+  `sealed_globs` is removed; `sealed = true` remains. Archive patterns follow
+  the repository's case setting instead of always matching case.
+
 - **Added: editing a `.gitignore` rescans its workspace (2026-10-29).** When
   automatic sync is on, a change to a `.gitignore` file or `.git/info/exclude`
   inside a workspace now queues a background rescan of that workspace, as a
@@ -65,7 +81,7 @@ Notable changes to Daecore are recorded here. The format follows
   structures they could misinterpret. The index carries one version for
   everything it saves; its source manifests, discovery inventories,
   ingestion reports and record texts no longer have versions of their own.
-  The index version rises to 31, so the next update rebuilds the index once,
+  The index version rises to 32, so the next update rebuilds the index once,
   and a pending transfer receive request from an earlier version is refused.
 
 - **Fixed: an update stops before switching when the new runtime cannot

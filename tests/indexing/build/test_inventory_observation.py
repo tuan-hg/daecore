@@ -13,8 +13,7 @@ from daecore.retrieval.delta import delta_update_for_file
 
 
 def _config(root):
-    source = SimpleNamespace(name='guide', path='guide.md', path_glob=None, glob=None,
-                             recursive=False, exclude_globs=(), parser='markdown')
+    source = SimpleNamespace(name='guide', path='guide.md', files=(), parser='markdown')
     return SimpleNamespace(workspace_id='ws', repo_root=root, sources=(source,))
 
 

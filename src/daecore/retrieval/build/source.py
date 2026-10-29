@@ -12,6 +12,7 @@ from daecore.config import Config
 from daecore.file_read import open_checked_regular
 from daecore.retrieval.build.discovery import paths_for_source
 from daecore.retrieval.corpus_date import GitState, parse_frontmatter, resolve_corpus_date
+from daecore.retrieval.projection import archive_rules
 from daecore.storage.index.schema import CORPUS_DATE_BASIS_KEY
 
 
@@ -101,7 +102,7 @@ def iter_workspace_chunk_windows(
                         raise ValueError("corpus projection requires a workspace id")
                     for chunk in chunks:
                         chunk["workspace_id"] = workspace_id
-                    projector.project_source(chunks, source, archive=config.archive)
+                    projector.project_source(chunks, source, archive=archive_rules(config))
                 if on_projected is not None:
                     on_projected(source, path, outcome, chunks)
                 yield from logical_windows(chunks, max_groups=max_groups)

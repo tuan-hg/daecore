@@ -60,23 +60,15 @@ from daecore.storage.index import chunk_projection, connections
 from tests._helpers.build_contract import make_build_semantic_contract
 
 
-def _source(name, *, path=None, glob=None, recursive=True, exclude_globs=()):
-    return SimpleNamespace(
-        name=name,
-        path=path,
-        path_glob=None,
-        glob=glob,
-        recursive=recursive,
-        exclude_globs=tuple(exclude_globs),
-        parser="markdown",
-    )
+def _source(name, *, path, files=()):
+    return SimpleNamespace(name=name, path=path, files=tuple(files), parser="markdown")
 
 
 def _config(workspace_id, repo_root):
     return SimpleNamespace(
         workspace_id=workspace_id,
         repo_root=Path(repo_root),
-        sources=(_source("docs", path="docs", glob="*.md"),),
+        sources=(_source("docs", path="docs", files=("*.md",)),),
         discovery_content_snapshot_store=None,
     )
 

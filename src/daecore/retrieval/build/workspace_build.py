@@ -457,6 +457,7 @@ def _project_workspace_corpus(
 
     from daecore.retrieval.projection import (
         CorpusProjector,
+        archive_rules,
         project_sources,
         read_previous_source_revisions,
     )
@@ -477,7 +478,7 @@ def _project_workspace_corpus(
         ),
         raw,
         pcfg.sources,
-        archive=pcfg.archive,
+        archive=archive_rules(pcfg),
     )
     from daecore.documents.identity import normalize_path
     from daecore.retrieval.document_projection import document_for_file

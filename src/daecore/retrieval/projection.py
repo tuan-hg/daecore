@@ -8,16 +8,17 @@ identity rules.
 
 from __future__ import annotations
 
-import fnmatch
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 
 from daecore.chunk_identity import (
     passage_content_hash,
     stable_qrel_target_id,
 )
-from daecore.config import ArchiveConfig
 from daecore.documents.identity import normalize_path
+from daecore.ignore_policy import IgnoreRules, PatternList, workspace_ignore_case
 from daecore.storage.index.schema import (
     CorpusRevisionIdentity,
     corpus_revision_identity,
@@ -26,7 +27,8 @@ from daecore.storage.index.schema import (
     stable_source_uid,
 )
 
-_DEFAULT_ARCHIVE = ArchiveConfig()
+# No archive patterns: only the automatic sealing rules apply.
+_NO_ARCHIVE_PATTERNS = IgnoreRules()
 
 
 class CorpusProjectionError(ValueError):
@@ -46,32 +48,42 @@ def detect_corpus_state(
     *,
     document_sealed: bool = False,
     source_sealed: bool = False,
-    sealed_globs: tuple[str, ...] = (),
-    archive: ArchiveConfig = _DEFAULT_ARCHIVE,
+    archive: IgnoreRules = _NO_ARCHIVE_PATTERNS,
 ) -> tuple[str, str | None]:
     """Apply operator policy before automatic document-sealing rules.
 
-    A keep-live exception wins over every sealing rule but never admits an
-    excluded file. Glob paths are workspace-relative and case-sensitive;
-    automatic archive folder names ignore case. An absent parser declaration
-    supplies no reason to hide a document.
+    The archive patterns read as .gitignore lines: a path they match, alone
+    or through a folder above it, is sealed, and a `!` line matching the path
+    itself keeps it live over every automatic rule. Neither admits an excluded
+    file. Automatic archive folder names ignore case. An absent parser
+    declaration supplies no reason to hide a document.
     """
 
     normalized = normalize_path(source_path)
-    if any(fnmatch.fnmatchcase(normalized, pattern.replace('\\', '/')) for pattern in archive.live_globs):
+    if archive.is_ignored(normalized):
+        return "sealed", "pattern"
+    if archive.decide(normalized, is_dir=False) is False:
         return "live", None
     if source_sealed:
         return "sealed", "source"
-    if any(
-        fnmatch.fnmatchcase(normalized, pattern.replace("\\", "/"))
-        for pattern in (*archive.sealed_globs, *sealed_globs)
-    ):
-        return "sealed", "source_glob"
     if any(part.lower() in ('archive', 'archived') for part in normalized.split("/")[:-1]):
         return "sealed", "path_segment"
     if document_sealed:
         return "sealed", "banner"
     return "live", None
+
+
+def archive_rules(config) -> IgnoreRules:
+    """A workspace's archive patterns, compiled under its case rule."""
+    patterns = tuple(config.archive.patterns)
+    if not patterns:
+        return _NO_ARCHIVE_PATTERNS
+    return _compiled_archive(patterns, workspace_ignore_case(Path(config.repo_root)))
+
+
+@lru_cache(maxsize=64)
+def _compiled_archive(patterns: tuple[str, ...], ignore_case: bool) -> IgnoreRules:
+    return IgnoreRules((PatternList('\n'.join(patterns), ignore_case=ignore_case),))
 
 
 def read_previous_source_revisions(conn) -> dict[str, PreviousSourceRevision]:
@@ -131,7 +143,9 @@ class CorpusProjector:
         self._updated_at = updated_at
         self._previous = dict(previous_revisions or {})
 
-    def project_source(self, chunks: list[dict], source, *, archive: ArchiveConfig = _DEFAULT_ARCHIVE) -> list[dict]:
+    def project_source(
+        self, chunks: list[dict], source, *, archive: IgnoreRules = _NO_ARCHIVE_PATTERNS,
+    ) -> list[dict]:
         """Stamp one complete source revision in parser emission order."""
 
         if not chunks:
@@ -183,7 +197,6 @@ class CorpusProjector:
                 for chunk in chunks
             ),
             source_sealed=bool(source.sealed),
-            sealed_globs=tuple(source.sealed_globs),
             archive=archive,
         )
         section_ordinals: dict[str, int] = {}
@@ -222,7 +235,7 @@ def project_sources(
     chunks: Iterable[dict],
     sources: Iterable[object],
     *,
-    archive: ArchiveConfig = _DEFAULT_ARCHIVE,
+    archive: IgnoreRules = _NO_ARCHIVE_PATTERNS,
 ) -> list[dict]:
     """Project a mixed chunk list by its resolved source and path."""
 

@@ -27,7 +27,12 @@ from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 
-from daecore.config.schema import ArchiveConfig, ConfigError, SourceConfig
+from daecore.config.schema import (
+    ArchiveConfig,
+    ConfigError,
+    SourceConfig,
+    pattern_problem,
+)
 from daecore.config.settings import Setting, settings_table_schema
 from daecore.config.source_parsing import PARSER_OPTION_KEYS, SOURCE_KEYS, parse_sources
 
@@ -170,21 +175,10 @@ def validate_ignore_pattern(
     source: Path | None,
 ) -> str:
     """Validate one canonical installation-authority ignore rule."""
-    clean = pattern.strip()
-    if not clean:
-        raise _fail(source, f'{where}.patterns must not contain empty patterns')
-    if clean != pattern or '\n' in clean or '\r' in clean:
-        raise _fail(
-            source,
-            f'{where}.patterns entries must be one trimmed pattern each',
-        )
-    if clean.startswith('#') or clean == '!':
-        raise _fail(
-            source,
-            f'{where}.patterns contains a non-rule; use TOML comments '
-            f'outside the array (got {pattern!r})',
-        )
-    return clean
+    problem = pattern_problem(pattern)
+    if problem:
+        raise _fail(source, f'{where}.patterns {problem}')
+    return pattern
 
 
 def _pattern_list(raw: object, *, where: str, source: Path | None) -> tuple[str, ...]:
@@ -297,7 +291,7 @@ def _parse_stanza(
             raise AuthorityConfigError(f'{_where(source)}: {where}.{exc}') from exc
 
     archive_table = table.get('archive', {})
-    _validate_table(archive_table, {'sealed_globs': list, 'live_globs': list},
+    _validate_table(archive_table, {'patterns': list},
                     where=f'{where}.archive', source=source, unknown=unknown)
     try:
         archive = ArchiveConfig(**{name: tuple(values) for name, values in archive_table.items()})
@@ -484,14 +478,10 @@ def _source_policy_payload(source: SourceConfig) -> dict:
     return {
         'name': source.name,
         'path': source.path,
-        'path_glob': source.path_glob,
-        'glob': source.glob,
-        'recursive': source.recursive,
+        'files': list(source.files),
         'parser': source.parser,
         'parser_options': source.parser_options,
-        'exclude_globs': list(source.exclude_globs),
         'sealed': source.sealed,
-        'sealed_globs': list(source.sealed_globs),
         'origin': source.origin,
         'origin_subtype': source.origin_subtype,
     }

@@ -80,8 +80,8 @@ def test_planned_file_count_matches_source_occurrences(tmp_path):
     for name in ('a.md', 'b.md', 'c.txt'):
         (tmp_path / name).write_text('content', encoding='utf-8')
     sources = (
-        SourceConfig(name="one", path_glob='*.md', parser="markdown"),
-        SourceConfig(name="two", path_glob='*.txt', parser="auto"),
+        SourceConfig(name="one", path=".", files=("/*.md",), parser="markdown"),
+        SourceConfig(name="two", path=".", files=("/*.txt",), parser="auto"),
     )
     config = SimpleNamespace(repo_root=tmp_path, sources=sources)
 

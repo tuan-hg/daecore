@@ -103,7 +103,7 @@ def _markdown_workspace(root, files):
     return Config(
         repo_root=root, config_path=None, index_path=root / 'index.db',
         embedder_model=DEFAULT_EMBED_MODEL, reranker_model=DEFAULT_RERANKER_MODEL,
-        sources=(SourceConfig(name='docs', path_glob='docs/**/*.md', parser='auto', recursive=True),),
+        sources=(SourceConfig(name='docs', path='docs', files=('*.md',), parser='auto'),),
         live_reindex=LiveReindexConfig(), workspace_id='budget-workspace',
     )
 

@@ -1085,7 +1085,7 @@ def test_refresh_skips_missing_root_and_publishes_healthy_workspace(
     (repo / "docs").mkdir(parents=True)
     (repo / "daecore.toml").write_text(
         'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\n',
+        'files = ["*.md"]\n',
         encoding="utf-8",
     )
     (repo / "docs" / "a.md").write_text(

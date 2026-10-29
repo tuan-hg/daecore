@@ -845,8 +845,7 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         'src/daecore/retrieval/prefix_selection.py:writer:schema=1': 2,
         'src/daecore/retrieval/prefix_selection.py:reader:schema=3': 1,
         'src/daecore/retrieval/prefix_selection.py:writer:schema=3': 1,
-        'src/daecore/server/application.py:writer:schema_version=1': 1,
-        'src/daecore/server/application.py:writer:schema_version=2': 1,
+        'src/daecore/server/application.py:writer:schema_version=2': 2,
         # The index statistics resource shows its index time as a local timestamp from schema 3.
         'src/daecore/server/application.py:writer:schema_version=3': 2,
     }),

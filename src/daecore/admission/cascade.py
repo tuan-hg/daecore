@@ -48,12 +48,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from daecore import exception_text
@@ -198,18 +197,15 @@ class AdmissionReport:
 #
 # Callers build the workspace's rules (`WorkspaceIgnore`: the repository's
 # ignore files, then the composed layers) and pass them in. An ignored file
-# routes through a Stage-1 `reject` verdict, so it flows into the synthetic
-# source's `exclude_globs` as an ESCAPED LITERAL PATH -- the only patterns
-# `expand_paths` ever sees, so ignore matching never reaches expand_paths; and
-# last-match-wins negation (which a flat any-match exclude list cannot express)
-# is resolved per-file before a verdict is assigned.
+# routes through a Stage-1 `reject` verdict, so it never joins the admitted
+# paths that decide a discovered source's members.
 #
 # This governs the DISCOVERY lane only -- declared sources are authoritative
-# allowlists (their authors own their own exclude_globs).
+# allowlists whose `files` lines are their own.
 
 # Keep ignore-policy ownership separate so the config-load hot path can read a
 # small file without importing this cascade, the prototype scorer, or numpy.
-from daecore.ignore_policy import WorkspaceIgnore  # noqa: E402
+from daecore.ignore_policy import WorkspaceIgnore, workspace_ignore_case  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Stage-1: pure-Python path / extension / data-dump sniff
@@ -1401,13 +1397,14 @@ def _source_name_for_group(rel_dir: str, extension: str) -> str:
 def build_config_data(report: AdmissionReport) -> dict:
     """Turn an AdmissionReport into a source-payload `data` dict.
 
-    One `[[sources]]` per admitted (directory, extension) pair: `path=<dir>`,
-    `glob='*.<ext>'` (non-recursive; the auto parser shape-detects per file),
-    plus `exclude_globs` describing known rejected and walker-excluded files.
-    These patterns describe a source group; they cannot prove membership when
-    a sibling arrives after admission or an alias crosses a pruned directory.
-    Discovery consumers therefore intersect expansion with the exact admitted
+    One `[[sources]]` per admitted (directory, suffix) pair: `path=<dir>` and
+    `files=['/*<suffix>']`, the directory's own files with that suffix (the
+    auto parser shape-detects per file). The line describes a source group,
+    not its members: a rejected sibling, or one that arrives after admission,
+    matches it too. Discovery consumers therefore keep only the exact admitted
     paths from the generation's receipt (`build.discovery.paths_for_source`).
+    Suffixes group under the workspace's case rule, the rule the line matches
+    with.
 
     A `.md` group keeps the established `decisions`/`rules`/`design` source name.
     Other groups use a
@@ -1418,49 +1415,24 @@ def build_config_data(report: AdmissionReport) -> dict:
     workspace with no knowledge docs contributes zero chunks (the build core
     tolerates an empty source list), never an autodetect crash.
     """
-    import glob as _glob
-
-    def _ext(rel_path: str) -> str:
-        # Match the host glob semantics: Windows groups `.MD` with `.md`, while
-        # POSIX keeps them distinct. Rejected files must use the same key as the
-        # source glob that can actually match them.
-        return os.path.normcase(Path(rel_path).suffix)
-
-    def _dir(rel_path: str) -> str:
-        return Path(rel_path).parent.as_posix()
-
-    # Group admitted files by (dir, ext); track rejected + walker-excluded by the
-    # same key so each source's exclude_globs cover only files its OWN glob hits.
-    admit_by: dict[tuple[str, str], list[str]] = {}
-    drop_by: dict[tuple[str, str], list[str]] = {}
-    for v in report.admitted:
-        admit_by.setdefault((_dir(v.rel_path), _ext(v.rel_path)), []).append(v.rel_path)
-    for v in report.rejected:
-        drop_by.setdefault((_dir(v.rel_path), _ext(v.rel_path)), []).append(v.rel_path)
-    for ex in report.walker_excluded:
-        drop_by.setdefault((_dir(ex.rel_path), _ext(ex.rel_path)), []).append(ex.rel_path)
+    fold = workspace_ignore_case(Path(report.root))
+    groups: set[tuple[str, str]] = set()
+    for verdict in report.admitted:
+        rel_path = PurePosixPath(verdict.rel_path)
+        suffix = rel_path.suffix.lower() if fold else rel_path.suffix
+        groups.add((rel_path.parent.as_posix(), suffix))
 
     sources: list[dict] = []
     used_names: set[str] = set()
-    for rel_dir, ext in sorted(admit_by):
-        name = _source_name_for_group(rel_dir, ext)
+    for rel_dir, suffix in sorted(groups):
+        name = _source_name_for_group(rel_dir, suffix)
         if name in used_names:
             raise ValueError(f"discovery source identity collision: {name}")
         used_names.add(name)
-
-        path = '.' if rel_dir in ('.', '') else rel_dir
-        glob_pat = f'*{ext}' if ext else '*'
-        # fnmatch-escape rejected/excluded paths so a literal '[' in a filename
-        # can't turn an exclude into a character-class pattern that mis-matches.
-        exclude_globs = sorted(_glob.escape(p) for p in drop_by.get((rel_dir, ext), []))
-        src: dict = {
+        sources.append({
             'name': name,
-            'path': path,
-            'glob': glob_pat,
-            'recursive': False,
-        }
-        if exclude_globs:
-            src['exclude_globs'] = exclude_globs
-        sources.append(src)
+            'path': '.' if rel_dir in ('.', '') else rel_dir,
+            'files': [f'/*{suffix}'],
+        })
 
     return {'sources': sources}

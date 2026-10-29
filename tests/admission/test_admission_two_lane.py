@@ -11,7 +11,7 @@ stanza's `[discovery] cascade` (default True).
     `cascade = false`.
   - Ignore-policy precedence: ignore governs the DISCOVERY lane only; a
     declared source is an authoritative allowlist that indexes through it,
-    with `exclude_globs` as the per-source carve-out.
+    with a `!` line in its `files` as the per-source carve-out.
   - Merge semantics: declared wins identity (no double-indexed files);
     cross-lane source-name collisions are resolved, not silently shadowed.
   - Repository-local `daecore.toml` / `.daecoreignore` files are inert.
@@ -81,11 +81,11 @@ def _entry(wsid: str, root: Path, name: str):
     )
 
 
-def _docs_source(wsid: str, extra: str = "") -> str:
+def _docs_source(wsid: str, *exceptions: str) -> str:
+    patterns = ', '.join(f'"{pattern}"' for pattern in ('/*.md', *exceptions))
     return (
         f'[[workspace."{wsid}".sources]]\n'
-        'name = "docs"\npath = "docs"\nglob = "*.md"'
-        + (f'\n{extra}' if extra else '')
+        f'name = "docs"\npath = "docs"\nfiles = [{patterns}]'
     )
 
 
@@ -337,8 +337,8 @@ def test_repo_local_config_files_are_inert(tmp_path, monkeypatch):
 def test_declared_source_indexes_through_ignore_policy(tmp_path, monkeypatch, cascade):
     # Ignore patterns govern the DISCOVERY lane only. A file both declared in
     # stanza sources and matched by ignore policy still indexes: removal from
-    # a declared source is expressed with exclude_globs (or by editing the
-    # source), never by ignore.
+    # a declared source is expressed with a `!` line in its `files` (or by
+    # editing the source), never by ignore.
     from daecore.retrieval import workspace_resolution
     from daecore.retrieval.build.discovery import collect_source_files
 
@@ -385,13 +385,13 @@ def test_global_ignore_layer_governs_discovery_lane(tmp_path, monkeypatch):
     )
 
 
-def test_exclude_globs_carve_out_declared_source_files(tmp_path, monkeypatch):
+def test_a_files_exception_carves_out_declared_source_files(tmp_path, monkeypatch):
     from daecore.retrieval import workspace_resolution
     from daecore.retrieval.build.discovery import collect_source_files
 
     repo = _stanza_workspace(
         monkeypatch, tmp_path,
-        sources=_docs_source("ws-a", 'exclude_globs = ["docs/scratch.md"]'),
+        sources=_docs_source("ws-a", "!/scratch.md"),
         cascade=False,
     )
     _write(repo, "docs/keep.md", _PROSE_A)
@@ -424,7 +424,7 @@ def test_empty_ignore_policy_does_not_touch_declared_sources(tmp_path, monkeypat
 # ---------------------------------------------------------------------------
 
 def test_cross_lane_source_name_collision_resolved(tmp_path, monkeypatch):
-    """A declared source named "docs" (path="docs", glob="*.md") and a
+    """A declared source named "docs" (path="docs", files=["/*.md"]) and a
     discovery-admitted `docs/notes.rst` (a DIFFERENT ext, so not covered by
     the declared glob) both synthesize to a source named "docs"
     (`_source_name_for_dir` returns the bare dir name) -- the merge must

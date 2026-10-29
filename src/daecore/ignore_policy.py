@@ -17,7 +17,8 @@ letters only.
 
 `WorkspaceIgnore` applies a workspace's repository ignore files first and its
 `daecore.toml` patterns on top, reading the files itself so git is never
-needed at run time.
+needed at run time. `workspace_ignore_case` gives the case rule every
+`daecore.toml` pattern list of a workspace follows.
 """
 from __future__ import annotations
 
@@ -28,6 +29,7 @@ import stat
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path
 
 _SLASH = ord('/')
@@ -293,6 +295,21 @@ class _CompiledLines:
     paths: dict[bytes, _Decision]
     folder_paths: dict[bytes, _Decision]
     wildcards: tuple[_Rule, ...]
+    # The path segments each line without `!` can match below the base, or
+    # None for a line that can match at any depth.
+    reaches: tuple[tuple[bytes, ...] | None, ...]
+
+
+def _reach(line: bytes, whole_path: bool, fold: bool) -> tuple[bytes, ...] | None:
+    """The segments a line matches, or None when it can match at any depth.
+
+    Only ``**`` crosses folders, so a line anchored by a ``/`` and free of it
+    matches exactly as many segments as it has. A set or an escape may hide a
+    ``/``, so a line holding one counts as reaching any depth.
+    """
+    if not whole_path or b'**' in line or b'[' in line or b'\\' in line:
+        return None
+    return tuple((line.lower() if fold else line).split(b'/'))
 
 
 def _compile(text: str, base: str, fold: bool) -> _CompiledLines:
@@ -301,6 +318,7 @@ def _compile(text: str, base: str, fold: bool) -> _CompiledLines:
     paths: dict[bytes, _Decision] = {}
     folder_paths: dict[bytes, _Decision] = {}
     wildcards: list[_Rule] = []
+    reaches: list[tuple[bytes, ...] | None] = []
     data = _encode(text)
     if data.startswith(_UTF8_BOM):
         data = data[len(_UTF8_BOM):]
@@ -321,6 +339,8 @@ def _compile(text: str, base: str, fold: bool) -> _CompiledLines:
             line = line[1:]
         if not line:
             continue
+        if excludes:
+            reaches.append(_reach(line, whole_path, fold))
         if not _WILDCARDS.intersection(line):
             if whole_path:
                 table = folder_paths if folders_only else paths
@@ -344,6 +364,7 @@ def _compile(text: str, base: str, fold: bool) -> _CompiledLines:
         prefix = (prefix.lower() if fold else prefix) + b'/'
     return _CompiledLines(
         prefix, names, folder_names, paths, folder_paths, tuple(wildcards),
+        tuple(reaches),
     )
 
 
@@ -391,6 +412,35 @@ class PatternList:
             if (is_dir or not rule.folders_only) and rule.matches(path, name, name_key):
                 return rule.excludes
         return best
+
+    def may_match_inside(self, folder: str) -> bool:
+        """Whether a line without `!` could match a path inside ``folder``.
+
+        ``folder`` is a path from the top of the tree, as ``base`` is. A yes
+        can be wrong but a no never is, so a walk may skip each folder ruled
+        out once it has checked whether a line matches the folder itself.
+        """
+        lines = self._lines
+        key = _encode(_normalized(folder))
+        if self.ignore_case:
+            key = key.lower()
+        if lines.prefix:
+            inside = key + b'/' if key else b''
+            if not inside.startswith(lines.prefix):
+                # Above the base every line may match inside it; beside it none.
+                return bool(lines.reaches) and lines.prefix.startswith(inside)
+            key = inside[len(lines.prefix):-1]
+        depth = key.split(b'/') if key else []
+        return any(
+            reach is None or (
+                len(reach) > len(depth)
+                and all(
+                    segment == name or _WILDCARDS.intersection(segment)
+                    for segment, name in zip(reach, depth, strict=False)
+                )
+            )
+            for reach in lines.reaches
+        )
 
 
 class _FolderChecks:
@@ -796,3 +846,15 @@ class WorkspaceIgnore(_FolderChecks):
             text, base=parent.repository_path(folder), ignore_case=parent.ignore_case,
         )
         return replace(parent, rules=IgnoreRules(parent.rules.lists + (own,)))
+
+
+@lru_cache(maxsize=256)
+def workspace_ignore_case(root: Path) -> bool:
+    """Whether the `daecore.toml` patterns of the workspace at ``root`` ignore case.
+
+    Every pattern list of a workspace follows the case rule its ignore rules
+    use: the repository's ``core.ignoreCase``, else the platform's default.
+    The answer is read once per process, so a changed setting applies after a
+    restart.
+    """
+    return WorkspaceIgnore(root)._folders[''].ignore_case

@@ -154,8 +154,7 @@ _PUBLISH_ONE_GENERATION = textwrap.dedent(
         '[[workspace."ws-drill".sources]]\\n'
         'name = "docs"\\n'
         'path = "docs"\\n'
-        'glob = "*.md"\\n'
-        'recursive = true\\n',
+        'files = ["*.md"]\\n',
         encoding='utf-8',
     )
     config = load_config()

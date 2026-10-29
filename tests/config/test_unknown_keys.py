@@ -63,10 +63,8 @@ CURRENT = {
     'workspace."ws-a"': ('sources', 'ignore', 'discovery', 'archive'),
     'workspace."ws-a".ignore': ('patterns',),
     'workspace."ws-a".discovery': ('cascade',),
-    'workspace."ws-a".archive': ('sealed_globs', 'live_globs'),
-    'workspace."ws-a".sources[0]': ('name', 'path', 'path_glob', 'glob', 'recursive',
-                                    'parser_options', 'exclude_globs', 'sealed',
-                                    'sealed_globs'),
+    'workspace."ws-a".archive': ('patterns',),
+    'workspace."ws-a".sources[0]': ('name', 'path', 'files', 'parser_options', 'sealed'),
     'workspace."ws-a".sources[0].parser_options': (
         'chunking', 'csv_rows_per_chunk', 'date_field', 'date_from_filename',
         'doc_title_from_first_h1', 'labels', 'lead_field', 'title_field', 'title_from_filename',
@@ -131,16 +129,12 @@ patterns = []
 [workspace."ws-a".discovery]
 cascade = true
 [workspace."ws-a".archive]
-sealed_globs = []
-live_globs = []
+patterns = []
 [[workspace."ws-a".sources]]
 name = "docs"
 path = "docs"
-glob = "*.md"
-recursive = true
-exclude_globs = []
+files = ["*.md"]
 sealed = false
-sealed_globs = []
 [workspace."ws-a".sources.parser_options]
 chunking = "paragraph"
 csv_rows_per_chunk = 10
@@ -153,7 +147,7 @@ title_field = "title"
 title_from_filename = true
 [[workspace."ws-a".sources]]
 name = "notes"
-path_glob = "notes/*.md"
+path = "notes/index.md"
 ''', source=None)
     assert sample.unknown_keys == ()
 

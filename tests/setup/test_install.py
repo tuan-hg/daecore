@@ -484,7 +484,7 @@ def _install_docs_stanza(workspace_id: str) -> str:
     return (
         f'[workspace."{workspace_id}".discovery]\ncascade = false\n\n'
         f'[[workspace."{workspace_id}".sources]]\n'
-        'name = "docs"\npath = "."\nglob = "*.md"\n'
+        'name = "docs"\npath = "."\nfiles = ["/*.md"]\n'
     )
 
 
@@ -502,7 +502,7 @@ class InstallPlanApprovalTests:
         source.write_text("# approved content\n", encoding="utf-8")
         config_path = tmp_path / "daecore.toml"
         config_text = (
-            '[[sources]]\nname = "docs"\npath = "."\nglob = "*.md"\n'
+            '[[sources]]\nname = "docs"\npath = "."\nfiles = ["/*.md"]\n'
             "\n[discovery]\ncascade = false\n"
         )
         config_path.write_text(config_text, encoding="utf-8")
@@ -562,7 +562,7 @@ class InstallPlanApprovalTests:
         source = workspace / "approved.md"
         source.write_text("# approved content\n", encoding="utf-8")
         (workspace / "daecore.toml").write_text(
-            '[[sources]]\nname = "docs"\npath = "."\nglob = "*.md"\n'
+            '[[sources]]\nname = "docs"\npath = "."\nfiles = ["/*.md"]\n'
             "\n[discovery]\ncascade = false\n",
             encoding="utf-8",
         )

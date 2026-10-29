@@ -429,85 +429,6 @@ class UnifiedTitlePrecedenceTests(unittest.TestCase):
         self.assertEqual(chunks[0]['title'], 'TOML Titled Doc')
 
 
-class ExpandPathsTests(unittest.TestCase):
-    def test_path_glob(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'a').mkdir()
-            (root / 'a' / 'one.md').write_text('a', encoding='utf-8')
-            (root / 'a' / 'two.md').write_text('a', encoding='utf-8')
-            (root / 'b.md').write_text('a', encoding='utf-8')
-            paths = list(parsers.expand_paths(None, 'a/*.md', None, False, root))
-        names = sorted(p.name for p in paths)
-        self.assertEqual(names, ['one.md', 'two.md'])
-
-    def test_recursive_glob(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'docs' / 'sub').mkdir(parents=True)
-            (root / 'docs' / 'top.md').write_text('a', encoding='utf-8')
-            (root / 'docs' / 'sub' / 'nested.md').write_text('a', encoding='utf-8')
-            paths = list(parsers.expand_paths('docs', None, '*.md', True, root))
-        names = sorted(p.name for p in paths)
-        self.assertEqual(names, ['nested.md', 'top.md'])
-
-    def test_exclude_globs_filters_out_matching_paths(self):
-        # Catch-all source under `docs/` with two excludes: a single
-        # already-covered file (logs/lessons.md) and a whole subtree
-        # (drafts/**). Surviving paths must be the rest.
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'docs' / 'logs').mkdir(parents=True)
-            (root / 'docs' / 'drafts').mkdir(parents=True)
-            (root / 'docs' / 'logs' / 'lessons.md').write_text('a', encoding='utf-8')
-            (root / 'docs' / 'logs' / 'errors.md').write_text('a', encoding='utf-8')
-            (root / 'docs' / 'drafts' / 'wip.md').write_text('a', encoding='utf-8')
-            (root / 'docs' / 'README.md').write_text('a', encoding='utf-8')
-            paths = list(parsers.expand_paths(
-                'docs', None, '*.md', True, root,
-                exclude_globs=('docs/logs/lessons.md', 'docs/drafts/*'),
-            ))
-            # On Windows, tempfile may return an 8.3 short-name path while
-            # `expand_paths` resolves to long form — use realpath on both
-            # sides to compare consistently.
-            root_real = os.path.realpath(str(root))
-            rel = sorted(
-                os.path.relpath(os.path.realpath(str(p)), root_real).replace(os.sep, '/')
-                for p in paths
-            )
-        self.assertEqual(rel, ['docs/README.md', 'docs/logs/errors.md'])
-
-    def test_exclude_globs_empty_is_no_op(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'a.md').write_text('a', encoding='utf-8')
-            (root / 'b.md').write_text('a', encoding='utf-8')
-            no_filter = list(parsers.expand_paths(
-                None, '*.md', None, False, root, exclude_globs=()),
-            )
-            none_filter = list(parsers.expand_paths(
-                None, '*.md', None, False, root, exclude_globs=None,
-            ))
-        self.assertEqual(len(no_filter), 2)
-        self.assertEqual(len(none_filter), 2)
-
-    def test_exclude_glob_single_star_preserves_legacy_subtree_exclusion(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'docs' / 'drafts' / 'deep').mkdir(parents=True)
-            shallow = root / 'docs' / 'drafts' / 'shallow.md'
-            deep = root / 'docs' / 'drafts' / 'deep' / 'nested.md'
-            shallow.write_text('a', encoding='utf-8')
-            deep.write_text('a', encoding='utf-8')
-
-            paths = list(parsers.expand_paths(
-                'docs', None, '*.md', True, root,
-                exclude_globs=('docs/drafts/*',),
-            ))
-
-        self.assertEqual(paths, [])
-
-
 class PathContainmentTests(unittest.TestCase):
     """Source paths can't escape `repo_root` or enter intrinsic trees.
 
@@ -524,7 +445,7 @@ class PathContainmentTests(unittest.TestCase):
             root = Path(tmp)
             (root / 'docs').mkdir()
             (root / 'docs' / 'a.md').write_text('hi', encoding='utf-8')
-            paths = list(parsers.expand_paths('docs', None, '*.md', False, root))
+            paths = list(parsers.expand_paths('docs', ('/*.md',), root))
         self.assertEqual([p.name for p in paths], ['a.md'])
 
     def test_outside_repo_rejected(self):
@@ -533,9 +454,7 @@ class PathContainmentTests(unittest.TestCase):
             outside_md = Path(outside) / 'a.md'
             outside_md.write_text('hi', encoding='utf-8')
             with self.assertRaises(ValueError) as ctx:
-                list(parsers.expand_paths(
-                    str(outside), None, '*.md', False, Path(repo),
-                ))
+                list(parsers.expand_paths(str(outside), ('/*.md',), Path(repo)))
         self.assertIn('outside', str(ctx.exception))
 
     def test_outside_repo_has_no_environment_override(self):
@@ -546,9 +465,7 @@ class PathContainmentTests(unittest.TestCase):
             os.environ['DAECORE_ALLOW_OUTSIDE_REPO'] = '1'
             try:
                 with self.assertRaises(ValueError):
-                    list(parsers.expand_paths(
-                        str(outside), None, '*.md', False, Path(repo),
-                    ))
+                    list(parsers.expand_paths(str(outside), ('/*.md',), Path(repo)))
             finally:
                 del os.environ['DAECORE_ALLOW_OUTSIDE_REPO']
 
@@ -561,7 +478,7 @@ class PathContainmentTests(unittest.TestCase):
             (root / '.daecore' / 'state.md').write_text('hi', encoding='utf-8')
             for anchor in ('.git', '.daecore'):
                 with self.assertRaises(ValueError) as ctx:
-                    list(parsers.expand_paths(anchor, None, '*.md', False, root))
+                    list(parsers.expand_paths(anchor, ('/*.md',), root))
                 self.assertIn('never indexable', str(ctx.exception))
 
     def test_files_resolving_into_intrinsic_trees_are_dropped(self):
@@ -571,9 +488,7 @@ class PathContainmentTests(unittest.TestCase):
             (root / 'docs' / 'a.md').write_text('hi', encoding='utf-8')
             (root / '.git' / 'docs').mkdir(parents=True)
             (root / '.git' / 'docs' / 'b.md').write_text('hi', encoding='utf-8')
-            paths = list(parsers.expand_paths(
-                '.', None, '**/*.md', True, root,
-            ))
+            paths = list(parsers.expand_paths('.', ('*.md',), root))
         self.assertEqual([p.name for p in paths], ['a.md'])
 
 

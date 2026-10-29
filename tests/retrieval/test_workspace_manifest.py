@@ -43,7 +43,7 @@ class ManifestTests:
         # proves the reader read the manifest, not the filesystem (no walk).
         index_path = persist_workspace_manifest(
             self._root,
-            'ws-1', (SourceConfig(name='notes', path='ghost_dir', glob='*.md', recursive=False),),
+            'ws-1', (SourceConfig(name='notes', path='ghost_dir', files=('/*.md',)),),
         )
         cfg = workspace_resolution._workspace_config_from_manifest('ws-1', self._root, index_path)
         assert cfg is not None

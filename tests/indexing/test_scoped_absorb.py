@@ -616,7 +616,7 @@ def _repoint_to_zero_match(root: Path) -> None:
     bodies.setdefault(wsid, "")
     bodies[wsid] = (
         f'[workspace."{wsid}".discovery]\ncascade = false\n'
-        + docs_source_stanza(wsid, glob="*.no-such-extension")
+        + docs_source_stanza(wsid, files=("*.no-such-extension",))
     )
     write_stanzas(bodies)
 
@@ -918,7 +918,7 @@ class TestPerSourceDataLossGuard:
             # ws-a declares the collapsing non-markdown source; discovery
             # (cascade default on) sweeps its docs/ markdown alongside.
             "ws-a": docs_source_stanza(
-                "ws-a", name="notes", path="notes", glob="**/*.rst",
+                "ws-a", name="notes", path="notes", files=("*.rst",),
             ),
         })
         cfg = _load_config(root_a, index_path)

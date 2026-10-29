@@ -172,8 +172,8 @@ def capture_current_inventory(
 
     ``configs`` mirrors ``source_revision_from_configs``: an iterable of resolved
     workspace configs, each exposing ``workspace_id``, ``repo_root``, and
-    ``sources`` (each source exposing ``name``, ``path``, ``path_glob``,
-    ``glob``, ``recursive``, ``exclude_globs``). Membership is re-derived with
+    ``sources`` (each source exposing ``name``, ``path`` and ``files``).
+    Membership is re-derived with
     the same ``expand_paths`` expansion the build froze, so the capture is
     byte-for-byte comparable to the sealed ``build_sources`` rows.
 

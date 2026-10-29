@@ -16,7 +16,8 @@ configuration input.
 
     [[sources]]                                 # one or more
     name = "decisions"                          # required ingestion/provenance identifier
-    path = "docs/decisions/*.md"                # required (or `path_glob`)
+    path = "docs/decisions"                     # required: one file, or a folder that lists `files`
+    files = ["*.md"]                            # .gitignore lines read from that folder
     [sources.parser_options]                    # passed verbatim to the shape extractor
     labels = ["TRAP", "PATTERN"]
 

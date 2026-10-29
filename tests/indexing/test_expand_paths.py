@@ -1,4 +1,4 @@
-"""Declared-source glob semantics over shared filesystem traversal."""
+"""Declared-source `files` semantics over shared filesystem traversal."""
 from __future__ import annotations
 
 import os
@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import pytest
 
 from daecore import filesystem_walk, parsers
 from daecore.filesystem_walk import (
@@ -37,7 +39,7 @@ class ExpandPathTraversalTests(unittest.TestCase):
                 "walk_files",
                 return_value=TraversalResult(files=(), report=report),
             ), self.assertRaisesRegex(ValueError, "outside"):
-                list(parsers.expand_paths("docs", None, None, True, repo))
+                list(parsers.expand_paths("docs", ("*",), repo))
 
     def test_declared_directory_alias_outside_repo_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -54,15 +56,9 @@ class ExpandPathTraversalTests(unittest.TestCase):
                 self.skipTest(f"directory symlinks are unavailable: {exc}")
 
             with self.assertRaisesRegex(ValueError, "outside"):
-                list(parsers.expand_paths(
-                    "docs",
-                    None,
-                    "*.md",
-                    True,
-                    repo,
-                ))
+                list(parsers.expand_paths("docs", ("*.md",), repo))
 
-    def test_path_glob_prunes_directories_that_cannot_match(self):
+    def test_anchored_files_lines_prune_folders_that_cannot_match(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             docs = root / "projects" / "app" / "docs"
@@ -79,17 +75,11 @@ class ExpandPathTraversalTests(unittest.TestCase):
                 return real_scandir(path)
 
             with mock.patch.object(filesystem_walk.os, "scandir", guarded_scandir):
-                paths = list(parsers.expand_paths(
-                    None,
-                    "projects/*/docs/*.md",
-                    None,
-                    False,
-                    root,
-                ))
+                paths = list(parsers.expand_paths(".", ("/projects/*/docs/*.md",), root))
 
         self.assertEqual([path.name for path in paths], ["guide.md"])
 
-    def test_path_glob_double_star_includes_anchor_and_descendants(self):
+    def test_a_double_star_line_matches_zero_or_more_folders(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "a" / "sub").mkdir(parents=True)
@@ -97,46 +87,25 @@ class ExpandPathTraversalTests(unittest.TestCase):
             (root / "a" / "sub" / "nested.md").write_text("a", encoding="utf-8")
             (root / "outside.md").write_text("a", encoding="utf-8")
 
-            paths = list(parsers.expand_paths(None, "a/**/*.md", None, False, root))
+            paths = list(parsers.expand_paths(".", ("/a/**/*.md",), root))
 
         self.assertEqual(sorted(path.name for path in paths), ["nested.md", "top.md"])
 
-    def test_recursive_glob_with_subpath_matches_at_any_depth(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "docs" / "nested" / "target").mkdir(parents=True)
-            (root / "docs" / "nested" / "target" / "note.md").write_text(
-                "a",
-                encoding="utf-8",
-            )
-
-            paths = list(parsers.expand_paths(
-                "docs",
-                None,
-                "target/*.md",
-                True,
-                root,
-            ))
-
-        self.assertEqual([path.name for path in paths], ["note.md"])
-
-    def test_nonrecursive_glob_preserves_explicit_subpath(self):
+    def test_a_line_with_a_slash_is_anchored_to_the_source_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "docs" / "sub").mkdir(parents=True)
+            (root / "docs" / "nested" / "sub").mkdir(parents=True)
             (root / "docs" / "sub" / "note.md").write_text("a", encoding="utf-8")
+            (root / "docs" / "nested" / "sub" / "deep.md").write_text("a", encoding="utf-8")
 
-            paths = list(parsers.expand_paths(
-                "docs",
-                None,
-                "sub/*.md",
-                False,
-                root,
-            ))
+            anchored = parsers.expand_paths("docs", ("sub/*.md",), root)
+            anywhere = parsers.expand_paths("docs", ("**/sub/*.md",), root)
 
-        self.assertEqual([path.name for path in paths], ["note.md"])
+        self.assertEqual([path.name for path in anchored], ["note.md"])
+        self.assertEqual(sorted(path.name for path in anywhere), ["deep.md", "note.md"])
 
-    def test_recursive_glob_reaches_long_windows_paths(self):
+    def test_files_lines_reach_long_windows_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             long_dir = root / "docs" / ("long-segment-" + "x" * 180)
@@ -150,16 +119,80 @@ class ExpandPathTraversalTests(unittest.TestCase):
                 reachable_path.parent.mkdir(parents=True)
                 reachable_path.write_text("knowledge", encoding="utf-8")
 
-                paths = list(parsers.expand_paths(
-                    "docs",
-                    None,
-                    "*.md",
-                    True,
-                    root,
-                ))
+                paths = list(parsers.expand_paths("docs", ("*.md",), root))
             finally:
                 if os.name == "nt":
                     shutil.rmtree(Path(f"\\\\?\\{root}"), ignore_errors=True)
 
         self.assertEqual([path.name for path in paths], ["knowledge.md"])
         self.assertNotIn("\\\\?\\", parsers.relpath(paths[0], root))
+
+
+def _write(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('# Note\n', encoding='utf-8')
+    return path
+
+
+def _taken(root: Path, path: str, *files: str) -> list[str]:
+    return [p.relative_to(root).as_posix() for p in parsers.expand_paths(path, files, root)]
+
+
+def test_a_folder_source_takes_what_its_files_lines_match(tmp_path):
+    for rel in ('a.md', 'b.txt', 'drafts/c.md', 'deep/d.md', 'deep/drafts/e.md'):
+        _write(tmp_path / 'docs' / rel)
+    # `drafts/**` holds a slash, so it is anchored to the source folder.
+    assert _taken(tmp_path, 'docs', '*.md', '!drafts/**') == [
+        'docs/a.md', 'docs/deep/d.md', 'docs/deep/drafts/e.md',
+    ]
+
+
+def test_a_matched_folder_takes_everything_inside_it(tmp_path):
+    for rel in ('notes/keep.md', 'notes/drafts/x.md', 'notes/y.md'):
+        _write(tmp_path / 'docs' / rel)
+    # As in git, a `!` line cannot drop a path inside a folder that is taken...
+    assert _taken(tmp_path, 'docs', 'notes/', '!notes/keep.md') == [
+        'docs/notes/drafts/x.md', 'docs/notes/keep.md', 'docs/notes/y.md',
+    ]
+    # ...so take the folder's contents and drop the exceptions.
+    assert _taken(tmp_path, 'docs', 'notes/*', '!notes/drafts/', '!notes/keep.md') == [
+        'docs/notes/y.md',
+    ]
+
+
+def test_a_folder_needs_files_and_a_file_takes_none(tmp_path):
+    note = _write(tmp_path / 'docs' / 'a.md')
+    with pytest.raises(ValueError, match='is a folder; list the files'):
+        parsers.expand_paths('docs', (), tmp_path)
+    with pytest.raises(ValueError, match='is a file'):
+        parsers.expand_paths('docs/a.md', ('*',), tmp_path)
+    assert parsers.expand_paths('docs/a.md', (), tmp_path) == [note]
+
+
+def test_an_anchored_source_never_enters_folders_it_cannot_reach(tmp_path, monkeypatch):
+    _write(tmp_path / 'docs' / 'top.md')
+    _write(tmp_path / 'docs' / 'sub' / 'deeper' / 'x.md')
+    _write(tmp_path / 'docs' / 'page.md' / 'inside.txt')
+    asked: dict[str, bool] = {}
+    walk = parsers.walk_files
+
+    def recording_walk(root, **options):
+        descend = options['should_descend']
+        options['should_descend'] = lambda folder: asked.setdefault(folder, descend(folder))
+        return walk(root, **options)
+
+    monkeypatch.setattr(parsers, 'walk_files', recording_walk)
+    # A folder the line matches is entered and taken whole, as in git.
+    assert _taken(tmp_path, 'docs', '/*.md') == ['docs/page.md/inside.txt', 'docs/top.md']
+    assert asked == {'page.md': True, 'sub': False}
+
+
+@pytest.mark.parametrize('ignore_case', [True, False])
+def test_files_lines_follow_the_workspace_case_rule(tmp_path, ignore_case):
+    root = tmp_path / ('folds' if ignore_case else 'keeps')
+    (root / '.git').mkdir(parents=True)
+    (root / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
+    flag = 'true' if ignore_case else 'false'
+    (root / '.git' / 'config').write_text(f'[core]\n\tignorecase = {flag}\n', encoding='utf-8')
+    _write(root / 'docs' / 'UPPER.MD')
+    assert _taken(root, 'docs', '*.md') == (['docs/UPPER.MD'] if ignore_case else [])

@@ -209,9 +209,10 @@ daecore sources -w WORKSPACE --path docs/example.md
 
 Replace the workspace with its displayed name or qualified name. Check whether
 the file exists, belongs to a declared or discovered source, passes ignore and
-admission rules, and has a supported format. A recursive source `glob` can match
-below its directory; `path_glob` starts at the workspace root. Sources resolving
-outside that root are refused. See [source matching](configuring.md#ignore-policy).
+admission rules, and has a supported format. A source's `files` lines read from
+its folder, and a line without a `/` matches at any depth below it. Sources
+resolving outside the workspace root are refused. See
+[source matching](configuring.md#ignore-policy).
 
 A successful file scan does not prove that its replacement index was published.
 Read publication and pending-work notices. Fix an invalid settings file before

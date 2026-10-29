@@ -92,10 +92,10 @@ def matching_source(
     """Find the first `[[sources]]` block matching `abs_path` (post-exclude).
 
     Returns `(source_config, normalized_source_path)` or None if no
-    source matches OR every match is excluded by `exclude_globs`.
+    source takes the file.
 
-    First-match semantics: when multiple sources' globs cover the same
-    file, the one declared first in its authority workspace stanza wins. Documented
+    First-match semantics: when multiple sources take the same file, the
+    one declared first in its authority workspace stanza wins. Documented
     in README; `daecore doctor` warns on overlap. A full refresh walks all
     sources and dedupes via chunk_id, preserving today's
     behavior on the periodic-rebuild path.
@@ -531,6 +531,7 @@ def _project_file(
 
     from daecore.retrieval.projection import (
         CorpusProjector,
+        archive_rules,
         read_previous_source_revisions,
     )
     from daecore.storage.index.schema import PROJECTION_VERSION
@@ -540,7 +541,7 @@ def _project_file(
         projection_version=PROJECTION_VERSION,
         updated_at=projection_time,
         previous_revisions=read_previous_source_revisions(conn),
-    ).project_source(canonical_chunks, source, archive=config.archive)
+    ).project_source(canonical_chunks, source, archive=archive_rules(config))
     if geometry is None:
         raise AssertionError("projected source has no passage geometry")
     projection = geometry.project(canonical_chunks)

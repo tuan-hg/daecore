@@ -26,14 +26,12 @@ def test_discovery_receipt_watches_entire_hybrid_workspace(tmp_path):
     docs.mkdir()
     config = SimpleNamespace(
         repo_root=tmp_path,
-        sources=(SimpleNamespace(path="docs", path_glob=None, recursive=False),),
+        sources=(SimpleNamespace(path="docs"),),
         admission_report=SimpleNamespace(),
     )
 
-    assert sorted(derive_watch_specs([config])) == sorted([
-        (tmp_path.resolve(), True),
-        (docs.resolve(), False),
-    ])
+    # The recursive workspace watch already covers the declared folder.
+    assert derive_watch_specs([config]) == [(tmp_path.resolve(), True)]
 
 
 def test_new_supported_file_uses_discovery_in_hybrid_workspace(

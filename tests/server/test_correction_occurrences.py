@@ -340,7 +340,7 @@ def test_source_link_crossing_canonical_sizing_still_blocks_undo(served, tmp_pat
                     memory_root=served_config.memory_root, workspace_id='ws-test',
                     embedder_model=served_config.embedder_model, reranker_model=served_config.reranker_model,
                     live_reindex=LiveReindexConfig(),
-                    sources=(SourceConfig(name='records', path_glob=path.name, parser='auto'),))
+                    sources=(SourceConfig(name='records', path=path.name, parser='auto'),))
     registry = Registry(workspaces=(WorkspaceEntry(workspace_id='ws-test', display_name='test', root_path=str(tmp_path)),))
 
     class Embedder:

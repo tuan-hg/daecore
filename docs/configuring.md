@@ -71,7 +71,9 @@ Without declared sources, Daecore discovers supported documents and checks
 whether their content is suitable for indexing. Declared sources explicitly
 select files and bypass discovery ignore rules, but still obey safety checks,
 including workspace containment, protected paths and symlink escape prevention.
-Use `exclude_globs` to exclude files from a declared source.
+A declared source names one file, or one folder and the files it takes: the
+folder's `files` list reads as a `.gitignore` placed in that folder would, so
+the last matching line decides and a `!` line drops a path again.
 
 With declared sources, `discovery.cascade = true` also checks the undeclared
 remainder of the workspace; this is the default. Set it to `false` to index only
@@ -85,9 +87,7 @@ cascade = false
 [[workspace."ws-example".sources]]
 name = "site_notes"
 path = "docs/notes"
-recursive = true
-glob = "*.md"
-exclude_globs = ["docs/notes/drafts/*"]
+files = ["*.md", "!drafts/**"]
 ```
 
 Automatic discovery covers Markdown, text markup (reStructuredText, AsciiDoc
@@ -106,26 +106,21 @@ path = "records/builds.jsonl"
 [[workspace."ws-example".sources]]
 name = "handbook"
 path = "handbook"
-glob = "*.html"
-recursive = true
+files = ["*.html", "*.htm"]
 ```
 
 HTML stays explicit because generated sites and coverage reports often contain
 large amounts of repeated content. Declared HTML retains text extraction, links
-and automatic refresh. Use `glob = "*.htm"` for that extension, or omit `glob`
-to include all supported formats in the selected directory.
+and automatic refresh. Use `files = ["*"]` to take every supported file in the
+folder and below it, or `files = ["/*"]` for the folder's own files only.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `name` | string | Stable source name matching `^[a-z][a-z0-9_]{0,31}$`; unique within the workspace. |
-| `path` | string | One file or directory relative to the workspace root; use this or `path_glob`. |
-| `path_glob` | string | A workspace-relative path pattern; use this or `path`. |
-| `glob` | string | File pattern within a directory source. |
-| `recursive` | boolean | Walk nested directories; defaults to `false`. |
-| `exclude_globs` | list of strings | Exclude matching workspace-relative paths from this source. |
+| `path` | string | One file or folder relative to the workspace root. |
+| `files` | list of strings | Required for a folder and refused for a file: the files the folder source takes, as `.gitignore` lines relative to that folder. |
 | `parser_options` | table | Options for the detected shape: `labels`, `chunking`, `lead_field`, `title_field`, `date_field`, `date_from_filename`, `doc_title_from_first_h1`, `title_from_filename` and `csv_rows_per_chunk`. |
-| `sealed` | boolean | Treat the whole source as archived material. |
-| `sealed_globs` | list of strings | Treat matching files in the source as archived material. |
+| `sealed` | boolean | Treat every file the source takes as archived material. |
 
 The parser is selected automatically; there is no `parser` setting. Paths must
 stay within the workspace. Avoid overlapping source declarations: incremental
@@ -215,37 +210,45 @@ These rules affect discovery and the undeclared remainder, not declared
 sources.
 
 If a file is reachable through both routes, exclude it from discovery and from
-every declared source that includes it. `exclude_globs` alone does not prevent
-discovery from admitting the same file.
+every declared source that includes it. A `!` line in a source's `files` alone
+does not prevent discovery from admitting the same file.
 
-Declared-source `path_glob` is anchored at the workspace root. A source's `glob`
-is relative to its declared directory; with `recursive = true`, it can match at
-any depth beneath that directory. In both, `*` stays within one segment and `**`
-crosses segments. Matching is case-insensitive on Windows and case-sensitive
-elsewhere.
-Source `exclude_globs` instead matches the whole relative path, so
-`*` can cross `/`. Archive patterns below also match the whole relative path,
-but are always case-sensitive.
+A source's `files` lines follow these same rules, read from the source's
+folder: a line with a `/` at its start or in its middle is anchored to that
+folder, `*` stays within one name, `**` crosses folders, and a matched folder
+takes everything inside it. So a `!` line cannot drop a file inside a folder
+another line takes; take the folder's contents instead, as in
+`["notes/*", "!notes/drafts/"]`. A `!` line naming a folder does not drop the
+files a broader line still matches: `"!drafts/**"` drops everything below the
+`drafts` folder. Letter case follows the rule above, and the archive patterns
+below work the same way from the workspace root.
 
 ## Archived documents
 
 Archived documents remain indexed but are excluded from ordinary recall.
 Folder components named `archive` or `archived`, ignoring case, mark files
 as archived. Names such as `history`, `old` or `archives` do not do so by
-themselves. A source's `sealed` and `sealed_globs` settings can mark other files.
-
-Workspace rules apply to both declared and discovered documents:
+themselves. A source's `sealed = true` marks every file it takes, and the
+workspace's archive patterns can mark others, declared or discovered:
 
 ```toml
 [workspace."ws-example".archive]
-sealed_globs = ["docs/history/**"]
-live_globs = ["docs/archive/README.md"]
+patterns = [
+    "docs/history/",
+    "docs/old/*",
+    "!docs/old/INDEX.md",
+    "!docs/archive/README.md",
+]
 ```
 
-`live_globs` wins over the other archive rules, including `sealed = true`.
-It does not admit ignored, excluded or unsupported files. These patterns match
-the whole workspace-relative path: `*` can cross directories. Negation,
-absolute paths and parent traversal are rejected. Omitted lists are empty.
+The patterns read as `.gitignore` lines relative to the workspace. A path they
+match, alone or through a folder they match, is archived. A `!` line matching a
+file itself keeps it current over every other archive rule, including archive
+folder names, status metadata and `sealed = true`, so the last line above keeps
+that README current. As in git, a `!` line cannot bring a file back from a
+folder another line archives: archive the folder's contents, as `docs/old/*`
+does, to make an exception inside it. The patterns never admit ignored,
+excluded or unsupported files.
 
 Opening YAML or TOML metadata, or a leading metadata header, can also mark a
 text document with a `status` value of `archived`, `sealed`, `superseded`, `retired`,

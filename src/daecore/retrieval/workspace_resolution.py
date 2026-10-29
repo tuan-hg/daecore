@@ -218,8 +218,8 @@ def autodetect_workspace_config(
     Runs `admission.classify_workspace` -- deterministic rules, the selective
     sparse student, and the semantic prototype fallback -- over discovered files,
     then synthesizes a `[[sources]]` set directly from the admitted file set
-    (one source per admitted directory+extension, `exclude_globs` pinning the
-    resolved set to exactly the admit set). Admission is a knowledge-vs-junk
+    (one source per admitted directory and suffix, whose members are exactly
+    the admitted files). Admission is a knowledge-vs-junk
     gate, not parser-shape inference, and emits no repository file.
 
     `embed_for_admission` gates the Stage-3 prototype teacher (the model cost). It is
@@ -320,21 +320,13 @@ def sources_to_manifest_data(sources) -> dict:
     for s in sources:
         d: dict = {
             'name': s.name,
-            'recursive': bool(s.recursive),
+            'path': s.path,
             'sealed': bool(s.sealed),
             'origin': s.origin,
             'origin_subtype': s.origin_subtype,
         }
-        if s.path is not None:
-            d['path'] = s.path
-        if s.path_glob is not None:
-            d['path_glob'] = s.path_glob
-        if s.glob is not None:
-            d['glob'] = s.glob
-        if s.exclude_globs:
-            d['exclude_globs'] = list(s.exclude_globs)
-        if s.sealed_globs:
-            d['sealed_globs'] = list(s.sealed_globs)
+        if s.files:
+            d['files'] = list(s.files)
         if s.parser_options:
             d['parser_options'] = dict(s.parser_options)
         out.append(d)
@@ -636,8 +628,8 @@ def configured_source_entries(
 
 # Source-wins precedence (LOCKED): a declared `[[sources]]` entry is an
 # authoritative allowlist. It bypasses discovery ignore policy entirely —
-# ignore patterns govern only the discovery lane — and `exclude_globs`
-# provides the per-source carve-outs. This replaced the earlier
+# ignore patterns govern only the discovery lane — and its `files` lines
+# choose what it takes. This replaced the earlier
 # ignore-wins suppression: that guard pinned "operator repo-file ignore
 # outranks repo-shipped toml sources", a trust split that dissolved when
 # sources and ignore patterns moved into the same operator-owned
@@ -722,7 +714,7 @@ def _merge_discovery_lane(
     Ignore-policy precedence (LOCKED): ignore patterns govern the DISCOVERY
     lane only (Stage-1, `admission.stage1_classify`, plus walk-time pruning).
     Declared sources are authoritative allowlists — ignore never suppresses
-    them; `exclude_globs` carries per-source carve-outs. The policy itself is
+    them; each source's `files` lines choose what it takes. The policy itself is
     the composed authority layers carried on `cfg` (`ignore_patterns` /
     `policy_hash`); the repository holds no policy file to read.
 
@@ -964,8 +956,8 @@ def resolve_workspace_config(
         # a live edit to a file the build confidently EXCLUDED gets
         # delta-indexed until the next full rebuild re-excludes it. When the
         # build wrote a pinned manifest for this cascade workspace, reuse
-        # that build-time source set (declared + discovered, exact
-        # exclude_globs) instead — the SAME build-pinned contract the
+        # that build-time source set (declared and discovered) instead — the
+        # SAME build-pinned contract the
         # source-less path already gets via `_discovery_only_config`. The
         # stanza's own Config-level fields are preserved; the manifest
         # supplies the build-pinned sources and their admission evidence.

@@ -9,6 +9,7 @@ from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery
 from daecore.retrieval.workspace_resolution import configured_source_entries
 from daecore.storage.index import chunk_projection, connections, metadata
+from daecore.storage.index.schema import SCHEMA_VERSION
 from daecore.workspace.registry import Registry, WorkspaceEntry
 from tests.retrieval._workspace_manifest_support import (
     persist_workspace_manifest,
@@ -17,25 +18,16 @@ from tests.retrieval._workspace_manifest_support import (
 
 def test_serialize_rebuild_round_trips_every_source_field(tmp_path):
     sources = (
-        SourceConfig(name="decisions", path="docs/decisions", glob="*.md", recursive=False),
-        SourceConfig(
-            name="rules",
-            path="docs",
-            glob="*.md",
-            recursive=False,
-            exclude_globs=("docs/decisions/x.md",),
-        ),
+        SourceConfig(name="decisions", path="docs/decisions", files=("/*.md",)),
+        SourceConfig(name="rules", path="docs", files=("*.md", "!decisions/x.md")),
         SourceConfig(
             name="maximal",
             path="docs/x",
-            glob="*.md",
-            recursive=True,
+            files=("*.md", "!a/b.md", "c/\\[x].md"),
             parser_options={"k": "v", "n": 2},
-            exclude_globs=("a/b.md", "c/[x].md"),
             sealed=True,
-            sealed_globs=("docs/x/old/*.md",),
         ),
-        SourceConfig(name="globonly", path_glob="docs/**/*.md", recursive=False),
+        SourceConfig(name="single", path="docs/guide.md"),
     )
     data = workspace_resolution.sources_to_manifest_data(sources)
 
@@ -48,24 +40,30 @@ def test_serialize_rebuild_round_trips_every_source_field(tmp_path):
     assert rebuilt.sources == sources
 
 
-def test_a_manifest_from_an_earlier_release_still_loads(tmp_path):
-    # Published generations keep the source fields their release wrote,
-    # including ones a later release dropped; serving must not lose them.
-    sources = (SourceConfig(name="notes", path="docs", glob="*.md"),)
-    data = workspace_resolution.sources_to_manifest_data(sources)
-    for source in data["sources"]:
-        source.update(purpose="answers X", examples=["how?"], embedding_eligible=True)
+def test_a_manifest_another_index_version_wrote_is_not_used(tmp_path):
+    # The index version covers source manifests: the boot path refuses one
+    # that another layout version wrote and falls back to the authority.
+    sources = (SourceConfig(name="notes", path="docs", files=("/*.md",)),)
+    current = persist_workspace_manifest(tmp_path / "current", "ws-current", sources)
+    earlier = persist_workspace_manifest(tmp_path / "earlier", "ws-earlier", sources)
+    conn = connections.open_db(str(earlier))
+    try:
+        metadata.set_meta(conn, "schema_version", str(SCHEMA_VERSION - 1))
+        conn.commit()
+    finally:
+        conn.close()
 
-    rebuilt = config_from_source_payload(data, repo_root=tmp_path, trusted_provenance=True)
-
-    assert rebuilt.sources == sources
+    assert workspace_resolution._workspace_config_from_manifest(
+        "ws-current", tmp_path / "current", current) is not None
+    assert workspace_resolution._workspace_config_from_manifest(
+        "ws-earlier", tmp_path / "earlier", earlier) is None
 
 
 def test_manifest_hash_tamper_falls_back(tmp_path):
     index_path = persist_workspace_manifest(
         tmp_path,
         "ws-tamper",
-        (SourceConfig(name="notes", path="docs", glob="*.md"),),
+        (SourceConfig(name="notes", path="docs", files=("/*.md",)),),
     )
     conn = connections.open_db(str(index_path))
     try:
@@ -125,7 +123,7 @@ def test_manifest_reuse_requires_the_current_policy_hash(tmp_path, monkeypatch):
     index_path = persist_workspace_manifest(
         repo,
         "ws-policy",
-        (SourceConfig(name="docs", path="docs", glob="*.md"),),
+        (SourceConfig(name="docs", path="docs", files=("/*.md",)),),
     )
     entry = WorkspaceEntry(
         workspace_id="ws-policy",
@@ -168,7 +166,7 @@ def test_publication_pins_declared_sources_without_a_discovery_receipt(tmp_path)
         source = SourceConfig(
             name="declared",
             path="docs",
-            glob="*.md",
+            files=("/*.md",),
         )
         workspace_resolution.persist_workspace_source_metadata(
             conn,
@@ -199,7 +197,7 @@ def test_configured_sources_use_the_published_manifest_without_reading_authority
             SourceConfig(
                 name="published",
                 path="docs",
-                glob="*.md",
+                files=("/*.md",),
             ),
         ),
     )
@@ -283,7 +281,7 @@ def _pinned_workspace(tmp_path, monkeypatch, *, pinned_under_current_policy):
     )
     register_workspace(entry)
     write_authority(home, workspace_ids=("ws-pinned",), stanza_bodies={
-        'ws-pinned': '[workspace."ws-pinned".archive]\nlive_globs = ["docs/archived/guide.md"]\n',
+        'ws-pinned': '[workspace."ws-pinned".archive]\npatterns = ["!docs/archived/guide.md"]\n',
     })
     policy_hash = resolve_workspace_policy(
         _cached_authority_document(), "ws-pinned",
@@ -291,7 +289,7 @@ def _pinned_workspace(tmp_path, monkeypatch, *, pinned_under_current_policy):
     index_path = persist_workspace_manifest(
         repo,
         "ws-pinned",
-        (SourceConfig(name="docs", path="docs", glob="*.md"),),
+        (SourceConfig(name="docs", path="docs", files=("/*.md",)),),
         ignore_sha256=policy_hash if pinned_under_current_policy else "stale",
     )
     return entry, index_path
@@ -313,7 +311,7 @@ def test_manifest_only_resolution_returns_the_build_pinned_source_set(
 
     assert config is not None
     assert [source.path for source in config.sources] == ["docs"]
-    assert config.archive.live_globs == ('docs/archived/guide.md',)
+    assert config.archive.patterns == ('!docs/archived/guide.md',)
 
 
 def test_manifest_only_resolution_refuses_to_walk_on_a_manifest_miss(

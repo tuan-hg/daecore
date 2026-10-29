@@ -434,9 +434,7 @@ def paths_for_source(config: Config, source) -> Iterable[Path]:
     """Expand a declared source or the exact admitted members of discovery."""
     from daecore.filesystem_walk import logical_relative_path
 
-    paths = expand_paths(getattr(source, 'path', None), getattr(source, 'path_glob', None),
-                         getattr(source, 'glob', None), bool(getattr(source, 'recursive', False)),
-                         config.repo_root, exclude_globs=getattr(source, 'exclude_globs', ()))
+    paths = expand_paths(source.path, source.files, config.repo_root)
     if getattr(source, 'origin', 'declared') != 'discovered':
         return paths
     report = getattr(config, 'admission_report', None)
@@ -564,15 +562,15 @@ def _read_source_counts(conn) -> dict[str, dict[str, int]]:
 
 
 def _sources_matching_zero_files(cfg: Config) -> set[str]:
-    """Names of `cfg.sources` whose path/glob currently resolves to NO files.
+    """Names of `cfg.sources` whose path and files currently resolve to NO files.
 
-    A moved directory, a typo'd glob, or a renamed file extension makes
+    A moved directory, a typo'd pattern, or a renamed file extension makes
     `expand_paths` return empty WITHOUT raising — the exact silent collapse a
     declared `[[sources]]` entry suffers when its content uses a suffix the
     discovery lane cannot re-admit (`.txt`, logs, code, YAML; discovery sweeps
     only `CONVENTION_DOCUMENT_SUFFIXES`). Surfaced so the
     per-source data-loss guard can refuse to delete a previously-indexed
-    source's rows when its glob has silently gone empty.
+    source's rows when its selection has silently gone empty.
 
     A resolution ERROR (not an empty match) is treated as NON-zero: the real
     chunk-collection pass surfaces it, and the guard must not false-trip on a
@@ -616,7 +614,7 @@ def _guard_declared_source_data_loss(
 
     THE GAP THIS CLOSES: under two-lane hybrid discovery, a declared source
     over content discovery does not sweep (`docs/**/*.txt`, code, YAML) can silently
-    collapse to zero matches (dir rename / glob typo) while a stray README
+    collapse to zero matches (dir rename / pattern typo) while a stray README
     keeps the discovery lane — and therefore the WHOLE workspace — non-empty.
     The whole-index empty guard keys off total-zero, so it never fires; the
     rebuild's delete-before-reinsert then wipes every row that source
@@ -680,6 +678,6 @@ def _guard_declared_source_data_loss(
         f"but previously contributed indexed rows: {names}. Refusing to "
         f"silently drop that content — the discovery lane cannot re-admit "
         f"non-markdown suffixes, so the whole-index empty guard does not catch "
-        f"this. Check the source path/glob for a moved directory or a typo. "
+        f"this. Check the source path and files for a moved directory or a typo. "
         f"Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force the drop."
     )

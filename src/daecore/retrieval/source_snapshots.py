@@ -41,8 +41,7 @@ def export_workspace_snapshot(config, root: Path, *, entry) -> dict:
         'workspace_id': entry.workspace_id, 'root_path': entry.root_path,
         'policy_hash': config.policy_hash,
         'index_options': {'discovery': asdict(config.discovery),
-                          'archive': {'sealed_globs': list(config.archive.sealed_globs),
-                                      'live_globs': list(config.archive.live_globs)}},
+                          'archive': {'patterns': list(config.archive.patterns)}},
         'sources': sources_to_manifest_data(config.sources),
         'discovery_inventory': inventory_to_payload(config.discovery_inventory),
         'admission_report': report_to_payload(config.admission_report),
@@ -56,11 +55,10 @@ def _index_options(payload):
     discovery, archive = payload['discovery'], payload['archive']
     if (not isinstance(discovery, dict) or set(discovery) != {'cascade', 'cascade_explicit'}
             or any(type(value) is not bool for value in discovery.values())
-            or not isinstance(archive, dict) or set(archive) != {'sealed_globs', 'live_globs'}
-            or any(not isinstance(value, list) or any(not isinstance(pattern, str) for pattern in value)
-                   for value in archive.values())):
+            or not isinstance(archive, dict) or set(archive) != {'patterns'}
+            or not isinstance(archive['patterns'], list)):
         raise ValueError('captured source options are invalid')
-    return DiscoveryConfig(**discovery), ArchiveConfig(**{key: tuple(value) for key, value in archive.items()})
+    return DiscoveryConfig(**discovery), ArchiveConfig(patterns=tuple(archive['patterns']))
 
 
 def load_workspace_snapshot(item, *, root: Path, registry, authority_doc, embedder_model):

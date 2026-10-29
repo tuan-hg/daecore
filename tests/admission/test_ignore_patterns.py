@@ -183,3 +183,34 @@ def test_a_symlinked_gitignore_has_no_digest_but_a_linked_excludes_file_does(tmp
         pytest.skip(f'symbolic links unavailable: {exc}')
     assert ignore_file_digest(link, in_tree=True) is None
     assert ignore_file_digest(link, in_tree=False) == ignore_file_digest(target, in_tree=False)
+
+
+def test_a_walk_can_skip_the_folders_no_line_reaches() -> None:
+    def reaches(folder: str, *patterns: str) -> bool:
+        return PatternList('\n'.join(patterns)).may_match_inside(folder)
+
+    # A line without a slash matches a name at any depth.
+    assert reaches('a/b', '*.md')
+    # An anchored line reaches only as deep as its segments, along its prefix.
+    assert reaches('', '/*.md') and not reaches('sub', '/*.md')
+    assert reaches('docs', 'docs/logs/*.md') and reaches('docs/logs', 'docs/logs/*.md')
+    assert not reaches('src', 'docs/logs/*.md')
+    assert not reaches('docs/logs/old', 'docs/logs/*.md')
+    # `**`, and a set or escape that might hide a slash, reach any depth.
+    assert reaches('docs/a/b', 'docs/**') and reaches('x/y', '/[ab]/c.md')
+    # A `!` line only drops paths, so it never makes a folder worth entering.
+    assert not reaches('', '!/notes/*.md')
+    # A base confines the lines: a folder above it may hold matches, one beside it none.
+    based = PatternList('*.md', base='docs')
+    assert based.may_match_inside('') and based.may_match_inside('docs/x')
+    assert not based.may_match_inside('src')
+    # Literal segments compare under the list's case rule.
+    assert PatternList('/Docs/*.md', ignore_case=True).may_match_inside('docs')
+    assert not PatternList('/Docs/*.md').may_match_inside('docs')
+
+
+def test_every_pattern_list_of_a_workspace_follows_its_case_rule(tmp_path) -> None:
+    from daecore.ignore_policy import workspace_ignore_case
+
+    assert workspace_ignore_case(_repository(tmp_path / 'folds', ignore_case=True)) is True
+    assert workspace_ignore_case(_repository(tmp_path / 'keeps', ignore_case=False)) is False

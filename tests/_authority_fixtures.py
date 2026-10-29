@@ -48,8 +48,7 @@ def docs_source_stanza(
     *,
     name: str = 'docs',
     path: str = 'docs',
-    glob: str = '*.md',
-    recursive: bool = True,
+    files: tuple[str, ...] = ('*.md',),
     extra: str = '',
 ) -> str:
     """One declared ``[[workspace."<id>".sources]]`` block (the common shape)."""
@@ -57,9 +56,9 @@ def docs_source_stanza(
         f'[[workspace."{wsid}".sources]]',
         f'name = "{name}"',
         f'path = "{path}"',
-        f'glob = "{glob}"',
-        f'recursive = {str(recursive).lower()}',
     ]
+    if files:
+        lines.append('files = [' + ', '.join(f'"{pattern}"' for pattern in files) + ']')
     if extra:
         lines.append(extra)
     return '\n'.join(lines)

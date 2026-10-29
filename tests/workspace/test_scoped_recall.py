@@ -46,7 +46,7 @@ def _make_workspace(root: Path, *, doc_name: str, body: str) -> None:
     root.mkdir(parents=True, exist_ok=True)
     (root / "daecore.toml").write_text(
         'schema_version = 1\n\n[[sources]]\nname = "docs"\npath = "docs"\n'
-        'recursive = true\nglob = "*.md"\n',
+        'files = ["*.md"]\n',
         encoding="utf-8",
     )
     docs = root / "docs"

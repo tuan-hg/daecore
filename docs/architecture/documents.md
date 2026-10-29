@@ -54,26 +54,28 @@ or scripts are executed.
 
 ## Declared sources and discovery take different routes
 
-A declared source is an explicit selection with its own path pattern, parser
-options and exclusions. Discovery considers the eligible remainder through the
-admission rules. The repository's own ignore files, then the installation and
-workspace ignore patterns, govern discovery; they are not a replacement for a
-declared source's `exclude_globs`. Declaring a
-source also does not override intrinsic filesystem safety boundaries. These
-differences are why moving a rule between source exclusions and ignore settings
-can change what is read.
+A declared source is an explicit selection: one file, or one folder with the
+`files` lines it takes, plus parser options. Discovery considers the eligible
+remainder through the admission rules. The repository's own ignore files, then
+the installation and workspace ignore patterns, govern discovery; a declared
+source answers only to its own `files` lines. Declaring a source also does not
+override intrinsic filesystem safety boundaries. These differences are why
+moving a rule between a source's `files` and the ignore settings can change
+what is read.
 
-`path_glob` is anchored at the workspace root. A source's `glob` is relative to
-its declared directory and, when recursive, can match below it at any depth.
-The [path expansion code](https://github.com/tuan-hg/daecore/blob/main/src/daecore/parsers/__init__.py)
-owns this matching, including containment and traversal errors. Keep overlapping
-source definitions deliberate: per-file updates choose the first matching
-declared source. The [configuration guide](../configuring.md) describes the
-different pattern languages without treating every wildcard as interchangeable.
+Every pattern list in `daecore.toml` is matched as `.gitignore` lines by one
+[matcher](https://github.com/tuan-hg/daecore/blob/main/src/daecore/ignore_policy.py):
+ignore patterns from the workspace root, a source's `files` from its folder and
+archive patterns from the workspace root. The
+[path expansion code](https://github.com/tuan-hg/daecore/blob/main/src/daecore/parsers/__init__.py)
+owns a source's walk, entering only the folders a `files` line can reach, with
+containment and traversal errors. Keep overlapping source definitions
+deliberate: per-file updates choose the first matching declared source. The
+[configuration guide](../configuring.md) describes the pattern rules.
 
 ## Walking is bounded and reports completeness
 
-Discovery and recursive declared sources share the
+Discovery and declared folder sources share the
 [filesystem walker](https://github.com/tuan-hg/daecore/blob/main/src/daecore/filesystem_walk.py).
 It preserves stable logical paths while handling platform path forms and
 checking resolved containment. Version-control metadata and Daecore's own

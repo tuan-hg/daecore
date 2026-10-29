@@ -71,8 +71,7 @@ def _docs_stanza(wsid: str, *, ignore: str | None = None) -> str:
         f'[[workspace."{wsid}".sources]]',
         'name = "docs"',
         'path = "docs"',
-        'glob = "*.md"',
-        'recursive = true',
+        'files = ["*.md"]',
     ]
     if ignore is not None:
         lines = [

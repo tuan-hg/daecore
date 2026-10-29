@@ -415,7 +415,7 @@ def _workspaces(tmp_path, names):
         roots.append(root)
         register_workspace(WorkspaceEntry(workspace_id=f'ws-{name}', display_name=name, root_path=str(root)))
         stanzas.extend([f'[[workspace."ws-{name}".sources]]', 'name = "docs"', 'path = "docs"',
-                        'recursive = true', f'[workspace."ws-{name}".discovery]', 'cascade = false'])
+                        'files = ["*"]', f'[workspace."ws-{name}".discovery]', 'cascade = false'])
     (home / 'daecore.toml').write_text('\n'.join(stanzas), encoding='utf-8')
     return roots
 

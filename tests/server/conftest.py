@@ -67,8 +67,7 @@ def watched_corpus(monkeypatch, request):
     configured_server(
         'schema_version = 2\n'
         '[[workspace."ws-test".sources]]\n'
-        'name = "docs"\npath = "docs"\nrecursive = true\n'
-        'exclude_globs = ["docs/drafts/*"]\n'
+        'name = "docs"\npath = "docs"\nfiles = ["/*", "!/drafts/"]\n'
         '[workspace."ws-test".discovery]\ncascade = false\n',
         live_reindex=LiveReindexConfig(quiet_window_ms=quiet, max_wait_ms=quiet),
     )

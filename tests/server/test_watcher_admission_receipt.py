@@ -109,7 +109,7 @@ def discovered_corpus(monkeypatch, request):
     configured_server(
         'schema_version = 2\n'
         '[[workspace."ws-test".sources]]\n'
-        'name = "docs"\npath = "docs"\nrecursive = true\n'
+        'name = "docs"\npath = "docs"\nfiles = ["*"]\n'
         '[workspace."ws-test".discovery]\ncascade = true\n',
         live_reindex=LiveReindexConfig(quiet_window_ms=50, max_wait_ms=50),
     )

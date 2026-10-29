@@ -23,6 +23,26 @@ class ConfigError(ValueError):
     """Raised when configuration input is invalid."""
 
 
+def pattern_problem(pattern: object) -> str | None:
+    """Why ``pattern`` cannot be one line of a `daecore.toml` pattern list, or None.
+
+    Every list reads as the lines of a .gitignore file, so each entry must be
+    one trimmed line holding a rule: not blank, not a comment, not a bare `!`.
+    """
+    if not isinstance(pattern, str):
+        return f'entries must be strings (got {pattern!r})'
+    if not pattern.strip():
+        return 'must not contain empty patterns'
+    if pattern != pattern.strip() or '\n' in pattern or '\r' in pattern:
+        return 'entries must be one trimmed pattern each'
+    if pattern.startswith('#') or pattern == '!':
+        return (
+            'contains a non-rule; use TOML comments outside the array '
+            f'(got {pattern!r})'
+        )
+    return None
+
+
 def validate_current_config_data(data: dict[str, Any]) -> None:
     """Validate structural fields owned by the current configuration schema."""
 
@@ -33,32 +53,24 @@ def validate_current_config_data(data: dict[str, Any]) -> None:
         if not isinstance(source, dict):
             raise ConfigError(f"daecore.toml: sources[{index}] must be a table")
         if not str(source.get("name") or "").strip() or not str(
-            source.get("path") or source.get("path_glob") or ""
+            source.get("path") or ""
         ).strip():
             raise ConfigError(
-                f"daecore.toml: sources[{index}] requires name and path or path_glob"
+                f"daecore.toml: sources[{index}] requires name and path"
             )
 
 
 @dataclass(frozen=True)
 class SourceConfig:
     name: str
-    path: str | None = None
-    path_glob: str | None = None
-    glob: str | None = None              # within `path` directory
-    recursive: bool = False
+    # One file or one folder, relative to the workspace root.
+    path: str
+    # The files a folder source takes: lines read as a .gitignore placed in
+    # that folder would read them (`parsers.expand_paths`). A file takes none.
+    files: tuple[str, ...] = ()
     parser: str = "auto"
     parser_options: dict = field(default_factory=dict)
-    # POSIX-style globs (relative to repo root) whose matches are
-    # filtered OUT before parsing. Use to carve a "catch-all" source
-    # (e.g. path = "docs", glob = "**/*.md", recursive = true) without
-    # double-indexing files already covered by narrower sources, or
-    # to exclude trees that shouldn't appear in retrieval at all
-    # (drafts, ephemera). Exclusion happens AFTER `_ensure_within_repo`,
-    # so it's a coverage filter not a security boundary.
-    exclude_globs: tuple[str, ...] = ()
     sealed: bool = False
-    sealed_globs: tuple[str, ...] = ()
     # Resolved admission provenance. These fields are internal build facts,
     # not user-authored TOML knobs: an explicit ``[[sources]]`` entry is
     # declared, while the two discovery paths stamp cascade or convention.
@@ -76,8 +88,12 @@ class SourceConfig:
                 "source admission provenance must be declared, "
                 "discovered.cascade, or discovered.convention"
             )
-        if any(not str(pattern).strip() for pattern in self.sealed_globs):
-            raise ValueError("sealed_globs entries must not be empty")
+        if not isinstance(self.files, tuple):
+            raise ValueError("files must be a list of patterns")
+        for pattern in self.files:
+            problem = pattern_problem(pattern)
+            if problem:
+                raise ValueError(f"files {problem}")
 
 
 @dataclass(frozen=True)
@@ -241,23 +257,22 @@ def _reranker_passage_geometry_identity(reranker_model: str) -> str | None:
 
 @dataclass(frozen=True)
 class ArchiveConfig:
-    """Workspace-relative archive patterns; explicit live exceptions win."""
+    """A workspace's archive patterns, read as the lines of a .gitignore.
 
-    sealed_globs: tuple[str, ...] = ()
-    live_globs: tuple[str, ...] = ()
+    A path the lines match, alone or through a folder above it, is sealed; a
+    `!` line matching the path itself keeps it live over every automatic
+    sealing rule (`retrieval.projection.detect_corpus_state`).
+    """
+
+    patterns: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        for name in ('sealed_globs', 'live_globs'):
-            patterns = getattr(self, name)
-            if not isinstance(patterns, tuple) or len(patterns) > 128:
-                raise ValueError(f'archive.{name} must contain at most 128 patterns')
-            for pattern in patterns:
-                if not isinstance(pattern, str) or not pattern or pattern != pattern.strip() or len(pattern) > 1024:
-                    raise ValueError(f'archive.{name} entries must be trimmed nonempty patterns of at most 1024 characters')
-                normalized = pattern.replace('\\', '/')
-                if (normalized.startswith(('/', '!')) or ':' in normalized or '..' in normalized.split('/')
-                        or any(ord(character) < 32 for character in pattern)):
-                    raise ValueError(f'archive.{name} must use workspace-relative patterns without negation or parent traversal')
+        if not isinstance(self.patterns, tuple):
+            raise ValueError('archive.patterns must be a list of patterns')
+        for pattern in self.patterns:
+            problem = pattern_problem(pattern)
+            if problem:
+                raise ValueError(f'archive.patterns {problem}')
 
 
 @dataclass(frozen=True)
@@ -411,20 +426,16 @@ class Config:
             # doctor notice, with no actual change to `cascade`'s value).
             'discovery_cascade': self.discovery.cascade,
             'ignore_patterns': list(self.ignore_patterns),
-            'archive': {'sealed_globs': list(self.archive.sealed_globs), 'live_globs': list(self.archive.live_globs)},
+            'archive': {'patterns': list(self.archive.patterns)},
             'repo_root': str(self.repo_root.resolve()) if self.repo_root else '',
             'sources': [
                 {
                     'name': s.name,
                     'path': s.path,
-                    'path_glob': s.path_glob,
-                    'glob': s.glob,
-                    'recursive': s.recursive,
+                    'files': list(s.files),
                     'parser': s.parser,
                     'parser_options': s.parser_options,
-                    'exclude_globs': list(s.exclude_globs),
                     'sealed': s.sealed,
-                    'sealed_globs': list(s.sealed_globs),
                     'origin': s.origin,
                     'origin_subtype': s.origin_subtype,
                 }

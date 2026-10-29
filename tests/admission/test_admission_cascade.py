@@ -242,7 +242,7 @@ def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(
 def test_ignore_policy_rejects_matching_file_under_knowledge_root(tmp_path):
     # An operator can ignore a path even under docs/ (the ignore check runs
     # before any content model). The ignored file routes through
-    # a Stage-1 reject -> it lands in the synthetic source's exclude_globs.
+    # a Stage-1 reject, so it never joins the admitted paths.
     _write(
         tmp_path, "docs/real.md",
         "# Real\n\nGenuine knowledge prose that should be admitted with several\n"
@@ -703,9 +703,9 @@ def test_admission_evaluates_the_same_bytes_recorded_in_its_inventory(
 # Synthetic-config builder
 # ---------------------------------------------------------------------------
 
-def test_build_config_groups_by_dir_and_ext_and_pins_excludes():
+def test_build_config_groups_by_dir_and_suffix(tmp_path):
     report = AdmissionReport(
-        root=Path("."),
+        root=tmp_path,
         admitted=(
             FileVerdict("docs/a.md", "admit", "stage1", "x"),
             FileVerdict("docs/b.txt", "admit", "stage1", "x"),
@@ -719,35 +719,42 @@ def test_build_config_groups_by_dir_and_ext_and_pins_excludes():
     )
     data = build_config_data(report)
     assert set(data) == {"sources"}
-    by_glob = {(s["path"], s["glob"]): s for s in data["sources"]}
-    # docs/*.txt source excludes the rejected text file, pinning the resolved set.
-    text_src = by_glob[("docs", "*.txt")]
-    assert "docs/junk.txt" in text_src["exclude_globs"]
-    # Root .md -> top_level_md.
-    assert ("." , "*.md") in by_glob
-    assert by_glob[(".", "*.md")]["name"] == "top_level_md"
+    # One source per folder and suffix, taking the folder's own files. The
+    # receipt's admitted paths, not exclusion lines, keep rejected files out.
+    assert all(set(source) == {"name", "path", "files"} for source in data["sources"])
+    by_files = {(s["path"], *s["files"]): s for s in data["sources"]}
+    assert set(by_files) == {("docs", "/*.md"), ("docs", "/*.txt"), (".", "/*.md")}
+    assert by_files[(".", "/*.md")]["name"] == "top_level_md"
 
 
-def test_build_config_excludes_walker_dropped_files():
-    # The leak: walker file-level excludes (oversize CHANGELOG, empty file) are
-    # still physically present, so a `*.md` glob re-finds them. They MUST land in
-    # exclude_globs or the synthetic source silently re-admits a dropped file.
+def test_a_discovered_source_takes_only_admitted_files(tmp_path):
+    # Rejected and walker-dropped files (an oversize CHANGELOG, an empty file)
+    # stay on disk where the source's `files` line matches them; the admitted
+    # paths in the receipt keep them out.
     from daecore.admission.discovery import ExcludedPath
+    from daecore.config import Config
+    from daecore.retrieval.build.discovery import paths_for_source
+    from daecore.retrieval.workspace_resolution import sources_from_admission_report
 
+    for name in ("real.md", "junk.md", "CHANGELOG.md", "empty.md"):
+        _write(tmp_path, f"docs/{name}", "# Note\n")
     report = AdmissionReport(
-        root=Path("."),
+        root=tmp_path,
         admitted=(FileVerdict("docs/real.md", "admit", "stage1", "x"),),
-        rejected=(),
+        rejected=(FileVerdict("docs/junk.md", "reject", "stage1", "x"),),
         unsure=(),
         walker_excluded=(
             ExcludedPath("docs/CHANGELOG.md", "too large"),
             ExcludedPath("docs/empty.md", "empty file"),
         ),
     )
-    data = build_config_data(report)
-    src = next(s for s in data["sources"] if (s["path"], s["glob"]) == ("docs", "*.md"))
-    assert "docs/CHANGELOG.md" in src["exclude_globs"]
-    assert "docs/empty.md" in src["exclude_globs"]
+    config = Config(
+        repo_root=tmp_path, config_path=None, index_path=tmp_path / "index.db",
+        embedder_model="test", reranker_model="test",
+        sources=sources_from_admission_report(report), admission_report=report,
+    )
+    [source] = config.sources
+    assert paths_for_source(config, source) == [tmp_path / "docs" / "real.md"]
 
 
 def test_build_config_preserves_facet_dir_name():
@@ -1007,7 +1014,7 @@ def test_declared_stanza_sources_win_over_admission(tmp_path, controlled_embedde
         stanza_bodies={
             "ws-b": (
                 '[[workspace."ws-b".sources]]\n'
-                'name = "docs"\npath = "docs"\nrecursive = true\nglob = "*.md"'
+                'name = "docs"\npath = "docs"\nfiles = ["*.md"]'
             ),
         },
     )

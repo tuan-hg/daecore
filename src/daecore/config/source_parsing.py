@@ -1,23 +1,19 @@
 """Source-table parsing shared by authority documents and normalized inputs.
 
-The parser reads only the fields it knows. Reporting an unknown key in an
-operator's file belongs to the authority parser, and a source manifest written
-by an earlier release still loads without the fields it has since dropped.
+The parser reads only the fields it knows; reporting an unknown key in an
+operator's file belongs to the authority parser.
 """
 from __future__ import annotations
 
 import json
 import re
 
-from daecore.config.schema import ConfigError, SourceConfig
+from daecore.config.schema import ConfigError, SourceConfig, pattern_problem
 
 _SOURCE_NAME_RE = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
 # The keys an operator may write in a source table. Admission provenance
 # (``origin``, ``origin_subtype``) is resolved by the build, never authored.
-SOURCE_KEYS = frozenset({
-    'name', 'path', 'path_glob', 'glob', 'recursive', 'parser_options',
-    'exclude_globs', 'sealed', 'sealed_globs',
-})
+SOURCE_KEYS = frozenset({'name', 'path', 'files', 'parser_options', 'sealed'})
 # The options the shipped parsers read (tests/config/test_unknown_keys.py keeps
 # the two in step).
 PARSER_OPTION_KEYS = frozenset({
@@ -46,19 +42,21 @@ def _parse_source(
             "letter, then letters, digits or underscores, because it is used "
             f"in provenance, diagnostics, and cache keys (got {name!r})"
         )
-    has_path = "path" in d
-    has_path_glob = "path_glob" in d
-    if not has_path and not has_path_glob:
-        raise ConfigError(f"{where}: must declare either 'path' or 'path_glob'")
-    if has_path and has_path_glob:
+    if "path" not in d:
+        raise ConfigError(f"{where}: missing required field 'path'")
+    if not isinstance(d["path"], str):
+        raise ConfigError(f"{where}.path must be a string")
+    if not d["path"].strip():
+        raise ConfigError(f"{where}.path must not be empty")
+    raw_files = d.get("files", [])
+    if not isinstance(raw_files, list) or ("files" in d and not raw_files):
         raise ConfigError(
-            f"{where}: declare 'path' or 'path_glob', not both"
+            f"{where}.files must be a nonempty list of patterns (got {raw_files!r})"
         )
-    for key in ('path', 'path_glob', 'glob'):
-        if d.get(key) is not None and not isinstance(d[key], str):
-            raise ConfigError(f"{where}.{key} must be a string")
-        if isinstance(d.get(key), str) and not d[key].strip():
-            raise ConfigError(f"{where}.{key} must not be empty")
+    for pattern in raw_files:
+        problem = pattern_problem(pattern)
+        if problem:
+            raise ConfigError(f"{where}.files {problem}")
     raw_parser_options = d.get('parser_options', {})
     if not isinstance(raw_parser_options, dict):
         raise ConfigError(f"{where}.parser_options must be a table")
@@ -75,24 +73,6 @@ def _parse_source(
             raise ConfigError(f"{where}.{key} must be a boolean (got {value!r})")
         return value
 
-    raw_excludes = d.get("exclude_globs", [])
-    if not isinstance(raw_excludes, list) or not all(
-        isinstance(pattern, str) and pattern.strip()
-        for pattern in raw_excludes
-    ):
-        raise ConfigError(
-            f"{where}.exclude_globs must be a list of non-empty strings "
-            f"(got {raw_excludes!r})"
-        )
-    raw_sealed_globs = d.get("sealed_globs", [])
-    if not isinstance(raw_sealed_globs, list) or not all(
-        isinstance(pattern, str) and pattern.strip()
-        for pattern in raw_sealed_globs
-    ):
-        raise ConfigError(
-            f"{where}.sealed_globs must be a list of non-empty strings "
-            f"(got {raw_sealed_globs!r})"
-        )
     if not allow_internal_provenance and (
         "origin" in d or "origin_subtype" in d
     ):
@@ -102,14 +82,10 @@ def _parse_source(
         )
     return SourceConfig(
         name=name,
-        path=d.get("path"),
-        path_glob=d.get("path_glob"),
-        glob=d.get("glob"),
-        recursive=_bool("recursive", False),
+        path=d["path"],
+        files=tuple(raw_files),
         parser_options=dict(raw_parser_options),
-        exclude_globs=tuple(raw_excludes),
         sealed=_bool("sealed", False),
-        sealed_globs=tuple(raw_sealed_globs),
         origin=str(d.get("origin") or "declared"),
         origin_subtype=d.get("origin_subtype"),
     )

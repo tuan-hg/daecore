@@ -979,7 +979,7 @@ def test_resumed_candidate_rechecks_declared_source_data_loss_guard(tmp_path):
             docs_source_stanza("ws-a")
             + "\n"
             + docs_source_stanza(
-                "ws-a", name="legacy", path="legacy", glob="*.rst",
+                "ws-a", name="legacy", path="legacy", files=("*.rst",),
             )
         ),
     })

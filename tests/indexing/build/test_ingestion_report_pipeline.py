@@ -76,10 +76,7 @@ def _source_config(tmp_path: Path, filename: str, content: str):
         parser="auto",
         parser_options={},
         path=str(source_file),
-        path_glob=None,
-        glob=None,
-        recursive=False,
-        exclude_globs=(),
+        files=(),
     )
     config = SimpleNamespace(
         repo_root=tmp_path,

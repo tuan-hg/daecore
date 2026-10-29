@@ -58,9 +58,9 @@ def _make_config(repo: Path) -> Config:
         sources=(
             SourceConfig(
                 name="docs",
-                path_glob="docs/**/*.md",
+                path="docs",
+                files=("*.md",),
                 parser="auto",
-                recursive=True,
             ),
         ),
         live_reindex=LiveReindexConfig(),
@@ -244,7 +244,7 @@ class DeltaUpdateTests:
         report = AdmissionReport(self.repo, (), (), (), discovery_inventory=inventory,
                                  **{f'{key}_fingerprint': value for key, value in identities.items()})
         cfg = replace(self.cfg, sources=(SourceConfig(
-            name='records', path_glob='records/*.csv', parser='auto'),),
+            name='records', path='records', files=('/*.csv',), parser='auto'),),
             discovery=DiscoveryConfig(cascade=True), admission_report=report, discovery_inventory=inventory)
         _seed(cfg)
         assert all(not item.rel_path.endswith('.csv') for item in cfg.discovery_inventory.candidates)
@@ -601,7 +601,7 @@ class FrontmatterOnlyEditRefreshesUnchangedChunksTests:
             sealed_cfg = dataclasses.replace(
                 cfg,
                 sources=tuple(
-                    dataclasses.replace(src, sealed_globs=("docs/note.md",))
+                    dataclasses.replace(src, sealed=True)
                     for src in cfg.sources
                 ),
             )
@@ -611,10 +611,10 @@ class FrontmatterOnlyEditRefreshesUnchangedChunksTests:
             assert result["unchanged"] >= 1
             assert self._h2_row(cfg.index_path)['corpus_state'] == 'sealed'
 
-            # Workspace exceptions also apply to declared sources, even when
-            # their explicit sealing rule remains in place and bytes do not change.
+            # A workspace `!` line also applies to declared sources, even when
+            # the source stays sealed and the bytes do not change.
             restored_cfg = dataclasses.replace(
-                sealed_cfg, archive=ArchiveConfig(live_globs=('docs/note.md',)),
+                sealed_cfg, archive=ArchiveConfig(patterns=('!docs/note.md',)),
             )
             restored = delta.delta_update_for_file(restored_cfg, f)
             assert restored['inserted'] == 0

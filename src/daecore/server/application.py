@@ -206,7 +206,7 @@ def resource_sources() -> str:
     config = get_context().config()
     entries = _configured_source_entries(config)
     payload = {
-        'schema_version': 1,
+        'schema_version': 2,
         'repo_root': str(config.repo_root),
         'config_path': str(config.config_path) if config.config_path else None,
         'source_count': len(entries),
@@ -218,10 +218,7 @@ def resource_sources() -> str:
                 'name': getattr(source, 'name', ''),
                 'path': str(getattr(source, 'path', '')),
                 'parser': getattr(source, 'parser', ''),
-                'glob': getattr(source, 'glob', None),
-                'path_glob': getattr(source, 'path_glob', None),
-                'recursive': bool(getattr(source, 'recursive', False)),
-                'exclude_globs': list(getattr(source, 'exclude_globs', None) or []),
+                'files': list(getattr(source, 'files', ())),
             }
             for entry in entries
             for source in (entry.source,)

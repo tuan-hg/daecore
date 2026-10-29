@@ -131,7 +131,7 @@ def test_frozen_sources_preserve_the_resolved_discovery_and_archive_options(tmp_
 [workspace."ws-options".discovery]
 cascade = false
 [workspace."ws-options".archive]
-sealed_globs = ["guide.md"]
+patterns = ["guide.md"]
 [[workspace."ws-options".sources]]
 name = "guide"
 path = "guide.md"
@@ -143,7 +143,7 @@ path = "guide.md"
         config = frozen.workspace_configs['ws-options']
         assert config.discovery.cascade is False
         assert config.discovery.cascade_explicit is True
-        assert config.archive.sealed_globs == ('guide.md',)
+        assert config.archive.patterns == ('guide.md',)
     finally:
         frozen.cleanup()
 
@@ -204,7 +204,7 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
     source = SourceConfig(
         name="docs",
         path="docs",
-        glob="*.md",
+        files=("/*.md",),
         parser="auto",
         origin="discovered",
         origin_subtype="convention",
@@ -261,7 +261,7 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
             "root_path": str(workspace),
             "policy_hash": policy_hash,
             "index_options": {"discovery": {"cascade": True, "cascade_explicit": False},
-                              "archive": {"sealed_globs": [], "live_globs": []}},
+                              "archive": {"patterns": []}},
             "sources": sources_to_manifest_data((source,)),
             "discovery_inventory": report_to_payload(report)[
                 "discovery_inventory"

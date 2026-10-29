@@ -33,7 +33,7 @@ def test_resident_model_never_reenters_model_staging(tmp_path, monkeypatch):
     '[[workspace."ws-test".sources]]\n'
     'name = "decisions"\npath = "docs/decisions"\n'
     '[[workspace."ws-test".sources]]\n'
-    'name = "handoffs"\npath = "notes/handoffs"\nglob = "*.md"\n'
+    'name = "handoffs"\npath = "notes/handoffs"\nfiles = ["/*.md"]\n'
 )])
 def test_source_configuration_cannot_change_the_tool_inventory(toml):
     server, _ = configured_server(toml)

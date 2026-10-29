@@ -59,7 +59,7 @@ def test_stanza_policy_edit_changes_signature(_isolate_config_env):
         stanza_bodies={
             "ws-a": (
                 '[[workspace."ws-a".sources]]\n'
-                'name = "docs"\npath = "docs"\nrecursive = true\nglob = "*.md"'
+                'name = "docs"\npath = "docs"\nfiles = ["*.md"]'
             ),
         },
     )

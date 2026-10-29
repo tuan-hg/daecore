@@ -15,76 +15,52 @@ import pytest
 from daecore.retrieval.watch_specs import derive_watch_specs
 
 
-def _src(*, path=None, path_glob=None, recursive=False):
-    return SimpleNamespace(path=path, path_glob=path_glob, recursive=recursive)
+def _src(path):
+    return SimpleNamespace(path=path)
 
 
 def _cfg(repo_root, sources):
     return SimpleNamespace(repo_root=Path(repo_root), sources=tuple(sources))
 
 
-# ---------------------------------------------------------------------------
-# path_glob derivation: prefix extraction + recursion
-# ---------------------------------------------------------------------------
-
-@pytest.mark.parametrize(
-    "glob, src_recursive, rel_base, recursive",
-    [
-        # Empty literal prefix (glob starts with a wildcard) -> repo root base.
-        ("*.md", False, "", False),
-        ("**/*.md", False, "", True),
-        # Wildcard-set membership: '?' and '[' truncate the prefix, not only '*'.
-        ("notes?.md", False, "notes", False),
-        ("data[0-9].md", False, "data", False),
-        # Single-star glob is non-recursive UNLESS the source declares recursive.
-        ("logs/*.md", True, "logs", True),
-    ],
-)
-def test_derive_path_glob_prefix_and_recursion(
-    tmp_path, glob, src_recursive, rel_base, recursive
-):
-    cfg = _cfg(tmp_path, [_src(path_glob=glob, recursive=src_recursive)])
-    specs = derive_watch_specs([cfg])
-    expected_base = (tmp_path / rel_base).resolve() if rel_base else tmp_path.resolve()
-    expected = [(tmp_path.resolve(), False)]
-    if expected_base == tmp_path.resolve():
-        expected = [(expected_base, recursive)]
-    else:
-        expected.append((expected_base, recursive))
-    assert specs == expected
-
-
 def test_derive_file_source_watches_parent_non_recursive(tmp_path):
     docs = tmp_path / "docs"
     docs.mkdir()
     (docs / "x.md").write_text("x", encoding="utf-8")
-    cfg = _cfg(tmp_path, [_src(path="docs/x.md")])
+    cfg = _cfg(tmp_path, [_src("docs/x.md")])
     assert derive_watch_specs([cfg]) == [
         (tmp_path.resolve(), False),
         (docs.resolve(), False),
     ]
 
 
-def test_derive_dir_source_honors_recursive_flag_and_folds_duplicates(tmp_path):
+def test_derive_folder_source_watches_recursively_once(tmp_path):
+    # `files` lines can take a file at any depth, if only through a folder
+    # they match, so a folder source is watched recursively, and only once.
     docs = tmp_path / "docs"
     docs.mkdir()
-    # Two sources targeting the same dir: recursive wins over non-recursive,
-    # and the directory is emitted exactly once.
-    cfg = _cfg(
-        tmp_path,
-        [_src(path="docs", recursive=False), _src(path="docs", recursive=True)],
-    )
+    cfg = _cfg(tmp_path, [_src("docs"), _src("docs")])
     assert derive_watch_specs([cfg]) == [
         (tmp_path.resolve(), False),
         (docs.resolve(), True),
     ]
 
 
+def test_derive_drops_targets_inside_a_recursive_watch(tmp_path):
+    (tmp_path / "docs" / "notes").mkdir(parents=True)
+    (tmp_path / "docs" / "guide.md").write_text("x", encoding="utf-8")
+    cfg = _cfg(tmp_path, [_src("docs/notes"), _src("docs"), _src("docs/guide.md")])
+    assert derive_watch_specs([cfg]) == [
+        (tmp_path.resolve(), False),
+        ((tmp_path / "docs").resolve(), True),
+    ]
+
+
 def test_derive_spans_every_config_repo_root(tmp_path):
     (tmp_path / "a" / "docs").mkdir(parents=True)
     (tmp_path / "b" / "docs").mkdir(parents=True)
-    cfg_a = _cfg(tmp_path / "a", [_src(path="docs", recursive=True)])
-    cfg_b = _cfg(tmp_path / "b", [_src(path="docs", recursive=True)])
+    cfg_a = _cfg(tmp_path / "a", [_src("docs")])
+    cfg_b = _cfg(tmp_path / "b", [_src("docs")])
     specs = derive_watch_specs([cfg_a, cfg_b])
     assert sorted(specs) == sorted(
         [
@@ -96,31 +72,10 @@ def test_derive_spans_every_config_repo_root(tmp_path):
     )
 
 
-def test_derive_does_not_filter_absent_path_glob_base(tmp_path):
-    # A path_glob base that does not exist on disk is still returned -- the
-    # existence filter is the watcher's job, not the pure derivation's.
-    cfg = _cfg(tmp_path, [_src(path_glob="ghost/*.md")])
-    assert derive_watch_specs([cfg]) == [
-        (tmp_path.resolve(), False),
-        ((tmp_path / "ghost").resolve(), False),
-    ]
-
-
-def test_derive_emits_both_path_and_path_glob_for_one_source(tmp_path):
-    docs = tmp_path / "docs"
-    docs.mkdir()
-    (tmp_path / "logs").mkdir()
-    # path and path_glob are independent arms; a source declaring both yields
-    # both specs, each with its own recursion (dir non-recursive here; the glob
-    # recursive via its own ``**``).
-    cfg = _cfg(tmp_path, [_src(path="docs", recursive=False, path_glob="logs/**/*.md")])
-    assert sorted(derive_watch_specs([cfg])) == sorted(
-        [
-            (tmp_path.resolve(), False),
-            (docs.resolve(), False),
-            ((tmp_path / "logs").resolve(), True),
-        ]
-    )
+def test_derive_skips_an_absent_source_path(tmp_path):
+    # Only an existing path is a file or a folder to watch.
+    cfg = _cfg(tmp_path, [_src("ghost")])
+    assert derive_watch_specs([cfg]) == [(tmp_path.resolve(), False)]
 
 
 def _publish_config(config):
@@ -160,7 +115,7 @@ def test_corpus_watch_count_depends_on_workspace_roots_not_source_count(tmp_path
     monkeypatch.setattr(watchdog.observers, 'Observer', observer)
     monkeypatch.setattr(sync_policy, 'read_sync_policy', lambda: SimpleNamespace(automatic=True))
     config = replace(config_for_index(tmp_path / 'index.db'), sources=tuple(
-        SourceConfig(name=f'docs-{i}', path=f'docs/{i}', recursive=bool(i % 2))
+        SourceConfig(name=f'docs-{i}', path=f'docs/{i}', files=('*',))
         for i in range(source_count)
     ))
     with ServingContext(config) as serving:
@@ -201,7 +156,9 @@ def test_pending_corpus_revision_stays_unwatched_until_publication_on_a_later_ti
     harness = watched_corpus
     close_serving()
     path = authority_config_path()
-    value = path.read_text(encoding='utf-8').replace('docs/drafts/*', 'docs/private/*')
+    original = path.read_text(encoding='utf-8')
+    value = original.replace('!/drafts/', '!/private/')
+    assert value != original
     path.write_text(value, encoding='utf-8')
     # A restarted daemon resolves the edited authority afresh.
     pin_daemon_config(None)
@@ -239,7 +196,7 @@ def test_published_nested_workspace_extends_coverage_and_keeps_scope_and_replay_
     register_workspace(WorkspaceEntry(workspace_id='ws-nested', display_name='nested', root_path=str(nested)))
     authority = authority_config_path()
     with authority.open('a', encoding='utf-8') as handle:
-        handle.write('\n[[workspace."ws-nested".sources]]\nname = "docs"\npath = "docs"\nrecursive = true\n[workspace."ws-nested".discovery]\ncascade = false\n')
+        handle.write('\n[[workspace."ws-nested".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*"]\n[workspace."ws-nested".discovery]\ncascade = false\n')
     def build(config, _registry, **_kwargs):
         _publish_config(config)
         return {'chunk_count': 0}
@@ -294,7 +251,7 @@ def test_a_newly_watched_workspace_replays_edits_made_before_its_watch(watched_c
     (added / 'docs').mkdir(parents=True)
     register_workspace(WorkspaceEntry(workspace_id='ws-added', display_name='added', root_path=str(added)))
     with authority_config_path().open('a', encoding='utf-8') as handle:
-        handle.write('\n[[workspace."ws-added".sources]]\nname = "docs"\npath = "docs"\nrecursive = true\n'
+        handle.write('\n[[workspace."ws-added".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*"]\n'
                      '[workspace."ws-added".discovery]\ncascade = false\n')
 
     def build(config, _registry, **_kwargs):
@@ -335,7 +292,7 @@ def test_a_failed_sweep_of_a_newly_watched_workspace_is_retried(watched_corpus, 
     (added / 'docs').mkdir(parents=True)
     register_workspace(WorkspaceEntry(workspace_id='ws-added', display_name='added', root_path=str(added)))
     with authority_config_path().open('a', encoding='utf-8') as handle:
-        handle.write('\n[[workspace."ws-added".sources]]\nname = "docs"\npath = "docs"\nrecursive = true\n'
+        handle.write('\n[[workspace."ws-added".sources]]\nname = "docs"\npath = "docs"\nfiles = ["*"]\n'
                      '[workspace."ws-added".discovery]\ncascade = false\n')
 
     def build(config, _registry, **_kwargs):

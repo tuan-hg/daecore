@@ -55,10 +55,7 @@ def _config(workspace_id, repo_root):
             SimpleNamespace(
                 name="docs",
                 path="docs",
-                path_glob=None,
-                glob="*.md",
-                recursive=True,
-                exclude_globs=(),
+                files=("*.md",),
                 parser="markdown",
             ),
         ),
