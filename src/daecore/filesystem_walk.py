@@ -197,6 +197,7 @@ def walk_files(
     limits: TraversalLimits | None = None,
     should_descend: Callable[[str], bool] | None = None,
     directory_prune_reason: Callable[[str], str | None] | None = None,
+    keep_file: Callable[[str], bool] | None = None,
 ) -> TraversalResult:
     """Walk files below ``root`` with deterministic ordering and a receipt.
 
@@ -205,7 +206,10 @@ def walk_files(
     or junction cycles from multiplying results. ``directory_prune_reason``
     applies caller policy before descent and records its returned reason as a
     non-completeness issue; ``should_descend`` remains a silent search-pruning
-    predicate for paths that cannot match a requested pattern.
+    predicate for paths that cannot match a requested pattern. ``keep_file``
+    receives each visited file's relative path and decides whether the result
+    holds it; every visited file still counts toward ``files_seen`` and the
+    safety limits, so a caller that needs few files holds only those.
     """
 
     limits = limits or TraversalLimits.production()
@@ -358,14 +362,14 @@ def walk_files(
                 ))
                 break
 
+            relative_file = entry_logical.relative_to(root_logical).as_posix()
+            if keep_file is not None and not keep_file(relative_file):
+                continue
             file_identity = _resolved_path_identity(entry_physical)
             if file_identity in visited_files:
                 continue
             visited_files.add(file_identity)
-            files.append(TraversedFile(
-                path=usable_path(entry_physical),
-                rel_path=entry_logical.relative_to(root_logical).as_posix(),
-            ))
+            files.append(TraversedFile(path=usable_path(entry_physical), rel_path=relative_file))
 
         # The stack is LIFO; reverse to visit the sorted first directory first.
         stack.extend(reversed(child_directories))

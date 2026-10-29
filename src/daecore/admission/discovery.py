@@ -708,6 +708,8 @@ def discover_candidates_with_report(
         containment_root=repo_root,
         limits=limits,
         directory_prune_reason=_prune_reason,
+        # Only documents can become candidates, so the walk holds no other file.
+        keep_file=lambda rel_path: PurePosixPath(rel_path).suffix.lower() in CONVENTION_DOCUMENT_SUFFIXES,
     )
     candidates: list[Candidate] = []
     excluded = [
@@ -715,8 +717,6 @@ def discover_candidates_with_report(
         for issue in traversal.report.issues
     ]
     for item in traversal.files:
-        if item.path.suffix.lower() not in CONVENTION_DOCUMENT_SUFFIXES:
-            continue
         candidate, exclusion = consider_discovery_file(
             repo_root, item.path, extra_skip_dirs=extra_skip_dirs, ignore_rules=rules,
         )

@@ -206,6 +206,34 @@ def test_policy_prune_is_reported_without_making_traversal_incomplete(tmp_path):
     assert issue.affects_completeness is False
 
 
+def test_kept_files_are_returned_while_every_visited_file_counts(tmp_path):
+    (tmp_path / 'notes.md').write_text('a', encoding='utf-8')
+    (tmp_path / 'data').mkdir()
+    for index in range(3):
+        (tmp_path / 'data' / f'row{index}.json').write_text('{}', encoding='utf-8')
+
+    result = walk_files(tmp_path, recursive=True, keep_file=lambda rel_path: rel_path.endswith('.md'))
+
+    assert [item.rel_path for item in result.files] == ['notes.md']
+    assert result.report.files_seen == 4
+    assert result.report.files_returned == 1
+    assert result.report.complete
+
+
+def test_files_left_out_still_count_toward_the_file_limit(tmp_path):
+    for index in range(3):
+        (tmp_path / f'row{index}.json').write_text('{}', encoding='utf-8')
+
+    result = walk_files(
+        tmp_path, recursive=True, limits=TraversalLimits(files=2, directories=10),
+        keep_file=lambda rel_path: False,
+    )
+
+    assert not result.report.complete
+    assert result.report.error == 'TraversalFileLimitExceeded'
+    assert result.files == ()
+
+
 def test_distinct_hardlink_paths_are_both_returned(tmp_path):
     first = tmp_path / "first.md"
     second = tmp_path / "second.md"

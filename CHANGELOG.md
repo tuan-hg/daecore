@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Improved: workspace scans keep only document files in memory
+  (2026-10-29).** A scan still visits every file and counts it against the
+  1,000,000-file limit, but it now holds only the files discovery can index
+  instead of every file it visits; holding every file took about 1.9 GB on
+  an 849,000-file tree.
+
 - **Changed: Doctor and status no longer report an old host relay
   (2026-10-29).** The finding that a host relay predates transport
   authentication, and the status note asking for a reconnect, are gone with
