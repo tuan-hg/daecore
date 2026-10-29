@@ -46,6 +46,6 @@ def test_non_current_geometry_metadata_refuses(current_index, key, value):
 
     report = _report(current_index)
 
-    assert (report.kind, report.severity) == ("geometry-contract", "fail")
-    assert report.refuse
+    assert report.kind == "geometry-contract"
+    assert not report.is_ok
     assert key in report.message

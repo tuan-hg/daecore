@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from mcp.shared.exceptions import MCPError
 
 import daecore.server.reads.recall as server_search_recall
 import daecore.server.tools.recall as server_tools_recall
@@ -231,7 +232,7 @@ def _fused_searcher(path, store, *, corpus=6, memory=6, corpus_sources=('docs',)
     stamp_embedding_execution(conn)
     conn.commit()
     conn.close()
-    return SemanticSearcher(path, announce_drift=False)
+    return SemanticSearcher(path)
 
 
 @pytest.fixture
@@ -667,19 +668,17 @@ def test_unresolved_workspace_uses_the_existing_memory_only_model_staging_fallba
     assert len(reranker.calls) == 1
 
 
-@pytest.mark.parametrize('fault', ['absent', 'schema', 'encrypted'])
+@pytest.mark.parametrize('fault', ['absent', 'encrypted'])
 def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open(
     fused_recall, monkeypatch, fault,
 ):
     from daecore.storage.database import EncryptedDbUnavailable
-    from daecore.storage.index.errors import SchemaMismatchError
 
     srv, reranker = fused_recall()
     from daecore.server.tools.recall import recent_context
 
     failures = {
         'absent': FileNotFoundError('index absent'),
-        'schema': SchemaMismatchError('index layout requires refresh'),
         'encrypted': EncryptedDbUnavailable('index cannot be decrypted'),
     }
 
@@ -695,6 +694,24 @@ def test_recent_context_keeps_canonical_memory_when_the_corpus_index_cannot_open
     assert [n['code'] for n in result['notices']] == ['corpus_index_unavailable']
     assert result['outcome'] == 'degraded'
     assert not reranker.calls
+
+
+def test_recent_context_refuses_an_unusable_index_instead_of_reading_around_it(fused_recall, monkeypatch):
+    """An index fault makes Daecore unavailable; it is never a corpus channel to omit."""
+    from daecore.storage.index.errors import SchemaMismatchError
+
+    fused_recall()
+    from daecore.server.tools.recall import recent_context
+
+    def unusable(*, allow_build):
+        raise SchemaMismatchError('index layout requires refresh')
+
+    monkeypatch.setattr(serving_context(), 'searcher', unusable)
+    with pytest.raises(MCPError) as caught:
+        recent_context()
+    assert caught.value.data['failure_class'] == 'index-fault'
+    assert caught.value.data['repair'] == 'daecore refresh --all'
+    assert caught.value.data['detail'] == 'index layout requires refresh'
 
 
 @pytest.mark.parametrize('memory_available', [False, True])

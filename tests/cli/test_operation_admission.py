@@ -212,7 +212,8 @@ def test_doctor_wait_can_be_cancelled_without_stopping_the_writer(tmp_path, monk
         raise KeyboardInterrupt
 
     monkeypatch.setattr('daecore.cli.commands.doctor.waiting_notice', lambda: interrupt)
-    with _active_work_for(0.1):
+    # The writer outlasts the block, so Doctor always finds it and only the wait ends.
+    with _active_work_for(30.0):
         with pytest.raises(KeyboardInterrupt):
             cli_dispatch._dispatch()
         assert acquire_operation_admission_lease(exclusive=True) is None

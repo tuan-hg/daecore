@@ -28,6 +28,19 @@ class CorpusMutation:
         self._watcher = watcher
         self._serving = serving
 
+    def _withheld_for_index_fault(self, scope: str) -> bool:
+        """Leave an unusable index to the operator's rebuild instead of repairing it here.
+
+        A policy rebuild can widen into a full one that would replace the faulty
+        generation unannounced; `daecore refresh --all` rebuilds under the current
+        policy anyway, so the request is finished with a skip receipt.
+        """
+        if self._serving.index_fault() is None:
+            return False
+        watch_events.append_reindex_event({'kind': 'watcher_rebuild_skipped', 'scope': scope, 'reason': 'index-fault'})
+        stderr_note(f'daecore live-reindex: rebuild of {scope} withheld; the index needs `daecore refresh --all`')
+        return True
+
     def apply_delta_event(
         self, abs_path: Path, config: Config | None = None, *, replay: bool = False,
     ) -> bool | None:
@@ -251,6 +264,8 @@ class CorpusMutation:
                 reason = 'unregistered' if entry is None else 'disabled' if entry.disabled else entry.availability
                 watch_events.append_reindex_event({'kind': 'watcher_rebuild_skipped', 'scope': scope, 'reason': reason})
                 return True
+            if self._withheld_for_index_fault(scope):
+                return True
             global_config = watch_routing.automatic_corpus_config(self._serving.config(), registry)
             if global_config is None:
                 return False
@@ -350,6 +365,8 @@ class CorpusMutation:
         from daecore.workspace.registry import load_registry
 
         try:
+            if self._withheld_for_index_fault('*'):
+                return True
             registry = load_registry()
             config = watch_routing.automatic_corpus_config(self._serving.config(), registry)
             if config is None:

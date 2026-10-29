@@ -304,6 +304,24 @@ def test_policy_rebuild_reports_the_actual_publication_outcome(watched_corpus, m
         assert read_corpus_pause(scope='ws-test') is not None
 
 
+@pytest.mark.parametrize('operation', ['workspace', 'all'])
+def test_a_policy_rebuild_leaves_an_unusable_index_to_the_operator(watched_corpus, monkeypatch, operation):
+    """A rebuild that could widen into a full one never repairs an index fault unannounced."""
+    from daecore.retrieval import rebuild
+    from daecore.storage.index.generations import generation_token
+
+    harness = watched_corpus
+    monkeypatch.setattr(rebuild, 'rebuild_index', lambda *_a, **_kw: pytest.fail('a background rebuild ran'))
+    harness.serving.readiness.record_index_fault(
+        generation_token(harness.serving.config().index_path), 'Index vectors were embedded under another release.')
+    if operation == 'workspace':
+        assert harness.serving.watchers.rebuild_workspace('ws-test') is True
+    else:
+        assert harness.serving.watchers.rebuild_all() is True
+    rows = harness.receipts('watcher_rebuild_skipped')
+    assert [(row['scope'], row['reason']) for row in rows] == [('ws-test' if operation == 'workspace' else '*', 'index-fault')]
+
+
 def test_deleted_non_admission_format_uses_a_read_only_report_lookup(watched_corpus, monkeypatch):
     from watchdog.events import FileDeletedEvent
 

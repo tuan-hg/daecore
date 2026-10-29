@@ -34,6 +34,7 @@ from dataclasses import dataclass
 
 from daecore import exception_text
 from daecore.relay_support.protocol import MODEL_REPAIR_COMMAND, READINESS_MODELS_MISSING
+from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
 PHASE_PENDING = 'pending'
 PHASE_WARMING = 'warming'
@@ -49,6 +50,11 @@ FAILURE_LOCKED = 'locked'
 FAILURE_PROFILE_INVALID = 'profile-invalid'
 FAILURE_STARTUP = 'startup-failed'
 FAILURE_INDEX_UNAVAILABLE = 'index-unavailable'
+# The published index cannot serve both search lanes under the installed
+# models. Every content call refuses until a valid generation replaces it.
+FAILURE_INDEX_FAULT = 'index-fault'
+INDEX_FAULT_REPAIR = 'daecore refresh --all'
+_INDEX_FAILURES = frozenset({FAILURE_INDEX_UNAVAILABLE, FAILURE_INDEX_FAULT})
 
 
 class IndexUnavailable(RuntimeError):
@@ -75,6 +81,11 @@ class ReadinessSnapshot:
     @property
     def terminal(self) -> bool:
         return self.phase in (PHASE_READY, PHASE_FAILED)
+
+    @property
+    def index_faulted(self) -> bool:
+        """Whether an unusable published index makes Daecore refuse every content call."""
+        return self.phase == PHASE_FAILED and self.failure_class == FAILURE_INDEX_FAULT
 
     def payload(self) -> dict:
         return {
@@ -104,6 +115,9 @@ class ReadinessCoordinator:
         self._warm_ms: int | None = None
         self._begun = False
         self._index_failure_token = None
+        # (generation token, detail) of a published generation found unusable.
+        # It stands only while that generation is the one published.
+        self._index_fault: tuple[object, str] | None = None
 
     # ------------------------------------------------------------- results
 
@@ -142,7 +156,15 @@ class ReadinessCoordinator:
             return self._begun
 
     def snapshot(self) -> ReadinessSnapshot:
+        fault = self.index_fault()
         with self._lock:
+            # A standing index fault is what readiness reports, unless an
+            # earlier failure of another kind holds: its repair comes first.
+            if fault is not None and (self._phase != PHASE_FAILED or self._failure_class in _INDEX_FAILURES):
+                return ReadinessSnapshot(
+                    phase=PHASE_FAILED, posture=None, failure_class=FAILURE_INDEX_FAULT,
+                    detail=fault, repair=INDEX_FAULT_REPAIR, warm_ms=self._warm_ms,
+                )
             return ReadinessSnapshot(
                 phase=self._phase,
                 posture=self._posture,
@@ -156,6 +178,35 @@ class ReadinessCoordinator:
         """Block until readiness is terminal or the budget expires."""
         self._complete.wait(timeout=timeout_sec)
         return self.snapshot()
+
+    def record_index_fault(self, generation_token, detail: str) -> None:
+        """Record that the generation ``generation_token`` names cannot serve.
+
+        Daecore stays unavailable while that generation is the one published.
+        A fault found in a generation already replaced changes nothing, and
+        recording never settles warm-up: its driver settles from what it opened.
+        """
+        if generation_token == self._published_token():
+            with self._lock:
+                self._index_fault = (generation_token, detail)
+
+    def index_fault(self) -> str | None:
+        """Why the published index cannot serve, or None once another generation replaced it."""
+        with self._lock:
+            fault = self._index_fault
+        if fault is None:
+            return None
+        if fault[0] != self._published_token():
+            with self._lock:
+                if self._index_fault is fault:
+                    self._index_fault = None
+            return None
+        return fault[1]
+
+    def _published_token(self):
+        from daecore.storage.index import generations as gens
+
+        return gens.generation_token(self._serving.config().index_path)
 
     def stop(self) -> None:
         """Wake pending callers without claiming a successful warm-up."""
@@ -172,15 +223,16 @@ class ReadinessCoordinator:
         """Resolve posture and drive the critical warm-up off the request path.
 
         Called by boot after the store plane resolved. A content request can
-        retry a failed first build after an operator publishes a new generation.
-        ``locked_reason`` marks the content-blind locked mode: the boundary
-        must fail with the keychain repair rather than admit recall clients.
+        retry a failed first build or a faulty index after an operator
+        publishes a new generation. ``locked_reason`` marks the content-blind
+        locked mode: the boundary must fail with the keychain repair rather
+        than admit recall clients.
         """
         with self._lock:
             if self._stopped:
                 return
             if self._begun:
-                if self._failure_class != FAILURE_INDEX_UNAVAILABLE:
+                if self._failure_class not in _INDEX_FAILURES:
                     return
                 from daecore.storage.index import generations as gens
 
@@ -290,6 +342,16 @@ class ReadinessCoordinator:
                 self._finish(
                     PHASE_FAILED, failure_class=FAILURE_INDEX_UNAVAILABLE,
                     detail=str(exc), repair='daecore refresh',
+                )
+                return
+            except (SchemaMismatchError, EmbedderMismatchError) as exc:
+                # Opening the generation recorded the fault; settling with its
+                # token lets a different generation re-arm readiness.
+                with self._lock:
+                    self._index_failure_token = self._index_fault[0] if self._index_fault else None
+                self._finish(
+                    PHASE_FAILED, failure_class=FAILURE_INDEX_FAULT,
+                    detail=str(exc), repair=INDEX_FAULT_REPAIR,
                 )
                 return
             except Exception as exc:  # noqa: BLE001 — classify, never crash the daemon

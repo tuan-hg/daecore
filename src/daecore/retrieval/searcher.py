@@ -18,6 +18,7 @@ import json
 import sqlite3
 import threading
 import time
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from itertools import chain
@@ -158,12 +159,33 @@ def embedding_compatibility_evidence() -> profiles.EmbeddingCompatibilityEvidenc
     )
 
 
+def index_fault(
+    conn: sqlite3.Connection,
+    embedder_model: str | None,
+    *,
+    compatibility: profiles.EmbeddingCompatibilityEvidence | None = None,
+) -> str | None:
+    """Why this generation cannot serve both search lanes under the installed models, or None.
+
+    The searcher refuses such a generation and Doctor reports it, both from
+    this one check. ``compatibility`` defaults to the active execution profile.
+    """
+    model = embedder_model or model_policy.EMBED_MODEL
+    report = profiles.check_version_drift(
+        conn,
+        embed_dim=model_policy.infer_embed_dim(model),
+        embedder_model=model,
+        compatibility=compatibility or embedding_compatibility_evidence(),
+    )
+    return None if report.is_ok else report.message
+
+
 class SemanticSearcher:
     """Hybrid retrieval over a Daecore SQLite index."""
 
     # A class-level default so a searcher built without __init__ (test
-    # doubles via __new__) still answers safely.
-    _announce_drift = True
+    # doubles via __new__) still reads safely.
+    _on_fault = None
 
     @property
     def conn(self):
@@ -259,7 +281,22 @@ class SemanticSearcher:
         Nested exact reads keep their scoped revision within the outer snapshot.
         Frozen owners retain it across calls and own their later withdrawal and
         access checks. Ordinary readers reject evidence withdrawn during use.
+        Damage a read finds goes to this searcher's ``on_fault``, once, from
+        the innermost reader: an enclosing one never claims a nested fault.
         """
+        try:
+            with self._read_snapshot(workspace_ids=workspace_ids, include_memory=include_memory,
+                                     include_vectors=include_vectors, frozen=frozen) as revision:
+                yield revision
+        except (errors.SchemaMismatchError, errors.EmbedderMismatchError) as exc:
+            if getattr(exc, 'index_reader', None) is None:
+                exc.index_reader = self
+                if self._on_fault is not None:
+                    self._on_fault(str(exc))
+            raise
+
+    @contextmanager
+    def _read_snapshot(self, *, workspace_ids, include_memory, include_vectors, frozen):
         from daecore.storage.index.search_atoms import search_revision, withdrawal_revision
 
         if getattr(self._query_connections, 'connection', None) is not None:
@@ -300,34 +337,33 @@ class SemanticSearcher:
         db_path,
         embedder_model: str | None = None,
         reranker_model: str | None = None,
-        announce_drift: bool = True,
         generation: int | None = None,
         *,
         reranker: RerankerLifetime | None = None,
+        compatibility: profiles.EmbeddingCompatibilityEvidence | None = None,
+        on_fault: Callable[[str], None] | None = None,
     ):
         # Explicit `embedder_model` / `reranker_model` thread the
         # `Config.*` values through. `None` falls back to the env-time
         # `model_policy.EMBED_MODEL` / `model_policy.RERANKER_MODEL` for callers
-        # that construct a searcher without a resolved Config.
+        # that construct a searcher without a resolved Config. `compatibility`
+        # replaces the active profile's embedding identity only for an offline
+        # evaluation whose receipt vouches for another pairing; serving never
+        # passes it. Serving passes `on_fault` to learn of damage reads find.
         self.db_path = str(db_path)
         self.resolved_db_path = str(db_path)
         self.generation = generation
         self.index_config_hash: str | None = None
         self._embedder_model = embedder_model
+        self._compatibility = compatibility
+        self._on_fault = on_fault
         self._owns_reranker = reranker is None
         self.reranker = RerankerLifetime(reranker_model) if reranker is None else reranker
         self.conn: sqlite3.Connection | None = None
-        self._drift: profiles.DriftReport | None = None
-        self._announce_drift = announce_drift
         self._load()
 
     def _effective_embedder_model(self) -> str:
         return self._embedder_model or model_policy.EMBED_MODEL
-
-    @property
-    def drift_report(self):
-        """Read-path drift verdict from the last load (None if unloaded)."""
-        return self._drift
 
     def capacity(self):
         """Report the memory allowance and use owned by this reader."""
@@ -342,7 +378,7 @@ class SemanticSearcher:
         the pass never holds one WAL snapshot open for its whole duration, and
         every entry takes the query path's key at the revision it was read.
         The pass ends early when this searcher reloads or closes. Returns
-        content-free counts, or None when the dense lane is unusable.
+        content-free counts, or None when the generation records no vectors.
         """
         if self.conn is None:
             return None
@@ -365,10 +401,7 @@ class SemanticSearcher:
         with self.read_snapshot():
             local = self._query_connections
             owner = local.dense_owner
-            if self._drift is None or self._drift.bm25_usable:
-                lexical._reader(lambda: local.connection, owner)
-            if self._drift is not None and not self._drift.dense_usable:
-                return None
+            lexical._reader(lambda: local.connection, owner)
             dimension = int(metadata.get_meta(self.conn, 'embedder_dim') or 0)
             if dimension <= 0:
                 return None
@@ -381,7 +414,6 @@ class SemanticSearcher:
 
     def _load(self):
         self._closed = True
-        self._drift = None
         self.index_config_hash = None
         # Resolve a logical index path to its installed generation before the
         # existence gate: the bare path may not exist under a pointer layout,
@@ -401,16 +433,11 @@ class SemanticSearcher:
             from daecore.storage.database import READ_PAGE_CACHE_KIB
 
             self.conn.execute(f'PRAGMA cache_size=-{READ_PAGE_CACHE_KIB}')
-            # Only current-layout lane faults may degrade to a usable lane;
-            # a missing table or non-current layout refuses the generation.
-            report = profiles.check_version_drift(
-                self.conn,
-                embed_dim=model_policy.infer_embed_dim(self._effective_embedder_model()),
-                embedder_model=self._effective_embedder_model(),
-                compatibility=embedding_compatibility_evidence(),
-            )
-            if report.refuse:
-                raise errors.SchemaMismatchError(report.message)
+            # A generation serves only with both lanes usable under the
+            # installed models; anything less refuses it whole.
+            fault = index_fault(self.conn, self._embedder_model, compatibility=self._compatibility)
+            if fault is not None:
+                raise errors.SchemaMismatchError(fault)
             try:
                 self.index_config_hash = metadata.get_meta(self.conn, 'config_hash')
             except DB_ERRORS:
@@ -419,13 +446,10 @@ class SemanticSearcher:
                 pass
             if self.conn.payloads is not None:
                 self.conn.payloads.pause()
-            if report.degraded and self._announce_drift:
-                stderr_note(f"daecore: index degraded — {report.message}")
         except BaseException:
             self.index_config_hash = None
             self._close_readers()
             raise
-        self._drift = report
         self._closed = False
 
     def reload(self):
@@ -528,8 +552,6 @@ class SemanticSearcher:
         with self.read_snapshot(workspace_ids=()):
             if not selection.exists(self.conn):
                 return []
-            if self._drift is not None and not self._drift.dense_usable:
-                raise RuntimeError('similarity vectors do not match the active model')
             embedding = next(iter(embedder.embed([content], input_role='passage')))
             if on_embedding is not None:
                 on_embedding(embedding)
@@ -546,7 +568,7 @@ class SemanticSearcher:
     def _dense_retrieve_many(self, query_embeddings, top_n, *, selection=None, stats=None, canonical_revision=0,
                              observe_capacity=True):
         """One eligible block read serves all query forms, including inspection."""
-        if self.conn is None or top_n <= 0 or self._drift is not None and not self._drift.dense_usable:
+        if self.conn is None or top_n <= 0:
             return [[] for _ in query_embeddings]
         from daecore.retrieval.dense import retrieve
 
@@ -559,8 +581,6 @@ class SemanticSearcher:
 
     def _lexical_retrieve_many(self, queries, *, selection, canonical_revision=0, stats=None, watched=()):
         """Share keyword posting reads across all forms inside the query snapshot."""
-        if self._drift is not None and not self._drift.bm25_usable:
-            return [[] for _ in queries]
         from daecore.retrieval.lexical import retrieve
 
         with self.read_snapshot():
@@ -784,7 +804,6 @@ class SemanticSearcher:
         # Zero means no canonical reader. An attached reader with an unknown
         # revision must recompute eligibility and candidates on every request.
         if (owner is None or watermark is None
-                or self._drift is not None and not self._drift.bm25_usable
                 or type(canonical_revision) is not int or canonical_revision < 0):
             fusion, fusion_scores, dense_scores, stages = self._first_stage(
                 variants, selection=selection, canonical_revision=canonical_revision)

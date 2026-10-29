@@ -156,10 +156,8 @@ def test_drift_report_refuses_a_missing_parent_table(tmp_path: Path) -> None:
             compatibility=embedding_compatibility_evidence(),
         )
 
-        assert (report.kind, report.severity) == ("schema-parents", "fail")
-        assert report.refuse
-        assert not report.dense_usable
-        assert not report.bm25_usable
+        assert report.kind == "schema-parents"
+        assert not report.is_ok
     finally:
         conn.close()
 
@@ -187,4 +185,4 @@ def test_searcher_refuses_a_generation_without_geometry_metadata(tmp_path: Path)
         conn.close()
 
     with pytest.raises(errors.SchemaMismatchError, match="geometry_version"):
-        SemanticSearcher(index_path, embedder_model=model, announce_drift=False)
+        SemanticSearcher(index_path, embedder_model=model)

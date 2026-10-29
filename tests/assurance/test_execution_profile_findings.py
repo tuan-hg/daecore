@@ -122,8 +122,12 @@ def test_suspect_profile_is_a_distinct_warning(tmp_path, monkeypatch) -> None:
     assert result.reason_code == "profile_suspect_degraded"
 
 
-def test_classifier_health_derives_from_ledger_without_mutating_profile(tmp_path, monkeypatch):
+def test_classifier_health_derives_from_ledger_without_mutating_profile(tmp_path, monkeypatch, configuration_authority):
+    from daecore.classifier_installation import publish_installation
+
     profile = _seed_profile(tmp_path, monkeypatch, profile_id='cuda-hybrid.r3')
+    # Classifier faults count only against an installed classifier.
+    publish_installation(True)
     role = profile.ModelRole.BULK_CLASSIFICATION
     profile.record_suspect(profile.ModelRole.RERANKING, 'independent reranker fault')
     original = profile.state_path().read_bytes()

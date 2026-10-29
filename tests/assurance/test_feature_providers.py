@@ -280,6 +280,28 @@ def test_retrieval_provider_requires_generation_when_workspaces_exist() -> None:
     assert result.reason_code == "retrieval_generation_missing"
 
 
+def test_retrieval_provider_names_an_index_the_installed_models_cannot_serve() -> None:
+    from daecore.doctor.guidance import action_for_reason
+    from daecore.retrieval.assurance_provider import (
+        RetrievalInspection,
+        RetrievalProvider,
+    )
+
+    provider = RetrievalProvider(
+        object(),
+        b"r" * 32,
+        workspace_count=1,
+        inspector=lambda: RetrievalInspection(present=True, generation=29, index_faults=1, config_hash_faults=1),
+    )
+
+    result = provider.observe(_health(provider.provider_id))
+
+    # The serving refusal outranks consistency findings, and Doctor names its repair.
+    assert result.reason_code == "retrieval_index_unusable"
+    assert result.counts["index_faults"] == 1
+    assert action_for_reason("retrieval_index_unusable") == "Run `daecore refresh --all`."
+
+
 def test_retrieval_provider_names_generation_consistency_faults() -> None:
     from daecore.retrieval.assurance_provider import (
         RetrievalInspection,
@@ -352,7 +374,7 @@ def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
 
     from daecore.retrieval.assurance_provider import inspect_retrieval_generation
     from daecore.security import key_material as keys
-    from daecore.storage.index import connections, model_policy, profiles
+    from daecore.storage.index import connections
     from daecore.storage.index import generations as index_generations
 
     generation_path = tmp_path / 'index.db.gen-0028'
@@ -392,9 +414,8 @@ def test_retrieval_inspector_classifies_a_configuration_hash_mismatch(
         'open_db_readonly',
         lambda *_args, **_kwargs: _Connection(),
     )
-    monkeypatch.setattr(profiles, 'verify_schema', lambda *_args, **_kwargs: None)
-    monkeypatch.setattr('daecore.storage.index.lexical.require_coverage', lambda _conn: None)
-    monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 768)
+    # The generation serves under the installed models; only its configuration hash is stale.
+    monkeypatch.setattr('daecore.retrieval.searcher.index_fault', lambda *_args, **_kwargs: None)
     monkeypatch.setattr(keys, 'derive_index_key', lambda _key: b'index-key')
     monkeypatch.setattr(
         'daecore.sqlite_identity.require_database_integrity',

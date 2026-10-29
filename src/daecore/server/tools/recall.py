@@ -537,7 +537,7 @@ def recent_context(
         if selection.workspace_ids:
             try:
                 searcher = get_context().searcher(allow_build=False)
-            except (OSError, EncryptedDbUnavailable, SchemaMismatchError, EmbedderMismatchError, *DB_ERRORS):
+            except (OSError, EncryptedDbUnavailable, *DB_ERRORS):
                 # Current activity can still read canonical memory when
                 # the independently derived corpus index cannot be opened.
                 pass
@@ -552,6 +552,8 @@ def recent_context(
         return failed('activity_changed', str(exc))
     except ReadPoolUnavailable as exc:
         return failed('retrieval_busy', str(exc))
+    except (SchemaMismatchError, EmbedderMismatchError):
+        raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - any storage failure is a structured refusal, never empty activity
         return failed('activity_unavailable', 'recent activity could not be read; run daecore doctor')
     return PendingToolResult(activity_packet(page, duration_ms=(time.perf_counter() - started) * 1000,

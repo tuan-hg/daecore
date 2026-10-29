@@ -66,6 +66,15 @@ def _geometry_contract_faults(conn: sqlite3.Connection) -> list[str]:
     return faults
 
 
+def _meta_layout_fault(cur: sqlite3.Cursor) -> str | None:
+    """A metadata table whose columns cannot be read, before any value is read from it."""
+    columns = {row[1] for row in cur.execute('PRAGMA table_info(daecore_meta)')}
+    if columns and not {'key', 'value'} <= columns:
+        return ('Index metadata table is malformed; refusing the non-current layout. '
+                'Run `daecore refresh --all` to rebuild.')
+    return None
+
+
 def verify_schema(
     conn: sqlite3.Connection,
     embed_dim: int = EMBED_DIM,
@@ -92,6 +101,9 @@ def verify_schema(
         raise SchemaMismatchError(
             'Index has no chunks table. Run `daecore refresh --all` to build the index.'
         )
+    meta_fault = _meta_layout_fault(cur)
+    if meta_fault is not None:
+        raise SchemaMismatchError(meta_fault)
 
     existing_version = get_meta(conn, 'schema_version')
     if existing_version != str(SCHEMA_VERSION):
@@ -192,33 +204,21 @@ def verify_schema(
 
 @dataclass(frozen=True)
 class DriftReport:
-    """Typed result of a read-path schema check — what serves, and how loudly.
+    """Typed result of a read-path schema check: the current layout, or its fault.
 
-    The typed sibling of :func:`verify_schema`'s raise-or-pass contract: a
-    :func:`check_version_drift` caller reads the per-lane verdicts directly and
-    never re-derives them. ``dense_usable`` / ``bm25_usable`` gate the two
-    retrieval lanes independently — a structural gap in one need not sink the
-    other — while ``refuse`` marks an index too broken to read at all (the
-    searcher must serve neither lane). ``severity`` is the doctor/exit signal
-    (``ok`` → 0, ``warn`` → 0 with a degraded tag, ``fail`` → refuse); ``kind``
-    names the branch for messages and per-row tests.
+    The typed sibling of :func:`verify_schema`'s raise-or-pass contract. A
+    generation serves only when both retrieval lanes can serve under the
+    installed models; anything else is a fault that refuses the whole
+    generation, and ``message`` names the recovery. ``kind`` names the branch
+    for messages and per-row tests.
     """
 
     kind: str
-    severity: str  # 'ok' | 'warn' | 'fail'
-    dense_usable: bool
-    bm25_usable: bool
-    refuse: bool
     message: str
 
     @property
     def is_ok(self) -> bool:
         return self.kind == 'ok'
-
-    @property
-    def degraded(self) -> bool:
-        """Serving, but not at full fidelity — a WARN the searcher tags."""
-        return not self.is_ok and not self.refuse
 
 
 @dataclass(frozen=True)
@@ -264,7 +264,7 @@ class EmbeddingCompatibilityEvidence:
     approved_query_realizations: Mapping[str, frozenset[str]]
 
 
-_OK_REPORT = DriftReport('ok', 'ok', True, True, False, 'schema current')
+_OK_REPORT = DriftReport('ok', 'schema current')
 
 
 def _table_present(cur: sqlite3.Cursor, name: str) -> bool:
@@ -280,46 +280,40 @@ def check_version_drift(
     *,
     compatibility: EmbeddingCompatibilityEvidence,
 ) -> DriftReport:
-    """Classify a read path's schema state into per-lane serving verdicts.
+    """Classify whether a generation can serve under the installed models.
 
-    The non-raising, typed sibling of :func:`verify_schema`: returns a
-    :class:`DriftReport` naming which lanes still serve rather than raising an
-    all-or-nothing error.
-
-    Persistent schema identity remains exact: only the current layout may
-    serve; unknown, retired, future, or partial layouts refuse both lanes and
-    `daecore refresh --all` is the sole recovery.
-
-    Current-layout lane faults (missing vec/FTS, embedder dimension, or model)
-    may still degrade to the lane that remains serviceable. The structural lane
-    predicates are computed once so compound drift never advertises a lane it
-    cannot serve. ``compatibility`` is the active execution profile's embedding
-    identity, which the served generation's recorded identity must match.
+    The non-raising, typed sibling of :func:`verify_schema`: only the current
+    layout serves, and only with both retrieval lanes usable. An unknown,
+    retired, future or partial layout, a missing or incomplete lane, or vectors
+    whose dimension, model or embedding identity differ from ``compatibility``
+    (the active execution profile's embedding identity) is a fault that
+    refuses the generation; `daecore refresh --all` is the sole recovery.
     """
     cur = conn.cursor()
     if not _table_present(cur, 'chunks'):
         return DriftReport(
-            'missing-chunks', 'fail', False, False, True,
+            'missing-chunks',
             'Index has no chunks table. Run `daecore refresh --all` to build the index.',
         )
+    meta_fault = _meta_layout_fault(cur)
+    if meta_fault is not None:
+        return DriftReport('schema-meta', meta_fault)
 
     existing_version = get_meta(conn, 'schema_version')
     if existing_version != str(SCHEMA_VERSION):
         return DriftReport(
-            'schema-version', 'fail', False, False, True,
+            'schema-version',
             f'Index schema_version is {existing_version or "missing"} but this '
             f'daecore requires {SCHEMA_VERSION}; refusing the non-current layout. '
             'Run `daecore refresh --all` to build a current generation.',
         )
 
-    # Every structural predicate is computed once, up front, with no early
-    # returns between them — the two lane flags below are derived from the
-    # COMPLETE set, never from just whichever condition happens to be
-    # checked first.
+    # Every lane predicate below is computed once, with no early returns
+    # between them, so a fault in both lanes is reported as one.
     missing_columns, unexpected_columns = chunk_column_diff(cur)
     if missing_columns or unexpected_columns:
         return DriftReport(
-            'schema-columns', 'fail', False, False, True,
+            'schema-columns',
             f'Index chunks columns do not match schema {existing_version} '
             f'(missing={missing_columns}, unexpected={unexpected_columns}); '
             'refusing the non-current layout. Run `daecore refresh --all` to rebuild.',
@@ -327,10 +321,6 @@ def check_version_drift(
     if not _table_present(cur, "chunk_parents"):
         return DriftReport(
             "schema-parents",
-            "fail",
-            False,
-            False,
-            True,
             "Index has no chunk_parents table; refusing the incomplete current "
             "layout. Run `daecore refresh --all` to rebuild.",
         )
@@ -340,10 +330,6 @@ def check_version_drift(
     if missing_parent_columns or unexpected_parent_columns:
         return DriftReport(
             "schema-parents",
-            "fail",
-            False,
-            False,
-            True,
             "Index chunk_parents columns do not match the current schema "
             f"(missing={missing_parent_columns}, "
             f"unexpected={unexpected_parent_columns}); refusing the incomplete "
@@ -360,7 +346,7 @@ def check_version_drift(
     )
     if search_faults:
         return DriftReport(
-            'schema-search-ownership', 'fail', False, False, True,
+            'schema-search-ownership',
             f'Index shared-text layout is incomplete ({", ".join(search_faults)}). '
             'Run `daecore refresh --all` to rebuild.',
         )
@@ -368,10 +354,6 @@ def check_version_drift(
     if geometry_faults:
         return DriftReport(
             "geometry-contract",
-            "fail",
-            False,
-            False,
-            True,
             "Index passage-geometry metadata is missing or non-current "
             f"({'; '.join(geometry_faults)}); refusing a generation whose "
             "stored passage layout cannot be verified. Run `daecore refresh --all` "
@@ -404,17 +386,15 @@ def check_version_drift(
             dim_ok = False
             dim_message = (
                 f'Index meta `embedder_dim` is {stored_dim_str!r}, expected an '
-                f'integer; dense suppressed, serving BM25-only. Run `daecore '
-                f'refresh` to rebuild.'
+                f'integer. Run `daecore refresh --all` to rebuild.'
             )
         else:
             if stored_dim != embed_dim:
                 dim_ok = False
                 dim_message = (
-                    f'Index was built with embedder_dim={stored_dim} but the configured '
-                    f'embedder produces dim={embed_dim}; the vec_chunks rows are the wrong '
-                    f'shape, dense suppressed, serving BM25-only. Run `daecore refresh --all` to '
-                    f'rebuild.'
+                    f'Index was built with embedder_dim={stored_dim} but the installed '
+                    f'embedder produces dim={embed_dim}, so the vec_chunks rows are the wrong '
+                    f'shape. Run `daecore refresh --all` to rebuild.'
                 )
 
     if has_vec and dim_ok:
@@ -422,7 +402,7 @@ def check_version_drift(
 
         if not vector_schema_matches(conn, embed_dim):
             dim_ok = False
-            dim_message = ('Index vector storage or width constraint is invalid; serving BM25-only. '
+            dim_message = ('Index vector storage or width constraint is invalid. '
                            'Run `daecore refresh --all` to rebuild and re-embed the index.')
 
     model_ok = True
@@ -435,10 +415,9 @@ def check_version_drift(
         ):
             model_ok = False
             model_message = (
-                f'Index was built with embedder_model={stored_model!r} but the active '
-                f'embedder is {embedder_model!r}; dense would return garbage, so it is '
-                f'suppressed and BM25 serves. Run `daecore refresh --all` to rebuild under the '
-                f'release model.'
+                f'Index was built with embedder_model={stored_model!r} but the installed '
+                f'embedder is {embedder_model!r}, so its vectors cannot be compared with '
+                f'queries. Run `daecore refresh --all` to rebuild under the release model.'
             )
 
     # The query path must resolve against the SERVED generation's recorded
@@ -462,9 +441,8 @@ def check_version_drift(
     )):
         compat_ok = False
         compat_message = (
-            'Index has no complete embedding execution identity; dense '
-            'suppressed, serving BM25-only. Run `daecore refresh --all` to '
-            'rebuild.'
+            'Index has no complete embedding execution identity. Run '
+            '`daecore refresh --all` to rebuild.'
         )
     else:
         approved_queries = compatibility.approved_query_realizations.get(stored_contract)
@@ -472,17 +450,15 @@ def check_version_drift(
             compat_ok = False
             compat_message = (
                 f'Index vectors record embedding-compatibility contract '
-                f'{stored_contract!r}, which this release does not register; '
-                f'dense suppressed, serving BM25-only. Run `daecore refresh --all` '
-                f'to rebuild under the active profile.'
+                f'{stored_contract!r}, which this release does not register. '
+                f'Run `daecore refresh --all` to rebuild under the active profile.'
             )
         elif stored_contract != compatibility.contract_id:
             compat_ok = False
             compat_message = (
                 f'Index vectors were embedded under compatibility contract '
                 f'{stored_contract!r} but the active profile serves '
-                f'{compatibility.contract_id!r}; dense suppressed, serving '
-                f'BM25-only until the pending rebuild. Run `daecore refresh --all` '
+                f'{compatibility.contract_id!r}. Run `daecore refresh --all` '
                 f'to rebuild under the active profile.'
             )
         elif (
@@ -494,30 +470,30 @@ def check_version_drift(
                 'Index vectors were produced by corpus realization '
                 f'{stored_corpus_realization!r} on {stored_corpus_provider!r}, '
                 'but the active profile writes with '
-                f'{compatibility.corpus_realization!r} on {compatibility.corpus_provider!r}; dense '
-                'suppressed until `daecore refresh --all` rebuilds the pair.'
+                f'{compatibility.corpus_realization!r} on {compatibility.corpus_provider!r}. '
+                'Run `daecore refresh --all` to rebuild the pair.'
             )
         elif stored_query_realization != query_realization:
             compat_ok = False
             compat_message = (
                 f'Index expects query realization {stored_query_realization!r} '
-                f'but the active profile uses {query_realization!r}; dense '
-                'suppressed until `daecore refresh --all` rebuilds the pair.'
+                f'but the active profile uses {query_realization!r}. '
+                'Run `daecore refresh --all` to rebuild the pair.'
             )
         elif query_realization not in approved_queries:
             compat_ok = False
             compat_message = (
                 f'The active query-embedding realization '
                 f'{query_realization!r} is not approved by the index\'s '
-                f'compatibility contract {stored_contract!r}; dense '
-                f'suppressed, serving BM25-only. Run `daecore refresh --all` to '
-                f'rebuild.'
+                f'compatibility contract {stored_contract!r}. Run '
+                f'`daecore refresh --all` to rebuild.'
             )
 
     dense_usable = has_vec and dim_ok and model_ok and compat_ok and codes_ok
-    bm25_usable = has_lexical
+    if dense_usable and has_lexical:
+        return _OK_REPORT
 
-    if not dense_usable and not bm25_usable:
+    if not dense_usable and not has_lexical:
         reasons = []
         if not has_vec:
             reasons.append('no vec_chunks table')
@@ -532,41 +508,33 @@ def check_version_drift(
         if not compat_ok:
             reasons.append('embedding compatibility contract mismatch')
         return DriftReport(
-            'unusable', 'fail', False, False, True,
+            'unusable',
             f'Index is present but neither retrieval lane is serviceable '
             f'({"; ".join(reasons)}). Run `daecore refresh --all` to rebuild.',
         )
 
-    if has_vec and has_lexical and dim_ok and model_ok and compat_ok and codes_ok:
-        return _OK_REPORT
-
-    # Current-schema lane degradation: the payload layout is known and exact,
-    # but one retrieval implementation is unavailable or incompatible.
+    # One lane faulted. The layout is current, but the other lane alone would
+    # serve a partial index, so this refuses the generation too.
     if not has_vec:
         return DriftReport(
-            'missing-vec', 'warn', dense_usable, bm25_usable, False,
-            'Index has chunks but no vec_chunks table; serving BM25-only. Run '
-            '`daecore refresh --all` to rebuild.',
+            'missing-vec',
+            'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.',
         )
     if not codes_ok:
         return DriftReport(
-            'missing-codes', 'warn', dense_usable, bm25_usable, False,
-            'Index has vectors but no sign-code partitions; serving BM25-only. Run '
-            '`daecore refresh --all` to rebuild.',
+            'missing-codes',
+            'Index has vectors but no sign-code partitions. Run `daecore refresh --all` to rebuild.',
         )
     if not has_lexical:
         return DriftReport(
-            'missing-lexical', 'warn', dense_usable, bm25_usable, False,
-            'Index keyword coverage is incomplete; serving dense-only. '
-            'Run `daecore refresh --all` to rebuild.',
+            'missing-lexical',
+            'Index keyword coverage is incomplete. Run `daecore refresh --all` to rebuild.',
         )
     if not dim_ok:
-        return DriftReport('embedder-dim', 'warn', dense_usable, bm25_usable, False, dim_message)
+        return DriftReport('embedder-dim', dim_message)
     if not model_ok:
-        return DriftReport(
-            'embedder-model', 'warn', dense_usable, bm25_usable, False, model_message,
-        )
-    return DriftReport('embed-compat', 'warn', dense_usable, bm25_usable, False, compat_message)
+        return DriftReport('embedder-model', model_message)
+    return DriftReport('embed-compat', compat_message)
 
 
 def get_chunk_count(conn: sqlite3.Connection) -> int:

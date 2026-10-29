@@ -35,6 +35,7 @@ from daecore.server.tools._arguments import (
     StatsSection,
     Workspaces,
 )
+from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
 _RETRYABLE_CODES = frozenset({'retrieval_busy', 'snapshot_changed', 'cursor_stale', 'links_unavailable'})
 logger = logging.getLogger(__name__)
@@ -108,7 +109,6 @@ def _lanes(filters, *, links: bool, support: bool = False):
     canonical store, so a staged classifier needs it for passages too."""
     from daecore.inference.roles.classifier import current_contract
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
-    from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
     store = None
     if filters.wants_memory:
@@ -122,9 +122,10 @@ def _lanes(filters, *, links: bool, support: bool = False):
         return store, None
     try:
         searcher = get_context().searcher(allow_build=False)
-    except (OSError, EncryptedDbUnavailable, SchemaMismatchError, EmbedderMismatchError, *DB_ERRORS):
+    except (OSError, EncryptedDbUnavailable, *DB_ERRORS):
         # Exact metadata still reads canonical memory when the independently
-        # derived corpus index cannot be opened; the response says so.
+        # derived corpus index cannot be opened; the response says so. An
+        # unusable index is a fault instead, refused for every tool.
         searcher = None
     return store, searcher
 
@@ -266,6 +267,8 @@ def browse(
         )
     except (PageError, FilterError) as exc:
         return failed(exc.code, str(exc))
+    except (SchemaMismatchError, EmbedderMismatchError):
+        raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         if not read_posture.active():
             logger.exception('browse metadata read failed')
@@ -386,6 +389,8 @@ def fetch_stats(
         )
     except (PageError, FilterError) as exc:
         return failed(exc.code, str(exc))
+    except (SchemaMismatchError, EmbedderMismatchError):
+        raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         if not read_posture.active():
             logger.exception('fetch_stats metadata read failed')

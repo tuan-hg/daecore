@@ -1,9 +1,9 @@
 """The gates every content-reading tool call passes, and the refusals they and the execution path return.
 
 Order matters and is fixed here: the store lock first (health stays available), then the recall breach gate,
-then content readiness, then the active store's filesystem, then due erasure. Each transport's admitted operation
-calls :func:`check_content_access`; :func:`content_error` maps a known execution failure to its structured
-refusal.
+then the index-fault gate, then content readiness, then the active store's filesystem, then due erasure. Each
+transport's admitted operation calls :func:`check_content_access`; :func:`content_error` maps a known execution
+failure to its structured refusal.
 """
 from __future__ import annotations
 
@@ -138,16 +138,38 @@ def check_content_access(tool_name: str, *, breach_check: bool = False, content_
     if breach_check:
         _assert_recall_breach_gate(tool_name)
     serving = get_context()
+    coordinator = serving.readiness
+    if coordinator.begun:
+        coordinator.begin()  # A repaired generation may now be ready.
+    _assert_no_index_fault(tool_name, coordinator)
     if content_readiness:
-        coordinator = serving.readiness
-        if coordinator.begun:
-            coordinator.begin()  # A repaired initial generation may now be ready.
         _assert_content_path_warm(tool_name)
     from daecore.storage.database import ensure_active_config_filesystems
 
     config = serving.config()
     ensure_active_config_filesystems(config)
     _dispatch_autonomous_forget_sweep(serving, config)
+
+
+def _assert_no_index_fault(tool_name: str, coordinator) -> None:
+    """Refuse every content call while the published index is known to be unusable.
+
+    Opening a faulty generation records the fault in readiness: warm-up does
+    at boot, and so does any read that needs the index. Exact reads never open
+    it themselves, yet still refuse once the fault is known.
+    """
+    snap = coordinator.snapshot()
+    if snap.index_faulted:
+        raise _index_fault_error(tool_name, snap.detail or '')
+
+
+def _index_fault_error(tool_name: str, detail: str) -> MCPError:
+    """The refusal every content call returns while the published index is unusable."""
+    from daecore.server.readiness import FAILURE_INDEX_FAULT, INDEX_FAULT_REPAIR
+
+    return _readiness_failed_error(
+        tool_name, failure_class=FAILURE_INDEX_FAULT, detail=detail, repair=INDEX_FAULT_REPAIR,
+    )
 
 
 def check_frozen_content_access(tool_name: str, config) -> None:
@@ -520,21 +542,10 @@ def content_error(tool_name: str, client_id: str, exc: Exception) -> MCPError | 
             )
 
     if isinstance(exc, errors.SchemaMismatchError | errors.EmbedderMismatchError):
+        # A fault found mid-call gets the same refusal as the gate gives later
+        # calls; one serving found opening or reading its index is recorded.
         tool_audit.emit_config_error(tool_name, client_id, exc)
-        return MCPError(
-                code=MCP_TOOL_CONFIG_ERROR_CODE,
-                message='Daecore MCP tool cannot use the current index',
-                data={
-                    'tool': tool_name,
-                    'client_id': client_id,
-                    'error_type': exception_text.type_name(exc),
-                    'detail': str(exc),
-                    'action_hint': (
-                        'Run `daecore refresh` under the active config, or align '
-                        'the configured embedder with the existing index.'
-                    ),
-                },
-            )
+        return _index_fault_error(tool_name, str(exc))
     return None
 
 

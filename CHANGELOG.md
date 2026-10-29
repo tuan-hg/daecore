@@ -6,6 +6,19 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: an unusable search index makes Daecore unavailable
+  (2026-10-29).** When the published index cannot serve both semantic and
+  keyword search under the installed models, because its vectors come from
+  another model or embedding identity, a search lane is missing or damaged,
+  or its layout is not current, every memory and search tool now refuses
+  with `index-fault` and names `daecore refresh --all`. Before, a model or
+  lane mismatch answered from keyword matching alone, and a non-current
+  layout refused only the requests that read the index. `health` reports
+  Daecore unavailable, Doctor names the same repair, and live reindexing
+  and automatic rebuilds after a policy edit stop until that repair; service
+  resumes once a valid index is published. A query embedder that fails at
+  run time still falls back to keyword matching.
+
 - **Changed: keyword-only recall returns at most 3 results (2026-10-28).**
   When the query embedder cannot run, so keyword matching alone finds the
   candidates, recall now returns up to 3 unconfirmed results instead of 10,

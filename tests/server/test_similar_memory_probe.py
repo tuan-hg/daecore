@@ -75,7 +75,7 @@ def duplicate_context(tmp_path, monkeypatch):
         context.close()
 
 
-@pytest.mark.parametrize('case', ['cold', 'reader-only', 'empty', 'corpus-only', 'imported-only', 'imported-nearest', 'missing-canonical', 'no-vectors', 'embed-fails', 'drift', 'above-threshold', 'below-threshold'])
+@pytest.mark.parametrize('case', ['cold', 'reader-only', 'empty', 'corpus-only', 'imported-only', 'imported-nearest', 'missing-canonical', 'no-vectors', 'embed-fails', 'above-threshold', 'below-threshold'])
 def test_write_uses_raw_memory_cosine_and_keeps_degraded_paths_available(duplicate_context, monkeypatch, case):
     context, store, record = duplicate_context(
         project_memory=case not in ('empty', 'corpus-only', 'imported-only'),
@@ -102,17 +102,15 @@ def test_write_uses_raw_memory_cosine_and_keeps_degraded_paths_available(duplica
         assert context.readiness.wait(5).ready
     calls.clear()
     failed = case == 'embed-fails'
-    if case == 'drift':
-        context._searcher._drift = SimpleNamespace(dense_usable=False)
     result = store.remember('a different phrasing')
     matched = case in ('above-threshold', 'imported-nearest')
     assert result.record.id != record.id
     assert result.similar_memory_id == (record.id if matched else None)
     assert result.disposition.value == 'created'
-    unavailable = case in ('cold', 'reader-only', 'no-vectors', 'embed-fails', 'drift')
+    unavailable = case in ('cold', 'reader-only', 'no-vectors', 'embed-fails')
     assert result.warnings == (('similar_memory_probe_unavailable',) if unavailable else ())
     assert store.get(result.record.id).content == 'a different phrasing'
-    if case in ('cold', 'reader-only', 'empty', 'corpus-only', 'imported-only', 'drift'):
+    if case in ('cold', 'reader-only', 'empty', 'corpus-only', 'imported-only'):
         assert calls == [], 'no native inference is needed for this write'
     else:
         assert calls == [(('a different phrasing',), 'passage')]

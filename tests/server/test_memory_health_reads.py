@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from contextlib import closing
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -10,11 +9,11 @@ import pytest
 
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.status.memory_health import build_memory_health, report_complete
-from daecore.storage.index import chunk_projection, connections
 from daecore.time_utils import utc_now
 from tests._helpers.evidence_ids import stored
 from tests._helpers.memory_revisions import correction_arguments
 from tests._helpers.replies import shown_packet
+from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 
@@ -38,9 +37,7 @@ def served(tmp_path):
 
 
 def _with_index(config):
-    with closing(connections.open_db(config.index_path)) as conn:
-        chunk_projection.init_schema(conn, embed_dim=3)
-        conn.commit()
+    create_index(config.index_path)
 
 
 def test_counts_match_what_fetch_stats_gives_agents(served):

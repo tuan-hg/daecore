@@ -37,6 +37,9 @@ class RetrievalInspection:
     source_coverage_faults: int | None = None
     functional_probe_faults: int | None = None
     publication_faults: int | None = None
+    # The generation cannot serve both search lanes under the installed models,
+    # so the daemon refuses every content call until it is rebuilt.
+    index_faults: int = 0
 
     @property
     def consistency_faults(self) -> int:
@@ -70,8 +73,9 @@ def inspect_retrieval_generation(
     master_key: bytes,
 ) -> RetrievalInspection:
     """Validate one stable served generation without query-side telemetry."""
+    from daecore.retrieval.searcher import index_fault
     from daecore.security.key_material import derive_index_key
-    from daecore.storage.index import connections, errors, model_policy, profiles
+    from daecore.storage.index import connections, errors
     from daecore.storage.index.generations import capture_generation_snapshot
 
     snapshot = capture_generation_snapshot(config.index_path)
@@ -87,21 +91,12 @@ def inspect_retrieval_generation(
         )
     except errors.SchemaMismatchError:
         # Shared payload ownership is necessary even before body inspection.
-        # Report the failed component instead of aborting Doctor's other checks.
-        return RetrievalInspection(present=True, generation=snapshot.generation, payload_faults=1)
+        # Report the failed component instead of aborting Doctor's other checks;
+        # serving refuses the same generation as an index fault.
+        return RetrievalInspection(present=True, generation=snapshot.generation, payload_faults=1, index_faults=1)
     try:
-        profiles.verify_schema(
-            connection,
-            embed_dim=model_policy.infer_embed_dim(config.embedder_model),
-            embedder_model=config.embedder_model,
-        )
-        from daecore.storage.index.lexical import require_coverage
-
-        keyword_faults = None
-        try:
-            require_coverage(connection)
-        except errors.SchemaMismatchError:
-            keyword_faults = 1
+        if index_fault(connection, config.embedder_model) is not None:
+            return RetrievalInspection(present=True, generation=snapshot.generation, index_faults=1)
         expected_hash = (
             config.registry_signature
             if bool(getattr(config, "is_global", False))
@@ -123,7 +118,6 @@ def inspect_retrieval_generation(
             present=True,
             generation=snapshot.generation,
             config_hash_faults=config_hash_faults,
-            fts_faults=keyword_faults,
             authority_hash_faults=authority_hash_faults,
         )
     finally:
@@ -251,6 +245,7 @@ def inspect_retrieval_generation_full(
         read_publication_inventory_json,
         read_publication_state,
     )
+    from daecore.retrieval.searcher import index_fault
     from daecore.security.key_material import derive_index_key
     from daecore.sqlite_identity import require_database_integrity
     from daecore.storage.index import connections, errors, model_policy, profiles
@@ -270,15 +265,19 @@ def inspect_retrieval_generation_full(
         )
     except errors.SchemaMismatchError:
         # Shared payload ownership is necessary even before body inspection.
-        # Report the failed component instead of aborting Doctor's other checks.
-        return RetrievalInspection(present=True, generation=snapshot.generation, payload_faults=1)
+        # Report the failed component instead of aborting Doctor's other checks;
+        # serving refuses the same generation as an index fault.
+        return RetrievalInspection(present=True, generation=snapshot.generation, payload_faults=1, index_faults=1)
     try:
         require_database_integrity(connection)
-        profiles.verify_schema(
-            connection,
-            embed_dim=model_policy.infer_embed_dim(config.embedder_model),
-            embedder_model=config.embedder_model,
-        )
+        index_faults = int(index_fault(connection, config.embedder_model) is not None)
+        try:
+            # The deep checks need the current layout at the installed vector
+            # width. Vectors of another model are the fault counted above and
+            # leave every other check running.
+            profiles.verify_schema(connection, embed_dim=model_policy.infer_embed_dim(config.embedder_model))
+        except errors.SchemaMismatchError:
+            return RetrievalInspection(present=True, generation=snapshot.generation, index_faults=1)
         chunk_count = int(connection.execute("SELECT COUNT(*) FROM chunks").fetchone()[0])
         source_count = int(
             connection.execute("SELECT COUNT(DISTINCT source) FROM chunks").fetchone()[0]
@@ -358,6 +357,7 @@ def inspect_retrieval_generation_full(
             source_coverage_faults=source_faults,
             functional_probe_faults=functional_faults,
             publication_faults=publication_faults,
+            index_faults=index_faults,
         )
     finally:
         connection.close()
@@ -439,6 +439,8 @@ class RetrievalProvider:
             "publication_faults": inspection.publication_faults,
             "source_coverage_faults": inspection.source_coverage_faults,
         }
+        if inspection.index_faults:
+            counts["index_faults"] = inspection.index_faults
         counts.update(
             (name, value)
             for name, value in optional_counts.items()
@@ -464,6 +466,8 @@ class RetrievalProvider:
                 verdict, reason = ObservationVerdict.FAIL, "retrieval_generation_missing"
             else:
                 verdict, reason = ObservationVerdict.NOT_APPLICABLE, "retrieval_not_initialized"
+        elif inspection.index_faults:
+            verdict, reason = ObservationVerdict.FAIL, "retrieval_index_unusable"
         elif inspection.consistency_faults:
             verdict, reason = ObservationVerdict.FAIL, "retrieval_generation_inconsistent"
         else:

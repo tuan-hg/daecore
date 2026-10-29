@@ -67,6 +67,27 @@ def deltas(monkeypatch):
     return calls
 
 
+def test_an_index_fault_halts_live_reindex_while_its_generation_is_published(watched_corpus, deltas):
+    """Edits are consumed, never applied: the operator's `daecore refresh --all` inventories them again."""
+    from daecore.server.change_queue import QueueOutcome
+    from daecore.storage.index.generations import generation_token
+
+    harness = watched_corpus
+    path = write_document(harness)
+    service = harness.serving.watchers
+    config = service._config_for_event_path(path)
+    assert config is not None
+    queues = service._watch_queues
+    fault = 'Index vectors were embedded under another release.'
+    # A report about a generation other than the published one halts nothing.
+    harness.serving.readiness.record_index_fault((-2, 0.0, -2), fault)
+    assert queues._apply_corpus_queued_event(str(path), 'ws-test', config) is QueueOutcome.APPLIED
+    harness.serving.readiness.record_index_fault(generation_token(config.index_path), fault)
+    assert queues._apply_corpus_queued_event(str(path), 'ws-test', config) is QueueOutcome.DROP
+    assert queues._recover_corpus_scope('ws-test', config) is QueueOutcome.DROP
+    assert [item[1] for item in deltas] == [path]
+
+
 def test_generation_contention_defers_delta_without_an_error_receipt(watched_corpus, deltas, capsys):
     from daecore.server.change_queue import QueueOutcome
     from daecore.storage.index.generations import generation_lease

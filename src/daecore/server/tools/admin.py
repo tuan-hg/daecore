@@ -205,6 +205,7 @@ def health(
 
     from daecore.observability.rolling import FAULTS, health_windows
     from daecore.security.lock_state import snapshot as lock_snapshot
+    from daecore.server.readiness import INDEX_FAULT_REPAIR
     from daecore.storage.index import profiles, schema
     from daecore.time_utils import calendar as process_calendar
     from daecore.time_utils import shown_epoch
@@ -230,12 +231,13 @@ def health(
         if memory.error:
             notices.append({**tool_notice('memory_store_unavailable', reason=memory.error),
                             'action': 'Run daecore doctor.'})
+        index_fault = get_context().index_fault()
         try:
             profile = profiles.read_index_profile(config.index_path)
             index_state = ('building' if get_context().index_build_in_progress()
                            else 'ready' if profile.exists else 'missing')
-            if profile.exists and (profile.schema_version != str(schema.SCHEMA_VERSION)
-                                   or profile.corpus_chunk_count is None):
+            if index_fault is None and profile.exists and (
+                    profile.schema_version != str(schema.SCHEMA_VERSION) or profile.corpus_chunk_count is None):
                 index_state = 'unavailable'
                 notices.append({'code': 'index_schema_mismatch',
                                 'message': 'The index needs rebuilding for the current runtime.',
@@ -246,6 +248,10 @@ def health(
         except Exception as exc:  # noqa: BLE001 - index failure must not hide memory readiness
             notices.append({**tool_notice('corpus_index_unavailable', reason=exception_text.reason(exc)),
                             'action': 'Run daecore doctor.'})
+        if index_fault is not None:
+            # Every content call refuses, memory included, until a valid generation is published.
+            memory_state = index_state = 'unavailable'
+            notices.append({'code': 'index_fault', 'message': index_fault, 'action': f'Run {INDEX_FAULT_REPAIR}.'})
 
     disk_counts = {'free_bytes': None, 'total_bytes': None}
     if profile is not None:

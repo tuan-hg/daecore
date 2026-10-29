@@ -11,23 +11,14 @@ import pytest
 
 from daecore.config import Config
 from daecore.server import lifecycle
-from daecore.storage.index import chunk_projection, connections, errors, model_policy
-from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
+from daecore.storage.index import connections, errors, model_policy
+from tests._helpers.serving_index import create_index
 
 pytestmark = pytest.mark.usefixtures('generation_publication_authority')
 
 
 def _config(index_path: Path) -> Config:
     return Config(index_path.parent, None, index_path, model_policy.EMBED_MODEL, model_policy.RERANKER_MODEL, ())
-
-
-def _index(path: Path) -> None:
-    conn = connections.open_db(path)
-    try:
-        chunk_projection.init_schema(conn)
-        stamp_build_contract_meta(conn, character_geometry())
-    finally:
-        conn.close()
 
 
 def _forbid_worker_start(_thread):
@@ -38,7 +29,7 @@ def _forbid_worker_start(_thread):
 def test_queryless_searcher_does_not_schedule_or_check_build_debt(monkeypatch, tmp_path, index_exists):
     path = tmp_path / 'index.db'
     if index_exists:
-        _index(path)
+        create_index(path)
     monkeypatch.setenv('DAECORE_AUTO_REFRESH_ON_STALE', '1')
     monkeypatch.setattr(lifecycle, 'index_is_stale', lambda _cfg: pytest.fail('queryless read checked build debt'))
     monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
@@ -54,7 +45,7 @@ def test_queryless_searcher_does_not_schedule_or_check_build_debt(monkeypatch, t
 
 def test_stale_index_is_served_without_rebuild_by_default(monkeypatch, tmp_path):
     path = tmp_path / 'index.db'
-    _index(path)
+    create_index(path)
     checks = []
     monkeypatch.setattr(lifecycle, 'index_is_stale', lambda config: (checks.append(config), True)[1])
     monkeypatch.setattr(threading.Thread, 'start', _forbid_worker_start)
@@ -69,7 +60,7 @@ def test_stale_index_is_served_without_rebuild_by_default(monkeypatch, tmp_path)
 
 def test_reading_does_not_restore_a_retired_in_place_backup(monkeypatch, tmp_path):
     path = tmp_path / 'index.db'
-    _index(path)
+    create_index(path)
     backup = path.with_suffix('.db.bak')
     conn = connections.open_db(backup)
     try:
@@ -88,7 +79,7 @@ def test_reading_does_not_restore_a_retired_in_place_backup(monkeypatch, tmp_pat
 @pytest.mark.parametrize('error_type', [errors.EmbedderMismatchError, errors.SchemaMismatchError])
 def test_real_drift_errors_are_preserved_without_rebuilding(monkeypatch, tmp_path, error_type):
     path = tmp_path / 'index.db'
-    _index(path)
+    create_index(path)
 
     def unavailable(*_args, **_kwargs):
         raise error_type('the index does not match')
@@ -103,7 +94,7 @@ def test_real_drift_errors_are_preserved_without_rebuilding(monkeypatch, tmp_pat
 
 def test_opted_in_background_rebuild_is_dispatched_once(monkeypatch, tmp_path):
     path = tmp_path / 'index.db'
-    _index(path)
+    create_index(path)
     entered, release = threading.Event(), threading.Event()
     starts = []
 
@@ -132,10 +123,10 @@ def test_generation_changes_retire_the_old_reader_and_publish_the_exact_new_one(
 
     base = tmp_path / 'index.db'
     first_path = gens.begin_generation(base)
-    _index(first_path)
+    create_index(first_path)
     gens.commit_generation(base, first_path)
     second_path = gens.begin_generation(base)
-    _index(second_path)
+    create_index(second_path)
     real_searcher = lifecycle.SemanticSearcher
     opened = []
 
@@ -201,7 +192,7 @@ def test_reader_saturation_stays_busy_instead_of_retrying_a_generation(tmp_path)
     from daecore.storage.database import READ_POOL_CAPACITY, ReadPoolUnavailable
 
     base = tmp_path / 'index.db'
-    _index(base)
+    create_index(base)
     entered = threading.Barrier(READ_POOL_CAPACITY + 1)
     release = threading.Event()
     with lifecycle.ServingContext(_config(base)) as serving, ThreadPoolExecutor(READ_POOL_CAPACITY) as workers:

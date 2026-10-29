@@ -6,6 +6,7 @@ from daecore.config import Config
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index import generations as gens
 from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
+from tests._helpers.execution_profile import stamp_active_embedding_execution
 
 
 def config_for_index(path):
@@ -21,6 +22,10 @@ def create_index(path):
     try:
         chunk_projection.init_schema(conn)
         stamp_build_contract_meta(conn, character_geometry())
+        # A real build records which execution produced its vectors; without
+        # that identity the generation is an index fault and never serves.
+        stamp_active_embedding_execution(conn)
+        conn.commit()
     finally:
         conn.close()
 

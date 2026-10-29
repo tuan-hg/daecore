@@ -22,6 +22,7 @@ from daecore.evidence_identity import (
 from daecore.memory import reference as _reference
 from daecore.memory.records.citations import CitationError, CitationInput
 from daecore.server.lifecycle import get_context
+from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
 # The currency every corpus read applies: not a memory projection, not
 # withdrawn, and not sealed.
@@ -59,6 +60,7 @@ def judge_document_citations(entries: Sequence[dict]) -> list[str | None]:
     holds, with the registered roots deciding which workspace owns a path. A
     generation that cannot be read is a retryable failure, as for a lookup:
     dropping the citations instead would lose evidence the index may still hold.
+    An unusable generation is an index fault instead, refused like any other call.
     """
     from daecore.memory.citation_upkeep import judge_document_entries, workspace_roots
     from daecore.retrieval.searcher import RetrievalStateChanged
@@ -75,8 +77,8 @@ def judge_document_citations(entries: Sequence[dict]) -> list[str | None]:
                 return judge_document_entries(searcher.conn, entries, roots=roots)
         except RetrievalStateChanged:
             continue
-        except CitationError:
-            raise
+        except (CitationError, SchemaMismatchError, EmbedderMismatchError):
+            raise  # An unusable index refuses with the index-fault answer, not a retry.
         except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a stale citation
             raise CitationError(
                 'citation_lookup_failed',
@@ -206,8 +208,8 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
             return result
         except RetrievalStateChanged:
             continue
-        except CitationError:
-            raise
+        except (CitationError, SchemaMismatchError, EmbedderMismatchError):
+            raise  # An unusable index refuses with the index-fault answer, not a retry.
         except Exception as exc:  # noqa: BLE001 - an unreadable generation is not a missing passage
             raise CitationError(
                 'citation_lookup_failed',

@@ -133,6 +133,14 @@ class WatchQueues:
         with self._startup_replay_lock:
             return self._startup_replay_pending.pop(key, None) is not None
 
+    def _halted_for_index_fault(self) -> bool:
+        """Whether an unusable index halts live reindex.
+
+        Daecore refuses every content call until `daecore refresh --all`
+        inventories every path again, so queued work is consumed, never applied.
+        """
+        return self._serving.index_fault() is not None
+
     def _release_replay_claims(self, scope: str) -> None:
         """Release every replay claim routed under ``scope``.
 
@@ -458,7 +466,7 @@ class WatchQueues:
         from daecore.corpus_pause import read_corpus_pause
         from daecore.server.change_queue import QueueOutcome
 
-        if self._scope_workspace_disabled(scope):
+        if self._scope_workspace_disabled(scope) or self._halted_for_index_fault():
             self.consume_replay_claim(abs_path)
             return QueueOutcome.DROP
         # A pause is a temporary admission fence. Retain the event so a repaired
@@ -502,7 +510,7 @@ class WatchQueues:
         from daecore.daemon.quiescence import background_mutation_unit
         from daecore.server.change_queue import QueueOutcome, QueueRetry
 
-        if self._scope_workspace_disabled(scope):
+        if self._scope_workspace_disabled(scope) or self._halted_for_index_fault():
             self._release_replay_claims(scope)
             return QueueOutcome.DROP
         if payload is None:
@@ -556,6 +564,9 @@ class WatchQueues:
                     return QueueOutcome.DEFER
                 if not applied:
                     failed.append(path)
+            if self._halted_for_index_fault():
+                self._release_replay_claims(scope)
+                return QueueOutcome.DROP
             pause = read_corpus_pause(scope=scope)
             if pause is not None:
                 # A config pause that lands during the pass retains the whole

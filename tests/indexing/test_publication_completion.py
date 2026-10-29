@@ -234,6 +234,34 @@ def test_full_inspection_counts_keyword_damage_and_finishes_other_checks(tmp_pat
     assert report.chunk_count > 0 and report.report_count > 0
     assert report.config_hash_faults == 0
     assert report.functional_probe_faults >= 1
+    # Incomplete keyword coverage makes the daemon refuse; corrupt pages surface only here.
+    assert report.index_faults == int(damage != 'component')
+
+
+@pytest.mark.parametrize('depth', ['quick', 'full'])
+@pytest.mark.parametrize('fault', ['embedding-identity', 'embedder-model', 'payload-binding'])
+def test_doctor_reports_a_generation_the_installed_models_cannot_serve(tmp_path, depth, fault):
+    """A generation serving refuses as an index fault is the same fault to Doctor."""
+    from daecore.retrieval.assurance_provider import inspect_retrieval_generation
+    from daecore.security.key_material import resolve_master
+
+    _root, cfg = _one_workspace(tmp_path)
+    _build(cfg)
+    conn = connections.open_db(cfg.index_path)
+    try:
+        if fault == 'payload-binding':
+            conn.execute('DELETE FROM shared_payloads')
+        else:
+            metadata.set_meta(conn, *{'embedding-identity': ('embed_compat_contract', 'another.release.v1'),
+                                      'embedder-model': ('embedder_model', 'another-embedder')}[fault])
+        conn.commit()
+    finally:
+        conn.close()
+    report = _retrieval_inspection(cfg) if depth == 'full' else inspect_retrieval_generation(cfg, resolve_master().key)
+    assert report.index_faults == 1
+    assert (report.payload_faults == 1) is (fault == 'payload-binding')
+    # A layout that still reads keeps every other full check running.
+    assert (report.chunk_count is not None) is (depth == 'full' and fault != 'payload-binding')
 
 
 def _interrupt_publication(cfg) -> None:

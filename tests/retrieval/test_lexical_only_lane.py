@@ -28,6 +28,7 @@ from tests._helpers.chunk_geometry import (
     character_geometry,
     stamp_build_contract_meta,
 )
+from tests._helpers.execution_profile import stamp_active_embedding_execution
 
 EMBED_DIM = 768
 EMBEDDER_LABEL = "BAAI/bge-base-en-v1.5"
@@ -65,6 +66,7 @@ class LexicalOnlyLaneTests:
             metadata.set_meta(conn, "schema_version", str(schema.SCHEMA_VERSION))
             metadata.set_meta(conn, "indexed_at", str(int(time.time())))
             stamp_build_contract_meta(conn, character_geometry())
+            stamp_active_embedding_execution(conn)
             now = int(time.time())
             for seed in range(1, 4):
                 chunk = project_chunks([
@@ -143,6 +145,5 @@ class LexicalOnlyLaneTests:
                 str(self.db_path),
                 embedder_model=EMBEDDER_LABEL,
                 reranker_model="test/synthetic-reranker",
-                announce_drift=False,
             ).close()
         assert "refresh --all" in str(ctx.value)

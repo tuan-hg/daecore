@@ -94,6 +94,7 @@ _REASON_ACTIONS = {
     "reranker_provider_unavailable": _ACCELERATOR_ACTION,
     "retrieval_generation_inconsistent": "Run `daecore refresh --all`.",
     "retrieval_generation_missing": "Run `daecore refresh --all`.",
+    "retrieval_index_unusable": "Run `daecore refresh --all`.",
     "runtime_artifacts_stale": "Run `daecore update`.",
     "runtime_artifacts_unavailable": "Run `daecore update`.",
     "runtime_pointer_broken": "Run `daecore update`.",

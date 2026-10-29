@@ -38,7 +38,7 @@ def test_missing_code_retirement_index_is_refused(native_text_searcher):
     assert not code_schema_matches(conn, 3)
     assert not profiles.check_version_drift(
         conn, embed_dim=3, compatibility=embedding_compatibility_evidence(),
-    ).dense_usable
+    ).is_ok
 
 
 @pytest.mark.parametrize('readonly', [False, True])
@@ -84,7 +84,7 @@ def test_missing_width_constraint_is_refused_by_both_read_guards(native_text_sea
     drift = profiles.check_version_drift(
         conn, embed_dim=3, compatibility=embedding_compatibility_evidence(),
     )
-    assert not drift.dense_usable and drift.bm25_usable
+    assert not drift.is_ok
     assert 'width constraint' in drift.message
 
 

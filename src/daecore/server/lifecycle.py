@@ -8,6 +8,7 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from daecore import envconf, read_posture
@@ -177,6 +178,10 @@ class ServingContext:
     def rerank_degradation(self):
         reranker = self._reranker
         return reranker.degradation if reranker is not None else None
+
+    def index_fault(self) -> str | None:
+        """Why an unusable published index makes every content call refuse, or None."""
+        return self._readiness.index_fault()
 
     def warmed_posture(self) -> str:
         from daecore.server.readiness import POSTURE_FULL, POSTURE_RERANKER_FALLBACK
@@ -678,6 +683,8 @@ class ServingContext:
                         reranker_model=config.reranker_model,
                         generation=snapshot.generation,
                         reranker=self._reranker,
+                        # Damage a later read finds is a fault of this generation.
+                        on_fault=partial(self._readiness.record_index_fault, opening_token),
                     )
                 except Exception as e:
                     if not isinstance(e, errors.SchemaMismatchError | errors.EmbedderMismatchError):
@@ -705,11 +712,11 @@ class ServingContext:
                     'index generation changed repeatedly while opening; retry the request'
                 )
 
-        # Schema/embedder drift means the existing DB cannot be safely searched
-        # under this runtime. Do not repair it from a read tool; preserve the
-        # original exception so callers get a bounded, truthful failure and the
-        # operator can run explicit refresh.
-        stderr_note(f"daecore: {index_drift_error} — run `daecore refresh` to rebuild.")
+        # An index that cannot serve both lanes under the installed models is a
+        # fault, never repaired from a read: Daecore stays unavailable until a
+        # valid generation replaces this one. Callers get the original exception.
+        self._readiness.record_index_fault(opening_token, str(index_drift_error))
+        stderr_note(f"daecore: {index_drift_error}")
         raise index_drift_error
 
 

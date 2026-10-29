@@ -22,6 +22,7 @@ from daecore.server.tool_codes import (
     MCP_TOOL_STORE_LOCKED_ERROR_CODE,
     MCP_TOOL_TIMEOUT_ERROR_CODE,
     MCP_TOOL_TIMEOUT_HARD_EXIT_CODE,
+    MCP_TOOL_WARMING_ERROR_CODE,
 )
 from tests._helpers.search_membership import memory_store_stub
 
@@ -681,7 +682,7 @@ def test_watchdog_start_failure_contains_the_timed_out_worker(monkeypatch, body_
         _await_released_slots()
 
 
-def test_guard_converts_embedder_mismatch_to_actionable_mcp_error(monkeypatch, tmp_path):
+def test_guard_converts_an_index_fault_to_the_unavailable_refusal(monkeypatch, tmp_path):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 0.5)
 
@@ -696,9 +697,11 @@ def test_guard_converts_embedder_mismatch_to_actionable_mcp_error(monkeypatch, t
         wrapped()
 
     err = exc_info.value
-    assert err.code == MCP_TOOL_CONFIG_ERROR_CODE
-    assert err.data['error_type'] == 'EmbedderMismatchError'
-    assert 'daecore refresh' in err.data['action_hint']
+    # A fault found mid-call gets the refusal every later call gets from the gate.
+    assert err.code == MCP_TOOL_WARMING_ERROR_CODE
+    assert err.data['failure_class'] == 'index-fault' and err.data['retryable'] is False
+    assert err.data['repair'] == 'daecore refresh --all'
+    assert err.data['detail'] == 'index embedder does not match active embedder'
     assert any(ev['kind'] == 'mcp_tool_config_error' for ev in _events(tmp_path))
 
 

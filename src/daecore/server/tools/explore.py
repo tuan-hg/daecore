@@ -20,6 +20,7 @@ from daecore.server.reads.link_walks import Direction
 from daecore.server.rendering import reply_view
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import Workspaces
+from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
 logger = logging.getLogger(__name__)
 _RESTART = 'call explore_link again without a cursor'
@@ -37,11 +38,10 @@ def _lanes():
     None while no memory was ever written, when documents still link."""
     from daecore.server.reads.links import LinkReadError
     from daecore.storage.database import DB_ERRORS, EncryptedDbUnavailable
-    from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
     try:
         searcher = get_context().searcher(allow_build=False)
-    except (OSError, EncryptedDbUnavailable, SchemaMismatchError, EmbedderMismatchError, *DB_ERRORS) as exc:
+    except (OSError, EncryptedDbUnavailable, *DB_ERRORS) as exc:
         raise LinkReadError('links_unavailable', 'the search index is not available; retry shortly',
                             retryable=True) from exc
     if searcher is None:
@@ -191,6 +191,8 @@ def explore_link(
         return failed(exc.code, str(exc), retryable=exc.retryable)
     except ReadPoolUnavailable as exc:
         return failed('index_busy', str(exc), retryable=True)
+    except (SchemaMismatchError, EmbedderMismatchError):
+        raise  # An unusable index refuses every tool with the same index-fault answer.
     except Exception:  # noqa: BLE001 - preserve the public refusal and the local diagnosis
         logger.exception('explore_link walk failed')
         return failed('links_unavailable', 'links could not be read; run daecore doctor')

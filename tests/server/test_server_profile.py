@@ -204,7 +204,7 @@ def test_recall_records_real_ranking_stages_with_an_independent_stderr_gate(
     with closing(connections.open_db(base)) as conn:
         chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.0] * 768, now_epoch=1)
         conn.commit()
-    with SemanticSearcher(base, announce_drift=False) as searcher:
+    with SemanticSearcher(base) as searcher:
         with monkeypatch.context() as streams:
             if stderr_failure is not None:
                 streams.setattr(sys, 'stderr',

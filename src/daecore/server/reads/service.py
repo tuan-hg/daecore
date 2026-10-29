@@ -419,6 +419,7 @@ def _execute_search(
     from daecore.memory.canonical.errors import MemoryQueryChanged
     from daecore.retrieval.searcher import RetrievalStateChanged
     from daecore.storage.database import ReadPoolUnavailable
+    from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
     period = None
     first, last = civil_date(request.recorded_from), civil_date(request.recorded_to)
@@ -468,6 +469,10 @@ def _execute_search(
                 ),
             ), elapsed_ms=(time.perf_counter() - started) * 1000,
         )
+    except (SchemaMismatchError, EmbedderMismatchError):
+        # An unusable index is a fault that makes Daecore unavailable, never a
+        # degraded channel; the request adapter returns the index-fault refusal.
+        raise
     except Exception as exc:  # noqa: BLE001 - derived state can degrade independently
         # Ranked corpus and memory share the derived index. Its failure cannot
         # introduce unscored canonical records; only the pending-write sidecar

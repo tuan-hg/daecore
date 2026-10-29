@@ -1,4 +1,4 @@
-"""Per-branch characterization of the current-schema serving matrix."""
+"""Per-branch characterization of which generations serve and which refuse."""
 from __future__ import annotations
 
 import dataclasses
@@ -92,7 +92,7 @@ def _build(conn, *, version=None, with_vec=True, with_lexical=True,
     conn.commit()
     if not with_lexical:
         # Keep the current layout but damage keyword coverage. A missing
-        # table is a schema fault; payload loss permits visible dense-only service.
+        # table is a schema fault; payload loss is a lane fault and refuses too.
         conn.execute('UPDATE lexical_state SET documents=documents+1')
         conn.commit()
 
@@ -106,18 +106,15 @@ def _report(conn):
 
 def test_missing_chunks_refuses_both_lanes(conn):
     r = _report(conn)  # empty DB — no chunks table at all
-    assert (r.kind, r.severity) == ('missing-chunks', 'fail')
-    assert r.refuse
-    assert not (r.dense_usable or r.bm25_usable)
+    assert r.kind == 'missing-chunks'
+    assert not r.is_ok
 
 
 def test_retired_schema_version_refuses_both_lanes(conn):
     _build(conn, version='13')
     r = _report(conn)
-    assert (r.kind, r.severity) == ('schema-version', 'fail')
-    assert not (r.dense_usable or r.bm25_usable)
-    assert r.refuse
-    assert not r.degraded
+    assert r.kind == 'schema-version'
+    assert not r.is_ok
 
 
 def test_pre_geometry_schema_version_refuses_both_lanes(conn):
@@ -133,35 +130,31 @@ def test_pre_geometry_schema_version_refuses_both_lanes(conn):
 
     r = _report(conn)
 
-    assert (r.kind, r.severity) == ('schema-version', 'fail')
-    assert r.refuse
-    assert not (r.dense_usable or r.bm25_usable)
+    assert r.kind == 'schema-version'
+    assert not r.is_ok
     assert 'refresh --all' in r.message
 
 
 def test_partial_schema_current_version_refuses(conn):
     _build(conn, omit_columns=('source_path',))
     r = _report(conn)
-    assert (r.kind, r.severity) == ('schema-columns', 'fail')
-    assert not (r.dense_usable or r.bm25_usable)
-    assert r.refuse
+    assert r.kind == 'schema-columns'
+    assert not r.is_ok
     assert 'source_path' in r.message
 
 
 def test_missing_core_column_refuses(conn):
     _build(conn, omit_columns=('content_ref_bytes',))
     r = _report(conn)
-    assert (r.kind, r.severity) == ('schema-columns', 'fail')
-    assert r.refuse
-    assert not (r.dense_usable or r.bm25_usable)
+    assert r.kind == 'schema-columns'
+    assert not r.is_ok
 
 
 def test_missing_generated_identity_refuses(conn):
     _build(conn, omit_columns=('source_uid',))
     r = _report(conn)
-    assert (r.kind, r.severity) == ('schema-columns', 'fail')
-    assert r.refuse
-    assert not (r.dense_usable or r.bm25_usable)
+    assert r.kind == 'schema-columns'
+    assert not r.is_ok
     with pytest.raises(errors.SchemaMismatchError):
         chunk_projection.init_schema(conn)
 
@@ -171,7 +164,7 @@ def test_a_writable_identity_cannot_impersonate_the_generated_hex_view(conn):
     conn.execute('ALTER TABLE chunks ADD COLUMN source_uid TEXT')
     conn.commit()
     report = _report(conn)
-    assert report.refuse
+    assert not report.is_ok
     assert 'source_uid' in report.message
     with pytest.raises(errors.SchemaMismatchError):
         chunk_projection.init_schema(conn)
@@ -196,17 +189,25 @@ def test_current_chunk_columns_matches_init_schema():
 def test_future_schema_version_refuses_both_lanes(conn):
     _build(conn, version=str(schema.SCHEMA_VERSION + 1))
     r = _report(conn)
-    assert (r.kind, r.severity) == ('schema-version', 'fail')
-    assert not (r.dense_usable or r.bm25_usable)
-    assert r.refuse
-    assert not r.degraded
+    assert r.kind == 'schema-version'
+    assert not r.is_ok
 
 
 def test_opaque_schema_version_refuses_without_ordering_it(conn):
     _build(conn, version='future-preview')
     r = _report(conn)
-    assert (r.kind, r.severity) == ('schema-version', 'fail')
-    assert r.refuse
+    assert r.kind == 'schema-version'
+    assert not r.is_ok
+
+
+def test_a_malformed_metadata_table_refuses_in_both_read_guards(conn):
+    _build(conn)
+    conn.execute('ALTER TABLE daecore_meta RENAME COLUMN value TO stored')
+    r = _report(conn)
+    assert r.kind == 'schema-meta'
+    assert not r.is_ok
+    with pytest.raises(errors.SchemaMismatchError, match='metadata table is malformed'):
+        profiles.verify_schema(conn, embed_dim=_DIM, embedder_model=_MODEL)
 
 
 def test_missing_schema_version_refuses(conn):
@@ -214,36 +215,32 @@ def test_missing_schema_version_refuses(conn):
     conn.execute("DELETE FROM daecore_meta WHERE key = 'schema_version'")
     conn.commit()
     r = _report(conn)
-    assert (r.kind, r.severity) == ('schema-version', 'fail')
-    assert r.refuse
+    assert r.kind == 'schema-version'
+    assert not r.is_ok
 
 
 def test_missing_lexical_with_dim_mismatch_is_unusable(conn):
-    # Regression: the old missing-lexical branch returned dense_usable=True
-    # unconditionally, without ever checking dim/model — serving dense
-    # over wrong-shape vectors. The lane flags must reflect the COMPLETE
-    # predicate set, so this compound drift serves neither lane.
+    # Regression: an old missing-lexical branch never checked dim or model,
+    # so it served dense over wrong-shape vectors. The lane predicates form
+    # one complete set, so this compound fault is reported whole.
     _build(conn, with_lexical=False, embedder_dim='512')
     r = _report(conn)
-    assert (r.kind, r.severity) == ('unusable', 'fail')
-    assert not (r.dense_usable or r.bm25_usable)
-    assert r.refuse
+    assert r.kind == 'unusable'
+    assert not r.is_ok
 
 
 def test_unexpected_column_with_missing_lexical_refuses(conn):
     _build(conn, extra_columns=('obsolete_field',), with_lexical=False)
     r = _report(conn)
-    assert (r.kind, r.severity) == ('schema-columns', 'fail')
-    assert not (r.dense_usable or r.bm25_usable)
-    assert r.refuse
+    assert r.kind == 'schema-columns'
+    assert not r.is_ok
 
 
 def test_missing_vec_with_missing_lexical_is_unusable(conn):
     _build(conn, with_vec=False, with_lexical=False)
     r = _report(conn)
-    assert (r.kind, r.severity) == ('unusable', 'fail')
-    assert not (r.dense_usable or r.bm25_usable)
-    assert r.refuse
+    assert r.kind == 'unusable'
+    assert not r.is_ok
 
 
 def test_current_index_is_the_ok_report_singleton(conn):
@@ -255,16 +252,15 @@ def test_current_index_is_the_ok_report_singleton(conn):
 def test_unexpected_column_refuses_both_lanes(conn):
     _build(conn, extra_columns=('obsolete_field',))
     r = _report(conn)
-    assert (r.kind, r.severity) == ('schema-columns', 'fail')
-    assert not (r.dense_usable or r.bm25_usable)
-    assert r.refuse
+    assert r.kind == 'schema-columns'
+    assert not r.is_ok
 
 
-def test_missing_vec_chunks_serves_bm25_only(conn):
+def test_missing_vec_chunks_refuses(conn):
     _build(conn, with_vec=False)
     r = _report(conn)
     assert r.kind == 'missing-vec'
-    assert (r.dense_usable, r.bm25_usable) == (False, True)
+    assert not r.is_ok
 
 
 def test_a_vector_without_a_searchable_occurrence_needs_no_codes(conn):
@@ -273,66 +269,63 @@ def test_a_vector_without_a_searchable_occurrence_needs_no_codes(conn):
                  (conn.payloads.stage(bytes(772)),))
     conn.commit()
     r = _report(conn)
-    assert r.kind != 'missing-codes'
-    assert r.dense_usable
+    assert r.is_ok
 
 
-def test_missing_lexical_serves_dense_only(conn):
+def test_missing_lexical_refuses(conn):
     _build(conn, with_lexical=False)
     r = _report(conn)
     assert r.kind == 'missing-lexical'
-    assert (r.dense_usable, r.bm25_usable) == (True, False)
+    assert not r.is_ok
 
 
-def test_embedder_dim_mismatch_suppresses_dense(conn):
+def test_embedder_dim_mismatch_refuses(conn):
     _build(conn, embedder_dim='512')
     r = _report(conn)
     assert r.kind == 'embedder-dim'
-    assert (r.dense_usable, r.bm25_usable) == (False, True)
+    assert not r.is_ok
 
 
-def test_embedder_dim_non_int_suppresses_dense(conn):
+def test_embedder_dim_non_int_refuses(conn):
     _build(conn, embedder_dim='not-an-int')
     r = _report(conn)
     assert r.kind == 'embedder-dim'
-    assert not r.dense_usable
+    assert not r.is_ok
 
 
-def test_embedder_model_mismatch_suppresses_dense(conn):
+def test_embedder_model_mismatch_refuses(conn):
     _build(conn, embedder_model='other-model')
     r = _report(conn)
     assert r.kind == 'embedder-model'
-    assert (r.dense_usable, r.bm25_usable) == (False, True)
+    assert not r.is_ok
 
 
 # Embedding execution identity is part of the served index contract.
-def test_current_execution_contract_serves_dense(conn):
+def test_current_execution_contract_serves(conn):
     _build(conn)
     report = _report(conn)
     assert report.is_ok
-    assert (report.kind, report.severity) == ('ok', 'ok')
-    assert report.dense_usable and report.bm25_usable
-    assert not report.refuse and not report.degraded
+    assert report.kind == 'ok'
 
 
-def test_compat_contract_mismatch_suppresses_dense(conn):
+def test_compat_contract_mismatch_refuses(conn):
     _build(conn)
     metadata.set_meta(conn, 'embed_compat_contract', 'future.embed.v9')
     conn.commit()
     report = _report(conn)
     assert report.kind == 'embed-compat'
-    assert not report.dense_usable and report.bm25_usable
+    assert not report.is_ok
     assert 'refresh --all' in report.message
 
 
-def test_missing_compat_contract_suppresses_dense(conn):
+def test_missing_compat_contract_refuses(conn):
     _build(conn)
     conn.execute(
         "DELETE FROM daecore_meta WHERE key = 'embed_compat_contract'",
     )
     conn.commit()
     report = _report(conn)
-    assert not report.dense_usable
+    assert not report.is_ok
     assert report.kind == 'embed-compat'
 
 
@@ -366,7 +359,7 @@ def _synthetic_report(conn, stored=None, **evidence):
     )
 
 
-def test_matching_synthetic_identity_serves_dense(conn):
+def test_matching_synthetic_identity_serves(conn):
     assert _synthetic_report(conn).is_ok
 
 
@@ -410,10 +403,10 @@ def test_matching_synthetic_identity_serves_dense(conn):
         'unapproved-query',
     ],
 )
-def test_embedding_identity_mismatch_suppresses_dense(conn, stored, evidence, reason):
+def test_embedding_identity_mismatch_refuses(conn, stored, evidence, reason):
     report = _synthetic_report(conn, stored, **evidence)
     assert report.kind == 'embed-compat'
-    assert (report.dense_usable, report.bm25_usable) == (False, True)
+    assert not report.is_ok
     assert reason in report.message
 
 
@@ -424,13 +417,13 @@ def test_compatibility_evidence_follows_the_active_profile(conn):
     assert (evidence.corpus_provider, evidence.corpus_realization) == (
         corpus.provider, corpus.realization,
     )
-    # A generation the CPU profile wrote cannot serve dense under CUDA.
+    # A generation the CPU profile wrote cannot serve under CUDA.
     _build(conn)
     stamp_embedding_execution(conn, 'cpu.r3')
     conn.commit()
     report = _report(conn)
     assert report.kind == 'embed-compat'
-    assert (report.dense_usable, report.bm25_usable) == (False, True)
+    assert not report.is_ok
 
 
 def _drift(searcher):
@@ -444,7 +437,7 @@ def _drift(searcher):
     )
 
 
-def test_searchable_vectors_without_any_scope_code_serve_bm25_only(native_text_searcher):
+def test_searchable_vectors_without_any_scope_code_refuse(native_text_searcher):
     from tests.retrieval.test_unique_text_ranking import _put
 
     _put(native_text_searcher, 'live.md', 'live text needs its partition row')
@@ -452,7 +445,7 @@ def test_searchable_vectors_without_any_scope_code_serve_bm25_only(native_text_s
     native_text_searcher.conn.commit()
     report = _drift(native_text_searcher)
     assert report.kind == 'missing-codes'
-    assert (report.dense_usable, report.bm25_usable) == (False, True)
+    assert not report.is_ok
 
 
 def test_vectors_of_sealed_copies_alone_are_not_missing_codes(native_text_searcher):
@@ -461,8 +454,7 @@ def test_vectors_of_sealed_copies_alone_are_not_missing_codes(native_text_search
     _put(native_text_searcher, 'sealed.md', 'sealed text has no partition row', state='sealed')
     assert native_text_searcher.conn.execute('SELECT count(*) FROM search_scope_codes').fetchone()[0] == 0
     report = _drift(native_text_searcher)
-    assert report.kind != 'missing-codes'
-    assert report.dense_usable
+    assert report.is_ok
 
 
 def test_one_healthy_partition_does_not_conceal_another_missing_partition(native_text_searcher):
@@ -472,7 +464,7 @@ def test_one_healthy_partition_does_not_conceal_another_missing_partition(native
     _put(native_text_searcher, 'b.md', 'second scope', workspace='b')
     native_text_searcher.conn.execute("DELETE FROM search_scope_codes WHERE scope='corpus:b'")
     report = _drift(native_text_searcher)
-    assert report.kind == 'missing-codes' and not report.dense_usable
+    assert report.kind == 'missing-codes'
 
 
 def test_codes_without_a_discovery_directory_are_unusable(native_text_searcher):
@@ -481,4 +473,4 @@ def test_codes_without_a_discovery_directory_are_unusable(native_text_searcher):
     _put(native_text_searcher, 'a.md', 'an undiscoverable partition')
     native_text_searcher.conn.execute("DELETE FROM search_scope_revisions WHERE scope GLOB 'codes:*'")
     report = _drift(native_text_searcher)
-    assert report.kind == 'missing-codes' and not report.dense_usable
+    assert report.kind == 'missing-codes'

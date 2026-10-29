@@ -232,6 +232,10 @@ _REASON_MESSAGES = {
     "required_capability_disabled": "A required Daecore feature is disabled.",
     "retrieval_generation_inconsistent": "The active retrieval generation is internally inconsistent.",
     "retrieval_generation_missing": "No active retrieval generation is available.",
+    "retrieval_index_unusable": (
+        "The search index is damaged or was built for other models; "
+        "Daecore refuses requests until it is rebuilt."
+    ),
     "runtime_artifacts_stale": (
         "The stable MCP relay copy or the Daecore command launcher does not match "
         "the active runtime."

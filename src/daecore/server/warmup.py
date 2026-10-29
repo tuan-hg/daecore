@@ -294,7 +294,8 @@ class Warmup:
             boot_profile.state(search_preload_skipped=exception_text.type_name(exc))
             return
         except (errors.SchemaMismatchError, errors.EmbedderMismatchError, ValueError) as exc:
-            # Preload is a read: the operator's explicit refresh owns repair.
+            # Preload is a read: the operator's explicit refresh owns repair, and
+            # an index fault its reader raised is already recorded.
             boot_profile.state(search_preload_failed=exception_text.type_name(exc))
             stderr_note(f'daecore: search preload found an invalid index ({exc}); run `daecore refresh --all`.')
             return

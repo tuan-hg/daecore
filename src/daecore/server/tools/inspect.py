@@ -20,6 +20,7 @@ from daecore.server.packets import InspectionPacket, inspection_result
 from daecore.server.rendering import ReplyView, reply_view
 from daecore.server.tool_runtime import mcp_tool_guard
 from daecore.server.tools._arguments import InspectSection, Workspaces
+from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
 logger = logging.getLogger(__name__)
 # A prefix several visible records share: the error names each exactly.
@@ -332,6 +333,8 @@ def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memo
         except ReadPoolUnavailable as exc:
             retryable = True
             failure = ('error', 'index_busy', str(exc), 'retry shortly')
+        except (SchemaMismatchError, EmbedderMismatchError):
+            raise  # An unusable index refuses every tool with the same index-fault answer.
         except Exception:  # noqa: BLE001 - the refusal names the lane; the log keeps the diagnosis
             if not read_posture.active():
                 logger.exception('inspect link view failed')

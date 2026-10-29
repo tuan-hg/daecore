@@ -720,7 +720,7 @@ def native_text_searcher(tmp_path):
     # Construct the real owner before installing the synthetic three-dimensional
     # vector index. No model is loaded, and this fixture deliberately has no
     # production embedding geometry to validate.
-    instance = SemanticSearcher(path, announce_drift=False)
+    instance = SemanticSearcher(path)
     conn = connections.open_db(path)
     chunk_projection.init_schema(conn, embed_dim=3)
     instance.conn = conn

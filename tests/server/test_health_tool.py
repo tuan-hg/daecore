@@ -15,7 +15,9 @@ from daecore.memory.store import MemoryStore
 from daecore.server import application
 from daecore.server.lifecycle import get_context
 from daecore.server.tools.admin import health
-from daecore.storage.index import chunk_projection, connections, metadata, profiles
+from daecore.storage.index import chunk_projection, connections, generations, metadata, profiles
+from daecore.storage.index.model_policy import EMBED_DIM
+from tests._helpers.serving_index import create_index
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
 
@@ -38,9 +40,8 @@ def configured(tmp_path, monkeypatch):
 
 @pytest.fixture
 def indexed(configured):
-    with closing(connections.open_db(configured.index_path)) as conn:
-        chunk_projection.init_schema(conn, embed_dim=3)
-        conn.commit()
+    # A current generation, as a build publishes it under the configured profile.
+    create_index(configured.index_path)
     return configured
 
 
@@ -125,7 +126,7 @@ def test_health_keeps_old_schema_diagnostics_but_refuses_install_readiness(index
     with closing(connections.open_db(indexed.index_path)) as conn:
         chunk = project_chunks([make_chunk('Corpus evidence', source='docs', source_path='docs/a.md', section_path='A',
                                            workspace_id='ws-test')], source_name='docs')[0]
-        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.] + [0.] * (EMBED_DIM - 1), now_epoch=1)
         metadata.set_meta(conn, 'schema_version', '1')
         conn.commit()
     packet, readiness = surfaces(telemetry=True)
@@ -137,6 +138,18 @@ def test_health_keeps_old_schema_diagnostics_but_refuses_install_readiness(index
     assert 'index_schema_mismatch' in {notice['code'] for notice in packet['notices']}
 
 
+def test_an_index_fault_makes_health_report_daecore_unavailable_with_its_repair(indexed):
+    fault = 'Index has chunks but no vec_chunks table. Run `daecore refresh --all` to rebuild.'
+    get_context().readiness.record_index_fault(generations.generation_token(indexed.index_path), fault)
+    packet, readiness = surfaces()
+    # Every content call refuses, memory included, so install readiness must not pass either.
+    assert packet['outcome'] == 'unavailable'
+    assert packet['readiness'] == {'memory': 'unavailable', 'index': 'unavailable'}
+    assert (readiness['memory'], readiness['index'], readiness['chunk_count']) == ('unavailable', 'unavailable', 0)
+    assert [notice for notice in packet['notices'] if notice['code'].startswith('index_')] == [
+        {'code': 'index_fault', 'message': fault, 'action': 'Run daecore refresh --all.'}]
+
+
 def test_health_separates_corpus_chunks_from_projected_memory_rows(indexed):
     from daecore.memory.index_projection import project_record
     from tests._helpers.chunks import make_chunk, project_chunks
@@ -144,8 +157,8 @@ def test_health_separates_corpus_chunks_from_projected_memory_rows(indexed):
 
     with closing(connections.open_db(indexed.index_path)) as conn:
         chunk = project_chunks([make_chunk('Corpus evidence', source='docs', source_path='docs/a.md', section_path='A', workspace_id='ws-test')], source_name='docs')[0]
-        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1., 0., 0.], now_epoch=1)
-        project_record(conn, make_record('Memory evidence'), [0., 1., 0.])
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[1.] + [0.] * (EMBED_DIM - 1), now_epoch=1)
+        project_record(conn, make_record('Memory evidence'), [0., 1.] + [0.] * (EMBED_DIM - 2))
         conn.commit()
     packet, readiness = surfaces()
     assert packet['content']['corpus_chunks'] == 1
@@ -348,7 +361,7 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
                 workspace_id='ws-test', source_path='guide.md', corpus_state='live',
                 input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
             ))
-            index_projection.project_record(conn, record, [0.25] * 3)
+            index_projection.project_record(conn, record, [0.25] * EMBED_DIM)
             delete_document(conn, 'ws-test', 'guide.md')
             conn.commit()
     (entry,) = surfaces()[0]['citations']['recheck']
@@ -394,7 +407,7 @@ def test_health_filters_held_citations_before_projection_and_restores_them_on_re
                 workspace_id='ws-test', source_path='guide.md', corpus_state='live',
                 input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
             ))
-            index_projection.project_record(conn, record, [0.25] * 3)
+            index_projection.project_record(conn, record, [0.25] * EMBED_DIM)
             delete_document(conn, 'ws-test', 'guide.md')
             conn.commit()
         expected = _backlog(gone=1, recheck=[(record.id, 'gone')])
@@ -467,7 +480,7 @@ def test_health_leaves_out_citations_into_a_disconnected_source_until_it_is_reco
         ).record
         mirror(True)
         with closing(connections.open_db(indexed.index_path)) as conn:
-            index_projection.project_record(conn, record, [0.25] * 3)
+            index_projection.project_record(conn, record, [0.25] * EMBED_DIM)
             conn.commit()
     assert _citations() == _backlog(current=1)
     with (patch('daecore.memory.native_import.native_mirror_record_ids', return_value=()),
@@ -512,7 +525,7 @@ def test_health_citation_counts_ignore_inaccessible_workspaces_and_recover(index
                 workspace_id='ws-test', source_path='guide.md', corpus_state='live',
                 input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
             ))
-            index_projection.project_record(conn, record, [0.25] * 3)
+            index_projection.project_record(conn, record, [0.25] * EMBED_DIM)
             conn.commit()
         assert _citations() == _backlog(current=1)
         registry = load_registry()
@@ -540,7 +553,7 @@ def test_health_counts_only_the_passages_recall_can_return(indexed):
         for workspace in ('ws-test', 'ws-unregistered'):
             (chunk,) = project_chunks([make_chunk(f'A passage of {workspace}.', source_path='docs/a.md',
                                                   workspace_id=workspace)])
-            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * EMBED_DIM, now_epoch=0)
         conn.commit()
     assert surfaces()[0]['content']['corpus_chunks'] == 1
     registry = load_registry()
@@ -570,7 +583,7 @@ def test_health_counts_archived_source_per_workspace(indexed):
             *project_chunks([make_chunk('A live passage.', source_path='docs/live.md')]),
         ]
         for chunk in chunks:
-            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+            chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * EMBED_DIM, now_epoch=0)
         conn.commit()
     name = next(entry.display_name for entry in load_registry_cached().workspaces if entry.workspace_id == 'ws-test')
     packet, readiness = surfaces()
@@ -593,7 +606,7 @@ def test_health_archive_counts_do_not_include_shadowed_parent_copies(indexed):
         write_source_document(conn, workspace_id='ws-test', source_path=path, text='Old reference.',
                               corpus_state='sealed')
         (chunk,) = project_chunks([make_chunk('Old reference.', source_path=path, corpus_state='sealed')])
-        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
+        chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * EMBED_DIM, now_epoch=0)
         conn.commit()
     registry = load_registry()
     parent = registry.get('ws-test')

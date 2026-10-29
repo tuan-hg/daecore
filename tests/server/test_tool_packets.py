@@ -1438,6 +1438,23 @@ def test_a_sealed_passage_is_not_a_citable_occurrence(harness, monkeypatch):
     assert (packet['outcome'], packet['code']) == ('refused', 'citation_target_unavailable')
 
 
+def test_a_source_lookup_that_finds_an_unusable_index_refuses_with_its_repair(harness, monkeypatch):
+    """An index fault found while resolving a citation is the index-fault refusal, never a retry."""
+    from mcp.shared.exceptions import MCPError
+
+    from daecore.storage.index.errors import SchemaMismatchError
+
+    def unusable(*, allow_build):
+        raise SchemaMismatchError('Index vectors were embedded under another release.')
+
+    monkeypatch.setattr(serving_context(), 'searcher', unusable)
+    with pytest.raises(MCPError) as caught:
+        harness['remember'](model='claude-test', content='a claim citing a passage',
+                            citations=[{'target_id': corp_ref('faulty')}], ctx=None)
+    data = caught.value.data
+    assert (data['failure_class'], data['repair'], data['retryable']) == ('index-fault', 'daecore refresh --all', False)
+
+
 def test_annotate_reports_a_failed_source_lookup_as_retryable(harness, monkeypatch):
     """The note tool keeps the lookup-failure distinction its sibling writers report."""
     context = serving_context()

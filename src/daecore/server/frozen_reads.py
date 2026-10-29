@@ -208,6 +208,9 @@ class FrozenReads:
     def index_build_in_progress(self):
         return False
 
+    def index_fault(self):
+        return None  # A faulty generation never opens a searcher, so the pinned view has no index fault.
+
     def admit(self, tool):
         try:
             self.capability.read_time(tool, now=utc_now())

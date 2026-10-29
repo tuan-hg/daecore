@@ -1,9 +1,9 @@
 """Execution-profile metadata fixtures shared by index read/write tests."""
 
+from daecore.inference import profile as execution
 from daecore.inference.hardware import ONNX_RUNTIME_VERSION
 from daecore.inference.profile import (
     ModelRole,
-    active_profile,
     get_profile,
     profile_for_mode,
     write_activation,
@@ -33,7 +33,8 @@ def stamp_embedding_execution(connection, profile_id: str = 'cpu.r3') -> None:
 
 
 def stamp_active_embedding_execution(connection) -> None:
-    _stamp(connection, active_profile().profile)
+    # Resolved per call, as a build would: a test that selects a profile gets its identity.
+    _stamp(connection, execution.active_profile().profile)
 
 
 def _stamp(connection, selected) -> None:

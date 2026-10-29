@@ -6,15 +6,16 @@ from daecore.retrieval import searcher  # noqa: E402
 
 
 class SearcherLifecycleTests(unittest.TestCase):
-    def test_missing_index_reload_clears_prior_drift_report(self):
+    def test_missing_index_reload_clears_prior_generation_state(self):
         instance = searcher.SemanticSearcher.__new__(searcher.SemanticSearcher)
         instance.db_path = str(Path("definitely-missing-index.db"))
         instance.conn = None
-        instance._drift = object()
+        instance.index_config_hash = "a previous generation's hash"
 
         instance._load()
 
-        self.assertIsNone(instance.drift_report)
+        self.assertIsNone(instance.conn)
+        self.assertIsNone(instance.index_config_hash)
 
 
 def _fuse(rankings, k=60):

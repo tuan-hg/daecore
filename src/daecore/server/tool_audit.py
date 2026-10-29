@@ -291,7 +291,7 @@ def emit_config_error(tool_name: str, client: str, exc: Exception) -> None:
         client_id=client,
         error_type=exception_text.type_name(exc),
         detail=str(exc),
-        action_hint='run `daecore refresh` under the active config',
+        action_hint='run `daecore refresh --all`',
     )
 
 

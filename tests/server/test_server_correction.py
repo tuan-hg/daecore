@@ -58,6 +58,7 @@ class _CorrectionToolCase:
         from daecore.retrieval.searcher import SemanticSearcher
         from daecore.storage.index import chunk_projection, connections
         from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
+        from tests._helpers.execution_profile import stamp_active_embedding_execution
 
         vector = [1.0] + [0.0] * 767
         path = serving_context().config().index_path
@@ -65,6 +66,7 @@ class _CorrectionToolCase:
         try:
             chunk_projection.init_schema(conn, embed_dim=len(vector))
             stamp_build_contract_meta(conn, character_geometry())
+            stamp_active_embedding_execution(conn)
             conn.execute('DELETE FROM chunks')
             for record in self._fresh_store().list_records():
                 if record.is_current:
@@ -72,7 +74,7 @@ class _CorrectionToolCase:
             conn.commit()
         finally:
             conn.close()
-        with SemanticSearcher(path, announce_drift=False) as searcher:
+        with SemanticSearcher(path) as searcher:
             with patch.dict(os.environ, {'DAECORE_RERANK_MODE': 'off'}), \
                  patch.object(serving_context(), 'searcher', return_value=searcher), \
                  patch.object(serving_context(), 'embed', side_effect=RuntimeError('embedding unavailable')):

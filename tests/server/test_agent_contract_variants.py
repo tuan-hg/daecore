@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import re
 from functools import wraps
@@ -72,10 +73,13 @@ def test_constructing_another_variant_cannot_change_a_contract(order):
 
 
 def test_installed_reference_is_byte_identical():
-    from scripts.gen_mcp_doc import render
-
-    expected = Path(__file__).resolve().parents[2] / 'docs/reference/mcp-tools.md'
-    assert render().encode('utf-8') == expected.read_bytes()
+    # Root maintenance scripts and eval/scripts are distinct owners. Import this
+    # executable by its file so test order cannot choose an eval package.
+    root = Path(__file__).resolve().parents[2]
+    spec = importlib.util.spec_from_file_location('gen_mcp_doc', root / 'scripts/gen_mcp_doc.py')
+    gen_mcp_doc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen_mcp_doc)
+    assert gen_mcp_doc.render().encode('utf-8') == (root / 'docs/reference/mcp-tools.md').read_bytes()
 
 
 @pytest.mark.parametrize('installed', [True, False])

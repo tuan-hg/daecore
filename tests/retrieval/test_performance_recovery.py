@@ -1,8 +1,7 @@
-"""Performance state yields to lane degradation, pressure and concurrent loads."""
+"""Performance state yields to pressure and concurrent loads."""
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from hashlib import sha256
 from threading import Event
 
@@ -10,29 +9,7 @@ import pytest
 
 from daecore.retrieval import dense
 from daecore.retrieval.searcher import _DenseCacheOwner
-from daecore.storage.index.profiles import _OK_REPORT
 from tests.retrieval.test_dense_codes import _put
-
-
-@pytest.mark.parametrize('unusable', ['keyword', 'dense'])
-def test_preload_warms_each_usable_lane_independently(native_text_searcher, monkeypatch, unusable):
-    searcher = native_text_searcher
-    monkeypatch.setattr(dense, 'DENSE_CACHE', dense.ByteCache(8 << 20))
-    _put(searcher, 'evidence.md', 'independent lane evidence')
-    if unusable == 'keyword':
-        searcher.conn.execute('UPDATE lexical_state SET documents=documents+1')
-        searcher.conn.commit()
-        searcher._drift = replace(_OK_REPORT, bm25_usable=False)
-    else:
-        searcher._drift = replace(_OK_REPORT, dense_usable=False)
-    report = searcher.preload_search_state()
-    kinds = {key[1] for key in dense.DENSE_CACHE._entries}
-    if unusable == 'keyword':
-        assert report['code_blocks'] == report['row_blocks'] == 1
-        assert 'lexical-reader' not in kinds
-    else:
-        assert report is None
-        assert kinds == {'lexical-reader'}
 
 
 @pytest.mark.parametrize('kind', ['lexical-reader', 'rows'])
