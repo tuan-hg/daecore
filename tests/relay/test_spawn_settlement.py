@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from daecore.daemon import process_control as control
+from tests._helpers.processes import require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
 from tests.relay._support import load_relay
 
@@ -74,6 +75,7 @@ def test_managed_start_cannot_import_the_callers_package(isolated_home, tmp_path
 
 
 def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeypatch):
+    require_breakaway()
     children = []
     actual_spawn = relay.spawn_daemon_process
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
@@ -158,6 +160,7 @@ def _cleanup(attempt):
 def test_posix_cleanup_without_start_tokens_preserves_readiness(
     isolated_home, monkeypatch, owned, readiness,
 ):
+    require_breakaway()
     attempt = _sleeping_attempt()
     child = attempt.process
     state = json.loads(attempt.state_path.read_text())
@@ -193,6 +196,7 @@ def test_posix_cleanup_without_start_tokens_preserves_readiness(
 
 
 def test_unsettled_child_blocks_both_elections_until_identity_is_settled(isolated_home, monkeypatch):
+    require_breakaway()
     attempt = _sleeping_attempt()
     stop = relay._stop_spawn_process
     try:
@@ -243,6 +247,7 @@ def test_access_denied_is_not_evidence_that_a_child_exited(monkeypatch, tmp_path
 
 
 def test_unverifiable_owner_blocks_before_the_recovery_bound(isolated_home, monkeypatch):
+    require_breakaway()
     attempt = _sleeping_attempt()
     identity = relay.process_start_token
     try:
@@ -262,6 +267,7 @@ def test_unverifiable_owner_blocks_before_the_recovery_bound(isolated_home, monk
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows redirector child identity')
 def test_unverifiable_descendant_keeps_the_attempt_reserved(isolated_home, monkeypatch):
+    require_breakaway()
     accepted, attempt = relay.spawn_daemon_process(
         [sys.executable, '-I', '-c', 'import time; time.sleep(60)'],
         env=dict(os.environ), cwd=None, boot_log=None,
@@ -356,6 +362,7 @@ def test_broker_paused_in_dispatch_keeps_election_blocked(isolated_home, monkeyp
 @pytest.mark.skipif(os.name != 'nt', reason='Windows redirector launch race')
 @pytest.mark.parametrize('publishes', [False, True])
 def test_child_created_after_the_first_tree_snapshot_is_still_stopped(isolated_home, tmp_path, monkeypatch, publishes):
+    require_breakaway()
     import psutil
 
     launch = tmp_path / 'launch'

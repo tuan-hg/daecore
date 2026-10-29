@@ -758,7 +758,8 @@ class CmdUpdateFlowTests:
     def test_interactive_update_closes_with_one_wordmark_and_the_new_version(self):
         from tests.cli.test_update_progress_composition import _InteractiveStream
         output = _InteractiveStream()
-        with mock.patch('sys.stdout', output):
+        # The layout is asserted on plain text; colour adds live redraw frames.
+        with mock.patch('sys.stdout', output), mock.patch.dict('os.environ', {'NO_COLOR': '1'}):
             rc, _ = self._run_full(remaining_rules=['schema'])
         rendered = output.getvalue()
         assert rc == 0

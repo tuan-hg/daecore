@@ -15,6 +15,7 @@ import os
 import sys
 import tempfile
 import threading
+import types
 from pathlib import Path
 from unittest import mock
 
@@ -382,11 +383,9 @@ class StagingProgressTests:
                 ma.quiet_hub_download()
 
     def test_a_hub_without_the_progress_switches_is_left_as_it_is(self, monkeypatch):
-        import huggingface_hub.utils as hub_utils
-
-        for name in ("enable_progress_bars", "disable_progress_bars"):
-            monkeypatch.delattr(hub_utils, name)
-        clean = {k: v for k, v in os.environ.items() if not k.startswith("HF_HUB_DISABLE_")}
+        # A stand-in module: hub 1.x resolves its utilities lazily, so they cannot be deleted.
+        monkeypatch.setitem(sys.modules, "huggingface_hub.utils", types.ModuleType("huggingface_hub.utils"))
+        clean ={k: v for k, v in os.environ.items() if not k.startswith("HF_HUB_DISABLE_")}
         with mock.patch.dict("os.environ", clean, clear=True), mock.patch.object(sys, "stderr", _FakePipe()):
             with ma.quiet_hub_progress():
                 pass

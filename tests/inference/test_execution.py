@@ -56,10 +56,11 @@ def test_model_waits_share_one_request_allowance():
     release.start()
     try:
         with inference_request(deadline=time.perf_counter() + 5) as budget:
-            budget.wait_remaining = .08
+            # Ample slack over the 30 ms release, so a slow timer cannot spend it all.
+            budget.wait_remaining = .5
             with request_lock(first, provider=GPU):
                 pass
-            assert 0 < budget.wait_remaining < .08
+            assert 0 < budget.wait_remaining < .5
             with pytest.raises(AcceleratorError) as caught:
                 with request_lock(second, provider=GPU):
                     pytest.fail('a blocked batch was admitted')

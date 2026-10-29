@@ -202,7 +202,7 @@ def test_modified_receive_file_is_refused_without_reading_the_source(homes, shor
     assert homes.receive_file.exists()
 
 
-def test_consumed_request_cannot_be_replayed(homes, tmp_path, short_lifetime) -> None:
+def test_consumed_request_cannot_be_replayed(homes, tmp_path, short_lifetime, monkeypatch) -> None:
     homes.seed_source()
     homes.prepare_destination()
     copy = tmp_path / 'stolen-receive.json'
@@ -211,7 +211,11 @@ def test_consumed_request_cannot_be_replayed(homes, tmp_path, short_lifetime) ->
     def _copy(_request, path: Path, _resumed):
         copy.write_bytes(path.read_bytes())
 
+    # The stolen request outlives the test, so its replay can only be refused
+    # for the pinned certificate; the second destination's request still expires.
+    monkeypatch.setattr('daecore.transfer.request.REQUEST_LIFETIME', timedelta(minutes=10))
     outcome, sent = homes.receive(on_ready=_copy, listen_port=port)
+    monkeypatch.setattr('daecore.transfer.request.REQUEST_LIFETIME', timedelta(seconds=12))
     assert outcome.ok is True and sent['ok'] is True
 
     source_before = homes.store_sha256(homes.source)

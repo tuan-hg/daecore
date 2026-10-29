@@ -7,9 +7,11 @@ import re
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 
+from tests._helpers.processes import require_breakaway
 from tests.relay._support import load_relay
 
 WAIT = 915.0  # Three 300-second readiness intervals and the broker's 15 seconds.
@@ -165,9 +167,17 @@ def test_expiry_cannot_retire_a_paused_brokers_reservation(recovery, monkeypatch
         resume.set()
         broker.join(5)
         assert not broker.is_alive() and results == [0]
-        with relay.daemon_spawn_election(home) as elected:
-            assert elected
-            assert len(children) == 1 and children[0].poll() is not None
+        # Settling the expired reservation stops the broker's child first; a
+        # loaded machine can need more than one election to confirm that stop.
+        deadline = time.monotonic() + 15
+        while True:
+            with relay.daemon_spawn_election(home) as elected:
+                if elected or time.monotonic() >= deadline:
+                    child_exit = children[0].poll() if children else 'no child'
+                    assert elected, f'child exit {child_exit}; pending {attempt.pending_path.exists()}'
+                    assert len(children) == 1 and children[0].poll() is not None
+                    break
+            time.sleep(0.2)
         assert not attempt.pending_path.exists()
     finally:
         resume.set()
@@ -266,6 +276,7 @@ with relay.daemon_spawn_election(relay.daecore_home()) as elected:
 
 @pytest.mark.parametrize('interrupted', [False, True])
 def test_a_recorded_live_child_is_stopped_before_releasing(recovery, interrupted):
+    require_breakaway()
     relay, home, clock, _owner = recovery
     attempt = _reserve(recovery, child=True)
     if interrupted:
@@ -284,6 +295,7 @@ def test_a_recorded_live_child_is_stopped_before_releasing(recovery, interrupted
 
 
 def test_live_child_that_cannot_be_stopped_is_not_abandoned(recovery, monkeypatch):
+    require_breakaway()
     relay, home, clock, _owner = recovery
     attempt = _reserve(recovery, child=True)
     stop = relay._stop_spawn_process

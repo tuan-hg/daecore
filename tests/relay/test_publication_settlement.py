@@ -12,11 +12,13 @@ from pathlib import Path
 import pytest
 
 from daecore.daemon import pidfile
+from tests._helpers.processes import require_breakaway
 from tests.relay._support import load_relay
 
 
 @pytest.fixture
 def attempt(tmp_path, monkeypatch):
+    require_breakaway()
     relay = load_relay('relay_publication_settlement')
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     monkeypatch.setattr(relay, '_windows_process_in_job', lambda: False)

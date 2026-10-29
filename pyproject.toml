@@ -163,6 +163,9 @@ dev = [
     # Hypothesis drives generated-input tests where it adds meaningful
     # invariant coverage; it is not a quota for every module.
     "hypothesis>=6.110",
+    # Inference tests build tiny real graphs, and ONNX Runtime's quantization
+    # helpers import it. The range holds the opsets the pinned runtime runs.
+    "onnx>=1.21,<1.24",
     # Calendar tests pin named zones; Windows has no system zone database.
     "tzdata>=2024.1; sys_platform == 'win32'",
 ]

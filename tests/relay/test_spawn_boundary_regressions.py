@@ -10,12 +10,14 @@ from pathlib import Path
 
 import pytest
 
+from tests._helpers.processes import require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
 from tests.relay._support import load_relay
 
 
 @pytest.fixture
 def attempt(tmp_path, monkeypatch):
+    require_breakaway()
     relay = load_relay('relay_spawn_boundary')
     home = tmp_path / 'home'
     monkeypatch.setenv('DAECORE_HOME', str(home))

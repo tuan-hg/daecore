@@ -754,6 +754,8 @@ def test_interactive_install_closes_with_one_wordmark(monkeypatch, install_proje
 
     output = _InteractiveStream()
     monkeypatch.setattr(install.sys, "stdout", output)
+    # The layout is asserted on plain text; colour adds live redraw frames.
+    monkeypatch.setenv("NO_COLOR", "1")
 
     def apply(plan, *, flow):
         assert plan.runtime_config.config.repo_root != install_project

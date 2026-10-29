@@ -84,7 +84,9 @@ def test_health_keeps_the_configured_index_path_and_answers_during_model_constru
     with ThreadPoolExecutor(1) as observers:
         try:
             assert building.wait(5)
-            snapshot = observers.submit(read).result(1)
+            # Construction stays held until after this read (or its own 5 s), so
+            # any shorter bound still proves the read did not wait for it.
+            snapshot = observers.submit(read).result(4)
             assert snapshot['generation'] == pointer['generation']
             assert snapshot['last_flip'] == pointer['created_at']
         finally:

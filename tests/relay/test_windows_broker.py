@@ -432,6 +432,8 @@ def test_broker_preserves_relative_path_overrides(monkeypatch, tmp_path, cwd, la
     python = getattr(sys, '_base_executable', sys.executable)
     executable = python
     if launcher == 'relative':
+        if Path(python).drive.lower() != caller.drive.lower():
+            pytest.skip('a relative launcher path cannot reach an interpreter on another drive')
         executable = os.path.relpath(python, caller)
     elif launcher == 'path':
         executable = Path(python).name

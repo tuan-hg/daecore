@@ -73,6 +73,7 @@ def index(tmp_path_factory):
             outline=(
                 outline_document(text, markdown=suffix == 'md') if text is not None else None
             ),
+            record_units=(raw.decode('utf-8'),) if text is None else None,
         ))
     conn.commit()
     try:

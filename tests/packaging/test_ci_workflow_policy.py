@@ -391,7 +391,7 @@ def test_the_contract_job_installs_only_what_collection_needs(test_workflow) -> 
     roughly 750 MB out of a job that runs almost none of their tests."""
     body = _runs(test_workflow, 'contracts')
     assert ".[dev]'" in body
-    for absent in ('torch', 'onnx', 'eval,training', 'download.pytorch.org'):
+    for absent in ('torch', 'eval,training', 'download.pytorch.org'):
         assert absent not in body, f'the contracts job still installs {absent}'
     # The contract selection is a marker, so a test keeps its CI coverage when
     # a layout change moves it.
@@ -681,10 +681,9 @@ def test_every_smoke_test_the_contracts_job_skips_is_declared_here() -> None:
         for path in (REPO / 'tests' / 'eval').glob('test_*.py')
         if 'pytest.mark.smoke' in path.read_text(encoding='utf-8')
     }
-    assert excluded & carries_smoke == {'test_classifier_compression.py'}, (
-        'the smoke tests continuous integration does not run have changed; '
-        'quantization is excluded because it imports the optional ONNX '
-        'package, and anything else needs its own decision'
+    assert not excluded & carries_smoke, (
+        'continuous integration would skip an evaluation smoke test; '
+        'excluding one needs its own decision'
     )
 
 

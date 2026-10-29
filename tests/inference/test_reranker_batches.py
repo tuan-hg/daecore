@@ -191,7 +191,9 @@ def test_vulkan_rebuilds_once_before_retrying_unpublished_pairs(reranker, monkey
 
     def replacement(_path, **kwargs):
         created.append(kwargs)
+        # A rebuilt worker session reports its own device memory, never the local GPU probe.
         return SimpleNamespace(run=fail if fault == 'repeated-crash' else run, device_memory=memory,
+                               isolated_accelerator=True,
                                get_providers=lambda: reranker._providers,
                                get_inputs=lambda: [SimpleNamespace(name=n) for n in reranker.input_names])
 

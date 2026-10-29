@@ -155,7 +155,8 @@ def recovery_gallery():
         root = home / 'recovery' / 'checkpoints'
         declared = read_managed(root, None, home=home, authenticate=False)
         authenticated = read_managed(root, MASTER_KEY, home=home)
-        assert not budget.issues and not declared.issues and not authenticated.issues
+        issues = (*budget.issues, *declared.issues, *authenticated.issues)
+        assert not issues, issues
 
         def display_path(path):
             if Path(path) == home.parent / 'previous-home':

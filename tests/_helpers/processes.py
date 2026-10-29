@@ -1,9 +1,39 @@
-"""Process cleanup for tests that spawn Python interpreters."""
+"""Process helpers for tests that spawn Python interpreters."""
 from __future__ import annotations
 
+import functools
+import os
 import subprocess
+import sys
 
 import psutil
+import pytest
+
+
+@functools.cache
+def _breakaway_permitted() -> bool:
+    if os.name != 'nt':
+        return True
+    try:
+        subprocess.run(
+            [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'pass'],
+            creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_BREAKAWAY_FROM_JOB,
+            check=True, timeout=60,
+        )
+    except OSError:
+        return False
+    return True
+
+
+def require_breakaway() -> None:
+    """Skip a test that forces Daecore's direct daemon start where it cannot happen.
+
+    Daecore starts the daemon directly only outside a Windows job or inside one
+    that permits breakaway; a job that forbids breakaway, like a hosted CI
+    runner's, sends every start through the in-job broker instead.
+    """
+    if not _breakaway_permitted():
+        pytest.skip("this process's job forbids breakaway, so Daecore would start through its broker")
 
 
 def kill_process_tree(process: subprocess.Popen, *, timeout: float = 10.0) -> None:

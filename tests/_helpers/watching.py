@@ -13,7 +13,9 @@ from watchdog.observers.polling import PollingObserver
 from daecore.observability import query_log
 
 
-def wait_for(predicate, *, timeout: float = 5.0):
+def wait_for(predicate, *, timeout: float = 20.0):
+    # Watcher workers are threads a loaded machine can take seconds to schedule;
+    # waiting longer costs nothing once the expected state arrives.
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = predicate()

@@ -27,6 +27,7 @@ def test_inventory_refresh_is_cached_then_recovers_from_a_real_store_failure(tmp
     with closing(MemoryStore(load_config())) as writer, closing(InventoryReader()) as observer:
         commit_test_records(writer.backend, [make_record('first memory')])
         first = observer.sample()
+        assert first['memory']['state'] == 'available', first['memory']
         assert first['memory']['data']['usable'] == 1
         commit_test_records(writer.backend, [make_record('later memory')])
         for _ in range(10):

@@ -60,13 +60,20 @@ jobs:
         with:
           name: core-windows-latest
           path: core-wheels
+      - name: Create the test environment
+        # Tests treat the running interpreter as a virtual environment, as an
+        # installed Daecore runtime is one; a system install is not.
+        run: |
+          python -m pip install --upgrade pip uv
+          uv venv --seed --python "$(python -c 'import sys; print(sys.executable)')" "$RUNNER_TEMP/venv"
+          echo "$RUNNER_TEMP/venv/Scripts" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
       - name: Install the compiled core and the test dependencies
         # The core keeps its version when only its Rust dependencies change,
         # so --no-cache installs this run's build.
         run: |
-          python -m pip install --upgrade pip uv
-          uv pip install --system --no-cache --no-index --find-links core-wheels daecore-core
-          uv pip install --system -e ".[dev${{ matrix.extras }}]"
+          uv pip install --no-cache --no-index --find-links core-wheels daecore-core
+          uv pip install -e ".[dev${{ matrix.extras }}]"
       - name: Run this part of the suite
         # A hosted Windows runner has four processors.
         run: python scripts/run_full_suite.py --basetemp "$RUNNER_TEMP/suite" --workers 4 ${{ matrix.arguments }}

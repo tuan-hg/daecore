@@ -14,6 +14,7 @@ import pytest
 from daecore.daemon import process_control as control
 from daecore.daemon import spawn_guard
 from daecore.relay_support import identity, protocol, startup
+from tests._helpers.processes import require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
 
 
@@ -121,6 +122,7 @@ def test_expired_budget_after_last_probe_never_dispatches(monkeypatch):
 
 
 def test_timed_out_child_is_dead_before_the_next_election(isolated_home, monkeypatch):
+    require_breakaway()
     children = []
     actual_spawn = startup.spawn_daemon_process
     command = [getattr(sys, '_base_executable', sys.executable), '-I', '-c', 'import time; time.sleep(60)']
@@ -162,6 +164,7 @@ def _cleanup(attempt):
 
 
 def test_older_outcome_publisher_cannot_erase_child_custody(isolated_home):
+    require_breakaway()
     attempt = _sleeping_attempt()
     try:
         attempt.path.write_text(json.dumps({
@@ -175,6 +178,7 @@ def test_older_outcome_publisher_cannot_erase_child_custody(isolated_home):
 
 
 def test_verified_ready_child_is_preserved(isolated_home, monkeypatch):
+    require_breakaway()
     attempt = _sleeping_attempt()
     try:
         (isolated_home / 'daemon.pid').write_text(json.dumps({
@@ -189,6 +193,7 @@ def test_verified_ready_child_is_preserved(isolated_home, monkeypatch):
 
 
 def test_retrying_ready_cleanup_preserves_the_adopted_daemon(isolated_home, monkeypatch):
+    require_breakaway()
     attempt = _sleeping_attempt()
     unlink = Path.unlink
 
@@ -216,6 +221,7 @@ def test_retrying_ready_cleanup_preserves_the_adopted_daemon(isolated_home, monk
 
 
 def test_missing_child_identity_record_blocks_while_owner_is_live(isolated_home):
+    require_breakaway()
     attempt = _sleeping_attempt()
     state = attempt.state_path.read_bytes()
     try:
@@ -230,6 +236,7 @@ def test_missing_child_identity_record_blocks_while_owner_is_live(isolated_home)
 
 
 def test_retired_attempt_cleanup_cannot_remove_a_successors_reservation(isolated_home):
+    require_breakaway()
     old = _sleeping_attempt()
     assert old.finish()
     new = _sleeping_attempt()
@@ -299,6 +306,7 @@ assert not spawn_guard.hand_off_serve_to_current(divergence, host='127.0.0.1', p
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows venv redirector child')
 def test_settlement_stops_the_venv_redirectors_actual_child(isolated_home):
+    require_breakaway()
     import psutil
 
     accepted, attempt = startup.spawn_daemon_process(
