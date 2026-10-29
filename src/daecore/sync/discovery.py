@@ -57,7 +57,7 @@ def discovery_path() -> Path:
 
 
 def read_native_discovery() -> tuple[DiscoveredNativeSource, ...]:
-    """Read persisted discovery. Missing state is empty; corrupt state fails."""
+    """Read persisted discovery. Missing or another version's state is empty; corrupt state fails."""
     return read_native_discovery_state().sources
 
 
@@ -81,9 +81,15 @@ def read_native_discovery_state() -> NativeDiscoveryState:
             'last_complete_scan_at',
             'sources',
         }
-        if not isinstance(payload, dict) or set(payload) != expected_keys:
+        if not isinstance(payload, dict):
+            raise ValueError('discovery document must be an object')
+        version = payload.get('schema_version')
+        if type(version) is int and version != DISCOVERY_SCHEMA_VERSION:
+            # Scan results another version wrote are discarded; the next scan replaces them.
+            return NativeDiscoveryState((), None)
+        if set(payload) != expected_keys:
             raise ValueError('discovery document fields do not match the current schema')
-        if type(payload.get('schema_version')) is not int or payload['schema_version'] != DISCOVERY_SCHEMA_VERSION:
+        if type(version) is not int:
             raise ValueError('unsupported schema version')
         if parse_time(payload.get('updated_at')) is None:
             raise ValueError('updated_at must be a timezone-qualified timestamp')

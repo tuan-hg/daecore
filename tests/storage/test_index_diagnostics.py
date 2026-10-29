@@ -305,6 +305,21 @@ def test_uncertain_ownership_preserves_family_but_not_unrelated_cleanup(tmp_path
     assert report['retained'] > 0
 
 
+def test_another_versions_enrollment_is_replaced_and_retention_restarts(tmp_path):
+    base = tmp_path / 'index.db'
+    record = write_diagnostic(base)
+    enrollment = diagnostics.record_directory(base) / 'enrollment.json'
+    value = json.loads(enrollment.read_text(encoding='utf-8'))
+    enrollment.write_text(json.dumps({**value, 'schema': diagnostics.SCHEMA + 1}), encoding='utf-8')
+
+    _cleanup(tmp_path)
+
+    replaced = json.loads(enrollment.read_text(encoding='utf-8'))
+    assert replaced['schema'] == diagnostics.SCHEMA
+    assert replaced['minimum_until'] >= value['minimum_until']
+    assert record.primary.exists()
+
+
 def test_action_page_never_splits_a_diagnostic_family(tmp_path, monkeypatch):
     import daecore.storage.janitor._artifacts as artifacts
 

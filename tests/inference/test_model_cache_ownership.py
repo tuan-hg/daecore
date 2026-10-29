@@ -273,6 +273,39 @@ def test_invalid_absence_evidence_keeps_the_lease_and_bundle(
     assert any("absence evidence is invalid" in blocker for blocker in report.blockers)
 
 
+def test_another_versions_absence_record_restarts_the_clock(
+    models_home, monkeypatch, tmp_path,
+) -> None:
+    bundle = _bundle("shared", _REV_A, b"shared")
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"shared"))
+    stage_managed_bundle(bundle, quiet=True)
+    current = tmp_path / "current"
+    other = tmp_path / "other"
+    current.mkdir()
+    other.mkdir()
+    record_runtime_lease((), runtime_path=current)
+    lease = record_runtime_lease((bundle,), runtime_path=other)
+    _age(bundle.dir(), 1_000.0)
+    # Sealed like any absence record, in a format another version writes. Its
+    # long-past start would allow deletion at once if this version trusted it.
+    material = {
+        "schema": "daecore.model-runtime-absence.v0",
+        "runtime_path": str(other.resolve()),
+        "first_observed_absent": 1.0,
+    }
+    canonical = json.dumps(material, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    sealed = {**material, "self_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest()}
+    lease.with_suffix(".absent").write_text(json.dumps(sealed), encoding="utf-8")
+    protect_runtimes(monkeypatch, current.resolve())
+    other.rmdir()
+
+    first = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_000.0, grace_seconds=10.0)
+    assert lease.is_file() and bundle.dir().is_dir()
+    assert not any("absence evidence" in blocker for blocker in first.blockers)
+    second = collect_model_cache(runtime_targets=lease_runtime_targets, now=10_011.0, grace_seconds=10.0)
+    assert second.deleted_leases == 1 and second.deleted_bundles == 1
+
+
 def test_unknown_bundle_keeps_pool_dependencies_until_ownership_is_resolved(
     models_home, monkeypatch, tmp_path,
 ) -> None:

@@ -46,6 +46,8 @@ def read_given_up() -> dict[str, dict[str, Path]] | None:
     """The given-up paths an earlier daemon recorded, by scope and normalized path.
 
     None means a record exists that could not be read; its paths are still owed.
+    A record another version wrote is discarded: its paths are not retried, and
+    the next save replaces it.
     """
     try:
         payload = json.loads(given_up_path().read_text(encoding='utf-8'))
@@ -53,8 +55,12 @@ def read_given_up() -> dict[str, dict[str, Path]] | None:
         return {}
     except (OSError, ValueError):
         return None
-    if (not isinstance(payload, dict) or payload.get('schema_version') != _GIVEN_UP_SCHEMA
-            or not isinstance(payload.get('scopes'), dict)):
+    if not isinstance(payload, dict):
+        return None
+    version = payload.get('schema_version')
+    if type(version) is int and version != _GIVEN_UP_SCHEMA:
+        return {}
+    if type(version) is not int or not isinstance(payload.get('scopes'), dict):
         return None
     scopes = payload['scopes']
     # One damaged entry leaves the whole record unread, never silently trimmed.

@@ -74,16 +74,20 @@ def _absence_path(lease_path: Path) -> Path:
     return Path(lease_path).with_suffix(".absent")
 
 
-def _read_absence(path: Path, runtime_path: Path) -> float:
+def _read_absence(path: Path, runtime_path: Path) -> float | None:
+    """When ``runtime_path`` was first seen absent, or None for another version's record."""
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     material = _verify_self_seal(payload)
     if material is None or set(material) != {
         "schema", "runtime_path", "first_observed_absent",
     }:
         raise ValueError("invalid model-runtime absence record")
+    schema = material.get("schema")
+    if isinstance(schema, str) and schema != _ABSENCE_SCHEMA:
+        return None
     observed = material.get("first_observed_absent")
     if (
-        material.get("schema") != _ABSENCE_SCHEMA
+        schema != _ABSENCE_SCHEMA
         or material.get("runtime_path") != str(runtime_path.resolve())
         or isinstance(observed, bool)
         or not isinstance(observed, int | float)

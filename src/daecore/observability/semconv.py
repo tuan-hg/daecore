@@ -15,6 +15,10 @@ from daecore.observability.rotate import (
 from daecore.path_lock import serialized_path
 
 _LEVELS = {'debug', 'info', 'warn', 'error'}
+# Version 2 means ``chunk_count`` is delivery-only, all delivered channels are
+# represented, and ``chunks`` may contain explicit ``shown="computed_only"``
+# rows. A query record of another version is not checked for completeness.
+QUERY_RESULT_SCHEMA_VERSION = 2
 
 
 @dataclass(frozen=True)
@@ -1025,19 +1029,16 @@ def _validate_query_record_semantics(
     event_name: str | None,
     event_timestamp: str | None,
 ) -> list[EventValidationIssue]:
-    """Validate the completeness claim carried by query schema v2.
+    """Validate the completeness claim of the current query result format.
 
-    Version 2 means every delivered channel and every computed-only row is
-    represented. Count mismatches would make coverage, weak-recall mining, and
-    the memory dashboard confidently wrong, so they are semantic errors rather
-    than tolerated analytics drift.
+    The current version represents every delivered channel and every
+    computed-only row. Count mismatches would make coverage, weak-recall mining,
+    and the memory dashboard confidently wrong, so they are semantic errors
+    rather than tolerated analytics drift. A record another version wrote
+    follows its own rules and is skipped.
     """
     version = record.get('result_schema_version')
-    if (
-        not isinstance(version, int)
-        or isinstance(version, bool)
-        or version < 2
-    ):
+    if type(version) is not int or version != QUERY_RESULT_SCHEMA_VERSION:
         return []
 
     issues: list[EventValidationIssue] = []
@@ -1199,6 +1200,7 @@ def _issue(
 __all__ = [
     'EventValidationIssue',
     'EventVerificationReport',
+    'QUERY_RESULT_SCHEMA_VERSION',
     'known_event_names',
     'log_name_for_path',
     'runtime_issues_for_path',

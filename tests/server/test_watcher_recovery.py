@@ -572,6 +572,19 @@ def test_an_unreadable_given_up_record_is_kept_and_read_again_later(watched_corp
     assert _recorded_given_up() == {'ws-test': ['bad.md']}
 
 
+def test_a_given_up_record_another_version_wrote_is_discarded(tmp_path, monkeypatch):
+    from daecore.server.watch_queues import given_up_path, read_given_up
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    given_up_path().parent.mkdir(parents=True)
+    given_up_path().write_text(json.dumps({'schema_version': 2, 'scopes': {'ws-test': ['owed.md']}}),
+                               encoding='utf-8')
+    assert read_given_up() == {}
+    # A damaged record of this version is still kept and read again later.
+    given_up_path().write_text('{"schema_version": 1, "scopes": {', encoding='utf-8')
+    assert read_given_up() is None
+
+
 @pytest.mark.parametrize('failure', ['exception', 'refused'])
 def test_partial_replay_keeps_only_paths_not_yet_accepted(watched_corpus, monkeypatch, failure):
     from daecore.server.change_queue import CoalescingChangeQueue

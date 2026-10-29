@@ -85,19 +85,13 @@ from typing import Any
 
 from daecore import envconf, exception_text, read_posture
 from daecore.observability.rotate import append_with_rotation as _rotate_append
-from daecore.observability.semconv import validate_event_record
+from daecore.observability.semconv import QUERY_RESULT_SCHEMA_VERSION, validate_event_record
 from daecore.observability.telemetry_seal import (
     archive_sealed_segment,
     seal_line,
     telemetry_key,
 )
 from daecore.relay_support.diagnostics import stderr_note
-
-# Version 2 means ``chunk_count`` is delivery-only, all delivered channels are
-# represented, and ``chunks`` may contain explicit ``shown="computed_only"``
-# rows. Older records cannot prove complete federated-memory delivery because
-# the facet tools logged corpus rows only.
-QUERY_RESULT_SCHEMA_VERSION: int = 2
 
 DEFAULT_LOG_FILENAME: str = 'queries.jsonl'
 
@@ -284,7 +278,6 @@ def _chunk_summary(result: dict[str, Any]) -> dict[str, Any]:
 
 __all__ = [
     'DEFAULT_LOG_FILENAME',
-    'QUERY_RESULT_SCHEMA_VERSION',
     'append_recall',
     'log_path',
     'reindex_log_path',

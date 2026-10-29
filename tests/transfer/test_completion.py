@@ -275,7 +275,7 @@ def test_completion_proof_removal_failure_is_reported_after_its_context_closes(h
 
 
 @pytest.mark.skipif(os.name != 'nt', reason='Windows delete-sharing boundary')
-@pytest.mark.parametrize('change', ['replacement-file', 'unsupported-job'])
+@pytest.mark.parametrize('change', ['replacement-file', 'other-version-job'])
 def test_invitation_retry_preserves_changed_files_and_unknown_ownership(homes, change):
     _published(homes)
     with _deny_delete(homes.receive_file):
@@ -295,8 +295,9 @@ def test_invitation_retry_preserves_changed_files_and_unknown_ownership(homes, c
         assert any(item.status == 'changed' and item.path == homes.receive_file for item in outcomes)
         assert not job.exists()
     else:
-        assert any(item.status == 'retained' and 'unsupported' in item.reason for item in outcomes)
-        assert job.exists()
+        # Another version's record proves no ownership: it is released and the file stays.
+        assert any(item.status == 'changed' and 'another Daecore version' in item.reason for item in outcomes)
+        assert not job.exists()
 
 
 def test_unrecordable_invitation_retry_keeps_the_large_input_and_historical_success(homes):

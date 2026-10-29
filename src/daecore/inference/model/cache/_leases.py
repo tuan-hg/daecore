@@ -187,14 +187,19 @@ class _LeaseReconciliation:
 
     def absence_time(self, absence: Path, runtime_path: Path) -> float | None:
         try:
-            return _read_absence(absence, runtime_path)
+            observed = _read_absence(absence, runtime_path)
         except FileNotFoundError:
-            try:
-                _write_absence(absence, runtime_path, self.now)
-            except Exception as exc:  # noqa: BLE001 - no clock means no deletion
-                self.blocked(f'could not record absent runtime {runtime_path}: {exception_text.reason(exc)}')
+            observed = None
         except (OSError, ValueError) as exc:
             self.blocked(f'runtime-absence evidence is invalid or unreadable: {absence} ({exception_text.reason(exc)})')
+            return None
+        if observed is not None:
+            return observed
+        # No record, or another version's: the clock starts now, so cleanup only waits longer.
+        try:
+            _write_absence(absence, runtime_path, self.now)
+        except Exception as exc:  # noqa: BLE001 - no clock means no deletion
+            self.blocked(f'could not record absent runtime {runtime_path}: {exception_text.reason(exc)}')
         return None
 
     def absent(self, lease_path: Path, runtime_path: Path) -> None:

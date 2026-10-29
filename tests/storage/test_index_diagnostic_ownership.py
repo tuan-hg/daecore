@@ -316,15 +316,17 @@ def test_clock_maintenance_does_not_initialize_an_absent_or_empty_namespace(tmp_
     assert list(directory.glob('*')) == []
 
 
-@pytest.mark.parametrize('enrollment_state', ['missing', 'unsupported', 'publication-refused'])
+@pytest.mark.parametrize('enrollment_state', ['missing', 'other-version', 'damaged', 'publication-refused'])
 def test_unavailable_clock_evidence_never_authorizes_expiry(tmp_path, clock, monkeypatch, enrollment_state):
     base = tmp_path / 'index.db'
     record = write_diagnostic(base, age_days=8, now=clock.wall, clock_sample=clock.sample())
     control = diagnostics.record_directory(base) / 'enrollment.json'
     if enrollment_state == 'missing':
         control.unlink()
-    elif enrollment_state == 'unsupported':
+    elif enrollment_state == 'other-version':
         control.write_bytes(b'{"schema": 999}')
+    elif enrollment_state == 'damaged':
+        control.write_bytes(b'{"schema": true}')
     before = control.read_bytes() if control.exists() else None
     publish = diagnostics.publish_bytes
 
@@ -338,9 +340,10 @@ def test_unavailable_clock_evidence_never_authorizes_expiry(tmp_path, clock, mon
             fault.setattr(diagnostics, 'publish_bytes', refuse_clock)
         assert _cleanup(tmp_path)['deleted'] == 0
     assert record.primary.exists()
-    if enrollment_state != 'missing':
-        assert control.read_bytes() == before, 'unsupported or refused evidence must remain unchanged'
+    if enrollment_state in {'damaged', 'publication-refused'}:
+        assert control.read_bytes() == before, 'damaged or refused evidence must remain unchanged'
     else:
+        # A missing enrollment, or another version's, starts a fresh retention window.
         observed = diagnostics.record_for_primary(base, record.primary)
         assert observed.replacement['deadline'] == clock.wall + diagnostics.RETENTION_SECONDS
         clock.restart(wall=observed.replacement['deadline'])

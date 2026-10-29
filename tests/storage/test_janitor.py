@@ -531,6 +531,32 @@ def test_audit_failure_is_visible_after_successful_removal(tmp_path, monkeypatch
     assert not list((tmp_path / 'work').glob('.prune-audit-*.json'))
 
 
+def test_a_pending_receipt_from_another_version_is_dropped_instead_of_blocking(tmp_path, monkeypatch):
+    write_diagnostic(tmp_path / 'index.db', 'old')
+    audit = tmp_path / 'prune_audit.jsonl'
+    sync = os.fsync
+
+    def disk_full(descriptor):
+        info = os.fstat(descriptor)
+        if audit.exists() and info.st_ino == audit.stat().st_ino and info.st_size:
+            raise OSError('disk full')
+        return sync(descriptor)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, 'fsync', disk_full)
+        janitor.execute_prune(janitor.plan_prune(tmp_path), audit_path=audit)
+    [pending] = (tmp_path / 'work').glob('.prune-audit-*.json')
+    receipt = json.loads(pending.read_text(encoding='utf-8'))
+    pending.write_text(json.dumps({**receipt, 'schema': receipt['schema'] + 1}), encoding='utf-8')
+    second = write_diagnostic(tmp_path / 'index.db', 'later').primary
+
+    result = janitor.execute_prune(janitor.plan_prune(tmp_path), audit_path=audit)
+
+    assert result['deleted'] == 1 and not result['errors'] and not second.exists()
+    assert not list((tmp_path / 'work').glob('.prune-audit-*.json'))
+    assert str(second) in {json.loads(line)['path'] for line in audit.read_text().splitlines()}
+
+
 def test_an_audit_that_cannot_be_made_durable_prevents_removal(tmp_path, monkeypatch):
     target = write_diagnostic(tmp_path / 'index.db', 'old').primary
     audit = tmp_path / 'prune_audit.jsonl'
@@ -710,7 +736,7 @@ def test_an_unfinished_audit_job_cannot_claim_a_completed_removal(pending_audit)
 
 
 @pytest.mark.parametrize(('field', 'invalid'), [
-    ('schema', True), ('schema', 1), ('audit_file', '../other.jsonl'),
+    ('schema', True), ('audit_file', '../other.jsonl'),
     ('run_id', 'unbound'), ('phase', 'unknown'), ('events', {}),
     ('events.0.receipt_id', 'other-run:0'), ('events.0.ts', float('nan')),
     ('events.0.bytes', True), ('events.0.bytes', -1), ('events.0.path', None),

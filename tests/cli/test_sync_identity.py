@@ -355,18 +355,33 @@ def test_discovery_refuses_identity_fields_it_could_not_have_minted(
         read_native_discovery()
 
 
-@pytest.mark.parametrize('version', [1, 3, 2.0])
-def test_discovery_refuses_noncurrent_identity_semantics_without_rewriting(tmp_path, monkeypatch, version):
+@pytest.mark.parametrize('version', [1, 3])
+def test_discovery_discards_noncurrent_identity_semantics_without_rewriting(tmp_path, monkeypatch, version):
+    from daecore.sync.discovery import discovery_path, read_native_discovery_state
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
+    path = discovery_path()
+    path.parent.mkdir(parents=True)
+    # A row only another version could read: interpreting it would raise.
+    payload = json.dumps({
+        'schema_version': version, 'updated_at': '2026-09-23T00:00:00Z',
+        'last_complete_scan_at': '2026-09-23T00:00:00Z', 'sources': [{'identity': 'other rules'}],
+    })
+    path.write_text(payload, encoding='utf-8')
+    state = read_native_discovery_state()
+    assert state.sources == () and state.last_complete_scan_at is None
+    assert path.read_text(encoding='utf-8') == payload
+
+
+def test_discovery_refuses_a_version_that_is_not_an_integer(tmp_path, monkeypatch):
     from daecore.sync.discovery import NativeDiscoveryError, discovery_path, read_native_discovery
 
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     path = discovery_path()
     path.parent.mkdir(parents=True)
-    payload = json.dumps({
-        'schema_version': version, 'updated_at': '2026-09-23T00:00:00Z',
+    path.write_text(json.dumps({
+        'schema_version': 2.0, 'updated_at': '2026-09-23T00:00:00Z',
         'last_complete_scan_at': None, 'sources': [],
-    })
-    path.write_text(payload, encoding='utf-8')
+    }), encoding='utf-8')
     with pytest.raises(NativeDiscoveryError, match='unsupported schema version'):
         read_native_discovery()
-    assert path.read_text(encoding='utf-8') == payload

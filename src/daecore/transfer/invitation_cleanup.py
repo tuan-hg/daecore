@@ -44,7 +44,10 @@ def _read(group, request_id: str):
             raise WorkError('invitation cleanup metadata is shared with another file')
         raw = read_bounded_regular(group.payload, max_bytes=_MAX_BYTES, root=group.path)
     try:
-        return _validate(json.loads(raw), request_id=request_id, reference=group.reference)
+        value = json.loads(raw)
+        if isinstance(value, dict) and type(value.get('schema')) is int and value['schema'] != SCHEMA:
+            return None  # Another version's record proves no ownership of the receive file.
+        return _validate(value, request_id=request_id, reference=group.reference)
     except (ValueError, TypeError, KeyError, RecursionError) as exc:
         raise WorkError('invitation cleanup ownership is unreadable') from exc
 
@@ -119,9 +122,15 @@ def collect_invitation_cleanup(home: Path, request_id: str) -> tuple[WorkResult,
             return (area.collect_released(path),)
         with area.open(path, timeout=0) as group:
             value = _read(group, request_id)
-            result = remove_receive_file_if_owned(Path(value['receive_file']), value['receive_file_sha256'])
-            if result.status in {'removed', 'absent', 'changed'}:
-                group.release(reason='the original invitation is gone; a replacement file has no cleanup authority')
+            if value is None:
+                result = WorkResult(path, 'changed', 'another Daecore version recorded this invitation '
+                                    'cleanup; its receive file was left in place')
+                group.release(reason='another Daecore version recorded this cleanup; it has no authority here')
+            else:
+                result = remove_receive_file_if_owned(Path(value['receive_file']), value['receive_file_sha256'])
+                if result.status in {'removed', 'absent', 'changed'}:
+                    group.release(reason='the original invitation is gone; a replacement file has no cleanup '
+                                  'authority')
         return (result, *((group.cleanup,) if group.cleanup is not None else ()))
     except LockHeldError:
         return (WorkResult(path, 'deferred', 'an invitation cleanup owner or reader is active'),)

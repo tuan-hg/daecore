@@ -79,6 +79,11 @@ def _read_bytes(path: Path, *, max_bytes=_MAX_RECORD_BYTES):
         return read_bounded_regular(path, max_bytes=max_bytes, root=path.parent)
 
 
+def _other_version(value) -> bool:
+    """Whether a control file was written by another Daecore version."""
+    return isinstance(value, dict) and type(value.get('schema')) is int and value['schema'] != SCHEMA
+
+
 def _read_enrollment(base: Path):
     try:
         raw = _read_bytes(record_directory(base) / _ENROLLMENT_NAME, max_bytes=1024)
@@ -86,8 +91,11 @@ def _read_enrollment(base: Path):
         return None, None
     try:
         value = json.loads(raw)
+        if _other_version(value):
+            # A new enrollment replaces it; its retention clock restarts, so evidence only stays longer.
+            return None, hashlib.sha256(raw).hexdigest()
         if (not isinstance(value, dict) or set(value) != {'schema', 'epoch', 'clock', 'minimum_until', 'clock_extended'}
-                or type(value['schema']) is not int or value['schema'] != SCHEMA or not _uuid(value['epoch'])
+                or type(value['schema']) is not int or not _uuid(value['epoch'])
                 or not _valid_clock(value['clock']) or not _finite(value['minimum_until'])
                 or type(value['clock_extended']) is not bool):
             raise ValueError('invalid enrollment')
@@ -131,8 +139,10 @@ def _read_replacement(base: Path, epoch: str):
         return None
     try:
         value = json.loads(raw)
+        if _other_version(value):
+            return None  # Unverified, so the batch keeps its evidence.
         if (not isinstance(value, dict) or set(value) != {'schema', 'epoch', 'replacement', 'clock'}
-                or type(value['schema']) is not int or value['schema'] != SCHEMA or value['epoch'] != epoch
+                or type(value['schema']) is not int or value['epoch'] != epoch
                 or not _valid_replacement(value['replacement'], value['clock'])):
             raise ValueError('invalid replacement observation')
     except (ValueError, TypeError, KeyError, RecursionError) as exc:
@@ -346,9 +356,10 @@ def cleanup_cursor(base: Path) -> str:
         return ''
     try:
         value = json.loads(raw)
+        if _other_version(value):
+            return ''  # Cleanup starts over from the first record.
         if (not isinstance(value, dict) or set(value) != {'schema', 'after'}
-                or type(value['schema']) is not int or value['schema'] != SCHEMA
-                or not isinstance(value['after'], str)
+                or type(value['schema']) is not int or not isinstance(value['after'], str)
                 or Path(value['after']).name != value['after'] or not 1 <= len(value['after']) <= 255):
             raise ValueError('unsupported cleanup cursor')
     except (ValueError, TypeError, RecursionError) as exc:
@@ -358,7 +369,7 @@ def cleanup_cursor(base: Path) -> str:
 
 def advance_inventory(base: Path, path: Path) -> None:
     """Persist record visitation, including retained or unreadable records."""
-    cleanup_cursor(base)  # Refuse to overwrite an unsupported control format.
+    cleanup_cursor(base)  # Refuse to overwrite a damaged control file.
     raw = json.dumps({'schema': SCHEMA, 'after': path.name}).encode('utf-8')
     with control_directory(record_directory(base), trusted=True):
         publish_bytes(record_directory(base) / _CURSOR_NAME, raw)

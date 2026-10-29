@@ -101,6 +101,10 @@ def _validate_audit_job(job):
     return job
 
 
+class _OtherVersionAuditJob(WorkError):
+    """A pending receipt another Daecore version wrote; its audit lines are given up."""
+
+
 def _require_fields(value, fields, error):
     if not isinstance(value, dict) or set(value) != fields:
         raise WorkError(error)
@@ -108,8 +112,10 @@ def _require_fields(value, fields, error):
 
 def _validate_header(job):
     error = 'cleanup audit work has an invalid format'
+    if isinstance(job, dict) and type(job.get('schema')) is int and job['schema'] != _AUDIT_SCHEMA_VERSION:
+        raise _OtherVersionAuditJob('cleanup audit work was written by another Daecore version')
     _require_fields(job, {'schema', 'audit_file', 'phase', 'run_id', 'events', 'delivery'}, error)
-    if type(job['schema']) is not int or job['schema'] != _AUDIT_SCHEMA_VERSION:
+    if type(job['schema']) is not int:
         raise WorkError(error)
     if not isinstance(job['phase'], str) or job['phase'] not in {'prepared', 'completed'}:
         raise WorkError(error)
@@ -277,6 +283,9 @@ class _AuditLog:
         try:
             job = _read_audit_job(self.pending)
         except FileNotFoundError:
+            return
+        except _OtherVersionAuditJob:
+            self.pending.unlink()
             return
         except (OSError, WorkError) as exc:
             raise WorkError(f'preserved cleanup receipt requires review at {self.pending}: {exc}') from exc

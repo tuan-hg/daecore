@@ -507,6 +507,9 @@ def test_query_schema_v2_requires_consistent_channel_dispositions() -> None:
         ('count_mismatch', 'chunk_count'),
         ('count_mismatch', 'channel_status.memory.computed_only_rows'),
     ]
+    # Another version's record follows its own rules: newer or older, it is not checked.
+    for version in (1, 3):
+        assert validate_event_record('queries', {**invalid, 'result_schema_version': version}) == []
 
 
 def test_query_schema_v2_rejects_missing_channel_status_and_ambiguous_rows() -> None:
