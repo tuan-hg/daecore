@@ -110,7 +110,7 @@ def test_consistency_proof_uses_one_verified_boundary(tmp_path, monkeypatch) -> 
         store.close()
 
 
-def test_full_proof_walks_the_healthy_chain_once(tmp_path, monkeypatch) -> None:
+def test_full_proof_walks_the_healthy_chain_once(tmp_path) -> None:
     from daecore.assurance.integrity.transparency import (
         derive_signing_seed,
         write_signed_checkpoint,
@@ -124,20 +124,21 @@ def test_full_proof_walks_the_healthy_chain_once(tmp_path, monkeypatch) -> None:
             signing_seed=derive_signing_seed(master_key),
             checkpoint_id="ckpt-single-walk",
         )
-        original = ledger._verify_integrity_conn
-        calls = 0
+        walks = []
+        connection = store._connection()
 
-        def counted(connection, **kwargs):
-            nonlocal calls
-            calls += 1
-            return original(connection, **kwargs)
+        def observe(statement):
+            if ' '.join(statement.upper().split()) == 'SELECT * FROM ASSURANCE_LEDGER ORDER BY SEQUENCE':
+                walks.append(statement)
 
-        monkeypatch.setattr(ledger, "_verify_integrity_conn", counted)
-
-        proof = owner.prove_full(event_semantics=_event_semantics())
+        connection.set_trace_callback(observe)
+        try:
+            proof = owner.prove_full(event_semantics=_event_semantics())
+        finally:
+            connection.set_trace_callback(None)
 
         assert proof.ok
-        assert calls == 1
+        assert len(walks) == 1
     finally:
         store.close()
 

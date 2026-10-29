@@ -326,18 +326,21 @@ def test_supplied_timestamp_is_validated_normalized_and_part_of_retry_identity(t
         store.close()
 
 
-def test_projection_failure_rolls_back_event_and_head(tmp_path, monkeypatch) -> None:
+def test_projection_failure_rolls_back_event_and_head(tmp_path) -> None:
+    from daecore_core.sqlcipher.dbapi2 import IntegrityError
+
     from daecore.assurance.events import AssuranceEventType
 
     store = _open(tmp_path)
     try:
         ledger = store.assurance_ledger()
 
-        def fail_projection(*_args, **_kwargs):
-            raise RuntimeError("projection failed")
-
-        monkeypatch.setattr(ledger, "_apply_projection", fail_projection)
-        with pytest.raises(RuntimeError, match="projection failed"):
+        conn = store._connection()
+        conn.execute(
+            "CREATE TEMP TRIGGER reject_projection BEFORE INSERT ON assurance_monitor_state "
+            "BEGIN SELECT RAISE(ABORT, 'projection failed'); END"
+        )
+        with pytest.raises(IntegrityError, match="projection failed"):
             ledger.append(
                 AssuranceEventType.OBSERVATION_RECORDED,
                 _observation_payload(),
@@ -345,6 +348,8 @@ def test_projection_failure_rolls_back_event_and_head(tmp_path, monkeypatch) -> 
             )
         assert ledger.events() == ()
         assert ledger.head().sequence == 0
+        assert ledger.monitor_state('runtime.configuration.health') is None
+        assert not conn.in_transaction
     finally:
         store.close()
 
@@ -386,7 +391,7 @@ def test_projection_rebuild_is_deterministic_and_chain_verified(tmp_path) -> Non
 
 
 def test_a_full_proof_validates_each_event_once(tmp_path, monkeypatch) -> None:
-    from daecore.assurance import ledger as ledger_module
+    from daecore.assurance import events as event_schema
     from daecore.assurance.events import AssuranceEventType
 
     store = _open(tmp_path)
@@ -400,9 +405,9 @@ def test_a_full_proof_validates_each_event_once(tmp_path, monkeypatch) -> None:
             )
         events = len(ledger.events())
         validated = []
-        validate = ledger_module.validate_event_payload
+        validate = event_schema.validate_event_payload
         monkeypatch.setattr(
-            ledger_module, "validate_event_payload",
+            event_schema, "validate_event_payload",
             lambda kind, payload: validated.append(kind) or validate(kind, payload),
         )
         # Validating payloads is most of a proof's cost, so the replay reuses

@@ -312,6 +312,10 @@ TEST_IMPORTERS = ('tests/', 'eval/')
 # Internal module -> the implementation tests that may reach it, each with the hardware or failure it fakes.
 # Nothing else reaches these modules, and a test that no longer does leaves the list.
 FAULT_TEST_INTERNALS = {
+    'daecore.assurance.ledger._chain': {
+        'tests/backup/checkpoint/test_recovery_coverage.py':
+            'batch valid retired events without per-event fsync to measure current-proof lookup cost',
+    },
     'daecore.storage.janitor._artifacts': {
         'tests/storage/test_janitor.py': 'bound artifact inspection and exercise protected-path policy',
         'tests/storage/test_index_diagnostics.py': 'restrict maintenance pages to prove family completeness and progress',

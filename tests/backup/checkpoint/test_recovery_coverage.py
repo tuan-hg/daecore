@@ -140,6 +140,8 @@ def test_verification_lookup_batches_a_pin_expanded_inventory(ledger):
 
 
 def test_current_proof_lookup_does_not_rescan_retired_checkpoint_history(ledger):
+    import daecore.assurance.ledger._chain as event_chain
+
     conn = ledger._connection()
     previous = 0
     steps = []
@@ -149,11 +151,16 @@ def test_current_proof_lookup_does_not_rescan_retired_checkpoint_history(ledger)
         conn.execute('BEGIN IMMEDIATE')
         try:
             for index in range(previous, total):
-                ledger._append_event_conn(
-                    conn, kind=Event.CHECKPOINT_VERIFIED,
-                    clean_payload={'checkpoint_id': f'cp-retired-{index}', 'state': 'verified', 'manifest_digest': DIGEST},
-                    scope='global', correlation='coverage', identity=f'retired-{index}',
-                    event_time=NOW.isoformat().replace('+00:00', 'Z'), timestamp_was_supplied=True,
+                event_chain.append_event(
+                    conn, event_chain.EventDraft(
+                        kind=Event.CHECKPOINT_VERIFIED,
+                        clean_payload={'checkpoint_id': f'cp-retired-{index}', 'state': 'verified', 'manifest_digest': DIGEST},
+                        scope='global',
+                        correlation='coverage',
+                        identity=f'retired-{index}',
+                        event_time=NOW.isoformat().replace('+00:00', 'Z'),
+                        timestamp_was_supplied=True,
+                    ),
                 )
             conn.commit()
         except Exception:
