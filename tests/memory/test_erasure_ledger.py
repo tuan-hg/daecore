@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from daecore_core.sqlcipher.dbapi2 import IntegrityError
 
 from daecore.memory.canonical.erasure_ledger import (
     ERASURE_LEDGER_SCHEMA_VERSION,
@@ -43,6 +44,58 @@ def test_completion_clock_rollback_cannot_corrupt_the_durable_request(tmp_path):
             assert authority.targets(request_id) == (target,)
         with ErasureAuthority.open(home, master_key=_MASTER) as reopened:
             assert reopened.complete_request(request_id, at=due + timedelta(seconds=1)).status == 'completed'
+
+
+def test_failed_marker_write_rolls_back_execution_and_can_retry(tmp_path):
+    target = _target('partial execution', 'a')
+    request_id = 'fg_' + 'a' * 32
+    due = _NOW + timedelta(hours=24)
+    request = ErasureRequest(request_id, 'all', None, 1, 1, 0, 0, 0, 'pending', _NOW, due)
+    with _write_authority():
+        with ErasureAuthority.open(tmp_path, master_key=_MASTER, create=True) as authority:
+            authority.create_request(request, [target])
+            # Fail after the exact-incarnation insert, using the real database.
+            authority._conn.execute(
+                'CREATE TEMP TRIGGER reject_identity BEFORE INSERT ON erasure_markers '
+                "WHEN NEW.marker_kind = 'identity' "
+                "BEGIN SELECT RAISE(ABORT, 'injected identity write failure'); END"
+            )
+            with pytest.raises(IntegrityError, match='injected identity write failure'):
+                authority.begin_execution(request_id, at=due)
+            assert authority.request(request_id) == request
+            assert authority.targets(request_id) == (target,)
+            assert authority.generation() == authority.marker_count() == 0
+            assert authority.markers() == {}
+        with ErasureAuthority.open(tmp_path, master_key=_MASTER) as reopened:
+            started, targets = reopened.begin_execution(request_id, at=due)
+            assert started.status == 'executing' and started.generation == 1
+            assert targets == (target,)
+            assert reopened.marker_count() == 2
+            reopened.complete_request(request_id, at=due)
+
+
+def test_failed_import_rolls_back_families_markers_and_generation(tmp_path):
+    source, destination = tmp_path / 'source', tmp_path / 'destination'
+    target = _target('partial import', 'b')
+    _mark(source, target)
+    with ErasureAuthority.open(source, master_key=_MASTER, read_only=True) as sender:
+        incoming = sender.exclusions()
+    with _write_authority():
+        with ErasureAuthority.open(destination, master_key=b'd' * 32, create=True) as receiver:
+            before = receiver.exclusions().inventory()
+            receiver._conn.execute(
+                'CREATE TEMP TRIGGER reject_route BEFORE INSERT ON erasure_successions '
+                "BEGIN SELECT RAISE(ABORT, 'injected route write failure'); END"
+            )
+            with pytest.raises(IntegrityError, match='injected route write failure'):
+                receiver.import_exclusions(incoming)
+            assert receiver.generation() == receiver.marker_count() == 0
+            assert receiver.exclusions().inventory() == before
+        with ErasureAuthority.open(destination, master_key=b'd' * 32) as reopened:
+            assert reopened.import_exclusions(incoming) == 1
+            assert reopened.exclusions().inventory() == incoming.inventory()
+        snapshot = erasure_admission(destination, generation_floor=1, master_key=b'd' * 32)
+        assert snapshot.is_refused(target.record_id, target.incarnation_id)
 
 
 @contextmanager
