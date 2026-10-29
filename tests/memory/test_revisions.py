@@ -63,7 +63,7 @@ def test_completed_delivery_keeps_the_reviewed_state_token(store):
     store.record_return(
         response_id='revision-delivery',
         occurrence={'schema_version': 1, 'occurrence_id': 'revision-delivery',
-                    'created_at': format_time(delivered), 'query': record.content},
+                    'created_at': format_time(delivered)},
         links=[{'memory_id': record.id, 'revision_identity': record.correction_revision_identity,
                 'incarnation_id': record.incarnation_id, 'kind': 'owned_memory',
                 'final_rank': 1, 'score_kind': 'hybrid_fused', 'lifecycle_credit': True}],

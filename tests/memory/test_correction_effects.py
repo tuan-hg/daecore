@@ -202,7 +202,7 @@ def test_delivery_does_not_block_reopening_undo_or_lose_earned_credit(store):
     store.record_return(
         response_id='delivered-reopened-policy',
         occurrence={'schema_version': 1, 'occurrence_id': 'delivered-reopened-policy',
-                    'created_at': format_time(at), 'query': original.content},
+                    'created_at': format_time(at)},
         links=[{'memory_id': original.id, 'revision_identity': original.correction_revision_identity,
                 'incarnation_id': original.incarnation_id, 'kind': 'owned_memory', 'final_rank': 1,
                 'score_kind': 'hybrid_fused', 'lifecycle_credit': True}], now=at,

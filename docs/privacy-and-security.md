@@ -70,16 +70,20 @@ false` in [settings](configuring.md#installation-wide-tables), then run
 `daecore restart`. Existing history remains. `DAECORE_QUERY_LOG_PATH` can place
 the log elsewhere, so account for that path and its retained segments separately.
 
-The encrypted memory database also keeps query text and result references.
-Disabling query logs does not disable those records. Memory erasure removes
-links to the erased memories and query entries left with no result links;
-other database history and the separate query logs remain.
+The query log is the only place Daecore keeps query text. The encrypted memory
+database records which results each recall delivered, when, with which focus and
+for which agent, or the CLI, but not what was asked. Disabling query logs does
+not disable those records. Memory erasure removes their links to the erased
+memories, and deliveries left with no links.
 
-There is no query-history deletion command. Removing an installation removes
-logs within the home that its removal plan covers; it does not promise to remove
-an overridden external log path or copies you made. Query logging is best-effort:
-missing keys or write failures drop the entry without failing recall, and a crash
-can lose the unsynced tail. It is not a complete audit of everything an agent saw.
+There is no query-history deletion command. To remove the history, run
+`daecore disable`, delete `queries.jsonl`, its numbered copies and the
+`queries.jsonl.archive` folder from the Daecore home, then run `daecore enable`.
+Removing an installation removes logs within the home that its removal plan
+covers; it does not promise to remove an overridden external log path or copies
+you made. Query logging is best-effort: missing keys or write failures drop the
+entry without failing recall, and a crash can lose the unsynced tail. It is not a
+complete audit of everything an agent saw.
 
 ## Diagnostics and sharing logs
 
@@ -106,7 +110,7 @@ record that can be admitted.
 |---|---|
 | Remove a workspace | Removes its registration and indexed documents; original files and saved memory remain. |
 | Disconnect agent memory | Revokes that source and removes Daecore's mirror; original host files remain. |
-| `forget` | Erases the approved saved-memory records and cleans up associated database history; does not purge all query history, source-owned imports, documents or external copies. |
+| `forget` | Erases the approved saved-memory records and cleans up associated database history; does not remove query logs, source-owned imports, documents or external copies. |
 | Ordinary uninstall | Retains an encrypted memory bundle and the key material needed for later setup. |
 | Uninstall with purge | Also removes that retained bundle and this installation's key material, subject to the reported removal result. |
 

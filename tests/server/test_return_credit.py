@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -49,7 +50,6 @@ def _occurrence(name="one", at=NOW):
     return {
         "schema_version": 1,
         "occurrence_id": "occ_" + name,
-        "query": "what controls this gate?",
         "created_at": format_time(at),
     }
 
@@ -86,6 +86,26 @@ def test_written_top_ten_return_moves_lifecycle_once_and_records_atomic_history(
     assert (
         conn.execute("SELECT count(*) FROM events WHERE event_type='returned'").fetchone()[0] == 1
     )
+
+
+def test_delivery_history_refuses_query_text_and_stores_none(store):
+    record = store.remember("history says when, not what was asked", now=NOW - timedelta(days=1)).record
+    with pytest.raises(ValueError, match="query"):
+        store.record_return(response_id="resp_asked", occurrence={**_occurrence(), "query": "a private question"},
+                            links=_links(record), now=NOW)
+    conn = store.backend._connection()
+    assert conn.execute("SELECT count(*) FROM response_writes").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM events WHERE event_type='returned'").fetchone()[0] == 0
+
+    assert store.record_return(response_id="resp_kept", occurrence=_occurrence(), links=_links(record),
+                               now=NOW)["credited"] == [record.id]
+    assert "query" not in {row[1] for row in conn.execute("PRAGMA table_info(query_occurrences)")}
+    (payload,) = conn.execute("SELECT payload FROM query_occurrences").fetchone()
+    assert "query" not in json.loads(payload)
+    assert [sorted(row) for row in store.delivered_queries_for(record.id)] == [[
+        "created_at", "final_rank", "focus", "lifecycle_credit", "occurrence_id", "requester",
+        "retrieval_identity", "score_kind",
+    ]]
 
 
 @pytest.mark.parametrize(

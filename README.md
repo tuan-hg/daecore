@@ -261,7 +261,7 @@ Retrieval and model inference run on your machine. Connected agents receive the 
 | Area | Boundary |
 |---|---|
 | **Storage** | Saved memory and retrieval data use encrypted local storage. Daecore does not encrypt original source files. |
-| **Query history** | Query logs and database query records have separate retention. Memory erasure does not purge all query history; a dedicated history-deletion command is not yet available. |
+| **Query history** | Agents' recall queries are kept in an encrypted log until you delete its files; a setting turns the log off. Memory erasure does not remove them. |
 | **Erasure** | Deletion can be previewed and cancelled during its 24-hour waiting period. |
 | **Capture** | Agents decide what to save and retrieve. Daecore does not capture every conversation automatically. |
 | **Retrieval** | Relevant evidence can be missed, and indexed passages can lag behind their source. Release models are English-focused. |

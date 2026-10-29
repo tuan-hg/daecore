@@ -1466,7 +1466,7 @@ class SqlcipherBackend:
             return self.erasure_generation_floor(connection=connection)
 
     # ------------------------------------------------------------------
-    # Completed response writes and encrypted query history
+    # Completed response writes and delivered-query history
     # ------------------------------------------------------------------
 
 
@@ -1508,7 +1508,7 @@ class SqlcipherBackend:
     ) -> str:
         """Idempotently commit one completed response write as ONE transaction.
 
-        Inserts the unique response id, the encrypted query occurrence, its
+        Inserts the unique response id, its delivered-query occurrence, its
         result links, the qualifying ``RETURNED`` lifecycle events, and the
         rematerialized records together. Returns ``'committed'``, or
         ``'duplicate'`` when the response id was already recorded — the earlier

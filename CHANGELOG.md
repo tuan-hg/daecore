@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: the memory database no longer keeps query text (2026-10-28).** A
+  delivered-query record says when, with which focus and for which agent a
+  recall was answered, and which results it delivered, but not what was asked;
+  `inspect`'s `delivered_queries` rows lose their `query` field. The query log
+  remains the one record of queries, on by default and kept until you delete
+  its files. The store schema is 26, so a store at 25 needs a one-time
+  conversion before it opens.
+
 - **Fixed: a correction no longer leaves its replacement citing what it
   retires (2026-10-28).** When `correct_memory` reuses an existing memory whose
   body or note already cites a target, it is refused as

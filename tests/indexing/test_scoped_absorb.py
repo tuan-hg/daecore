@@ -995,7 +995,6 @@ class TestPerSourceDataLossGuard:
                     'schema_version': 1,
                     'occurrence_id': 'occ-scoped-source-withdrawal',
                     'created_at': format_time(at),
-                    'query': 'scoped source withdrawal',
                 },
                 links=[{
                     'memory_id': withdrawn_id,

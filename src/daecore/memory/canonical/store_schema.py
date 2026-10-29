@@ -42,7 +42,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # layouts are not supported store formats; one-time preparation is external to
 # the runtime.
 # Store 24 requires the payload-20 canceled correction representation.
-ENCRYPTED_SCHEMA_VERSION = 25
+# Store 26 keeps no query text in delivered-query occurrences.
+ENCRYPTED_SCHEMA_VERSION = 26
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:
@@ -281,11 +282,12 @@ CREATE TABLE IF NOT EXISTS response_writes (
 )
 """
 
-# Encrypted query evidence: one occurrence per completed response write.
+# Delivery evidence: one occurrence per completed response write, saying when,
+# with which focus and for which requester a recall was answered. It keeps no
+# query text; the query log is the only record of what was asked.
 QUERY_OCCURRENCES_DDL = """
 CREATE TABLE IF NOT EXISTS query_occurrences (
     occurrence_id       TEXT PRIMARY KEY,
-    query               TEXT NOT NULL,
     focus               TEXT,
     created_at          TEXT NOT NULL,
     requester           TEXT,

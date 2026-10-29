@@ -398,7 +398,6 @@ class DeltaUpdateTests:
                     'schema_version': 1,
                     'occurrence_id': 'occ-delta-corpus-only',
                     'created_at': format_time(at),
-                    'query': 'deleted source only',
                 },
                 links=[{
                     'memory_id': target_ids[0],
@@ -415,7 +414,6 @@ class DeltaUpdateTests:
                     'schema_version': 1,
                     'occurrence_id': 'occ-delta-corpus-shared',
                     'created_at': format_time(at),
-                    'query': 'deleted and surviving sources',
                 },
                 links=[
                     {

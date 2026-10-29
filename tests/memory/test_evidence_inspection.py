@@ -184,7 +184,7 @@ def test_delivered_query_history_discloses_its_bounded_tail(store):
         store.record_return(
             response_id=f'response-{index}',
             occurrence={'schema_version': 1, 'occurrence_id': f'occ_{index}',
-                        'created_at': format_time(at), 'query': f'query {index}'},
+                        'created_at': format_time(at)},
             links=[{'memory_id': record.id, 'revision_identity': record.correction_revision_identity,
                     'incarnation_id': record.incarnation_id, 'kind': 'owned_memory', 'final_rank': 1,
                     'score_kind': 'hybrid_fused', 'lifecycle_credit': True}], now=at,

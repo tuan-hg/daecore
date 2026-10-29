@@ -1091,7 +1091,6 @@ def test_build_global_zero_chunks_allowed_with_override(tmp_path):
                 'schema_version': 1,
                 'occurrence_id': 'occ-full-source-withdrawal',
                 'created_at': format_time(at),
-                'query': 'full build source withdrawal',
             },
             links=[{
                 'memory_id': withdrawn_id,

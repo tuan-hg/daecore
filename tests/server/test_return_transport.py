@@ -246,6 +246,7 @@ asyncio.run(main())
 conn=store.backend._connection()
 assert conn.execute('SELECT count(*) FROM response_writes').fetchone()[0]==1
 assert conn.execute('SELECT count(*) FROM query_occurrences').fetchone()[0]==1
+assert not any('which gate' in str(value) for row in conn.execute('SELECT * FROM query_occurrences') for value in tuple(row))
 assert conn.execute('SELECT count(*) FROM query_result_links WHERE lifecycle_credit=1').fetchone()[0]==1
 assert conn.execute('SELECT count(*) FROM query_result_links WHERE lifecycle_credit=0').fetchone()[0]==1
 assert conn.execute("SELECT count(*) FROM events WHERE event_type='returned'").fetchone()[0]==1

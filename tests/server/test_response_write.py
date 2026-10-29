@@ -66,7 +66,7 @@ def test_credit_worker_keeps_resources_owned_until_the_write_finishes(monkeypatc
 
     monkeypatch.setattr(return_credit, 'record_against_current_corpus', record)
     write = ResponseWrite()
-    recalled = return_credit.ReturnedRecall(write.response_id, 'query', None, None, None, ())
+    recalled = return_credit.ReturnedRecall(write.response_id, None, None, None, ())
     write.prepare(7, 'evidence', recalled)
     write.append(json.dumps(_frame()).encode())
     with ThreadPoolExecutor(1) as workers:

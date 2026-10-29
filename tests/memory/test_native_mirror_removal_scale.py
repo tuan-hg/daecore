@@ -55,7 +55,7 @@ def test_disconnect_removes_bounded_batches_in_one_transaction(tmp_path, monkeyp
         store.record_return(
             response_id='mirror-return',
             occurrence={'schema_version': 1, 'occurrence_id': 'mirror-query',
-                        'created_at': format_time(at), 'query': 'a delivered mirror'},
+                        'created_at': format_time(at)},
             links=[{'memory_id': target.id, 'revision_identity': target.correction_revision_identity,
                     'incarnation_id': target.incarnation_id, 'kind': 'source_projection',
                     'final_rank': 1, 'score_kind': 'hybrid_fused'}],

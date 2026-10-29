@@ -28,7 +28,6 @@ def _record_return(store: MemoryStore, occurrence_id: str, records) -> None:
             'schema_version': 1,
             'occurrence_id': occurrence_id,
             'created_at': format_time(at),
-            'query': 'transactional occurrence cleanup',
         },
         links=[
             {
@@ -84,7 +83,6 @@ def test_historical_corpus_link_preserves_its_delivered_occurrence(tmp_path) -> 
             'schema_version': 1,
             'occurrence_id': 'occ-corpus-history',
             'created_at': format_time(at),
-            'query': 'historical corpus delivery remains evidence',
         },
         links=[
             {
@@ -110,7 +108,7 @@ def test_historical_corpus_link_preserves_its_delivered_occurrence(tmp_path) -> 
 
     occurrence = store.delivered_query('occ-corpus-history')
     assert occurrence is not None
-    assert occurrence['query'] == 'historical corpus delivery remains evidence'
+    assert occurrence['occurrence_id'] == 'occ-corpus-history'
     assert [link['memory_id'] for link in occurrence['links']] == [corpus_id]
 
     store.backend.commit_query_result_link_removal([corpus_id])
@@ -130,7 +128,6 @@ def test_source_withdrawal_link_and_occurrence_roll_back_together(tmp_path) -> N
             'schema_version': 1,
             'occurrence_id': 'occ-source-rollback',
             'created_at': format_time(at),
-            'query': 'source withdrawal transaction rollback',
         },
         links=[{
             'memory_id': corpus_id,

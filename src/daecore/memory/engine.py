@@ -523,7 +523,7 @@ class Engine:
     ) -> dict[str, Any]:
         """Commit one completed response write as a single store transaction.
 
-        The response id, encrypted occurrence, result
+        The response id, its occurrence, result
         links, qualifying ``RETURNED`` events, and the rematerialized
         records — lands together or not at all. Committing the evidence in
         one transaction and the lifecycle credit in another would let a

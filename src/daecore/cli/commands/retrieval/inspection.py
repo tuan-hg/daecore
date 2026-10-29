@@ -178,8 +178,7 @@ def render_inspection_markdown(payload: dict) -> str:
                 credit = 'credit' if row.get('lifecycle_credit') else 'no credit'
                 lines.append(
                     f"- `{row.get('created_at')}` rank {row.get('final_rank')} "
-                    f"({credit}) focus=`{row.get('focus')}`: "
-                    f"{(row.get('query') or '')[:120]}"
+                    f"({credit}) focus=`{row.get('focus')}`"
                 )
             lines.append('')
         if correction:

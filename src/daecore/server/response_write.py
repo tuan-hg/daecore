@@ -319,7 +319,6 @@ def prepare_return(
     if isinstance(write, ResponseWrite):
         recalled = ReturnedRecall(
             response_id=write.response_id,
-            query=str(bundle.get("query") or ""),
             focus=bundle.get("focus"),
             requester=requester,
             retrieval_identity=retrieval_identity,

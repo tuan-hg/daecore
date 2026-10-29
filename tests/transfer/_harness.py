@@ -970,7 +970,6 @@ class TransferHomes:
                         committed_at=now,
                         occurrence={
                             'occurrence_id': 'occ-corpus-only',
-                            'query': 'where is the launcher documented',
                             'created_at': now,
                             'schema_version': 1,
                         },

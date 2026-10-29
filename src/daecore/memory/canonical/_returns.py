@@ -9,6 +9,12 @@ from daecore.memory.canonical import (
 )
 from daecore.memory.records.lifecycle import OUTCOME_COMMITTED, OUTCOME_DUPLICATE
 
+# Everything an occurrence may store. Its payload is saved whole, so a field
+# outside this set, query text above all, is refused rather than kept.
+OCCURRENCE_FIELDS = frozenset({
+    'schema_version', 'occurrence_id', 'created_at', 'focus', 'requester', 'retrieval_identity',
+})
+
 
 def remove_links(conn, *, memory_ids=None):
     'Delete exact result links and only the occurrences their removal orphans.'
@@ -55,6 +61,12 @@ def remove_links(conn, *, memory_ids=None):
 
 def record(conn, *, response_id, committed_at, occurrence, links, records, events):
     'Record one completed response once, together with its qualifying memory effects.'
+    unexpected = sorted(set(occurrence) - OCCURRENCE_FIELDS)
+    if unexpected:
+        raise ValueError(
+            'a query occurrence stores no query text or other unlisted field: '
+            + ', '.join(unexpected)
+        )
     already = conn.execute(
         'SELECT 1 FROM response_writes WHERE response_id = ?',
         (response_id,),
@@ -74,12 +86,11 @@ def record(conn, *, response_id, committed_at, occurrence, links, records, event
     if links:
         conn.execute(
             'INSERT INTO query_occurrences ('
-            'occurrence_id, query, focus, created_at, requester, '
+            'occurrence_id, focus, created_at, requester, '
             'retrieval_identity, response_id, schema_version, payload'
-            ') VALUES (?,?,?,?,?,?,?,?,?)',
+            ') VALUES (?,?,?,?,?,?,?,?)',
             (
                 str(occurrence['occurrence_id']),
-                str(occurrence['query']),
                 occurrence.get('focus'),
                 str(occurrence['created_at']),
                 occurrence.get('requester'),
@@ -133,7 +144,6 @@ def query_occurrences_for_record(conn, record_id, *, limit=50):
         occurrence = json.loads(row['payload'])
         out.append({
             'occurrence_id': occurrence.get('occurrence_id'),
-            'query': occurrence.get('query'),
             'focus': occurrence.get('focus'),
             'created_at': occurrence.get('created_at'),
             'requester': occurrence.get('requester'),
