@@ -8,6 +8,7 @@ exist or whether enumeration completed.
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,9 +16,9 @@ from pathlib import Path
 from daecore import exception_text
 
 # Safety limits, not eligibility rules: crossing one makes the traversal
-# incomplete and callers must refuse publication. The walk holds every file
-# it visits, so cost grows with the tree: discovery over a real 849,222-file,
-# 187,504-directory tree took about five minutes and peaked near 1.9 GB.
+# incomplete and callers must refuse publication. Cost grows with the folders
+# listed: discovery over a real 553,952-file, 71,843-folder tree took about
+# 12 s with the folders in the disk cache and peaked near 53 MB.
 MAX_TRAVERSAL_FILES = 1_000_000
 MAX_TRAVERSAL_DIRECTORIES = 500_000
 
@@ -155,12 +156,13 @@ def _normal_name(name: str) -> str:
     return os.path.normcase(name) if os.name == 'nt' else name
 
 
-def _identity(path: Path | str) -> tuple[int, int] | str:
+def _identity(physical: str) -> tuple[int, int] | str:
+    """A directory's identity from its physical path, so aliases collapse."""
     try:
-        stat = os.stat(os.fspath(physical_path(path)), follow_symlinks=True)
+        info = os.stat(physical, follow_symlinks=True)
     except OSError:
-        return _normal_name(str(resolved_logical_path(path)))
-    return stat.st_dev, stat.st_ino
+        return _normal_name(str(resolved_logical_path(physical)))
+    return info.st_dev, info.st_ino
 
 
 def _resolved_path_identity(path: Path | str) -> str:
@@ -169,22 +171,34 @@ def _resolved_path_identity(path: Path | str) -> str:
     return _normal_name(str(resolved_logical_path(path)))
 
 
-def _is_within(path: Path | str, root: Path | str) -> bool:
+def _resolves_within(path: Path | str, boundary: str) -> bool:
+    """Whether ``path`` resolves inside ``boundary``, a normalized resolved path."""
     candidate = _normal_name(str(resolved_logical_path(path)))
-    boundary = _normal_name(str(resolved_logical_path(root)))
     try:
         return os.path.commonpath((candidate, boundary)) == boundary
     except ValueError:
         return False
 
 
-def _rel_for_report(path: Path | str, root: Path | str) -> str:
-    candidate = Path(os.path.abspath(os.fspath(logical_path(path))))
-    boundary = Path(os.path.abspath(os.fspath(logical_path(root))))
+def _leads_elsewhere(entry: os.DirEntry) -> bool:
+    """Whether a listed directory is a link or another reparse point.
+
+    Only such a directory can resolve outside the folder that lists it; the
+    answer comes from the listing itself, so ordinary folders cost nothing.
+    """
     try:
-        return candidate.relative_to(boundary).as_posix()
-    except ValueError:
-        return candidate.as_posix()
+        if entry.is_symlink():
+            return True
+        if os.name == 'nt':
+            attributes = entry.stat(follow_symlinks=False).st_file_attributes
+            return bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    except OSError:
+        return True
+    return False
+
+
+def _report_path(rel_path: str) -> str:
+    return rel_path or '.'
 
 
 def walk_files(
@@ -218,11 +232,14 @@ def walk_files(
 
     root_logical = resolved_logical_path(root)
     root_physical = physical_path(root_logical)
-    boundary = resolved_logical_path(containment_root or root_logical)
+    boundary = _normal_name(str(resolved_logical_path(containment_root or root_logical)))
     normalized_skips = {_normal_name(name) for name in skip_dirs}
     if max_depth is not None and max_depth < 0:
         raise ValueError('maximum traversal depth cannot be negative')
-    stack: list[tuple[Path, Path, int]] = [(root_physical, root_logical, 0)]
+    # Each entry: physical path, path below the root, depth, and whether the
+    # folder may resolve elsewhere. Folders below a checked folder stay inside
+    # it unless they are links themselves, so only the root and links resolve.
+    stack: list[tuple[str, str, int, bool]] = [(str(root_physical), '', 0, True)]
     visited_dirs: set[tuple[int, int] | str] = set()
     visited_files: set[tuple[int, int] | str] = set()
     files: list[TraversedFile] = []
@@ -232,10 +249,10 @@ def walk_files(
     error: str | None = None
 
     while stack:
-        current_physical, current_logical, current_depth = stack.pop()
-        if not _is_within(current_physical, boundary):
+        current_physical, current_rel, current_depth, may_lead_elsewhere = stack.pop()
+        if may_lead_elsewhere and not _resolves_within(current_physical, boundary):
             issues.append(TraversalIssue(
-                rel_path=_rel_for_report(current_logical, root_logical),
+                rel_path=_report_path(current_rel),
                 reason='resolves outside traversal boundary (symlink/junction)',
                 affects_completeness=False,
             ))
@@ -249,7 +266,7 @@ def walk_files(
         if directories_seen > limits.directories:
             error = 'TraversalDirectoryLimitExceeded'
             issues.append(TraversalIssue(
-                rel_path=_rel_for_report(current_logical, root_logical),
+                rel_path=_report_path(current_rel),
                 reason=(
                     f'directory safety limit exceeded ({limits.directories:,})'
                 ),
@@ -272,7 +289,7 @@ def walk_files(
                     entries.append(entry)
                 if error in {'TraversalEntryLimitExceeded', 'TraversalNameEncodingError'}:
                     issues.append(TraversalIssue(
-                        rel_path=_rel_for_report(current_logical, root_logical),
+                        rel_path=_report_path(current_rel),
                         reason=error, affects_completeness=True,
                     ))
                     break
@@ -280,16 +297,15 @@ def walk_files(
         except OSError as exc:
             error = error or exception_text.type_name(exc)
             issues.append(TraversalIssue(
-                rel_path=_rel_for_report(current_logical, root_logical),
+                rel_path=_report_path(current_rel),
                 reason=f'unreadable: {exception_text.error_kind(exc)}',
                 affects_completeness=True,
             ))
             continue
 
-        child_directories: list[tuple[Path, Path, int]] = []
+        child_directories: list[tuple[str, str, int, bool]] = []
         for entry in entries:
-            entry_physical = Path(entry.path)
-            entry_logical = current_logical / entry.name
+            entry_rel = f'{current_rel}/{entry.name}' if current_rel else entry.name
             try:
                 is_directory = entry.is_dir(follow_symlinks=True)
                 is_file = (
@@ -300,19 +316,16 @@ def walk_files(
             except OSError as exc:
                 error = error or exception_text.type_name(exc)
                 issues.append(TraversalIssue(
-                    rel_path=_rel_for_report(entry_logical, root_logical),
+                    rel_path=entry_rel,
                     reason=f'unreadable: {exception_text.error_kind(exc)}',
                     affects_completeness=True,
                 ))
                 continue
 
             if is_directory:
-                relative_directory = entry_logical.relative_to(
-                    root_logical
-                ).as_posix()
                 if _normal_name(entry.name) in normalized_skips:
                     issues.append(TraversalIssue(
-                        rel_path=_rel_for_report(entry_logical, root_logical),
+                        rel_path=entry_rel,
                         reason=f'matched skip-dir {entry.name!r}',
                         affects_completeness=False,
                     ))
@@ -322,17 +335,14 @@ def walk_files(
                         and (max_depth is None or current_depth < max_depth)
                     )
                     policy_reason = (
-                        directory_prune_reason(relative_directory)
+                        directory_prune_reason(entry_rel)
                         if descent_in_scope
                         and directory_prune_reason is not None
                         else None
                     )
                     if policy_reason is not None:
                         issues.append(TraversalIssue(
-                            rel_path=_rel_for_report(
-                                entry_logical,
-                                root_logical,
-                            ),
+                            rel_path=entry_rel,
                             reason=policy_reason,
                             affects_completeness=False,
                         ))
@@ -340,13 +350,14 @@ def walk_files(
                         descent_in_scope
                         and (
                             should_descend is None
-                            or should_descend(relative_directory)
+                            or should_descend(entry_rel)
                         )
                     ):
                         child_directories.append((
-                            entry_physical,
-                            entry_logical,
+                            entry.path,
+                            entry_rel,
                             current_depth + 1,
+                            _leads_elsewhere(entry),
                         ))
                 continue
             if not is_file:
@@ -356,20 +367,19 @@ def walk_files(
             if files_seen > limits.files:
                 error = 'TraversalFileLimitExceeded'
                 issues.append(TraversalIssue(
-                    rel_path=_rel_for_report(entry_logical, root_logical),
+                    rel_path=entry_rel,
                     reason=f'file safety limit exceeded ({limits.files:,})',
                     affects_completeness=True,
                 ))
                 break
 
-            relative_file = entry_logical.relative_to(root_logical).as_posix()
-            if keep_file is not None and not keep_file(relative_file):
+            if keep_file is not None and not keep_file(entry_rel):
                 continue
-            file_identity = _resolved_path_identity(entry_physical)
+            file_identity = _resolved_path_identity(entry.path)
             if file_identity in visited_files:
                 continue
             visited_files.add(file_identity)
-            files.append(TraversedFile(path=usable_path(entry_physical), rel_path=relative_file))
+            files.append(TraversedFile(path=usable_path(entry.path), rel_path=entry_rel))
 
         # The stack is LIFO; reverse to visit the sorted first directory first.
         stack.extend(reversed(child_directories))

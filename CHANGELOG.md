@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Improved: workspace scans run about three times faster
+  (2026-10-29).** A scan now resolves only folders that are links or
+  junctions, since only those can lead outside the workspace, and builds each
+  path from its folder's path instead of recomputing it. Discovery over a
+  554,000-file tree in 72,000 folders fell from 42 to 12 seconds with the
+  folders in the disk cache; when they are not, listing the folders still
+  takes minutes.
+
 - **Changed: discovery follows each repository's ignore files
   (2026-10-29).** Automatic discovery now skips what the workspace's git
   repository ignores, through its `.gitignore` files, `.git/info/exclude` and

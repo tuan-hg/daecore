@@ -48,6 +48,17 @@ DEFAULT_NOISE_IGNORE_PATTERNS: tuple[str, ...] = (
 )
 
 
+def _suffix(rel_path: str) -> str:
+    """The lowercased last suffix of a path's final name, read as `PurePath.suffix` reads it.
+
+    The walk calls this for every file it visits, so it avoids building a path
+    object; the walk and the single-file check share it so they always agree.
+    """
+    name = rel_path.rpartition('/')[2].lstrip('.')
+    index = name.rfind('.')
+    return name[index:].lower() if index != -1 else ''
+
+
 def _fallback_ignore_rules(root: Path) -> WorkspaceIgnore:
     """Rules for a caller that passed no resolved policy.
 
@@ -523,7 +534,7 @@ def consider_discovery_file(
             rel_path=rel_path,
             reason=f"ignore policy excludes directory {excluded_folder!r}",
         )
-    suffix = PurePosixPath(rel_path).suffix.lower()
+    suffix = _suffix(rel_path)
     if suffix not in CONVENTION_DOCUMENT_SUFFIXES:
         return None, ExcludedPath(
             rel_path=rel_path,
@@ -566,7 +577,7 @@ def discover_candidates_with_report(
         limits=limits,
         directory_prune_reason=_prune_reason,
         # Only documents can become candidates, so the walk holds no other file.
-        keep_file=lambda rel_path: PurePosixPath(rel_path).suffix.lower() in CONVENTION_DOCUMENT_SUFFIXES,
+        keep_file=lambda rel_path: _suffix(rel_path) in CONVENTION_DOCUMENT_SUFFIXES,
     )
     candidates: list[Candidate] = []
     excluded = [

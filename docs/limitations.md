@@ -48,8 +48,10 @@ not hosted synchronization between machines.
 A workspace scan visits at most 1,000,000 files and 500,000 directories outside
 excluded folders. A scan that reaches either limit is incomplete, so Daecore
 keeps the last complete index instead of publishing part of the workspace.
-Scanning a tree near these limits takes minutes and about 2 GB of memory, so
-exclude large data folders with [ignore rules](configuring.md#ignore-policy).
+Scan time grows with the number of folders listed: a 554,000-file tree in
+72,000 folders took about 12 seconds when its folders were in the disk cache
+and several minutes when they were not, so exclude large data folders with
+[ignore rules](configuring.md#ignore-policy).
 
 A background rebuild that cannot fit alongside serving is deferred. The existing
 index remains available but can be stale until the reported foreground repair

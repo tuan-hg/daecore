@@ -52,6 +52,12 @@ def test_long_path_is_discovered_with_a_logical_relative_identity(tmp_path):
 
 
 def _directory_symlink_or_skip(target: Path, link: Path) -> None:
+    """A directory alias: a junction on Windows, which needs no privilege."""
+    if os.name == "nt":
+        from tests.core.test_rooted_file_read import _alias
+
+        _alias(link, target)
+        return
     try:
         link.symlink_to(target, target_is_directory=True)
     except OSError as exc:
