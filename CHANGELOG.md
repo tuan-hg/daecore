@@ -6,6 +6,13 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: a workspace scan can visit up to 1,000,000 files
+  (2026-10-28).** The scan behind discovery and recursive declared sources
+  now stops at 1,000,000 files or 500,000 directories outside excluded
+  folders, up from 200,000 and 100,000, so larger workspaces publish. A scan
+  near the limits takes minutes and about 2 GB of memory; one that still
+  reaches a limit keeps the last complete index.
+
 - **Changed: plain `.txt` files and logs need a declared source
   (2026-10-28).** Automatic discovery covers Markdown, text markup
   (reStructuredText, AsciiDoc and Org), PDF, Word and PowerPoint files, the

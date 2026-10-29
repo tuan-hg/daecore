@@ -14,12 +14,12 @@ from pathlib import Path
 
 from daecore import exception_text
 
-# Safety calibration exercises 100,000 files and roughly 5,500 directories.
-# Production ceilings are at least twice those fixture sizes.  They are safety
-# limits, not eligibility rules: crossing one makes the traversal incomplete
-# and callers must refuse publication.
-MAX_TRAVERSAL_FILES = 200_000
-MAX_TRAVERSAL_DIRECTORIES = 100_000
+# Safety limits, not eligibility rules: crossing one makes the traversal
+# incomplete and callers must refuse publication. The walk holds every file
+# it visits, so cost grows with the tree: discovery over a real 849,222-file,
+# 187,504-directory tree took about five minutes and peaked near 1.9 GB.
+MAX_TRAVERSAL_FILES = 1_000_000
+MAX_TRAVERSAL_DIRECTORIES = 500_000
 
 # Intrinsic safety boundaries shared by every intake path: VCS metadata and
 # Daecore's own mutable workspace state. Never configurable, never negatable

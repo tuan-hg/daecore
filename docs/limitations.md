@@ -45,6 +45,12 @@ registered. Use `daecore sources` to inspect the stored decision. Automatic
 synchronization covers local workspace files and approved agent memory imports; it is
 not hosted synchronization between machines.
 
+A workspace scan visits at most 1,000,000 files and 500,000 directories outside
+excluded folders. A scan that reaches either limit is incomplete, so Daecore
+keeps the last complete index instead of publishing part of the workspace.
+Scanning a tree near these limits takes minutes and about 2 GB of memory, so
+exclude large data folders with [ignore rules](configuring.md#ignore-policy).
+
 A background rebuild that cannot fit alongside serving is deferred. The existing
 index remains available but can be stale until the reported foreground repair
 completes. A foreground rebuild can require an offline maintenance window;
