@@ -57,13 +57,13 @@ def test_note_text_is_bounded_by_whole_notes_never_fragments(monkeypatch):
     baseline = json.loads(packets.reply_body(core, automatic=False))
     baseline['items'][0]['content'] = ''
     baseline['items'][0]['annotations']['items'] = []
-    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES', rendered_size(baseline) + 650)
+    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', rendered_size(baseline) + 650)
     packet = packaged(bundle)
     (block,) = _blocks(packet)
     assert block['items'] == [{'content': long_note, 'at': '2026-09-02T00:00:00Z'}]
     assert block['total'] == 2 and block['hint'] == MORE_NOTES_HINT
 
-    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES', rendered_size(baseline) + 100)
+    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', rendered_size(baseline) + 100)
     packet = packaged(_bundle([_item(1, [long_note])]))
     (block,) = _blocks(packet)
     assert block == {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT}, 'a note is shown whole or not at all'
@@ -113,7 +113,7 @@ def test_packet_budget_trims_note_text_before_labels_and_never_the_disclosure():
 
 
 def test_required_note_headers_survive_an_exhausted_preview_budget(monkeypatch):
-    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES', 20)
+    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 20)
     packet = packaged(_bundle([_item(1, ['retained note'])]))
     assert packet['items'][0]['annotations'] == {'total': 1, 'items': [], 'hint': MORE_NOTES_HINT}
     assert packet['items'][0]['content'] == 'Exact body 1.'

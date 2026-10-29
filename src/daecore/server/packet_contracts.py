@@ -1,0 +1,599 @@
+"""Internal packet types, common outcomes and the fixed reply limits."""
+from typing import Any, Literal, NotRequired, TypedDict
+
+from daecore.memory.citation_upkeep import CitationBacklog, CitationRepair
+from daecore.memory.read_facts import MemoryReadFacts
+from daecore.retrieval.presentation import (
+    PresentedEvidence,
+)
+from daecore.time_utils import UTC_CALENDAR, Calendar
+
+CHRONOLOGY_EXCERPT_CHARS = 800
+
+
+# --------------------------------------------------------------------------- #
+# Envelope
+# --------------------------------------------------------------------------- #
+
+
+class ToolPacket(TypedDict):
+    """The envelope every tool packet opens with."""
+
+    tool: str
+    duration_ms: float
+    ok: bool
+    outcome: str
+    code: NotRequired[str]
+    error: NotRequired[str]
+    retryable: NotRequired[bool]
+    # Who acts on a failure: the agent (change the request or retry) or the operator.
+    by: NotRequired[Literal['agent', 'operator']]
+    action: NotRequired[str]
+
+
+FAILURE_OUTCOMES = ('refused', 'error')
+
+
+# Codes of a read the agent must change, even where trying again can then
+# succeed (a cursor to restart): the reply refuses the request rather than
+# reporting a failure of Daecore.
+REQUEST_CODES = frozenset({
+    'invalid_request', 'invalid_cursor', 'cursor_stale', 'invalid_filter', 'invalid_group',
+    'group_cardinality', 'walk_expired', 'query_too_long', 'response_limit',
+    # A walk that must restart without its cursor.
+    'path_changed', 'scope_changed', 'generation_retired',
+    # A walk's starting item that cannot be walked as asked.
+    'retired', 'archived', 'ambiguous_root', 'root_too_large', 'not_available',
+})
+
+
+def failure_outcome(code: str) -> str:
+    """``refused`` for a request the agent must change, else ``error``."""
+    return 'refused' if code in REQUEST_CODES else 'error'
+
+
+def exception_outcome(exc: BaseException) -> str:
+    """``error`` for a fault the agent did not cause and cannot fix by changing
+    the request (a retryable fault, or a clock behind retained state), else ``refused``."""
+    from daecore.memory.canonical.errors import MemoryWriteTimeError
+
+    return 'error' if getattr(exc, 'retryable', False) or isinstance(exc, MemoryWriteTimeError) else 'refused'
+
+
+def failure_text(exc: BaseException, calendar: Calendar | None = None) -> str:
+    """A domain exception's message as a reply shows it, the times it carries shown by ``calendar``."""
+    from daecore.memory.canonical.errors import MemoryWriteTimeError
+
+    if isinstance(exc, MemoryWriteTimeError):
+        shown = calendar or UTC_CALENDAR
+        return exc.describe(shown.show)
+    return str(exc)
+
+
+def envelope(tool: str, *, outcome: str, duration_ms: float, ok: bool = True, code: str | None = None,
+             error: str | None = None, retryable: bool = False, action: str | None = None,
+             by: str | None = None) -> dict[str, Any]:
+    packet = {'tool': tool, 'duration_ms': round(float(duration_ms), 1),
+              'outcome': outcome, 'ok': bool(ok)}
+    if not ok:
+        if outcome not in FAILURE_OUTCOMES:
+            raise ValueError(f'a failed {tool} reply is refused or error, not {outcome!r}')
+        packet.update(code=code or 'operation_failed', error=error or 'The operation failed.',
+                      retryable=bool(retryable),
+                      by=by or ('agent' if outcome == 'refused' or retryable else 'operator'))
+        if action:
+            packet['action'] = action
+    return packet
+
+
+# --------------------------------------------------------------------------- #
+# recall
+# --------------------------------------------------------------------------- #
+
+
+class Notice(TypedDict):
+    code: str
+    message: str
+    memory_id: NotRequired[str]
+    reason: NotRequired[str | None]
+    count: NotRequired[int]
+    action: NotRequired[str]
+
+
+class EvidenceItem(PresentedEvidence):
+    content: str
+
+
+class PendingEvidence(MemoryReadFacts):
+    id: str
+    memory_revision: str
+    content: str
+    shortened: NotRequired[bool]
+    original_chars: NotRequired[int]
+    workspace_id: NotRequired[str | None]
+    origin_workspace_ids: NotRequired[list[str]]
+
+
+class RecallPacket(ToolPacket):
+    returned: int
+    selection: NotRequired[str]
+    items: list[EvidenceItem]
+    notices: list[Notice]
+    pending: NotRequired[list[PendingEvidence]]
+    metadata_omitted: NotRequired[bool]
+    next: NotRequired[str]
+    inspection_hint: NotRequired[str]
+
+
+# Optional context yields at this target. Required facts use the complete
+# delivery bound; they are never removed to satisfy a smaller metadata quota.
+RECALL_METADATA_TARGET_BYTES = 8_000
+
+
+# Fitting uses zero for ``duration_ms``; reserve room for the final clock stamp.
+DURATION_RESERVE_BYTES = 16
+
+
+# --------------------------------------------------------------------------- #
+# exact metadata reads
+# --------------------------------------------------------------------------- #
+
+
+class BrowseItem(MemoryReadFacts, total=False):
+    id: str
+    memory_revision: str
+    roles: list[str] | None
+    recorded_at: str | None
+    time_basis: str
+    time_precision: str
+    invalid_at: str | None
+    replaced_by: str | None
+    content_types: list[str] | None
+    content: str
+    shortened: bool
+    workspace_id: str | None
+    origin_workspace_ids: list[str]
+    source_path: str | None
+    section_path: str | None
+    source_provider: str | None
+    archived: bool
+    created_by: dict[str, Any]
+    classification: str | None
+    citations: int
+    lifecycle: str
+    tier: str
+
+
+class BrowseFullText(TypedDict):
+    id: str
+    content: str
+    shortened: NotRequired[bool]
+    original_chars: NotRequired[int]
+
+
+class BrowsePacket(ToolPacket):
+    items: list[BrowseItem]
+    count: int
+    cursor: str | None
+    order: str | None
+    population: NotRequired[dict[str, Any]]
+    full_text: NotRequired[list[BrowseFullText]]
+    totals: NotRequired[dict[str, Any]]
+    next: NotRequired[str]
+    notices: NotRequired[list[Notice]]
+
+
+class StatsPacket(ToolPacket):
+    population: NotRequired[dict[str, Any]]
+    unit: NotRequired[str]
+    snapshot: NotRequired[dict[str, Any]]
+    complete: NotRequired[bool]
+    reason: NotRequired[str]
+    totals: NotRequired[dict[str, int]]
+    attribution: NotRequired[dict[str, Any]]
+    classification: NotRequired[dict[str, Any]]
+    citations: NotRequired[dict[str, Any]]
+    labels: NotRequired[dict[str, Any]]
+    links: NotRequired[dict[str, Any]]
+    groups: NotRequired[dict[str, Any]]
+    notices: NotRequired[list[Notice]]
+
+
+# Bytes of the rendered browse reply, full text included; full text can be
+# multibyte, so characters would understate it.
+BROWSE_BUDGET_BYTES = 24_000
+
+
+# --------------------------------------------------------------------------- #
+# explore_link
+# --------------------------------------------------------------------------- #
+
+
+class ExploreOutlineEntry(TypedDict):
+    id: str
+    title: str
+
+
+class ExploreOutline(TypedDict):
+    entries: list[ExploreOutlineEntry]
+    total: int
+
+
+# ``from`` is a keyword, so the link names its fields in the functional form.
+ExploreLink = TypedDict('ExploreLink', {
+    'kind': str,
+    'from': str,
+    'to': str,
+    'owner': NotRequired[str],
+    'status': NotRequired[str],
+    'moved_to': NotRequired[str],
+    'archived': NotRequired[bool],
+    'form': NotRequired[str],
+    'written': NotRequired[str],
+    'match': NotRequired[str],
+    'path_case_fallback': NotRequired[bool],
+    'shared': NotRequired[str],
+    'correction': NotRequired[str],
+})
+
+
+class ExploreItem(MemoryReadFacts):
+    id: str
+    memory_revision: NotRequired[str]
+    kind: str
+    depth: int
+    via: list[str]
+    content: NotRequired[str]
+    links: NotRequired[list[ExploreLink]]
+    shortened: NotRequired[bool]
+    workspace_id: NotRequired[str | None]
+    origin_workspace_ids: NotRequired[list[str]]
+    file: NotRequired[str]
+    heading: NotRequired[list[str]]
+    outline: NotRequired[ExploreOutline]
+    retired: NotRequired[bool]
+    archived: NotRequired[bool]
+    passage: NotRequired[str]
+    source_document: NotRequired[dict[str, Any]]
+
+
+class ExplorePacket(ToolPacket):
+    root: NotRequired[str]
+    items: NotRequired[list[ExploreItem]]
+    skipped: NotRequired[dict[str, int]]
+    status: NotRequired[str]
+    cursor: NotRequired[str | None]
+    links_changed: NotRequired[bool]
+    notices: NotRequired[list[Notice]]
+    note: NotRequired[str]
+
+
+# A page's items fit their own 24,000-byte bound; the rest is the envelope.
+EXPLORE_PACKET_BUDGET_BYTES = 28_000
+
+
+# --------------------------------------------------------------------------- #
+# health
+# --------------------------------------------------------------------------- #
+
+
+class Readiness(TypedDict):
+    memory: str
+    index: str
+
+
+class ContentCounts(TypedDict):
+    corpus_chunks: int | None
+    current_memories: int | None
+
+
+class MemorySearchHealth(TypedDict):
+    pending_updates: int | None
+    failed_updates: int | None
+    oldest_pending_seconds: NotRequired[float | None]
+    held_records: NotRequired[int]
+
+
+class IndexHealth(TypedDict):
+    generation: int | None
+    schema_version: int | None
+    # When the index last finished, as the request's calendar shows it.
+    indexed_at: str | None
+    last_index_duration_ms: float | None
+
+
+class ModelHealth(TypedDict):
+    model: str | None
+    state: str
+    configured_routes: dict[str, str | None]
+
+
+class SelectorHealth(TypedDict):
+    state: str
+    reason: NotRequired[str]
+
+
+class StorageHealth(TypedDict):
+    free_bytes: int | None
+    total_bytes: int | None
+
+
+class Capacity(TypedDict):
+    state: str
+    strategy: str
+    verified_max_chunks: int | None
+    design_max_chunks: int | None
+    working_set_bytes: int | None
+    capacity_bytes: int
+    peak_working_set_bytes: int | None
+    budget_misses: int | None
+    notice: str | None
+
+
+class StagePercentiles(TypedDict):
+    p50_ms: float | None
+    p95_ms: float | None
+
+
+class CallWindow(TypedDict):
+    window: int
+    count: int
+    p50_ms: float | None
+    p95_ms: float | None
+    by_tool: dict[str, int]
+    by_outcome: dict[str, int]
+
+
+class RecallWindow(TypedDict):
+    window: int
+    count: int
+    p50_ms: float | None
+    p95_ms: float | None
+    by_state: dict[str, int]
+    by_selection: dict[str, int]
+    stages: dict[str, StagePercentiles]
+
+
+class RerankObjective(TypedDict):
+    max_degraded_per_window: int
+    breached: bool
+
+
+class RerankWindow(TypedDict):
+    window: int
+    count: int
+    p50_ms: float | None
+    p95_ms: float | None
+    by_outcome: dict[str, int]
+    degraded: int
+    objective: RerankObjective
+
+
+class AttributionWindow(TypedDict):
+    window: int
+    count: int
+    # Host runtime -> where each recent write's model came from -> count.
+    by_client: dict[str, dict[str, int]]
+
+
+class HealthWindows(TypedDict):
+    mcp_calls: CallWindow
+    recalls: RecallWindow
+    rerank_attempts: RerankWindow
+    write_attribution: AttributionWindow
+
+
+class FaultWindowSnapshot(TypedDict):
+    window_seconds: int
+    count: int
+    by_kind: dict[str, int]
+    # The latest fault in the window, as the request's calendar shows it.
+    last_at: str | None
+    capacity: int
+    complete: bool
+
+
+class ArchiveCounts(TypedDict):
+    # One workspace's archived (sealed) source: what current recall leaves out.
+    workspace: str
+    documents: int
+    passages: int
+
+
+class HealthCitations(CitationBacklog):
+    # Each a memory holding a citation to recheck, as the repair of its worst one,
+    # in the shape recall's `support` gives it.
+    recheck: NotRequired[list[CitationRepair]]
+    # How many more memories to recheck than `recheck` names.
+    recheck_more: NotRequired[int]
+
+
+class HealthPacket(ToolPacket):
+    readiness: Readiness
+    content: ContentCounts
+    memory_search: MemorySearchHealth
+    models: dict[str, ModelHealth]
+    # Present only while adaptive selection is unavailable and recall uses its fallback.
+    selector: NotRequired[SelectorHealth]
+    # The operator's figures, present only when the request asked for telemetry.
+    storage: NotRequired[StorageHealth]
+    performance: NotRequired[HealthWindows]
+    faults: NotRequired[FaultWindowSnapshot]
+    index: NotRequired[IndexHealth]
+    capacity: NotRequired[Capacity]
+    citations: NotRequired[HealthCitations]
+    archive: NotRequired[list[ArchiveCounts]]
+    notices: NotRequired[list[Notice]]
+
+
+class CurrentMemoryState(TypedDict):
+    memory_revision: str
+    id: str
+    state: Literal['current', 'retired', 'pending']
+    replaced_by: NotRequired[str]
+    correction_id: NotRequired[str]
+    reason: NotRequired[str | None]
+    correction_action: NotRequired[Literal['applied', 'reverted']]
+
+
+class MutationRetry(TypedDict):
+    replayed: bool
+    result_availability: Literal['unchanged', 'changed', 'unavailable']
+    message: NotRequired[str]
+    current: NotRequired[list[CurrentMemoryState]]
+
+
+class MutationPacket(ToolPacket):
+    retry: NotRequired[MutationRetry]
+    notices: NotRequired[list[Notice]]
+    memory_revision: NotRequired[str]
+    memory_revisions: NotRequired[dict[str, str]]
+
+
+class MemoryNeighbor(TypedDict):
+    # A current memory close to a new one: a candidate to compare, not a duplicate.
+    id: str
+    memory_revision: str
+    closeness: NotRequired[float]
+    recorded_at: str
+    content: str
+    shortened: NotRequired[bool]
+
+
+class LinkSummaryItem(TypedDict):
+    type: Literal['cites', 'links_to']
+    target_id: str
+    owner: str
+    memory_id: NotRequired[str]
+    edge_id: NotRequired[str]
+    form: NotRequired[str]
+
+
+class LinkSummary(TypedDict):
+    items: list[LinkSummaryItem]
+    more: bool
+    pending: NotRequired[bool]
+    hint: str
+
+
+class RememberPacket(MutationPacket):
+    id: NotRequired[str]
+    citations_revision: NotRequired[str]
+    neighbors: NotRequired[list[MemoryNeighbor]]
+    outgoing: NotRequired[LinkSummary]
+    adoption_event_id: NotRequired[str]
+    retirement: NotRequired[dict[str, Any]]
+
+
+class CitationsPacket(MutationPacket):
+    id: NotRequired[str]
+    citations_revision: NotRequired[str]
+    added: NotRequired[list[str]]
+    removed: NotRequired[list[str]]
+    reasserted: NotRequired[list[str]]
+
+
+class CorrectionPacket(MutationPacket):
+    id: NotRequired[str]
+    citations_revision: NotRequired[str]
+    correction_id: NotRequired[str]
+    retired: NotRequired[list[str]]
+    notes_left: NotRequired[dict[str, int]]
+    restored: NotRequired[list[str]]
+    removed_count: NotRequired[int]
+    citations_removed: NotRequired[list[str]]
+    citations_carried: NotRequired[list[str]]
+    citations_dropped: NotRequired[list[str]]
+    referrers: NotRequired[LinkSummary]
+
+
+class NoteHandle(TypedDict):
+    annotation_event_id: str
+    annotation_revision: str
+
+
+class AnnotationPacket(MutationPacket):
+    id: NotRequired[str]
+    annotation_event_id: NotRequired[str]
+    annotation_revision: NotRequired[str]
+    active_notes: NotRequired[int]
+    # A full memory's active notes, on the refusal that names them.
+    notes: NotRequired[list[NoteHandle]]
+
+
+# Enough opening words to tell whether a neighbor states the same claim,
+# counted in the bytes the reply renders, escapes included, so three neighbors
+# stay within about 500 bytes in any script; inspect reads one in full.
+NEIGHBOR_EXCERPT_BYTES = 64
+
+
+# --------------------------------------------------------------------------- #
+# exact inspection
+# --------------------------------------------------------------------------- #
+
+
+class InspectionPayload(TypedDict, total=False):
+    """Complete exact-read details, including primary and expanded evidence."""
+
+    retirement: dict[str, Any]
+    adoption: dict[str, Any]
+    schema_version: int
+    memory_revisions: dict[str, str]
+    read_facts: dict[str, Any]
+    read_state: list[Any]
+    related_bodies_total: int
+    kind: str
+    lane: str
+    record: dict[str, Any]
+    occurrence: dict[str, Any]
+    document: dict[str, Any]
+    events: dict[str, Any]
+    annotations: dict[str, Any]
+    lifecycle: dict[str, Any] | None
+    delivered_queries: dict[str, Any] | None
+    lineage: dict[str, Any] | None
+    lineage_note: str
+    source_note: str
+    expanded_bodies: dict[str, str]
+    continuation: str
+    context: dict[str, Any]
+    links: dict[str, Any]
+
+
+class InspectionPacket(ToolPacket):
+    inspection: NotRequired[InspectionPayload]
+    notices: NotRequired[list[Notice]]
+
+
+# --------------------------------------------------------------------------- #
+# recent activity
+# --------------------------------------------------------------------------- #
+
+
+class ActivityItem(MemoryReadFacts):
+    """One recent change. A memory change carries its words in ``content`` (a
+    note's activity, the note); a changed document carries its ``title`` and
+    heading ``outline`` instead; a withdrawn note carries no text."""
+
+    id: str
+    memory_revision: NotRequired[str]
+    activity_at: str
+    activity_kind: str
+    reason: NotRequired[str]
+    content: NotRequired[str]
+    shortened: NotRequired[bool]
+    title: NotRequired[str]
+    outline: NotRequired[list[str]]
+    outline_omitted: NotRequired[int]
+    origin: NotRequired[str | None]
+    origin_subtype: NotRequired[str | None]
+    source_path: NotRequired[str | None]
+    workspace_id: NotRequired[str | None]
+    origin_workspace_ids: NotRequired[list[str]]
+
+
+class ActivityPacket(ToolPacket):
+    items: list[ActivityItem]
+    count: int
+    cursor: NotRequired[str]
+    notices: NotRequired[list[Notice]]

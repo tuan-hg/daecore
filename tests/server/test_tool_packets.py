@@ -12,6 +12,8 @@ import pytest
 from pydantic import TypeAdapter
 
 import daecore.server.tools.admin as server_tools_admin
+from daecore.retrieval.presentation import OPTIONAL_METADATA
+from daecore.server import packet_contracts
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.server.packets import InspectionPacket, RememberPacket
 from daecore.server.rendering import SOURCE_EVIDENCE_LINE, ReplyView
@@ -1103,7 +1105,7 @@ def test_build_notice_is_charged_before_the_metadata_budget_is_accepted(monkeypa
     assert building['outcome'] == 'empty' and building['notices'][0]['code'] == 'source_index_building'
     # Leave the same timing headroom the final serializer requires; no room
     # remains for the build notice itself.
-    limit = packets.recall_delivery_size(ordinary) + packets._DURATION_RESERVE_BYTES
+    limit = packets.recall_delivery_size(ordinary) + packet_contracts.DURATION_RESERVE_BYTES
     monkeypatch.setattr('daecore.retrieval.context_composer.RESPONSE_BUDGET_BYTES', limit)
     kwargs['duration_ms'] = duration_ms
     timed = packets.recall_packet(**kwargs)
@@ -1501,10 +1503,10 @@ def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, p
         entry.pop('annotations', None)
         entry.pop('details', None)
         entry.pop('content', None)
-        for field in packets.OPTIONAL_METADATA:
+        for field in OPTIONAL_METADATA:
             entry.pop(field, None)
     stripped['metadata_omitted'] = True
-    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES', packets.serialized_size(stripped) + 20)
+    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', packets.serialized_size(stripped) + 20)
 
     trimmed = _checked(harness['recall'], harness['recall']('anchor', workspaces='all'), tool='recall')
 

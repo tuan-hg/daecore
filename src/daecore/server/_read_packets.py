@@ -1,0 +1,213 @@
+"""Bounded exact-read pages, aggregate results and chronology replies."""
+from collections.abc import Callable
+
+from daecore.documents.excerpts import bounded_prefix
+from daecore.server.notices import tool_notices
+from daecore.server.rendering import ReplyView
+from daecore.time_utils import UTC_CALENDAR, Calendar, parse_time
+
+from . import packet_contracts as limits
+from ._packet_render import (
+    _rendered_prefix,
+    _rendered_text_bytes,
+    reply_body,
+    serialized_size,
+)
+from .packet_contracts import (
+    ActivityItem,
+    ActivityPacket,
+    BrowsePacket,
+    ExplorePacket,
+    StatsPacket,
+    envelope,
+    failure_outcome,
+)
+
+
+def _metadata_packet_fits(packet: dict, budget: int, view: ReplyView | None) -> bool:
+    # UTF-8 bytes of the rendered body, as browse measures: characters would
+    # understate multibyte text. Reserve timing digits for the final
+    # serializer; all other fields are exact.
+    return serialized_size({**packet, 'duration_ms': 0}, view, automatic=False) + 32 <= budget
+
+
+def _browse_excess(packet: dict, view: ReplyView | None) -> int:
+    # Reserve timing digits for the final serializer; all other fields are exact.
+    return len(reply_body({**packet, 'duration_ms': 0}, view, automatic=False).encode('utf-8')) + 32 - limits.BROWSE_BUDGET_BYTES
+
+
+def _browse_reply(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
+                  retryable: bool = False) -> BrowsePacket:
+    page = dict(page or {})
+    items = list(page.get('items') or ())
+    if code is not None:
+        outcome = failure_outcome(code)
+    else:
+        outcome = 'degraded' if page.get('degradations') else 'served' if items else 'empty'
+    packet: BrowsePacket = {
+        **envelope('browse', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
+                   duration_ms=duration_ms),
+        'items': items, 'count': len(items), 'cursor': page.get('cursor'), 'order': page.get('order'),
+    }
+    if page.get('population') is not None:
+        packet['population'] = page['population']
+    if page.get('full_text') is not None:
+        packet['full_text'] = [dict(entry) for entry in page['full_text']]
+    if page.get('totals') is not None:
+        packet['totals'] = dict(page['totals'])
+    if page.get('next'):
+        packet['next'] = page['next']
+    if page.get('degradations'):
+        packet['notices'] = tool_notices(page['degradations'])
+    return packet
+
+
+def _within_browse_bound(packet: BrowsePacket, view: ReplyView | None) -> BrowsePacket:
+    if _browse_excess(packet, view) <= 0:
+        return packet
+    return {
+        **envelope('browse', outcome='refused', ok=False, code='response_limit',
+                   error='The metadata page exceeds its response budget; narrow the filters.',
+                   duration_ms=packet['duration_ms']),
+        'items': [], 'count': 0, 'cursor': None, 'order': packet['order'],
+    }
+
+
+def browse_packet(page: dict | None, *, duration_ms: float, code: str | None = None,
+                  error: str | None = None, retryable: bool = False, view: ReplyView | None = None) -> BrowsePacket:
+    return _within_browse_bound(
+        _browse_reply(page, duration_ms=duration_ms, code=code, error=error, retryable=retryable), view)
+
+
+def fitted_browse_packet(project: Callable[[int], dict], matches: int, *, duration_ms: float,
+                         view: ReplyView | None = None) -> BrowsePacket:
+    """Serve the longest prefix of a page's ``matches`` whose reply fits the bound.
+
+    ``project(count)`` reads out the page's first ``count`` matches, its cursor
+    continuing after the last one delivered, so a match left off opens the
+    next page. Only a full text too large for a page of its own is shortened,
+    with its original length; the reply bound never drops an identity.
+    """
+    count = matches
+    packet = _browse_reply(project(count), duration_ms=duration_ms)
+    while count > 1 and _browse_excess(packet, view) > 0:
+        count -= 1
+        packet = _browse_reply(project(count), duration_ms=duration_ms)
+    if count == 1 and view is not None and 'full_text' in view.include:
+        _shorten_full_text(packet, view)
+    return _within_browse_bound(packet, view)
+
+
+def _shorten_full_text(packet: BrowsePacket, view: ReplyView) -> None:
+    (entry,) = packet['full_text']
+    if _browse_excess(packet, view) <= 0:
+        return
+    entry.update(shortened=True, original_chars=len(entry['content']))
+    # Escapes and multibyte characters render larger than one byte each, so
+    # the text is cut by its rendered size, which the excess measures.
+    while (excess := _browse_excess(packet, view)) > 0 and entry['content']:
+        entry['content'] = _rendered_prefix(entry['content'], _rendered_text_bytes(entry['content']) - excess)
+
+
+def stats_packet(result: dict | None, *, duration_ms: float, code: str | None = None,
+                 error: str | None = None, retryable: bool = False, view: ReplyView | None = None) -> StatsPacket:
+    result = dict(result or {})
+    if code is not None:
+        outcome = failure_outcome(code)
+    elif result.get('degradations') or not result.get('complete', True):
+        outcome = 'degraded'
+    else:
+        outcome = 'served'
+    packet: StatsPacket = envelope('fetch_stats', outcome=outcome, ok=code is None, code=code, error=error,
+                                   retryable=retryable, duration_ms=duration_ms)
+    for key in ('population', 'unit', 'snapshot', 'complete', 'reason', 'totals', 'attribution',
+                'classification', 'citations', 'labels', 'links', 'groups'):
+        if key in result:
+            packet[key] = result[key]
+    if result.get('degradations'):
+        packet['notices'] = tool_notices(result['degradations'])
+    if not _metadata_packet_fits(packet, 16_000, view):
+        return {
+            **envelope('fetch_stats', outcome='refused', ok=False, code='response_limit',
+                       error='The aggregate exceeds its response budget; narrow the filters or grouping.',
+                       duration_ms=duration_ms),
+            'complete': False,
+        }
+    return packet
+
+
+def explore_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
+                   retryable: bool = False, action: str | None = None, notices=(),
+                   first_page: bool = False, view: ReplyView | None = None) -> ExplorePacket:
+    """One walk page, or the refusal that replaced it.
+
+    A complete first page that reached nothing beyond its root says so in
+    words, with outcome ``empty``, instead of looking like a served walk.
+    """
+    if page is None:
+        return envelope('explore_link', outcome=failure_outcome(code), ok=False, code=code, error=error,
+                        retryable=retryable, action=action, duration_ms=duration_ms)
+    packet = {
+        **envelope('explore_link', outcome='served', duration_ms=duration_ms),
+        'root': page['root'], 'items': list(page['items']),
+        **({'skipped': dict(page['skipped'])} if page['skipped'] else {}),
+        'status': page['status'],
+        **({'cursor': page['cursor']} if page['cursor'] is not None else {}),
+        'links_changed': page['links_changed'],
+    }
+    if (first_page and page['status'] == 'complete'
+            and not any(item.get('depth', 0) > 0 for item in page['items'])):
+        packet['outcome'] = 'empty'
+        packet['note'] = ('No links were followed from this item'
+                          + ('; `skipped` counts the links left out.' if page['skipped'] else '.'))
+    if notices:
+        packet['notices'] = [dict(notice) for notice in notices]
+    if not _metadata_packet_fits(packet, limits.EXPLORE_PACKET_BUDGET_BYTES, view):
+        return {
+            **envelope('explore_link', outcome='refused', ok=False, code='response_limit',
+                       error='The walk page exceeds its response budget.', duration_ms=duration_ms),
+        }
+    return packet
+
+
+def _activity_item(row: dict, calendar: Calendar) -> dict:
+    # Internal activity rows can grow without expanding or breaking the MCP
+    # contract. Copy only declared facts; content and shortening are computed.
+    identity = row.get('reference')
+    if not isinstance(identity, str) or not identity:
+        raise ValueError('chronology evidence requires its record id')
+    item = {'id': identity, **{key: row[key] for key in ActivityItem.__annotations__
+                               if key not in {'id', 'content', 'shortened'} and row.get(key) is not None}}
+    at = parse_time(item.get('activity_at'))
+    if at is None:
+        raise ValueError('chronology evidence requires its activity time')
+    item['activity_at'] = calendar.show(at)
+    text = row.get('excerpt')
+    if row.get('truncated'):
+        item['shortened'] = True
+    if text is None:
+        return item
+    if not isinstance(text, str):
+        raise ValueError('chronology evidence must be text')
+    item['content'] = bounded_prefix(text, limits.CHRONOLOGY_EXCERPT_CHARS)
+    if item['content'] != text:
+        item['shortened'] = True
+    return item
+
+
+def activity_packet(page: dict | None, *, duration_ms: float, code: str | None = None, error: str | None = None,
+                    retryable: bool = False, calendar: Calendar = UTC_CALENDAR) -> ActivityPacket:
+    """The recent_context reply, its activity times shown by ``calendar``."""
+    page = dict(page or {})
+    items = [_activity_item(row, calendar) for row in page.get('items') or ()]
+    if code is not None:
+        outcome = failure_outcome(code)
+    else:
+        outcome = 'degraded' if page.get('degradations') else 'served' if items else 'empty'
+    return {
+        **envelope('recent_context', outcome=outcome, ok=code is None, code=code, error=error, retryable=retryable,
+                   duration_ms=duration_ms),
+        'items': items, 'count': len(items),
+        **({'cursor': page['cursor']} if page.get('cursor') else {}),
+        **({'notices': tool_notices(page['degradations'])} if page.get('degradations') else {}),
+    }

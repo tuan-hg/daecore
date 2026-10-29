@@ -70,7 +70,7 @@ def test_correction_history_offers_optional_detail_without_claiming_an_error(mer
 def test_required_correction_facts_outlive_the_optional_target_but_not_the_delivery_bound(monkeypatch):
     from copy import deepcopy
 
-    monkeypatch.setattr('daecore.server.packets.RECALL_METADATA_TARGET_BYTES', 5000)
+    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 5000)
     items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'text': f'exact evidence {i}', 'corrected': True,
               'correction': correction_facts(mem_ref(str(i)), [mem_ref(f'prior-{i}')], 'Changed requirement. ' * 10)}
              for i in range(20)]
@@ -87,7 +87,7 @@ def test_required_correction_facts_outlive_the_optional_target_but_not_the_deliv
 
 
 def test_optional_presentation_overflow_preserves_every_selected_passage(monkeypatch):
-    monkeypatch.setattr('daecore.server.packets.RECALL_METADATA_TARGET_BYTES', 5000)
+    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 5000)
     items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'text': f'exact evidence {i}',
               'source_path': 'section/' * 19 + f'{i}.md',
               'annotations_summary': [make_annotation('Additional context. ' * 10, event_id=evt_ref(f'note-{i}'))]}

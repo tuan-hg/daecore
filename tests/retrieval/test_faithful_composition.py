@@ -9,6 +9,7 @@ import pytest
 
 from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES, evidence_reference
+from daecore.server import packet_contracts
 from tests._helpers.evidence_ids import corp_ref, mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.read_facts import uncorrected_facts
@@ -191,8 +192,6 @@ def test_pending_previews_disclose_only_actual_shortening(text):
 
 
 def test_final_shortening_disclosures_fit_the_metadata_budget(monkeypatch):
-    from daecore.server import packets
-
     # The ranks the composer keeps whole, nearly filling the evidence budget.
     items = [_item(number, str(number) + ' evidence ' * 390) for number in range(composer.WHOLE_RANKS)]
     for number, item in enumerate(items):
@@ -207,11 +206,11 @@ def test_final_shortening_disclosures_fit_the_metadata_budget(monkeypatch):
     # Leave metadata exactly the room its unshortened form needs (with the
     # clock reserve), so every disclosure the final shortening adds must
     # displace optional metadata.
-    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES', rendered_size(
+    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', rendered_size(
         {**whole, 'items': [{**item, 'content': ''} for item in whole['items']]}) + 16)
     packet = packaged(bundle)
     metadata = {**packet, 'items': [{**item, 'content': ''} for item in packet['items']]}
-    assert rendered_size(metadata) <= packets.RECALL_METADATA_TARGET_BYTES
+    assert rendered_size(metadata) <= packet_contracts.RECALL_METADATA_TARGET_BYTES
     assert rendered_size(packet) <= composer.RESPONSE_BUDGET_BYTES
     assert packet['metadata_omitted'] and 'inspect(id)' in packet['inspection_hint']
     assert [item['id'] for item in packet['items']] == [shown(item['chunk_id']) for item in items]
@@ -232,8 +231,8 @@ def test_metadata_removal_can_restore_a_whole_passage_without_a_false_cut_marker
     whole = packets.recall_packet(response=SimpleNamespace(notices=[]), bundle=bundle, duration_ms=0)
     metadata = {**whole, 'items': [{**row, 'content': ''} for row in whole['items']]}
     monkeypatch.setattr(composer, 'RESPONSE_BUDGET_BYTES', packets.recall_delivery_size(whole) - 50)
-    monkeypatch.setattr(packets, 'RECALL_METADATA_TARGET_BYTES',
-                        packets.serialized_size(metadata) + packets._DURATION_RESERVE_BYTES)
+    monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES',
+                        packets.serialized_size(metadata) + packet_contracts.DURATION_RESERVE_BYTES)
     result = packaged(bundle)
     assert result['metadata_omitted'] and 'inspection_hint' in result
     assert result['items'][0]['content'] == item['text']

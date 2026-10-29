@@ -268,7 +268,7 @@ def test_a_tight_budget_drops_the_earlier_date_before_the_saved_one(monkeypatch)
     bundle = compose(items)
     # Shrink the allowance until it removes some, but not all, of the earlier dates.
     for budget in range(RECALL_METADATA_TARGET_BYTES, 0, -25):
-        monkeypatch.setattr('daecore.server.packets.RECALL_METADATA_TARGET_BYTES', budget)
+        monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', budget)
         shown_items = packaged(copy.deepcopy(bundle))['items']
         earlier = ['first_recorded_at' in item for item in shown_items]
         if any(earlier) and not all(earlier):
