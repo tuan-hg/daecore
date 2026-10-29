@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: ignore patterns match exactly like `.gitignore` lines
+  (2026-10-29).** The `[ignore]` and workspace `ignore` patterns in
+  `daecore.toml` now follow git's rules. A pattern with a `/` at its start or
+  in its middle matches only from the workspace root, so `scripts/build/` no
+  longer matches `tools/scripts/build/`. A `!` pattern can no longer bring
+  back a path inside an excluded folder: bring the folder back first, as the
+  configuring guide shows. Escapes, trailing spaces, character classes and
+  `**` also behave as in git. At the next sync, documents the new rules
+  exclude leave the index and documents they no longer exclude join it.
+
 - **Improved: workspace scans keep only document files in memory
   (2026-10-29).** A scan still visits every file and counts it against the
   1,000,000-file limit, but it now holds only the files discovery can index

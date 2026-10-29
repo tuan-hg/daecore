@@ -187,30 +187,29 @@ class AdmissionReport:
 #
 # The composed ignore policy — the configuration authority's installation
 # `[ignore]` layer plus the workspace stanza's layer — governs what
-# convention discovery admits. Patterns are a gitignore-style SUBSET,
-# resolved last-match-wins so a later `!negation` re-allows an earlier match:
+# convention discovery admits. Patterns match exactly like `.gitignore` lines
+# (`ignore_policy`): the last matching line wins, and a `!` line brings a path
+# back unless a folder above it stays excluded:
 #
 #     *.log            -- ignore every .log
-#     scratch/         -- ignore everything under scratch/
+#     scratch/         -- ignore every folder named scratch
 #     /TODO.md         -- ignore the root TODO.md only (anchored)
-#     !docs/keep.log   -- but re-allow this one
+#     !docs/keep.log   -- but keep this one
 #
 # Callers compose and compile the layers (`resolve_workspace_policy`) and pass
 # the rules in; the cascade never reads a policy file itself. An ignored file
 # routes through a Stage-1 `reject` verdict, so it flows into the synthetic
 # source's `exclude_globs` as an ESCAPED LITERAL PATH -- the only patterns
-# `expand_paths` ever sees. The gitignore->fnmatch translation lives in
-# `ignore_policy` and never reaches expand_paths, sidestepping the
-# semantics-mismatch footgun; and last-match-wins negation (which a flat
-# any-match exclude list cannot express) is resolved per-file before a
-# verdict is assigned.
+# `expand_paths` ever sees, so ignore matching never reaches expand_paths; and
+# last-match-wins negation (which a flat any-match exclude list cannot express)
+# is resolved per-file before a verdict is assigned.
 #
 # This governs the DISCOVERY lane only -- declared sources are authoritative
 # allowlists (their authors own their own exclude_globs).
 
 # Keep ignore-policy ownership separate so the config-load hot path can read a
 # small file without importing this cascade, the prototype scorer, or numpy.
-import daecore.ignore_policy as _ignore_policy  # noqa: E402
+from daecore.ignore_policy import IgnoreRules  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Stage-1: pure-Python path / extension / data-dump sniff
@@ -401,20 +400,18 @@ def _snapshot_admission_inputs(
     candidates: Sequence[Candidate],
     *,
     capture_content_snapshot: bool,
-    ignore_rules: Sequence[tuple[bool, str]] = (),
     policy_hash: str | None = None,
 ) -> tuple[
     list[Candidate],
     DiscoveryInventory,
-    list[tuple[bool, str]],
     DiscoveryContentSnapshotStore | None,
 ]:
     """Freeze the exact bytes used by admission and their inventory receipt.
 
-    ``ignore_rules`` is the caller-composed, compiled ignore policy and
-    ``policy_hash`` its canonical identity (recorded as the inventory's
-    ``ignore_sha256``). The repository holds no policy files of its own —
-    the configuration authority composed both upstream.
+    ``policy_hash`` is the canonical identity of the composed ignore policy
+    (recorded as the inventory's ``ignore_sha256``). The repository holds no
+    policy files of its own — the configuration authority composed it
+    upstream.
     """
     snapshots: list[Candidate] = []
     fingerprints: list[CandidateFingerprint] = []
@@ -512,7 +509,7 @@ def _snapshot_admission_inputs(
         complete=complete,
         error=error,
     )
-    return snapshots, inventory, list(ignore_rules), content_store
+    return snapshots, inventory, content_store
 
 
 
@@ -586,7 +583,7 @@ def _is_data_dump(sample: str) -> tuple[bool, str]:
 
 def stage1_classify(
     candidate: Candidate,
-    ignore_rules: list[tuple[bool, str]] = (),
+    ignore_rules: IgnoreRules | None = None,
 ) -> FileVerdict:
     """Stage-1 verdict for one walker candidate (no model).
 
@@ -601,7 +598,7 @@ def stage1_classify(
     if candidate.extraction_failure is not None:
         return FileVerdict(rel, 'reject', 'extraction', candidate.extraction_failure)
 
-    if ignore_rules and _ignore_policy.is_ignored(rel, list(ignore_rules)):
+    if ignore_rules is not None and ignore_rules.is_ignored(rel):
         return FileVerdict(rel, 'reject', 'stage1', 'matched ignore policy')
 
     sample = (
@@ -990,7 +987,7 @@ def classify_workspace(
     reuse_decisions: bool = True,
     decision_cache: AdmissionDecisionCache | None = None,
     capture_content_snapshot: bool = False,
-    ignore_rules: Sequence[tuple[bool, str]] | None = None,
+    ignore_rules: IgnoreRules | None = None,
     policy_hash: str | None = None,
     bands: AdmissionBands,
     _single_path: Path | None = None,
@@ -1027,7 +1024,6 @@ def classify_workspace(
         from daecore.admission.discovery import _fallback_ignore_rules
 
         ignore_rules = _fallback_ignore_rules()
-    ignore_rules = list(ignore_rules)
     if _single_path is None:
         candidates, walker_excluded, traversal = discover_candidates_with_report(
             root, extra_skip_dirs=extra_skip_dirs, ignore_rules=ignore_rules,
@@ -1045,13 +1041,11 @@ def classify_workspace(
     (
         candidates,
         discovery_inventory,
-        ignore_rules,
         content_snapshot_store,
     ) = _snapshot_admission_inputs(
         root,
         candidates,
         capture_content_snapshot=capture_content_snapshot,
-        ignore_rules=ignore_rules,
         policy_hash=policy_hash,
     )
     if traversal is not None:
@@ -1287,7 +1281,7 @@ def classify_discovery_file(
     student_model: StudentModel | None = None,
     reuse_decisions: bool = True,
     decision_cache: AdmissionDecisionCache | None = None,
-    ignore_rules: Sequence[tuple[bool, str]] | None = None,
+    ignore_rules: IgnoreRules | None = None,
     policy_hash: str | None = None,
     bands: AdmissionBands,
 ) -> AdmissionReport:

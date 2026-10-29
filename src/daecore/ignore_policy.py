@@ -1,313 +1,453 @@
-"""Compile and evaluate authority-carried ignore-pattern layers."""
+"""Match ignore patterns exactly as git matches `.gitignore` lines.
+
+A pattern list holds the lines of one `.gitignore` file, or the patterns of a
+`daecore.toml` list joined as lines, read relative to the folder in ``base``.
+Lines follow gitignore(5): blank lines and lines starting with ``#`` match
+nothing; unescaped trailing spaces are dropped; ``!`` brings back a path an
+earlier line excluded; a trailing ``/`` matches folders only; a ``/`` at the
+start or in the middle anchors the pattern to ``base``, while any other
+pattern matches a name at any depth; ``*``, ``?`` and ``[...]`` never match
+``/``; ``**/`` matches zero or more folders and a trailing ``/**`` everything
+inside; a backslash makes the next character literal.
+
+The last matching line decides, and, as in git, nothing inside an excluded
+folder can be brought back. Matching compares UTF-8 bytes like git does, so
+``?`` and ``[...]`` match one byte and a case-insensitive list folds ASCII
+letters only.
+"""
 from __future__ import annotations
 
-import fnmatch
-import functools
-from collections.abc import Sequence
+import re
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from functools import lru_cache
 
-_GLOB_METACHARS = frozenset('*?[')
-_RuleKey = tuple[bool, tuple[str, ...]]
-_RuleDecision = tuple[int, bool]
-_RuleTable = dict[_RuleKey, _RuleDecision]
+_SLASH = ord('/')
+_BACKSLASH = ord('\\')
+_STAR = ord('*')
+_QUESTION = ord('?')
+_OPEN_SET = ord('[')
+_CLOSE_SET = ord(']')
+_COLON = ord(':')
+_DASH = ord('-')
+_SPACE = ord(' ')
+_WILDCARDS = frozenset(b'*?[\\')
+_UTF8_BOM = b'\xef\xbb\xbf'
+_FOLDER_CACHE_LIMIT = 65_536
 
 
-def _compile_ignore(text: str) -> list[tuple[bool, str]]:
-    """Compile gitignore-subset lines into ordered match rules.
+def _upper(byte: int) -> bool:
+    return 0x41 <= byte <= 0x5A
 
-    Supported gitignore subset:
-      - `# comment` and blank lines -> skipped
-      - `dir/`                      -> the directory and its complete tree
-      - `*.ext` / `name`            -> matches that basename at any depth
-      - `/anchored`                 -> matches only at the repo root
-      - `!pattern`                  -> negation (re-allow), same translation
-    Patterns are matched against POSIX repo-relative paths, last-match-wins.
+
+def _lower(byte: int) -> bool:
+    return 0x61 <= byte <= 0x7A
+
+
+def _digit(byte: int) -> bool:
+    return 0x30 <= byte <= 0x39
+
+
+# `[:name:]` classes over ASCII, as git defines them. The flag is true for a
+# case-insensitive list, where `[:upper:]` also takes lowercase letters.
+_NAMED_SETS: dict[bytes, Callable[[int, bool], bool]] = {
+    b'alnum': lambda c, fold: _upper(c) or _lower(c) or _digit(c),
+    b'alpha': lambda c, fold: _upper(c) or _lower(c),
+    b'blank': lambda c, fold: c in (0x09, 0x20),
+    b'cntrl': lambda c, fold: c < 0x20 or c == 0x7F,
+    b'digit': lambda c, fold: _digit(c),
+    b'graph': lambda c, fold: 0x21 <= c <= 0x7E,
+    b'lower': lambda c, fold: _lower(c),
+    b'print': lambda c, fold: 0x20 <= c <= 0x7E,
+    b'punct': lambda c, fold: 0x21 <= c <= 0x7E and not (_upper(c) or _lower(c) or _digit(c)),
+    b'space': lambda c, fold: c in (0x09, 0x0A, 0x0D, 0x20),
+    b'upper': lambda c, fold: _upper(c) or (fold and _lower(c)),
+    b'xdigit': lambda c, fold: _digit(c) or 0x41 <= c <= 0x46 or 0x61 <= c <= 0x66,
+}
+
+
+def _encode(text: str) -> bytes:
+    """The UTF-8 bytes git compares; a lone surrogate never raises."""
+    try:
+        return text.encode('utf-8', 'surrogateescape')
+    except UnicodeEncodeError:
+        return text.encode('utf-8', 'surrogatepass')
+
+
+def _drop_trailing_spaces(line: bytes) -> bytes:
+    """Remove unescaped trailing spaces; a backslash protects the next byte."""
+    space_run = None
+    index = 0
+    while index < len(line):
+        byte = line[index]
+        if byte == _SPACE:
+            if space_run is None:
+                space_run = index
+        else:
+            space_run = None
+            if byte == _BACKSLASH:
+                index += 1
+                if index == len(line):
+                    return line
+        index += 1
+    return line if space_run is None else line[:space_run]
+
+
+def _literal(byte: int, fold: bool) -> bytes:
+    if fold and (_upper(byte) or _lower(byte)):
+        return b'[%c%c]' % (byte | 0x20, byte & 0xDF)
+    return re.escape(bytes((byte,)))
+
+
+def _set_bytes(
+    pattern: bytes, start: int, fold: bool,
+) -> tuple[frozenset[int], int] | None:
+    """The bytes one ``[...]`` set accepts and the index after its ``]``.
+
+    None means git treats the set as malformed, so the whole pattern never
+    matches: an unterminated set, a dangling escape or an unknown class name.
     """
-    rules: list[tuple[bool, str]] = []
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith('#'):
+    end = len(pattern)
+    index = start + 1
+    negated = index < end and pattern[index] in b'!^'
+    if negated:
+        index += 1
+    singles: set[int] = set()
+    ranges: list[tuple[int, int]] = []
+    named: list[Callable[[int, bool], bool]] = []
+    previous = 0
+    first = True
+    while True:
+        if index >= end:
+            return None
+        byte = pattern[index]
+        if byte == _CLOSE_SET and not first:
+            break
+        first = False
+        if byte == _BACKSLASH:
+            index += 1
+            if index >= end:
+                return None
+            previous = pattern[index]
+            singles.add(previous)
+        elif (
+            byte == _DASH and previous
+            and index + 1 < end and pattern[index + 1] != _CLOSE_SET
+        ):
+            index += 1
+            high = pattern[index]
+            if high == _BACKSLASH:
+                index += 1
+                if index >= end:
+                    return None
+                high = pattern[index]
+            ranges.append((previous, high))
+            previous = 0
+        elif byte == _OPEN_SET and pattern[index + 1:index + 2] == b':':
+            close = pattern.find(b']', index + 2)
+            if close < 0:
+                return None
+            if close < index + 3 or pattern[close - 1] != _COLON:
+                # Not a `[:name:]` class: the `[` is an ordinary member.
+                previous = _OPEN_SET
+                singles.add(previous)
+                index += 1
+                continue
+            test = _NAMED_SETS.get(pattern[index + 2:close - 1])
+            if test is None:
+                return None
+            named.append(test)
+            previous = 0
+            index = close
+        else:
+            previous = byte
+            singles.add(byte)
+        index += 1
+
+    def accepts(byte: int) -> bool:
+        # A case-insensitive list lowers the text byte, never the members.
+        if fold and _upper(byte):
+            byte += 0x20
+        matched = (
+            byte in singles
+            or any(
+                low <= byte <= high
+                or (fold and _lower(byte) and low <= byte - 0x20 <= high)
+                for low, high in ranges
+            )
+            or any(test(byte, fold) for test in named)
+        )
+        return matched != negated and byte != _SLASH
+
+    return frozenset(filter(accepts, range(256))), index + 1
+
+
+def _byte_set_regex(accepted: frozenset[int]) -> bytes:
+    """A regex set for exactly ``accepted``; an empty set never matches."""
+    if not accepted:
+        return b'(?!)'
+    runs: list[tuple[int, int]] = []
+    for byte in sorted(accepted):
+        if runs and runs[-1][1] == byte - 1:
+            runs[-1] = (runs[-1][0], byte)
+        else:
+            runs.append((byte, byte))
+    return b'[' + b''.join(
+        b'\\x%02x' % low if low == high else b'\\x%02x-\\x%02x' % (low, high)
+        for low, high in runs
+    ) + b']'
+
+
+def _regex(
+    pattern: bytes, *, whole_path: bool, fold: bool,
+) -> re.Pattern[bytes] | None:
+    """Compile one wildcard pattern as git matches it; None if it never matches.
+
+    A ``**`` run spans folders only in a pattern matched against the whole
+    path, when it starts the pattern, follows a ``/`` or is the pattern's first
+    wildcard, and ends the pattern or comes before a ``/``. Any other run of
+    stars matches within one name.
+    """
+    end = len(pattern)
+    first_wildcard = next(
+        (index for index, byte in enumerate(pattern) if byte in _WILDCARDS), end,
+    )
+    pieces: list[bytes] = []
+    index = 0
+    while index < end:
+        byte = pattern[index]
+        if byte == _BACKSLASH:
+            if index + 1 == end:
+                return None
+            pieces.append(_literal(pattern[index + 1], fold))
+            index += 2
+        elif byte == _QUESTION:
+            pieces.append(b'[^/]')
+            index += 1
+        elif byte == _STAR:
+            run_end = index
+            while run_end < end and pattern[run_end] == _STAR:
+                run_end += 1
+            spans_folders = (
+                whole_path
+                and run_end - index > 1
+                and (index == first_wildcard or pattern[index - 1] == _SLASH)
+            )
+            if spans_folders and run_end == end:
+                pieces.append(b'.*')
+            elif spans_folders and pattern[run_end] == _SLASH:
+                pieces.append(b'(?:.*/)?')
+                run_end += 1
+            elif spans_folders and pattern[run_end:run_end + 2] == b'\\/':
+                pieces.append(b'.*')
+            else:
+                pieces.append(b'[^/]*')
+            index = run_end
+        elif byte == _OPEN_SET:
+            parsed = _set_bytes(pattern, index, fold)
+            if parsed is None:
+                return None
+            accepted, index = parsed
+            pieces.append(_byte_set_regex(accepted))
+        else:
+            pieces.append(_literal(byte, fold))
+            index += 1
+    return re.compile(b''.join(pieces), re.DOTALL)
+
+
+_Decision = tuple[int, bool]
+
+
+@dataclass(frozen=True)
+class _Rule:
+    """A wildcard line, tried only when no later line already matched."""
+
+    index: int
+    excludes: bool
+    folders_only: bool
+    whole_path: bool
+    suffix: bytes | None = None
+    regex: re.Pattern[bytes] | None = None
+
+    def matches(self, path: bytes, name: bytes, name_key: bytes) -> bool:
+        if self.suffix is not None:
+            return name_key.endswith(self.suffix)
+        return self.regex.fullmatch(path if self.whole_path else name) is not None
+
+
+@dataclass(frozen=True, eq=False)
+class _CompiledLines:
+    """Lines indexed so literal names and paths cost one lookup each."""
+
+    prefix: bytes
+    names: dict[bytes, _Decision]
+    folder_names: dict[bytes, _Decision]
+    paths: dict[bytes, _Decision]
+    folder_paths: dict[bytes, _Decision]
+    wildcards: tuple[_Rule, ...]
+
+
+def _compile(text: str, base: str, fold: bool) -> _CompiledLines:
+    names: dict[bytes, _Decision] = {}
+    folder_names: dict[bytes, _Decision] = {}
+    paths: dict[bytes, _Decision] = {}
+    folder_paths: dict[bytes, _Decision] = {}
+    wildcards: list[_Rule] = []
+    data = _encode(text)
+    if data.startswith(_UTF8_BOM):
+        data = data[len(_UTF8_BOM):]
+    for index, line in enumerate(data.split(b'\n')):
+        if line.endswith(b'\r'):
+            line = line[:-1]
+        if not line or line.startswith(b'#'):
             continue
-        negated = line.startswith('!')
-        if negated:
-            line = line[1:].strip()
+        line = _drop_trailing_spaces(line)
+        excludes = not line.startswith(b'!')
+        if not excludes:
+            line = line[1:]
+        folders_only = line.endswith(b'/')
+        if folders_only:
+            line = line[:-1]
+        whole_path = b'/' in line
+        if whole_path and line.startswith(b'/'):
+            line = line[1:]
         if not line:
             continue
-        anchored = line.startswith('/')
-        if anchored:
-            line = line[1:]
-        is_dir = line.endswith('/')
-        if is_dir:
-            line = line[:-1]
-        base = line
-        globs = [base] if anchored else [base, f'**/{base}']
-        for g in globs:
-            if is_dir:
-                # Keep a trailing marker so file-vs-directory evaluation does
-                # not make `cache/` hide a regular file named `cache`.
-                rules.append((negated, f'{g}/'))
-                rules.append((negated, f'{g}/**'))
+        if not _WILDCARDS.intersection(line):
+            if whole_path:
+                table = folder_paths if folders_only else paths
             else:
-                rules.append((negated, g))
-                # A basename/glob may match a directory; Git-style exclusion
-                # then carries through its descendants even when a later
-                # negation forces the walker to enter that directory.
-                rules.append((negated, f'{g}/**'))
-    return rules
-
-
-@functools.lru_cache(maxsize=4096)
-def _glob_matches(rel_path: str, glob: str) -> bool:
-    """Segment-aware glob match: ``*`` never crosses `/`; ``**`` may."""
-    path_parts = tuple(part for part in rel_path.split('/') if part)
-    glob_parts = tuple(part for part in glob.split('/') if part)
-
-    @functools.cache
-    def match(pattern_index: int, path_index: int) -> bool:
-        if pattern_index == len(glob_parts):
-            return path_index == len(path_parts)
-        pattern = glob_parts[pattern_index]
-        if pattern == '**':
-            if pattern_index + 1 == len(glob_parts):
-                # A compiler-emitted trailing ``/**`` means descendants,
-                # not the directory entry itself.  Requiring one remaining
-                # component preserves directory-only rules such as
-                # ``cache/`` for a regular file named ``cache`` while an
-                # interior ``**`` (``docs/**/*.md``) still spans zero or
-                # more directories.
-                return path_index < len(path_parts)
-            return (
-                match(pattern_index + 1, path_index)
-                or (
-                    path_index < len(path_parts)
-                    and match(pattern_index, path_index + 1)
-                )
-            )
-        return bool(
-            path_index < len(path_parts)
-            and fnmatch.fnmatchcase(path_parts[path_index], pattern)
-            and match(pattern_index + 1, path_index + 1)
-        )
-
-    return match(0, 0)
-
-
-@functools.lru_cache(maxsize=64)
-def _indexed_rules(
-    rules: tuple[tuple[bool, str], ...],
-) -> tuple[
-    _RuleTable,
-    _RuleTable,
-    _RuleTable,
-    _RuleTable,
-    tuple[tuple[int, bool, str, bool], ...],
-]:
-    """Index literal rule shapes without changing their global order.
-
-    The shipped noise floor is almost entirely literal directory names. Its
-    compiler expands each name into exact, descendant-prefix, nested-suffix,
-    and nested-descendant rules. Looking all of those up from path segments is
-    equivalent to recursive glob matching but avoids hundreds of recursive
-    calls for every newly discovered path. Rules containing real metacharacters
-    stay on the canonical glob matcher.
-    """
-    exact: _RuleTable = {}
-    prefix: _RuleTable = {}
-    suffix: _RuleTable = {}
-    contained: _RuleTable = {}
-    complex_rules: list[tuple[int, bool, str, bool]] = []
-
-    for index, (negated, glob) in enumerate(rules):
-        directory_only = glob.endswith('/')
-        effective_glob = glob[:-1] if directory_only else glob
-        parts = tuple(part for part in effective_glob.split('/') if part)
-        literal = bool(parts) and all(
-            part == '**' or not _GLOB_METACHARS.intersection(part)
-            for part in parts
-        )
-        decision = (index, not negated)
-        if literal and '**' not in parts:
-            exact[(directory_only, parts)] = decision
-        elif (
-            literal
-            and len(parts) > 1
-            and parts[-1] == '**'
-            and parts.count('**') == 1
-        ):
-            prefix[(directory_only, parts[:-1])] = decision
-        elif (
-            literal
-            and len(parts) > 1
-            and parts[0] == '**'
-            and parts.count('**') == 1
-        ):
-            suffix[(directory_only, parts[1:])] = decision
-        elif (
-            literal
-            and len(parts) > 2
-            and parts[0] == '**'
-            and parts[-1] == '**'
-            and parts.count('**') == 2
-        ):
-            contained[(directory_only, parts[1:-1])] = decision
+                table = folder_names if folders_only else names
+            table[line.lower() if fold else line] = (index, excludes)
+        elif not whole_path and line[0] == _STAR and not _WILDCARDS.intersection(line[1:]):
+            suffix = line[1:]
+            wildcards.append(_Rule(
+                index, excludes, folders_only, whole_path=False,
+                suffix=suffix.lower() if fold else suffix,
+            ))
         else:
-            complex_rules.append(
-                (index, not negated, effective_glob, directory_only)
-            )
-    return exact, prefix, suffix, contained, tuple(complex_rules)
-
-
-def is_ignored(
-    rel_path: str,
-    rules: list[tuple[bool, str]],
-    *,
-    is_dir: bool = False,
-) -> bool:
-    """Last-match-wins evaluation of compiled ignore rules against `rel_path`.
-
-    Uses segment-aware `fnmatch.fnmatchcase`, NOT `fnmatch.fnmatch`: the latter
-    normalizes case via `os.path.normcase`, which is a no-op on POSIX but
-    case-INSENSITIVE on Windows -- the same pattern set would silently ignore
-    a differently-cased match only on some operators' machines.
-    `fnmatchcase` is case-sensitive everywhere, matching gitignore semantics.
-    """
-    path_parts = tuple(part for part in rel_path.split('/') if part)
-    exact, prefix, suffix, contained, complex_rules = _indexed_rules(
-        tuple(rules)
+            regex = _regex(line, whole_path=whole_path, fold=fold)
+            if regex is not None:
+                wildcards.append(_Rule(
+                    index, excludes, folders_only, whole_path, regex=regex,
+                ))
+    prefix = _encode(base.strip('/'))
+    if prefix:
+        prefix = (prefix.lower() if fold else prefix) + b'/'
+    return _CompiledLines(
+        prefix, names, folder_names, paths, folder_paths, tuple(wildcards),
     )
-    best_index = -1
-    ignored = False
-
-    def consider(decision: _RuleDecision | None) -> None:
-        nonlocal best_index, ignored
-        if decision is not None and decision[0] > best_index:
-            best_index, ignored = decision
-
-    directory_kinds = (False, True) if is_dir else (False,)
-    for directory_only in directory_kinds:
-        consider(exact.get((directory_only, path_parts)))
-        for end in range(1, len(path_parts)):
-            consider(prefix.get((directory_only, path_parts[:end])))
-        for start in range(len(path_parts)):
-            consider(suffix.get((directory_only, path_parts[start:])))
-        for start in range(len(path_parts) - 1):
-            for end in range(start + 1, len(path_parts)):
-                consider(
-                    contained.get((directory_only, path_parts[start:end]))
-                )
-
-    for index, matched_ignored, glob, directory_only in complex_rules:
-        if directory_only and not is_dir:
-            continue
-        if _glob_matches(rel_path, glob):
-            consider((index, matched_ignored))
-    return ignored
 
 
-def compile_pattern_layers(
-    *layers: Sequence[str],
-) -> list[tuple[bool, str]]:
-    """Compile ordered pattern layers into one last-match-wins rule list.
+@dataclass(frozen=True)
+class PatternList:
+    """The lines of one `.gitignore` file or one `daecore.toml` pattern list.
 
-    Each authority pattern list keeps the documented gitignore subset;
-    layers concatenate in
-    call order, so a later layer (the workspace stanza) has the final word
-    over an earlier one (the installation ``[ignore]`` table), including
-    ``!`` re-allows.
+    ``base`` is the folder the lines are relative to, as a path from the
+    workspace root; they apply only to paths inside it. ``ignore_case`` folds
+    ASCII letters, as git does under ``core.ignoreCase``.
     """
-    rules: list[tuple[bool, str]] = []
-    for layer in layers:
-        rules.extend(_compile_ignore('\n'.join(layer)))
-    return rules
+
+    text: str
+    base: str = ''
+    ignore_case: bool = False
+    _lines: _CompiledLines = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self, '_lines', _compile(self.text, self.base, self.ignore_case),
+        )
+
+    def _last_match(self, path: bytes, folded: bytes, *, is_dir: bool) -> bool | None:
+        """Whether the last line matching ``path`` excludes it; None if none does."""
+        lines = self._lines
+        key = folded if self.ignore_case else path
+        if lines.prefix:
+            if not key.startswith(lines.prefix):
+                return None
+            path = path[len(lines.prefix):]
+            key = key[len(lines.prefix):]
+        name = path[path.rfind(b'/') + 1:]
+        name_key = key[key.rfind(b'/') + 1:]
+        hits = [lines.names.get(name_key), lines.paths.get(key)]
+        if is_dir:
+            hits.append(lines.folder_names.get(name_key))
+            hits.append(lines.folder_paths.get(key))
+        best_index, best = -1, None
+        for hit in hits:
+            if hit is not None and hit[0] > best_index:
+                best_index, best = hit
+        for rule in reversed(lines.wildcards):
+            if rule.index < best_index:
+                break
+            if (is_dir or not rule.folders_only) and rule.matches(path, name, name_key):
+                return rule.excludes
+        return best
 
 
-@functools.lru_cache(maxsize=64)
-def compiled_patterns_cached(
-    patterns: tuple[str, ...],
-) -> tuple[tuple[bool, str], ...]:
-    """Memoized compile for a config-carried pattern tuple.
+@dataclass(frozen=True)
+class IgnoreRules:
+    """Pattern lists in precedence order: a later list overrides an earlier one."""
+
+    lists: tuple[PatternList, ...] = ()
+    _excluded_folders: dict[str, bool] = field(
+        default_factory=dict, init=False, repr=False, compare=False,
+    )
+
+    def excludes(self, rel_path: str, *, is_dir: bool) -> bool:
+        """Whether the last line matching ``rel_path`` itself excludes it.
+
+        Folders above the path are not consulted; a walk that never enters an
+        excluded folder needs nothing more.
+        """
+        path = _encode('/'.join(part for part in rel_path.split('/') if part))
+        if not path:
+            return False
+        folded = path.lower()
+        for patterns in reversed(self.lists):
+            decision = patterns._last_match(path, folded, is_dir=is_dir)
+            if decision is not None:
+                return decision
+        return False
+
+    def excluded_ancestor(self, rel_path: str) -> str | None:
+        """The highest folder above ``rel_path`` that is excluded, if any."""
+        parts = [part for part in rel_path.split('/') if part]
+        for depth in range(1, len(parts)):
+            folder = '/'.join(parts[:depth])
+            excluded = self._excluded_folders.get(folder)
+            if excluded is None:
+                if len(self._excluded_folders) >= _FOLDER_CACHE_LIMIT:
+                    self._excluded_folders.clear()
+                excluded = self._excluded_folders[folder] = self.excludes(
+                    folder, is_dir=True,
+                )
+            if excluded:
+                return folder
+        return None
+
+    def is_ignored(self, rel_path: str, *, is_dir: bool = False) -> bool:
+        """Whether git would ignore ``rel_path``: it or a folder above it is excluded."""
+        return (
+            self.excluded_ancestor(rel_path) is not None
+            or self.excludes(rel_path, is_dir=is_dir)
+        )
+
+
+def compile_pattern_layers(*layers: Sequence[str]) -> IgnoreRules:
+    """Rules for ordered `daecore.toml` pattern layers; a later layer wins."""
+    return compiled_patterns_cached(
+        tuple(pattern for layer in layers for pattern in layer),
+    )
+
+
+@lru_cache(maxsize=64)
+def compiled_patterns_cached(patterns: tuple[str, ...]) -> IgnoreRules:
+    """Memoized rules for one composed `daecore.toml` pattern tuple.
 
     Hot paths (the watcher routes every filesystem event through the served
     config's ignore policy) re-evaluate the same small tuple constantly; the
     tuple itself is the cache key, so a new served config with different
     patterns compiles fresh.
     """
-    return tuple(compile_pattern_layers(patterns))
-
-
-def negation_descend_prefixes(
-    rules: Sequence[tuple[bool, str]],
-) -> tuple[tuple[str, bool], ...]:
-    """Static descend-prefixes derived from the negated rules.
-
-    Each entry is ``(prefix, open)``: the slash-joined path components that
-    precede the first glob metacharacter of a negated rule, and whether the
-    rule continues past that prefix with wildcards (``open`` — anything under
-    the prefix could be re-allowed). An empty prefix means the negation can
-    match anywhere; its presence disables directory pruning entirely.
-    Used by the discovery walker so an ignored directory is pruned only when
-    no negation could re-allow content beneath it.
-    """
-    prefixes: dict[str, bool] = {}
-    for negated, glob in rules:
-        if not negated:
-            continue
-        g = glob.rstrip('/')
-        depth_expanded = g.startswith('**/')
-        g = g[3:] if depth_expanded else g
-        if depth_expanded and '/' not in g:
-            # A depth-expanded basename pattern (`!keep.md` -> `*/keep.md`)
-            # can re-allow content anywhere; pruning must stand down.
-            prefixes[''] = True
-            continue
-        cut = len(g)
-        for index, ch in enumerate(g):
-            if ch in _GLOB_METACHARS:
-                cut = index
-                break
-        static = g[:cut]
-        is_open = cut < len(g)
-        if is_open:
-            # Drop the trailing partial (or empty) component the metachar
-            # interrupted; without any complete component the negation can
-            # land anywhere.
-            prefix = static[: static.rfind('/')] if '/' in static else ''
-        else:
-            prefix = static.rstrip('/')
-        prefixes[prefix] = prefixes.get(prefix, False) or is_open
-    return tuple(sorted(prefixes.items()))
-
-
-def dir_is_pruned(
-    rel_dir: str,
-    rules: Sequence[tuple[bool, str]],
-    neg_prefixes: Sequence[tuple[str, bool]],
-) -> bool:
-    """Whether the walker may skip ``rel_dir``'s subtree entirely.
-
-    True only when the directory is ignored under last-match-wins AND no
-    negation prefix could place re-allowed content beneath it. File-level
-    evaluation stays authoritative; this gate is an enumeration optimization
-    that must never hide a re-allowed path.
-    """
-    if not is_ignored(rel_dir, list(rules), is_dir=True):
-        return False
-    if not neg_prefixes:
-        return True
-    ds = rel_dir.split('/')
-    for prefix, is_open in neg_prefixes:
-        if prefix == '':
-            return False
-        parts = prefix.split('/')
-        # The directory sits on the negation's ancestor chain — either from
-        # the root or as a nested occurrence (unanchored patterns match at
-        # any depth): its trailing components spell a prefix of the target.
-        for k in range(1, min(len(ds), len(parts)) + 1):
-            if ds[-k:] == parts[:k]:
-                return False
-        # Open prefixes re-allow an entire subtree: any directory containing
-        # the full prefix run may hold re-allowed content.
-        if is_open and len(ds) >= len(parts):
-            for start in range(len(ds) - len(parts) + 1):
-                if ds[start:start + len(parts)] == parts:
-                    return False
-    return True
+    return IgnoreRules((PatternList('\n'.join(patterns)),))

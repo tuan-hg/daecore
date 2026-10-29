@@ -29,6 +29,7 @@ from daecore.filesystem_walk import (
     usable_path,
     walk_files,
 )
+from daecore.ignore_policy import IgnoreRules, compiled_patterns_cached
 from daecore.input_budget import CaptureBudget, DocumentLimitExceeded, OverLimitInput
 from daecore.source_capture import capture_source
 
@@ -47,7 +48,7 @@ DEFAULT_NOISE_IGNORE_PATTERNS: tuple[str, ...] = (
 )
 
 
-def _fallback_ignore_rules() -> list[tuple[bool, str]]:
+def _fallback_ignore_rules() -> IgnoreRules:
     """Composed rules when no resolved policy was passed in.
 
     Workspace resolution passes the composed authority policy explicitly;
@@ -55,9 +56,7 @@ def _fallback_ignore_rules() -> list[tuple[bool, str]]:
     defaults. Repository-local ignore files are inert — the configuration
     authority is the only policy source.
     """
-    from daecore.ignore_policy import compile_pattern_layers
-
-    return compile_pattern_layers(DEFAULT_NOISE_IGNORE_PATTERNS)
+    return compiled_patterns_cached(DEFAULT_NOISE_IGNORE_PATTERNS)
 
 # CHANGELOG files larger than this are treated as rotation artifacts —
 # their size hurts retrieval (tons of low-signal "bumped X to Y" lines)
@@ -566,7 +565,7 @@ def fingerprint_discovery_candidates(
 def capture_discovery_inventory(
     repo_root: Path,
     *,
-    ignore_rules: Iterable[tuple[bool, str]] | None = None,
+    ignore_rules: IgnoreRules | None = None,
     policy_hash: str | None = None,
 ) -> DiscoveryInventory:
     """Run a fresh walker pass and fingerprint every resulting candidate.
@@ -595,7 +594,7 @@ def consider_discovery_file(
     path: Path,
     *,
     extra_skip_dirs: Iterable[str] = (),
-    ignore_rules: Iterable[tuple[bool, str]] | None = None,
+    ignore_rules: IgnoreRules | None = None,
 ) -> tuple[Candidate | None, ExcludedPath | None]:
     """Apply the walker's path policy to one live filesystem event.
 
@@ -604,11 +603,6 @@ def consider_discovery_file(
     skip-directory, ignore-policy pruning, protected-evaluation, suffix,
     size, and empty-file rules.
     """
-
-    from daecore.ignore_policy import (
-        dir_is_pruned,
-        negation_descend_prefixes,
-    )
 
     root = resolved_logical_path(repo_root)
     candidate_path = Path(path)
@@ -630,19 +624,13 @@ def consider_discovery_file(
                 rel_path=rel_path,
                 reason=f"matched skip-dir {part!r}",
             )
-    rules = (
-        list(ignore_rules)
-        if ignore_rules is not None
-        else _fallback_ignore_rules()
-    )
-    neg_prefixes = negation_descend_prefixes(rules)
-    for depth in range(1, len(parts)):
-        ancestor = '/'.join(parts[:depth])
-        if dir_is_pruned(ancestor, rules, neg_prefixes):
-            return None, ExcludedPath(
-                rel_path=rel_path,
-                reason=f"ignore policy excludes directory {ancestor!r}",
-            )
+    rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules()
+    excluded_folder = rules.excluded_ancestor(rel_path)
+    if excluded_folder is not None:
+        return None, ExcludedPath(
+            rel_path=rel_path,
+            reason=f"ignore policy excludes directory {excluded_folder!r}",
+        )
     root_is_evaluation = root.name.casefold() in EVALUATION_ROOT_NAMES
     evaluation_reason = _evaluation_directory_prune_reason(
         PurePosixPath(*parts[:-1]).as_posix(),
@@ -666,30 +654,20 @@ def discover_candidates_with_report(
     *,
     extra_skip_dirs: Iterable[str] = (),
     limits: TraversalLimits | None = None,
-    ignore_rules: Iterable[tuple[bool, str]] | None = None,
+    ignore_rules: IgnoreRules | None = None,
 ) -> tuple[list[Candidate], list[ExcludedPath], TraversalReport]:
     """Discover candidates and retain the traversal completeness receipt.
 
     ``ignore_rules`` is the composed, compiled ignore policy (installation
-    layer plus workspace layer). Directory pruning is negation-aware: an
-    ignored directory still descends when a later ``!`` rule could re-allow
-    content beneath it. Intrinsic boundaries prune regardless of policy.
+    layer plus workspace layer). The walk never enters an ignored directory:
+    as in git, nothing beneath it can be brought back. Intrinsic boundaries
+    prune regardless of policy.
     """
-
-    from daecore.ignore_policy import (
-        dir_is_pruned,
-        negation_descend_prefixes,
-    )
 
     repo_root = resolved_logical_path(repo_root)
     extra_skip_dirs = tuple(extra_skip_dirs)
     root_is_evaluation = repo_root.name.casefold() in EVALUATION_ROOT_NAMES
-    rules = (
-        list(ignore_rules)
-        if ignore_rules is not None
-        else _fallback_ignore_rules()
-    )
-    neg_prefixes = negation_descend_prefixes(rules)
+    rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules()
 
     def _prune_reason(rel_path: str) -> str | None:
         reason = _evaluation_directory_prune_reason(
@@ -697,7 +675,7 @@ def discover_candidates_with_report(
         )
         if reason is not None:
             return reason
-        if dir_is_pruned(rel_path, rules, neg_prefixes):
+        if rules.excludes(rel_path, is_dir=True):
             return 'ignore policy excludes this directory'
         return None
 

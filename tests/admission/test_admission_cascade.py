@@ -45,7 +45,7 @@ from daecore.admission.cascade import (
 )
 from daecore.admission.discovery import discover_candidates_with_report
 from daecore.admission.prototypes import RELEASE_BANDS
-from daecore.ignore_policy import compile_pattern_layers, is_ignored
+from daecore.ignore_policy import compile_pattern_layers
 from tests._helpers.embedders import FakeEmbedder
 from tests.admission._support import (
     _JUNK,
@@ -236,7 +236,7 @@ def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(
 
 
 # ---------------------------------------------------------------------------
-# .daecoreignore
+# Ignore policy
 # ---------------------------------------------------------------------------
 
 def test_ignore_compile_translates_patterns():
@@ -248,36 +248,31 @@ def test_ignore_compile_translates_patterns():
         "/TODO.md",
         "!docs/keep.log",
     ])
-    # Each non-negated, non-comment pattern produces at least one rule; the
-    # negation is preserved as a (True, ...) entry. Verify by behavior:
-    assert is_ignored("app.log", rules) is True            # *.log
-    assert is_ignored("src/app.log", rules) is True        # *.log at depth
-    assert is_ignored("scratch/notes.md", rules) is True   # scratch/ tree
-    assert is_ignored("TODO.md", rules) is True            # anchored root
-    assert is_ignored("docs/TODO.md", rules) is False      # anchored: root only
+    assert rules.is_ignored("app.log") is True            # *.log
+    assert rules.is_ignored("src/app.log") is True        # *.log at depth
+    assert rules.is_ignored("scratch/notes.md") is True   # scratch/ tree
+    assert rules.is_ignored("TODO.md") is True            # anchored root
+    assert rules.is_ignored("docs/TODO.md") is False      # anchored: root only
 
 
 def test_ignore_negation_re_allows_last_match_wins():
     rules = compile_pattern_layers(["*.log", "!docs/keep.log"])
-    assert is_ignored("docs/keep.log", rules) is False  # negation wins (later)
-    assert is_ignored("other.log", rules) is True       # still ignored
+    assert rules.is_ignored("docs/keep.log") is False  # negation wins (later)
+    assert rules.is_ignored("other.log") is True       # still ignored
 
 
 def test_ignore_anchored_does_not_match_nested():
     rules = compile_pattern_layers(["/build.md"])
-    assert is_ignored("build.md", rules) is True
-    assert is_ignored("docs/build.md", rules) is False
+    assert rules.is_ignored("build.md") is True
+    assert rules.is_ignored("docs/build.md") is False
 
 
 def test_ignore_matching_is_case_sensitive_across_os():
-    """`.daecoreignore` matching must be case-SENSITIVE on every OS
-    (gitignore-consistent). `fnmatch.fnmatch` normalizes case via
-    `os.path.normcase` -- a no-op on POSIX, but case-INSENSITIVE on Windows --
-    so the exact same pattern set silently behaves differently depending on
-    the operator's OS. `fnmatch.fnmatchcase` is case-sensitive everywhere."""
+    """Configured ignore patterns match case-sensitively on every OS, so one
+    pattern set behaves the same on every operator's machine."""
     rules = compile_pattern_layers(["*.log"])
-    assert is_ignored("app.log", rules) is True, "sanity: the exact-case pattern still matches"
-    assert is_ignored("app.LOG", rules) is False, (
+    assert rules.is_ignored("app.log") is True, "sanity: the exact-case pattern still matches"
+    assert rules.is_ignored("app.LOG") is False, (
         "a differently-cased extension must NOT match -- gitignore semantics "
         "are case-sensitive regardless of host OS"
     )

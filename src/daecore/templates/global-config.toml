@@ -26,10 +26,11 @@
 
 schema_version = 2
 
-# Applies to automatic discovery in every workspace. Ordered, last-match-wins,
-# gitignore-subset patterns; a workspace stanza may re-allow a subtree with a
-# `!` negation (e.g. "!tests/knowledge-fixtures/"). VCS metadata and Daecore's
-# own state are intrinsic boundaries and need no entries here.
+# Applies to automatic discovery in every workspace. Each pattern works like a
+# .gitignore line and the last matching pattern wins, so a workspace stanza can
+# bring a path back with `!`. Nothing inside an excluded folder comes back
+# until the folder itself does. VCS metadata and Daecore's own state are
+# intrinsic boundaries and need no entries here.
 [ignore]
 patterns = [
     # Vendored dependency payloads.
@@ -108,7 +109,12 @@ patterns = [
 # cascade = true                       # false = declared sources only
 #
 # [workspace."ws-example".ignore]
-# patterns = ["docs/private/", "!tests/knowledge-fixtures/"]
+# patterns = [
+#     "docs/private/",                # a "/" inside anchors to the workspace root
+#     "!/tests/",                     # bring the root tests folder back,
+#     "/tests/*",                     # exclude its contents again,
+#     "!/tests/knowledge-fixtures/",  # and keep this one folder inside it
+# ]
 #
 # # Ignoring omits files from discovery. Archiving retains admitted files as
 # # history, outside ordinary recall. Exact archive/archived folders already

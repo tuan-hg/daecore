@@ -19,7 +19,6 @@ from daecore.config import (
     resolve_workspace_policy,
     workspace_policy_hash,
 )
-from daecore.ignore_policy import is_ignored
 
 
 def _doc(payload: str):
@@ -56,11 +55,11 @@ def test_policy_composes_layers_in_order() -> None:
         '!keep.log',
         'notes/',
     )
-    rules = list(policy.ignore_rules)
-    assert is_ignored('debug.log', rules) is True
-    assert is_ignored('keep.log', rules) is False       # later negation wins
-    assert is_ignored('notes/todo.md', rules) is True
-    assert is_ignored('docs/readme.md', rules) is False
+    rules = policy.ignore_rules
+    assert rules.is_ignored('debug.log') is True
+    assert rules.is_ignored('keep.log') is False       # later negation wins
+    assert rules.is_ignored('notes/todo.md') is True
+    assert rules.is_ignored('docs/readme.md') is False
 
 
 def test_workspace_negation_beats_global_exclude_but_not_reverse() -> None:
@@ -77,10 +76,10 @@ patterns = ["!keep.log"]
 patterns = ["*.log"]
 """
     )
-    rules = list(resolve_workspace_policy(reversed_doc, 'ws-alpha').ignore_rules)
+    rules = resolve_workspace_policy(reversed_doc, 'ws-alpha').ignore_rules
     # The workspace layer comes last, so its exclude wins over the earlier
     # global re-allow.
-    assert is_ignored('keep.log', rules) is True
+    assert rules.is_ignored('keep.log') is True
 
 
 def test_policy_hash_is_full_sha256_hex() -> None:
@@ -194,7 +193,7 @@ def test_omitted_or_empty_global_ignore_keeps_the_packaged_noise_floor() -> None
         )
         policy = resolve_workspace_policy(doc, 'ws-alpha')
         assert policy.ignore_patterns == packaged_default_ignore_patterns()
-        assert is_ignored('node_modules/package/index.js', list(policy.ignore_rules))
+        assert policy.ignore_rules.is_ignored('node_modules/package/index.js')
 
 
 def test_unknown_workspace_id_fails_loud() -> None:

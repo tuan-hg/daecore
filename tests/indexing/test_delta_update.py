@@ -26,6 +26,7 @@ from unittest import mock
 import pytest
 
 from daecore.config import ArchiveConfig, Config, DiscoveryConfig, LiveReindexConfig, SourceConfig
+from daecore.ignore_policy import IgnoreRules
 from daecore.inference import profile as execution_profile
 from daecore.inference.roles import classifier as classifier_role
 from daecore.retrieval import delta, freshness, workspace_resolution
@@ -237,7 +238,7 @@ class DeltaUpdateTests:
         for path in (first, sibling):
             path.write_text('id,content\n1,The original record is detailed enough to index.\n')
         self.f.unlink()
-        inventory = capture_discovery_inventory(self.repo, ignore_rules=())
+        inventory = capture_discovery_inventory(self.repo, ignore_rules=IgnoreRules())
         assert inventory.complete and not inventory.candidates
         identities = freshness.discovery.current_admission_identities(self.cfg.embedder_model)
         report = AdmissionReport(self.repo, (), (), (), discovery_inventory=inventory,

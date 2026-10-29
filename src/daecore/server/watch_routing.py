@@ -8,6 +8,7 @@ from pathlib import Path
 from daecore import exception_text, file_probe
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path
+from daecore.ignore_policy import IgnoreRules, compiled_patterns_cached
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events
 
@@ -114,14 +115,12 @@ def _stored_corpus_route(config: Config, rel_path: str) -> str | None:
     return None
 
 
-def _config_ignore_rules(config: Config) -> tuple[tuple[bool, str], ...]:
+def _config_ignore_rules(config: Config) -> IgnoreRules:
     """The served config's composed ignore policy, compiled and memoized.
 
     Repository-local policy files are inert; the only ignore policy is the
     authority-composed pattern tuple carried on the resolved config.
     """
-    from daecore.ignore_policy import compiled_patterns_cached
-
     return compiled_patterns_cached(tuple(getattr(config, 'ignore_patterns', ())))
 
 
@@ -147,10 +146,8 @@ def corpus_event_route(config: Config, abs_path: Path) -> str | None:
             source, _source_path = match
             return "discovered" if source.origin == "discovered" else "declared"
 
-    from daecore.ignore_policy import is_ignored
-
     ignore_rules = _config_ignore_rules(config)
-    if ignore_rules and is_ignored(rel_path, list(ignore_rules)):
+    if ignore_rules.is_ignored(rel_path):
         return None
     if _report_discovery_owns_path(config, rel_path):
         return "discovered"
@@ -171,14 +168,11 @@ def corpus_event_route(config: Config, abs_path: Path) -> str | None:
 def _corpus_event_is_ignored(config: Config, abs_path: Path) -> bool:
     """True when a deleted path matches ignore rules, so no delete is routed for it."""
 
-    from daecore.ignore_policy import is_ignored
-
     try:
         rel_path = logical_relative_path(abs_path, config.repo_root)
     except (OSError, ValueError):
         return False
-    ignore_rules = _config_ignore_rules(config)
-    return bool(ignore_rules and is_ignored(rel_path, list(ignore_rules)))
+    return _config_ignore_rules(config).is_ignored(rel_path)
 
 
 def _latch_corpus_pause_guarded(

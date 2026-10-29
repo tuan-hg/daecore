@@ -44,4 +44,6 @@ def test_commented_workspace_example_works_when_uncommented(tmp_path) -> None:
     assert stanza.sources[0].path == 'docs/notes'
     assert stanza.archive.live_globs == ('docs/archive/README.md',)
     assert stanza.archive.sealed_globs == ('docs/history/**',)
-    assert stanza.ignore_patterns == ('docs/private/', '!tests/knowledge-fixtures/')
+    assert stanza.ignore_patterns == (
+        'docs/private/', '!/tests/', '/tests/*', '!/tests/knowledge-fixtures/',
+    )

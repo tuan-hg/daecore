@@ -140,8 +140,8 @@ Discovery applies patterns in this order, with the last match winning:
 3. The workspace's `ignore.patterns`.
 
 Omitting `[ignore]` or leaving it empty does not remove the shipped defaults.
-A later `!` pattern can re-allow a path. Edit these tables where they already
-exist rather than adding duplicate table headers:
+Edit these tables where they already exist rather than adding duplicate table
+headers:
 
 ```toml
 [ignore]
@@ -149,18 +149,37 @@ patterns = ["scratch/"]
 
 [workspace."ws-example".ignore]
 patterns = [
-  "docs/drafts/",
+  "docs/drafts/*",
   "!docs/drafts/review-notes.md",
   "site/generated/",
   "site/private.html",
 ]
 ```
 
-Ignore matching is case-sensitive and uses workspace-relative paths with forward
-slashes. A leading `/` anchors a rule at the workspace root; a trailing `/`
-means a directory tree. `*`, `?` and character classes stay within a path segment;
-`**` can cross segments. These rules affect discovery and the undeclared
-remainder, not declared sources.
+Each pattern works exactly like a line in a `.gitignore` file, matched
+case-sensitively against the path from the workspace root, written with
+forward slashes:
+
+- A pattern without a `/`, or with only a trailing one, matches a name at any
+  depth: `scratch/` excludes every folder named `scratch`.
+- A `/` at the start or in the middle anchors the pattern to the workspace
+  root: `site/generated/` and `/site/generated/` match only that folder.
+- A trailing `/` matches folders only.
+- `*` and `?` match within one name, and `[...]` matches one character from a
+  set. `**/` matches zero or more folders, and a trailing `/**` matches
+  everything inside a folder.
+- A `!` pattern brings back a path that an earlier pattern excluded, but
+  nothing inside an excluded folder can come back until the folder does.
+  Above, `docs/drafts/*` excludes the folder's contents rather than the
+  folder, so `review-notes.md` can return. To keep `tests/knowledge-fixtures/`
+  while the shipped defaults exclude every `tests` folder, use `"!/tests/"`,
+  `"/tests/*"` and `"!/tests/knowledge-fixtures/"`.
+- A pattern starting with `#` is a comment, and unescaped trailing spaces are
+  dropped. A `\` makes the next character literal, as in `'\#notes.md'`; write
+  such patterns as TOML literal strings, in single quotes.
+
+These rules affect discovery and the undeclared remainder, not declared
+sources.
 
 If a file is reachable through both routes, exclude it from discovery and from
 every declared source that includes it. `exclude_globs` alone does not prevent

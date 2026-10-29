@@ -30,6 +30,7 @@ from pathlib import Path
 from daecore.config.schema import ArchiveConfig, ConfigError, SourceConfig
 from daecore.config.settings import Setting, settings_table_schema
 from daecore.config.source_parsing import PARSER_OPTION_KEYS, SOURCE_KEYS, parse_sources
+from daecore.ignore_policy import IgnoreRules, compile_pattern_layers
 
 AUTHORITY_SCHEMA_VERSION = 2
 GLOBAL_CONFIG_FILENAME = 'daecore.toml'
@@ -451,7 +452,7 @@ def load_authority_document(path: Path | None = None) -> AuthorityDocument:
     return parse_authority_document(payload, source=target)
 
 
-POLICY_HASH_SCHEMA = 'daecore.workspace-policy.v2'
+POLICY_HASH_SCHEMA = 'daecore.workspace-policy.v3'
 GLOBAL_CORPUS_POLICY_SCHEMA = 'daecore.global-corpus-policy.v3'
 GEOMETRY_IDENTITY_SCHEMA = 'daecore.authority-geometry.v2'
 
@@ -469,7 +470,7 @@ class WorkspacePolicy:
     workspace_id: str
     sources: tuple[SourceConfig, ...]
     ignore_patterns: tuple[str, ...]
-    ignore_rules: tuple[tuple[bool, str], ...]
+    ignore_rules: IgnoreRules
     cascade: bool
     cascade_explicit: bool
     policy_hash: str
@@ -524,15 +525,11 @@ def resolve_workspace_policy(
             'configuration authority',
         )
 
-    from daecore.ignore_policy import compile_pattern_layers
-
     global_patterns = effective_global_ignore_patterns(doc)
     composed_patterns = global_patterns + tuple(
         stanza.ignore_patterns
     )
-    rules = tuple(
-        compile_pattern_layers(global_patterns, stanza.ignore_patterns)
-    )
+    rules = compile_pattern_layers(global_patterns, stanza.ignore_patterns)
 
     payload = {
         'schema': POLICY_HASH_SCHEMA,

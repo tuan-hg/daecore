@@ -110,9 +110,6 @@
   "_apply_posix_activation",
   "_rewrite_posix_block"
  ],
- "daecore.ignore_policy": [
-  "_glob_matches"
- ],
  "daecore.inference.device_memory": [
   "_cudart_reading",
   "_dxgi_reading",
