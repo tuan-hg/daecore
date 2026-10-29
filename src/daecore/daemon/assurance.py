@@ -46,6 +46,7 @@ def assurance_declarations() -> FeatureDeclarations:
             "http:/admin/maintenance/reopen",
             f"http:{UPDATE_WINDOW_ROUTE}",
             "http:/admin/replace",
+            "http:/admin/exit",
             # The authenticated attachment boundary belongs to the same
             # service-continuity capability: leases and the readiness wait
             # are the daemon's demand-lifetime control surface.

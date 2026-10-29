@@ -79,13 +79,14 @@ def serving_daemon(tmp_path, monkeypatch):
     """A proven listener at the public process/HTTP boundaries; no daemon runs."""
     from daecore import lifecycle_gate
 
-    observed = SimpleNamespace(requests=[], terminated=[])
+    observed = SimpleNamespace(requests=[], stopped=[])
     host, port = "127.0.0.1", 12348
     monkeypatch.setattr(process_control, "resolve_endpoint", lambda: (f"https://{host}:{port}", host, port, False))
     monkeypatch.setattr(process_control, "pidfile_path", lambda: tmp_path / "daemon.pid")
     monkeypatch.setattr(process_control, "daemon_health", lambda *_a, **_k: {"version": "test", "pid": 101, "drain": {}})
     monkeypatch.setattr(process_control, "owned_daemon_pid", lambda *_a, **_k: 101)
-    monkeypatch.setattr(process_control, "terminate", lambda pid, _start: observed.terminated.append(pid) or True)
+    monkeypatch.setattr(process_control, "stop_drained_daemon",
+                        lambda _host, _port, pid, _start: observed.stopped.append(pid) or True)
     monkeypatch.setattr(process_control, "wait_for_endpoint_down", lambda *_a, **_k: True)
     monkeypatch.setattr(relay_identity, "tcp_alive", lambda *_a, **_k: True)
     monkeypatch.setattr(relay_identity, "daemon_secret_for", lambda *_a: "fixture-secret")
@@ -465,7 +466,7 @@ def test_safe_entry_failure_removes_provisional_barriers(
                 operation_journal_kind="store-restore", operation_journal_id=uuid4().hex,
             )
     assert serving_daemon.requests == []
-    assert serving_daemon.terminated == []
+    assert serving_daemon.stopped == []
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None
     assert read_lifecycle_decision().active is False
@@ -490,7 +491,7 @@ def test_retained_entry_failure_reopens_only_after_acknowledgement(
                                       operation_journal_kind='runtime-update-v1', operation_journal_id=uuid4().hex,
                                       update_read_measurement=([], {}))
     assert [url.rsplit('/', 1)[-1] for url, *_ in serving_daemon.requests] == ['quiesce', 'reopen']
-    assert serving_daemon.terminated == []
+    assert serving_daemon.stopped == []
     assert (read_maintenance_intent() is None) is reopened
     assert (read_maintenance_manifest() is None) is reopened
     assert not read_lifecycle_decision().active
@@ -532,13 +533,13 @@ def test_retained_daemon_releases_readers_and_keeps_owed_lock_handoff(
             operation_journal_kind='runtime-update-v1', operation_journal_id=uuid4().hex,
             update_read_measurement=(timings, result))
         try:
-            assert serving_daemon.terminated == []
+            assert serving_daemon.stopped == []
             if finish == 'defer':
                 handle.defer_to_recovery()
                 from daecore.daemon.maintenance.status import read_maintenance_status
 
                 assert window_actions == ['open', 'close']
-                assert serving_daemon.terminated == [101]
+                assert serving_daemon.stopped == [101]
                 assert handle.manifest.phase is MaintenancePhase.FENCED
                 assert read_maintenance_status().recovery_required is True
                 assert not read_lifecycle_decision().active
@@ -553,7 +554,7 @@ def test_retained_daemon_releases_readers_and_keeps_owed_lock_handoff(
                 assert handle.manifest.phase is MaintenancePhase.FENCED
             handle.begin_rollback(reason='retry after lock release')
             assert handle.manifest.phase is MaintenancePhase.ROLLBACK
-            assert serving_daemon.terminated == [101]
+            assert serving_daemon.stopped == [101]
             with pytest.raises(daemon_locks.LockHeldError):
                 with daemon_locks.acquire_exclusive(home() / 'daemon.lock'):
                     pytest.fail('rollback proceeded without holding the daemon lock')
@@ -576,7 +577,7 @@ def test_unproven_daemon_identity_is_a_safe_entry_abort(
             )
     assert len(proofs) == 3
     assert serving_daemon.requests == []
-    assert serving_daemon.terminated == []
+    assert serving_daemon.stopped == []
     assert read_maintenance_intent() is None
     assert read_maintenance_manifest() is None
     assert read_lifecycle_decision().active is False
@@ -721,7 +722,7 @@ def test_daemon_identity_change_during_quiescence_refuses_termination(
     monkeypatch.setattr(process_control, "owned_daemon_pid", lambda *_a, **_k: next(pid_reads))
     with pytest.raises(MaintenanceFenceError, match="changed while pausing"):
         fence_module.quiesce_and_stop_daemon(intent, timeout_sec=3.0)
-    assert serving_daemon.terminated == []
+    assert serving_daemon.stopped == []
     assert [request[0].rsplit("/", 1)[-1] for request in serving_daemon.requests] == ["quiesce", "reopen"]
     assert all(request[1]["intent_hash"] == intent.intent_hash for request in serving_daemon.requests)
 
@@ -893,7 +894,7 @@ def test_admin_credential_retries_the_identity_proof_not_only_the_challenge(
     intent = SimpleNamespace(intent_hash="a" * 64, correlation_id="b" * 32)
     result = fence_module.quiesce_and_stop_daemon(intent, timeout_sec=3.0)
     assert result.was_running is True
-    assert serving_daemon.terminated == [101]
+    assert serving_daemon.stopped == [101]
     assert seen == ["proof:none", "proof:none", "proof:ok", "challenge"]
     assert len(serving_daemon.requests) == 1
     url, payload, credential, timeout = serving_daemon.requests[0]

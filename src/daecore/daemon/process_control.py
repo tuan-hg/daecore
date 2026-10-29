@@ -38,6 +38,9 @@ from daecore.relay_support.environment import child_environment
 # Replacement waits for accepted calls within the daemon's 30 s force-close
 # budget. A caller must allow that whole interval before termination.
 REPLACE_REQUEST_TIMEOUT_SEC = 35.0
+# A daemon asked to exit can spend its 30 s quiescence budget on background
+# work before it closes, so the caller waits that long before any signal.
+EXIT_REQUEST_GRACE_SEC = 35.0
 # Destructive control proves a daemon's identity before asking it to stop:
 # both health observations and the credential challenge get this short budget,
 # so a daemon busy with startup work is waited out rather than left unproven.
@@ -705,17 +708,40 @@ def request_replacement(
     authenticated request could not be delivered or answered. Neither
     ``'unproven'`` nor ``'refused'`` permits the caller to terminate it.
     """
+    from daecore.daemon.identity import REPLACEMENT_REQUEST_SCHEMA
+
+    payload: dict = {"schema": REPLACEMENT_REQUEST_SCHEMA}
+    if target_version:
+        payload["target_version"] = target_version
+    return _post_admin(host, port, "/admin/replace", payload, expected_pid=expected_pid, timeout=timeout)
+
+
+def request_exit(
+    host: str, port: int, *, expected_pid: int, timeout: float = IDENTITY_PROOF_TIMEOUT_SEC,
+) -> Literal["accepted", "unavailable", "unproven"]:
+    """Ask the daemon whose drain the caller holds to finish its own shutdown.
+
+    The daemon exits from inside, after its ordinary quiescence and cleanup, so
+    no signal is needed. ``'unavailable'`` includes a daemon without the route.
+    """
+    outcome = _post_admin(host, port, "/admin/exit", {}, expected_pid=expected_pid, timeout=timeout)
+    return "unavailable" if outcome == "refused" else outcome
+
+
+def _post_admin(
+    host: str, port: int, route: str, payload: dict, *, expected_pid: int, timeout: float,
+) -> Literal["accepted", "refused", "unavailable", "unproven"]:
+    """POST ``payload`` to an authenticated admin ``route`` of the proven daemon."""
     import json as _json
     from urllib.error import HTTPError, URLError
     from urllib.request import Request
 
-    from daecore.daemon.identity import REPLACEMENT_REQUEST_SCHEMA
     from daecore.relay_support.identity import urlopen
 
-    # The replace route sits behind the authentication gate. The credential
-    # is a per-request ticket minted from the secret the daemon published,
-    # after that daemon proved the secret through the challenge; a listener
-    # that fails the proof is not one this owner may ask to drain.
+    # Admin routes sit behind the authentication gate. The credential is a
+    # per-request ticket minted from the secret the daemon published, after
+    # that daemon proved the secret through the challenge; a listener that
+    # fails the proof is not one this owner may direct.
     budget = min(timeout, IDENTITY_PROOF_TIMEOUT_SEC)
     secret = identity.daemon_secret_for(host, port, expected_pid=expected_pid, timeout=budget)
     if secret is None:
@@ -723,11 +749,8 @@ def request_replacement(
     credential = identity.credential_header(host, port, secret, timeout=budget)
     if credential is None:
         return "unproven"
-    payload: dict = {"schema": REPLACEMENT_REQUEST_SCHEMA}
-    if target_version:
-        payload["target_version"] = target_version
     request = Request(
-        protocol.http_url(host, port, "/admin/replace"),
+        protocol.http_url(host, port, route),
         data=_json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json", **credential},
         method="POST",
@@ -740,6 +763,19 @@ def request_replacement(
         return "refused" if exc.code == 409 else "unavailable"
     except (OSError, TimeoutError, URLError):
         return "unavailable"
+
+
+def stop_drained_daemon(host: str, port: int, pid: int, start: str | None) -> bool:
+    """Stop the daemon whose drain the caller holds; True once its process is gone.
+
+    It is first asked to exit on its own, which needs no signal and so also
+    works where a process cannot be pinned (macOS). Only a process still
+    running after that grace is signalled, where a pin makes signalling safe.
+    """
+    if (request_exit(host, port, expected_pid=pid) == "accepted"
+            and wait_for_process_exit(pid, EXIT_REQUEST_GRACE_SEC)):
+        return True
+    return terminate(pid, start)
 
 
 def terminate(pid: int, start: str | None) -> bool:
@@ -818,7 +854,7 @@ def recover_untrusted_daemon(host: str, port: int) -> bool:
             bounded=True,
         )
         return False
-    if not terminate(pid, start):
+    if not stop_drained_daemon(host, port, pid, start):
         return False
     if not wait_for_endpoint_down(host, port):
         return False
@@ -1373,12 +1409,14 @@ __all__ = [
     'pidfile_record',
     'process_alive',
     'recover_untrusted_daemon',
+    'request_exit',
     'request_replacement',
     'resolve_endpoint',
     'serving_version',
     'spawn_and_wait',
     'spawn_detached',
     'spawn_lock',
+    'stop_drained_daemon',
     'terminate',
     'wait_for_daemon',
     'wait_for_endpoint_down',

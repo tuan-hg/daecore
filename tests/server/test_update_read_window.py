@@ -85,12 +85,12 @@ def window(canonical_store_authority, request, monkeypatch):
         monkeypatch.setattr(lifecycle_gate, 'process_start_identity',
                             lambda pid: 'retained-fixture' if pid == 101 else original_identity(pid))
 
-        def terminate(pid, _start):
+        def stop(_host, _port, pid, _start):
             assert world.serving._frozen_reads is None
             stopped.append(pid)
             return True
 
-        monkeypatch.setattr(process_control, 'terminate', terminate)
+        monkeypatch.setattr(process_control, 'stop_drained_daemon', stop)
         monkeypatch.setattr(process_control, 'wait_for_endpoint_down', lambda *_a, **_k: True)
 
     async def post(payload, headers=None, route=protocol.UPDATE_WINDOW_ROUTE):

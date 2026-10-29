@@ -747,8 +747,8 @@ def _serve_with_lifecycle_lease(*, host, port, pidfile, allow_remote, startup_le
                             pass
                         try:
                             attachments.install_shutdown(
-                                lambda reason: _drain_and_exit(
-                                    pidfile, reason=reason,
+                                lambda reason, adopt=False: _drain_and_exit(
+                                    pidfile, reason=reason, adopt=adopt,
                                 )
                             )
                             attachments.mark_service_started(
@@ -1023,18 +1023,22 @@ def _start_heartbeat(last_seen_path: Path, cadence_sec: int = 60, stop_event=Non
     t.start()
 
 
-def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
+def _drain_and_exit(pidfile, *, reason: str, exit_process=None, adopt: bool = False) -> bool:
     """One shutdown routine: drain, stop watchers, unpublish, exit.
 
-    Both planned self-stops — the final-detach expiry and the lifecycle
-    fence — route here so shutdown always passes through the ordinary
-    drain/quiescence machinery. In-flight tool requests drain first (the
-    drain gate refuses new public work with a structured retryable result,
-    which a client resolves by demand-starting a successor), then the file
-    watchers and their change queues stop so no queue worker dies mid-delta,
-    then the pidfile is unpublished. ``os._exit`` is last because resident
-    non-daemon threads (the uvicorn loop included) cannot be joined from a
-    watcher thread; every side effect that matters happens before it.
+    Every planned self-stop — the final-detach expiry, the lifecycle fence
+    and an authenticated stop request — routes here so shutdown always passes
+    through the ordinary drain/quiescence machinery. In-flight tool requests
+    drain first (the drain gate refuses new public work with a structured
+    retryable result, which a client resolves by demand-starting a
+    successor), then the file watchers and their change queues stop so no
+    queue worker dies mid-delta, then the pidfile is unpublished.
+    ``os._exit`` is last because resident non-daemon threads (the uvicorn
+    loop included) cannot be joined from a watcher thread; every side effect
+    that matters happens before it.
+
+    ``adopt`` completes a drain the authenticated caller already holds. Such
+    an attempt restores only what it started; the caller owns the rest.
     """
     import os as _os
 
@@ -1050,24 +1054,25 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
     )
     controller = get_controller()
     triggered = controller.request_drain()
-    if not triggered:
+    if not triggered and not adopt:
         # Another lifecycle owner already controls this one-way drain (for
         # example an update replacement). Never reopen or complete a drain we
         # did not start; that owner will either exit or restore the process.
         return False
-    try:
-        from daecore.server.maintenance import publish_pidfile_state_draining
+    if triggered:
+        try:
+            from daecore.server.maintenance import publish_pidfile_state_draining
 
-        publish_pidfile_state_draining()
-    except Exception:  # noqa: BLE001 - advisory state must not block shutdown
-        pass
+            publish_pidfile_state_draining()
+        except Exception:  # noqa: BLE001 - advisory state must not block shutdown
+            pass
     drained = controller.wait_for_drain()
     if drained is not DrainState.DRAINED:
         # A request that missed the ordinary drain budget is still executing.
         # Do not hard-exit it, and do not leave the process permanently
         # refusing traffic. Restore the provisional drain and let the
         # shutdown caller retry safely.
-        reopened = controller.reopen_after_failed_maintenance()
+        reopened = triggered and controller.reopen_after_failed_maintenance()
         if reopened:
             try:
                 from daecore.server.maintenance import publish_pidfile_state_running
@@ -1104,12 +1109,12 @@ def _drain_and_exit(pidfile, *, reason: str, exit_process=None) -> bool:
             f'{name}={count}'
             for name, count in active_units
         ) or quiescence_error or 'unknown work'
-        if quiescence is not None:
+        if quiescence is not None and triggered:
             try:
                 quiescence.reopen_after_failed_maintenance()
             except Exception:  # noqa: BLE001 - drain restoration still must run
                 pass
-        reopened = controller.reopen_after_failed_maintenance()
+        reopened = triggered and controller.reopen_after_failed_maintenance()
         if reopened:
             try:
                 from daecore.server.maintenance import publish_pidfile_state_running

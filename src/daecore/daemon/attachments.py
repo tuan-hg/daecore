@@ -68,7 +68,7 @@ class AttachmentRegistry:
         self._force_nonresident = False
         self._grace_armed_at: float | None = None
         self._closed = False
-        self._shutdown: Callable[[str], bool | None] | None = None
+        self._shutdown: Callable[..., bool | None] | None = None
         self._shutdown_fired = False
         self._evaluator: threading.Thread | None = None
         self._attach_token: str | None = None
@@ -151,7 +151,7 @@ class AttachmentRegistry:
             self._spent[mac] = (issued + 2) * CHALLENGE_TTL_SEC
         return True
 
-    def install_shutdown(self, shutdown: Callable[[str], bool | None]) -> None:
+    def install_shutdown(self, shutdown: Callable[..., bool | None]) -> None:
         """Install the process shutdown attempt.
 
         A callback returns ``False`` only when shutdown was safely aborted
@@ -163,6 +163,23 @@ class AttachmentRegistry:
             self._shutdown = shutdown
             self._cond.notify_all()
         self._ensure_evaluator()
+
+    def request_exit(self, reason: str) -> bool:
+        """Run the installed shutdown for an authenticated stop request.
+
+        The caller holds the drain it needs, so the attempt adopts it. It runs
+        on its own thread because a successful shutdown never returns. False
+        means no shutdown is installed yet.
+        """
+        with self._cond:
+            shutdown = self._shutdown
+        if shutdown is None:
+            return False
+        threading.Thread(
+            target=shutdown, args=(reason,), kwargs={'adopt': True},
+            name='daecore-stop-request', daemon=True,
+        ).start()
+        return True
 
     def mark_service_started(self, *, force_nonresident: bool = False) -> None:
         """Begin lifetime accounting; an unclaimed daemon may now age out.

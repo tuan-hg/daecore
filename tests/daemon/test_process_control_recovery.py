@@ -378,3 +378,21 @@ class ReplacementRequestTests:
         control.request_replacement(HOST, PORT, expected_pid=4321, target_version="")
 
         assert json.loads(sent[0].data.decode("utf-8")) == {"schema": 1}
+
+class StopDrainedDaemonTests:
+    def test_a_daemon_that_exits_on_request_is_never_signalled(self, monkeypatch):
+        monkeypatch.setattr(control, "request_exit", lambda host, port, **_kwargs: "accepted")
+        monkeypatch.setattr(control, "wait_for_process_exit", lambda pid, timeout_sec: True)
+        monkeypatch.setattr(control, "terminate", lambda *_a: pytest.fail("a self-exiting daemon was signalled"))
+
+        assert control.stop_drained_daemon(HOST, PORT, 4321, "start") is True
+
+    @pytest.mark.parametrize("answer, lingers", [("unavailable", False), ("unproven", False), ("accepted", True)])
+    def test_a_daemon_that_did_not_exit_on_request_is_signalled(self, monkeypatch, answer, lingers):
+        signalled = []
+        monkeypatch.setattr(control, "request_exit", lambda host, port, **_kwargs: answer)
+        monkeypatch.setattr(control, "wait_for_process_exit", lambda pid, timeout_sec: not lingers)
+        monkeypatch.setattr(control, "terminate", lambda pid, start: signalled.append((pid, start)) or True)
+
+        assert control.stop_drained_daemon(HOST, PORT, 4321, "start") is True
+        assert signalled == [(4321, "start")]

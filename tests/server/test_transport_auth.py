@@ -183,7 +183,7 @@ class TestRouteEnumeration:
             (protocol.MCP_ROUTE, 'GET'), (protocol.MCP_ROUTE, 'POST'), (protocol.MCP_ROUTE, 'DELETE'),
             (protocol.ATTACH_ROUTE_ACQUIRE, 'POST'), (protocol.ATTACH_ROUTE_RENEW, 'POST'),
             (protocol.ATTACH_ROUTE_RELEASE, 'POST'), (protocol.ATTACH_ROUTE_READY, 'POST'),
-            ('/retrieval', 'POST'), ('/admin/replace', 'POST'),
+            ('/retrieval', 'POST'), ('/admin/replace', 'POST'), ('/admin/exit', 'POST'),
             ('/admin/maintenance/quiesce', 'POST'), ('/admin/maintenance/reopen', 'POST'),
         }
         # The installed profiles sweep every route without a credential from a

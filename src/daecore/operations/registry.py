@@ -155,6 +155,7 @@ def background_initiator(name: str) -> Initiator:
 
 HTTP_ENTRYPOINT_OPERATION_TYPES: Mapping[str, str] = {
     "/admin/replace": _op("http", "admin replace"),
+    "/admin/exit": _op("http", "admin exit"),
     "/admin/maintenance/quiesce": _op("http", "maintenance quiesce"),
     "/admin/maintenance/reopen": _op("http", "maintenance reopen"),
     UPDATE_WINDOW_ROUTE: _op("http", "maintenance read window"),
@@ -873,7 +874,10 @@ def _build_registry() -> dict[str, OperationDescriptor]:
             # installation writes does not refuse an agent's session.
             claims = _claims((Authority.CONTROL_PLANE, Effect.MUTATE))
             safe = False
-        elif path in {"/admin/maintenance/quiesce", "/admin/maintenance/reopen", UPDATE_WINDOW_ROUTE}:
+        elif path in {"/admin/maintenance/quiesce", "/admin/maintenance/reopen", UPDATE_WINDOW_ROUTE,
+                      "/admin/exit"}:
+            # A stop request also ends an update's quiesced daemon, so it is
+            # admitted while that update holds the maintenance fence.
             claims = _claims((Authority.CONTROL_PLANE, Effect.MUTATE))
             safe = True
         elif path == "/retrieval":

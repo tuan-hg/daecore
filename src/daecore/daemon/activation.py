@@ -141,7 +141,7 @@ def request_daemon_stop() -> bool:
         raise RuntimeError(
             "the running Daecore refused replacement; no process was stopped"
         )
-    if not control.terminate(record.pid, start):
+    if not control.stop_drained_daemon(host, port, record.pid, start):
         raise RuntimeError(f"Daecore pid {record.pid} did not exit")
     if not control.wait_for_endpoint_down(host, port):
         raise RuntimeError(f"{host}:{port} remained live after Daecore shut down")

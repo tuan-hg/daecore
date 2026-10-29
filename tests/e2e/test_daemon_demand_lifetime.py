@@ -30,7 +30,7 @@ scenario = sys.argv[2]
 home.mkdir(parents=True, exist_ok=True)
 (home / "memory").mkdir(exist_ok=True)
 authority = "schema_version = 2\n"
-if scenario == "keep_running":
+if scenario in ("keep_running", "stop_request"):
     authority += "\n[daemon]\nkeep_running = true\n"
 (home / "daecore.toml").write_text(authority, encoding="utf-8")
 
@@ -298,6 +298,18 @@ try:
         out["pidfile_state_after_drain"] = record.get("state")
         out["pidfile_port_after_drain"] = record.get("port")
 
+    elif scenario == "stop_request":
+        # The caller holds a drain and then asks the daemon to exit. Nothing
+        # here signals the process, so only the daemon itself can end it.
+        status, _drained, _ = http("/admin/replace", {}, headers=auth())
+        out["replace_status"] = status
+        status, body, _ = http("/admin/exit", {}, headers=auth())
+        out["exit_status"] = status
+        out["exit_state"] = body.get("state")
+        out["daemon_exited"] = wait_until(lambda: proc.poll() is not None, 45, interval=0.25)
+        out["exit_code"] = proc.poll()
+        out["pidfile_removed"] = not pidfile.exists()
+
     elif scenario == "crash_expiry":
         status, lease, _ = http(
             "/attach", {"kind": "conversation", "holder": "crashy"}, headers=auth(),
@@ -418,6 +430,19 @@ def test_keep_running_suppresses_final_detach_and_drain_still_applies(tmp_path):
     assert result['pidfile_state_after_drain'] == 'draining', result
     # The drain transition preserved identity fields.
     assert result['pidfile_port_after_drain'] == result['port'], result
+
+
+def test_a_stop_request_ends_a_drained_daemon_without_a_signal(tmp_path):
+    result = _run(tmp_path, 'stop_request')
+    _assert_boundary(result)
+    assert result['replace_status'] == 200, result
+    assert result['exit_status'] == 202, result
+    assert result['exit_state'] == 'exiting', result
+    # macOS cannot pin a PID, so this self-exit is how Daecore stops its daemon there.
+    assert result['daemon_exited'] is True, result
+    assert result['exit_code'] == 0, result
+    assert result['pidfile_removed'] is True, result
+    assert result['orphan_free'] is True, result
 
 
 def test_crashed_client_lease_expires_and_daemon_shuts_down(tmp_path):

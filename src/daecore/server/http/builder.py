@@ -40,6 +40,7 @@ def wrap_http_app(app):
         (ATTACH_ROUTE_CHALLENGE, routes.attach_challenge, 'POST'),
         ('/retrieval', retrieval.retrieval, 'POST'),
         ('/admin/replace', admin.admin_replace, 'POST'),
+        ('/admin/exit', admin.admin_exit, 'POST'),
         ('/admin/maintenance/quiesce', admin.maintenance_quiesce, 'POST'),
         ('/admin/maintenance/reopen', admin.maintenance_reopen, 'POST'),
         (UPDATE_WINDOW_ROUTE, admin.maintenance_read_window, 'POST'),

@@ -67,6 +67,7 @@ UNAUTHENTICATED_ROUTE_SWEEP: tuple[tuple[str, str, int], ...] = (
     ('POST', '/attach/ready', 401),
     ('POST', '/retrieval', 401),
     ('POST', '/admin/replace', 401),
+    ('POST', '/admin/exit', 401),
     ('POST', '/admin/maintenance/quiesce', 401),
     ('POST', '/admin/maintenance/reopen', 401),
     ('POST', '/admin/maintenance/read-window', 401),

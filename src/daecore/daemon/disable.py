@@ -180,7 +180,7 @@ def stop_disabled_daemon() -> DaemonControlResult:
         # down than to release its listener, so the port is asked -- with a
         # wider budget -- before the process is re-polled below. The port going
         # down is a precondition for a clean stop, never the proof of one.
-        terminated = control.terminate(pid, start)
+        terminated = control.stop_drained_daemon(host, port, pid, start)
         port_down = (
             control.wait_for_endpoint_down(host, port)
             if terminated

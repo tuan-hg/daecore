@@ -162,7 +162,7 @@ def _cmd_restart(args, *, flow, finish: bool) -> int:
             # and a loaded host can release the listener well before the
             # process finishes tearing down. Ask the port with a wider budget
             # and let it settle the verdict.
-            terminated = control.terminate(pid, start)
+            terminated = control.stop_drained_daemon(host, port, pid, start)
             old_exit_confirmed = terminated
             if not terminated:
                 lingering_pid = pid

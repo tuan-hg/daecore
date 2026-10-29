@@ -567,3 +567,84 @@ def test_final_detach_reopens_instead_of_killing_a_forced_request(
     assert events == ['reopen-drain', 'publish-running']
     assert pidfile.exists()
     assert not serving.snapshot().stopping
+
+
+def _held_drain(monkeypatch, events, *, final):
+    """Shutdown doubles for a drain the stop request's caller already holds."""
+    class _Controller:
+        def request_drain(self):
+            events.append('request-drain')
+            return False
+
+        def wait_for_drain(self):
+            events.append('wait-for-drain')
+            return final
+
+        def reopen_after_failed_maintenance(self):
+            events.append('reopen-drain')
+            return True
+
+    class _Quiescence:
+        def request_quiescence(self, reason):
+            events.append(f'quiesce-{reason}')
+
+        def wait_for_quiescence(self, *, timeout_sec):
+            events.append('wait-for-quiescence')
+            return True
+
+    monkeypatch.setattr('daecore.daemon.drain.get_controller', lambda: _Controller())
+    monkeypatch.setattr('daecore.daemon.quiescence.get_quiescence_controller', lambda: _Quiescence())
+    monkeypatch.setattr(
+        'daecore.server.maintenance.publish_pidfile_state_draining', lambda: events.append('publish-draining'),
+    )
+    monkeypatch.setattr(
+        'daecore.server.maintenance.publish_pidfile_state_running', lambda: events.append('publish-running'),
+    )
+    monkeypatch.setattr('daecore.server.watcher.WatcherService.close', lambda *_a, **_k: events.append('stop-watchers'))
+
+
+def test_a_stop_request_completes_the_drain_its_caller_holds(monkeypatch, tmp_path, serving):
+    events: list[str] = []
+    pidfile = tmp_path / 'daemon.pid'
+    _write_owned_pidfile(pidfile)
+    _held_drain(monkeypatch, events, final=DrainState.DRAINED)
+
+    serve._drain_and_exit(
+        pidfile, reason='stop request', adopt=True,
+        exit_process=lambda code: events.append(f'exit-{code}'),
+    )
+
+    assert events == [
+        'request-drain', 'wait-for-drain', 'quiesce-daemon shutdown: stop request',
+        'wait-for-quiescence', 'stop-watchers', 'exit-0',
+    ]
+    assert not pidfile.exists()
+
+
+def test_a_failed_stop_request_leaves_its_callers_drain_alone(monkeypatch, tmp_path, serving):
+    events: list[str] = []
+    pidfile = tmp_path / 'daemon.pid'
+    _write_owned_pidfile(pidfile)
+    _held_drain(monkeypatch, events, final=DrainState.FORCED)
+
+    completed = serve._drain_and_exit(
+        pidfile, reason='stop request', adopt=True,
+        exit_process=lambda code: events.append(f'exit-{code}'),
+    )
+
+    # The caller owns that drain, so nothing reopens admission or republishes the pidfile.
+    assert completed is False
+    assert events == ['request-drain', 'wait-for-drain']
+    assert pidfile.exists()
+
+
+def test_a_stop_request_runs_the_installed_shutdown_in_adopt_mode():
+    registry = AttachmentRegistry(keep_running=True)
+    assert registry.request_exit('stop request') is False
+    done = threading.Event()
+    calls = []
+    registry.install_shutdown(lambda reason, adopt=False: (calls.append((reason, adopt)), done.set()))
+
+    assert registry.request_exit('stop request') is True
+    assert done.wait(5)
+    assert calls == [('stop request', True)]

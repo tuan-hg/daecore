@@ -6,6 +6,14 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: Daecore can stop its daemon on every platform (2026-10-29).**
+  `daecore disable`, `restart` and `update`, and maintenance that needs the
+  daemon stopped, now ask the drained daemon to exit through an
+  authenticated request, and send a stop signal only if it is still running
+  35 seconds later. Before, a drained daemon never exited on its own, and
+  Daecore sends no stop signal on macOS, so these commands could not stop
+  it there.
+
 - **Changed: an unusable search index makes Daecore unavailable
   (2026-10-29).** When the published index cannot serve both semantic and
   keyword search under the installed models, because its vectors come from

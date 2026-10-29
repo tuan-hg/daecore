@@ -5025,8 +5025,11 @@ def spawn_daemon_process(
                 attempt.close()
                 return False, None
             return True, attempt
-        except OSError:
+        except OSError as exc:
             attempt.close()
+            stderr_note(
+                f'daecore relay: the start broker failed: {exception_reason(exc)}', bounded=True,
+            )
             return False, None
     kwargs: dict = {
         "stdin": subprocess.DEVNULL,
@@ -5046,8 +5049,11 @@ def spawn_daemon_process(
         kwargs["start_new_session"] = True
     try:
         process = tracked_daemon_popen(cmd, **kwargs)
-    except OSError:
+    except OSError as exc:
         attempt.close()
+        stderr_note(
+            f'daecore relay: the daemon could not be started: {exception_reason(exc)}', bounded=True,
+        )
         return False, None
     finally:
         if boot_log is not None:

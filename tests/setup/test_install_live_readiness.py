@@ -47,4 +47,8 @@ def test_install_readiness_uses_a_real_http_mcp_session(
     finally:
         pid = process_control.owned_daemon_pid('127.0.0.1', port)
         if pid is not None:
-            assert process_control.terminate(pid, process_control.published_start_token(pid))
+            # Stop it as `daecore disable` does: an authenticated drain, then a
+            # request to exit, which also works on macOS where no signal is sent.
+            start = process_control.published_start_token(pid)
+            assert process_control.request_replacement('127.0.0.1', port, expected_pid=pid) == 'accepted'
+            assert process_control.stop_drained_daemon('127.0.0.1', port, pid, start)

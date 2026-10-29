@@ -1,6 +1,7 @@
-"""Administration routes: runtime replacement and maintenance quiescence."""
+"""Administration routes: runtime replacement, stop requests and maintenance quiescence."""
 from __future__ import annotations
 
+from starlette.background import BackgroundTask
 from starlette.responses import JSONResponse
 
 from daecore.daemon import drain
@@ -77,6 +78,33 @@ async def admin_replace(request):
     except OperationRefusedError as exc:
         return server_http_admission._http_operation_refusal(exc)
     return JSONResponse(body, status_code=status)
+
+
+async def admin_exit(request):
+    """Finish this daemon's own shutdown once the reply is sent.
+
+    The caller holds the drain it needs. Exiting from inside needs no signal,
+    so this also stops a daemon whose process cannot be pinned.
+    """
+    from daecore.daemon import attachments
+    from daecore.operations.errors import OperationRefusedError
+
+    registry = attachments.get_registry()
+    if registry is None:
+        return JSONResponse({'error': 'no daemon lifetime registry'}, status_code=503)
+    import asyncio as _asyncio
+    loop = _asyncio.get_running_loop()
+    try:
+        body, status = await loop.run_in_executor(
+            None,
+            lambda: server_http_admission._run_http_operation(
+                '/admin/exit', lambda: ({'state': 'exiting'}, 202),
+            ),
+        )
+    except OperationRefusedError as exc:
+        return server_http_admission._http_operation_refusal(exc)
+    return JSONResponse(body, status_code=status,
+                        background=BackgroundTask(registry.request_exit, 'stop request'))
 
 
 async def maintenance_quiesce(request):
