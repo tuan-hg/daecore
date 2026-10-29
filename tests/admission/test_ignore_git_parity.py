@@ -1,9 +1,11 @@
-"""Ignore matching agrees with `git check-ignore` on generated trees.
+"""Workspace ignore decisions agree with `git check-ignore` on generated trees.
 
 Each case mode builds one repository holding many generated scenarios, each
-with its own folders and `.gitignore` files, and asks git about every path in
-one call. Names never collide when case is ignored, so the same trees build on
-every filesystem.
+with its own folders and `.gitignore` files, plus `.git/info/exclude`, a global
+excludes file, a nested repository with the other case setting and a linked
+worktree. Every repository answers for its own paths in one git call, and the
+rules under test read the same files themselves. Names never collide when case
+is ignored, so the same trees build on every filesystem.
 """
 from __future__ import annotations
 
@@ -15,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.ignore_policy import IgnoreRules, PatternList
+from daecore.ignore_policy import WorkspaceIgnore
 
 GIT = shutil.which('git')
 pytestmark = pytest.mark.skipif(GIT is None, reason='git is not installed')
@@ -34,6 +36,7 @@ _TOKENS = (
     '**b', 'ab**', 'q-r', '[q]-r', 'Z', 'z',
 )
 _MALFORMED = ('[ab', '[[:foo:]]', 'a\\', '[[:alpha:]', '[]')
+_REPOSITORY_WIDE = ('*.LOG', 'doc/', '!x.md', 'Z', 'q-r/', '[ab]/', '/f*/a', 'test')
 _FIXED_TREE = (
     ('fixed/a', False), ('fixed/x.md', False), ('fixed/a b', False), ('fixed/Ab2', False),
     ('fixed/Z', False), ('fixed/doc', True), ('fixed/doc/x.md', False), ('fixed/doc/Ab2', False),
@@ -43,7 +46,7 @@ _FIXED_TREE = (
 _FIXED_PATTERNS = (
     'a**/b', 'x**', '/**', '***/doc', 'doc/***', '**\\/x.md', 'a/**b', '[A]', '[A-Z]',
     'DOC/', '!doc/x.md', '\\', '/', '//', '!', '#n', '\\ ', 'a b  ', 'a b\\  ',
-    'a\\ b\\ ', '*.md\\', '[[:upper:]]', '[[:lower:]]', '**/', '**',
+    'a\\ b\\ ', '*.md\\', '[[:upper:]]', '[[:lower:]]', '**/', '**', '\udcff*',
 )
 
 
@@ -82,90 +85,151 @@ def _pattern(rng: random.Random) -> str:
     return text
 
 
-def _scenario(rng: random.Random, root: str) -> tuple[list[tuple[str, bool]], dict[str, str]]:
-    entries = _tree(rng, root)
-    folders = [path for path, is_dir in entries if is_dir]
-    bases = [root] + rng.sample(folders, min(len(folders), rng.choice((0, 1, 1, 2))))
-    ignore_files = {
-        base: '\n'.join(_pattern(rng) for _ in range(rng.randint(4, 12))) + '\n'
-        for base in bases
-    }
-    return entries, ignore_files
+def _scenarios(rng: random.Random, prefix: str, count: int) -> list[tuple[list, dict[str, str]]]:
+    scenarios = []
+    for number in range(count):
+        root = f'{prefix}{number:02d}'
+        entries = _tree(rng, root)
+        folders = [path for path, is_dir in entries if is_dir]
+        bases = [root] + rng.sample(folders, min(len(folders), rng.choice((0, 1, 1, 2))))
+        scenarios.append((entries, {
+            base: '\n'.join(_pattern(rng) for _ in range(rng.randint(4, 12))) + '\n'
+            for base in bases
+        }))
+    return scenarios
 
 
-def _build(repo: Path, entries, ignore_files) -> None:
-    for path, is_dir in entries:
-        target = repo / path
-        if is_dir:
-            target.mkdir(parents=True, exist_ok=True)
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(b'')
-    for base, text in ignore_files.items():
-        (repo / base).mkdir(parents=True, exist_ok=True)
-        (repo / base / '.gitignore').write_bytes(text.encode('utf-8'))
+def _build(top: Path, scenarios) -> None:
+    for entries, ignore_files in scenarios:
+        for path, is_dir in entries:
+            target = top / path
+            if is_dir:
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(b'')
+        for base, text in ignore_files.items():
+            (top / base).mkdir(parents=True, exist_ok=True)
+            (top / base / '.gitignore').write_bytes(text.encode('utf-8', 'surrogateescape'))
 
 
-def _git(repo: Path, *args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
-    env = {
-        **os.environ,
-        'GIT_CONFIG_NOSYSTEM': '1',
-        'GIT_CONFIG_GLOBAL': str(repo.parent / 'empty-gitconfig'),
-    }
-    return subprocess.run(
-        [GIT, *args], cwd=repo, input=stdin, capture_output=True, env=env, check=False,
+def _git(cwd: Path, *args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    env = {**os.environ, 'GIT_CONFIG_NOSYSTEM': '1'}
+    result = subprocess.run(
+        [GIT, *args], cwd=cwd, input=stdin, capture_output=True, env=env, check=False,
     )
+    assert result.returncode in (0, 1), result.stderr.decode('utf-8', 'replace')
+    return result
 
 
 def _git_verdicts(repo: Path, paths: list[str]) -> dict[str, tuple[bool, str]]:
     """Each path's verdict from git, with the deciding pattern for diagnostics."""
+    if not paths:
+        return {}
     result = _git(
         repo, 'check-ignore', '--no-index', '-v', '-n', '-z', '--stdin',
         stdin=b''.join(path.encode('utf-8') + b'\0' for path in paths),
     )
-    assert result.returncode in (0, 1), result.stderr.decode('utf-8', 'replace')
     fields = result.stdout.split(b'\0')[:-1]
     assert len(fields) == 4 * len(paths)
     verdicts = {}
     for offset in range(0, len(fields), 4):
-        source, line, pattern, path = (item.decode('utf-8') for item in fields[offset:offset + 4])
+        source, line, pattern, path = (
+            item.decode('utf-8', 'replace') for item in fields[offset:offset + 4]
+        )
         verdicts[path] = (bool(pattern) and not pattern.startswith('!'), f'{source}:{line}:{pattern}')
     return verdicts
 
 
-@pytest.mark.parametrize('ignore_case', [False, True])
-def test_generated_patterns_match_git(tmp_path, ignore_case):
-    (tmp_path / 'empty-gitconfig').write_bytes(b'')
-    repo = tmp_path / 'repo'
-    repo.mkdir()
-    assert _git(repo, 'init', '-q').returncode == 0
-    for key, value in (
-        ('core.ignorecase', 'true' if ignore_case else 'false'),
-        ('core.excludesFile', str(tmp_path / 'no-excludes-file')),
-    ):
-        assert _git(repo, 'config', key, value).returncode == 0
+def _init(repo: Path, *, ignore_case: bool) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, 'init', '-q')
+    _git(repo, 'config', 'core.ignorecase', 'true' if ignore_case else 'false')
 
+
+def _compare(rules: WorkspaceIgnore, entries, verdicts, offset: str = '') -> list[str]:
+    mismatches = []
+    for path, is_dir in entries:
+        expected, reason = verdicts[path]
+        if rules.is_ignored(path[len(offset):], is_dir=is_dir) is not expected:
+            mismatches.append(f'{path} dir={is_dir} git={expected} ({reason})')
+    return mismatches
+
+
+@pytest.mark.parametrize('ignore_case', [False, True])
+def test_workspace_rules_match_git(tmp_path, monkeypatch, ignore_case):
+    home = tmp_path / 'home'
+    (home / 'xdg' / 'git').mkdir(parents=True)
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(home / 'xdg'))
     rng = random.Random(20261029 + ignore_case)
-    scenarios = [_scenario(rng, f's{number:02d}') for number in range(60)]
+    repo = tmp_path / 'repo'
+    _init(repo, ignore_case=ignore_case)
+    excludes = '\n'.join(rng.sample(_REPOSITORY_WIDE, 3)) + '\n'
+    if ignore_case:
+        (home / 'xdg' / 'git' / 'ignore').write_text(excludes, encoding='utf-8')
+    else:
+        (tmp_path / 'excludes').write_text(excludes, encoding='utf-8')
+        _git(repo, 'config', 'core.excludesFile', str(tmp_path / 'excludes'))
+    (repo / '.git' / 'info' / 'exclude').write_text(
+        '\n'.join(rng.sample(_REPOSITORY_WIDE, 3)) + '\n', encoding='utf-8',
+    )
+
+    scenarios = _scenarios(rng, 's', 50)
     # One fixed scenario per pattern, so a broad pattern cannot hide the rest.
     for number, pattern in enumerate(_FIXED_PATTERNS):
         root = f'f{number:02d}'
         entries = [(root + path[len('fixed'):], is_dir) for path, is_dir in _FIXED_TREE]
         scenarios.append((entries, {root: pattern + '\n'}))
-    for entries, ignore_files in scenarios:
-        _build(repo, entries, ignore_files)
+    _build(repo, scenarios)
+    nested = repo / 'nest'
+    _init(nested, ignore_case=not ignore_case)
+    nested_scenarios = _scenarios(rng, 'n', 10)
+    _build(nested, nested_scenarios)
 
-    verdicts = _git_verdicts(
-        repo, [path for entries, _files in scenarios for path, _is_dir in entries],
+    outer_entries = [entry for entries, _files in scenarios for entry in entries]
+    outer = _git_verdicts(repo, [path for path, _is_dir in outer_entries] + ['nest'])
+    inner = _git_verdicts(
+        nested, [path for entries, _files in nested_scenarios for path, _is_dir in entries],
     )
-    mismatches = []
-    for entries, ignore_files in scenarios:
-        rules = IgnoreRules(tuple(
-            PatternList(text, base=base, ignore_case=ignore_case)
-            for base, text in sorted(ignore_files.items(), key=lambda item: item[0].count('/'))
-        ))
+    rules = WorkspaceIgnore(repo)
+    mismatches = _compare(rules, outer_entries, outer)
+    for entries, _files in nested_scenarios:
         for path, is_dir in entries:
-            expected, reason = verdicts[path]
-            if rules.is_ignored(path, is_dir=is_dir) is not expected:
-                mismatches.append(f'{path} dir={is_dir} git={expected} ({reason})')
+            expected = outer['nest'][0] or inner[path][0]
+            if rules.is_ignored(f'nest/{path}', is_dir=is_dir) is not expected:
+                mismatches.append(f'nest/{path} dir={is_dir} git={expected} ({inner[path][1]})')
+
+    # A workspace registered at a folder inside the repository; no
+    # repository-wide pattern matches a scenario folder's own name.
+    entries, _files = scenarios[0]
+    root = entries[0][0].split('/')[0]
+    mismatches += _compare(WorkspaceIgnore(repo / root), entries, outer, f'{root}/')
+
+    # A linked worktree reads the main repository's info/exclude.
+    _git(repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'init')
+    worktree = tmp_path / 'worktree'
+    _git(repo, 'worktree', 'add', '-q', str(worktree))
+    worktree_scenarios = _scenarios(rng, 'w', 10)
+    _build(worktree, worktree_scenarios)
+    worktree_entries = [entry for entries, _files in worktree_scenarios for entry in entries]
+    mismatches += _compare(
+        WorkspaceIgnore(worktree), worktree_entries,
+        _git_verdicts(worktree, [path for path, _is_dir in worktree_entries]),
+    )
     assert not mismatches, '\n'.join(mismatches[:25])
+
+
+def test_a_symlinked_gitignore_is_skipped_like_git(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path / 'home'))
+    monkeypatch.setenv('XDG_CONFIG_HOME', str(tmp_path / 'home' / 'xdg'))
+    repo = tmp_path / 'repo'
+    _init(repo, ignore_case=False)
+    (repo / 'rules').write_text('*.md\n', encoding='utf-8')
+    try:
+        (repo / '.gitignore').symlink_to(repo / 'rules')
+    except OSError as exc:
+        pytest.skip(f'symbolic links unavailable: {exc}')
+    (repo / 'notes.md').write_text('# Notes', encoding='utf-8')
+    assert _git_verdicts(repo, ['notes.md'])['notes.md'][0] is False
+    assert WorkspaceIgnore(repo).is_ignored('notes.md') is False

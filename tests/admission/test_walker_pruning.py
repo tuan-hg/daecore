@@ -17,7 +17,7 @@ from daecore.admission.discovery import (
     consider_discovery_file,
     discover_candidates_with_report,
 )
-from daecore.ignore_policy import IgnoreRules, compile_pattern_layers
+from daecore.ignore_policy import WorkspaceIgnore
 
 # Bring the root tests folder back, exclude its contents again, then bring
 # back the one folder wanted inside it.
@@ -54,7 +54,7 @@ def test_intrinsic_set_is_vcs_and_daecore_state_only() -> None:
 
 def test_reincluded_folder_comes_back_while_its_siblings_stay_pruned(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    rules = compile_pattern_layers(DEFAULT_NOISE_IGNORE_PATTERNS, _KEEP_FIXTURES)
+    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, *_KEEP_FIXTURES))
     candidates, excluded, report = discover_candidates_with_report(
         root, ignore_rules=rules
     )
@@ -71,9 +71,7 @@ def test_reincluded_folder_comes_back_while_its_siblings_stay_pruned(tmp_path: P
 
 def test_nothing_inside_an_excluded_folder_comes_back(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    rules = compile_pattern_layers(
-        DEFAULT_NOISE_IGNORE_PATTERNS, ['!tests/knowledge-fixtures/']
-    )
+    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, '!tests/knowledge-fixtures/'))
     candidates, excluded, _report = discover_candidates_with_report(
         root, ignore_rules=rules
     )
@@ -83,7 +81,7 @@ def test_nothing_inside_an_excluded_folder_comes_back(tmp_path: Path) -> None:
 
 def test_intrinsic_dirs_resist_negation(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    rules = compile_pattern_layers(['!.git/', '!.daecore/'])
+    rules = WorkspaceIgnore(root, ['!.git/', '!.daecore/'])
     candidates, _excluded, _report = discover_candidates_with_report(
         root, ignore_rules=rules
     )
@@ -95,7 +93,7 @@ def test_intrinsic_dirs_resist_negation(tmp_path: Path) -> None:
 def test_empty_rules_walk_everything_but_intrinsic(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     candidates, _excluded, _report = discover_candidates_with_report(
-        root, ignore_rules=IgnoreRules()
+        root, ignore_rules=WorkspaceIgnore(root)
     )
     rels = _rel_paths(candidates)
     # Noise exclusion is configuration now, not code: no rules, no pruning.
@@ -115,7 +113,7 @@ def test_fallback_rules_preserve_noise_defaults(tmp_path: Path) -> None:
 
 def test_single_file_path_agrees_with_the_walk(tmp_path: Path) -> None:
     root = _repo(tmp_path)
-    rules = compile_pattern_layers(DEFAULT_NOISE_IGNORE_PATTERNS, _KEEP_FIXTURES)
+    rules = WorkspaceIgnore(root, (*DEFAULT_NOISE_IGNORE_PATTERNS, *_KEEP_FIXTURES))
     walked = _rel_paths(
         discover_candidates_with_report(root, ignore_rules=rules)[0]
     )

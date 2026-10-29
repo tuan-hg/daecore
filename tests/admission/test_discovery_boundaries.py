@@ -1,3 +1,4 @@
+"""Discovery boundaries: alias destinations, source globs, archived results, formats."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,6 +18,8 @@ def test_automatic_discovery_checks_the_resolved_alias_destination(tmp_path, ali
     from daecore.admission.discovery import consider_discovery_file
 
     root = tmp_path / 'workspace'
+    _write(root / '.git/HEAD', 'ref: refs/heads/main\n')
+    _write(root / '.gitignore', 'eval/private/\n')
     secret = root / 'eval/private/secret.md'
     _write(secret, '# Private evaluation material\n\nMust stay outside automatic discovery.')
     _write(root / 'eval/private/sibling.md', '# A sibling that was never admitted.')
@@ -39,9 +42,9 @@ def test_automatic_discovery_checks_the_resolved_alias_destination(tmp_path, ali
     assert report.complete
     assert candidates and {item.rel_path for item in candidates} == {'docs/public.md'}
     assert all('private' not in item.rel_path for item in candidates)
-    assert any('protected evaluation subtree' in item.reason for item in excluded)
+    assert any('ignore policy' in item.reason for item in excluded)
     candidate, exclusion = consider_discovery_file(root, alias)
-    assert candidate is None and 'protected evaluation subtree' in exclusion.reason
+    assert candidate is None and 'ignore policy' in exclusion.reason
 
 
 def test_discovered_source_glob_cannot_admit_an_unreviewed_sibling(tmp_path, monkeypatch):
@@ -76,24 +79,6 @@ def test_discovered_source_glob_cannot_admit_an_unreviewed_sibling(tmp_path, mon
     declared = replace(config, sources=tuple(replace(source, origin='declared', origin_subtype=None)
                                              for source in config.sources), admission_report=None)
     assert set(collect_source_files(declared)) == {approved, tmp_path / 'docs/unreviewed.md'}
-
-
-@pytest.mark.parametrize("root_name", ["eval", "evals", "evaluation", "benchmarks"])
-def test_evaluation_root_aliases_apply_the_same_privacy_policy(tmp_path, root_name):
-    root = tmp_path / root_name
-    _write(root / "private" / "labels.md", "private labeling material")
-    _write(root / "results" / "closeout-report.md", "# Result\n\nThe candidate was rejected.")
-
-    candidates, excluded, report = discover_candidates_with_report(root)
-
-    assert report.complete
-    assert [candidate.rel_path for candidate in candidates] == [
-        "results/closeout-report.md"
-    ]
-    assert any(
-        item.rel_path == "private" and "protected evaluation subtree" in item.reason
-        for item in excluded
-    )
 
 
 def test_rejected_and_archived_narrative_results_remain_recallable(tmp_path):

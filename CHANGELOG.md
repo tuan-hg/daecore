@@ -6,6 +6,19 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: discovery follows each repository's ignore files
+  (2026-10-29).** Automatic discovery now skips what the workspace's git
+  repository ignores, through its `.gitignore` files, `.git/info/exclude` and
+  your global git excludes file, before applying the `daecore.toml` patterns,
+  which can bring a path back with `!`, such as `"!.agents/"`. Matching follows
+  the repository's `core.ignoreCase` setting, a nested repository applies its
+  own rules, and Daecore reads these files itself without running git. The
+  built-in list of evaluation folder names that discovery skipped, such as
+  `private`, `corpus` and `datasets`, is removed: an evaluation folder is
+  discovered like any other unless an ignore rule excludes it. At the next
+  sync, documents in folders a repository ignores leave the index unless a
+  pattern brings them back.
+
 - **Changed: ignore patterns match exactly like `.gitignore` lines
   (2026-10-29).** The `[ignore]` and workspace `ignore` patterns in
   `daecore.toml` now follow git's rules. A pattern with a `/` at its start or

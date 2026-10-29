@@ -29,7 +29,7 @@ from daecore.filesystem_walk import (
     usable_path,
     walk_files,
 )
-from daecore.ignore_policy import IgnoreRules, compiled_patterns_cached
+from daecore.ignore_policy import WorkspaceIgnore
 from daecore.input_budget import CaptureBudget, DocumentLimitExceeded, OverLimitInput
 from daecore.source_capture import capture_source
 
@@ -48,127 +48,20 @@ DEFAULT_NOISE_IGNORE_PATTERNS: tuple[str, ...] = (
 )
 
 
-def _fallback_ignore_rules() -> IgnoreRules:
-    """Composed rules when no resolved policy was passed in.
+def _fallback_ignore_rules(root: Path) -> WorkspaceIgnore:
+    """Rules for a caller that passed no resolved policy.
 
-    Workspace resolution passes the composed authority policy explicitly;
-    a direct caller (an intake probe, a test) gets the packaged noise
-    defaults. Repository-local ignore files are inert — the configuration
-    authority is the only policy source.
+    Workspace resolution passes the composed authority policy explicitly; a
+    direct caller (an intake probe, a test) gets the repository's own ignore
+    files with the packaged noise defaults on top.
     """
-    return compiled_patterns_cached(DEFAULT_NOISE_IGNORE_PATTERNS)
+    return WorkspaceIgnore(root, DEFAULT_NOISE_IGNORE_PATTERNS)
 
 # CHANGELOG files larger than this are treated as rotation artifacts —
 # their size hurts retrieval (tons of low-signal "bumped X to Y" lines)
 # and they're rarely the docs an agent recalls. An operator can declare one
 # explicitly in the workspace's authority stanza.
 LARGE_CHANGELOG_BYTES: int = 100_000
-
-# Evaluation directories mix durable findings with raw corpora, labels, model
-# artifacts, and copied workspaces. Discovery reads the same formats there as
-# anywhere else and prunes the protected subdirectories named below.
-EVALUATION_ROOT_NAMES: frozenset[str] = frozenset({
-    'eval',
-    'evals',
-    'evaluation',
-    'evaluations',
-    'benchmark',
-    'benchmarks',
-})
-
-# Names are normalized by case-folding and treating underscores like hyphens.
-# These are provenance classes, not project-specific result directory names.
-_EVALUATION_PROTECTED_DIRS: frozenset[str] = frozenset({
-    # Private or sensitive evidence.
-    'private',
-    'sensitive',
-    'secrets',
-    # Raw evaluation inputs and labeling/training material.
-    'raw',
-    'corpus',
-    'corpora',
-    'dataset',
-    'datasets',
-    'batches',
-    'pools',
-    'qrels',
-    'labels',
-    'training',
-    'training-data',
-    'training-sets',
-    'golden',
-    'golden-set',
-    'golden-sets',
-    'source-bank',
-    'source-banks',
-    'source-allocation',
-    'source-allocations',
-    'sessions',
-    'real-sessions',
-    'captures',
-    'traces',
-    # Embedded environments and generated model state.
-    'sandbox',
-    'quarantine',
-    'repo',
-    'repos',
-    'home',
-    'workspace',
-    'workspaces',
-    'sample-workspace',
-    'sample-workspaces',
-    'model',
-    'models',
-    'checkpoint',
-    'checkpoints',
-})
-
-_EVALUATION_PROTECTED_PREFIXES: tuple[str, ...] = (
-    'private-',
-    'sensitive-',
-    'secret-',
-    'raw-',
-)
-
-
-def _evaluation_path_parts(
-    rel_path: str,
-    *,
-    root_is_evaluation: bool = False,
-) -> tuple[str, ...] | None:
-    """Return normalized parts at and below an evaluation-root segment."""
-
-    parts = tuple(part.casefold() for part in PurePosixPath(rel_path).parts)
-    if root_is_evaluation:
-        return ('eval', *parts)
-    for index, part in enumerate(parts):
-        if part in EVALUATION_ROOT_NAMES:
-            return parts[index:]
-    return None
-
-
-def _evaluation_directory_prune_reason(
-    rel_path: str,
-    *,
-    root_is_evaluation: bool = False,
-) -> str | None:
-    """Explain a protected evaluation subtree, or allow traversal."""
-
-    evaluation_parts = _evaluation_path_parts(
-        rel_path,
-        root_is_evaluation=root_is_evaluation,
-    )
-    if evaluation_parts is None:
-        return None
-    for part in evaluation_parts[1:]:
-        normalized = part.replace('_', '-').lstrip('.-')
-        if (
-            normalized in _EVALUATION_PROTECTED_DIRS
-            or normalized.startswith(_EVALUATION_PROTECTED_PREFIXES)
-        ):
-            return f"protected evaluation subtree {part!r}"
-    return None
-
 
 ExcludeReason = str
 
@@ -565,7 +458,7 @@ def fingerprint_discovery_candidates(
 def capture_discovery_inventory(
     repo_root: Path,
     *,
-    ignore_rules: IgnoreRules | None = None,
+    ignore_rules: WorkspaceIgnore | None = None,
     policy_hash: str | None = None,
 ) -> DiscoveryInventory:
     """Run a fresh walker pass and fingerprint every resulting candidate.
@@ -594,14 +487,13 @@ def consider_discovery_file(
     path: Path,
     *,
     extra_skip_dirs: Iterable[str] = (),
-    ignore_rules: IgnoreRules | None = None,
+    ignore_rules: WorkspaceIgnore | None = None,
 ) -> tuple[Candidate | None, ExcludedPath | None]:
     """Apply the walker's path policy to one live filesystem event.
 
     This is the incremental counterpart to the full discovery walk. It does no
     directory enumeration, but applies the same containment, intrinsic
-    skip-directory, ignore-policy pruning, protected-evaluation, suffix,
-    size, and empty-file rules.
+    skip-directory, ignore-policy pruning, suffix, size, and empty-file rules.
     """
 
     root = resolved_logical_path(repo_root)
@@ -624,20 +516,13 @@ def consider_discovery_file(
                 rel_path=rel_path,
                 reason=f"matched skip-dir {part!r}",
             )
-    rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules()
+    rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules(root)
     excluded_folder = rules.excluded_ancestor(rel_path)
     if excluded_folder is not None:
         return None, ExcludedPath(
             rel_path=rel_path,
             reason=f"ignore policy excludes directory {excluded_folder!r}",
         )
-    root_is_evaluation = root.name.casefold() in EVALUATION_ROOT_NAMES
-    evaluation_reason = _evaluation_directory_prune_reason(
-        PurePosixPath(*parts[:-1]).as_posix(),
-        root_is_evaluation=root_is_evaluation,
-    )
-    if evaluation_reason is not None:
-        return None, ExcludedPath(rel_path=rel_path, reason=evaluation_reason)
     suffix = PurePosixPath(rel_path).suffix.lower()
     if suffix not in CONVENTION_DOCUMENT_SUFFIXES:
         return None, ExcludedPath(
@@ -654,27 +539,21 @@ def discover_candidates_with_report(
     *,
     extra_skip_dirs: Iterable[str] = (),
     limits: TraversalLimits | None = None,
-    ignore_rules: IgnoreRules | None = None,
+    ignore_rules: WorkspaceIgnore | None = None,
 ) -> tuple[list[Candidate], list[ExcludedPath], TraversalReport]:
     """Discover candidates and retain the traversal completeness receipt.
 
-    ``ignore_rules`` is the composed, compiled ignore policy (installation
-    layer plus workspace layer). The walk never enters an ignored directory:
-    as in git, nothing beneath it can be brought back. Intrinsic boundaries
-    prune regardless of policy.
+    ``ignore_rules`` holds the workspace's ignore rules: its repository's
+    ignore files, then the composed `daecore.toml` patterns. The walk never
+    enters an ignored directory: as in git, nothing beneath it can be brought
+    back. Intrinsic boundaries prune regardless of policy.
     """
 
     repo_root = resolved_logical_path(repo_root)
     extra_skip_dirs = tuple(extra_skip_dirs)
-    root_is_evaluation = repo_root.name.casefold() in EVALUATION_ROOT_NAMES
-    rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules()
+    rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules(repo_root)
 
     def _prune_reason(rel_path: str) -> str | None:
-        reason = _evaluation_directory_prune_reason(
-            rel_path, root_is_evaluation=root_is_evaluation,
-        )
-        if reason is not None:
-            return reason
         if rules.excludes(rel_path, is_dir=True):
             return 'ignore policy excludes this directory'
         return None

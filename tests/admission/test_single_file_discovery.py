@@ -16,6 +16,8 @@ def test_single_file_policy_matches_supported_and_skipped_paths(tmp_path):
     document = tmp_path / "docs" / "guide.md"
     private = tmp_path / "eval" / "private" / "labels.md"
     dependency = tmp_path / "node_modules" / "pkg" / "readme.md"
+    _write(tmp_path / ".git" / "HEAD", "ref: refs/heads/main\n")
+    _write(tmp_path / ".gitignore", "eval/private/\n")
     _write(document)
     _write(private)
     _write(dependency)
@@ -26,14 +28,14 @@ def test_single_file_policy_matches_supported_and_skipped_paths(tmp_path):
 
     candidate, exclusion = consider_discovery_file(tmp_path, private)
     assert candidate is None
-    assert "protected evaluation subtree" in exclusion.reason
+    assert "ignore policy excludes directory 'eval/private'" in exclusion.reason
 
     candidate, exclusion = consider_discovery_file(tmp_path, dependency)
     assert candidate is None
     assert "ignore policy" in exclusion.reason
 
 
-def test_single_file_discovery_uses_the_same_formats_at_an_evaluation_root(tmp_path):
+def test_single_file_discovery_takes_the_same_formats_in_every_folder(tmp_path):
     root = tmp_path / "benchmarks"
     report = root / "results" / "finding.md"
     log = root / "results" / "finding.log"

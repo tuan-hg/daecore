@@ -316,6 +316,7 @@ class WorkspaceIntakeDisabled(ValueError):
 def resolve_intake(path=None, *, reattach=None, preview=False):
     """One resolver for preview and apply; captured source bytes live through approval."""
     from daecore.config import authority_config_path, load_authority, load_config
+    from daecore.ignore_policy import WorkspaceIgnore
     from daecore.retrieval import workspace_resolution
     from daecore.retrieval.build.discovery import collect_source_files
     from daecore.workspace.filesystem import root_identity
@@ -394,8 +395,9 @@ def resolve_intake(path=None, *, reattach=None, preview=False):
         if registered:
             cfg = workspace_resolution.resolve_workspace_config(registered, **kwargs)
         else:
-            cfg = workspace_resolution.autodetect_workspace_config(root, **kwargs, ignore_rules=policy.ignore_rules,
-                                                                  policy_hash=policy.policy_hash)
+            cfg = workspace_resolution.autodetect_workspace_config(
+                root, **kwargs, ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns),
+                policy_hash=policy.policy_hash)
         if cfg is None:
             raise ValueError('workspace source resolution returned no configuration')
         if cfg.discovery_content_snapshot_store is not None:

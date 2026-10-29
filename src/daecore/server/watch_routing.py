@@ -2,19 +2,26 @@
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 from daecore import exception_text, file_probe
 from daecore.config import Config
 from daecore.filesystem_walk import logical_relative_path
-from daecore.ignore_policy import IgnoreRules, compiled_patterns_cached
+from daecore.ignore_policy import WorkspaceIgnore
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events
 
 # The pending refresh or restart last recorded as staged. Coverage retries ask
 # again every few seconds while it waits, so each pending state is recorded once.
 _STAGED_ACTION: str | None = None
+
+# Ignore rules per workspace root and pattern tuple, kept until an ignore file
+# of that workspace changes.
+_IGNORE_RULES_LIMIT = 64
+_ignore_rules_lock = threading.Lock()
+_ignore_rules: dict[tuple[str, tuple[str, ...]], WorkspaceIgnore] = {}
 
 
 def _pause_retains_corpus_work(pause) -> bool:
@@ -115,13 +122,46 @@ def _stored_corpus_route(config: Config, rel_path: str) -> str | None:
     return None
 
 
-def _config_ignore_rules(config: Config) -> IgnoreRules:
-    """The served config's composed ignore policy, compiled and memoized.
+def _config_ignore_rules(config: Config) -> WorkspaceIgnore:
+    """The served config's ignore rules: repository ignore files, then its patterns.
 
-    Repository-local policy files are inert; the only ignore policy is the
-    authority-composed pattern tuple carried on the resolved config.
+    Every filesystem event is routed through these rules, so one instance per
+    workspace root keeps the ignore files it has read until
+    `forget_ignore_rules` drops it after one of them changes.
     """
-    return compiled_patterns_cached(tuple(getattr(config, 'ignore_patterns', ())))
+    patterns = tuple(getattr(config, 'ignore_patterns', ()))
+    key = (_root_key(config.repo_root), patterns)
+    with _ignore_rules_lock:
+        rules = _ignore_rules.get(key)
+        if rules is None:
+            if len(_ignore_rules) >= _IGNORE_RULES_LIMIT:
+                _ignore_rules.clear()
+            rules = _ignore_rules[key] = WorkspaceIgnore(Path(config.repo_root), patterns)
+    return rules
+
+
+def forget_ignore_rules(root: Path) -> None:
+    """Drop the cached rules of the workspace at ``root``; the next event reads them again."""
+    key = _root_key(root)
+    with _ignore_rules_lock:
+        for cached in [cached for cached in _ignore_rules if cached[0] == key]:
+            del _ignore_rules[cached]
+
+
+def is_ignore_file_event(path: Path) -> bool:
+    """Whether ``path`` is a `.gitignore` or a repository's `.git/info/exclude`."""
+    if os.path.normcase(path.name) == '.gitignore':
+        return True
+    parent = path.parent
+    return (
+        os.path.normcase(path.name) == 'exclude'
+        and os.path.normcase(parent.name) == 'info'
+        and os.path.normcase(parent.parent.name) == '.git'
+    )
+
+
+def _root_key(root) -> str:
+    return os.path.normcase(os.path.abspath(os.fspath(root)))
 
 
 def corpus_event_route(config: Config, abs_path: Path) -> str | None:

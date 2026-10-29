@@ -22,6 +22,7 @@ from daecore import file_probe
 from daecore.config import Config, SourceConfig
 from daecore.document_extraction import DocumentExtractionError
 from daecore.filesystem_walk import resolved_logical_path
+from daecore.ignore_policy import WorkspaceIgnore
 from daecore.input_budget import InputBudgetExceeded
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.build import discovery
@@ -731,7 +732,6 @@ def _merge_discovery_lane(
     if skip_discovery_lane:
         return cfg
 
-    import daecore.ignore_policy as _ignore_policy
     from daecore.admission.prototypes import UnqualifiedAdmissionEmbedder
     from daecore.retrieval.build import discovery as discovery_module
 
@@ -745,8 +745,8 @@ def _merge_discovery_lane(
             persistent_admission_cache=persistent_admission_cache,
             reuse_admission_decisions=reuse_admission_decisions,
             embed_lease=embed_lease,
-            ignore_rules=_ignore_policy.compiled_patterns_cached(
-                tuple(cfg.ignore_patterns)
+            ignore_rules=WorkspaceIgnore(
+                Path(cfg.repo_root), tuple(cfg.ignore_patterns),
             ),
             policy_hash=cfg.policy_hash,
         )
@@ -938,7 +938,7 @@ def resolve_workspace_config(
             persistent_admission_cache=persistent_admission_cache,
             reuse_admission_decisions=reuse_admission_decisions,
             embed_lease=embed_lease,
-            ignore_rules=policy.ignore_rules,
+            ignore_rules=WorkspaceIgnore(root, policy.ignore_patterns),
             policy_hash=policy.policy_hash,
             base_config=installation,
         )

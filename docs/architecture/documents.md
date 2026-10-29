@@ -56,8 +56,9 @@ or scripts are executed.
 
 A declared source is an explicit selection with its own path pattern, parser
 options and exclusions. Discovery considers the eligible remainder through the
-admission rules. Installation and workspace ignore patterns govern discovery;
-they are not a replacement for a declared source's `exclude_globs`. Declaring a
+admission rules. The repository's own ignore files, then the installation and
+workspace ignore patterns, govern discovery; they are not a replacement for a
+declared source's `exclude_globs`. Declaring a
 source also does not override intrinsic filesystem safety boundaries. These
 differences are why moving a rule between source exclusions and ignore settings
 can change what is read.

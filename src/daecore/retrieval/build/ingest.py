@@ -222,7 +222,7 @@ def reconcile_discovered_admission(
     if drifted:
         raise discovery.DiscoveryPolicyDriftError(drifted)
     try:
-        from daecore.ignore_policy import compiled_patterns_cached
+        from daecore.ignore_policy import WorkspaceIgnore
 
         # Re-admission must run under the SAME carried corpus policy the
         # build pinned; the fallback rules would stamp a different inventory
@@ -233,8 +233,8 @@ def reconcile_discovered_admission(
             embed_fn=_embed_fn,
             embedder_fingerprint=embedder_fingerprint,
             bands=bands,
-            ignore_rules=compiled_patterns_cached(
-                tuple(getattr(config, 'ignore_patterns', ()))
+            ignore_rules=WorkspaceIgnore(
+                Path(config.repo_root), tuple(getattr(config, 'ignore_patterns', ())),
             ),
             policy_hash=getattr(config, 'policy_hash', None),
         )

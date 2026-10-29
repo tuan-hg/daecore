@@ -36,9 +36,9 @@ Design invariants:
   - OPERATOR-REVIEWABLE: every verdict carries a reason + the stage that
     decided it (see `AdmissionReport`).
 
-Knowledge-shaped fixtures under test and protected evaluation subtrees are
-excluded by walker provenance rules before Stage 1. Human-readable evaluation
-findings remain eligible because a directory name is not evidence of junk.
+Folders that the repository's ignore files or the operator's patterns
+exclude, such as test fixtures under the shipped defaults, are pruned by the
+walker before Stage 1. A directory name alone is not evidence of junk.
 
 The three-band decision thresholds (`AdmissionBands`, in `prototypes`) are
 qualified per embedder and held constant unless governed evidence justifies a
@@ -209,7 +209,7 @@ class AdmissionReport:
 
 # Keep ignore-policy ownership separate so the config-load hot path can read a
 # small file without importing this cascade, the prototype scorer, or numpy.
-from daecore.ignore_policy import IgnoreRules  # noqa: E402
+from daecore.ignore_policy import WorkspaceIgnore  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Stage-1: pure-Python path / extension / data-dump sniff
@@ -583,13 +583,13 @@ def _is_data_dump(sample: str) -> tuple[bool, str]:
 
 def stage1_classify(
     candidate: Candidate,
-    ignore_rules: IgnoreRules | None = None,
+    ignore_rules: WorkspaceIgnore | None = None,
 ) -> FileVerdict:
     """Stage-1 verdict for one walker candidate (no model).
 
-    The walker already applied directory/extension exclusions, including test
-    fixtures and protected evaluation inputs, so every candidate reaching here
-    is an eligible file outside the excluded paths. Stage 1 adds, in order:
+    The walker already applied folder and extension exclusions, including the
+    repository's ignore files, so every candidate reaching here is an eligible
+    file outside the excluded folders. Stage 1 adds, in order:
     the operator's composed ignore policy and the data-dump sniff. A folder
     name is not sufficient evidence to bypass the content gates.
     """
@@ -987,7 +987,7 @@ def classify_workspace(
     reuse_decisions: bool = True,
     decision_cache: AdmissionDecisionCache | None = None,
     capture_content_snapshot: bool = False,
-    ignore_rules: IgnoreRules | None = None,
+    ignore_rules: WorkspaceIgnore | None = None,
     policy_hash: str | None = None,
     bands: AdmissionBands,
     _single_path: Path | None = None,
@@ -1023,7 +1023,7 @@ def classify_workspace(
     if ignore_rules is None:
         from daecore.admission.discovery import _fallback_ignore_rules
 
-        ignore_rules = _fallback_ignore_rules()
+        ignore_rules = _fallback_ignore_rules(root)
     if _single_path is None:
         candidates, walker_excluded, traversal = discover_candidates_with_report(
             root, extra_skip_dirs=extra_skip_dirs, ignore_rules=ignore_rules,
@@ -1281,7 +1281,7 @@ def classify_discovery_file(
     student_model: StudentModel | None = None,
     reuse_decisions: bool = True,
     decision_cache: AdmissionDecisionCache | None = None,
-    ignore_rules: IgnoreRules | None = None,
+    ignore_rules: WorkspaceIgnore | None = None,
     policy_hash: str | None = None,
     bands: AdmissionBands,
 ) -> AdmissionReport:

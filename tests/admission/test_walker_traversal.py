@@ -89,24 +89,22 @@ def test_directory_alias_outside_workspace_is_reported_logically(tmp_path):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows filesystems ignore case")
-def test_noise_exclusion_is_case_sensitive_ignore_policy(tmp_path):
-    # Noise directories are excluded by ignore PATTERNS now, and ignore
-    # evaluation is deliberately case-sensitive on every platform
-    # (`fnmatchcase` — gitignore semantics, one rule engine for the whole
-    # policy). Tooling creates these directories lowercase; a hand-renamed
-    # uppercase variant is discoverable and needs its own pattern.
-    lowercase = tmp_path / "node_modules" / "package"
-    lowercase.mkdir(parents=True)
-    (lowercase / "README.md").write_text("# Third-party package", encoding="utf-8")
-    uppercase = tmp_path / "NODE_MODULES_COPY" / "package"
+def test_noise_exclusion_outside_a_repository_ignores_case_on_windows(tmp_path):
+    # Outside a repository, ignore patterns follow git's default for the
+    # platform: case-insensitive on Windows. A pattern still matches whole
+    # names, so a longer name stays discoverable.
+    uppercase = tmp_path / "NODE_MODULES" / "package"
     uppercase.mkdir(parents=True)
-    (uppercase / "README.md").write_text("# Renamed copy", encoding="utf-8")
+    (uppercase / "README.md").write_text("# Third-party package", encoding="utf-8")
+    copy = tmp_path / "NODE_MODULES_COPY" / "package"
+    copy.mkdir(parents=True)
+    (copy / "README.md").write_text("# Renamed copy", encoding="utf-8")
     (tmp_path / "knowledge.md").write_text("# Workspace knowledge", encoding="utf-8")
 
     candidates, excluded, _report = discover_candidates_with_report(tmp_path)
 
     rels = {candidate.rel_path for candidate in candidates}
     assert "knowledge.md" in rels
-    assert not any(rel.startswith("node_modules/") for rel in rels)
+    assert not any(rel.startswith("NODE_MODULES/") for rel in rels)
     assert "NODE_MODULES_COPY/package/README.md" in rels
-    assert any(item.rel_path == "node_modules" for item in excluded)
+    assert any(item.rel_path == "NODE_MODULES" for item in excluded)

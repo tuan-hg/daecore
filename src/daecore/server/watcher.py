@@ -739,9 +739,21 @@ class WatcherService:
             return False
 
 
+    def _ignore_file_changed(self, path: Path) -> None:
+        """Read a workspace's ignore files again after one of them changed."""
+        try:
+            match_cfg = self._config_for_event_path(path)
+        except Exception:  # noqa: BLE001 - an unmatched path changes no workspace's rules
+            return
+        if match_cfg is not None:
+            watch_routing.forget_ignore_rules(Path(match_cfg.repo_root))
+
     def _accept_corpus_event(self, path: str) -> bool:
         config = self._serving.config()
         candidate = Path(path)
+        if watch_routing.is_ignore_file_event(candidate):
+            self._ignore_file_changed(candidate)
+            return False
         if self._is_native_memory_event_path(config, candidate):
             return False
         if not watch_routing.is_corpus_event_candidate(candidate):
@@ -760,6 +772,9 @@ class WatcherService:
     def _accept_corpus_deletion(self, path: str) -> bool:
         config = self._serving.config()
         candidate = Path(path)
+        if watch_routing.is_ignore_file_event(candidate):
+            self._ignore_file_changed(candidate)
+            return False
         if self._is_native_memory_event_path(config, candidate):
             return False
         if not watch_routing.is_corpus_event_candidate(candidate):

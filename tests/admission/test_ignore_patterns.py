@@ -1,24 +1,36 @@
-"""Ignore patterns layer in order and match like `.gitignore` lines.
+"""Ignore patterns match like `.gitignore` lines, and workspaces follow repository rules.
 
-`daecore.toml` layers apply in order (installation ``[ignore]`` first, then the
-workspace stanza) and the last matching pattern wins. The git parity test
-proves agreement with git on generated trees; these cases pin the rules the
-configuring guide promises, as readable examples.
+The git parity test proves agreement with git on generated trees; these cases
+pin the rules the configuring guide promises, as readable examples, and the
+workspace boundaries that git itself has no opinion on.
 """
 from __future__ import annotations
 
 import re
+import sys
+from pathlib import Path
 
-from daecore.ignore_policy import IgnoreRules, PatternList, compile_pattern_layers
+from daecore.ignore_policy import IgnoreRules, PatternList, WorkspaceIgnore
 
 
 def _rules(*patterns: str) -> IgnoreRules:
-    return compile_pattern_layers(patterns)
+    return IgnoreRules((PatternList('\n'.join(patterns)),))
 
 
-def test_a_later_layer_wins() -> None:
-    assert compile_pattern_layers(['*.log'], ['!keep.log']).is_ignored('keep.log') is False
-    assert compile_pattern_layers(['!keep.log'], ['*.log']).is_ignored('keep.log') is True
+def _repository(path: Path, *, ignore_case: bool | None = None, gitignore: str | None = None) -> Path:
+    (path / '.git').mkdir(parents=True)
+    (path / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
+    if ignore_case is not None:
+        flag = 'true' if ignore_case else 'false'
+        (path / '.git' / 'config').write_text(f'[core]\n\tignorecase = {flag}\n', encoding='utf-8')
+    if gitignore is not None:
+        (path / '.gitignore').write_text(gitignore, encoding='utf-8')
+    return path
+
+
+def test_the_last_matching_line_wins() -> None:
+    assert _rules('*.log', '!keep.log').is_ignored('keep.log') is False
+    assert _rules('!keep.log', '*.log').is_ignored('keep.log') is True
 
 
 def test_a_slash_at_the_start_or_in_the_middle_anchors_to_the_root() -> None:
@@ -84,9 +96,56 @@ def test_literal_patterns_compile_no_regular_expression(monkeypatch) -> None:
         raise AssertionError('a literal pattern compiled a regular expression')
 
     monkeypatch.setattr(re, 'compile', refuse)
-    rules = IgnoreRules((PatternList('node_modules/\n/MagicMock/\ndocs/private\n*.log\n'),))
+    rules = _rules('node_modules/', '/MagicMock/', 'docs/private', '*.log')
     assert rules.is_ignored('src/node_modules/pkg/index.js') is True
     assert rules.is_ignored('MagicMock/call.md') is True
     assert rules.is_ignored('docs/private/a.md') is True
     assert rules.is_ignored('notes/run.log') is True
     assert rules.is_ignored('src/MagicMock/call.md') is False
+
+
+def test_case_follows_the_repository_setting(tmp_path) -> None:
+    folded = _repository(tmp_path / 'folded', ignore_case=True)
+    exact = _repository(tmp_path / 'exact', ignore_case=False)
+    assert WorkspaceIgnore(folded, ['*.log']).is_ignored('app.LOG') is True
+    assert WorkspaceIgnore(exact, ['*.log']).is_ignored('app.LOG') is False
+
+
+def test_outside_a_repository_case_follows_the_platform(tmp_path) -> None:
+    folds = sys.platform in ('win32', 'darwin')
+    assert WorkspaceIgnore(tmp_path, ['*.log']).is_ignored('app.LOG') is folds
+
+
+def test_daecore_patterns_override_repository_rules_but_not_reach_inside(tmp_path) -> None:
+    repository = _repository(tmp_path / 'repo', gitignore='eval/private/\nnotes/\n')
+    rules = WorkspaceIgnore(repository, ['!eval/private/', '!notes/drafts/'])
+    assert rules.is_ignored('eval/private/report.md') is False
+    # The repository still excludes notes/, so its drafts folder stays out.
+    assert rules.is_ignored('notes/drafts/idea.md') is True
+    assert WorkspaceIgnore(repository).is_ignored('eval/private/report.md') is True
+
+
+def test_a_workspace_its_repository_ignores_uses_only_its_patterns(tmp_path) -> None:
+    repository = _repository(tmp_path / 'repo', gitignore='private/\n*.tmp\n')
+    (repository / 'private').mkdir()
+    rules = WorkspaceIgnore(repository / 'private', ['*.log'])
+    assert rules.is_ignored('notes.md') is False
+    assert rules.is_ignored('scratch.tmp') is False
+    assert rules.is_ignored('run.log') is True
+    # A folder the repository does not ignore keeps the repository's rules.
+    (repository / 'docs').mkdir()
+    assert WorkspaceIgnore(repository / 'docs').is_ignored('scratch.tmp') is True
+
+
+def test_a_nested_repository_applies_its_own_rules(tmp_path) -> None:
+    outer = _repository(tmp_path / 'outer', gitignore='docs/\n/vendor/\n')
+    _repository(outer / 'lib', gitignore='build/\n')
+    _repository(outer / 'vendor')
+    rules = WorkspaceIgnore(outer)
+    assert rules.is_ignored('docs/guide.md') is True
+    # The outer repository's rules stop at the nested repository's folder.
+    assert rules.is_ignored('lib/docs/guide.md') is False
+    assert rules.is_ignored('lib/build/out.md') is True
+    # Whether the nested folder is entered at all is the outer repository's call.
+    assert rules.is_ignored('vendor/README.md') is True
+    assert WorkspaceIgnore(outer, ['!/vendor/']).is_ignored('vendor/README.md') is False

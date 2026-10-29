@@ -26,11 +26,13 @@
 
 schema_version = 2
 
-# Applies to automatic discovery in every workspace. Each pattern works like a
-# .gitignore line and the last matching pattern wins, so a workspace stanza can
-# bring a path back with `!`. Nothing inside an excluded folder comes back
-# until the folder itself does. VCS metadata and Daecore's own state are
-# intrinsic boundaries and need no entries here.
+# Applies to automatic discovery in every workspace, on top of each
+# repository's own .gitignore files, .git/info/exclude and your global git
+# excludes file. Each pattern works like a .gitignore line and the last
+# matching pattern wins, so a `!` pattern here or in a workspace stanza brings
+# back a path the repository ignores, such as "!.agents/". Nothing inside an
+# excluded folder comes back until the folder itself does. VCS metadata and
+# Daecore's own state are intrinsic boundaries and need no entries here.
 [ignore]
 patterns = [
     # Vendored dependency payloads.

@@ -30,7 +30,6 @@ from pathlib import Path
 from daecore.config.schema import ArchiveConfig, ConfigError, SourceConfig
 from daecore.config.settings import Setting, settings_table_schema
 from daecore.config.source_parsing import PARSER_OPTION_KEYS, SOURCE_KEYS, parse_sources
-from daecore.ignore_policy import IgnoreRules, compile_pattern_layers
 
 AUTHORITY_SCHEMA_VERSION = 2
 GLOBAL_CONFIG_FILENAME = 'daecore.toml'
@@ -470,7 +469,6 @@ class WorkspacePolicy:
     workspace_id: str
     sources: tuple[SourceConfig, ...]
     ignore_patterns: tuple[str, ...]
-    ignore_rules: IgnoreRules
     cascade: bool
     cascade_explicit: bool
     policy_hash: str
@@ -529,7 +527,6 @@ def resolve_workspace_policy(
     composed_patterns = global_patterns + tuple(
         stanza.ignore_patterns
     )
-    rules = compile_pattern_layers(global_patterns, stanza.ignore_patterns)
 
     payload = {
         'schema': POLICY_HASH_SCHEMA,
@@ -549,7 +546,6 @@ def resolve_workspace_policy(
         workspace_id=workspace_id,
         sources=stanza.sources,
         ignore_patterns=composed_patterns,
-        ignore_rules=rules,
         cascade=stanza.cascade,
         cascade_explicit=stanza.cascade_explicit,
         policy_hash=digest,

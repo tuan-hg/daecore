@@ -55,6 +55,34 @@ def test_new_supported_file_uses_discovery_in_hybrid_workspace(
     assert watch_routing.corpus_event_route(config, document) == "discovered"
 
 
+def test_a_gitignore_edit_routes_new_events_once_the_watcher_rereads_the_rules(
+    tmp_path, monkeypatch,
+):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    gitignore = tmp_path / ".gitignore"
+    gitignore.write_text("drafts/\n", encoding="utf-8")
+    document = tmp_path / "drafts" / "idea.md"
+    document.parent.mkdir()
+    document.write_text("# Idea\n\nA draft worth keeping.\n", encoding="utf-8")
+    config = SimpleNamespace(
+        repo_root=tmp_path, sources=(), admission_report=_report(), ignore_patterns=(),
+    )
+    monkeypatch.setattr(
+        "daecore.retrieval.delta.matching_source",
+        lambda _config, _path: None,
+    )
+    assert watch_routing.corpus_event_route(config, document) is None
+
+    gitignore.write_text("", encoding="utf-8")
+    assert watch_routing.is_ignore_file_event(gitignore)
+    assert watch_routing.is_ignore_file_event(tmp_path / ".git" / "info" / "exclude")
+    assert not watch_routing.is_ignore_file_event(document)
+    watch_routing.forget_ignore_rules(tmp_path)
+
+    assert watch_routing.corpus_event_route(config, document) == "discovered"
+
+
 def test_declared_match_precedes_ignore_policy_live_route(tmp_path, monkeypatch):
     # Source-wins: a declared source is an authoritative allowlist, so a
     # live event on a declared file routes "declared" even when the carried

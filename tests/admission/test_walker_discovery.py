@@ -2,7 +2,7 @@
 
 The walker is the model-free filesystem substrate the corpus-admission cascade
 consumes (`daecore.admission`). These tests pin its contract directly -- skip
-dirs, protected evaluation inputs, oversize-CHANGELOG / empty-file guards,
+dirs, repository ignore files, oversize-CHANGELOG / empty-file guards,
 root-level files, and the supported prose/data extension allow-list. The legacy
 parser-shape inference / naming / emitter tests were removed with that deleted
 code; this file preserves the still-live walker contract.
@@ -61,9 +61,11 @@ def test_skips_dot_git(tmp_path):
     assert ".git" in INTRINSIC_SKIP_DIRS
 
 
-def test_discovers_evaluation_reports_but_prunes_inputs_and_copies(tmp_path):
-    # Findings in document formats are knowledge. Plain text, logs, raw records,
-    # private inputs, and workspace copies remain outside automatic admission.
+def test_evaluation_folders_are_discovered_like_any_other_folder(tmp_path):
+    # A folder name carries no meaning: documents under evaluation folders are
+    # found unless an ignore file or pattern excludes them. Plain text, logs and
+    # raw records stay outside automatic discovery by format, and test fixtures
+    # by the shipped defaults.
     _seed(tmp_path, {
         "docs/real.md": "# real",
         "docs/private/guide.md": "# private deployment guide",
@@ -73,17 +75,14 @@ def test_discovers_evaluation_reports_but_prunes_inputs_and_copies(tmp_path):
         "eval/results/run/notes.mdx": "# Notes\n\nMeasured result.",
         "eval/results/run/timing.log": "benchmark completed in 2.4 seconds",
         "eval/research/notes.txt": "candidate mechanism and observations",
-        "case/EVAL/results/report.md": "# case-insensitive evaluation path",
         "eval/results/run/raw.jsonl": '{"private": "record"}\n',
         "eval/_Private_Runs/labels.md": "# private labels",
         "eval/corpus/source.md": "# copied source",
-        "eval/results/run/batches/judgment.md": "# labeling batch",
-        "eval/results/run/sample_workspaces/repo/docs/copy.md": "# copied repo",
         "eval/fixtures/lessons.md": "# fake lessons",
         "tests/data/decisions.md": "# fake decisions",
         "test/notes.md": "# fake notes",
     })
-    cands, excluded, traversal = discover_candidates_with_report(tmp_path)
+    cands, _excluded, traversal = discover_candidates_with_report(tmp_path)
     paths = {c.rel_path for c in cands}
     assert {
         "docs/real.md",
@@ -91,32 +90,37 @@ def test_discovers_evaluation_reports_but_prunes_inputs_and_copies(tmp_path):
         "eval/results/run/report.md",
         "eval/results/run/analysis.rst",
         "eval/results/run/notes.mdx",
-        "case/EVAL/results/report.md",
+        "eval/_Private_Runs/labels.md",
+        "eval/corpus/source.md",
     } <= paths
     assert {
         "eval/results/run/raw.jsonl",
         "eval/results/run/timing.log",
         "eval/research/notes.txt",
         "logs/runtime.log",
-        "eval/_Private_Runs/labels.md",
-        "eval/corpus/source.md",
-        "eval/results/run/batches/judgment.md",
-        "eval/results/run/sample_workspaces/repo/docs/copy.md",
         "eval/fixtures/lessons.md",
         "tests/data/decisions.md",
         "test/notes.md",
     }.isdisjoint(paths)
     assert traversal.complete is True
+
+
+def test_a_repository_gitignore_keeps_its_folders_out_of_discovery(tmp_path):
+    _seed(tmp_path, {
+        ".git/HEAD": "ref: refs/heads/main\n",
+        ".gitignore": "eval/private/\n",
+        "eval/private/labels.md": "# private labels",
+        "eval/results/report.md": "# measured verdict",
+    })
+    cands, excluded, _traversal = discover_candidates_with_report(tmp_path)
+    assert {c.rel_path for c in cands} == {"eval/results/report.md"}
     assert any(
-        item.rel_path == "eval/_Private_Runs"
-        and "protected evaluation subtree" in item.reason
-        for item in excluded
+        e.rel_path == "eval/private" and "ignore policy" in e.reason
+        for e in excluded
     )
-    assert any(
-        item.rel_path == "eval/results/run/sample_workspaces"
-        and "protected evaluation subtree" in item.reason
-        for item in excluded
-    )
+
+
+def test_the_shipped_defaults_leave_evaluation_folders_alone():
     assert "eval" not in INTRINSIC_SKIP_DIRS
     assert "eval/" not in DEFAULT_NOISE_IGNORE_PATTERNS
     for d in ("tests", "test", "fixtures", "templates"):

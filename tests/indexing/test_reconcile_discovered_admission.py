@@ -120,13 +120,14 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         load_authority_document,
         resolve_workspace_policy,
     )
+    from daecore.ignore_policy import WorkspaceIgnore
 
     policy = resolve_workspace_policy(load_authority_document(), "ws-discovered")
     current_admission = admission.classify_workspace(
         repo,
         embed_fn=None,
         embedder_fingerprint=config.embedder_model,
-        ignore_rules=policy.ignore_rules,
+        ignore_rules=WorkspaceIgnore(repo, policy.ignore_patterns),
         policy_hash=policy.policy_hash, bands=RELEASE_BANDS,
     )
     identity_payload = discovery.discovery_inventory_identity_payload(
@@ -141,7 +142,7 @@ def test_discovered_edit_is_readmitted_before_candidate_publication(tmp_path):
         repo,
         embedder_model=config.embedder_model,
         embed_for_admission=False,
-        ignore_rules=policy.ignore_rules,
+        ignore_rules=WorkspaceIgnore(repo, policy.ignore_patterns),
         policy_hash=policy.policy_hash,
     )
     assert watcher_config is not None

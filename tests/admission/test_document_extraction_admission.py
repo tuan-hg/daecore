@@ -58,7 +58,10 @@ def test_unextractable_document_never_reaches_semantic_admission(tmp_path):
         report_from_payload(payload, root=tmp_path)
 
 
-def test_document_reports_obey_evaluation_provenance_and_ignore_policy(tmp_path):
+def test_document_reports_obey_repository_ignore_rules(tmp_path):
+    (tmp_path / '.git').mkdir()
+    (tmp_path / '.git' / 'HEAD').write_text('ref: refs/heads/main\n', encoding='utf-8')
+    (tmp_path / '.gitignore').write_text('eval/private/\n', encoding='utf-8')
     report = tmp_path / 'eval' / 'reports' / 'findings.pdf'
     report.parent.mkdir(parents=True)
     fixtures.pdf(report)
@@ -69,4 +72,4 @@ def test_document_reports_obey_evaluation_provenance_and_ignore_policy(tmp_path)
     fixtures.pdf(private)
     candidate, exclusion = consider_discovery_file(tmp_path, private)
     assert candidate is None
-    assert exclusion is not None
+    assert exclusion is not None and 'ignore policy' in exclusion.reason

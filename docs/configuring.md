@@ -133,15 +133,19 @@ updates use first-match ownership, and Doctor reports overlaps.
 
 ## Ignore policy
 
-Discovery applies patterns in this order, with the last match winning:
+Discovery applies ignore rules in this order, with the last match winning:
 
-1. The shipped defaults that exclude common non-document files and directories.
-2. Installation-wide `[ignore].patterns`.
-3. The workspace's `ignore.patterns`.
+1. The repository's own rules, as git applies them: your global excludes file
+   (`core.excludesFile`, by default `~/.config/git/ignore`), the repository's
+   `.git/info/exclude`, and the `.gitignore` files from the top of the
+   repository down to each folder.
+2. The shipped defaults that exclude common non-document files and directories.
+3. Installation-wide `[ignore].patterns`.
+4. The workspace's `ignore.patterns`.
 
-Omitting `[ignore]` or leaving it empty does not remove the shipped defaults.
-Edit these tables where they already exist rather than adding duplicate table
-headers:
+A workspace outside any git repository starts at the second layer. Omitting
+`[ignore]` or leaving it empty does not remove the shipped defaults. Edit these
+tables where they already exist rather than adding duplicate table headers:
 
 ```toml
 [ignore]
@@ -156,9 +160,8 @@ patterns = [
 ]
 ```
 
-Each pattern works exactly like a line in a `.gitignore` file, matched
-case-sensitively against the path from the workspace root, written with
-forward slashes:
+Each pattern works exactly like a line in a `.gitignore` file, matched against
+the path from the workspace root, written with forward slashes:
 
 - A pattern without a `/`, or with only a trailing one, matches a name at any
   depth: `scratch/` excludes every folder named `scratch`.
@@ -177,6 +180,31 @@ forward slashes:
 - A pattern starting with `#` is a comment, and unescaped trailing spaces are
   dropped. A `\` makes the next character literal, as in `'\#notes.md'`; write
   such patterns as TOML literal strings, in single quotes.
+
+Because `daecore.toml` comes after the repository's rules, it can bring back
+what a repository ignores. Many repositories ignore folders that hold knowledge
+an agent needs, such as agent instructions or local notes:
+
+```toml
+[workspace."ws-example".ignore]
+patterns = ["!.agents/", "!AGENTS.md", "!docs/notes/"]
+```
+
+Bring back each excluded folder on the way down: a pattern cannot reach inside
+a folder that stays excluded.
+
+Matching follows the repository's `core.ignoreCase` setting, which git chooses
+when it creates the repository; outside a repository it ignores case on Windows
+and macOS and respects it elsewhere. Daecore reads `core.ignoreCase` and
+`core.excludesFile` from your global git configuration (`~/.config/git/config`
+or `$XDG_CONFIG_HOME/git/config`, then `~/.gitconfig`, including files they
+include) and from the repository's configuration. It does not read the
+system-wide configuration or conditional includes, and it never runs git.
+
+A repository nested inside the workspace applies its own rules below its
+folder; the rules around it decide whether that folder is entered at all. If
+the repository that holds a workspace ignores the workspace's own folder,
+Daecore treats the workspace as outside that repository.
 
 These rules affect discovery and the undeclared remainder, not declared
 sources.

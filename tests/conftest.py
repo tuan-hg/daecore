@@ -539,6 +539,7 @@ def _daecore_env_isolation(tmp_path):
         'COPILOT_HOME',
         'CLAUDE_CONFIG_DIR',
         'LOCALAPPDATA',
+        'XDG_CONFIG_HOME',
         'XDG_RUNTIME_DIR',
         'XDG_STATE_HOME',
         'TEMP',
@@ -588,6 +589,8 @@ def _daecore_env_isolation(tmp_path):
         'DAECORE_REINDEX_LOG_PATH': str(isolated / 'reindex_events.jsonl'),
     })
     os.environ.pop('XDG_RUNTIME_DIR', None)
+    # Discovery reads git's global config and excludes file under the home.
+    os.environ.pop('XDG_CONFIG_HOME', None)
     from daecore import paths
     from daecore.filesystem_walk import resolved_logical_path
     from daecore.relay_support import identity

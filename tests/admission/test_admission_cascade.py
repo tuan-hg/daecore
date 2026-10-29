@@ -45,7 +45,7 @@ from daecore.admission.cascade import (
 )
 from daecore.admission.discovery import discover_candidates_with_report
 from daecore.admission.prototypes import RELEASE_BANDS
-from daecore.ignore_policy import compile_pattern_layers
+from daecore.ignore_policy import WorkspaceIgnore
 from tests._helpers.embedders import FakeEmbedder
 from tests.admission._support import (
     _JUNK,
@@ -239,51 +239,10 @@ def test_stage1_markdown_uniformity_signal_routes_to_semantic_review(
 # Ignore policy
 # ---------------------------------------------------------------------------
 
-def test_ignore_compile_translates_patterns():
-    rules = compile_pattern_layers([
-        "# a comment",
-        "",
-        "*.log",
-        "scratch/",
-        "/TODO.md",
-        "!docs/keep.log",
-    ])
-    assert rules.is_ignored("app.log") is True            # *.log
-    assert rules.is_ignored("src/app.log") is True        # *.log at depth
-    assert rules.is_ignored("scratch/notes.md") is True   # scratch/ tree
-    assert rules.is_ignored("TODO.md") is True            # anchored root
-    assert rules.is_ignored("docs/TODO.md") is False      # anchored: root only
-
-
-def test_ignore_negation_re_allows_last_match_wins():
-    rules = compile_pattern_layers(["*.log", "!docs/keep.log"])
-    assert rules.is_ignored("docs/keep.log") is False  # negation wins (later)
-    assert rules.is_ignored("other.log") is True       # still ignored
-
-
-def test_ignore_anchored_does_not_match_nested():
-    rules = compile_pattern_layers(["/build.md"])
-    assert rules.is_ignored("build.md") is True
-    assert rules.is_ignored("docs/build.md") is False
-
-
-def test_ignore_matching_is_case_sensitive_across_os():
-    """Configured ignore patterns match case-sensitively on every OS, so one
-    pattern set behaves the same on every operator's machine."""
-    rules = compile_pattern_layers(["*.log"])
-    assert rules.is_ignored("app.log") is True, "sanity: the exact-case pattern still matches"
-    assert rules.is_ignored("app.LOG") is False, (
-        "a differently-cased extension must NOT match -- gitignore semantics "
-        "are case-sensitive regardless of host OS"
-    )
-
-
 def test_ignore_policy_rejects_matching_file_under_knowledge_root(tmp_path):
     # An operator can ignore a path even under docs/ (the ignore check runs
     # before any content model). The ignored file routes through
     # a Stage-1 reject -> it lands in the synthetic source's exclude_globs.
-    from daecore.ignore_policy import compile_pattern_layers
-
     _write(
         tmp_path, "docs/real.md",
         "# Real\n\nGenuine knowledge prose that should be admitted with several\n"
@@ -296,7 +255,7 @@ def test_ignore_policy_rejects_matching_file_under_knowledge_root(tmp_path):
     )
     report = classify_workspace(
         tmp_path, embed_fn=None,
-        ignore_rules=compile_pattern_layers(("docs/scratch/wip.md",)), bands=RELEASE_BANDS,
+        ignore_rules=WorkspaceIgnore(tmp_path, ("docs/scratch/wip.md",)), bands=RELEASE_BANDS,
     )
     assert "docs/real.md" in {v.rel_path for v in report.admitted}
     rejected = {v.rel_path: v for v in report.rejected}
@@ -309,8 +268,6 @@ def test_ignored_directory_is_pruned_before_admission(tmp_path):
     # walk prunes it (walker-excluded evidence), so its files never reach the
     # content gates at all. Non-recursive synthetic sources cannot re-reach a
     # pruned subtree, so the coverage identity holds without per-file rejects.
-    from daecore.ignore_policy import compile_pattern_layers
-
     _write(
         tmp_path, "docs/real.md",
         "# Real\n\nGenuine knowledge prose that should be admitted with several\n"
@@ -322,7 +279,7 @@ def test_ignored_directory_is_pruned_before_admission(tmp_path):
     )
     report = classify_workspace(
         tmp_path, embed_fn=None,
-        ignore_rules=compile_pattern_layers(("docs/scratch/",)), bands=RELEASE_BANDS,
+        ignore_rules=WorkspaceIgnore(tmp_path, ("docs/scratch/",)), bands=RELEASE_BANDS,
     )
     assert "docs/real.md" in {v.rel_path for v in report.admitted}
     seen = {v.rel_path for v in report.admitted} | {v.rel_path for v in report.rejected}

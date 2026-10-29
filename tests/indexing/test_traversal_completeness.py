@@ -179,9 +179,9 @@ def test_unreadable_subtree_does_not_stop_sibling_enumeration(tmp_path, monkeypa
 
 
 def test_policy_prune_is_reported_without_making_traversal_incomplete(tmp_path):
-    protected = tmp_path / "eval" / "private"
-    protected.mkdir(parents=True)
-    (protected / "labels.md").write_text("# Private labels", encoding="utf-8")
+    pruned = tmp_path / "eval" / "private"
+    pruned.mkdir(parents=True)
+    (pruned / "labels.md").write_text("# Private labels", encoding="utf-8")
     visible = tmp_path / "eval" / "results"
     visible.mkdir(parents=True)
     (visible / "report.md").write_text("# Public findings", encoding="utf-8")
@@ -190,7 +190,7 @@ def test_policy_prune_is_reported_without_making_traversal_incomplete(tmp_path):
         tmp_path,
         recursive=True,
         directory_prune_reason=lambda rel_path: (
-            "protected evaluation subtree 'private'"
+            "ignore policy excludes this directory"
             if rel_path == "eval/private"
             else None
         ),
@@ -202,7 +202,7 @@ def test_policy_prune_is_reported_without_making_traversal_incomplete(tmp_path):
     assert len(result.report.issues) == 1
     issue = result.report.issues[0]
     assert issue.rel_path == "eval/private"
-    assert issue.reason == "protected evaluation subtree 'private'"
+    assert issue.reason == "ignore policy excludes this directory"
     assert issue.affects_completeness is False
 
 

@@ -14,13 +14,20 @@ The last matching line decides, and, as in git, nothing inside an excluded
 folder can be brought back. Matching compares UTF-8 bytes like git does, so
 ``?`` and ``[...]`` match one byte and a case-insensitive list folds ASCII
 letters only.
+
+`WorkspaceIgnore` applies a workspace's repository ignore files first and its
+`daecore.toml` patterns on top, reading the files itself so git is never
+needed at run time.
 """
 from __future__ import annotations
 
+import os
 import re
+import stat
+import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
-from functools import lru_cache
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 _SLASH = ord('/')
 _BACKSLASH = ord('\\')
@@ -343,9 +350,9 @@ def _compile(text: str, base: str, fold: bool) -> _CompiledLines:
 class PatternList:
     """The lines of one `.gitignore` file or one `daecore.toml` pattern list.
 
-    ``base`` is the folder the lines are relative to, as a path from the
-    workspace root; they apply only to paths inside it. ``ignore_case`` folds
-    ASCII letters, as git does under ``core.ignoreCase``.
+    ``base`` is the folder the lines are relative to, as a path from the top of
+    the tree being matched; they apply only to paths inside it.
+    ``ignore_case`` folds ASCII letters, as git does under ``core.ignoreCase``.
     """
 
     text: str
@@ -385,44 +392,29 @@ class PatternList:
         return best
 
 
-@dataclass(frozen=True)
-class IgnoreRules:
-    """Pattern lists in precedence order: a later list overrides an earlier one."""
+class _FolderChecks:
+    """Folder-aware checks shared by the rule sets: git never looks inside an
+    excluded folder, so a path is ignored when it or any folder above it is."""
 
-    lists: tuple[PatternList, ...] = ()
-    _excluded_folders: dict[str, bool] = field(
-        default_factory=dict, init=False, repr=False, compare=False,
-    )
+    _excluded_folders: dict[str, bool]
 
     def excludes(self, rel_path: str, *, is_dir: bool) -> bool:
-        """Whether the last line matching ``rel_path`` itself excludes it.
+        raise NotImplementedError
 
-        Folders above the path are not consulted; a walk that never enters an
-        excluded folder needs nothing more.
-        """
-        path = _encode('/'.join(part for part in rel_path.split('/') if part))
-        if not path:
-            return False
-        folded = path.lower()
-        for patterns in reversed(self.lists):
-            decision = patterns._last_match(path, folded, is_dir=is_dir)
-            if decision is not None:
-                return decision
-        return False
+    def _folder_excluded(self, folder: str) -> bool:
+        excluded = self._excluded_folders.get(folder)
+        if excluded is None:
+            if len(self._excluded_folders) >= _FOLDER_CACHE_LIMIT:
+                self._excluded_folders.clear()
+            excluded = self._excluded_folders[folder] = self.excludes(folder, is_dir=True)
+        return excluded
 
     def excluded_ancestor(self, rel_path: str) -> str | None:
         """The highest folder above ``rel_path`` that is excluded, if any."""
         parts = [part for part in rel_path.split('/') if part]
         for depth in range(1, len(parts)):
             folder = '/'.join(parts[:depth])
-            excluded = self._excluded_folders.get(folder)
-            if excluded is None:
-                if len(self._excluded_folders) >= _FOLDER_CACHE_LIMIT:
-                    self._excluded_folders.clear()
-                excluded = self._excluded_folders[folder] = self.excludes(
-                    folder, is_dir=True,
-                )
-            if excluded:
+            if self._folder_excluded(folder):
                 return folder
         return None
 
@@ -434,20 +426,328 @@ class IgnoreRules:
         )
 
 
-def compile_pattern_layers(*layers: Sequence[str]) -> IgnoreRules:
-    """Rules for ordered `daecore.toml` pattern layers; a later layer wins."""
-    return compiled_patterns_cached(
-        tuple(pattern for layer in layers for pattern in layer),
+@dataclass(frozen=True)
+class IgnoreRules(_FolderChecks):
+    """Pattern lists in precedence order: a later list overrides an earlier one."""
+
+    lists: tuple[PatternList, ...] = ()
+    _excluded_folders: dict[str, bool] = field(
+        default_factory=dict, init=False, repr=False, compare=False,
     )
 
+    def decide(self, rel_path: str, *, is_dir: bool) -> bool | None:
+        """Whether the last line matching ``rel_path`` excludes it; None if none matches."""
+        path = _encode(_normalized(rel_path))
+        if not path:
+            return None
+        folded = path.lower()
+        for patterns in reversed(self.lists):
+            decision = patterns._last_match(path, folded, is_dir=is_dir)
+            if decision is not None:
+                return decision
+        return None
 
-@lru_cache(maxsize=64)
-def compiled_patterns_cached(patterns: tuple[str, ...]) -> IgnoreRules:
-    """Memoized rules for one composed `daecore.toml` pattern tuple.
+    def excludes(self, rel_path: str, *, is_dir: bool) -> bool:
+        """Whether the last line matching ``rel_path`` itself excludes it.
 
-    Hot paths (the watcher routes every filesystem event through the served
-    config's ignore policy) re-evaluate the same small tuple constantly; the
-    tuple itself is the cache key, so a new served config with different
-    patterns compiles fresh.
+        Folders above the path are not consulted; a walk that never enters an
+        excluded folder needs nothing more.
+        """
+        return bool(self.decide(rel_path, is_dir=is_dir))
+
+
+def _normalized(rel_path: str) -> str:
+    return '/'.join(part for part in rel_path.split('/') if part)
+
+
+# --- repositories -------------------------------------------------------------
+
+_PLATFORM_IGNORES_CASE = sys.platform in ('win32', 'darwin')
+_MAX_IGNORE_FILE_BYTES = 100 * 1024 * 1024
+_CONFIG_KEYS = ('core.excludesfile', 'core.ignorecase')
+
+
+@dataclass(frozen=True)
+class _Repository:
+    """Where one repository keeps its ignore files and settings."""
+
+    top: Path
+    common_dir: Path
+    ignore_case: bool
+    excludes_file: Path | None
+
+
+def _git_dir(folder: Path) -> Path | None:
+    """The git directory a `.git` entry in ``folder`` names, or None.
+
+    A `.git` folder needs a HEAD file; a `.git` file, as in a linked worktree
+    or a submodule, names its git directory on a `gitdir:` line.
     """
-    return IgnoreRules((PatternList('\n'.join(patterns)),))
+    entry = folder / '.git'
+    try:
+        mode = os.stat(entry).st_mode
+    except OSError:
+        return None
+    if stat.S_ISDIR(mode):
+        return entry if os.path.isfile(entry / 'HEAD') else None
+    if not stat.S_ISREG(mode):
+        return None
+    try:
+        with open(entry, 'rb') as handle:
+            line = handle.readline(4096).strip()
+    except OSError:
+        return None
+    if not line.startswith(b'gitdir:'):
+        return None
+    target = Path(os.fsdecode(line[len(b'gitdir:'):].strip()))
+    if not target.is_absolute():
+        target = folder / target
+    return target if os.path.isfile(target / 'HEAD') else None
+
+
+def _git_home() -> Path:
+    home = os.environ.get('HOME')
+    return Path(home) if home else Path.home()
+
+
+def _config_value(raw: str) -> str:
+    """A git config value without its quotes, escapes or trailing comment."""
+    out: list[str] = []
+    quoted = False
+    raw = raw.strip()
+    index = 0
+    while index < len(raw):
+        char = raw[index]
+        if char == '"':
+            quoted = not quoted
+        elif char == '\\' and index + 1 < len(raw):
+            index += 1
+            out.append({'n': '\n', 't': '\t', 'b': '\b'}.get(raw[index], raw[index]))
+        elif char in '#;' and not quoted:
+            break
+        else:
+            out.append(char)
+        index += 1
+    return ''.join(out).strip()
+
+
+def _config_path(value: str, relative_to: Path, home: Path) -> Path:
+    if value == '~' or value.startswith('~/'):
+        return home / value[2:]
+    path = Path(os.path.expanduser(value))
+    return path if path.is_absolute() else relative_to / path
+
+
+def _read_git_config(
+    path: Path, values: dict[str, str | None], home: Path, depth: int = 0,
+) -> None:
+    """Collect the ignore settings from one git config file and its plain includes.
+
+    A key without ``=`` is stored as None, git's spelling of true. Conditional
+    includes are not followed.
+    """
+    try:
+        text = path.read_bytes().decode('utf-8', 'surrogateescape')
+    except OSError:
+        return
+    section = ''
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith('['):
+            end = line.find(']')
+            header = line[1:end].strip() if end > 0 else ''
+            name, _space, subsection = header.partition(' ')
+            section = '' if subsection else name.lower()
+            line = line[end + 1:].strip() if end > 0 else ''
+        if not section or not line or line[0] in '#;':
+            continue
+        key, equals, value = line.partition('=')
+        name = f'{section}.{key.strip().lower()}'
+        setting = _config_value(value) if equals else None
+        if name == 'include.path' and setting and depth < 10:
+            _read_git_config(_config_path(setting, path.parent, home), values, home, depth + 1)
+        elif name in _CONFIG_KEYS:
+            values[name] = setting
+
+
+def _repository(top: Path, git_dir: Path) -> _Repository:
+    """Read where a repository's ignore files live and how it compares case.
+
+    Settings come from the global git config (``$XDG_CONFIG_HOME/git/config``
+    and ``~/.gitconfig``) and the repository's own config, later files
+    winning, as git reads them; the system-wide config is not read.
+    """
+    try:
+        common = (git_dir / 'commondir').read_text(encoding='utf-8').strip()
+    except OSError:
+        common_dir = git_dir
+    else:
+        common_dir = Path(common) if Path(common).is_absolute() else git_dir / common
+    home = _git_home()
+    xdg = os.environ.get('XDG_CONFIG_HOME')
+    git_config_dir = (Path(xdg) if xdg else home / '.config') / 'git'
+    values: dict[str, str | None] = {}
+    for path in (git_config_dir / 'config', home / '.gitconfig', common_dir / 'config'):
+        _read_git_config(path, values, home)
+    flag = values.get('core.ignorecase', 'false')
+    ignore_case = flag is None or flag.lower() in ('true', 'yes', 'on', '1')
+    if 'core.excludesfile' not in values:
+        excludes_file: Path | None = git_config_dir / 'ignore'
+    else:
+        setting = values['core.excludesfile']
+        excludes_file = _config_path(setting, top, home) if setting else None
+    return _Repository(top, common_dir, ignore_case, excludes_file)
+
+
+def _ignore_file_text(path: Path, *, in_tree: bool) -> str | None:
+    """One ignore file's lines, or None when git would not read it.
+
+    Git skips a `.gitignore` inside the working tree that is a symbolic link,
+    and any ignore file over 100 MB; an unreadable file counts as absent.
+    """
+    try:
+        info = os.lstat(path) if in_tree else os.stat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_IGNORE_FILE_BYTES:
+            return None
+        return path.read_bytes().decode('utf-8', 'surrogateescape')
+    except OSError:
+        return None
+
+
+@dataclass(frozen=True)
+class _FolderRules:
+    """The rules for the entries of one folder.
+
+    ``rules`` hold the repository's lists in repository coordinates; a
+    workspace path becomes one by removing ``strip`` and adding ``add``.
+    """
+
+    repository: _Repository | None
+    strip: str
+    add: str
+    rules: IgnoreRules
+    ignore_case: bool
+
+    def repository_path(self, path: str) -> str:
+        return self.add + path[len(self.strip):]
+
+
+class WorkspaceIgnore(_FolderChecks):
+    """One workspace's ignore decisions: repository rules, then `daecore.toml`.
+
+    The repository that holds the workspace contributes the global excludes
+    file, `.git/info/exclude` and the `.gitignore` files of the folders a path
+    passes through, with git's precedence and its ``core.ignoreCase``. The
+    workspace's `daecore.toml` patterns apply on top and win. A workspace
+    outside any repository, or in a folder its repository ignores, uses the
+    patterns alone with the platform's case rule; a repository nested inside
+    the workspace applies its own rules below its folder. Ignore files are read
+    when first needed, so a long-lived instance keeps what it read.
+    """
+
+    def __init__(self, root: Path, patterns: Sequence[str] = ()) -> None:
+        self._root = Path(os.path.abspath(root))
+        self._text = '\n'.join(patterns)
+        self._patterns: dict[bool, IgnoreRules] = {}
+        self._excluded_folders: dict[str, bool] = {}
+        self._folders: dict[str, _FolderRules] = {'': self._root_rules()}
+
+    def excludes(self, rel_path: str, *, is_dir: bool) -> bool:
+        """Whether the last line matching ``rel_path`` itself excludes it.
+
+        Folders above the path are not consulted; a walk that never enters an
+        excluded folder needs nothing more.
+        """
+        path = _normalized(rel_path)
+        if not path:
+            return False
+        rules = self._folder_rules(path.rpartition('/')[0])
+        decision = self._toml_rules(rules.ignore_case).decide(path, is_dir=is_dir)
+        if decision is None and rules.repository is not None:
+            decision = rules.rules.decide(rules.repository_path(path), is_dir=is_dir)
+        return bool(decision)
+
+    def _toml_rules(self, ignore_case: bool) -> IgnoreRules:
+        rules = self._patterns.get(ignore_case)
+        if rules is None:
+            rules = self._patterns[ignore_case] = IgnoreRules(
+                (PatternList(self._text, ignore_case=ignore_case),),
+            )
+        return rules
+
+    def _repository_lists(self, repository: _Repository) -> list[PatternList]:
+        lists = []
+        for path in (repository.excludes_file, repository.common_dir / 'info' / 'exclude'):
+            text = None if path is None else _ignore_file_text(path, in_tree=False)
+            if text is not None:
+                lists.append(PatternList(text, ignore_case=repository.ignore_case))
+        return lists
+
+    def _root_rules(self) -> _FolderRules:
+        outside = _FolderRules(None, '', '', IgnoreRules(), _PLATFORM_IGNORES_CASE)
+        top = self._root
+        git_dir = _git_dir(top)
+        while git_dir is None:
+            if top.parent == top:
+                return outside
+            top = top.parent
+            git_dir = _git_dir(top)
+        repository = _repository(top, git_dir)
+        relative = self._root.relative_to(top).as_posix()
+        offset = '' if relative == '.' else relative
+        lists = self._repository_lists(repository)
+        parts = offset.split('/') if offset else []
+        for depth in range(len(parts)):
+            base = '/'.join(parts[:depth])
+            text = _ignore_file_text(top / base / '.gitignore', in_tree=True)
+            if text is not None:
+                lists.append(PatternList(text, base=base, ignore_case=repository.ignore_case))
+        # A registered folder its repository ignores stays outside that repository.
+        if offset and IgnoreRules(tuple(lists)).is_ignored(offset, is_dir=True):
+            return outside
+        text = _ignore_file_text(self._root / '.gitignore', in_tree=True)
+        if text is not None:
+            lists.append(PatternList(text, base=offset, ignore_case=repository.ignore_case))
+        return _FolderRules(
+            repository, '', f'{offset}/' if offset else '', IgnoreRules(tuple(lists)),
+            repository.ignore_case,
+        )
+
+    def _folder_rules(self, folder: str) -> _FolderRules:
+        """The rules for entries directly inside ``folder``, building its parents first."""
+        missing: list[str] = []
+        current = folder
+        while current not in self._folders:
+            missing.append(current)
+            current = current.rpartition('/')[0]
+        rules = self._folders[current]
+        for path in reversed(missing):
+            rules = self._child_rules(rules, path)
+            if len(self._folders) >= _FOLDER_CACHE_LIMIT:
+                root_rules = self._folders['']
+                self._folders.clear()
+                self._folders[''] = root_rules
+            self._folders[path] = rules
+        return rules
+
+    def _child_rules(self, parent: _FolderRules, folder: str) -> _FolderRules:
+        path = self._root / folder
+        git_dir = _git_dir(path)
+        if git_dir is not None:
+            repository = _repository(path, git_dir)
+            lists = self._repository_lists(repository)
+            text = _ignore_file_text(path / '.gitignore', in_tree=True)
+            if text is not None:
+                lists.append(PatternList(text, ignore_case=repository.ignore_case))
+            return _FolderRules(
+                repository, f'{folder}/', '', IgnoreRules(tuple(lists)), repository.ignore_case,
+            )
+        if parent.repository is None:
+            return parent
+        text = _ignore_file_text(path / '.gitignore', in_tree=True)
+        if text is None:
+            return parent
+        own = PatternList(
+            text, base=parent.repository_path(folder), ignore_case=parent.ignore_case,
+        )
+        return replace(parent, rules=IgnoreRules(parent.rules.lists + (own,)))
