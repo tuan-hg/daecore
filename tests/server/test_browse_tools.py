@@ -120,10 +120,11 @@ def test_totals_count_the_listed_population_as_fetch_stats_does(population, filt
 
 
 def test_totals_out_of_time_say_why_and_give_no_number(population, monkeypatch):
+    import daecore.server.reads._exact_statistics as statistics
     from daecore.server.reads import exact
     from tests._helpers.replies import rendered
 
-    monkeypatch.setattr(exact, 'DEFAULT_STATS_LIMITS', exact.StatsLimits(seconds=0))
+    monkeypatch.setattr(statistics, 'DEFAULT_STATS_LIMITS', exact.StatsLimits(seconds=0))
     reply = rendered(population.tools['browse'](filters=MEMORY_ONLY, workspaces='all', include=['totals']))
     assert reply['totals'] == {'complete': False, 'reason': 'the aggregate exceeded its time budget'}
     assert reply['items']
@@ -426,10 +427,11 @@ def test_stats_and_browse_agree_on_current_contract_membership(population):
 
 @pytest.mark.parametrize('extra_filters', [{}, {'recorded_from': '2999-01-01'}])
 def test_stats_report_an_exhausted_time_budget_as_incomplete(population, monkeypatch, extra_filters):
+    import daecore.server.reads._exact_statistics as statistics
     from daecore.server.reads import exact
 
     fetch = exact.fetch_stats
-    monkeypatch.setattr(exact, 'STATS_PROGRESS_OPS', 1)
+    monkeypatch.setattr(statistics, 'STATS_PROGRESS_OPS', 1)
     monkeypatch.setattr(exact, 'fetch_stats', partial(fetch, limits=exact.StatsLimits(seconds=0.0)))
     packet = _call(population.tools['fetch_stats'], filters={**MEMORY_ONLY, **extra_filters}, workspaces='all', include=['snapshot'])
     assert packet['ok'] and packet['outcome'] == 'degraded' and packet['complete'] is False

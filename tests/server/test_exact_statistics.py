@@ -1,4 +1,5 @@
 """Aggregates count the same confirmed bodies as complete exact-search walks."""
+import json
 from contextlib import contextmanager
 
 import pytest
@@ -7,6 +8,7 @@ from daecore.memory.filtering import compile_filters
 from daecore.memory.records.contracts import correction_revision_identity
 from daecore.server.reads.browse import browse_request
 from daecore.server.reads.exact import StatsLimits, fetch_stats, read_exact_page
+from tests._helpers.labels import label, put_label
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
 from tests.server.test_exact_search import add_passage
 
@@ -77,6 +79,28 @@ def test_requested_citation_counts_enumerate_stored_citations(exact_population, 
     assert any("json_each(rec.payload, '$.citations')" in sql for sql in statements)
 
 
+def test_malformed_memory_labels_raise_without_poisoning_later_reads(exact_population):
+    """Unreadable label JSON must not become a tier error or an empty report."""
+    _, backend, deps = exact_population
+    record = make_record('memory with a damaged label')
+    commit_test_records(backend, [record])
+    put_label(backend, record, label('decision'))
+    conn = backend._connection()
+    conn.execute("UPDATE facet_labels SET content_types='['")
+    conn.commit()
+    filters = compile_filters({'id_prefix': ['mem_']}, resolve_workspace=lambda value: value)
+
+    with pytest.raises(json.JSONDecodeError):
+        fetch_stats(filters, **deps, include=frozenset({'labels'}))
+
+    # Default counts do not read optional labels, and the failed report must
+    # have released its snapshot and SQL budget before another read begins.
+    commit_test_records(backend, [make_record('memory after the failed report')])
+    result = fetch_stats(filters, **deps)
+    assert result['complete'] and result['totals'] == {'records': 2, 'mem_': 2, 'imp_': 0, 'corp_': 0}
+    assert 'labels' not in result
+
+
 def test_requested_report_failure_is_not_hidden_by_default_counts(exact_population, monkeypatch):
     _, backend, deps = exact_population
     commit_test_records(backend, [make_record('one memory')])
@@ -98,13 +122,13 @@ def test_browse_totals_finishing_after_their_deadline_are_incomplete(exact_popul
     """The SQL budget interrupts statements only, and the source-passage count
     checks no clock of its own, so the counting core must check its deadline
     once it has finished."""
-    from daecore.server.reads import exact
+    import daecore.server.reads._exact_statistics as statistics
 
     searcher, _backend, deps = exact_population
     add_passage(searcher, 'a.md', 'one passage', '2026-10-17')
     # A deadline that has passed as the count starts, and a progress handler that never fires.
-    monkeypatch.setattr(exact, 'DEFAULT_STATS_LIMITS', StatsLimits(seconds=0))
-    monkeypatch.setattr(exact, 'STATS_PROGRESS_OPS', 10**9)
+    monkeypatch.setattr(statistics, 'DEFAULT_STATS_LIMITS', StatsLimits(seconds=0))
+    monkeypatch.setattr(statistics, 'STATS_PROGRESS_OPS', 10**9)
     filters = compile_filters({'id_prefix': ['corp_']}, resolve_workspace=lambda value: value)
     page = read_exact_page(browse_request(filters), **deps, count_totals=True)
     assert page.totals == {'complete': False, 'reason': 'the aggregate exceeded its time budget'}

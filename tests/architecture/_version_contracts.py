@@ -913,10 +913,10 @@ NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
     'src/daecore/storage/index/diagnostics.py:reader:schema_version=1': LiteralExclusion(
         1, 'positive schema ordinal recorded by a past verifier, not a version-specific index reader',
     ),
-    "src/daecore/server/reads/exact.py:writer:classifier_version='classifier_version'": LiteralExclusion(
+    "src/daecore/server/reads/_exact_population.py:writer:classifier_version='classifier_version'": LiteralExclusion(
         1, 'SQL column alias, not a serialized classifier version',
     ),
-    "src/daecore/server/reads/exact.py:writer:tau_version='tau_version'": LiteralExclusion(
+    "src/daecore/server/reads/_exact_population.py:writer:tau_version='tau_version'": LiteralExclusion(
         1, 'SQL column alias, not a serialized threshold version',
     ),
     'src/daecore/observability/usage.py:reader:version=0': LiteralExclusion(

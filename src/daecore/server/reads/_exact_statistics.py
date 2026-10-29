@@ -1,0 +1,556 @@
+"""Complete counts and requested reports over the exact eligible population."""
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Callable
+from contextlib import ExitStack, closing, contextmanager, nullcontext
+from dataclasses import dataclass
+from typing import Any
+
+from daecore.memory.filtering import (
+    EVENT_TYPE_ACTION,
+    FACETS,
+    Filters,
+    label_expressions,
+    plain_filter,
+    requires_labels,
+    scored_sql,
+    strong_facet_sql,
+)
+from daecore.memory.records.schema import workspace_origins
+from daecore.server.reads.pagination import (
+    PageError,
+)
+from daecore.storage.index.text_match import (
+    TextMatcher,
+)
+
+from . import _exact_reports as reports
+from ._exact_population import (
+    corpus_predicate,
+    corpus_relation,
+    corpus_rows,
+    lifecycle_and_tier,
+    memory_rows,
+    passage_body,
+    stored_body,
+)
+from ._exact_snapshot import (
+    Needs,
+    Snapshot,
+    Sources,
+    read_instant,
+)
+from ._exact_types import (
+    _CONTRIBUTOR_DIMENSIONS,
+    CompleteStatsRead,
+    IncompleteStatsRead,
+    StatsLimits,
+)
+
+DEFAULT_STATS_LIMITS = StatsLimits()
+
+STATS_PROGRESS_OPS = 1_000
+
+
+class _MemoryFactProjection:
+    """Decode only the fields the requested memory reports will use."""
+
+    def __init__(self, include, dimensions, now_text):
+        self.loose = 'labels' in include or 'classification' in include or 'label' in dimensions
+        self.strict = 'labels' in include or 'strict_label' in dimensions
+        self.classification = 'classification' in include
+        self.citations = 'citations' in include
+        self.now_text = now_text
+
+    def project(self, row):
+        from daecore.memory.records.schema import revision_is_current
+        from daecore.retrieval.presentation import strong_facets
+
+        owned = str(row['origin']) == 'authored'
+        current = revision_is_current(invalid_at=row['invalid_at'], superseded_by=row['superseded_by'],
+                                      pending_winner_for=row['pending_winner_for'])
+        try:
+            lifecycle, tier = lifecycle_and_tier(row, owned=owned, now_text=self.now_text)
+        except ValueError:
+            # A stored tier mode this version cannot read; a full read quarantines the record.
+            return None
+        facets = json.loads(row['content_types']) if self.loose and row['content_types'] else []
+        posteriors = (json.loads(row['facet_posteriors'])
+                      if (self.strict or self.classification) and row['facet_posteriors'] else None)
+        return {
+            'id': str(row['id']), 'type': 'owned' if owned else 'imported', 'current': current,
+            'facets': facets,
+            # None means the current classifier did not score the record.
+            'strict_facets': strong_facets({
+                'facet_posteriors': posteriors, 'classifier_version': row['classifier_version'],
+                'tau_version': row['tau_version'],
+            }) if self.strict else None,
+            'lifecycle': lifecycle, 'tier': tier, 'source_provider': row['source_provider'],
+            'workspace_ids': workspace_origins(row['workspace_id'], json.loads(row['corroboration_origins'] or '[]')),
+            # The same predicate browse items and inspect derive from.
+            'labeled': row['label_input_digest'] is not None if self.classification else None,
+            'cited': int(row['citation_count'] or 0) > 0 if self.citations else None,
+        }
+
+
+def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, budget_deadline: float,
+                  include: frozenset[str], dimensions: tuple[str, ...], link_read=None, limits=None, clock=time.monotonic,
+                  contract: str | None = None):
+    """Confirm the memory population and gather facts, or explain why it is incomplete."""
+    facts: list[dict[str, Any]] = []
+    projection = _MemoryFactProjection(include, dimensions, now_text)
+    # One row past the cap proves the population exceeds it; a text predicate
+    # may need more candidates before that many confirmed records are found.
+    with closing(memory_rows(reader, filters, consent=consent, now_text=now_text, order='oldest_first',
+                              after=None, limit=None if filters.query else limits.memory_records + 1,
+                              include_body=filters.query is not None, include_citations='citations' in include,
+                              link_read=link_read, contract=contract)) as cursor, (
+            TextMatcher() if filters.query else nullcontext()
+    ) as matcher:
+        for batch in iter(lambda: cursor.fetchmany(500), []):
+            for row in batch:
+                if clock() >= budget_deadline:
+                    return facts, False, 'the aggregate exceeded its time budget'
+                # Metadata eligibility is shared with paging. A text predicate
+                # confirms the framing-free body before it contributes a count.
+                if filters.query:
+                    body = stored_body(row)
+                    if body is None:
+                        return facts, False, 'a candidate memory body could not be read'
+                    if not matcher.matches(filters.query, body):
+                        continue
+                fact = projection.project(row)
+                if fact is None:
+                    return facts, False, 'a memory record could not be read'
+                facts.append(fact)
+                if len(facts) > limits.memory_records:
+                    return facts, False, f'the population exceeds {limits.memory_records} records'
+            if clock() >= budget_deadline:
+                return facts, False, 'the aggregate exceeded its time budget'
+    return facts, True, None
+
+
+def _contributions(reader, record_ids: set[str], *, budget_deadline: float, include_contributors: bool,
+                   clock=time.monotonic):
+    """Every retained contribution event of the population, correlated per event.
+
+    Events are read by record id in chunks, so the work is bounded by the
+    population rather than the whole store, and the time budget is checked
+    between chunks. Returns ``(contributions, complete, reason)``.
+    """
+    conn = reader._connection()
+    event_types = tuple(EVENT_TYPE_ACTION) if include_contributors else ('created',)
+    type_marks = ','.join('?' for _ in event_types)
+    ordered = sorted(record_ids)
+    out: dict[str, list[dict[str, Any]]] = {}
+    for start in range(0, len(ordered), 500):
+        if clock() >= budget_deadline:
+            return out, False, 'the aggregate exceeded its time budget'
+        chunk = ordered[start:start + 500]
+        with closing(conn.execute(
+            "SELECT record_id, event_type, json_extract(payload, '$.metadata.client') AS client, "
+            "json_extract(payload, '$.metadata.model') AS model FROM events "
+            'WHERE record_id IN (' + ','.join('?' for _ in chunk) + ') '
+            'AND event_type IN (' + type_marks + ') '
+            'GROUP BY record_id, event_type, client, model ORDER BY MIN(rowid)',
+            (*chunk, *event_types),
+        )) as rows:
+            for row in rows:
+                if clock() >= budget_deadline:
+                    return out, False, 'the aggregate exceeded its time budget'
+                out.setdefault(str(row['record_id']), []).append({
+                    'action': EVENT_TYPE_ACTION[str(row['event_type'])],
+                    'client': row['client'], 'model': row['model'],
+                    'creator': str(row['event_type']) == 'created',
+                })
+    return out, True, None
+
+
+def _corpus_facts(searcher, selection, filters: Filters, dimensions: tuple[str, ...], *,
+                  include: frozenset[str], confirmed_ids=None, max_groups=100, contract: str | None = None) -> dict[str, Any]:
+    conn = searcher.conn
+    clauses, params = corpus_predicate(filters, selection, contract=contract)
+    if confirmed_ids is not None:
+        clauses.append('c.id IN (SELECT value FROM json_each(?))')
+        params.append(json.dumps(confirmed_ids))
+    where = ' AND '.join(clauses)
+    relation, relation_params = corpus_relation(contract)
+    total = int(conn.execute(f'SELECT COUNT(*) FROM {relation} WHERE {where}', (*relation_params, *params)).fetchone()[0])
+    groups = _corpus_group_counts(conn, where, params, dimensions, max_groups=max_groups, contract=contract) if dimensions else []
+    if 'labels' not in include:
+        return {'total': total, 'groups': groups}
+    by_facet = {
+        str(row[0]): int(row[1]) for row in conn.execute(
+            f'SELECT ct.value, COUNT(DISTINCT c.id) FROM {relation}, json_each(label.content_types) ct '
+            f'WHERE {where} GROUP BY ct.value', (*relation_params, *params),
+        )
+    }
+    # The strict cut of the same occurrences in one pass: one count per
+    # label, and the occurrences the current classifier never scored
+    # under a null label.
+    from daecore.inference.roles.classifier_artifacts import CLASSIFIER_BUNDLE
+
+    labels = (*CLASSIFIER_BUNDLE.contract_tau, 'observation')
+    counters: list[str] = []
+    counter_params: list[Any] = []
+    for facet in labels:
+        strong, strong_params = strong_facet_sql(facet, **label_expressions())
+        counters.append(f'SUM(CASE WHEN {strong} THEN 1 ELSE 0 END)')
+        counter_params.extend(strong_params)
+    scored, scored_params = scored_sql(**label_expressions())
+    counters.append(f'SUM(CASE WHEN {scored} THEN 1 ELSE 0 END)')
+    counter_params.extend(scored_params)
+    counts = conn.execute(
+        f'SELECT {", ".join(counters)} FROM {relation} WHERE {where}', (*counter_params, *relation_params, *params),
+    ).fetchone()
+    by_strict_facet: dict[str | None, int] = {
+        facet: int(counts[index] or 0) for index, facet in enumerate(labels) if int(counts[index] or 0)
+    }
+    unscored = total - int(counts[len(labels)] or 0)
+    if unscored:
+        by_strict_facet[None] = unscored
+    return {'total': total, 'by_facet': by_facet, 'by_strict_facet': by_strict_facet,
+            'groups': groups}
+
+
+def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[str, Any]], *,
+                 deadline: float, confirmed_ids=None, clock=time.monotonic) -> dict[str, Any]:
+    """Citations by status and written links by what they resolve to, over
+    the population, reading the index through ``conn``; raises
+    LinkCountDeadline past ``deadline``."""
+    from daecore.memory.policy import consented_source_ids
+    from daecore.server.reads.browse_links import citation_counts, written_link_counts
+
+    current = [fact['id'] for fact in facts if fact['current']]
+    consent = snapshot.policy['consent']
+    files: list[tuple[str, str]] = []
+    if snapshot.searcher is not None and filters.wants_corpus and selection.workspace_ids:
+        clauses, params = corpus_predicate(filters, selection, contract=snapshot.label_contract)
+        if confirmed_ids is not None:
+            clauses.append('c.id IN (SELECT value FROM json_each(?))')
+            params.append(json.dumps(confirmed_ids))
+        files = [(str(row[0]), str(row[1])) for row in conn.execute(
+            'SELECT DISTINCT ch.workspace_id, ch.source_path FROM search_occurrences c '
+            f'JOIN chunks ch ON ch.id = c.id WHERE {" AND ".join(clauses)}',
+            tuple(params),
+        )]
+    return {
+        'citations': citation_counts(
+            snapshot.reader._connection() if snapshot.reader is not None else None, conn,
+            current if snapshot.reader is not None else [], scopes=snapshot.link_scopes(selection),
+            consent=consent, deadline=deadline, clock=clock,
+            roots=snapshot.link_roots(),
+        ),
+        'written': written_link_counts(
+            conn, memory_ids=current,
+            files=files, selected=selection.workspace_ids, imports=consented_source_ids(consent),
+            roots=snapshot.link_roots(), history=filters.archived,
+            consent=consent,
+            deadline=deadline, clock=clock,
+        ),
+        'unit': ('citations the current memories of the population make in their bodies and notes, by status '
+                 'as the index last judged them for this reader (pending: not judged yet; moved: judged where '
+                 'the cited file probably moved); written links in owned bodies, active local notes and the files holding '
+                 'its source passages, by what each resolves to here'),
+    }
+
+
+def _link_counts(searcher, snapshot, filters: Filters, selection, facts: list[dict[str, Any]], *,
+                 deadline: float, confirmed_ids=None, clock=time.monotonic) -> tuple[dict[str, Any] | None, str | None]:
+    """The links block and None, or None and the notice naming why it is
+    missing: the index could not be read, or counting ran out of time. The
+    block is optional, so either way every other count stays exact."""
+    import logging
+
+    from daecore.memory.canonical.errors import MemoryQueryChanged
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.server.reads.browse_links import LinkCountDeadline
+    from daecore.storage.database import DB_ERRORS, ReadPoolUnavailable
+
+    if searcher is None:
+        return None, 'links_unavailable'
+    try:
+        # Nested inside a corpus read, this is that read's own snapshot.
+        with searcher.read_snapshot(workspace_ids=selection.workspace_ids or None, include_memory=False,
+                                    include_vectors=False):
+            conn = searcher.conn
+            store = snapshot.reader._connection() if snapshot.reader is not None else None
+            if snapshot.reader is not None and not any(
+                row[1] == 'canonical_memory' for row in conn.execute('PRAGMA database_list')
+            ):
+                snapshot.reader.attach_query_snapshot(conn, include_metadata=True)
+            with _sql_budget((store, conn), deadline, clock=clock):
+                report = _link_report(snapshot, conn, filters, selection, facts, deadline=deadline,
+                                      confirmed_ids=confirmed_ids, clock=clock)
+    except (LinkCountDeadline, _StatsBudgetExceeded):
+        return None, 'links_incomplete'
+    except (MemoryQueryChanged, ReadPoolUnavailable, RetrievalStateChanged, OSError, *DB_ERRORS):
+        logging.getLogger(__name__).warning('link counts could not be read', exc_info=True)
+        return None, 'links_unavailable'
+    return report, None
+
+
+def _corpus_group_counts(conn, where: str, params: list, dimensions: tuple[str, ...], *, max_groups, contract: str | None = None) -> list[dict[str, Any]]:
+    """Count requested joint values on occurrences, under the existing SQL budget.
+
+    Multi-label dimensions expand per occurrence before aggregation. Distinct
+    identities prevent repeated stored labels from inflating a bucket; no
+    product of marginal counts can reconstruct this correlation.
+    """
+    expressions = {'id_prefix': "'corp_'", 'source_provider': 'c.source',
+                   'origin_workspace': 'c.workspace_id'}
+    relation, relation_params = corpus_relation(contract)
+    joins, join_params = [], []
+    if 'label' in dimensions:
+        joins.append('LEFT JOIN json_each(label.content_types) loose ON 1')
+        expressions['label'] = 'loose.value'
+    if 'strict_label' in dimensions:
+        labels = []
+        for facet in FACETS:
+            strong, strong_params = strong_facet_sql(facet, **label_expressions())
+            labels.append(f"CASE WHEN {strong} THEN '{facet}' END")
+            join_params.extend(strong_params)
+        joins.append(f"LEFT JOIN json_each(json_array({', '.join(labels)})) strong ON strong.value IS NOT NULL")
+        expressions['strict_label'] = 'strong.value'
+    selected = [expressions.get(dimension, "'inapplicable'") for dimension in dimensions]
+    columns = ', '.join(str(index + 1) for index in range(len(dimensions)))
+    rows = conn.execute(
+        f"SELECT {', '.join(selected)}, COUNT(DISTINCT c.id) FROM {relation} "
+        f"{' '.join(joins)} WHERE {where} GROUP BY {columns} LIMIT ?",
+        (*relation_params, *join_params, *params, max_groups + 1),
+    ).fetchall()
+    reports.check_group_count(rows, max_groups)
+    return [{'key': dict(zip(dimensions, tuple(row)[:-1], strict=True)), 'records': int(row[-1])}
+            for row in rows]
+
+
+class _StatsBudgetExceeded(Exception):
+    """SQLite stopped this aggregate at its deadline."""
+
+
+@dataclass
+class _Count:
+    facts: list[dict[str, Any]]
+    contributions: dict[str, list[dict[str, Any]]]
+    corpus: dict[str, Any] | None
+    confirmed_ids: list[str] | None
+    complete: bool
+    reason: str | None
+
+    @property
+    def totals(self) -> dict[str, int]:
+        corpus = self.corpus['total'] if self.corpus else 0
+        owned = sum(1 for fact in self.facts if fact['type'] == 'owned')
+        imported = sum(1 for fact in self.facts if fact['type'] == 'imported')
+        return {'records': len(self.facts) + corpus, 'mem_': owned, 'imp_': imported, 'corp_': corpus}
+
+
+class _PopulationCounter:
+    """Own completeness and the shared SQL deadline across all requested counts."""
+
+    def __init__(self, snapshot, filters, selection, *, now_text, deadline, group_by, include, limits, clock):
+        self.snapshot, self.filters, self.selection = snapshot, filters, selection
+        self.now_text, self.deadline = now_text, deadline
+        self.group_by, self.include = group_by, include
+        self.limits, self.clock = limits, clock
+        self.count = _Count([], {}, None, None, True, None)
+
+    def _availability(self):
+        # Priority is part of the result when more than one lane is unavailable.
+        reasons = {
+            'memory_store_unavailable': 'the memory store could not be opened',
+            'corpus_index_unavailable': (
+                'the source index could not be opened; count memory alone with id_prefix mem_ and imp_'),
+            'corpus_workspace_unresolved': (
+                'this directory resolves to no workspace, so no source passages were counted; '
+                'name a workspace, or count memory alone with id_prefix mem_ and imp_'),
+        }
+        for code, reason in reasons.items():
+            if code in self.snapshot.degradations:
+                self.count.complete, self.count.reason = False, reason
+                return
+
+    def _memory(self):
+        snapshot, count = self.snapshot, self.count
+        if not count.complete or snapshot.reader is None or not self.filters.wants_memory:
+            return
+        count.facts, count.complete, count.reason = _record_facts(
+            snapshot.reader, self.filters, consent=snapshot.policy['consent'], now_text=self.now_text,
+            budget_deadline=self.deadline, include=self.include, dimensions=self.group_by,
+            link_read=snapshot.link_read(self.filters, self.selection), limits=self.limits, clock=self.clock,
+            contract=snapshot.label_contract,
+        )
+
+    def _attribution(self):
+        count = self.count
+        needs_contributions = 'attribution' in self.include or any(
+            dimension.startswith(('creator_', 'contributor_')) for dimension in self.group_by
+        )
+        if self.snapshot.reader is None or not count.facts or not count.complete or not needs_contributions:
+            return
+        count.contributions, count.complete, count.reason = _contributions(
+            self.snapshot.reader, {fact['id'] for fact in count.facts}, budget_deadline=self.deadline,
+            include_contributors=bool(set(self.group_by) & _CONTRIBUTOR_DIMENSIONS), clock=self.clock,
+        )
+
+    def _corpus(self):
+        snapshot, count = self.snapshot, self.count
+        if not count.complete or snapshot.searcher is None or not self.filters.wants_corpus:
+            return
+        if self.filters.query:
+            count.confirmed_ids = _confirmed_corpus(
+                snapshot.searcher, self.selection, self.filters, deadline=self.deadline,
+                clock=self.clock, contract=snapshot.label_contract,
+            )
+        count.corpus = _corpus_facts(
+            snapshot.searcher, self.selection, self.filters, self.group_by, include=self.include,
+            confirmed_ids=count.confirmed_ids, max_groups=self.limits.groups, contract=snapshot.label_contract,
+        )
+
+    def read(self):
+        snapshot, count = self.snapshot, self.count
+        self._availability()
+        try:
+            with _sql_budget((snapshot.reader._connection() if snapshot.reader else None,
+                              snapshot.searcher.conn if snapshot.searcher else None), self.deadline, clock=self.clock):
+                self._memory()
+                self._attribution()
+                self._corpus()
+        except _StatsBudgetExceeded:
+            count.complete, count.reason = False, 'the aggregate exceeded its time budget'
+        else:
+            # SQL handlers stop statements only; work after them can still exceed the deadline.
+            if count.complete and self.clock() >= self.deadline:
+                count.complete, count.reason = False, 'the aggregate exceeded its time budget'
+        return count
+
+
+def count_population(snapshot, filters: Filters, selection, *, now_text: str, deadline: float,
+                     group_by: tuple[str, ...] = (), include: frozenset[str] = frozenset(),
+                     limits: StatsLimits = DEFAULT_STATS_LIMITS, clock: Callable[[], float] = time.monotonic) -> _Count:
+    """Gather facts before the deadline. An unavailable lane is never counted as empty."""
+    return _PopulationCounter(
+        snapshot, filters, selection, now_text=now_text, deadline=deadline,
+        group_by=group_by, include=include, limits=limits, clock=clock,
+    ).read()
+
+
+def _confirmed_corpus(searcher, selection, filters, *, deadline, clock, contract: str | None = None):
+    """Confirm once; every aggregate and the link-file population use these ids."""
+    from daecore.storage.index.payloads import hydrate_text_rows
+
+    membership = searcher.exact_membership(filters.query)
+    confirmed = []
+    after = None
+    with TextMatcher() as matcher:
+        while True:
+            if clock() >= deadline:
+                raise _StatsBudgetExceeded
+            rows = corpus_rows(searcher, selection, filters, order='oldest_first', after=after,
+                                limit=100, membership=membership, contract=contract)
+            for row in hydrate_text_rows(searcher.conn, rows):
+                if clock() >= deadline:
+                    raise _StatsBudgetExceeded
+                if matcher.matches(filters.query, passage_body(row)):
+                    confirmed.append(str(row['id']))
+                after = str(row['recorded_key']), str(row['id'])
+            if len(rows) < 100:
+                return confirmed
+
+
+@contextmanager
+def _sql_budget(leased, deadline: float, *, clock=time.monotonic):
+    """Bound SQL work on the ``leased`` connections (None skipped) until
+    ``deadline``; never retain a handler."""
+    from daecore.storage.database import DB_OPERATIONAL_ERRORS
+
+    expired = False
+    connections = []
+
+    def stop() -> bool:
+        nonlocal expired
+        expired = clock() >= deadline
+        return expired
+
+    try:
+        for conn in leased:
+            if conn is not None:
+                conn.set_progress_handler(stop, STATS_PROGRESS_OPS)
+                connections.append(conn)
+        yield
+    except DB_OPERATIONAL_ERRORS as exc:
+        if expired:
+            raise _StatsBudgetExceeded from exc
+        raise
+    finally:
+        for conn in connections:
+            conn.set_progress_handler(None, 0)
+
+
+def _stats_result(snapshot, filters, selection, count, *, group_by, include, links, spent, limits, clock):
+    result: dict[str, Any] = {
+        'population': {'state': filters.state, 'id_prefix': list(filters.lanes),
+                       'workspaces': list(selection.workspace_ids), 'filters': plain_filter(filters.public)},
+        'unit': 'records',
+        'snapshot': {'memory_store_revision': snapshot.memory_store_revision, 'index_revision': snapshot.index_revision},
+        'complete': count.complete,
+        'degradations': snapshot.degradations,
+    }
+    if not count.complete:
+        # A partial count would be an estimate in disguise: report why the
+        # aggregate stopped, and nothing it did not finish.
+        result['reason'] = count.reason
+        return result
+    aggregated = clock()
+    measures = reports.measurements(count, include=include, group_by=group_by, links=links, max_groups=limits.groups)
+    # The counts answer to the budget; optional links spent only what it left.
+    if spent + (clock() - aggregated) >= limits.seconds:
+        result.update(complete=False, reason='the aggregate exceeded its time budget')
+    else:
+        result.update(measures)
+    return result
+
+
+def fetch_stats(filters: Filters, *, sources: Sources,
+                group_by: tuple[str, ...] | None = (), include: frozenset[str] = frozenset(),
+                limits: StatsLimits = DEFAULT_STATS_LIMITS,
+                clock: Callable[[], float] = time.monotonic) -> CompleteStatsRead | IncompleteStatsRead:
+    """Exact counts over the eligible population, plus optional breakdowns."""
+    from daecore.memory.canonical.errors import MemoryQueryChanged
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.storage.database import ReadPoolUnavailable
+
+    selection = sources.selection
+    group_by = group_by or ()
+    started = clock()
+    needs = Needs(corpus=filters.wants_corpus, memory=filters.wants_memory, links=filters.links is not None,
+                  labels=requires_labels(filters) or bool(set(include) & {'classification', 'labels'})
+                         or bool(set(group_by) & {'label', 'strict_label'}))
+    try:
+        with ExitStack() as stack:
+            snapshot = Snapshot(sources, stack, needs)
+            deadline = started + limits.seconds
+            count = count_population(snapshot, filters, selection, now_text=read_instant(), deadline=deadline,
+                                     group_by=group_by, include=include, limits=limits, clock=clock)
+            spent = clock() - started
+            # Links can read the declared index even for a memory-only population.
+            # Exhausting the remaining time omits only this optional report.
+            links = None
+            if count.complete and 'links' in include:
+                links, missing = _link_counts(
+                    sources.searcher, snapshot, filters, selection, count.facts, deadline=deadline,
+                    confirmed_ids=count.confirmed_ids, clock=clock,
+                )
+                if missing is not None:
+                    snapshot.degradations.append(missing)
+            snapshot.recheck()
+        return _stats_result(
+            snapshot, filters, selection, count, group_by=group_by, include=include,
+            links=links, spent=spent, limits=limits, clock=clock,
+        )
+    except (MemoryQueryChanged, RetrievalStateChanged) as exc:
+        raise PageError('snapshot_changed', 'metadata changed during the aggregate; retry') from exc
+    except ReadPoolUnavailable as exc:
+        raise PageError('retrieval_busy', str(exc)) from exc

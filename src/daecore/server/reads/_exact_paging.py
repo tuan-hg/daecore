@@ -1,0 +1,257 @@
+"""Bounded exact-read lane scans and common-frontier page assembly."""
+from __future__ import annotations
+
+import time
+from contextlib import ExitStack
+from dataclasses import fields
+
+from daecore.memory.filtering import plain_filter, requires_labels
+from daecore.server.reads.attribution import read_creators
+from daecore.server.reads.pagination import PageError, decode_cursor, digest
+from daecore.storage.index.text_match import TextMatcher
+from daecore.time_utils import UTC_CALENDAR, Calendar
+
+from . import _exact_statistics as statistics
+from ._exact_population import corpus_match, corpus_rows, memory_match, memory_rows
+from ._exact_snapshot import Needs, Snapshot, Sources, read_instant
+from ._exact_types import (
+    DEFAULT_PAGE_LIMITS,
+    Continuation,
+    ExactMatch,
+    ExactPage,
+    ExactRequest,
+    Omission,
+    PageLimits,
+    Position,
+    ScanWork,
+    within,
+)
+
+
+class _MemorySource:
+    name = 'memory'
+
+    def __init__(self, snapshot, request, selection, *, now_text, matcher):
+        from daecore.memory.policy import record_is_consented
+        from daecore.memory.read_facts import MemoryRead
+        from daecore.server.reads.links import support_view
+
+        self.snapshot, self.request = snapshot, request
+        self.now_text, self.matcher = now_text, matcher
+        self.memory_read = MemoryRead(snapshot.reader, citations=support_view(
+            snapshot.searcher.conn if snapshot.searcher is not None else None,
+            selection.workspace_ids, snapshot.policy),
+            admit=lambda record: record_is_consented(record, snapshot.policy['consent']))
+        self.link_read = snapshot.link_read(request.population, selection)
+
+    def fetch(self, after, size):
+        snapshot = self.snapshot
+        return memory_rows(
+            snapshot.reader, self.request.population, consent=snapshot.policy['consent'],
+            now_text=self.now_text, order=self.request.order,
+            after=(after.sort_at, after.id) if after else None, limit=size,
+            link_read=self.link_read, contract=snapshot.label_contract,
+        ).fetchall()
+
+    def project(self, rows):
+        snapshot = self.snapshot
+        creators = read_creators(snapshot.reader, [str(row['id']) for row in rows])
+        for row in rows:
+            yield row, memory_match(
+                row, reader=snapshot.reader, creators=creators, contract=snapshot.contract,
+                labels_readable=snapshot.labels_readable, now_text=self.now_text,
+                matcher=self.matcher, query=self.request.population.query, memory_read=self.memory_read,
+            )
+
+
+class _CorpusSource:
+    name = 'corpus'
+
+    def __init__(self, snapshot, request, selection, *, matcher, calendar, positions):
+        self.snapshot, self.request, self.selection = snapshot, request, selection
+        self.matcher, self.calendar, self.positions = matcher, calendar, positions
+        query = request.population.query
+        self.membership = snapshot.searcher.exact_membership(query) if query else None
+
+    def fetch(self, after, size):
+        return corpus_rows(
+            self.snapshot.searcher, self.selection, self.request.population, order=self.request.order,
+            after=(after.sort_at, after.id) if after else None, limit=size,
+            membership=self.membership, calendar=self.calendar, contract=self.snapshot.label_contract,
+        )
+
+    def project(self, rows):
+        from daecore.storage.index.payloads import hydrate_text_rows
+
+        snapshot = self.snapshot
+        # Text is read as rows are consumed, so a scan that stops early reads
+        # little past its last position.
+        for start in range(0, len(rows), self.positions):
+            for row in hydrate_text_rows(snapshot.searcher.conn, rows[start:start + self.positions]):
+                yield row, corpus_match(
+                    row, contract=snapshot.contract, labels_readable=snapshot.labels_readable,
+                    matcher=self.matcher, query=self.request.population.query,
+                )
+
+
+class _Lane:
+    # The first read asks for the open positions alone. Each read orders the
+    # lane's whole candidate set, so a lane whose matches are sparse then reads
+    # in growing batches instead of one result slot at a time.
+    LARGEST_BATCH = 400
+
+    def __init__(self, source, after, *, positions, confirming):
+        self.source = source
+        self.after = after
+        self.position_limit, self.confirming = positions, confirming
+        self.entries: list[ExactMatch | Omission] = []
+        self.exhausted = False
+        self.confirmations = 0
+        self.batch = positions
+
+    def _consume(self, rows):
+        consumed = 0
+        for row, entry in self.source.project(rows):
+            consumed += 1
+            self.after = Position(str(row['recorded_key']), str(row['id']))
+            if entry is not None:
+                self.entries.append(entry)
+                if len(self.entries) >= self.position_limit:
+                    # Rows past the last needed position stay unread for the next page.
+                    break
+        return consumed
+
+    def scan(self, allowance):
+        examined = 0
+        while not self.exhausted and len(self.entries) < self.position_limit and examined < allowance:
+            size = min(self.batch, allowance - examined)
+            rows = self.source.fetch(self.after, size)
+            consumed = self._consume(rows)
+            examined += consumed
+            # Only a batch read to its end can show that the lane holds no more rows.
+            self.exhausted = consumed == len(rows) and len(rows) < size
+            self.batch = min(self.batch * 2, self.LARGEST_BATCH)
+        if self.confirming:
+            self.confirmations += examined
+        return examined
+
+
+def _request_binding(request, selection):
+    filters = request.population
+    predicates = {item.name: plain_filter(getattr(filters, item.name)) for item in fields(filters)
+                  if item.name not in ('public', 'query', 'recorded', 'contributed')}
+    predicates['query'] = [filters.query.text, filters.query.mode] if filters.query else None
+    # A date selection binds by its dates and spans: around a skipped day or a
+    # clamped range, different dates can share the same outer bounds.
+    for name in ('recorded', 'contributed'):
+        dates = getattr(filters, name)
+        predicates[name] = None if dates is None else [
+            [None if day is None else day.isoformat() for day in dates.days], plain_filter(dates.spans)]
+    return digest([predicates, request.order, selection.workspace_ids])
+
+
+class _PageRead:
+    """One bound request, its shared confirmation budget and resumable frontier."""
+
+    def __init__(self, request, selection, cursor, limits, calendar):
+        self.request, self.selection = request, selection
+        self.limits, self.calendar = limits, calendar
+        self.binding = _request_binding(request, selection)
+        self.decoded = decode_cursor(cursor, kind='browse', frozen_time=True, undated=True)
+        if self.decoded and self.decoded['request'] != self.binding:
+            raise PageError('invalid_cursor',
+                            'the cursor belongs to a different query, filters, order or workspace; restart without it')
+        self.after = Position(*self.decoded['after']) if self.decoded else None
+        self.query = request.population.query
+        self.remaining = limits.identifier_confirmations if self.query and self.query.has_identifiers else limits.ordinary_confirmations
+        # One position past the page shows whether another page follows.
+        self.positions = limits.max_positions + 1
+        self.lanes: list[_Lane] = []
+
+    def scan(self, snapshot, stack):
+        if self.decoded and self.decoded['state'] != snapshot.state:
+            raise PageError('cursor_stale', 'data or access changed; restart without a cursor')
+        self.now_text = self.decoded['now'] if self.decoded else read_instant()
+        matcher = stack.enter_context(TextMatcher()) if self.query else None
+        self._open_lanes(snapshot, matcher)
+        for index, lane in enumerate(self.lanes):
+            allowance = self.remaining // (len(self.lanes) - index) if self.query else self.positions
+            examined = lane.scan(allowance)
+            if self.query:
+                self.remaining -= examined
+        if self.query:
+            for lane in self.lanes:
+                self.remaining -= lane.scan(self.remaining)
+
+    def _open_lanes(self, snapshot, matcher):
+        filters = self.request.population
+        sources = []
+        if snapshot.reader is not None and filters.wants_memory:
+            sources.append(_MemorySource(
+                snapshot, self.request, self.selection, now_text=self.now_text, matcher=matcher,
+            ))
+        if snapshot.searcher is not None and filters.wants_corpus:
+            sources.append(_CorpusSource(
+                snapshot, self.request, self.selection, matcher=matcher, calendar=self.calendar,
+                positions=self.positions,
+            ))
+        self.lanes = [_Lane(source, self.after, positions=self.positions, confirming=self.query is not None)
+                      for source in sources]
+
+    def finish(self, snapshot, totals):
+        order = self.request.order
+        unfinished = [lane.after for lane in self.lanes if not lane.exhausted]
+        frontier = ((max(unfinished) if order == 'newest_first' else min(unfinished))
+                    if unfinished else None)
+        entries = sorted((entry for lane in self.lanes for entry in lane.entries
+                          if frontier is None or within(entry.position, frontier, order)),
+                         key=lambda entry: entry.position, reverse=order == 'newest_first')
+        shown = entries[:self.limits.max_positions]
+        resume = shown[-1].position if len(entries) > self.limits.max_positions else frontier
+        confirmations = {lane.source.name: lane.confirmations for lane in self.lanes}
+        work = ScanWork(confirmations.get('memory', 0), confirmations.get('corpus', 0),
+                        bool(self.query and self.remaining == 0 and unfinished))
+        return ExactPage(
+            self.request, tuple(self.selection.workspace_ids),
+            tuple(entry for entry in shown if isinstance(entry, ExactMatch)),
+            tuple(entry.position for entry in shown),
+            tuple(entry for entry in shown if isinstance(entry, Omission)),
+            tuple(snapshot.degradations), work,
+            Continuation(self.binding, snapshot.state, 'browse', self.now_text, resume), totals,
+        )
+
+
+def read_exact_page(request: ExactRequest, *, sources: Sources,
+                    cursor: str | None = None, limits: PageLimits = DEFAULT_PAGE_LIMITS,
+                    count_totals: bool = False, calendar: Calendar = UTC_CALENDAR) -> ExactPage:
+    """One detached page at the common confirmed frontier of all active lanes.
+
+    count_totals also counts the whole population in the same snapshot and
+    clock, with fetch_stats' engine: exact counts, or why there are none. A
+    passage dated only by its day sorts at its midnight in calendar.
+    """
+    from daecore.memory.canonical.errors import MemoryQueryChanged
+    from daecore.retrieval.searcher import RetrievalStateChanged
+    from daecore.storage.database import ReadPoolUnavailable
+
+    read = _PageRead(request, sources.selection, cursor, limits, calendar)
+    filters = request.population
+    needs = Needs(memory=filters.wants_memory, corpus=filters.wants_corpus, links=filters.links is not None,
+                  labels=requires_labels(filters), support=True)
+    try:
+        with ExitStack() as stack:
+            snapshot = Snapshot(sources, stack, needs)
+            read.scan(snapshot, stack)
+            totals = None
+            if count_totals:
+                counted = statistics.count_population(
+                    snapshot, filters, sources.selection, now_text=read.now_text,
+                    deadline=time.monotonic() + statistics.DEFAULT_STATS_LIMITS.seconds,
+                )
+                totals = counted.totals if counted.complete else {'complete': False, 'reason': counted.reason}
+            snapshot.recheck()
+        return read.finish(snapshot, totals)
+    except (MemoryQueryChanged, RetrievalStateChanged) as exc:
+        raise PageError('cursor_stale', 'data changed during the read; restart without a cursor') from exc
+    except ReadPoolUnavailable as exc:
+        raise PageError('retrieval_busy', str(exc)) from exc

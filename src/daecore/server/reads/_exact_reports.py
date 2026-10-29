@@ -1,0 +1,202 @@
+"""Detached statistics reports and correlated grouping of exact populations."""
+from __future__ import annotations
+
+import json
+from collections import Counter
+from typing import Any
+
+from daecore.memory.records.authoring import model_key
+from daecore.server.reads.pagination import PageError
+
+from ._exact_types import _CONTRIBUTOR_DIMENSIONS, _INAPPLICABLE
+
+# A memory fact's kind, as the id prefix agents see.
+_FACT_PREFIXES = {'owned': 'mem_', 'imported': 'imp_'}
+
+
+
+def _label_report(facts: list[dict[str, Any]], corpus: dict[str, Any] | None) -> dict[str, Any]:
+    """Both label cuts of the whole population, side by side.
+
+    ``loose`` counts the stored recall-leaning labels; ``strict`` counts the
+    contract cut over the stored posteriors, with records lacking usable scores
+    from the current classifier reported as ``unscored`` rather than guessed.
+    """
+    loose: dict[str, int] = {}
+    strict: dict[str, int] = {}
+    unscored = 0
+    for fact in facts:
+        for label in dict.fromkeys(fact['facets']):
+            loose[label] = loose.get(label, 0) + 1
+        if fact['strict_facets'] is None:
+            unscored += 1
+        else:
+            for label in fact['strict_facets']:
+                strict[label] = strict.get(label, 0) + 1
+    if corpus:
+        for label, count in corpus['by_facet'].items():
+            loose[label] = loose.get(label, 0) + count
+        for label, count in corpus['by_strict_facet'].items():
+            if label is None:
+                unscored += count
+            else:
+                strict[label] = strict.get(label, 0) + count
+    return {
+        'loose': dict(sorted(loose.items())), 'strict': dict(sorted(strict.items())), 'unscored': unscored,
+        'unit': 'records carrying the label under each cut; a record can carry several',
+    }
+
+
+def _bucket_keys(dimension: str, fact: dict[str, Any], contributions: list[dict[str, Any]]) -> list[Any]:
+    """The values one record contributes to a dimension; several for overlapping ones."""
+    if dimension == 'id_prefix':
+        return [_FACT_PREFIXES[fact['type']]]
+    if dimension == 'source_provider':
+        return [fact['source_provider'] if fact['type'] != 'owned' else _INAPPLICABLE]
+    if dimension == 'label':
+        # A record not labeled yet is an explicit null bucket, as a passage is.
+        return list(dict.fromkeys(fact['facets'])) or [None]
+    if dimension == 'strict_label':
+        # A record the current classifier never scored is an explicit null
+        # bucket, like unknown attribution.
+        return [None] if fact['strict_facets'] is None else list(fact['strict_facets'])
+    if dimension == 'lifecycle':
+        return [fact['lifecycle']]
+    if dimension == 'tier':
+        return [fact['tier']]
+    if dimension == 'origin_workspace':
+        return list(fact['workspace_ids'])
+    if dimension in ('creator_client', 'creator_model'):
+        creators = [item for item in contributions if item['creator']]
+        if not creators:
+            return [None]
+        return [creators[0]['client' if dimension == 'creator_client' else 'model']]
+    raise ValueError(dimension)
+
+
+def _spelled_models(contributions: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """Contributions with each model shown in its key's most frequent spelling.
+
+    Spellings that differ only in case or separators group as one model; the
+    group shows the spelling the population used most (the first in sorted
+    order on a tie). Stored values are untouched.
+    """
+    spellings: dict[str, Counter] = {}
+    for items in contributions.values():
+        for item in items:
+            if isinstance(item.get('model'), str):
+                spellings.setdefault(model_key(item['model']), Counter())[item['model']] += 1
+    shown = {key: min(counts.items(), key=lambda pair: (-pair[1], pair[0]))[0] for key, counts in spellings.items()}
+    return {record_id: [{**item, 'model': shown[model_key(item['model'])]} if isinstance(item.get('model'), str)
+                        else item for item in items]
+            for record_id, items in contributions.items()}
+
+
+def _group(facts: list[dict[str, Any]], contributions: dict[str, list[dict[str, Any]]],
+           dimensions: tuple[str, ...], corpus: dict[str, Any] | None, *, max_groups=100) -> dict[str, Any]:
+    if {'creator_model', 'contributor_model'} & set(dimensions):
+        contributions = _spelled_models(contributions)
+    contributor_dims = [dimension for dimension in dimensions if dimension in _CONTRIBUTOR_DIMENSIONS]
+    plain_dims = [dimension for dimension in dimensions if dimension not in _CONTRIBUTOR_DIMENSIONS]
+    buckets: dict[tuple, set[str]] = {}
+    for fact in facts:
+        items = contributions.get(fact['id'], [])
+        plain_values = [_bucket_keys(dimension, fact, items) for dimension in plain_dims]
+        if contributor_dims:
+            contributor_values = {
+                tuple(item[dimension[len('contributor_'):]] for dimension in contributor_dims) for item in items
+            } or {tuple(None for _ in contributor_dims)}
+        else:
+            contributor_values = {()}
+        for contributor_value in sorted(contributor_values, key=str):
+            _combine(buckets, plain_values, contributor_value, plain_dims, contributor_dims, dimensions, fact['id'],
+                     max_groups=max_groups)
+    overlapping = bool(contributor_dims) or bool({'label', 'strict_label', 'origin_workspace'} & set(dimensions))
+    merged: dict[str, dict[str, Any]] = {}
+    for bucket in [
+        {'key': dict(zip(dimensions, key, strict=True)), 'records': len(ids)}
+        for key, ids in buckets.items()
+    ] + (corpus['groups'] if corpus is not None else []):
+        # Both lanes can carry one key; one bucket per key counts them together.
+        slot = merged.setdefault(json.dumps(bucket['key'], sort_keys=True, default=str), {**bucket, 'records': 0})
+        slot['records'] += bucket['records']
+        check_group_count(merged, max_groups)
+    rendered = list(merged.values())
+    rendered.sort(key=lambda bucket: (-bucket['records'], json.dumps(bucket['key'], sort_keys=True, default=str)))
+    return {'dimensions': list(dimensions), 'buckets': rendered, 'overlapping': overlapping}
+
+
+def check_group_count(buckets, max_groups) -> None:
+    if len(buckets) > max_groups:
+        raise PageError('group_cardinality', f'the population exceeds {max_groups} groups; narrow the filters')
+
+
+def _combine(buckets, plain_values, contributor_value, plain_dims, contributor_dims, dimensions, record_id, *,
+             max_groups):
+    """Cross the plain dimension values (each possibly several) with one contributor tuple."""
+    def expand(index: int, chosen: dict[str, Any]) -> None:
+        if index == len(plain_dims):
+            key = tuple(
+                chosen[dimension] if dimension in chosen
+                else contributor_value[contributor_dims.index(dimension)]
+                for dimension in dimensions
+            )
+            buckets.setdefault(key, set()).add(record_id)
+            check_group_count(buckets, max_groups)
+            return
+        for value in plain_values[index]:
+            expand(index + 1, {**chosen, plain_dims[index]: value})
+
+    expand(0, {})
+
+
+
+def _attribution(count):
+    facts, contributions = count.facts, count.contributions
+    corpus_total = count.corpus['total'] if count.corpus else 0
+    creators = {fact['id']: next((item for item in contributions.get(fact['id'], []) if item['creator']), None)
+                for fact in facts}
+    known_model = sum(1 for fact in facts if creators[fact['id']] and creators[fact['id']]['model'] is not None)
+    known_client = sum(1 for fact in facts if creators[fact['id']] and creators[fact['id']]['client'] is not None)
+    return {
+        'creator_model': {'known': known_model, 'unknown': len(facts) - known_model, 'inapplicable': corpus_total},
+        'creator_client': {'known': known_client, 'unknown': len(facts) - known_client, 'inapplicable': corpus_total},
+        'note': ('the generic host-agent producer fallback counts as unknown client unless a retained '
+                 'event names the actual client'),
+    }
+
+
+def _classification(facts):
+    current = [fact for fact in facts if fact['current']]
+    return {
+        'complete': sum(1 for fact in current if fact['labeled']),
+        'incomplete': sum(1 for fact in current if not fact['labeled']),
+        'population': len(current),
+        'unit': 'current records whose text is labeled under the current classifier',
+    }
+
+
+def _citations(facts):
+    owned_current = [fact for fact in facts if fact['type'] == 'owned' and fact['current']]
+    return {
+        'cited': sum(1 for fact in owned_current if fact['cited']), 'population': len(owned_current),
+        'unit': 'owned current records with at least one citation',
+    }
+
+
+def measurements(count, *, include, group_by, links, max_groups):
+    """Build only requested reports, after the population has been fully counted."""
+    result = {'totals': count.totals}
+    if 'attribution' in include:
+        result['attribution'] = _attribution(count)
+    if 'classification' in include:
+        result['classification'] = _classification(count.facts)
+    if 'citations' in include:
+        result['citations'] = _citations(count.facts)
+    if 'labels' in include:
+        result['labels'] = _label_report(count.facts, count.corpus)
+    if links is not None:
+        result['links'] = links
+    if group_by:
+        result['groups'] = _group(count.facts, count.contributions, group_by, count.corpus, max_groups=max_groups)
+    return result

@@ -1,0 +1,171 @@
+"""Coordinated exact-read leases, enrichment and revision binding."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from contextlib import ExitStack
+from dataclasses import dataclass
+from typing import Any
+
+from daecore import file_probe, read_posture
+from daecore.memory.filtering import (
+    Filters,
+)
+from daecore.server.reads.pagination import (
+    PageError,
+    access_binding,
+    digest,
+)
+from daecore.time_utils import sortable_time
+
+
+@dataclass(frozen=True)
+class Sources:
+    """Declared read inputs, distinct from the handles a snapshot can open."""
+
+    searcher: Any
+    memory_backend: Any
+    selection: Any
+    policy_snapshot: Callable[[], dict]
+
+
+@dataclass(frozen=True)
+class Needs:
+    memory: bool = True
+    corpus: bool = True
+    links: bool = False
+    labels: bool = False
+    support: bool = False
+
+
+class Snapshot:
+    """Both lanes' leases and the exact state a cursor binds to."""
+
+    def __init__(self, sources: Sources, stack: ExitStack, needs: Needs):
+        self.sources = sources
+        self._label_state(needs)
+        self.policy = sources.policy_snapshot()
+        self._access = access_binding(self.policy)
+        self.degradations: list[str] = []
+        index_state = self._open_index(stack, needs)
+        reads_store = needs.memory or self.contract is not None
+        backend = sources.memory_backend
+        present = reads_store and backend is not None and file_probe.path_exists(backend.store_path)
+        self._open_memory(stack, needs, present)
+        # Record revisions bind annotations/attribution; labels bind separately,
+        # including for a population that reads corpus passages alone.
+        self.memory_store_revision = self.reader.record_revision() if self.reader and needs.memory else None
+        self.state = digest([index_state, self.memory_store_revision, self.contract, self.label_revision, self._access])
+        self.index_revision = index_state[2] if index_state else None
+        self._memory_backend = backend if reads_store else None
+        self._policy_snapshot = sources.policy_snapshot
+        self._present = present
+
+    def _label_state(self, needs):
+        from daecore.inference.roles.classifier import current_contract
+
+        self.contract = current_contract()
+        self.label_contract = None
+        self.label_revision = None
+        self.labels_readable = self.contract is None
+        if needs.labels and self.contract is None:
+            raise PageError('labels_unavailable', 'classifier labels are unavailable; no classifier is staged')
+
+    def _open_index(self, stack, needs):
+        from daecore.storage.index import metadata
+
+        sources = self.sources
+        selection = sources.selection
+        # Support may need the index without making a memory-only page depend
+        # on it. Required corpus/link reads still propagate acquisition errors.
+        # Link reads need the index whatever lanes the population reads: the
+        # status cache and memory's written links live there.
+        reads_index = (needs.corpus and selection.workspace_ids) or needs.links or (needs.support and needs.memory)
+        self.searcher = sources.searcher if reads_index and sources.searcher is not None else None
+        self.links_readable = self.searcher is not None
+        # An unreadable corpus lane only degrades a population that reads it.
+        # A request whose workspace does not resolve has no corpus lane at all,
+        # which is a lane left unread rather than a lane holding nothing.
+        if needs.corpus and selection.state == 'unresolved':
+            self.degradations.append('corpus_workspace_unresolved')
+        elif sources.searcher is None and selection.workspace_ids and needs.corpus:
+            self.degradations.append('corpus_index_unavailable')
+        if self.searcher is None:
+            return None
+        try:
+            revision = stack.enter_context(self.searcher.read_snapshot(
+                workspace_ids=selection.workspace_ids or None, include_memory=False, include_vectors=False,
+            ))
+            return [self.searcher.resolved_db_path, metadata.get_meta(self.searcher.conn, 'rebuild_nonce'), revision]
+        except Exception:  # noqa: BLE001 -- optional support cannot require an available index
+            if needs.corpus or needs.links:
+                raise
+            self.searcher = None
+            self.links_readable = False
+            return None
+
+    def _attach_labels(self):
+        if self.contract is None:
+            return
+        if self.reader is None:
+            raise ValueError('the canonical label store is unavailable')
+        self.label_revision = self.reader.label_revision()
+        if self.searcher is not None:
+            self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True, include_labels=True)
+        self.label_contract = self.contract
+        self.labels_readable = True
+
+    def _open_memory(self, stack, needs, present):
+        from daecore.memory.canonical.errors import MemoryQueryChanged
+
+        self.reader = None
+        try:
+            if present:
+                self.reader = stack.enter_context(self.sources.memory_backend.query_snapshot())
+            self._attach_labels()
+        except MemoryQueryChanged:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- unreadable enrichment is unknown, never a negative match
+            if needs.labels:
+                raise PageError('labels_unavailable', 'classifier labels could not be read; retry when the store is ready') from exc
+            self.degradations.append('labels_unavailable')
+        if self.reader is None and needs.memory:
+            self.degradations.append('memory_store_unavailable')
+
+    def link_scopes(self, selection) -> tuple[str, ...]:
+        """The scopes whose documents this reader may see: its workspaces and
+        the import sources its consent admits."""
+        from daecore.memory.policy import consented_source_ids
+
+        return (*selection.workspace_ids, *consented_source_ids(self.policy['consent']))
+
+    def link_read(self, filters: Filters, selection):
+        """The paired connection and visible scopes for a links predicate."""
+        if filters.links is None:
+            return None
+        if not self.links_readable:
+            raise PageError(
+                'links_unavailable', 'the source index could not be opened, and the links filter reads it; '
+                'retry when it is ready',
+            )
+        self.reader.attach_query_snapshot(self.searcher.conn, include_metadata=True,
+                                          include_labels=self.label_contract is not None)
+        return self.searcher.conn, self.link_scopes(selection), self.link_roots()
+
+    def link_roots(self) -> dict[str, str]:
+        return {entry['workspace_id']: entry['root_path'] for entry in self.policy['registry']['workspaces']
+                if entry.get('root_path')}
+
+    def recheck(self) -> None:
+        from daecore.inference.roles.classifier import current_contract
+
+        if current_contract() != self.contract or access_binding(self._policy_snapshot()) != self._access or (
+            (self._memory_backend is not None and file_probe.path_exists(self._memory_backend.store_path)) != self._present
+        ):
+            raise PageError('cursor_stale', 'metadata or access changed; restart without a cursor')
+
+
+def read_instant() -> str:
+    """The read instant as the same fixed-precision key stored times compare through."""
+    from daecore.memory.records.schema import format_time, utc_now
+
+    return sortable_time(format_time(read_posture.content_time(utc_now)))

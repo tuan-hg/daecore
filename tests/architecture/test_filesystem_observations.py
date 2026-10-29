@@ -36,7 +36,7 @@ SAFETY_OWNERS = (
     'inference/roles/classifier_artifacts.py', 'package_build.py',
     'cli/commands/update.py', 'cli/update_build.py', 'cli/commands/lifecycle.py',
     'retrieval/delta.py', 'retrieval/searcher.py', 'retrieval/freshness.py',
-    'server/reads/exact.py', 'server/reads/recent_context.py', 'setup/cli.py', 'setup/hosts.py',
+    'server/reads/_exact_snapshot.py', 'server/reads/recent_context.py', 'setup/cli.py', 'setup/hosts.py',
     'setup/merge/skill_file.py',
 )
 SUPPRESSED = frozenset({
