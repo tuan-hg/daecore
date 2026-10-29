@@ -132,7 +132,8 @@ Ask the agent to save information useful in later conversations: facts and
 preferences, events and plans, decisions and verified findings. Keep one fact
 or decision per memory, with who it concerns, when it applies and its source.
 For a decision, preserve its reason. Distinguish a person's report from an
-independently checked fact.
+independently checked fact. The progress and status of ongoing work stay in its
+own record, such as version control or a plan document, not in memory.
 
 For manual command-line use:
 

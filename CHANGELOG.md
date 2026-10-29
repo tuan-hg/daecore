@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: agents keep task progress out of memory (2026-10-29).** The
+  `remember` description and the continuity instructions now say memory is
+  not a task log: the progress, status and next steps of work in hand stay in
+  its own record, such as version control or a plan document, and a value
+  another readable source keeps current, such as a version number in code, is
+  named rather than copied. For work that continues later, agents save the
+  decisions, constraints and open questions it will need. The next update
+  installs the new instructions in each connected host's instruction file.
+
 - **Changed: declared sources select files with one `files` list
   (2026-10-29).** A workspace source now names one file or folder in `path`,
   and a folder lists the files it takes in `files`, read as `.gitignore` lines

@@ -23,7 +23,11 @@ until a replacement passes its checks, so a failed build does not remove the
 working site.”** It contains a choice and its reason, so it can stand on its own
 when a future question asks why a failed build left the previous site available.
 This is one use of memory. A session transcript, unfinished proposal or unrelated
-collection of facts is a poor substitute for that focused record.
+collection of facts is a poor substitute for that focused record. Memory is not a
+task log either: the progress, status and next steps of work in hand stay in its
+own record, such as version control or a plan document, and a value another
+readable source keeps current, such as a version number in code, is better named
+than copied, because a copy goes stale unnoticed.
 
 The write tool validates the body and any supplied citations before saving.
 Memory has a content-size limit measured in UTF-8 bytes; an oversized body is

@@ -1558,12 +1558,21 @@ memory for future sessions, with citations to its sources. Returns the
 memory's id and edit tokens, and related memories to compare.
 
 Use in the same turn when a point settles, the user asks you to keep
-something, or another session must continue the work. Use evidence
+something, or work will continue in a later session. Use evidence
 already available: search first only when a material gap remains about
-the claim or a related memory. Skip transient progress, guesses and
-unsettled proposals. Not for changing what is saved: a wrong or
-duplicated claim takes `correct_memory`, added context on a claim that
-still holds `annotate_memory`, and changed evidence `update_citations`.
+the claim or a related memory. Skip guesses and unsettled proposals. Not
+for changing what is saved: a wrong or duplicated claim takes
+`correct_memory`, added context on a claim that still holds
+`annotate_memory`, and changed evidence `update_citations`.
+
+What to save: what only this conversation knows, such as a decision and
+its reason, a preference, a lesson or a dated observation. Memory is not
+a task log: the progress, status and next steps of work in hand stay in
+its own record (files, version control, a plan document). When a source
+a later session can read keeps a value current, such as a version number
+in code, name where it lives instead of copying the value; a copy goes
+stale unnoticed. For work that continues later, save the decisions,
+constraints and open questions it will need, each on its own.
 
 Effective use: save one settled insight per call, citing the files,
 headings, passages or memories it rests on, so later changes to them
@@ -1578,8 +1587,8 @@ leading with the claim, then who it concerns, why, any limiting
 condition, and event or applicability dates, future plans included;
 Daecore records the write time. Distinguish what was reported from what
 was verified. One fact or decision per call: a bundle can only be
-corrected whole. A handoff keeps continuing state, open decisions and
-next steps. `model` (required): the model making the change, as your
+corrected whole, so leave out details that will change before the
+decision does. `model` (required): the model making the change, as your
 request, session or instructions name it, or null when nothing names it;
 never a guess. `citations` (default none): up to 32 objects, each a
 `target_id` a read tool returned (`mem_`, `imp_`, `corp_` or `doc_`), an
