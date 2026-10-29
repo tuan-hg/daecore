@@ -111,7 +111,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
+        kind='semantic-identity', compatibility='digest-identity', disposition='current',
         test_owner='tests/cli/test_core_wheel_cache.py', rows={
             'src/daecore/package_build.py:CORE_IDENTITY_SCHEMA_VERSION': 'runtime.core-identity-record',
         },
@@ -437,7 +437,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
+        kind='semantic-identity', compatibility='digest-identity', disposition='current',
         test_owner='tests/indexing/build/test_contract.py', rows={
             'src/daecore/retrieval/build/contract.py:BUILD_STATE_VERSION':
                 'retrieval.build-contract',
@@ -493,7 +493,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility=None, disposition='source-sync',
+        kind='semantic-identity', compatibility='digest-identity', disposition='source-sync',
         test_owner=None, rows={
             'src/daecore/config/authority.py:POLICY_HASH_SCHEMA':
                 'config.workspace-policy-identity',
@@ -501,6 +501,11 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'config.global-corpus-policy-identity',
             'src/daecore/config/authority.py:GEOMETRY_IDENTITY_SCHEMA':
                 'config.geometry-identity',
+        },
+    ),
+    **_group(
+        kind='persisted-schema', compatibility=None, disposition='source-sync',
+        test_owner=None, rows={
             'src/daecore/classifier_installation.py:INSTALLATION_SCHEMA_VERSION':
                 'inference.classifier-installation',
             'src/daecore/daemon/sync_policy.py:SYNC_POLICY_SCHEMA_VERSION':
@@ -528,6 +533,13 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='semantic-identity', compatibility='digest-identity', disposition='assurance-maintenance',
+        test_owner=None, rows={
+            'src/daecore/operations/registry.py:REGISTRY_SCHEMA_VERSION':
+                'operations.registry-generation',
+        },
+    ),
+    **_group(
         kind='machine-output', compatibility=None, disposition='assurance-maintenance',
         test_owner=None, rows={
             'src/daecore/assurance/events.py:EVENT_SCHEMA_VERSION':
@@ -544,8 +556,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'doctor.report',
             'src/daecore/health_readiness.py:HEALTH_READINESS_SCHEMA':
                 'daemon.health-readiness',
-            'src/daecore/operations/registry.py:REGISTRY_SCHEMA_VERSION':
-                'operations.registry-generation',
         },
     ),
     **_group(

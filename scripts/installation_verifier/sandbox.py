@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import IO
 from urllib.request import Request
 
-from installation_verifier.daemon_transport import open_daemon_request
+from installation_verifier.daemon_transport import PIDFILE_SCHEMA, open_daemon_request
 
 SENTINEL_NAME = '.daecore-verifier-sentinel.json'
 SENTINEL_SCHEMA = 'daecore.installation-verifier-sandbox.v1'
@@ -207,7 +207,7 @@ def owned_daemon_health(sandbox: Sandbox) -> dict[str, object] | None:
         python = Path(str(record.get('python_executable') or '')).resolve()
         python.relative_to(sandbox.root.resolve())
         if (
-            record.get('schema') != 3
+            record.get('schema') != PIDFILE_SCHEMA
             or record.get('state') != 'running'
             or isinstance(pid, bool)
             or not isinstance(pid, int)

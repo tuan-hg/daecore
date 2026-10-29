@@ -1791,3 +1791,11 @@ def test_memory_readback_fails_if_models_are_still_warming_at_the_deadline():
     assert not found and outcome is cold
     assert evidence['attempts'] == 2 and evidence['waited_ms'] == 2000.0
     assert evidence['response_ok'] is False and evidence['returned_items'] == 0
+
+
+def test_the_verifier_pins_the_candidates_pidfile_format():
+    from installation_verifier.daemon_transport import PIDFILE_SCHEMA as VERIFIER_PIDFILE_SCHEMA
+
+    from daecore.relay_support.protocol import PIDFILE_SCHEMA
+
+    assert VERIFIER_PIDFILE_SCHEMA == PIDFILE_SCHEMA

@@ -7,6 +7,10 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
 
+# The candidate's pidfile format, ``daecore.relay_support.protocol.PIDFILE_SCHEMA``.
+# This transport imports no candidate code, so a test keeps this copy equal.
+PIDFILE_SCHEMA = 3
+
 
 def open_daemon_request(request, *, home: Path, timeout: float):
     with (home / 'daemon.pid').open('rb') as source:
@@ -15,7 +19,7 @@ def open_daemon_request(request, *, home: Path, timeout: float):
         raise OSError('daemon identity exceeds its size limit')
     record = json.loads(raw)
     target = urlparse(request.full_url)
-    if (record.get('schema') != 3 or target.scheme != 'https'
+    if (record.get('schema') != PIDFILE_SCHEMA or target.scheme != 'https'
             or target.hostname != record.get('host') or target.port != record.get('port')):
         raise OSError('daemon pin does not describe the probe endpoint')
     certificate = record.get('tls_certificate')
