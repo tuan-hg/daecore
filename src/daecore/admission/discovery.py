@@ -542,6 +542,9 @@ def consider_discovery_file(
             rel_path=rel_path,
             reason=f"ignore policy excludes directory {excluded_folder!r}",
         )
+    # Admission decides the file itself later; read its folder's ignore files
+    # now so the walk's record lists them.
+    rules.read_rules_for(rel_path)
     suffix = _suffix(rel_path)
     if suffix not in CONVENTION_DOCUMENT_SUFFIXES:
         return None, ExcludedPath(

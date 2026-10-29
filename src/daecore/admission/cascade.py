@@ -196,8 +196,8 @@ class AdmissionReport:
 #     /TODO.md         -- ignore the root TODO.md only (anchored)
 #     !docs/keep.log   -- but keep this one
 #
-# Callers compose and compile the layers (`resolve_workspace_policy`) and pass
-# the rules in; the cascade never reads a policy file itself. An ignored file
+# Callers build the workspace's rules (`WorkspaceIgnore`: the repository's
+# ignore files, then the composed layers) and pass them in. An ignored file
 # routes through a Stage-1 `reject` verdict, so it flows into the synthetic
 # source's `exclude_globs` as an ESCAPED LITERAL PATH -- the only patterns
 # `expand_paths` ever sees, so ignore matching never reaches expand_paths; and

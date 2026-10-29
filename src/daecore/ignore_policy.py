@@ -693,6 +693,16 @@ class WorkspaceIgnore(_FolderChecks):
             decision = rules.rules.decide(rules.repository_path(path), is_dir=is_dir)
         return bool(decision)
 
+    def read_rules_for(self, rel_path: str) -> None:
+        """Read the ignore files that decide ``rel_path`` itself, without deciding it.
+
+        Admission decides each discovered file after the walk; reading its
+        folder's rules during the walk lists them in `ignore_files` too.
+        """
+        path = _normalized(rel_path)
+        if path:
+            self._folder_rules(path.rpartition('/')[0])
+
     def _toml_rules(self, ignore_case: bool) -> IgnoreRules:
         rules = self._patterns.get(ignore_case)
         if rules is None:

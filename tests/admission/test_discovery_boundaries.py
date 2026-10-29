@@ -127,3 +127,29 @@ def test_the_admission_receipt_records_the_ignore_files_its_walk_read(tmp_path):
     payload['discovery_inventory']['ignore_files'][0]['in_tree'] = 'yes'
     with pytest.raises(ValueError, match='ignore file'):
         report_from_payload(payload, root=tmp_path)
+
+
+def test_admission_and_its_publication_check_record_the_same_ignore_files(tmp_path):
+    from daecore.admission.cascade import classify_workspace
+    from daecore.admission.discovery import (
+        DEFAULT_NOISE_IGNORE_PATTERNS,
+        capture_discovery_inventory,
+    )
+    from daecore.admission.prototypes import RELEASE_BANDS
+    from daecore.ignore_policy import WorkspaceIgnore
+
+    _write(tmp_path / '.git' / 'HEAD', 'ref: refs/heads/main\n')
+    _write(tmp_path / '.gitignore', 'drafts/\n')
+    # A folder with documents and no subfolders: only its files consult it.
+    _write(tmp_path / 'docs' / 'deep' / '.gitignore', 'private.md\n')
+    _write(tmp_path / 'docs' / 'deep' / 'guide.md', '# Guide\n\nUseful operating guidance worth keeping.')
+    _write(tmp_path / 'docs' / 'deep' / 'private.md', '# Private\n\nKept out by its folder.')
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
+    captured = capture_discovery_inventory(
+        tmp_path, ignore_rules=WorkspaceIgnore(tmp_path, DEFAULT_NOISE_IGNORE_PATTERNS),
+    )
+
+    recorded = {Path(path) for path, _in_tree, _digest in report.discovery_inventory.ignore_files}
+    assert tmp_path / 'docs' / 'deep' / '.gitignore' in recorded
+    assert captured.ignore_files == report.discovery_inventory.ignore_files
+    assert 'docs/deep/private.md' in {verdict.rel_path for verdict in report.rejected}
