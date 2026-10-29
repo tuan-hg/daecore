@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from daecore.parsers import auto, builtin
+from daecore.chunking.structural import MAX_SECTION_CHARS
+from daecore.parsers import auto
 
 
 def _write(path: Path, content: str) -> Path:
@@ -217,7 +218,7 @@ def test_giant_quoted_csv_cell_repeats_row_and_column_identity(tmp_path):
 
     assert outcome.disposition == "parsed"
     assert len(outcome.chunks) > 1
-    assert all(len(chunk["content"]) <= builtin.MAX_SECTION_CHARS for chunk in outcome.chunks)
+    assert all(len(chunk["content"]) <= MAX_SECTION_CHARS for chunk in outcome.chunks)
     assert all("row: 1" in chunk["content"] for chunk in outcome.chunks)
     assert all("detail" in chunk["content"] for chunk in outcome.chunks)
     rendered = "\n".join(chunk["content"] for chunk in outcome.chunks)
@@ -324,7 +325,7 @@ def test_long_json_scalar_repeats_exact_pointer_in_every_continuation(tmp_path):
 
     assert outcome.disposition == "parsed"
     assert len(outcome.chunks) > 1
-    assert all(len(chunk["content"]) <= builtin.MAX_SECTION_CHARS for chunk in outcome.chunks)
+    assert all(len(chunk["content"]) <= MAX_SECTION_CHARS for chunk in outcome.chunks)
     assert all("/record/detail:" in chunk["content"] for chunk in outcome.chunks)
     rendered = "\n".join(chunk["content"] for chunk in outcome.chunks)
     assert "HEAD-SENTINEL" in rendered

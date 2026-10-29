@@ -7,6 +7,7 @@ from unittest import mock
 
 from daecore import parsers
 from daecore.chunking import structural
+from daecore.chunking.structural import MAX_SECTION_CHARS
 from daecore.parsers import builtin
 
 
@@ -628,7 +629,7 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
         # sentence/paragraph boundary in the lookback window forces the splitter
         # onto a newline INSIDE the following code fence. Cap-relative so the
         # straddle survives a change to MAX_SECTION_CHARS.
-        pre = 'word ' * ((builtin.MAX_SECTION_CHARS - 500) // 5)  # no '. '/blank line to escape to
+        pre = 'word ' * ((MAX_SECTION_CHARS - 500) // 5)  # no '. '/blank line to escape to
         code = '\n'.join(f'call_{i}(arg_{i})' for i in range(60))  # small fence, fits cap
         body = f'{pre}\n```python\n{code}\n```\n\ntrailing prose sentence here.'
         with tempfile.TemporaryDirectory() as tmp:
@@ -681,7 +682,7 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
             doc.write_text(f'# Doc\n\n## S\n\n{body}\n', encoding='utf-8')
             chunks = builtin.parse_sections(doc, 'docs', {}, Path(tmp))
         for c in chunks:
-            self.assertLessEqual(len(c['content']), builtin.MAX_SECTION_CHARS)
+            self.assertLessEqual(len(c['content']), MAX_SECTION_CHARS)
             self.assertEqual(
                 c['content'].count('```') % 2, 0,
                 f"unbalanced fence in oversized-block chunk: {c.get('section_path')!r}",
@@ -689,7 +690,7 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
 
     def test_multiple_giant_atoms_do_not_rescan_the_remaining_document(self):
         body = '\nprose boundary\n'.join(
-            f'```text\n{"x" * (builtin.MAX_SECTION_CHARS + 500)}\n```'
+            f'```text\n{"x" * (MAX_SECTION_CHARS + 500)}\n```'
             for _ in range(4)
         )
         real_atomic_spans = structural.atomic_spans
@@ -708,7 +709,7 @@ class ChunkFenceIntegrityTests(unittest.TestCase):
 
     def test_multiple_giant_lines_do_not_rescan_the_remaining_document(self):
         body = '\nsmall boundary\n'.join(
-            'x' * (builtin.MAX_SECTION_CHARS + 500)
+            'x' * (MAX_SECTION_CHARS + 500)
             for _ in range(4)
         )
         real_atomic_spans = structural.atomic_spans
@@ -739,7 +740,7 @@ class UnterminatedFenceCapTests(unittest.TestCase):
             'This intended prose must remain discoverable after malformed input.'
         )
         self.assertGreater(
-            len(body), builtin.MAX_SECTION_CHARS * 3,
+            len(body), MAX_SECTION_CHARS * 3,
             'fixture must run several multiples past the cap to prove the fix',
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -752,7 +753,7 @@ class UnterminatedFenceCapTests(unittest.TestCase):
             'into a single chunk',
         )
         max_len = max(len(c['content']) for c in chunks)
-        self.assertLessEqual(max_len, builtin.MAX_SECTION_CHARS)
+        self.assertLessEqual(max_len, MAX_SECTION_CHARS)
         fence_counts = [chunk['content'].count('```') for chunk in chunks]
         self.assertIn(2, fence_counts)
         self.assertTrue(all(count in (0, 2) for count in fence_counts))
@@ -862,7 +863,7 @@ class ChunkTableIntegrityTests(unittest.TestCase):
     def test_table_straddling_the_cut_stays_intact(self):
         # Cap-relative: table opens ~500 chars before the first cut so the cut
         # lands inside it (survives a change to MAX_SECTION_CHARS).
-        pre = 'word ' * ((builtin.MAX_SECTION_CHARS - 500) // 5)
+        pre = 'word ' * ((MAX_SECTION_CHARS - 500) // 5)
         rows = '\n'.join(f'| row {i} | value {i} | note {i} |' for i in range(60))
         table = '| A | B | C |\n| --- | --- | --- |\n' + rows
         body = f'{pre}\n{table}\n\ntrailing sentence here.'
@@ -967,17 +968,17 @@ class ChunkTableIntegrityTests(unittest.TestCase):
         parts = structural.split_long_body(body)
 
         self.assertTrue(parts)
-        self.assertTrue(all(len(part) <= builtin.MAX_SECTION_CHARS for part in parts))
+        self.assertTrue(all(len(part) <= MAX_SECTION_CHARS for part in parts))
         self.assertIn('TAIL-SENTINEL', ''.join(parts))
 
     def test_near_limit_table_frame_degrades_without_aborting(self):
-        header = '| ' + ('H' * (builtin.MAX_SECTION_CHARS - 180)) + ' |'
+        header = '| ' + ('H' * (MAX_SECTION_CHARS - 180)) + ' |'
         body = f'{header}\n| - |\n| ROW-SENTINEL {"x" * 500} |\n'
 
         parts = structural.split_long_body(body)
 
         self.assertTrue(parts)
-        self.assertTrue(all(len(part) <= builtin.MAX_SECTION_CHARS for part in parts))
+        self.assertTrue(all(len(part) <= MAX_SECTION_CHARS for part in parts))
         self.assertIn('ROW-SENTINEL', ''.join(parts))
 
 
@@ -996,7 +997,7 @@ class OversizedEntrySplitTests(unittest.TestCase):
             chunks = builtin.parse_dated_entries(f, 'lessons', {}, Path(tmp))
         self.assertGreater(len(chunks), 1, 'oversized bullet should split into parts')
         for c in chunks:
-            self.assertLessEqual(len(c['content']), builtin.MAX_SECTION_CHARS)
+            self.assertLessEqual(len(c['content']), MAX_SECTION_CHARS)
 
     def test_oversized_jsonl_record_is_split(self):
         big = 'y' * 9000
@@ -1007,7 +1008,7 @@ class OversizedEntrySplitTests(unittest.TestCase):
             chunks = builtin.parse_jsonl_records_outcome(f, 'errors', {}, Path(tmp)).chunks
         self.assertGreater(len(chunks), 1, 'oversized record should split into parts')
         for c in chunks:
-            self.assertLessEqual(len(c['content']), builtin.MAX_SECTION_CHARS)
+            self.assertLessEqual(len(c['content']), MAX_SECTION_CHARS)
 
 
 class HierarchicalBreadcrumbTests(unittest.TestCase):
@@ -1023,7 +1024,7 @@ class HierarchicalBreadcrumbTests(unittest.TestCase):
         beta = 'Bananas ripen fastest at warm tropical temperatures. ' * 90
         body = (f'{pre}\n\n### Alpha Heading\n\n{alpha}\n\n'
                 f'### Beta Heading\n\n{beta}')
-        self.assertGreater(len(body), builtin.MAX_SECTION_CHARS,
+        self.assertGreater(len(body), MAX_SECTION_CHARS,
                            'geometry must exceed the cap to trigger deep split')
         with tempfile.TemporaryDirectory() as tmp:
             doc = Path(tmp) / 'guide.md'
@@ -1063,8 +1064,8 @@ class HierarchicalBreadcrumbTests(unittest.TestCase):
         leaf_body = 'The specific detail lives in the deep leaf section here. ' * 90
         h3_body = f'{mid_pad}\n\n#### Deep Leaf\n\n{leaf_body}'
         body = f'{big_pad}\n\n### Mid Section\n\n{h3_body}'
-        self.assertGreater(len(h3_body), builtin.MAX_SECTION_CHARS)
-        self.assertGreater(len(body), builtin.MAX_SECTION_CHARS)
+        self.assertGreater(len(h3_body), MAX_SECTION_CHARS)
+        self.assertGreater(len(body), MAX_SECTION_CHARS)
         with tempfile.TemporaryDirectory() as tmp:
             doc = Path(tmp) / 'deep.md'
             doc.write_text(f'# G\n\n## Top Section\n\n{body}\n', encoding='utf-8')

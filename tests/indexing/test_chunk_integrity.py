@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore.chunking.structural import MAX_SECTION_CHARS
 from daecore.parsers import builtin
 
 
@@ -23,7 +24,7 @@ def _parse_markdown(tmp_path: Path, content: str, name: str = "fixture.md"):
 def _assert_bounded(chunks) -> None:
     assert chunks
     assert all(
-        len(chunk["content"]) <= builtin.MAX_SECTION_CHARS for chunk in chunks
+        len(chunk["content"]) <= MAX_SECTION_CHARS for chunk in chunks
     )
 
 
@@ -248,7 +249,7 @@ def test_title_and_breadcrumb_are_counted_before_body_split(tmp_path):
     title = "T" * 240
     heading = "H" * 240
     body = "HEAD-BODY " + ("body sentence. " * 390) + "TAIL-BODY"
-    assert len(body) < builtin.MAX_SECTION_CHARS
+    assert len(body) < MAX_SECTION_CHARS
     source = f"# {title}\n\n## {heading}\n\n{body}\n"
 
     chunks = _parse_markdown(tmp_path, source)

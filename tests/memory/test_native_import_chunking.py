@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.chunking import structural
 from daecore.chunking.structural import MAX_SECTION_CHARS
 from daecore.memory.records.origin_rights import HEADER_LENGTH_KEY
 from daecore.parsers import builtin
@@ -59,7 +60,7 @@ def _write_memory_file(root: Path) -> Path:
 
 def _packed(tmp_path, monkeypatch, body: str, budget: int) -> list[str]:
     """Pack one heading-free note through the paragraph parser at a chosen budget."""
-    monkeypatch.setattr(builtin, 'MAX_SECTION_CHARS', budget)
+    monkeypatch.setattr(structural, 'MAX_SECTION_CHARS', budget)
     path = tmp_path / 'note.md'
     path.write_bytes(body.encode('utf-8'))
     chunks = builtin.parse_sections(

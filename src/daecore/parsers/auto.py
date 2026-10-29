@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+import daecore.parsers.builtin as builtin
 from daecore.document_formats import (
     DOCUMENT_EXTRACTION_SUFFIXES,
     MARKDOWN_DOCUMENT_SUFFIXES,
@@ -28,18 +29,17 @@ from daecore.document_formats import (
 )
 from daecore.documents.publication import document_is_sealed
 from daecore.file_read import lexical_path
-from daecore.input_budget import DocumentLimitExceeded, bounded_parse, charge
-from daecore.parsers import (
+from daecore.input_budget import JSON_MAX_INPUT_BYTES, DocumentLimitExceeded, bounded_parse, charge
+from daecore.source_capture import capture_source
+
+from ._registry import register
+from ._source import (
     ChunkDict,
-    ExtractionOutcome,
     ParseDisposition,
-    builtin,
     held_source_text,
-    register,
     resolve_source_path,
     source_text_overrides,
 )
-from daecore.source_capture import capture_source
 
 # Text documents are read whole by their extractors, so the one read that hashes
 # them is kept and becomes the document text an index stores. Record files
@@ -151,7 +151,7 @@ def _inspect_input(filepath: Path, *, retain: bool, copy_to=None, root=None) -> 
     A record file is hashed with bounded memory. A text document's extractor
     reads the whole file anyway, so its bytes are kept for that one read.
     """
-    limit = builtin.JSON_MAX_INPUT_BYTES if filepath.suffix.lower() == '.json' else None
+    limit = JSON_MAX_INPUT_BYTES if filepath.suffix.lower() == '.json' else None
     if filepath.suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
         from daecore.input_budget import document_input_limit
 
@@ -334,57 +334,8 @@ def detect_shape(path: Path, content: str) -> ShapeVerdict:
     )
 
 
-def _list_extraction(chunks: list[ChunkDict]) -> ExtractionOutcome:
-    if chunks:
-        return ExtractionOutcome(chunks, 'parsed', 'chunks_emitted')
-    return ExtractionOutcome([], 'empty', 'no_indexable_content')
 
 
-def _extract_for_verdict(
-    filepath: Path,
-    source_name: str,
-    options: dict[str, Any],
-    repo_root: Path,
-    verdict: ShapeVerdict,
-) -> ExtractionOutcome:
-    """Dispatch one supported shape while retaining extractor diagnostics."""
-    shape = verdict.shape
-    if shape == 'dated_entries':
-        return _list_extraction(
-            builtin.parse_dated_entries(filepath, source_name, options, repo_root)
-        )
-    if shape == 'dated_incidents':
-        return _list_extraction(
-            builtin.parse_dated_incidents(filepath, source_name, options, repo_root)
-        )
-    if shape == 'titled_sections':
-        return _list_extraction(
-            builtin.parse_titled_sections(filepath, source_name, options, repo_root)
-        )
-    if shape == 'sections':
-        return _list_extraction(
-            builtin.parse_sections(filepath, source_name, options, repo_root)
-        )
-    if shape == 'jsonl_records':
-        return builtin.parse_jsonl_records_outcome(
-            filepath, source_name, options, repo_root,
-        )
-    if shape == 'csv_records':
-        return builtin.parse_csv_records_outcome(
-            filepath, source_name, options, repo_root,
-        )
-    if shape == 'json_document':
-        return builtin.parse_json_document_outcome(
-            filepath, source_name, options, repo_root,
-        )
-    if shape == 'plaintext_blocks':
-        return _list_extraction(
-            builtin.parse_plaintext_blocks(filepath, source_name, options, repo_root)
-        )
-    # ABSTAIN routes to the existing safe Markdown superset.
-    return _list_extraction(
-        builtin.parse_sections(filepath, source_name, options, repo_root)
-    )
 
 
 @register('auto')
@@ -462,7 +413,7 @@ def _parse_inspected(
     document = None
     data = inspection.data
     if filepath.suffix.lower() in DOCUMENT_EXTRACTION_SUFFIXES:
-        from daecore.parsers import extract_source_document
+        from ._source import extract_source_document
 
         document = extract_source_document(filepath, sha256=inspection.sha256)
         verdict = ShapeVerdict('sections', 'CONFIDENT', score=1.0, evidence=('native_text_projection',))
@@ -489,12 +440,12 @@ def _parse_inspected(
 
     if data is not None:
         with held_source_text(filepath, data) as input_text:
-            extraction = _extract_for_verdict(
-                filepath, source_name, options, repo_root, verdict,
+            extraction = builtin.extract(
+                filepath, source_name, options, repo_root, verdict.shape,
             )
     else:
-        extraction = _extract_for_verdict(
-            filepath, source_name, options, repo_root, verdict,
+        extraction = builtin.extract(
+            filepath, source_name, options, repo_root, verdict.shape,
         )
         input_text = None
     chunks = extraction.chunks
@@ -570,4 +521,3 @@ def _parse_inspected(
         input_text=input_text,
         extraction=document.extraction if document is not None else None,
     )
-

@@ -154,13 +154,15 @@ def test_overlong_integer_is_reported_as_malformed(tmp_path, suffix):
 
 
 def test_csv_cell_allocation_is_reserved_before_the_standard_parser_receives_the_line(tmp_path, monkeypatch):
+    import csv
+
     from daecore.parsers import builtin
 
     path = tmp_path / 'wide.csv'
     large_row = ','.join('x' for _ in range(1000)) + '\n'
     path.write_text('heading\n' + large_row, encoding='utf-8')
     monkeypatch.setattr(input_budget, 'PARSE_ALLOCATION_BYTES', 32 * 1024)
-    reader = builtin.csv.reader
+    reader = csv.reader
 
     def guarded_reader(lines, **kwargs):
         def admitted_lines():
@@ -169,7 +171,7 @@ def test_csv_cell_allocation_is_reserved_before_the_standard_parser_receives_the
                 yield line
         return reader(admitted_lines(), **kwargs)
 
-    monkeypatch.setattr(builtin.csv, 'reader', guarded_reader)
+    monkeypatch.setattr(csv, 'reader', guarded_reader)
     with pytest.raises(InputBudgetExceeded, match='wide.csv.*allocation'):
         builtin.parse_csv_records_outcome(path, 'docs', {}, tmp_path)
 

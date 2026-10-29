@@ -10,18 +10,6 @@
           "daecore.memory.store"
         ]
       ]
-    },
-    "parsers": {
-      "owner": "document parsing",
-      "reason": "The current parser entry point selects and registers its built-in parsers.",
-      "remove_when": "Remove when format providers replace the parser registration interface.",
-      "groups": [
-        [
-          "daecore.parsers",
-          "daecore.parsers.auto",
-          "daecore.parsers.builtin"
-        ]
-      ]
     }
   },
   "deferred_pairs": {
