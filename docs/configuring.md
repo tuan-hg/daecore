@@ -157,6 +157,8 @@ patterns = [
   "!docs/drafts/review-notes.md",
   "site/generated/",
   "site/private.html",
+  "!.agents/",
+  "!AGENTS.md",
 ]
 ```
 
@@ -183,15 +185,9 @@ the path from the workspace root, written with forward slashes:
 
 Because `daecore.toml` comes after the repository's rules, it can bring back
 what a repository ignores. Many repositories ignore folders that hold knowledge
-an agent needs, such as agent instructions or local notes:
-
-```toml
-[workspace."ws-example".ignore]
-patterns = ["!.agents/", "!AGENTS.md", "!docs/notes/"]
-```
-
-Bring back each excluded folder on the way down: a pattern cannot reach inside
-a folder that stays excluded.
+an agent needs, such as agent instructions or local notes; the `!.agents/` and
+`!AGENTS.md` lines above bring those back. Bring back each excluded folder on
+the way down: a pattern cannot reach inside a folder that stays excluded.
 
 Matching follows the repository's `core.ignoreCase` setting, which git chooses
 when it creates the repository; outside a repository it ignores case on Windows
