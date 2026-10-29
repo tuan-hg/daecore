@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from watchdog.events import FileDeletedEvent, FileModifiedEvent
+from watchdog.events import FileCreatedEvent, FileDeletedEvent, FileModifiedEvent
 
 from daecore.admission import cascade, prototypes
 from daecore.admission.discovery import CandidateFingerprint, DiscoveryInventory
@@ -40,10 +40,11 @@ class _CarriedConfig:
 
 
 def _receipt(
-    root: Path, policy_hash: str, content: bytes, tag: str, *, identities=_RUNTIME,
+    root: Path, policy_hash: str, content: bytes, tag: str, *, identities=_RUNTIME, ignore_files=(),
 ) -> cascade.AdmissionReport:
     inventory = DiscoveryInventory(
         (CandidateFingerprint(GUIDE, hashlib.sha256(content).hexdigest()),), ignore_sha256=policy_hash,
+        ignore_files=ignore_files,
     )
     return cascade.AdmissionReport(
         root=root,
@@ -79,9 +80,21 @@ def _publish_declared_only(index_path: Path, sources=()) -> None:
         conn.commit()
 
 
+@dataclass(frozen=True)
+class _Served:
+    """What the published receipt records: admission identities and the ignore files its walk read."""
+
+    identities: dict
+    ignore_files: tuple = ()
+
+
 @pytest.fixture
 def discovered_corpus(monkeypatch, request):
-    """A served cascade workspace whose published receipt carries ``request.param`` identities (default: current)."""
+    """A served cascade workspace whose published receipt carries ``request.param`` (default: current identities).
+
+    The parameter is the receipt's admission identities, or a `_Served` that
+    also lists the ignore files the receipt's walk read.
+    """
     import watchdog.observers
     from watchdog.observers.polling import PollingObserver
 
@@ -123,9 +136,14 @@ def discovered_corpus(monkeypatch, request):
         metadata.set_meta(conn, 'authority_geometry_hash', serving.config().authority_geometry_hash)
         conn.commit()
     policy = resolve_workspace_policy(load_authority_document(), 'ws-test')
-    identities = getattr(request, 'param', _RUNTIME)
+    served = getattr(request, 'param', _RUNTIME)
+    if not isinstance(served, _Served):
+        served = _Served(served)
+    if served.ignore_files:
+        (root / '.gitignore').write_bytes(b'drafts/\n')
     _publish(base, policy, _receipt(
-        root, policy.policy_hash, guide.read_bytes(), 'before-update', identities=identities,
+        root, policy.policy_hash, guide.read_bytes(), 'before-update', identities=served.identities,
+        ignore_files=tuple((str(root / path), in_tree, digest) for path, in_tree, digest in served.ignore_files),
     ))
     serving.watchers.start_corpus()
     yield SimpleNamespace(
@@ -527,6 +545,50 @@ class _Dispatcher(list):
     def __call__(self, scope, *, readmission=False):
         assert readmission, 'an admission request must say so, or its failure pauses everything'
         self.append(scope)
+
+
+class _Rescans(list):
+    """Records each workspace the watcher hands over for an ordinary rescan."""
+
+    def __call__(self, scope, *, readmission=False):
+        assert not readmission, 'a rescan is an ordinary rebuild, not an admission request'
+        self.append(scope)
+
+
+_DRAFTS_DIGEST = hashlib.sha256(b'drafts/\n').hexdigest()
+
+
+@pytest.mark.parametrize(('discovered_corpus', 'rescanned'), [
+    (_Served(_RUNTIME, (('.gitignore', True, _DRAFTS_DIGEST),)), []),
+    (_Served(_RUNTIME, (('.gitignore', True, hashlib.sha256(b'old/\n').hexdigest()),)), ['ws-test']),
+], ids=['unchanged', 'edited-while-stopped'], indirect=['discovered_corpus'])
+def test_starting_the_watcher_rescans_a_workspace_whose_ignore_files_changed(discovered_corpus, rescanned):
+    watchers = discovered_corpus.harness.serving.watchers
+    handed = _Rescans()
+
+    watchers.reconcile_corpus(on_available=handed)
+
+    assert handed == rescanned
+    assert [row['scope'] for row in discovered_corpus.harness.receipts('config_rebuild_queued')
+            if row.get('trigger') == 'ignore-files'] == rescanned
+
+
+def test_a_gitignore_edit_rescans_its_workspace_unless_discovery_skips_its_folder(discovered_corpus):
+    corpus = discovered_corpus
+    watchers = corpus.harness.serving.watchers
+    handed = _Rescans()
+    skipped = corpus.root / 'node_modules' / 'pkg' / '.gitignore'
+    skipped.parent.mkdir(parents=True)
+    skipped.write_bytes(b'*\n')
+
+    corpus.harness.emit(FileCreatedEvent(str(skipped)))
+    watchers.reconcile_corpus(on_available=handed)
+    assert handed == []
+
+    (corpus.root / '.gitignore').write_bytes(b'notes/\n')
+    corpus.harness.emit(FileCreatedEvent(str(corpus.root / '.gitignore')))
+    watchers.reconcile_corpus(on_available=handed)
+    assert handed == ['ws-test']
 
 
 @pytest.mark.parametrize('discovered_corpus', [_BEFORE_UPDATE], indirect=True)

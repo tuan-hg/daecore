@@ -160,6 +160,20 @@ def is_ignore_file_event(path: Path) -> bool:
     )
 
 
+def ignore_file_matters(config: Config, path: Path) -> bool:
+    """Whether a changed ignore file can change what discovery offers.
+
+    A `.gitignore` inside a folder discovery never enters cannot; the
+    repository's `info/exclude` always can.
+    """
+    if os.path.normcase(path.name) != '.gitignore':
+        return True
+    folder = logical_relative_path(path.parent, config.repo_root)
+    if folder in ('', '.'):
+        return True
+    return not _config_ignore_rules(config).is_ignored(folder, is_dir=True)
+
+
 def _root_key(root) -> str:
     return os.path.normcase(os.path.abspath(os.fspath(root)))
 

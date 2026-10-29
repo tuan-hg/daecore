@@ -88,7 +88,30 @@ def _inventory_payload(inventory: Any | None) -> dict[str, object] | None:
             {"path": item.rel_path, "sha256": item.sha256}
             for item in inventory.candidates
         ],
+        "ignore_files": [
+            {"path": path, "in_tree": in_tree, "sha256": digest}
+            for path, in_tree, digest in inventory.ignore_files
+        ],
     }
+
+
+def _ignore_files_from_payload(payload: object) -> tuple[tuple[str, bool, str | None], ...]:
+    if payload is None:
+        return ()
+    if not isinstance(payload, list):
+        raise ValueError("admission receipt ignore files must be a list")
+    restored = []
+    for item in payload:
+        if not isinstance(item, Mapping) or not isinstance(item.get("in_tree"), bool):
+            raise ValueError("admission receipt ignore file is invalid")
+        restored.append((
+            _required_text(item.get("path"), "ignore file path"),
+            item["in_tree"],
+            _sha256(item.get("sha256"), "ignore file hash", optional=True),
+        ))
+    if len({path for path, _in_tree, _digest in restored}) != len(restored):
+        raise ValueError("admission receipt ignore files are duplicated")
+    return tuple(restored)
 
 
 def _inventory_from_payload(payload: object):
@@ -123,6 +146,7 @@ def _inventory_from_payload(payload: object):
             payload.get("directories_seen", 0), "directories seen"
         ),
         files_seen=_nonnegative_int(payload.get("files_seen", 0), "files seen"),
+        ignore_files=_ignore_files_from_payload(payload.get("ignore_files")),
     )
 
 

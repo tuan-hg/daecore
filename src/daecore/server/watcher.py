@@ -101,6 +101,10 @@ class WatcherService:
         self._readmission: dict[str, str] = {}
         self._readmission_dispatch: set[str] = set()
         self._readmission_lock = threading.Lock()
+        # Workspaces whose repository ignore files changed: each is re-checked by
+        # an ordinary rebuild, as after a configuration edit, once the
+        # maintenance tick hands it to the configuration observer.
+        self._ignore_rescans: set[str] = set()
 
 
     def _workspace_config_map(self) -> dict[str, Config] | None:
@@ -189,13 +193,20 @@ class WatcherService:
         return resolved
 
     def _check_admission_receipts(self, configs: dict[str, Config]) -> None:
-        """Request re-admission of each workspace whose served receipt another policy decided."""
-        from daecore.retrieval.build.discovery import admission_identity_drift
+        """Request re-admission of each workspace whose served receipt another policy decided.
+
+        A receipt whose recorded repository ignore files have changed since,
+        as after an edit made while the daemon was stopped, asks for a rescan.
+        """
+        from daecore.retrieval.build.discovery import admission_identity_drift, ignore_files_drift
 
         for config in configs.values():
             report = getattr(config, 'admission_report', None)
             if report is None:
                 continue
+            changed = ignore_files_drift(report.discovery_inventory)
+            if changed:
+                self._request_ignore_rescan(config, ', '.join(sorted(changed)))
             drifted = admission_identity_drift(report, config.embedder_model)
             if drifted:
                 self.readmission_needed(config, drifted)
@@ -404,6 +415,18 @@ class WatcherService:
         # made before then waits here for it. Marked as admission, a failing
         # rebuild pauses only its own workspace.
         if on_available is not None:
+            with self._readmission_lock:
+                rescans = sorted(self._ignore_rescans)
+            for scope in rescans:
+                try:
+                    on_available(scope)
+                except Exception:  # noqa: BLE001 - the request stays pending; the next tick retries
+                    return
+                with self._readmission_lock:
+                    self._ignore_rescans.discard(scope)
+                watch_events.append_reindex_event({
+                    'kind': 'config_rebuild_queued', 'scope': scope, 'trigger': 'ignore-files',
+                })
             with self._readmission_lock:
                 scopes = sorted(self._readmission_dispatch)
             for scope in scopes:
@@ -740,13 +763,38 @@ class WatcherService:
 
 
     def _ignore_file_changed(self, path: Path) -> None:
-        """Read a workspace's ignore files again after one of them changed."""
+        """Re-check a workspace after one of its ignore files changed.
+
+        The cached rules are dropped so later events read the new file, and the
+        workspace is rescanned unless the file sits in a folder discovery never
+        enters, so tool caches full of `.gitignore` files cost nothing.
+        """
         try:
             match_cfg = self._config_for_event_path(path)
         except Exception:  # noqa: BLE001 - an unmatched path changes no workspace's rules
             return
-        if match_cfg is not None:
-            watch_routing.forget_ignore_rules(Path(match_cfg.repo_root))
+        if match_cfg is None:
+            return
+        watch_routing.forget_ignore_rules(Path(match_cfg.repo_root))
+        if getattr(match_cfg, 'admission_report', None) is None:
+            return
+        try:
+            matters = watch_routing.ignore_file_matters(match_cfg, path)
+        except Exception:  # noqa: BLE001 - an unreadable answer rescans rather than misses
+            matters = True
+        if matters:
+            self._request_ignore_rescan(match_cfg, str(path))
+
+    def _request_ignore_rescan(self, config: Config, detail: str) -> None:
+        scope = str(config.workspace_id)
+        with self._readmission_lock:
+            new = scope not in self._ignore_rescans
+            self._ignore_rescans.add(scope)
+        if new:
+            stderr_note(
+                f'daecore live-reindex: ignore files of workspace {scope} changed; '
+                f'rescanning it in the background ({detail})'
+            )
 
     def _accept_corpus_event(self, path: str) -> bool:
         config = self._serving.config()

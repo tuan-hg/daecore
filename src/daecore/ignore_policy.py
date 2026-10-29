@@ -21,6 +21,7 @@ needed at run time.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import stat
@@ -599,19 +600,32 @@ def _repository(top: Path, git_dir: Path) -> _Repository:
     return _Repository(top, common_dir, ignore_case, excludes_file)
 
 
-def _ignore_file_text(path: Path, *, in_tree: bool) -> str | None:
-    """One ignore file's lines, or None when git would not read it.
+def _read_ignore_file(path: Path, *, in_tree: bool) -> tuple[bool, bytes | None]:
+    """Whether an ignore file exists, and its bytes when git would read them.
 
     Git skips a `.gitignore` inside the working tree that is a symbolic link,
-    and any ignore file over 100 MB; an unreadable file counts as absent.
+    and any ignore file over 100 MB; an unreadable file is read as empty.
     """
     try:
         info = os.lstat(path) if in_tree else os.stat(path)
-        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_IGNORE_FILE_BYTES:
-            return None
-        return path.read_bytes().decode('utf-8', 'surrogateescape')
     except OSError:
-        return None
+        return False, None
+    if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_IGNORE_FILE_BYTES:
+        return True, None
+    try:
+        return True, path.read_bytes()
+    except OSError:
+        return True, None
+
+
+def ignore_file_digest(path: Path, *, in_tree: bool) -> str | None:
+    """The SHA-256 of an ignore file as discovery reads it; None when it reads nothing.
+
+    ``in_tree`` marks a `.gitignore` inside a working tree, which git skips
+    when it is a symbolic link.
+    """
+    _exists, data = _read_ignore_file(path, in_tree=in_tree)
+    return None if data is None else hashlib.sha256(data).hexdigest()
 
 
 @dataclass(frozen=True)
@@ -642,7 +656,8 @@ class WorkspaceIgnore(_FolderChecks):
     outside any repository, or in a folder its repository ignores, uses the
     patterns alone with the platform's case rule; a repository nested inside
     the workspace applies its own rules below its folder. Ignore files are read
-    when first needed, so a long-lived instance keeps what it read.
+    when first needed, so a long-lived instance keeps what it read, and
+    `ignore_files` lists every file read with its digest.
     """
 
     def __init__(self, root: Path, patterns: Sequence[str] = ()) -> None:
@@ -650,7 +665,18 @@ class WorkspaceIgnore(_FolderChecks):
         self._text = '\n'.join(patterns)
         self._patterns: dict[bool, IgnoreRules] = {}
         self._excluded_folders: dict[str, bool] = {}
+        self._read: dict[str, tuple[bool, str | None]] = {}
         self._folders: dict[str, _FolderRules] = {'': self._root_rules()}
+
+    def ignore_files(self) -> tuple[tuple[str, bool, str | None], ...]:
+        """Each ignore file this instance consulted: path, in-tree flag and digest.
+
+        A repository's excludes files and the `.gitignore` files from its top
+        down to the workspace root are listed even when absent (digest None),
+        so creating one later is noticed; a deeper folder's `.gitignore` is
+        listed only when it exists.
+        """
+        return tuple((path, in_tree, digest) for path, (in_tree, digest) in sorted(self._read.items()))
 
     def excludes(self, rel_path: str, *, is_dir: bool) -> bool:
         """Whether the last line matching ``rel_path`` itself excludes it.
@@ -675,10 +701,19 @@ class WorkspaceIgnore(_FolderChecks):
             )
         return rules
 
+    def _ignore_text(self, path: Path, *, in_tree: bool, listed_when_absent: bool) -> str | None:
+        exists, data = _read_ignore_file(path, in_tree=in_tree)
+        if exists or listed_when_absent:
+            digest = None if data is None else hashlib.sha256(data).hexdigest()
+            self._read[str(path)] = (in_tree, digest)
+        return None if data is None else data.decode('utf-8', 'surrogateescape')
+
     def _repository_lists(self, repository: _Repository) -> list[PatternList]:
         lists = []
         for path in (repository.excludes_file, repository.common_dir / 'info' / 'exclude'):
-            text = None if path is None else _ignore_file_text(path, in_tree=False)
+            if path is None:
+                continue
+            text = self._ignore_text(path, in_tree=False, listed_when_absent=True)
             if text is not None:
                 lists.append(PatternList(text, ignore_case=repository.ignore_case))
         return lists
@@ -699,13 +734,13 @@ class WorkspaceIgnore(_FolderChecks):
         parts = offset.split('/') if offset else []
         for depth in range(len(parts)):
             base = '/'.join(parts[:depth])
-            text = _ignore_file_text(top / base / '.gitignore', in_tree=True)
+            text = self._ignore_text(top / base / '.gitignore', in_tree=True, listed_when_absent=True)
             if text is not None:
                 lists.append(PatternList(text, base=base, ignore_case=repository.ignore_case))
         # A registered folder its repository ignores stays outside that repository.
         if offset and IgnoreRules(tuple(lists)).is_ignored(offset, is_dir=True):
             return outside
-        text = _ignore_file_text(self._root / '.gitignore', in_tree=True)
+        text = self._ignore_text(self._root / '.gitignore', in_tree=True, listed_when_absent=True)
         if text is not None:
             lists.append(PatternList(text, base=offset, ignore_case=repository.ignore_case))
         return _FolderRules(
@@ -736,7 +771,7 @@ class WorkspaceIgnore(_FolderChecks):
         if git_dir is not None:
             repository = _repository(path, git_dir)
             lists = self._repository_lists(repository)
-            text = _ignore_file_text(path / '.gitignore', in_tree=True)
+            text = self._ignore_text(path / '.gitignore', in_tree=True, listed_when_absent=True)
             if text is not None:
                 lists.append(PatternList(text, ignore_case=repository.ignore_case))
             return _FolderRules(
@@ -744,7 +779,7 @@ class WorkspaceIgnore(_FolderChecks):
             )
         if parent.repository is None:
             return parent
-        text = _ignore_file_text(path / '.gitignore', in_tree=True)
+        text = self._ignore_text(path / '.gitignore', in_tree=True, listed_when_absent=False)
         if text is None:
             return parent
         own = PatternList(

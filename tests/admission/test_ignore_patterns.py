@@ -6,11 +6,14 @@ workspace boundaries that git itself has no opinion on.
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
 
-from daecore.ignore_policy import IgnoreRules, PatternList, WorkspaceIgnore
+import pytest
+
+from daecore.ignore_policy import IgnoreRules, PatternList, WorkspaceIgnore, ignore_file_digest
 
 
 def _rules(*patterns: str) -> IgnoreRules:
@@ -149,3 +152,34 @@ def test_a_nested_repository_applies_its_own_rules(tmp_path) -> None:
     # Whether the nested folder is entered at all is the outer repository's call.
     assert rules.is_ignored('vendor/README.md') is True
     assert WorkspaceIgnore(outer, ['!/vendor/']).is_ignored('vendor/README.md') is False
+
+
+def test_a_workspace_lists_the_ignore_files_it_read(tmp_path) -> None:
+    repository = _repository(tmp_path / 'repo', gitignore='drafts/\n')
+    (repository / 'docs' / 'deep').mkdir(parents=True)
+    (repository / 'docs' / '.gitignore').write_text('*.tmp\n', encoding='utf-8')
+    rules = WorkspaceIgnore(repository)
+    rules.is_ignored('docs/deep/note.md')
+
+    listed = {Path(path): (in_tree, digest) for path, in_tree, digest in rules.ignore_files()}
+    assert listed[repository / '.gitignore'] == (
+        True, ignore_file_digest(repository / '.gitignore', in_tree=True),
+    )
+    assert listed[repository / 'docs' / '.gitignore'][1] is not None
+    # A repository's own excludes files are listed even when absent; a folder
+    # without a .gitignore is not.
+    assert listed[repository / '.git' / 'info' / 'exclude'] == (False, None)
+    assert listed[Path(os.environ['HOME']) / '.config' / 'git' / 'ignore'] == (False, None)
+    assert repository / 'docs' / 'deep' / '.gitignore' not in listed
+
+
+def test_a_symlinked_gitignore_has_no_digest_but_a_linked_excludes_file_does(tmp_path) -> None:
+    target = tmp_path / 'rules'
+    target.write_text('*.md\n', encoding='utf-8')
+    link = tmp_path / '.gitignore'
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f'symbolic links unavailable: {exc}')
+    assert ignore_file_digest(link, in_tree=True) is None
+    assert ignore_file_digest(link, in_tree=False) == ignore_file_digest(target, in_tree=False)

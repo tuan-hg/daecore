@@ -117,6 +117,9 @@ class DiscoveryInventory:
     ignore_sha256: str | None
     complete: bool = True
     error: str | None = None
+    # Each repository ignore file the walk consulted: its path, whether it is
+    # a `.gitignore` inside a working tree, and its digest (None when absent).
+    ignore_files: tuple[tuple[str, bool, str | None], ...] = ()
     # Traversal counters are diagnostic receipt data, not candidate-set
     # identity. A new non-candidate file may change these counters without
     # changing any bytes admission evaluated.
@@ -436,14 +439,16 @@ def fingerprint_discovery_candidates(
     candidates: Iterable[Candidate],
     *,
     policy_hash: str | None = None,
+    ignore_files: tuple[tuple[str, bool, str | None], ...] = (),
 ) -> DiscoveryInventory:
     """Fingerprint the exact candidate list supplied by one walker pass.
 
     Admission and publication use this snapshot as a unit. ``policy_hash``
     is the canonical corpus-policy identity that selected the walk's ignore
-    rules (the ``ignore_sha256`` column of the inventory); the repository
-    holds no policy files of its own. An unreadable candidate makes the
-    snapshot incomplete rather than silently omitting an input.
+    patterns (the ``ignore_sha256`` column of the inventory), and
+    ``ignore_files`` the repository ignore files the walk read. An unreadable
+    candidate makes the snapshot incomplete rather than silently omitting an
+    input.
     """
     budget = CaptureBudget()
     fingerprints: list[CandidateFingerprint] = []
@@ -459,10 +464,12 @@ def fingerprint_discovery_candidates(
             ignore_sha256=None,
             complete=False,
             error=exception_text.type_name(exc),
+            ignore_files=ignore_files,
         )
     return DiscoveryInventory(
         candidates=tuple(sorted(fingerprints, key=lambda item: item.rel_path)),
         ignore_sha256=policy_hash,
+        ignore_files=ignore_files,
     )
 
 
@@ -478,11 +485,12 @@ def capture_discovery_inventory(
     original admission pass ran under, so a revalidation walk reproduces
     the frozen snapshot byte-for-byte.
     """
+    rules = ignore_rules if ignore_rules is not None else _fallback_ignore_rules(repo_root)
     candidates, _excluded, traversal = discover_candidates_with_report(
-        repo_root, ignore_rules=ignore_rules,
+        repo_root, ignore_rules=rules,
     )
     inventory = fingerprint_discovery_candidates(
-        repo_root, candidates, policy_hash=policy_hash,
+        repo_root, candidates, policy_hash=policy_hash, ignore_files=rules.ignore_files(),
     )
     return replace(
         inventory,

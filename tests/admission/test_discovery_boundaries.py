@@ -105,3 +105,25 @@ def test_evaluation_logs_and_plain_text_need_a_declared_source(tmp_path):
 
     assert report.complete
     assert [candidate.rel_path for candidate in candidates] == ["eval/results/report.md"]
+
+
+def test_the_admission_receipt_records_the_ignore_files_its_walk_read(tmp_path):
+    import json
+
+    from daecore.admission.cascade import classify_workspace
+    from daecore.admission.prototypes import RELEASE_BANDS
+    from daecore.admission.report_codec import report_from_payload, report_to_payload
+
+    _write(tmp_path / '.git' / 'HEAD', 'ref: refs/heads/main\n')
+    _write(tmp_path / '.gitignore', 'drafts/\n')
+    _write(tmp_path / 'docs' / 'guide.md', '# Guide\n\nUseful operating guidance worth keeping.')
+    report = classify_workspace(tmp_path, embed_fn=None, bands=RELEASE_BANDS)
+
+    recorded = {Path(path): (in_tree, digest) for path, in_tree, digest in report.discovery_inventory.ignore_files}
+    in_tree, digest = recorded[tmp_path / '.gitignore']
+    assert in_tree is True and digest is not None
+    payload = json.loads(json.dumps(report_to_payload(report)))
+    assert report_from_payload(payload, root=tmp_path).discovery_inventory == report.discovery_inventory
+    payload['discovery_inventory']['ignore_files'][0]['in_tree'] = 'yes'
+    with pytest.raises(ValueError, match='ignore file'):
+        report_from_payload(payload, root=tmp_path)

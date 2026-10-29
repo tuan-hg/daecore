@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Added: editing a `.gitignore` rescans its workspace (2026-10-29).** When
+  automatic sync is on, a change to a `.gitignore` file or `.git/info/exclude`
+  inside a workspace now queues a background rescan of that workspace, as a
+  `daecore.toml` edit does, unless the file sits in a folder discovery skips.
+  Each workspace's admission receipt records the ignore files its scan read,
+  so an edit made while Daecore was stopped, or to your global excludes file,
+  is rescanned at the next start; a new `.gitignore` in a folder that had none
+  waits for the next `daecore sync` or rebuild.
+
 - **Improved: workspace scans run about three times faster
   (2026-10-29).** A scan now resolves only folders that are links or
   junctions, since only those can lead outside the workspace, and builds each

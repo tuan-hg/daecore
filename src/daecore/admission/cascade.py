@@ -401,6 +401,7 @@ def _snapshot_admission_inputs(
     *,
     capture_content_snapshot: bool,
     policy_hash: str | None = None,
+    ignore_files: tuple[tuple[str, bool, str | None], ...] = (),
 ) -> tuple[
     list[Candidate],
     DiscoveryInventory,
@@ -408,10 +409,10 @@ def _snapshot_admission_inputs(
 ]:
     """Freeze the exact bytes used by admission and their inventory receipt.
 
-    ``policy_hash`` is the canonical identity of the composed ignore policy
-    (recorded as the inventory's ``ignore_sha256``). The repository holds no
-    policy files of its own — the configuration authority composed it
-    upstream.
+    ``policy_hash`` is the canonical identity of the composed ignore patterns
+    (recorded as the inventory's ``ignore_sha256``) and ``ignore_files`` the
+    repository ignore files the walk read, so a later change to either is
+    visible against this receipt.
     """
     snapshots: list[Candidate] = []
     fingerprints: list[CandidateFingerprint] = []
@@ -508,6 +509,7 @@ def _snapshot_admission_inputs(
         ignore_sha256=policy_hash,
         complete=complete,
         error=error,
+        ignore_files=ignore_files,
     )
     return snapshots, inventory, content_store
 
@@ -1028,6 +1030,7 @@ def classify_workspace(
         candidates, walker_excluded, traversal = discover_candidates_with_report(
             root, extra_skip_dirs=extra_skip_dirs, ignore_rules=ignore_rules,
         )
+        ignore_files = ignore_rules.ignore_files()
     else:
         candidate, exclusion = consider_discovery_file(
             root,
@@ -1038,6 +1041,9 @@ def classify_workspace(
         candidates = [] if candidate is None else [candidate]
         walker_excluded = [] if exclusion is None else [exclusion]
         traversal = None
+        # One file's check reads only the ignore files on its path; the
+        # workspace receipt keeps the full walk's list.
+        ignore_files = ()
     (
         candidates,
         discovery_inventory,
@@ -1047,6 +1053,7 @@ def classify_workspace(
         candidates,
         capture_content_snapshot=capture_content_snapshot,
         policy_hash=policy_hash,
+        ignore_files=ignore_files,
     )
     if traversal is not None:
         discovery_inventory = replace(

@@ -206,6 +206,15 @@ folder; the rules around it decide whether that folder is entered at all. If
 the repository that holds a workspace ignores the workspace's own folder,
 Daecore treats the workspace as outside that repository.
 
+When automatic sync is on, editing a `.gitignore` file or `.git/info/exclude`
+inside a workspace rescans that workspace in the background, as a
+`daecore.toml` edit does; a `.gitignore` inside a folder discovery skips
+changes nothing. Edits Daecore does not see while it runs, because it was
+stopped or because they touched your global excludes file, are applied at its
+next start when they change an ignore file the last scan read. A new
+`.gitignore` in a folder that had none, or a change to your git configuration,
+is applied by the next `daecore sync` or rebuild of that workspace.
+
 These rules affect discovery and the undeclared remainder, not declared
 sources.
 

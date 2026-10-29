@@ -144,6 +144,8 @@ def discovery_inventory_drift(config: Config, stored_inventory: str | None) -> s
         )
     if current.get('ignore_sha256') != stored.get('ignore_sha256'):
         return 'workspace ignore policy changed after indexing'
+    if current.get('ignore_files') != stored.get('ignore_files'):
+        return 'workspace ignore files changed after indexing'
     if (
         current.get('complete') is not True
         or not isinstance(current.get('candidates'), list)
@@ -183,10 +185,32 @@ def _discovery_inventory_payload(snapshot) -> dict:
             for item in snapshot.candidates
         ],
         'ignore_sha256': snapshot.ignore_sha256,
+        'ignore_files': _ignore_files_payload(snapshot),
         'directories_seen': int(snapshot.directories_seen),
         'files_seen': int(snapshot.files_seen),
         **({'error': snapshot.error} if snapshot.error else {}),
     }
+
+
+def _ignore_files_payload(snapshot) -> list[list]:
+    return [[path, in_tree, digest] for path, in_tree, digest in snapshot.ignore_files]
+
+
+def ignore_files_drift(inventory) -> dict[str, tuple[str | None, str | None]]:
+    """The recorded ignore files whose content differs now, as (receipt, current) digests.
+
+    Only files the receipt lists are read, so the check stays cheap; a
+    `.gitignore` added to a folder that had none is found by the next full
+    discovery walk instead.
+    """
+    from daecore.ignore_policy import ignore_file_digest
+
+    drifted = {}
+    for path, in_tree, recorded in getattr(inventory, 'ignore_files', ()):
+        current = ignore_file_digest(Path(path), in_tree=in_tree)
+        if current != recorded:
+            drifted[f'ignore file {path}'] = (recorded, current)
+    return drifted
 
 
 def discovery_inventory_identity_payload(snapshot) -> dict:
@@ -199,6 +223,7 @@ def discovery_inventory_identity_payload(snapshot) -> dict:
             for item in snapshot.candidates
         ],
         'ignore_sha256': snapshot.ignore_sha256,
+        'ignore_files': _ignore_files_payload(snapshot),
         **({'error': snapshot.error} if snapshot.error else {}),
     }
 
@@ -211,6 +236,7 @@ def _frozen_discovery_inventory(config: Config) -> dict:
             'complete': False,
             'candidates': [],
             'ignore_sha256': None,
+            'ignore_files': [],
             'directories_seen': 0,
             'files_seen': 0,
             'error': 'AdmissionSnapshotUnavailable',
