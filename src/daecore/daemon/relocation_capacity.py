@@ -7,15 +7,19 @@ from pathlib import Path
 
 from daecore import file_probe
 from daecore.disk_capacity import CapacityAssessment, assess_capacity
+from daecore.filesystem_walk import logical_path
 
 
 def link_survives_relocation(path: Path, link: Path, *, source: Path, target: Path) -> bool:
     """A copied link must still name its mapped internal or unchanged external referent."""
+    # A link read back on Windows can carry an extended-length prefix; judge its plain spelling.
+    link = logical_path(link)
     reference = Path(os.path.abspath(path.parent / link))
     relocated = Path(os.path.abspath(target / path.relative_to(source).parent / link))
     if reference.is_relative_to(source):
         return relocated == target / reference.relative_to(source)
-    return reference == relocated and not reference.resolve().is_relative_to(source.resolve())
+    return reference == relocated and not logical_path(reference.resolve()).is_relative_to(
+        logical_path(source.resolve()))
 
 
 def assess_relocation_capacity(source: Path, target: Path) -> CapacityAssessment:

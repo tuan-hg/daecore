@@ -19,6 +19,7 @@ from packaging.version import InvalidVersion, Version
 
 from daecore import file_probe, paths, runtime_use
 from daecore.daemon.maintenance.events import emit_maintenance_event
+from daecore.filesystem_walk import logical_path
 from daecore.operations.contract import Authority, Effect
 from daecore.relay_support.environment import child_environment
 
@@ -180,7 +181,10 @@ def _retire_unselected_runtimes(home: Path, root_info: os.stat_result, *, keep=(
     selected = pointer_target(root)
     if selected is None and file_probe.path_exists(root / 'current', follow_symlinks=False):
         raise WorkError('runtime pointer is unreadable; retirement is deferred')
-    protected = {path.resolve() for path in (*keep, selected, durable_pending_target(home)) if path is not None}
+    # One path identity on both sides: an extended-length spelling of the
+    # selected runtime must never leave it unprotected.
+    protected = {logical_path(path.resolve()) for path in (*keep, selected, durable_pending_target(home))
+                 if path is not None}
     deadline = time.monotonic() + 2.0
     results, pending_names, complete = _retry_runtime_retirements(home, deadline)
     if not complete:
@@ -192,7 +196,8 @@ def _retire_unselected_runtimes(home: Path, root_info: os.stat_result, *, keep=(
                 results.append(WorkResult(root, 'deferred', 'runtime inventory budget exhausted'))
                 break
             path = root / child.name
-            if child.name.startswith('daecore-') and child.name not in pending_names and path.resolve() not in protected:
+            if (child.name.startswith('daecore-') and child.name not in pending_names
+                    and logical_path(path.resolve()) not in protected):
                 candidates.append(path)
     results.extend(_release_runtime_trees(
         home, tuple(candidates), root_identity=(root_info.st_dev, root_info.st_ino), deadline=deadline,

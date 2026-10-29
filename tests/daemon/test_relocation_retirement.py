@@ -563,3 +563,14 @@ def test_link_mapping_requires_the_same_referent_after_relocation(tmp_path, rela
 
     source, target = tmp_path / 'source', tmp_path / 'target'
     assert link_survives_relocation(source / relative, Path(link), source=source, target=target) is allowed
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='extended-length paths are a Windows spelling')
+@pytest.mark.parametrize('inside,allowed', [(True, False), (False, True)])
+def test_an_extended_length_link_is_judged_by_its_plain_location(tmp_path, inside, allowed):
+    from daecore.daemon.relocation_capacity import link_survives_relocation
+
+    source, target = tmp_path / 'source', tmp_path / 'target'
+    referent = source / 'data' if inside else tmp_path / 'external'
+    link = Path('\\\\?\\' + str(referent))
+    assert link_survives_relocation(source / 'link', link, source=source, target=target) is allowed

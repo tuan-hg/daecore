@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -86,3 +87,16 @@ def test_restore_can_recreate_the_exact_broken_managed_pointer(
 
     assert runtime.pointer_target(tmp_path / 'runtime') == missing_predecessor.resolve()
     assert not missing_predecessor.exists()
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='extended-length paths are a Windows spelling')
+def test_restore_judges_an_extended_length_target_by_its_plain_location(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    managed = tmp_path / 'runtime' / 'managed'
+    managed.mkdir(parents=True)
+    with _transition_scope():
+        runtime.restore_current_target(Path('\\\\?\\' + str(managed)))
+        with pytest.raises(RuntimeError, match='outside'):
+            runtime.restore_current_target(Path('\\\\?\\' + str(tmp_path / 'elsewhere')))
+
+    assert runtime.pointer_target(tmp_path / 'runtime') == managed.resolve()

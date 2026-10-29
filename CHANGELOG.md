@@ -14,6 +14,14 @@ Notable changes to Daecore are recorded here. The format follows
   Daecore sends no stop signal on macOS, so these commands could not stop
   it there.
 
+- **Fixed: Windows runtime switching where symbolic links are allowed
+  (2026-10-29).** Daecore now always records the selected runtime on Windows
+  in a small text file, never a symbolic link. Where symbolic links are
+  allowed, such as with Developer Mode on, the next switch could fail, and
+  the link read back with a `\\?\` prefix: a rollback refused its own
+  runtime as foreign, and runtime cleanup could remove the selected runtime.
+  Restore, cleanup and home relocation now compare such paths by location.
+
 - **Changed: an unusable search index makes Daecore unavailable
   (2026-10-29).** When the published index cannot serve both semantic and
   keyword search under the installed models, because its vectors come from

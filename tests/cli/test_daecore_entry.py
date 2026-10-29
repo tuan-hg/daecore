@@ -70,7 +70,7 @@ def _real_read_pointer(pointer: Path):
 
 
 def test_resolver_matches_runtime_read_pointer_for_text_marker(tmp_path):
-    """Windows fallback form: a plain file whose body is the target path."""
+    """Windows form: a plain file whose body is the target path."""
     runtime_dir = tmp_path / "runtime"
     runtime_dir.mkdir()
     target = runtime_dir / "daecore-1.2.3"
@@ -82,12 +82,9 @@ def test_resolver_matches_runtime_read_pointer_for_text_marker(tmp_path):
     assert _daecore_entry._resolve_pointer(pointer) == _real_read_pointer(pointer)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows runtime pointers are always text markers")
 def test_resolver_matches_runtime_read_pointer_for_symlink(tmp_path):
-    """POSIX (or Windows with Developer Mode / elevation) real-symlink form.
-
-    Skipped where symlink creation is not permitted -- the parity claim
-    for this form is exercised on platforms where it is actually reachable
-    (the text-marker test above already covers the Windows fallback)."""
+    """POSIX symlink form, skipped where symlink creation is not permitted."""
     runtime_dir = tmp_path / "runtime"
     runtime_dir.mkdir()
     target = runtime_dir / "daecore-1.2.3"

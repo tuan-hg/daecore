@@ -332,6 +332,19 @@ class FlipToTests:
             rollback_path = home_dir / "runtime" / "current.rollback"
             assert not rollback_path.exists()
 
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows pointer form")
+    def test_windows_publishes_a_text_marker_even_where_symlinks_are_allowed(self):
+        refuse = AssertionError("a Windows runtime pointer must not be a symlink")
+        with _Sandbox() as home_dir, mock.patch("os.symlink", side_effect=refuse):
+            a = _make_target(home_dir, "daecore-1.0.0")
+            b = _make_target(home_dir, "daecore-1.1.0")
+            flip_to(a)
+            flip_to(b)
+            pointer = home_dir / "runtime" / "current"
+            assert not pointer.is_symlink()
+            assert pointer.read_text(encoding="utf-8") == str(b)
+            assert current_target() == b
+
 
 class FindRepairTargetTests:
     def test_returns_none_when_runtime_dir_missing(self):

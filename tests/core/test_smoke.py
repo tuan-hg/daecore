@@ -217,9 +217,8 @@ class DaemonLockReleaseSmokeTests:
 
 
 @pytest.mark.smoke
-@pytest.mark.skipif(sys.platform == "win32", reason="Symlink creation requires Developer Mode or elevated privileges on Windows. "
-    "The runtime.py _read_pointer fix (is_symlink before exists) is exercised "
-    "on Windows via the text-marker fallback in test_runtime_broken_symlink.py.")
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows runtime pointers are always text markers; "
+    "test_runtime_broken_symlink.py simulates a broken symlink on every platform.")
 class BrokenSymlinkSmokeTests:
     """POSIX-only: a broken runtime/current symlink must classify as BROKEN, not DOWN.
 

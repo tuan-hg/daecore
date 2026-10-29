@@ -19,6 +19,8 @@ def test_health_reports_broken_for_broken_symlink_pointer(tmp_path, monkeypatch,
     missing = root / "daecore-1.0.0"
     pointer = root / "current"
     if real_link:
+        if os.name == "nt":
+            pytest.skip("Windows runtime pointers are always text markers")
         try:
             pointer.symlink_to(missing, target_is_directory=True)
         except OSError:

@@ -62,6 +62,7 @@ from daecore.daemon.runtime._use import (
     prepare_runtime_candidate,
     record_runtime_outcome,
 )
+from daecore.filesystem_walk import logical_path
 from daecore.operation_files import replace_file, sync_parent
 from daecore.paths import home
 from daecore.relay_support import identity
@@ -323,9 +324,8 @@ def flip_to(target: Path) -> None:
 
     Dual-mode contract:
 
-    - POSIX (and Windows w/ Developer Mode): ``os.symlink`` produces a
-      real symlink.
-    - Windows fallback: text-marker file whose body is the target path.
+    - POSIX: ``os.symlink`` produces a real symlink.
+    - Windows: a text-marker file whose body is the target path.
 
     Callers MUST NOT read ``runtime/current`` directly — use
     :func:`current_target` which handles both modes.
@@ -376,7 +376,9 @@ def restore_current_target(target: Path | None) -> None:
     from daecore.operations.contract import Authority, Effect
 
     require_operation_authority(Authority.RUNTIME, Effect.REPLACE)
-    runtime_dir = (home() / "runtime").resolve()
+    # Both sides through one path identity, so an extended-length spelling of
+    # a managed target is never mistaken for one outside the runtime directory.
+    runtime_dir = logical_path((home() / "runtime").resolve())
     current = runtime_dir / "current"
     rollback_path = runtime_dir / "current.rollback"
     if target is None:
@@ -384,7 +386,7 @@ def restore_current_target(target: Path | None) -> None:
         _unlink_durably(rollback_path)
         return
     try:
-        resolved = Path(target).resolve()
+        resolved = logical_path(Path(target).resolve())
         resolved.relative_to(runtime_dir)
     except (OSError, ValueError) as exc:
         raise RuntimeError(
@@ -481,12 +483,10 @@ def _read_heartbeat_ms_ago() -> int | None:
 def _flip_pointer(link: Path, target: Path) -> None:
     """Atomic flip via tmp + ``os.replace``.
 
-    POSIX: ``os.symlink`` produces a real symlink.
-    Windows w/ Developer Mode: same.
-    Windows w/o Developer Mode: text-marker file containing the target.
-
-    ``os.replace`` is atomic across both representations — a text file
-    replacing a symlink (or vice versa) works transparently.
+    POSIX publishes a symlink. Windows always publishes a text marker holding
+    the target, even where symlinks are allowed: ``os.replace`` cannot
+    overwrite a directory symlink there, and reading one back spells its
+    target with a ``\\\\?\\`` prefix that ordinary path comparisons reject.
     """
     from daecore.operation_files import WorkArea
     from daecore.operations.context import require_operation_authority
@@ -496,13 +496,10 @@ def _flip_pointer(link: Path, target: Path) -> None:
     with WorkArea.for_publication(home(), link).allocate('runtime-pointer', reason='runtime pointer publication finished') as work:
         tmp = work.payload
         if sys.platform == "win32":
-            try:
-                os.symlink(target, tmp)
-            except OSError:
-                with tmp.open("wb") as handle:
-                    handle.write(str(target).encode("utf-8"))
-                    handle.flush()
-                    os.fsync(handle.fileno())
+            with tmp.open("wb") as handle:
+                handle.write(str(target).encode("utf-8"))
+                handle.flush()
+                os.fsync(handle.fileno())
         else:
             os.symlink(target, tmp)
         replace_file(tmp, link)

@@ -210,6 +210,19 @@ def test_uncertain_runtime_protection_defers_cleanup_without_failing_the_committ
     assert (stale / 'package.bin').read_bytes() == b'1.0'
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='extended-length paths are a Windows spelling')
+def test_a_selection_spelled_with_an_extended_length_prefix_stays_protected(tmp_path, monkeypatch):
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    current, previous = [runtime(tmp_path, name) for name in ('2.0', '1.0')]
+    # One runtime, two spellings: protection compares locations, not text.
+    (tmp_path / 'runtime' / 'current').write_text('\\\\?\\' + str(current), encoding='utf-8')
+
+    collect_runtime_artifacts(tmp_path)
+
+    assert (current / 'package.bin').read_bytes() == b'2.0'
+    assert not previous.exists()
+
+
 def test_a_linked_runtime_root_is_preserved_by_both_collectors(tmp_path, monkeypatch):
     home = tmp_path / 'home'
     home.mkdir()
