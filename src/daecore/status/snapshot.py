@@ -358,8 +358,6 @@ def build_status_snapshot(
         degradation.append("daemon_identity_mismatch")
     elif daemon_health_error:
         degradation.append("daemon_health_unavailable")
-    if (daemon_raw.get("transport") or {}).get("legacy_relay_suspected"):
-        degradation.append("daemon_legacy_relay_refused")
     if lifecycle.user_sentinel_state == "indeterminate":
         degradation.append("user_disable_state_unreadable")
     if lifecycle.project_sentinel_state == "indeterminate":

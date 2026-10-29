@@ -340,9 +340,7 @@ def build_health_snapshot(*, include_private: bool = True) -> dict:
         'in_flight': in_flight,
         'attachments': attachments_block,
         'readiness': readiness_block,
-        # Content-free refusal tallies from the authentication gate; a
-        # non-zero unauthenticated MCP count means a host relay predates
-        # transport authentication and that host must reconnect.
+        # Content-free refusal tallies from the authentication gate.
         'transport': refusal_snapshot(),
         'posture': posture_block,
         'last_index_duration_ms': _read_last_index_duration_ms(

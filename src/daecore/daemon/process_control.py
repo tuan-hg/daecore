@@ -522,18 +522,13 @@ def _health_claims_compatible_runtime(payload: dict | None) -> bool:
     install of the SAME wire protocol, so an old relay can adopt a post-update
     daemon in place — the relay is a transport-only proxy (tools live in the
     daemon), and the existing reconnect path already replays the handshake and
-    nudges the host to re-list tools. Falls back to the exact fingerprint when
-    the daemon omits ``protocol_version`` (a pre-enhancement daemon), so
-    adoption never widens trust beyond the original behavior on an older
-    daemon. Ownership (``_pidfile_claims_daemon``) is enforced separately by
-    the caller — this only governs the runtime-identity half."""
+    nudges the host to re-list tools. A daemon that omits ``protocol_version``
+    is not adopted. Ownership (``_pidfile_claims_daemon``) is enforced
+    separately by the caller — this only governs the runtime-identity half."""
     if not identity.health_identifies_daecore(payload):
         return False
-    pv = payload.get("protocol_version") if isinstance(payload, dict) else None
-    if pv is not None:
-        return _protocol_version_matches(pv)
-    return _runtime_fingerprint_matches(
-        payload.get("runtime_fingerprint") if isinstance(payload, dict) else None
+    return _protocol_version_matches(
+        payload.get("protocol_version") if isinstance(payload, dict) else None
     )
 
 

@@ -265,9 +265,6 @@ _REASON_MESSAGES = {
         "The Daecore home, relay directory, or pidfile could not be inspected, so its "
         "posture is not proven private."
     ),
-    "transport_legacy_relay_refused": (
-        "A host relay predates transport authentication and its requests are being refused."
-    ),
     "transport_credential_unproven": (
         "The running Daecore did not prove the attach secret its pidfile publishes; "
         "only its public health tier could be read."

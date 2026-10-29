@@ -360,35 +360,6 @@ def correction_mode(metadata: dict) -> str:
             and metadata.get('winner_erased') is not True else 'replace')
 
 
-def legacy_retirement_owner(record: MemoryRecord, events: list[MemoryEvent]) -> str | None:
-    """Map effective ownership during explicit offline payload preparation only.
-
-    The converter supplies all retained events. Equal timestamps, display
-    authorship and a birth marker cannot choose between competing corrections.
-    This maps an existing closure; it never invents a winner preimage or makes
-    an old operation eligible for the new selective inverse.
-    """
-    canceled = {event.metadata.get('correction_id') for event in events
-                if event.event_type is MemoryEventType.CORRECTION_REVERTED}
-    candidates = [event for event in events if event.record_id == record.id
-                  and event.event_type is MemoryEventType.SUPERSEDED
-                  and event.metadata.get('correction_id') is not None
-                  and event.metadata['correction_id'] not in canceled]
-    if any('operation_head' in event.metadata for event in candidates):
-        raise CorrectionHistoryError('offline legacy mapping cannot reinterpret a current occurrence')
-    if not candidates:
-        # Includes retained winners of old completed undos. They are preserved;
-        # absent inverse evidence cannot authorize deleting them on upgrade.
-        return None
-    matching = [event for event in candidates if record.invalid_at == event.created_at
-                and record.superseded_by == event.metadata.get('winner_id')]
-    if record.is_current or record.pending_winner_for is not None or len(matching) != 1:
-        raise CorrectionHistoryError('legacy retirement ownership is missing or ambiguous')
-    identity = matching[0].metadata['correction_id']
-    require_canonical_kind(identity, EvidenceKind.CORRECTION, operation='legacy retirement owner')
-    return identity
-
-
 def read_occurrence(events: list[MemoryEvent]) -> CorrectionOccurrence:
     """Read one operation's event group; missing inverse facts never become defaults."""
     targets = tuple(event for event in events if event.event_type in CORRECTION_HISTORY_TYPES)
@@ -648,7 +619,6 @@ def verify_canceled_effects(effects, inverse, winner_history, *, correction_id, 
 __all__ = ['CORRECTION_OCCURRENCE_SCHEMA_VERSION', 'CORRECTION_HISTORY_TYPES', 'CorrectionHistoryError', 'CorrectionOccurrence',
            'REOPENED_INCARNATION_KEY', 'reopening_instance',
            'WinnerDisposition', 'correction_mode', 'read_occurrence', 'retirement_state', 'retirement_snapshot', 'winner_snapshot',
-           'legacy_retirement_owner',
            'validate_occurrence_event', 'validate_snapshot', 'validate_adoption_event', 'erased_adoption_metadata',
            'erased_occurrence_metadata', 'owned_winner_effects', 'canceled_operation_effects',
            'verify_winner_effects', 'verify_canceled_effects', 'validate_canceled_correction']

@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: Doctor and status no longer report an old host relay
+  (2026-10-29).** The finding that a host relay predates transport
+  authentication, and the status note asking for a reconnect, are gone with
+  the request counter behind them. Requests without a credential are still
+  refused, and health still reports how many were refused.
+
 - **Changed: one index version, checked before the served index is read
   (2026-10-29).** Status, sources, file watching, correction and citation
   checks, removal and refresh planning now refuse an index another layout

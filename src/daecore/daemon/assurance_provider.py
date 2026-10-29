@@ -56,10 +56,8 @@ class ServiceProbe:
     live_update_faults: int = 0
     # Native-memory items the daemon found too large to mirror: a warning, not a fault.
     native_items_skipped: int = 0
-    # Content-free counts from the authenticated health tier: refused MCP
-    # requests that carried no credential (a host relay predating transport
-    # authentication) and governed paths whose posture exposes the secret.
-    legacy_relay_refusals: int = 0
+    # Content-free counts from the authenticated health tier: governed paths
+    # whose posture exposes the secret.
     posture_exposed: int = 0
     posture_unverified: int = 0
     # The pidfile published a secret but the listener did not prove it, so
@@ -156,14 +154,6 @@ def _native_items_skipped(live_updates: object) -> int:
     """Native-memory size refusals from the health ``live_updates`` block."""
     native = live_updates.get("native_memory") if isinstance(live_updates, Mapping) else None
     count = native.get("skipped_count") if isinstance(native, Mapping) else None
-    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
-
-
-def _legacy_relay_refusals(transport: object) -> int:
-    """Unauthenticated MCP refusals from the health ``transport`` block."""
-    if not isinstance(transport, Mapping):
-        return 0
-    count = transport.get("mcp_unauthenticated")
     return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else 0
 
 
@@ -301,7 +291,6 @@ class BackgroundServicesProvider:
 
     def _result_for(self, probe: ServiceProbe) -> ProviderResult:
         counts = {
-            "legacy_relay_refusals": probe.legacy_relay_refusals,
             "live_update_faults": probe.live_update_faults,
             "native_items_skipped": probe.native_items_skipped,
             "listeners": int(probe.listening),
@@ -330,10 +319,6 @@ class BackgroundServicesProvider:
             return self._result(ObservationVerdict.WARN, "home_posture_exposed", counts)
         if probe.posture_unverified:
             return self._result(ObservationVerdict.WARN, "home_posture_unverified", counts)
-        if probe.legacy_relay_refusals:
-            return self._result(
-                ObservationVerdict.WARN, "transport_legacy_relay_refused", counts,
-            )
         if probe.live_update_faults:
             return self._result(ObservationVerdict.WARN, "background_work_degraded", counts)
         if probe.native_items_skipped:
@@ -431,9 +416,6 @@ class BackgroundServicesProvider:
             ),
             native_items_skipped=(
                 _native_items_skipped(payload.get("live_updates")) if health_valid else 0
-            ),
-            legacy_relay_refusals=(
-                _legacy_relay_refusals(payload.get("transport")) if health_valid else 0
             ),
             posture_exposed=(
                 _posture_items_in(payload.get("posture"), "exposed") if health_valid else 0

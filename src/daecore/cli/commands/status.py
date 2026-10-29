@@ -32,7 +32,6 @@ _DEGRADATION = {
     'store_locked': 'memory is locked',
     'daemon_identity_mismatch': 'another process answers on the Daecore port',
     'daemon_health_unavailable': 'Daecore did not report its health',
-    'daemon_legacy_relay_refused': 'an agent connection needs a reconnect',
     'user_disable_state_unreadable': 'the on/off state cannot be read',
     'workspace_disable_state_unreadable': "this workspace's on/off state cannot be read",
     'index_generation_unreadable': 'the index cannot be read',

@@ -324,28 +324,6 @@ def test_background_provider_tells_a_busy_service_from_an_unresponsive_one(tmp_p
     )
 
 
-def test_background_provider_warns_when_a_legacy_relay_is_being_refused(tmp_path) -> None:
-    from daecore.assurance.providers import ObservationVerdict
-    from daecore.daemon.assurance_provider import (
-        BackgroundServicesProvider,
-        ServiceProbe,
-    )
-
-    result = BackgroundServicesProvider(
-        tmp_path,
-        probe=lambda: ServiceProbe(
-            listening=True,
-            health_valid=True,
-            pidfile_valid=True,
-            legacy_relay_refusals=3,
-        ),
-    ).observe(_health("background.services.health"))
-
-    assert result.verdict is ObservationVerdict.WARN
-    assert result.reason_code == "transport_legacy_relay_refused"
-    assert result.counts["legacy_relay_refusals"] == 3
-
-
 def test_background_provider_warns_when_native_memory_items_are_too_large_to_mirror(tmp_path) -> None:
     from daecore.assurance.providers import ObservationVerdict
     from daecore.daemon.assurance_provider import (
@@ -432,24 +410,22 @@ def test_background_provider_warns_when_the_daemon_did_not_prove_its_secret(tmp_
     assert result.reason_code == "transport_credential_unproven"
 
 
-@pytest.mark.parametrize("transport,posture,live_updates,expected", [
+@pytest.mark.parametrize("posture,live_updates,expected", [
     (
-        {"mcp_unauthenticated": 2},
         {"items": [{"state": "exposed"}, {"state": "private"}, "junk"]},
         {"native_memory": {"skipped": ["a: too large"], "skipped_count": 3}},
-        (2, 1, 3),
+        (1, 3),
     ),
-    ({"mcp_unauthenticated": True}, {"items": "junk"}, {"native_memory": {"skipped_count": True}}, (0, 0, 0)),
-    (None, None, None, (0, 0, 0)),
+    ({"items": "junk"}, {"native_memory": {"skipped_count": True}}, (0, 0)),
+    (None, None, (0, 0)),
 ])
 def test_probe_counts_are_read_from_the_authenticated_health_blocks(
-    tmp_path, monkeypatch, transport, posture, live_updates, expected,
+    tmp_path, monkeypatch, posture, live_updates, expected,
 ):
     result, requests = _observe_health(
-        tmp_path, monkeypatch, transport=transport, posture=posture, live_updates=live_updates,
+        tmp_path, monkeypatch, posture=posture, live_updates=live_updates,
     )
     assert (
-        result.counts['legacy_relay_refusals'],
         result.counts['posture_exposed'],
         result.counts['native_items_skipped'],
     ) == expected

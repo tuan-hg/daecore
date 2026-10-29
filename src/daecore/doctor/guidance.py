@@ -127,10 +127,6 @@ _REASON_ACTIONS = {
         "Make the Daecore home, its `relay` directory, and `daemon.pid` readable "
         "to the user Daecore runs as, then run `daecore restart` and `daecore doctor`."
     ),
-    "transport_legacy_relay_refused": (
-        "Reconnect each MCP host so it starts a current relay, then run "
-        "`daecore doctor`."
-    ),
     "transport_credential_unproven": "Run `daecore restart`, then `daecore doctor`.",
     "service_busy": (
         "Run `daecore doctor` again once current work, such as model warm-up, finishes."

@@ -212,13 +212,12 @@ class AdoptionTests:
 
         assert not _trusted(monkeypatch, health, adopt_compatible=True)
 
-    def test_falls_back_to_the_exact_fingerprint_when_protocol_is_absent(self, home, monkeypatch):
-        # A pre-enhancement daemon omits protocol_version: adoption must require
-        # the EXACT fingerprint (never widen trust on an older daemon).
+    def test_refuses_a_daemon_that_omits_its_protocol(self, home, monkeypatch):
+        # Every Daecore daemon reports its protocol; one that omits it is not
+        # adopted, even with the exact fingerprint.
         _publish_pidfile(home)
 
-        assert _trusted(monkeypatch, _health(), adopt_compatible=True)
-        assert not _trusted(monkeypatch, _health(runtime_fingerprint="stale"), adopt_compatible=True)
+        assert not _trusted(monkeypatch, _health(), adopt_compatible=True)
 
 
 class OwnedProcessTests:

@@ -195,34 +195,6 @@ class TestRefusalEnvelope:
 
 
 class TestCounters:
-    def test_unauthenticated_mcp_calls_are_flagged_as_a_suspected_legacy_relay(self):
-        _drive('POST', '/mcp', body=b'{}')
-        _drive('POST', '/mcp', body=b'{}')
-        _drive('POST', '/admin/replace', body=b'{}')
-
-        snapshot = auth_gate.refusal_snapshot()
-        assert snapshot['refused'][auth_gate.REFUSAL_UNAUTHENTICATED] == 3
-        assert snapshot['mcp_unauthenticated'] == 2
-        assert snapshot['legacy_relay_suspected'] is True
-
-    def test_the_suspected_legacy_relay_signal_decays_after_the_window(self):
-        now = [1000.0]
-        counters = auth_gate.RefusalCounters(monotonic=lambda: now[0])
-        counters.record(auth_gate.REFUSAL_UNAUTHENTICATED, path='/mcp')
-        assert counters.snapshot()['legacy_relay_suspected'] is True
-
-        now[0] += auth_gate.LEGACY_RELAY_WINDOW_SEC
-        assert counters.snapshot()['legacy_relay_suspected'] is True
-        now[0] += 0.01
-        snapshot = counters.snapshot()
-        assert snapshot['legacy_relay_suspected'] is False
-        assert snapshot['mcp_unauthenticated'] == 1
-
-        counters.record(auth_gate.REFUSAL_UNAUTHENTICATED, path='/mcp')
-        assert counters.snapshot()['legacy_relay_suspected'] is True
-        counters.reset()
-        assert counters.snapshot()['legacy_relay_suspected'] is False
-
     def test_counters_hold_no_paths_headers_or_bodies(self):
         _drive('POST', '/mcp', headers=_bearer('secret-looking-value'), body=b'{"id": 5}')
 

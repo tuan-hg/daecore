@@ -45,7 +45,6 @@ class TestHealthTiers:
         snap = server_health.build_health_snapshot()
 
         assert snap['transport'] == auth_gate.refusal_snapshot()
-        assert snap['transport']['legacy_relay_suspected'] is False
         assert set(snap['posture']) >= {'platform', 'private', 'items'}
 
     def test_snapshot_hands_the_managed_host_sandboxes_to_the_posture_inspection(

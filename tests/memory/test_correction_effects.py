@@ -271,16 +271,8 @@ def test_assurance_rejects_an_effect_id_borrowed_from_independent_work(store):
     )
 
 
-def test_offline_legacy_mapping_keeps_facts_without_inventing_an_inverse(store):
-    from dataclasses import replace
-
-    from daecore.memory.records.contracts import MemoryEventType
-    from daecore.memory.records.correction_occurrences import (
-        CorrectionHistoryError,
-        legacy_retirement_owner,
-        read_occurrence,
-    )
-    from daecore.memory.records.schema import MemoryEvent
+def test_a_correction_without_inverse_facts_reads_as_legacy_and_incomplete(store):
+    from daecore.memory.records.correction_occurrences import read_occurrence
     from tests._helpers.evidence_ids import corr_ref
     from tests._helpers.records import make_superseded_event
 
@@ -288,20 +280,8 @@ def test_offline_legacy_mapping_keeps_facts_without_inventing_an_inverse(store):
     winner = store.remember('A retained current policy.', now=NOW).record
     event = make_superseded_event(target.id, winner_id=winner.id, at=NOW,
                                   correction_id=corr_ref('legacy-change'), authored=True)
-    old_retired = replace(target, invalid_at=NOW, superseded_by=winner.id)
-    assert legacy_retirement_owner(old_retired, [event]) == event.metadata['correction_id']
     occurrence = read_occurrence([event])
     assert occurrence.legacy and not occurrence.complete and occurrence.winner_before is None
-    competing = make_superseded_event(target.id, winner_id=winner.id, at=NOW,
-                                      correction_id=corr_ref('ambiguous-change'), authored=True)
-    with pytest.raises(CorrectionHistoryError, match='ambiguous'):
-        legacy_retirement_owner(old_retired, [event, competing])
-    with pytest.raises(CorrectionHistoryError, match='missing or ambiguous'):
-        legacy_retirement_owner(replace(old_retired, invalid_at=NOW + timedelta(seconds=1)), [event])
-    undo = MemoryEvent(record_id=target.id, event_type=MemoryEventType.CORRECTION_REVERTED, created_at=NOW,
-                       metadata={'correction_id': event.metadata['correction_id'], 'winner_id': winner.id})
-    assert legacy_retirement_owner(target, [event, undo]) is None
-    assert legacy_retirement_owner(replace(winner, invalid_at=NOW, superseded_by=target.id), [event, undo]) is None
 
 
 def test_assertion_origin_is_attribution_even_when_it_looks_like_an_erased_id(store):

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -46,10 +45,6 @@ WWW_AUTHENTICATE = 'Bearer realm="daecore"'
 REFUSAL_UNAUTHENTICATED = 'unauthenticated'
 REFUSAL_INVALID = 'invalid'
 REFUSAL_SCOPE = 'scope'
-# How long after the last bare MCP frame Doctor and ``status`` keep pointing at
-# a host relay that predates the gate. A reconnected host stops sending them,
-# so the signal clears on its own instead of outliving the remediation.
-LEGACY_RELAY_WINDOW_SEC = 600.0
 
 _MAX_REFUSED_BODY_BYTES = 1 << 20
 
@@ -135,47 +130,30 @@ def authenticate(
 class RefusalCounters:
     """Content-free tallies of refused requests since the daemon started.
 
-    Doctor and ``status`` read them so an operator sees "a host relay predates
-    transport authentication" instead of silent tool errors. No path, header
-    value, or body ever enters the counters.
+    Health reports them so refused requests are visible rather than silent.
+    No path, header value, or body ever enters the counters.
     """
 
-    def __init__(self, *, monotonic: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._monotonic = monotonic
         self._counts: dict[str, int] = {
             REFUSAL_UNAUTHENTICATED: 0,
             REFUSAL_INVALID: 0,
             REFUSAL_SCOPE: 0,
         }
-        self._mcp_unauthenticated = 0
-        self._mcp_unauthenticated_at: float | None = None
 
-    def record(self, kind: str, *, path: str) -> None:
+    def record(self, kind: str) -> None:
         with self._lock:
             self._counts[kind] = self._counts.get(kind, 0) + 1
-            if kind == REFUSAL_UNAUTHENTICATED and _is_mcp_path(path):
-                self._mcp_unauthenticated += 1
-                self._mcp_unauthenticated_at = self._monotonic()
 
     def snapshot(self) -> dict[str, object]:
         with self._lock:
-            last = self._mcp_unauthenticated_at
-            recent = last is not None and (
-                self._monotonic() - last <= LEGACY_RELAY_WINDOW_SEC
-            )
-            return {
-                'refused': dict(self._counts),
-                'mcp_unauthenticated': self._mcp_unauthenticated,
-                'legacy_relay_suspected': recent,
-            }
+            return {'refused': dict(self._counts)}
 
     def reset(self) -> None:
         with self._lock:
             for key in self._counts:
                 self._counts[key] = 0
-            self._mcp_unauthenticated = 0
-            self._mcp_unauthenticated_at = None
 
 
 _counters = RefusalCounters()
@@ -269,11 +247,11 @@ class AuthenticationGateASGI:
             await self._app(scope, receive, send)
             return
         if principal is None:
-            _counters.record(failure or REFUSAL_UNAUTHENTICATED, path=path)
+            _counters.record(failure or REFUSAL_UNAUTHENTICATED)
             await self._refuse(scope, receive, send, path=path)
             return
         if needed not in principal.scopes:
-            _counters.record(REFUSAL_SCOPE, path=path)
+            _counters.record(REFUSAL_SCOPE)
             await self._refuse(scope, receive, send, path=path)
             return
         await self._app(scope, receive, send)
@@ -301,7 +279,6 @@ __all__ = [
     'CREDENTIAL_BEARER',
     'INSTALLATION_SCOPES',
     'PRINCIPAL_SCOPE_KEY',
-    'LEGACY_RELAY_WINDOW_SEC',
     'REFUSAL_INVALID',
     'REFUSAL_SCOPE',
     'REFUSAL_UNAUTHENTICATED',
