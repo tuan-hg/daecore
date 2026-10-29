@@ -90,13 +90,13 @@ glob = "*.md"
 exclude_globs = ["docs/notes/drafts/*"]
 ```
 
-Automatic discovery covers Markdown, plain text, PDF, DOCX and PPTX.
+Automatic discovery covers Markdown, text markup (reStructuredText, AsciiDoc
+and Org), PDF, DOCX and PPTX.
 The [format reference](reference/document-formats.md) lists exact
 extensions, extracted content and limits.
-Local HTML (`.html` and `.htm`), CSV, JSON, JSONL and NDJSON require explicit
-source declarations. Narrative `.log` files can be discovered inside evaluation
-folders; other logs must be declared. Declare a file or a selected directory,
-for example:
+Plain `.txt` files, logs, local HTML (`.html` and `.htm`), CSV, JSON, JSONL and
+NDJSON require explicit source declarations. Declare a file or a selected
+directory, for example:
 
 ```toml
 [[workspace."ws-example".sources]]

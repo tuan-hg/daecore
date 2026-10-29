@@ -62,7 +62,7 @@ pytestmark = pytest.mark.usefixtures('index_and_store_write_authority')
 # Stage-1: data-dump sniff
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("suffix", ["txt", "rst", "adoc", "org"])
+@pytest.mark.parametrize("suffix", ["md", "rst", "adoc", "org"])
 def test_uniform_prose_outside_known_roots_is_kept_for_review(tmp_path, suffix):
     # Repeated facts can have perfectly uniform lines. Line shape alone must
     # not erase the document before the semantic gate gets to inspect it.
@@ -81,13 +81,13 @@ def test_uniform_prose_outside_known_roots_is_kept_for_review(tmp_path, suffix):
 
 def test_uniform_numeric_noise_can_still_be_rejected_by_semantic_gate(tmp_path, monkeypatch):
     _inject_stub_prototypes(monkeypatch)
-    _write(tmp_path, "table.txt", "\n".join(
+    _write(tmp_path, "table.rst", "\n".join(
         f"row{i:04d},value,2026-06-20,active" for i in range(40)
     ))
     embed = _MarkerEmbedder({"KNOWMARK": _KNOW}, default=_JUNK)
     report = classify_workspace(tmp_path, embed_fn=embed,
         student_model=_AbstainingStudent(), bands=RELEASE_BANDS)
-    verdict = next(row for row in report.rejected if row.rel_path == "table.txt")
+    verdict = next(row for row in report.rejected if row.rel_path == "table.rst")
     assert verdict.stage == "stage3"
     assert any("row0000" in text for batch in embed.calls for text in batch)
 

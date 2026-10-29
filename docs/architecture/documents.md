@@ -29,18 +29,18 @@ implied by registering documents.
 ## Document formats share one admission path
 
 The [shared format policy](https://github.com/tuan-hg/daecore/blob/main/src/daecore/document_formats.py)
-defines automatic discovery for Markdown, plain text, PDF,
-DOCX and PPTX. Markdown receives structural parsing;
-the other text markup forms
+defines automatic discovery for Markdown, text markup (reStructuredText,
+AsciiDoc and Org), PDF, DOCX and PPTX, the same in every folder. Markdown
+receives structural parsing; the other text markup forms
 are read as plain text rather than through full language-specific renderers.
-Narrative `.log` files can also be candidates inside recognized evaluation
-folders. [Document formats](../reference/document-formats.md) lists the content
+[Document formats](../reference/document-formats.md) lists the content
 each provider extracts and its limits.
 
-HTML (`.html` and `.htm`), CSV, JSON, JSONL, NDJSON and other logs require declared sources. Parser support
-does not automatically make a file eligible for directory discovery. This
-distinction keeps a repository's structured datasets and machine output from
-entering ordinary search merely because they use a supported record format.
+Plain `.txt` files, logs, HTML (`.html` and `.htm`), CSV, JSON, JSONL and NDJSON require declared
+sources. Parser support does not automatically make a file eligible for directory
+discovery. This distinction keeps copied text corpora, run logs, structured
+datasets and other machine output from entering ordinary search merely because
+the parser can read them.
 Evaluation discovery remains narrower than reading an entire evaluation tree:
 raw inputs, labels, captures and protected subtrees are excluded before content
 classification. The [discovery owner](https://github.com/tuan-hg/daecore/blob/main/src/daecore/admission/discovery.py)

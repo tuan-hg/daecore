@@ -17,7 +17,7 @@ from tests.admission._support import (
 )
 
 
-@pytest.mark.parametrize("suffix", ["txt", "md", "rst", "adoc", "org"])
+@pytest.mark.parametrize("suffix", ["md", "rst", "adoc", "org"])
 @pytest.mark.parametrize("label", ["knowledge", "junk"])
 def test_json_record_meaning_is_reviewed_in_every_eligible_text_format(tmp_path, monkeypatch, suffix, label):
     _inject_stub_prototypes(monkeypatch)

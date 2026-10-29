@@ -164,9 +164,10 @@ daecore add "C:/projects/cedar"
 ```
 
 Replace the path with your own directory. Automatic sync follows changes to
-admitted documents and approved agent memory imports. Markdown, plain text,
-PDF, Word and PowerPoint files are discovered automatically, within
-the [extraction limits](https://github.com/tuan-hg/daecore/blob/main/docs/reference/document-formats.md).
+admitted documents and approved agent memory imports. Markdown, text markup
+(reStructuredText, AsciiDoc and Org), PDF, Word and PowerPoint files are
+discovered automatically, within the [extraction limits](https://github.com/tuan-hg/daecore/blob/main/docs/reference/document-formats.md).
+Plain `.txt` files and logs need a [declared source](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md#workspace-sources-and-discovery).
 Local HTML and structured files such as CSV and JSON use
 [declared sources](https://github.com/tuan-hg/daecore/blob/main/docs/configuring.md#workspace-sources-and-discovery).
 

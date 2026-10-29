@@ -175,9 +175,11 @@ daecore add "C:/projects/cedar"
 ```
 
 This indexes admitted documents and leaves original files in place. Markdown,
-plain text, PDF, DOCX and PPTX are discovered automatically.
+text markup (reStructuredText, AsciiDoc and Org), PDF, DOCX and PPTX are
+discovered automatically.
 The [format guide](reference/document-formats.md) explains extraction limits and
-omissions. Local HTML and structured files such as CSV and JSON need
+omissions. Plain `.txt` files, logs, local HTML and structured files such as
+CSV and JSON need
 [declared sources](configuring.md#workspace-sources-and-discovery).
 
 Automatic sync follows admitted files and approved agent memory imports. Inspect

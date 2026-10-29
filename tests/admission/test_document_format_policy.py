@@ -20,7 +20,8 @@ def test_document_formats_are_discoverable_and_parseable(tmp_path, suffix):
     assert suffix in PARSER_DOCUMENT_SUFFIXES
 
 
-@pytest.mark.parametrize("suffix", [".jsonl", ".JSONL", ".ndjson", ".json", ".csv", ".html", ".HTM"])
+@pytest.mark.parametrize("suffix", [".jsonl", ".JSONL", ".ndjson", ".json", ".csv", ".html", ".HTM",
+                                    ".txt", ".TXT", ".log"])
 @pytest.mark.parametrize("folder", ["docs", "eval/reports"])
 def test_declaration_only_formats_never_reach_discovery_admission(tmp_path, suffix, folder):
     from daecore.admission.cascade import classify_workspace
@@ -36,8 +37,7 @@ def test_declaration_only_formats_never_reach_discovery_admission(tmp_path, suff
     candidate, exclusion = consider_discovery_file(tmp_path, path)
 
     assert candidate is None
-    scope = "evaluation report" if folder.startswith("eval/") else "discovery"
-    assert exclusion.reason == f"unsupported {scope} suffix {suffix.lower()!r}"
+    assert exclusion.reason == f"unsupported discovery suffix {suffix.lower()!r}"
     assert suffix.lower() in PARSER_DOCUMENT_SUFFIXES
 
     def unexpected_embed(_texts):

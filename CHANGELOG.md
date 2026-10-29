@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: plain `.txt` files and logs need a declared source
+  (2026-10-28).** Automatic discovery covers Markdown, text markup
+  (reStructuredText, AsciiDoc and Org), PDF, Word and PowerPoint files, the
+  same in every folder; evaluation folders no longer take narrative `.log`
+  files automatically. Plain `.txt` and `.log` files join HTML, CSV, JSON,
+  JSONL and NDJSON as formats indexed only from a declared source, because
+  copied corpora, generated text and run logs usually arrive in them.
+  Discovered `.txt` and `.log` files leave the index at the next sync; the
+  files themselves stay in place.
+
 - **Changed: the memory database no longer keeps query text (2026-10-28).** A
   delivered-query record says when, with which focus and for which agent a
   recall was answered, and which results it delivered, but not what was asked;

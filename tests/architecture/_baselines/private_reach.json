@@ -9,9 +9,6 @@
  "daecore._durable_file": [
   "_win_move_file_ex"
  ],
- "daecore.admission.cascade": [
-  "_is_machine_log_line"
- ],
  "daecore.admission.prototypes": [
   "_load_prototypes_cached",
   "_prototypes_raw_bytes"

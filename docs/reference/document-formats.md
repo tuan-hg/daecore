@@ -15,13 +15,14 @@ For file exclusions, see [ignore rules and declared-source exclusions](../config
 | Format | Extensions | Discovery | Content |
 |---|---|---|---|
 | Markdown | `.md`, `.markdown`, `.mdx` | Automatic | Text, headings, lists, tables and written links |
-| Plain text and text markup | `.txt`, `.rst`, `.adoc`, `.org` | Automatic | Text; markup-specific rendering is not performed |
+| Text markup | `.rst`, `.adoc`, `.org` | Automatic | Text; markup-specific rendering is not performed |
+| Plain text | `.txt` | Declared sources | Text |
 | PDF | `.pdf` | Automatic | Existing text, with page locations |
 | Local HTML | `.html`, `.htm` | Declared sources | Static text, headings, lists, tables and written links |
 | Word | `.docx` | Automatic | Current paragraphs, tables, list text, headers and footers |
 | PowerPoint | `.pptx` | Automatic | Slide text, grouped text, tables and speaker notes |
 | Structured records | `.csv`, `.json`, `.jsonl`, `.ndjson` | Declared sources | Records handled by the existing record parsers |
-| Logs | `.log` | Evaluation reports; otherwise declared | Narrative text; generated progress and runtime logs can be excluded |
+| Logs | `.log` | Declared sources | Text |
 
 Document extraction is included in the default installation. Microsoft
 Office and a browser are not required. Files are checked against their actual

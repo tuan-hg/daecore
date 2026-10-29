@@ -19,8 +19,9 @@ DOCUMENT_EXTRACTION_SUFFIXES: frozenset[str] = frozenset({
     ".pdf", ".html", ".htm", ".docx", ".pptx",
 })
 
-# Formats with an explicit parser dispatch contract. HTML and structured records remain
-# declared-source only; parser support does not imply automatic discovery.
+# Formats with an explicit parser dispatch contract. Parser support does not imply
+# automatic discovery: plain `.txt`, `.log`, HTML and structured records are
+# declared-source only.
 PARSER_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
     MARKDOWN_DOCUMENT_SUFFIXES
     | PLAINTEXT_DOCUMENT_SUFFIXES
@@ -28,26 +29,18 @@ PARSER_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
     | {".log", ".jsonl", ".ndjson", ".csv", ".json"}
 )
 
+# Automatic discovery takes formats people write documents in, everywhere,
+# including evaluation folders. Bulk machine output (copied corpora, generated
+# text, run logs) usually arrives as `.txt` or `.log`, so both need a declared
+# source; text markup (`.rst`, `.adoc`, `.org`) stays automatic.
 CONVENTION_DOCUMENT_SUFFIXES: frozenset[str] = frozenset(
-    MARKDOWN_DOCUMENT_SUFFIXES | PLAINTEXT_DOCUMENT_SUFFIXES
+    MARKDOWN_DOCUMENT_SUFFIXES
+    | (PLAINTEXT_DOCUMENT_SUFFIXES - {".txt"})
     | (DOCUMENT_EXTRACTION_SUFFIXES - {".html", ".htm"})
 )
 
-# Evaluation discovery deliberately adds human-readable logs while retaining
-# the protected-subtree policy for raw inputs, labels, private data, and model
-# artifacts.
-EVALUATION_REPORT_SUFFIXES: frozenset[str] = frozenset(
-    CONVENTION_DOCUMENT_SUFFIXES | {".log"}
-)
-
-ADMISSION_ELIGIBLE_SUFFIXES: frozenset[str] = frozenset(
-    CONVENTION_DOCUMENT_SUFFIXES | EVALUATION_REPORT_SUFFIXES
-)
-
 __all__ = [
-    "ADMISSION_ELIGIBLE_SUFFIXES",
     "CONVENTION_DOCUMENT_SUFFIXES",
-    "EVALUATION_REPORT_SUFFIXES",
     "MARKDOWN_DOCUMENT_SUFFIXES",
     "DOCUMENT_EXTRACTION_SUFFIXES",
     "PARSER_DOCUMENT_SUFFIXES",

@@ -33,17 +33,19 @@ def test_single_file_policy_matches_supported_and_skipped_paths(tmp_path):
     assert "ignore policy" in exclusion.reason
 
 
-def test_single_file_evaluation_suffix_policy_applies_at_evaluation_root(tmp_path):
+def test_single_file_discovery_uses_the_same_formats_at_an_evaluation_root(tmp_path):
     root = tmp_path / "benchmarks"
-    report = root / "results" / "finding.log"
+    report = root / "results" / "finding.md"
+    log = root / "results" / "finding.log"
     structured = root / "results" / "metrics.jsonl"
-    _write(report)
-    _write(structured)
+    for path in (report, log, structured):
+        _write(path)
 
     assert consider_discovery_file(root, report)[0] is not None
-    candidate, exclusion = consider_discovery_file(root, structured)
-    assert candidate is None
-    assert "unsupported evaluation report suffix" in exclusion.reason
+    for path in (log, structured):
+        candidate, exclusion = consider_discovery_file(root, path)
+        assert candidate is None
+        assert "unsupported discovery suffix" in exclusion.reason
 
 
 def test_single_file_admission_does_not_enumerate_the_workspace(tmp_path):

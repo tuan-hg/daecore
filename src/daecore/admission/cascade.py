@@ -49,7 +49,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
@@ -137,41 +136,9 @@ LINE_LENGTH_BUCKET: int = 4
 # limits live in `prototypes`; the token geometry is part of the vector-cache
 # key.
 ADMISSION_SEMANTIC_SAMPLE_GEOMETRY = "head-half-middle-quarter-late-quarter-v3"
-_MACHINE_LOG_LINE_RE = re.compile(
-    r"(?:"
-    r"\b\d+\s*/\s*\d+\b"
-    r"|\b\d+(?:\.\d+)?\s*(?:it|rows?|samples?)/s\b"
-    r"|\b\d{1,3}%\s*[|\[]"
-    r"|^(?:collecting|downloading|installing collected packages|"
-    r"requirement already satisfied|found existing installation|"
-    r"uninstalling|successfully (?:installed|uninstalled))\b"
-    r"|^\d+(?:\.\d+)?/\d+(?:\.\d+)?\s+[kmgt]?b\b.*\beta\s+\d+:\d+:\d+"
-    r"|^error:\s+pip(?:'s)?\b"
-    r"|^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}"
-    r"|^(?:debug|info|warn(?:ing)?|error|trace)\s*[:\[]"
-    r")",
-    re.IGNORECASE,
-)
-_DEPENDENCY_LOG_MARKERS = ("not installed", "but you have", "incompatible")
 _SNAPSHOT_PARALLEL_MIN_FILES = 32
 _SNAPSHOT_MAX_WORKERS = 8
 _SNAPSHOT_TASK_WINDOW = 256
-
-
-def _is_machine_log_line(line: str) -> bool:
-    """Recognize one generated log line without ambiguous regex backtracking."""
-
-    stripped = line.strip()
-    if not stripped:
-        return False
-    if _MACHINE_LOG_LINE_RE.search(stripped) is not None:
-        return True
-    folded = stripped.casefold()
-    requires_at = folded.find(" requires ")
-    if requires_at < 1:
-        return False
-    dependency_tail = folded[requires_at + len(" requires "):]
-    return any(marker in dependency_tail for marker in _DEPENDENCY_LOG_MARKERS)
 
 
 @dataclass(frozen=True)
@@ -555,16 +522,12 @@ _JSONL_SHAPE_REASON_PREFIX: str = 'json-per-line shape'
 _DUMP_REASON_UNIFORMITY_PREFIX: str = 'line-length uniformity'
 
 
-def _is_data_dump(
-    sample: str,
-    *,
-    evaluation_log: bool = False,
-) -> tuple[bool, str]:
+def _is_data_dump(sample: str) -> tuple[bool, str]:
     """Heuristic: does `sample` read as a machine-emitted data dump?
 
     JSON-object density identifies record shape in any eligible text format.
     That shape routes to semantic review and bypasses line uniformity: valid,
-    similarly-sized Q&A records are not junk evidence, including in plain text.
+    similarly-sized Q&A records are not junk evidence.
 
     A weaker shape signal, routed to semantic review by Stage 1, is:
       - line-length uniformity: most non-empty, NON-TABLE lines share a
@@ -581,20 +544,6 @@ def _is_data_dump(
     a distinct reason consumed by Stage 1. Abstains below SNIFF_MIN_LINES.
     """
     lines = [ln for ln in sample.splitlines() if ln.strip()]
-    if not lines:
-        return False, 'too few lines to sniff'
-    if evaluation_log:
-        machine_lines = sum(
-            _is_machine_log_line(line)
-            for line in lines
-        )
-        machine_ratio = machine_lines / len(lines)
-        if machine_lines >= 3 and machine_ratio >= 0.25:
-            return True, (
-                'machine-generated log lines '
-                f'{machine_lines}/{len(lines)} ({machine_ratio:.0%})'
-            )
-
     if len(lines) < SNIFF_MIN_LINES:
         return False, 'too few lines to sniff'
 
@@ -670,10 +619,7 @@ def stage1_classify(
         # prototype gate (or the fail-open path) decide rather than silently drop.
         return FileVerdict(rel, 'unsure', 'stage1', 'sample unreadable')
 
-    is_dump, dump_reason = _is_data_dump(
-        sample,
-        evaluation_log=Path(rel).suffix.lower() == '.log',
-    )
+    is_dump, dump_reason = _is_data_dump(sample)
     if dump_reason.startswith(_JSONL_SHAPE_REASON_PREFIX):
         return FileVerdict(
             rel,

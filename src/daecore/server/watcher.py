@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 from daecore import exception_text, file_watch
 from daecore.config import Config
-from daecore.document_formats import ADMISSION_ELIGIBLE_SUFFIXES
+from daecore.document_formats import CONVENTION_DOCUMENT_SUFFIXES
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.server import watch_events, watch_routing
 from daecore.server.corpus_mutation import CorpusMutation
@@ -774,7 +774,7 @@ class WatcherService:
                     return False
         except Exception:  # noqa: BLE001 - an unroutable deletion falls back to the suffix rule
             pass
-        return candidate.suffix.lower() in ADMISSION_ELIGIBLE_SUFFIXES
+        return candidate.suffix.lower() in CONVENTION_DOCUMENT_SUFFIXES
 
 
     def _make_watcher_handler(self):

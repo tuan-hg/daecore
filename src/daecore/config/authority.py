@@ -500,10 +500,7 @@ def _source_policy_payload(source: SourceConfig) -> dict:
 
 def _global_corpus_policy_payload(doc: AuthorityDocument) -> dict:
     """Normalized installation-wide settings that change persisted corpus."""
-    from daecore.document_formats import (
-        CONVENTION_DOCUMENT_SUFFIXES,
-        EVALUATION_REPORT_SUFFIXES,
-    )
+    from daecore.document_formats import CONVENTION_DOCUMENT_SUFFIXES
 
     return {
         'schema': GLOBAL_CORPUS_POLICY_SCHEMA,
@@ -511,7 +508,6 @@ def _global_corpus_policy_payload(doc: AuthorityDocument) -> dict:
         # A shipped discovery change must invalidate previously selected source
         # manifests even when the operator's TOML has not changed.
         'discovery_suffixes': sorted(CONVENTION_DOCUMENT_SUFFIXES),
-        'evaluation_report_suffixes': sorted(EVALUATION_REPORT_SUFFIXES),
     }
 
 

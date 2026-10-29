@@ -425,7 +425,7 @@ def test_empty_ignore_policy_does_not_touch_declared_sources(tmp_path, monkeypat
 
 def test_cross_lane_source_name_collision_resolved(tmp_path, monkeypatch):
     """A declared source named "docs" (path="docs", glob="*.md") and a
-    discovery-admitted `docs/notes.txt` (a DIFFERENT ext, so not covered by
+    discovery-admitted `docs/notes.rst` (a DIFFERENT ext, so not covered by
     the declared glob) both synthesize to a source named "docs"
     (`_source_name_for_dir` returns the bare dir name) -- the merge must
     re-suffix the discovery one rather than silently colliding (which would
@@ -437,7 +437,7 @@ def test_cross_lane_source_name_collision_resolved(tmp_path, monkeypatch):
         monkeypatch, tmp_path, sources=_docs_source("ws-a"),
     )
     _write(repo, "docs/a.md", _PROSE_A)
-    _write(repo, "docs/notes.txt", _PROSE_B)
+    _write(repo, "docs/notes.rst", _PROSE_B)
 
     cfg = workspace_resolution.resolve_workspace_config(_entry("ws-a", repo, "repo"), embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
     assert cfg is not None
@@ -448,7 +448,7 @@ def test_cross_lane_source_name_collision_resolved(tmp_path, monkeypatch):
 
     files = {p for p in collect_source_files(cfg)}
     assert (repo / "docs" / "a.md").resolve() in files
-    assert (repo / "docs" / "notes.txt").resolve() in files, (
+    assert (repo / "docs" / "notes.rst").resolve() in files, (
         "the colliding discovery source must be re-suffixed, not dropped"
     )
 

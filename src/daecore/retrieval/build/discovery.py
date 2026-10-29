@@ -549,9 +549,9 @@ def _sources_matching_zero_files(cfg: Config) -> set[str]:
 
     A moved directory, a typo'd glob, or a renamed file extension makes
     `expand_paths` return empty WITHOUT raising — the exact silent collapse a
-    declared `[[sources]]` entry suffers when its content is a NON-walker
-    suffix (`.rst`, code, yaml, adoc) that the discovery lane cannot re-admit
-    (`admission.discovery` only sweeps `{.md,.txt,.jsonl}`). Surfaced so the
+    declared `[[sources]]` entry suffers when its content uses a suffix the
+    discovery lane cannot re-admit (`.txt`, logs, code, YAML; discovery sweeps
+    only `CONVENTION_DOCUMENT_SUFFIXES`). Surfaced so the
     per-source data-loss guard can refuse to delete a previously-indexed
     source's rows when its glob has silently gone empty.
 
@@ -596,13 +596,13 @@ def _guard_declared_source_data_loss(
     whole-index empty-rebuild guard).
 
     THE GAP THIS CLOSES: under two-lane hybrid discovery, a declared source
-    over non-markdown content (`docs/**/*.rst`, code, yaml) can silently
+    over content discovery does not sweep (`docs/**/*.txt`, code, YAML) can silently
     collapse to zero matches (dir rename / glob typo) while a stray README
     keeps the discovery lane — and therefore the WHOLE workspace — non-empty.
     The whole-index empty guard keys off total-zero, so it never fires; the
     rebuild's delete-before-reinsert then wipes every row that source
     contributed, and the discovery lane cannot re-admit those suffixes
-    (`admission.discovery` = `{.md,.txt,.jsonl}`). Result: indexed knowledge gone,
+    (it sweeps only `CONVENTION_DOCUMENT_SUFFIXES`). Result: indexed knowledge gone,
     no error, no warning.
 
     Polarity note: the admission cascade fails OPEN (uncertain → admit + flag)

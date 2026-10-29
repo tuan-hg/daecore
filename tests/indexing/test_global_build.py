@@ -253,7 +253,7 @@ def test_a_dead_stderr_never_hides_a_stale_index(tmp_path, monkeypatch, stream_e
 
 
 @pytest.mark.parametrize("declared,keep_guide", [(False, False), (False, True), (True, True)])
-@pytest.mark.parametrize("suffix", [".jsonl", ".html", ".htm"])
+@pytest.mark.parametrize("suffix", [".txt", ".jsonl", ".html", ".htm"])
 def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     tmp_path, monkeypatch, declared, keep_guide, suffix,
 ):
@@ -265,7 +265,9 @@ def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     repo = tmp_path / "repo"
     repo.mkdir()
     record = '{"decision": "Keep the verified rollback package until the release is healthy."}\n'
-    if suffix in {".html", ".htm"}:
+    if suffix == ".txt":
+        record = "Decision\n\nKeep the verified rollback package until the release is healthy.\n"
+    elif suffix in {".html", ".htm"}:
         record = '<html><body><h1>Decision</h1><p>Keep the verified rollback package until the release is healthy.</p></body></html>'
     discovered = repo / f"automatic{suffix}"
     configured = repo / f"configured{suffix.upper()}"
@@ -299,7 +301,7 @@ def test_format_policy_change_withdraws_discovery_but_keeps_declared_sources(
     with monkeypatch.context() as previous_policy:
         old_suffixes = document_formats.CONVENTION_DOCUMENT_SUFFIXES | {suffix}
         previous_policy.setattr(document_formats, "CONVENTION_DOCUMENT_SUFFIXES", old_suffixes)
-        previous_policy.setattr(discovery, "INDEXABLE_SUFFIXES", old_suffixes)
+        previous_policy.setattr(discovery, "CONVENTION_DOCUMENT_SUFFIXES", old_suffixes)
         old_config = load_config(repo_root=repo)
         _build_global(old_config, load_registry())
         before = indexed_rows(old_config)

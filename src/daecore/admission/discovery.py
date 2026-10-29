@@ -16,10 +16,7 @@ from pathlib import Path, PurePosixPath
 
 from daecore import exception_text
 from daecore.config import packaged_default_ignore_patterns
-from daecore.document_formats import (
-    CONVENTION_DOCUMENT_SUFFIXES,
-    EVALUATION_REPORT_SUFFIXES,
-)
+from daecore.document_formats import CONVENTION_DOCUMENT_SUFFIXES
 from daecore.file_hash import sha256_file
 from daecore.file_read import FileChangedError, lexical_path
 from daecore.filesystem_walk import (
@@ -68,20 +65,9 @@ def _fallback_ignore_rules() -> list[tuple[bool, str]]:
 # explicitly in the workspace's authority stanza.
 LARGE_CHANGELOG_BYTES: int = 100_000
 
-# Base extensions the walker considers indexable. The universal `auto` parser
-# detects each convention-safe file's shape (markdown variants or plain text)
-# at index time. JSONL, NDJSON, CSV, and ordinary JSON remain available to
-# explicit declared sources through that parser, but are intentionally not
-# swept by convention discovery: broad structured-data walking would pull
-# alternate streams, configuration, and machine datasets into ordinary
-# workspaces. Evaluation trees use the narrower report allowlist below. The
-# data-dump sniff in the admission cascade rejects junk among discovered forms.
-INDEXABLE_SUFFIXES: frozenset[str] = CONVENTION_DOCUMENT_SUFFIXES
-
 # Evaluation directories mix durable findings with raw corpora, labels, model
-# artifacts, and copied workspaces. Automatic discovery keeps human-readable
-# findings narrow; structured evidence remains available through an explicit
-# declared source when an operator intentionally wants it indexed.
+# artifacts, and copied workspaces. Discovery reads the same formats there as
+# anywhere else and prunes the protected subdirectories named below.
 EVALUATION_ROOT_NAMES: frozenset[str] = frozenset({
     'eval',
     'evals',
@@ -664,21 +650,11 @@ def consider_discovery_file(
     )
     if evaluation_reason is not None:
         return None, ExcludedPath(rel_path=rel_path, reason=evaluation_reason)
-    evaluation_parts = _evaluation_path_parts(
-        rel_path,
-        root_is_evaluation=root_is_evaluation,
-    )
-    eligible_suffixes = (
-        EVALUATION_REPORT_SUFFIXES
-        if evaluation_parts is not None
-        else INDEXABLE_SUFFIXES
-    )
     suffix = PurePosixPath(rel_path).suffix.lower()
-    if suffix not in eligible_suffixes:
-        scope = "evaluation report" if evaluation_parts is not None else "discovery"
+    if suffix not in CONVENTION_DOCUMENT_SUFFIXES:
         return None, ExcludedPath(
             rel_path=rel_path,
-            reason=f"unsupported {scope} suffix {suffix or '<none>'!r}",
+            reason=f"unsupported discovery suffix {suffix or '<none>'!r}",
         )
     excluded: list[ExcludedPath] = []
     candidate = _consider_file(candidate_path, root, excluded)
@@ -739,7 +715,7 @@ def discover_candidates_with_report(
         for issue in traversal.report.issues
     ]
     for item in traversal.files:
-        if item.path.suffix.lower() not in INDEXABLE_SUFFIXES | EVALUATION_REPORT_SUFFIXES:
+        if item.path.suffix.lower() not in CONVENTION_DOCUMENT_SUFFIXES:
             continue
         candidate, exclusion = consider_discovery_file(
             repo_root, item.path, extra_skip_dirs=extra_skip_dirs, ignore_rules=rules,

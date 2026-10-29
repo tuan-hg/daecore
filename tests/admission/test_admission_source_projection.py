@@ -57,7 +57,7 @@ def test_declared_file_has_no_conflicting_discovery_reject(tmp_path, monkeypatch
     monkeypatch.setenv("DAECORE_HOME", str(home))
     repo = tmp_path / "repo"
     repo.mkdir()
-    dump = repo / "dump.txt"
+    dump = repo / "dump.md"
     dump.write_text("\n".join(f"row-{index:04d}-xxxxxxxx" for index in range(20)))
     entry = WorkspaceEntry(
         workspace_id="ws-a",
@@ -72,7 +72,7 @@ def test_declared_file_has_no_conflicting_discovery_reject(tmp_path, monkeypatch
         stanza_bodies={
             "ws-a": (
                 '[[workspace."ws-a".sources]]\n'
-                'name = "declared_dump"\npath = "."\nglob = "dump.txt"'
+                'name = "declared_dump"\npath = "."\nglob = "dump.md"'
             ),
         },
     )
@@ -80,8 +80,8 @@ def test_declared_file_has_no_conflicting_discovery_reject(tmp_path, monkeypatch
     config = resolve_workspace_config(entry, embedder_model="daecore/embeddinggemma-300m-memory-ft-v2")
 
     assert config is not None
-    assert not any(row.rel_path == "dump.txt" for row in config.admission_report.rejected)
+    assert not any(row.rel_path == "dump.md" for row in config.admission_report.rejected)
     assert any(
-        row.rel_path == "dump.txt" and row.reason == "covered by declared source"
+        row.rel_path == "dump.md" and row.reason == "covered by declared source"
         for row in config.admission_report.walker_excluded
     )

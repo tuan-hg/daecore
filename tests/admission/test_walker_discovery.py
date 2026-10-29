@@ -62,8 +62,8 @@ def test_skips_dot_git(tmp_path):
 
 
 def test_discovers_evaluation_reports_but_prunes_inputs_and_copies(tmp_path):
-    # Human-readable findings are knowledge. Raw records, private inputs, and
-    # workspace copies remain outside automatic admission.
+    # Findings in document formats are knowledge. Plain text, logs, raw records,
+    # private inputs, and workspace copies remain outside automatic admission.
     _seed(tmp_path, {
         "docs/real.md": "# real",
         "docs/private/guide.md": "# private deployment guide",
@@ -91,12 +91,12 @@ def test_discovers_evaluation_reports_but_prunes_inputs_and_copies(tmp_path):
         "eval/results/run/report.md",
         "eval/results/run/analysis.rst",
         "eval/results/run/notes.mdx",
-        "eval/results/run/timing.log",
-        "eval/research/notes.txt",
         "case/EVAL/results/report.md",
     } <= paths
     assert {
         "eval/results/run/raw.jsonl",
+        "eval/results/run/timing.log",
+        "eval/research/notes.txt",
         "logs/runtime.log",
         "eval/_Private_Runs/labels.md",
         "eval/corpus/source.md",
@@ -179,12 +179,14 @@ def test_keeps_root_level_md(tmp_path):
 
 
 def test_discovers_convention_safe_extensions_only(tmp_path):
-    # Structured records are valid for declared sources, but automatic
-    # convention discovery stays narrow so config files and datasets are not
-    # swept into ordinary workspaces merely because the parser can read them.
+    # Plain text and structured records are valid for declared sources, but
+    # automatic convention discovery stays narrow so bulk text, config files
+    # and datasets are not swept into ordinary workspaces merely because the
+    # parser can read them.
     _seed(tmp_path, {
         "docs/a.md": "# md",
         "docs/b.txt": "plain text note",
+        "docs/h.rst": "Guide\n=====\n\nA reStructuredText guide.",
         "docs/c.jsonl": '{"q": "a question"}\n',
         "docs/d.csv": "id,summary\n1,a useful record\n",
         "docs/e.json": '{"summary": "a useful record"}\n',
@@ -192,8 +194,9 @@ def test_discovers_convention_safe_extensions_only(tmp_path):
         "docs/g.py": "print('not indexable')",
     })
     paths = {c.rel_path for c in discover_candidates_with_report(tmp_path)[0]}
-    assert {"docs/a.md", "docs/b.txt"} == paths
+    assert {"docs/a.md", "docs/h.rst"} == paths
     assert {
+        "docs/b.txt",
         "docs/c.jsonl",
         "docs/d.csv",
         "docs/e.json",
