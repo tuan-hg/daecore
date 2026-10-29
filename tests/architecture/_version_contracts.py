@@ -43,12 +43,6 @@ def _group(
 NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
-        test_owner='tests/indexing/build/test_checked_sources.py', rows={
-            'src/daecore/retrieval/build/source_selection.py:CAPTURED_SOURCES_SCHEMA_VERSION': 'recovery.checked-sources',
-        },
-    ),
-    **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/memory/test_cancellation_authority.py', rows={
             'src/daecore/memory/records/cancellation.py:CANCELLATION_SCHEMA_VERSION': 'memory.cancellation',
         },
@@ -70,12 +64,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         kind='persisted-schema', compatibility='current-with-v2-bootstrap', disposition='current',
         test_owner='tests/observability/test_usage.py', rows={
             'src/daecore/observability/usage.py:_SCHEMA_VERSION': 'observability.tool-usage',
-        },
-    ),
-    **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
-        test_owner='tests/indexing/test_document_extraction.py', rows={
-            'src/daecore/document_extraction/result.py:EXTRACTION_CONTRACT_VERSION': 'documents.extraction',
         },
     ),
     **_group(
@@ -453,8 +441,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         test_owner='tests/indexing/build/test_contract.py', rows={
             'src/daecore/retrieval/build/contract.py:BUILD_STATE_VERSION':
                 'retrieval.build-contract',
-            'src/daecore/retrieval/build/state.py:_FINALIZED_BUILD_RECEIPT_VERSION':
-                'retrieval.final-build-receipt',
         },
     ),
     **_group(
@@ -520,8 +506,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
             'src/daecore/daemon/sync_policy.py:SYNC_POLICY_SCHEMA_VERSION':
                 'daemon.sync-policy',
             'src/daecore/corpus_pause.py:SCHEMA_VERSION': 'server.watcher-state',
-            'src/daecore/setup/refresh_snapshot.py:_SCHEMA_VERSION':
-                'setup.refresh-snapshot',
         },
     ),
     **_group(
@@ -541,8 +525,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'memory.inspection-cursor',
             'src/daecore/observability/query_log.py:QUERY_RESULT_SCHEMA_VERSION':
                 'observability.query-result',
-            'src/daecore/retrieval/context_composer.py:CONTEXT_SCHEMA_VERSION':
-                'retrieval.context-packet',
         },
     ),
     **_group(
@@ -552,10 +534,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'assurance.event',
             'src/daecore/assurance/intent.py:INTENT_SCHEMA_VERSION':
                 'assurance.intent',
-            'src/daecore/daemon/drift_state.py:SNAPSHOT_SCHEMA_VERSION':
-                'daemon.drift-snapshot',
-            'src/daecore/lifecycle_gate.py:_SCHEMA_VERSION':
-                'daemon.lifecycle-lease',
             'src/daecore/relay_support/protocol.py:MAINTENANCE_INTENT_SCHEMA_VERSION':
                 'daemon.maintenance-intent',
             'src/daecore/daemon/maintenance/records.py:'
@@ -566,8 +544,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
                 'doctor.report',
             'src/daecore/health_readiness.py:HEALTH_READINESS_SCHEMA':
                 'daemon.health-readiness',
-            'src/daecore/observability/semconv.py:SEMCONV_VERSION':
-                'observability.semantic-conventions',
             'src/daecore/operations/registry.py:REGISTRY_SCHEMA_VERSION':
                 'operations.registry-generation',
         },
@@ -586,12 +562,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/daemon/test_relocation_recovery.py', rows={
             'src/daecore/daemon/relocation_copy.py:_BACKUP_SCHEMA': 'backup.relocation-copy',
-        },
-    ),
-    **_group(
-        kind='persisted-schema', compatibility='exact', disposition='current',
-        test_owner='tests/core/test_home_activation.py', rows={
-            'src/daecore/home_activation.py:ACTIVATION_SCHEMA_VERSION': 'backup.home-activation',
         },
     ),
     **_group(

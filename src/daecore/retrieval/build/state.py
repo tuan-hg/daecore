@@ -142,14 +142,12 @@ _BUILD_PUBLICATION_COLUMNS = (
 
 
 FINALIZED_BUILD_RECEIPT_META = "resumable_build_receipt"
-_FINALIZED_BUILD_RECEIPT_VERSION = 2
 
 
 @dataclass(frozen=True)
 class FinalizedBuildReceipt:
     """Compact proof retained only across a pre-publication failure."""
 
-    version: int
     build_id: str
     semantic_contract_sha256: str
     source_revision_sha256: str
@@ -171,7 +169,6 @@ class FinalizedBuildReceipt:
                 "started_at": self.started_at,
                 "vectors_count": self.vectors_count,
                 "vectors_sha256": self.vectors_sha256,
-                "version": self.version,
             },
             sort_keys=True,
             separators=(",", ":"),
@@ -653,13 +650,11 @@ def _parse_finalized_build_receipt(raw: str) -> FinalizedBuildReceipt:
         "started_at",
         "vectors_count",
         "vectors_sha256",
-        "version",
     }
     if not isinstance(payload, dict) or set(payload) != expected_keys:
         raise BuildStateIntegrityError("finalized build receipt has an invalid schema")
     try:
         receipt = FinalizedBuildReceipt(
-            version=int(payload["version"]),
             build_id=str(payload["build_id"]),
             semantic_contract_sha256=str(payload["semantic_contract_sha256"]),
             source_revision_sha256=str(payload["source_revision_sha256"]),
@@ -671,8 +666,6 @@ def _parse_finalized_build_receipt(raw: str) -> FinalizedBuildReceipt:
         )
     except (TypeError, ValueError) as exc:
         raise BuildStateIntegrityError("finalized build receipt is malformed") from exc
-    if receipt.version != _FINALIZED_BUILD_RECEIPT_VERSION:
-        raise BuildStateIntegrityError("finalized build receipt version is unsupported")
     if not receipt.build_id or not receipt.started_at:
         raise BuildStateIntegrityError("finalized build receipt has empty identity fields")
     if receipt.rows_count < 0 or receipt.vectors_count < 0:
@@ -909,7 +902,6 @@ def finalize_build_state(conn: sqlite3.Connection) -> None:
     prepare_commit(conn)
     _verify_search_integrity(conn)
     receipt = FinalizedBuildReceipt(
-        version=_FINALIZED_BUILD_RECEIPT_VERSION,
         build_id=manifest.build_id,
         semantic_contract_sha256=manifest.semantic_contract_sha256,
         source_revision_sha256=manifest.source_revision_sha256,

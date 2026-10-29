@@ -379,7 +379,7 @@ def test_posix_rollback_preserves_later_edits_and_restores_owned_profiles(
     assert second.read_bytes() == b'second\n'
 
 
-@pytest.mark.parametrize('damage', ['path', 'body', 'digest', 'platform', 'target', 'version'])
+@pytest.mark.parametrize('damage', ['path', 'body', 'digest', 'platform', 'target', 'field'])
 def test_captured_activation_rejects_unowned_or_damaged_preimages(
     isolated_home_profiles, tmp_path, damage,
 ):
@@ -403,7 +403,7 @@ def test_captured_activation_rejects_unowned_or_damaged_preimages(
     elif damage == 'target':
         payload['intended'] = str(tmp_path / 'different')
     else:
-        payload['version'] = True
+        payload['unexpected'] = True
 
     with pytest.raises(home_activation.ActivationError):
         home_activation.activation_plan_from_payload(payload, target=target)

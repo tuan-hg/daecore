@@ -32,7 +32,6 @@ from daecore import file_probe
 
 ENV_VAR = 'DAECORE_HOME'
 MODELS_ENV_VAR = 'DAECORE_MODELS_HOME'
-ACTIVATION_SCHEMA_VERSION = 2
 
 _BLOCK_BEGIN = '# >>> daecore home >>>'
 _BLOCK_END = '# <<< daecore home <<<'
@@ -88,7 +87,6 @@ def activation_plan_payload(plan: ActivationPlan) -> dict:
     if plan.blocked:
         raise ActivationError('a blocked activation plan cannot authorize recovery')
     return {
-        'version': ACTIVATION_SCHEMA_VERSION,
         'platform': os.name,
         'predecessor': plan.predecessor,
         'predecessor_kind': plan.predecessor_kind,
@@ -107,10 +105,9 @@ def activation_plan_payload(plan: ActivationPlan) -> dict:
 
 def activation_plan_from_payload(value: object, *, target: Path) -> ActivationPlan:
     """Read captured settings, confined to this user's actual activation paths."""
-    fields = {'version', 'platform', 'predecessor', 'predecessor_kind', 'intended', 'profiles', 'model_home'}
+    fields = {'platform', 'predecessor', 'predecessor_kind', 'intended', 'profiles', 'model_home'}
     if (
         not isinstance(value, dict) or set(value) != fields
-        or type(value['version']) is not int or value['version'] != ACTIVATION_SCHEMA_VERSION
         or value['platform'] != os.name or value['intended'] != str(target)
         or not (value['predecessor'] is None or isinstance(value['predecessor'], str))
         or not isinstance(value['profiles'], list)

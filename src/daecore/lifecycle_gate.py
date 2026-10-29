@@ -23,7 +23,6 @@ from daecore._exclusive_lock import LifecycleLockError, LockFault, lock_contende
 from daecore.private_files import control_descriptor, control_directory
 from daecore.relay_support import protocol, startup_files
 
-_SCHEMA_VERSION = 1
 _HEARTBEAT_SECONDS = 2.0
 # A heartbeat rewrites a held lease's metadata in place, so another process
 # can read it half written. Such a reader rereads briefly before calling the
@@ -375,7 +374,6 @@ def _try_acquire(
         now = time.time()
         correlation_id = uuid.uuid4().hex
         payload = {
-            'schema_version': _SCHEMA_VERSION,
             'state': 'active',
             'mode': mode.value,
             'operation': operation,

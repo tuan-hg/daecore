@@ -577,7 +577,7 @@ def test_current_event_writers_pass_whole_home_verification(
 
     report = verify_event_logs(tmp_path)
 
-    assert report.ok, [issue.to_dict() for issue in report.issues]
+    assert report.ok, report.issues
     assert report.files_checked == 3
     assert report.records_checked == 3
 

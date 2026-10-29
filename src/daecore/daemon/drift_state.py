@@ -26,7 +26,6 @@ from daecore import file_probe
 from daecore.paths import home
 
 DRIFT_STATE_FILENAME = "drift-state.json"
-SNAPSHOT_SCHEMA_VERSION = 1
 
 
 def drift_state_path(home_dir: Path | None = None) -> Path:
@@ -62,11 +61,9 @@ class DriftSnapshot:
     axes: dict[str, str | None] = field(default_factory=dict)
     drifted_rules: tuple[str, ...] = ()
     seed_drift: dict[str, str] | None = None
-    schema_version: int = SNAPSHOT_SCHEMA_VERSION
 
     def to_dict(self) -> dict:
         return {
-            "schema_version": self.schema_version,
             "captured_at": self.captured_at,
             "source": self.source,
             "axes": dict(self.axes),
@@ -82,7 +79,6 @@ class DriftSnapshot:
             axes=dict(data.get("axes") or {}),
             drifted_rules=tuple(data.get("drifted_rules") or ()),
             seed_drift=data.get("seed_drift"),
-            schema_version=int(data.get("schema_version", SNAPSHOT_SCHEMA_VERSION)),
         )
 
 

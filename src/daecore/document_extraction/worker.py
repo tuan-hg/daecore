@@ -9,7 +9,6 @@ import sys
 import zlib
 from zipfile import BadZipFile
 
-from daecore.document_extraction import EXTRACTION_CONTRACT_VERSION
 from daecore.document_extraction.limits import (
     RESULT_BYTES,
     WORKER_BYTES,
@@ -64,7 +63,7 @@ def extract(path, suffix, expected, output) -> None:
     # Strict parsing and explicit coverage carry diagnostics. Decoder warning
     # loops must not fill a parent's diagnostic file with document content.
     logging.disable(logging.CRITICAL)
-    payload = {'contract': EXTRACTION_CONTRACT_VERSION, 'input_sha256': expected,
+    payload = {'input_sha256': expected,
                'text': '', 'extraction': {}, 'disposition': 'malformed', 'reason': 'malformed_document'}
     try:
         from daecore.file_read import open_checked_regular

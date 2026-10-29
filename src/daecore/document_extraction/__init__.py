@@ -9,7 +9,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from daecore.document_extraction.result import (
-    EXTRACTION_CONTRACT_VERSION,
     DocumentExtractionError,
     ExtractedDocument,
 )
@@ -23,4 +22,4 @@ def extract_document(path: Path, *, suffix: str, sha256: str) -> ExtractedDocume
         return session.extract(path, suffix=suffix, sha256=sha256)
 
 
-__all__ = ['EXTRACTION_CONTRACT_VERSION', 'DocumentExtractionError', 'ExtractedDocument', 'extract_document']
+__all__ = ['DocumentExtractionError', 'ExtractedDocument', 'extract_document']

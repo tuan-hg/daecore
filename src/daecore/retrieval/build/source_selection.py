@@ -13,8 +13,6 @@ from daecore.config import Config
 from daecore.retrieval import workspace_resolution
 from daecore.retrieval.build import discovery
 
-CAPTURED_SOURCES_SCHEMA_VERSION = 1
-
 
 def _source_meaning():
     from daecore.documents.text import RESOLVER_CONTRACT_VERSION
@@ -108,7 +106,7 @@ class CapturedSources:
         root = Path(root).resolve()
         root.mkdir(mode=0o700, parents=True)
         return {
-            'schema_version': CAPTURED_SOURCES_SCHEMA_VERSION, 'meaning': _source_meaning(),
+            'meaning': _source_meaning(),
             'authority': raw.decode('utf-8'), 'embedder_model': config.embedder_model,
             'registry': dataclasses.asdict(self.registry),
             'workspaces': [export_workspace_snapshot(item.config, root, entry=item.entry) for item in self.workspaces],
@@ -130,10 +128,9 @@ def load_captured_sources(root, payload, *, registry):
     from daecore.retrieval.source_snapshots import load_workspace_snapshot
     from daecore.workspace.registry import Registry, WorkspaceEntry
 
-    if (not isinstance(payload, dict) or set(payload) != {'schema_version', 'meaning', 'authority', 'embedder_model',
+    if (not isinstance(payload, dict) or set(payload) != {'meaning', 'authority', 'embedder_model',
                                                          'registry', 'workspaces', 'signatures', 'skipped',
                                                          'unavailable', 'inventory_sha256'}
-            or type(payload['schema_version']) is not int or payload['schema_version'] != CAPTURED_SOURCES_SCHEMA_VERSION
             or payload['meaning'] != _source_meaning()):
         raise ValueError('unsupported checked source snapshot')
     if (not isinstance(payload['workspaces'], list) or not isinstance(payload['skipped'], list)

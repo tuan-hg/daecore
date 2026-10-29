@@ -9,7 +9,6 @@ from daecore.memory.records.coordinates import Origin
 from daecore.memory.search import MemorySearchHit
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.context_composer import (
-    CONTEXT_SCHEMA_VERSION,
     PENDING_SCAN,
     compose_context_bundle,
     context_items,
@@ -37,11 +36,6 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 def test_empty_context_evaluation_cannot_pass():
     with pytest.raises(ValueError, match='at least one case'):
         evaluate_context_bundle_cases([], {})
-
-
-def test_context_schema_version_fences_class_free_annotations() -> None:
-    # 10 carries bounded available detail separately from required read facts.
-    assert CONTEXT_SCHEMA_VERSION == 10
 
 
 @pytest.fixture

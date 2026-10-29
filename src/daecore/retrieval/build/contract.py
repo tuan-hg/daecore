@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass
 
 from daecore.chunk_identity import canonical_json, sha256_text
 
-BUILD_STATE_VERSION = 7
+BUILD_STATE_VERSION = 8
 
 
 def _is_sha256(value: str) -> bool:

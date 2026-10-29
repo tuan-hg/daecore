@@ -21,9 +21,6 @@ from daecore.retrieval.source_snapshots import (
 )
 from daecore.subprocesses import python_module_command, run_captured
 
-# Root exclusions are explicit approved inputs, never an absent source plan.
-_SCHEMA_VERSION = 5
-
 
 def _sha256_bytes(payload: bytes) -> str:
     return hashlib.sha256(payload).hexdigest()
@@ -113,7 +110,6 @@ def _resolve_request(request_path: Path, output_root: Path) -> None:
         missing = sorted(requested - {item['workspace_id'] for item in workspaces})
         raise RuntimeError(f'approved workspace inputs are missing: {missing}')
     manifest = {
-        'schema_version': _SCHEMA_VERSION,
         'embedder_model': embedder_model,
         'authority': authority_text,
         'registry': _registry_payload(registry),
@@ -171,8 +167,6 @@ class FrozenRefreshInputs:
             if _sha256_bytes(payload) != self.manifest_sha256:
                 raise ValueError('approved refresh manifest changed')
             manifest = json.loads(payload.decode('utf-8'))
-            if manifest.get('schema_version') != _SCHEMA_VERSION:
-                raise ValueError('approved refresh manifest schema changed')
             if manifest.get('registry') != _registry_payload(self.registry):
                 raise ValueError('approved refresh registry manifest changed')
             workspaces = manifest.get('workspaces')
@@ -251,8 +245,6 @@ def _load_frozen_refresh_inputs(
     if _sha256_bytes(payload) != expected_sha256:
         raise ValueError('approved refresh manifest changed after approval')
     manifest = json.loads(payload.decode('utf-8'))
-    if type(manifest.get('schema_version')) is not int or manifest['schema_version'] != _SCHEMA_VERSION:
-        raise ValueError('unsupported approved refresh manifest schema')
     registry = _registry_from_payload(manifest['registry'])
     embedder_model = str(manifest['embedder_model'])
     root = manifest_path.parent

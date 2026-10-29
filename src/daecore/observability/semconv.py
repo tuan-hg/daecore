@@ -14,8 +14,6 @@ from daecore.observability.rotate import (
 )
 from daecore.path_lock import serialized_path
 
-SEMCONV_VERSION = 1
-
 _LEVELS = {'debug', 'info', 'warn', 'error'}
 
 
@@ -67,17 +65,6 @@ class EventValidationIssue:
     field: str | None = None
     event_timestamp: str | None = None
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            'log_name': self.log_name,
-            'code': self.code,
-            'message': self.message,
-            'file': self.file,
-            'line': self.line,
-            'event_name': self.event_name,
-            'field': self.field,
-            'event_timestamp': self.event_timestamp,
-        }
 
 
 @dataclass(frozen=True)
@@ -92,16 +79,6 @@ class EventVerificationReport:
     def ok(self) -> bool:
         return not self.issues
 
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            'schema_version': SEMCONV_VERSION,
-            'home': self.home,
-            'ok': self.ok,
-            'files_checked': self.files_checked,
-            'records_checked': self.records_checked,
-            'verified_at': self.verified_at,
-            'issues': [issue.to_dict() for issue in self.issues],
-        }
 
 
 def _schema(
@@ -1222,7 +1199,6 @@ def _issue(
 __all__ = [
     'EventValidationIssue',
     'EventVerificationReport',
-    'SEMCONV_VERSION',
     'known_event_names',
     'log_name_for_path',
     'runtime_issues_for_path',

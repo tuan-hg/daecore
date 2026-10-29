@@ -253,7 +253,6 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
     authority_path = write_stanzas({"ws-a": ""})
     policy_hash = workspace_policy_hash(load_authority_document(), "ws-a")
     manifest = {
-        "schema_version": refresh_snapshot._SCHEMA_VERSION,
         "embedder_model": "test-embedder",
         "authority": authority_path.read_text(encoding="utf-8"),
         "registry": asdict(registry),

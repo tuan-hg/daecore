@@ -10,8 +10,6 @@ from daecore.document_extraction.limits import RESULT_BYTES
 from daecore.file_read import open_checked_regular
 from daecore.input_budget import DocumentLimitExceeded, charge, limit_size
 
-EXTRACTION_CONTRACT_VERSION = 1
-
 
 @dataclass(frozen=True)
 class ExtractedDocument:
@@ -37,8 +35,8 @@ def read_result(result_path: Path, *, source: Path, sha256: str) -> ExtractedDoc
         raise DocumentExtractionError(f'{source}: document result changed during its read')
     try:
         payload = json.loads(encoded)
-        if payload['input_sha256'] != sha256 or payload['contract'] != EXTRACTION_CONTRACT_VERSION:
-            raise ValueError('worker input or contract changed')
+        if payload['input_sha256'] != sha256:
+            raise ValueError('worker input changed')
         if payload['disposition'] == 'limit':
             raise DocumentLimitExceeded(source, payload['reason'])
         if (

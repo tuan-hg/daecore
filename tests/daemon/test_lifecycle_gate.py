@@ -120,7 +120,6 @@ def test_maintenance_lease_publishes_structured_owner_and_releases(
         assert decision.correlation_id
 
         payload = json.loads(lifecycle_lock_path().read_text(encoding='utf-8'))
-        assert payload['schema_version'] == 1
         assert payload['heartbeat_at'] >= payload['acquired_at']
     finally:
         attempt.lease.release()
@@ -223,7 +222,6 @@ def test_stale_metadata_with_reused_pid_identity_does_not_lock_forever(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         json.dumps({
-            'schema_version': 1,
             'state': 'active',
             'mode': 'maintenance',
             'operation': 'purge',

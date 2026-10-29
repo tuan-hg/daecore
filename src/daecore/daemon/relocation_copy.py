@@ -26,7 +26,7 @@ from daecore.relay_support.protocol import canonical_json_bytes, is_lower_hex
 from daecore.time_utils import format_time, parse_time, utc_now
 from daecore.tree_copy import CopiedPathChange
 
-_BACKUP_SCHEMA = 2
+_BACKUP_SCHEMA = 3
 _BACKUP_KEYS = {
     'schema_version', 'retired', 'reason', 'source', 'target', 'journal_id', 'source_identity',
     'payload_sha256', 'activation', 'changes', 'external_leases', 'created_at', 'backup_hash',

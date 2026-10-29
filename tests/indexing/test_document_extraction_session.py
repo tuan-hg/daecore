@@ -77,13 +77,12 @@ def test_session_recycles_decoders_and_deadline_applies_to_each_new_document(tmp
 _LIMIT_AFTER = '''
 import json, sys
 from daecore.document_extraction import worker
-from daecore.document_extraction.result import EXTRACTION_CONTRACT_VERSION
 request, limit_from, served = sys.argv[1], int(sys.argv[2]), 0
 while sys.stdin.buffer.read(1) == b'.':
     path, suffix, digest, output = json.loads(open(request, 'rb').read())
     if served >= limit_from:
         with open(output, 'x', encoding='utf-8') as result:
-            json.dump({'contract': EXTRACTION_CONTRACT_VERSION, 'input_sha256': digest, 'text': '',
+            json.dump({'input_sha256': digest, 'text': '',
                        'extraction': {}, 'disposition': 'limit',
                        'reason': 'document extraction memory limit exceeded'}, result)
     else:
@@ -132,7 +131,6 @@ def test_a_reused_decoder_that_died_while_idle_is_replaced(tmp_path):
 _OVER_LIMIT_BY_NAME = '''
 import json, sys, time
 from daecore.document_extraction import worker
-from daecore.document_extraction.result import EXTRACTION_CONTRACT_VERSION
 request, mode = sys.argv[1], sys.argv[2]
 while sys.stdin.buffer.read(1) == b'.':
     path, suffix, digest, output = json.loads(open(request, 'rb').read())
@@ -142,7 +140,7 @@ while sys.stdin.buffer.read(1) == b'.':
         time.sleep(120)
     else:
         with open(output, 'x', encoding='utf-8') as result:
-            json.dump({'contract': EXTRACTION_CONTRACT_VERSION, 'input_sha256': digest, 'text': '',
+            json.dump({'input_sha256': digest, 'text': '',
                        'extraction': {}, 'disposition': 'limit',
                        'reason': 'PDF page limit exceeded (2,000 pages)'}, result)
     sys.stdout.buffer.write(b'.')
