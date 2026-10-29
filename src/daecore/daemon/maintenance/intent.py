@@ -17,6 +17,7 @@ from daecore.lifecycle_gate import (
     lifecycle_state_dir,
     process_start_identity,
 )
+from daecore.operation_files import sync_parent
 from daecore.private_files import control_directory
 from daecore.relay_support import protocol
 from daecore.relay_support.protocol import (
@@ -216,20 +217,6 @@ def _unlink_path(path: Path) -> None:
     path.unlink()
 
 
-def _fsync_parent(path: Path) -> None:
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-    try:
-        fd = os.open(path.parent, flags)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
 def clear_maintenance_intent(*, lease: LifecycleLease) -> bool:
     """Remove only the intent owned by the supplied live maintenance lease."""
     owner_pid, owner_start = validate_maintenance_lease(lease)
@@ -245,7 +232,7 @@ def clear_maintenance_intent(*, lease: LifecycleLease) -> bool:
         raise MaintenanceIntentError(
             f"cannot remove maintenance intent: {exception_text.reason(exc)}"
         ) from exc
-    _fsync_parent(path)
+    sync_parent(path)
     if read_maintenance_intent() is not None:
         raise MaintenanceIntentIntegrityError("maintenance intent remained after removal")
     return True

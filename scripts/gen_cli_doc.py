@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
 
-from daecore.cli.parser import build_parser  # noqa: E402
+from daecore.cli.parser.builder import build_parser  # noqa: E402
 from daecore.cli.parser.surface import command_routes  # noqa: E402
 from daecore.setup.cli import build_parser as build_setup_parser  # noqa: E402
 

@@ -337,7 +337,7 @@ def check_lines(
     )
     message = check.message or message_for_reason(check.reason_code)
     label = check.name if check.verdict is DoctorVerdict.PASS else f'{check.name}: {message}'
-    wrapped = term._wrap_text(safe_text(label), max(1, width - 6))
+    wrapped = term.wrap_text(safe_text(label), max(1, width - 6))
     lines = [f'    {mark} {wrapped[0]}', *('      ' + line for line in wrapped[1:])]
     # Everything below the row sits under its text, like every other screen's problems.
     if check.verdict is not DoctorVerdict.PASS:
@@ -345,16 +345,16 @@ def check_lines(
         if count_detail:
             lines.extend(
                 "      " + term.style(line, "dim", stream=stream)
-                for line in term._wrap_text(safe_text(count_detail), max(12, width - 6))
+                for line in term.wrap_text(safe_text(count_detail), max(12, width - 6))
             )
         if check.action:
             command = _SINGLE_COMMAND.fullmatch(check.action)
-            action = term._wrap_text(safe_text(command.group(1) if command else check.action), max(12, width - 11))
+            action = term.wrap_text(safe_text(command.group(1) if command else check.action), max(12, width - 11))
             lines.append("      " + term.style("fix:", "cyan", stream=stream) + " "
                          + term.style(action[0], "dim", stream=stream))
             lines.extend("           " + term.style(line, "dim", stream=stream) for line in action[1:])
     for detail in check.details:
-        lines.extend('      ' + line for line in term._wrap_text(safe_text(detail), max(1, width - 6)))
+        lines.extend('      ' + line for line in term.wrap_text(safe_text(detail), max(1, width - 6)))
     if verbose and check.observed_at:
         from daecore.time_utils import parse_time
 
@@ -473,7 +473,7 @@ def render_human(result: DoctorResult, *, rail, verbose: bool = False, stream=No
     for area in result.areas:
         status, detail = _AREA_ROWS[area.presentation]
         spent = sum(seconds.get(check.check_id, 0.0) for check in area.checks)
-        term.step(status, area.name, detail=detail, elapsed=term._fmt_secs(spent) if spent else None,
+        term.step(status, area.name, detail=detail, elapsed=term.fmt_secs(spent) if spent else None,
                   persistent=True, stream=output)
         for check in area.checks:
             if not verbose and check.verdict in {DoctorVerdict.PASS, DoctorVerdict.NOT_APPLICABLE}:

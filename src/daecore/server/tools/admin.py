@@ -99,18 +99,6 @@ def _archive_counts(resolved_index_path) -> list[dict] | None:
     ]
 
 
-def _registers_no_workspace() -> bool:
-    """Whether the workspace registry was read and holds no workspace; an
-    unreadable registry is not known to be empty."""
-    from daecore.server.scoping import load_registry_or_none
-
-    try:
-        registry = load_registry_or_none()
-    except Exception:  # noqa: BLE001 - a registry that cannot be read leaves health as it was
-        return False
-    return registry is not None and not registry.workspaces
-
-
 def _returnable_passages(resolved_index_path) -> int | None:
     """The source passages recall can return, counted with its own selection
     over the enabled, available workspaces; None when they cannot be read.
@@ -219,7 +207,9 @@ def health(
     memory_state, index_state = 'unavailable', 'unavailable'
     # A readable registry with no workspace is a memory-only setup: it has no
     # corpus to index, so a missing index is its normal state.
-    memory_only = _registers_no_workspace()
+    from daecore.server.scoping import memory_only_home
+
+    memory_only = memory_only_home()
     locked = lock_snapshot()
     if locked.locked:
         memory_state = 'locked'

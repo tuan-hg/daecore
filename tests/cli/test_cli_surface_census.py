@@ -17,7 +17,7 @@ import argparse
 from pathlib import Path
 
 from daecore.cli.handlers import _build_command_handlers
-from daecore.cli.parser import build_parser
+from daecore.cli.parser.builder import build_parser
 from daecore.cli.parser.suggest import _SuggestiveParser
 from daecore.cli.parser.surface import (
     CommandRoute,

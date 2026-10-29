@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore import enablement, exit_codes
+from daecore import enablement, exit_codes, paths
 from daecore.cli.commands.lifecycle import cmd_disable, cmd_enable
 from daecore.workspace.identity import qualified_name
 from daecore.workspace.registry import (
@@ -200,7 +200,7 @@ def test_bare_disable_still_reaches_the_installation_path(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize('verb', ['disable', 'enable'])
 def test_lifecycle_parser_has_one_optional_workspace_and_no_all(verb):
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
 
     parser = build_parser()
     assert parser.parse_args([verb]).workspace is None
@@ -214,6 +214,6 @@ def test_a_workspace_marker_is_named_for_its_resolved_folder_under_the_home(tmp_
     entry = _register(tmp_path)
     root = Path(entry.root_path)
     marker = enablement.sentinel_path('project', root)
-    assert marker.parent == enablement.user_daecore_home() / 'disabled-workspaces'
+    assert marker.parent == paths.home() / 'disabled-workspaces'
     assert marker != enablement.sentinel_path('user')
     assert enablement.sentinel_path('project', root / '.' / 'sub' / '..') == marker

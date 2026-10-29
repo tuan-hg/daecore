@@ -50,7 +50,7 @@ def _screen_commands(stdout: str) -> set[str]:
 
 def test_refresh_is_hidden_from_help() -> None:
     """Refresh stays callable; findings print its spelling. Help never lists it."""
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
 
     result = _run_cli('--help')
     assert result.returncode == 0
@@ -128,7 +128,7 @@ def test_add_has_no_config_selector() -> None:
 
 def test_root_help_offers_no_lifecycle_fence_override() -> None:
     """The kill switch has no per-invocation escape hatch to advertise."""
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
 
     assert '--while-disabled' not in build_parser().format_help()
 

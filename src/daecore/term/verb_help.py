@@ -6,7 +6,7 @@ import sys
 
 from daecore import exit_codes
 from daecore.term.capabilities import glyph, style, term_width
-from daecore.term.rendering import _emit_text, _visible_len, _wrap_text
+from daecore.term.rendering import _emit_text, _visible_len, wrap_text
 from daecore.term.safety import safe_text
 
 
@@ -23,7 +23,7 @@ def help_text(text: str, *, stream, indent: int = 0) -> str:
     """Complete help text, with the same terminal-cell geometry as results."""
     width = max(1, min(80, term_width(stream)) - indent)
     return '\n'.join(' ' * indent + row for line in _help_chars(text, stream).split('\n')
-                     for row in _wrap_text(line, width))
+                     for row in wrap_text(line, width))
 
 
 def _clause_text(text: str, *, stream) -> str:
@@ -37,7 +37,7 @@ def _clause_text(text: str, *, stream) -> str:
             lines[-1] += ' ' + clause
         else:
             lines.append(clause)
-    return '\n'.join(row for line in lines for row in _wrap_text(line, width))
+    return '\n'.join(row for line in lines for row in wrap_text(line, width))
 
 
 def help_rows(rows, *, stream) -> str:
@@ -55,7 +55,7 @@ def help_rows(rows, *, stream) -> str:
             if detail:
                 lines.append(style(help_text(detail, stream=stream, indent=4), 'dim', stream=stream))
         else:
-            chunks = [row for line in detail.split('\n') for row in _wrap_text(line, width - column)]
+            chunks = [row for line in detail.split('\n') for row in wrap_text(line, width - column)]
             lines.append('  ' + label + ' ' * (column - 2 - _visible_len(label))
                          + style(chunks[0], 'dim', stream=stream))
             lines.extend(' ' * column + style(row, 'dim', stream=stream) for row in chunks[1:])

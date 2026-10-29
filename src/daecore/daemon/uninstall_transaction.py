@@ -28,6 +28,7 @@ from daecore.lifecycle_gate import (
     acquire_lifecycle_lease,
     lifecycle_state_dir,
 )
+from daecore.operation_files import sync_parent
 from daecore.private_files import control_directory
 from daecore.relay_support import protocol
 from daecore.relay_support.protocol import (
@@ -121,27 +122,6 @@ def uninstall_journal_path() -> Path:
     return lifecycle_state_dir() / protocol.UNINSTALL_JOURNAL_NAME
 
 
-def _fsync_parent(path: Path) -> None:
-    """Best-effort directory sync after replace/unlink.
-
-    Windows does not expose a portable directory-fsync handle through the
-    stdlib, while POSIX does.  File content is always fsynced by
-    ``atomic_write_bytes``; this final durability step is attempted wherever
-    the platform permits it.
-    """
-    flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0)
-    try:
-        fd = os.open(path.parent, flags)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
-
-
 def _write_transaction(record: UninstallTransaction) -> None:
     path = uninstall_journal_path()
     payload = protocol.canonical_json_bytes(record.as_dict()) + b'\n'
@@ -149,7 +129,7 @@ def _write_transaction(record: UninstallTransaction) -> None:
         with control_directory(path.parent, create=True, trusted=True):
             if not atomic_write_bytes(path, payload):
                 raise OSError('private journal publication failed')
-            _fsync_parent(path)
+            sync_parent(path)
     except OSError as exc:
         raise UninstallTransactionError(
             f'could not durably publish uninstall transaction {path}',
@@ -946,7 +926,7 @@ def clear_completed_uninstall(
                 path.unlink()
             except OSError:
                 return False
-            _fsync_parent(path)
+            sync_parent(path)
             return True
         finally:
             host_lease.release()

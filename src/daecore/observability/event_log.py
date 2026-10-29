@@ -45,11 +45,6 @@ _REJECTION_NOTED: set[tuple[str, str]] = set()
 _REJECTION_LOCK = threading.Lock()
 
 
-def _daecore_home() -> Path:
-    from daecore.paths import home
-    return home()
-
-
 def _utc_now() -> str:
     return datetime.now(tz=UTC).isoformat(timespec="seconds")
 
@@ -158,7 +153,9 @@ def append_mcp_event(kind: str, level: str, *, action_hint: str | None = None, *
     Every row here is written on a tool reply's or the relay's path, so it
     waits for the log's lock only as long as a reply can afford.
     """
-    return append_event(_daecore_home() / _MCP_EVENTS, kind, level, action_hint=action_hint,
+    from daecore.paths import home
+
+    return append_event(home() / _MCP_EVENTS, kind, level, action_hint=action_hint,
                         lock_timeout_seconds=path_lock.SERVING_LOCK_TIMEOUT_SECONDS, **fields)
 
 
@@ -171,13 +168,17 @@ def append_daemon_event(
     **fields,
 ) -> bool:
     """Convenience wrapper that targets ``daemon_events.jsonl``."""
-    return append_event(_daecore_home() / DAEMON_EVENTS_FILENAME, kind, level, action_hint=action_hint,
+    from daecore.paths import home
+
+    return append_event(home() / DAEMON_EVENTS_FILENAME, kind, level, action_hint=action_hint,
                         lock_timeout_seconds=lock_timeout_seconds, **fields)
 
 
 def append_reindex_event(kind: str, level: str, *, action_hint: str | None = None, **fields) -> bool:
     """Convenience wrapper that targets ``reindex_events.jsonl``."""
-    return append_event(_daecore_home() / _REINDEX_EVENTS, kind, level, action_hint=action_hint, **fields)
+    from daecore.paths import home
+
+    return append_event(home() / _REINDEX_EVENTS, kind, level, action_hint=action_hint, **fields)
 
 
 # MCP client names (as telemetry spells them) of hosts that send their model
@@ -225,5 +226,4 @@ __all__ = [
     "_MCP_EVENTS",
     "DAEMON_EVENTS_FILENAME",
     "_REINDEX_EVENTS",
-    "_daecore_home",
 ]

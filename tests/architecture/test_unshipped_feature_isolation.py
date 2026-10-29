@@ -163,7 +163,7 @@ def test_retired_sink_modules_are_absent_from_the_package():
     [
         (
             'cli-parser',
-            'from daecore.cli.parser import build_parser; build_parser()',
+            'from daecore.cli.parser.builder import build_parser; build_parser()',
             None,
         ),
         (

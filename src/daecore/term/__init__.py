@@ -21,11 +21,11 @@ from daecore.term.capabilities import (  # noqa: F401
 from daecore.term.lifecycle import (  # noqa: F401
     ChildFlow,
     LifecycleRail,
-    _consume_interrupt_receipt,
-    _reset_interrupt_receipt,
     child_flow,
+    consume_interrupt_receipt,
     lifecycle,
     loading,
+    reset_interrupt_receipt,
     suspend_live_output,
 )
 from daecore.term.live_region import screen as screen
@@ -40,9 +40,6 @@ from daecore.term.rendering import (  # noqa: F401
     _STATUS,
     _bar,
     _fmt_eta_coarse,
-    _fmt_secs,
-    _visible_len,
-    _wrap_text,
     block,
     command_timing,
     count,
@@ -50,6 +47,7 @@ from daecore.term.rendering import (  # noqa: F401
     emit_line,
     excerpt,
     fix_hint,
+    fmt_secs,
     format_ago,
     format_bytes,
     format_duration_ms_with_seconds,
@@ -64,6 +62,7 @@ from daecore.term.rendering import (  # noqa: F401
     status_mark,
     step,
     summary,
+    wrap_text,
 )
 
 from ._brand import TAGLINE as TAGLINE

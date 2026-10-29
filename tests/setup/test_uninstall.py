@@ -763,7 +763,7 @@ def test_cmd_uninstall_self_delete_failure_degrades_to_warning(
 
 def test_parser_maps_uninstall_variants_to_distinct_operations():
     """A dry run is read-only; a real run is the offline destructive variant."""
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
     from daecore.operations.registry import operation_type_for_cli
 
     parser = build_parser()

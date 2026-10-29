@@ -217,17 +217,6 @@ def _uncited_files_notices(outcome) -> list[dict]:
     return [tool_notice('files_mentioned_uncited')] if mentioned else []
 
 
-def _memory_only_home() -> bool:
-    """Whether the registry is readable and holds no workspace: memory alone is the normal setup there."""
-    from daecore.server.scoping import load_registry_or_none
-
-    try:
-        registry = load_registry_or_none()
-    except Exception:  # noqa: BLE001 - a registry that must be renamed is not a memory-only setup
-        return False
-    return registry is not None and not registry.workspaces
-
-
 def _remember_result(outcome, *, calendar, notices=()):
     """One projection of a committed write into its compact agent response,
     with any ``notices`` about the saved memory."""
@@ -239,7 +228,9 @@ def _remember_result(outcome, *, calendar, notices=()):
         notices.append({'code': 'similar_memory', 'memory_id': outcome.similar_memory_id, 'message':
                         'Saved separately. Inspect this possible duplicate; merge equivalent claims '
                         'or supersede an outdated one when appropriate.'})
-    if outcome.workspace_id is None and not _memory_only_home():
+    from daecore.server.scoping import memory_only_home
+
+    if outcome.workspace_id is None and not memory_only_home():
         notices.append({'code': 'workspace_unattributed', 'message':
                         'Saved without workspace attribution; the request directory is not registered.'})
     from daecore.memory.records.citations import citations_revision_for

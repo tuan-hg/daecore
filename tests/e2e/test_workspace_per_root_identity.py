@@ -252,7 +252,7 @@ def test_absorbing_a_parent_over_a_registered_workspace_is_refused(
 
 
 def test_the_active_workspace_command_is_unparseable(tmp_path):
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
 
     with pytest.raises(SystemExit):
         build_parser().parse_args(["use", "anything"])

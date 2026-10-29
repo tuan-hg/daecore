@@ -369,7 +369,7 @@ def test_post_commit_close_failure_remains_a_typed_success(monkeypatch, capsys, 
 def test_cli_refuses_retired_wording_and_keeps_reviewed_state_in_json(tmp_path, monkeypatch, capsys):
     from contextlib import closing
 
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
     from daecore.memory.correction import supersede_record
     from daecore.memory.store import MemoryStore
     from tests._helpers.memory_revisions import reviewed_revisions
@@ -413,7 +413,7 @@ def test_cli_refuses_retired_wording_and_keeps_reviewed_state_in_json(tmp_path, 
     ['--readopt', 'rrv1_' + '0' * 64], ['--correction-reason', 'The rule applies again.'],
 ])
 def test_cli_does_not_offer_readoption_flags(capsys, flags):
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
 
     with pytest.raises(SystemExit) as refused:
         build_parser().parse_args(['remember', 'Retained wording.', '--json', *flags])

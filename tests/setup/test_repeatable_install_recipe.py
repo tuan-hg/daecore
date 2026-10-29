@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.cli.parser import build_parser
+from daecore.cli.parser.builder import build_parser
 from daecore.config import AUTHORITY_SCHEMA_VERSION, parse_authority_document
 from daecore.setup.cli import parse_args as parse_setup_args
 

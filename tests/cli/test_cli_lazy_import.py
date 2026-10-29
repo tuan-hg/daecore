@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 from daecore.cli.handlers import LazyHandler, _build_command_handlers
-from daecore.cli.parser import build_parser
+from daecore.cli.parser.builder import build_parser
 
 SRC = Path(__file__).resolve().parents[2] / 'src'
 

@@ -20,7 +20,7 @@ import pytest
 
 from daecore import exit_codes
 from daecore.cli import machine
-from daecore.cli.parser import build_parser
+from daecore.cli.parser.builder import build_parser
 
 
 def _subparsers_action(parser):

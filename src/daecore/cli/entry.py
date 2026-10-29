@@ -230,12 +230,12 @@ def main():
     sys.argv = [sys.argv[0], *(a for a in options if a != '--debug'), *literals]
     from daecore import term
 
-    term._reset_interrupt_receipt()
+    term.reset_interrupt_receipt()
     try:
         with term.command_timing():
             rc = _dispatch()
     except KeyboardInterrupt as exc:
-        if not term._consume_interrupt_receipt():
+        if not term.consume_interrupt_receipt():
             # A bare Ctrl-C carries no message; a BuildCancelled (cooperative
             # cancellation at a durable batch boundary) carries its state
             # guarantee — "candidate remains resumable" — which the operator

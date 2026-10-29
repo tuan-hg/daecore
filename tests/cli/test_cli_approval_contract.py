@@ -13,7 +13,7 @@ from daecore.approval import (
     approve_binary,
     approve_typed_intent,
 )
-from daecore.cli.parser import build_parser as build_root_parser
+from daecore.cli.parser.builder import build_parser as build_root_parser
 from daecore.setup.cli import build_parser as build_setup_parser
 
 ROOT = Path(__file__).resolve().parents[2]

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from daecore.cli.parser import build_parser
+from daecore.cli.parser.builder import build_parser
 from daecore.cli.parser.surface import CommandRoute, RouteKind, command_routes
 from daecore.cli.parser.visibility import VisibilityClass
 

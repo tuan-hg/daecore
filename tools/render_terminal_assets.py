@@ -54,7 +54,7 @@ def render_frames(sample: dict, name: str, columns: int) -> list[tuple[str, int]
             row = sample['ingestion']
             # A historical rebuild is not a first-add benchmark. Keep timing
             # out of this illustration rather than inventing a faster result.
-            with patch('daecore.term.lifecycle._fmt_secs', return_value=''):
+            with patch('daecore.term.lifecycle.fmt_secs', return_value=''):
                 flow = term.lifecycle(r'Adding C:\projects\cedar', stream=stream)
                 # Freeze animation only; the actual rail owns receipts and wrapping.
                 flow._live = False

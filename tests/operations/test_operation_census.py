@@ -28,7 +28,7 @@ def _cli_leaves() -> set[str]:
     Re-deriving the tree here is how a leaf ends up admitted by the operation
     registry while help, dispatch, or visibility disagree about it.
     """
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
     from daecore.cli.parser.surface import RouteKind, command_routes
 
     return {

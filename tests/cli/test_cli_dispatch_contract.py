@@ -16,7 +16,7 @@ def _subparser_choices(parser: argparse.ArgumentParser) -> set[str]:
 class CliDispatchContractTests(unittest.TestCase):
     def test_hidden_commands_still_register_for_dispatch(self) -> None:
         # Help visibility never changes registration or dispatch.
-        from daecore.cli.parser import build_parser
+        from daecore.cli.parser.builder import build_parser
 
         parser = build_parser()
         self.assertLessEqual({'serve', 'relocate', 'refresh'}, _subparser_choices(parser))
@@ -28,7 +28,7 @@ class CliDispatchContractTests(unittest.TestCase):
         # so a parsed group always carries its handler; the only unknown-input
         # path is the parser itself (required=True subparsers reject it), so the
         # contract is exercised there.
-        from daecore.cli.parser import build_parser
+        from daecore.cli.parser.builder import build_parser
 
         for group in ('store', 'memory', 'models'):
             with self.subTest(group=group), self.assertRaises(SystemExit) as raised:

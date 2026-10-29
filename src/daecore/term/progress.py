@@ -26,10 +26,10 @@ from daecore.term.rendering import (
     _bar,
     _emit_text,
     _fmt_eta_coarse,
-    _fmt_secs,
     _timed,
     _visible_len,
     _wrap_row,
+    fmt_secs,
     step,
 )
 from daecore.term.safety import safe_text
@@ -110,7 +110,7 @@ class _Task:
         if self._done:
             return
         self._done = True
-        elapsed = _fmt_secs(time.monotonic() - self._t0)
+        elapsed = fmt_secs(time.monotonic() - self._t0)
         interrupted = status in {'cancel', 'cancelled', 'interrupted'}
         if self._rail is not None:
             rail = self._rail
@@ -255,7 +255,7 @@ def _start_rich_bar(
                 str(task.description), int(task.completed), int(task.total or 0),
                 width=rp.console.width, cells=width, prefix=prefix,
                 eta=str(task.fields.get('eta') or ''), note=str(task.fields.get('note') or ''),
-                elapsed=_fmt_secs(task.elapsed or 0.0), stream=stream,
+                elapsed=fmt_secs(task.elapsed or 0.0), stream=stream,
             )
             return Text.from_ansi(row, no_wrap=True)
 
@@ -465,7 +465,7 @@ class Progress:
         return _bar_row(
             self.label, self._done, self.total,
             width=self._width.read(), cells=self._requested_width,
-            eta=eta, note=self._note, elapsed=_fmt_secs(time.monotonic() - self._start),
+            eta=eta, note=self._note, elapsed=fmt_secs(time.monotonic() - self._start),
             stream=self.stream,
         )
 
@@ -631,7 +631,7 @@ class Progress:
                         rail._reclaim_live_region()
         if self.total <= 0:
             return
-        elapsed = _fmt_secs(time.monotonic() - self._start)
+        elapsed = fmt_secs(time.monotonic() - self._start)
         interrupted = status in {'cancel', 'cancelled', 'interrupted'}
         if rail is not None:
             if status != 'ok' and not interrupted:

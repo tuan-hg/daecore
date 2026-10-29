@@ -1078,7 +1078,7 @@ def test_update_keeps_only_its_sandbox_daemon_running_before_promotion(
     monkeypatch,
     accelerator,
 ) -> None:
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
     from daecore.setup.cli import parse_args as parse_setup
 
     parser = build_parser()

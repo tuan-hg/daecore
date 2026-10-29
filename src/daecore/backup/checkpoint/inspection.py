@@ -13,7 +13,13 @@ from daecore.assurance.ledger import AssuranceLedger
 from daecore.backup.checkpoint.contracts import MAX_ENVELOPE_BYTES, CheckpointError, digest_json
 from daecore.file_read import read_bounded_regular
 from daecore.security.key_material import derive_meta_key
-from daecore.sqlite_identity import require_database_integrity, semantic_database_digest
+from daecore.sqlite_identity import (
+    framed,
+    require_database_integrity,
+    row_digest,
+    semantic_database_digest,
+    update_with_rowset,
+)
 from daecore.storage.database import open_encrypted_db, verify_page_integrity
 from daecore.storage.encrypted_meta_schema import validate_encrypted_meta_schema
 
@@ -88,37 +94,11 @@ class _SourceState:
         return sum(item.record_count for item in self.projects)
 
 
-def _framed(value: bytes) -> bytes:
-    return len(value).to_bytes(8, "big") + value
-
-
-def _value_bytes(value: Any) -> bytes:
-    if value is None:
-        return b"n"
-    if isinstance(value, bytes):
-        return b"b" + value
-    if isinstance(value, str):
-        return b"s" + value.encode("utf-8")
-    if isinstance(value, int):
-        return b"i" + str(value).encode("ascii")
-    if isinstance(value, float):
-        return b"f" + value.hex().encode("ascii")
-    return b"r" + repr(value).encode("utf-8")
-
-
 def _rowset_digest(conn: Any, queries: tuple[tuple[str, str, tuple[Any, ...]], ...]) -> str:
     digest = hashlib.sha256()
     for label, query, parameters in queries:
-        digest.update(_framed(label.encode("utf-8")))
-        row_hashes: list[bytes] = []
-        for row in conn.execute(query, parameters):
-            row_digest = hashlib.sha256()
-            for value in tuple(row):
-                row_digest.update(_framed(_value_bytes(value)))
-            row_hashes.append(row_digest.digest())
-        digest.update(len(row_hashes).to_bytes(8, "big"))
-        for row_hash in sorted(row_hashes):
-            digest.update(row_hash)
+        digest.update(framed(label.encode("utf-8")))
+        update_with_rowset(digest, conn.execute(query, parameters))
     return digest.hexdigest()
 
 
@@ -148,14 +128,11 @@ def _meta_change_identity(conn: Any) -> tuple[str, int]:
     digest.update(base_digest.encode("ascii"))
     digest.update(ledger_count.to_bytes(8, "big"))
     for ordinal, row in enumerate(ledger_rows, 1):
-        row_digest = hashlib.sha256()
-        for value in (ordinal, *row):
-            row_digest.update(_framed(_value_bytes(value)))
-        digest.update(row_digest.digest())
+        digest.update(row_digest((ordinal, *row)))
     schema = conn.execute(
         "SELECT value FROM daecore_meta WHERE key='encrypted_meta_schema_version'"
     ).fetchone()
-    digest.update(_framed(str(schema[0] if schema is not None else "").encode("ascii")))
+    digest.update(framed(str(schema[0] if schema is not None else "").encode("ascii")))
     return digest.hexdigest(), governed_count
 
 

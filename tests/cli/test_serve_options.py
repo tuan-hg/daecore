@@ -1,7 +1,7 @@
 """The daemon child accepts only valid listener ports."""
 import pytest
 
-from daecore.cli.parser import build_parser
+from daecore.cli.parser.builder import build_parser
 
 
 @pytest.mark.parametrize('port', ['0', '65536', '-1'])

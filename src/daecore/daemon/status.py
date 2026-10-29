@@ -15,19 +15,15 @@ if TYPE_CHECKING:
 HEALTH_PROBE_TIMEOUT_SEC = 1.0
 
 
-def default_daecore_home() -> Path:
-    from daecore.paths import home
-
-    return home()
-
-
 def build_snapshot(
     *,
     daecore_home: Path | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
     """Read daemon state once; never start it or scan retained event history."""
-    home = daecore_home if daecore_home is not None else default_daecore_home()
+    from daecore.paths import home as default_home
+
+    home = daecore_home if daecore_home is not None else default_home()
     current_time = now if now is not None else time.time()
     pid_record = _read_pidfile(home)
     pid_data = dict(pid_record.fields) if pid_record is not None else None
@@ -276,6 +272,5 @@ def rebuild_outlook(snapshot: dict[str, Any]) -> tuple[str, dict[str, Any] | Non
 __all__ = [
     "HEALTH_PROBE_TIMEOUT_SEC",
     "build_snapshot",
-    "default_daecore_home",
     "rebuild_outlook",
 ]

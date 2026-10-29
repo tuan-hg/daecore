@@ -12,7 +12,7 @@ from daecore.cli.handlers import (
     LazyHandler,  # noqa: E402
     _build_command_handlers,
 )
-from daecore.cli.parser import build_parser  # noqa: E402
+from daecore.cli.parser.builder import build_parser  # noqa: E402
 from tests._helpers.evidence_ids import corr_ref, mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config

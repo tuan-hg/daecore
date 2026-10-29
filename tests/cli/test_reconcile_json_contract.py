@@ -147,7 +147,7 @@ def test_bridge_rejects_arguments_outside_the_closed_protocol():
 
 def test_public_reconcile_verb_is_removed_and_internal_drift_bridge_is_hidden():
     from daecore.cli.handlers import _build_command_handlers
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
 
     parser = build_parser()
     with pytest.raises(SystemExit) as exc:

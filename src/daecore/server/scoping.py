@@ -77,6 +77,19 @@ def load_registry_or_none():
         return None
 
 
+def memory_only_home() -> bool:
+    """Whether the workspace registry was read and holds no workspace.
+
+    Memory alone is the normal setup there. A registry that cannot be read,
+    or one that must be renamed first, is not known to be empty.
+    """
+    try:
+        registry = load_registry_or_none()
+    except Exception:  # noqa: BLE001 - an unread registry is not known to be empty
+        return False
+    return registry is not None and not registry.workspaces
+
+
 def resolve_request_workspace(cwd: str | None = None) -> WorkspaceScope:
     """The workspace this request belongs to, as a typed outcome.
 

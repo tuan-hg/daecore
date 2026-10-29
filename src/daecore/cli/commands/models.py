@@ -155,7 +155,7 @@ def cmd_models_prepare(args, *, config_override=None, connected: bool = False,
         # A refused folder already closed its row with the fix that names the rerun.
         if (failed or degraded) and not any(o.remedy for o in result.roles):
             term.fix_hint(rerun, stream=sys.stdout)
-        elapsed = term._fmt_secs(time.perf_counter() - t0)
+        elapsed = term.fmt_secs(time.perf_counter() - t0)
         cache = result.cache
         if cache is not None and (cache.deleted or cache.errors or cache.blockers):
             if cache.deleted:

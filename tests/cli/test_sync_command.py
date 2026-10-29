@@ -13,7 +13,7 @@ from daecore import exit_codes
 from daecore.cli.commands.sync import cmd_sync
 from daecore.cli.dispatch import _validate_sync_args
 from daecore.cli.handlers import _build_command_handlers
-from daecore.cli.parser import build_parser
+from daecore.cli.parser.builder import build_parser
 from daecore.daemon.sync_policy import (
     SyncPolicy,
     SyncPolicyError,

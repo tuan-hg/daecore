@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from daecore import term  # noqa: E402
 from daecore.cli.help_screens import render_front_door  # noqa: E402
-from daecore.cli.parser import build_parser  # noqa: E402
+from daecore.cli.parser.builder import build_parser  # noqa: E402
 
 
 def search():

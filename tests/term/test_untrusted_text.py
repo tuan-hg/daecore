@@ -112,7 +112,7 @@ def test_live_logging_escapes_message_and_aggregate_fields(monkeypatch, aggregat
 
 def test_root_help_keeps_its_styles_without_printing_escape_notation(monkeypatch):
     from daecore.cli.help_screens import render_root_help
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
 
     monkeypatch.delenv('NO_COLOR', raising=False)
     monkeypatch.setenv('FORCE_COLOR', '1')

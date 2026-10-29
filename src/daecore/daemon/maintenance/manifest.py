@@ -21,7 +21,6 @@ from daecore.daemon.maintenance.decisions import (
 )
 from daecore.daemon.maintenance.intent import (
     MaintenanceIntent,
-    _fsync_parent,
     _read_path,
     _unlink_path,
     maintenance_intent_path,
@@ -37,6 +36,7 @@ from daecore.daemon.maintenance.records import (
     RecoveryDisposition,
 )
 from daecore.lifecycle_gate import LifecycleLease, lifecycle_state_dir
+from daecore.operation_files import sync_parent
 from daecore.operations.contract import OperationPolicyBinding, Posture
 from daecore.private_files import control_directory
 from daecore.relay_support import protocol
@@ -887,8 +887,8 @@ def complete_maintenance_reopen(
             if file_probe.path_exists(completed_path, follow_symlinks=False):
                 raise MaintenanceManifestConflictError('completed maintenance record already exists')
             os.rename(manifest_path, completed_path)
-            _fsync_parent(completed_path)
-        _fsync_parent(manifest_path)
+            sync_parent(completed_path)
+        sync_parent(manifest_path)
     except OSError as exc:
         raise MaintenanceManifestError(
             f"cannot remove maintenance manifest: {exception_text.reason(exc)}"
@@ -897,7 +897,7 @@ def complete_maintenance_reopen(
         raise MaintenanceManifestIntegrityError("maintenance manifest remained after reopening")
     try:
         _unlink_path(intent_path)
-        _fsync_parent(intent_path)
+        sync_parent(intent_path)
     except OSError as exc:
         raise MaintenanceManifestError(
             f"cannot remove maintenance intent: {exception_text.reason(exc)}"
@@ -937,7 +937,7 @@ def abort_maintenance_entry(
     intent_path = maintenance_intent_path()
     try:
         _unlink_path(manifest_path)
-        _fsync_parent(manifest_path)
+        sync_parent(manifest_path)
     except OSError as exc:
         raise MaintenanceManifestError(
             f"cannot remove provisional maintenance manifest: {exception_text.reason(exc)}"
@@ -948,7 +948,7 @@ def abort_maintenance_entry(
         )
     try:
         _unlink_path(intent_path)
-        _fsync_parent(intent_path)
+        sync_parent(intent_path)
     except OSError as exc:
         raise MaintenanceManifestError(
             f"cannot remove provisional maintenance intent: {exception_text.reason(exc)}"
@@ -990,7 +990,7 @@ def clear_intent_only_recovery(
         raise MaintenanceManifestError(
             f"cannot remove maintenance intent: {exception_text.reason(exc)}"
         ) from exc
-    _fsync_parent(path)
+    sync_parent(path)
     if read_maintenance_intent() is not None:
         raise MaintenanceManifestIntegrityError(
             "maintenance intent remained after recovery removal"
@@ -1027,7 +1027,7 @@ def abort_provisional_maintenance_recovery(
     intent_path = maintenance_intent_path()
     try:
         _unlink_path(manifest_path)
-        _fsync_parent(manifest_path)
+        sync_parent(manifest_path)
     except OSError as exc:
         raise MaintenanceManifestError(
             f"cannot remove provisional maintenance manifest: {exception_text.reason(exc)}"
@@ -1038,7 +1038,7 @@ def abort_provisional_maintenance_recovery(
         )
     try:
         _unlink_path(intent_path)
-        _fsync_parent(intent_path)
+        sync_parent(intent_path)
     except OSError as exc:
         raise MaintenanceManifestError(
             f"cannot remove provisional maintenance intent: {exception_text.reason(exc)}"

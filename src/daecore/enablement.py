@@ -66,24 +66,16 @@ ScopeOrAll = Literal['user', 'project', 'all']
 SentinelState = Literal['enabled', 'disabled', 'indeterminate']
 
 
-def user_daecore_home() -> Path:
-    """Resolve the user-scope Daecore home dir.
-
-    Thin wrapper over :func:`daecore.paths.home`; kept as a public name
-    because callers in this module read it as a scope-typed accessor.
-    """
-    from daecore.paths import home
-    return home()
-
-
 def sentinel_path(scope: Scope, project_root: Path | None = None) -> Path:
     """Path to the disable sentinel for a single scope."""
+    from daecore.paths import home
+
     if scope == 'user':
-        return user_sentinel_path(user_daecore_home())
+        return user_sentinel_path(home())
     if scope == 'project':
         if project_root is None:
             raise ValueError("project scope requires project_root")
-        return project_sentinel_path(user_daecore_home(), project_root)
+        return project_sentinel_path(home(), project_root)
     raise ValueError(f"unknown scope: {scope!r}")
 
 
@@ -329,7 +321,9 @@ def status(
     When `project_root` is None, the project-scope fields are None and
     only user-scope state is reported.
     """
-    home = user_daecore_home()
+    from daecore.paths import home as daecore_home
+
+    home = daecore_home()
     user_sentinel = sentinel_path('user')
     # The same tri-state probe every gate reads: `.exists()` here let status
     # report "enabled" while the dispatch gate, launcher, and daemon were all
@@ -404,7 +398,6 @@ __all__ = [
     'SentinelResult',
     'SentinelState',
     'StatusReport',
-    'user_daecore_home',
     'sentinel_path',
     'sentinel_state',
     'sentinel_state_any',

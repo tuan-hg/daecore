@@ -138,7 +138,8 @@ def _check_expressions(sql: str) -> tuple[str, ...]:
     return tuple(expressions)
 
 
-def _framed(value: bytes) -> bytes:
+def framed(value: bytes) -> bytes:
+    """``value`` behind its 8-byte length, so joined fields cannot run together."""
     return len(value).to_bytes(8, "big") + value
 
 
@@ -154,6 +155,22 @@ def _encoded_value(value: Any) -> bytes:
     if isinstance(value, float):
         return b"f" + value.hex().encode("ascii")
     return b"r" + repr(value).encode("utf-8")
+
+
+def row_digest(row) -> bytes:
+    """One row's SHA-256 over its framed, type-tagged values."""
+    digest = sha256()
+    for value in tuple(row):
+        digest.update(framed(_encoded_value(value)))
+    return digest.digest()
+
+
+def update_with_rowset(digest, rows) -> None:
+    """Add a row multiset to ``digest``: its size, then its sorted row digests."""
+    row_hashes = [row_digest(row) for row in rows]
+    digest.update(len(row_hashes).to_bytes(8, "big"))
+    for row_hash in sorted(row_hashes):
+        digest.update(row_hash)
 
 
 def semantic_database_digest(conn: Any, *, exclude_tables=()) -> str:
@@ -173,25 +190,20 @@ def semantic_database_digest(conn: Any, *, exclude_tables=()) -> str:
         if name in exclude_tables:
             continue
         schema = str(table[1] or "")
-        digest.update(_framed(name.encode("utf-8")))
-        digest.update(_framed(schema.encode("utf-8")))
+        digest.update(framed(name.encode("utf-8")))
+        digest.update(framed(schema.encode("utf-8")))
         quoted = '"' + name.replace('"', '""') + '"'
-        row_hashes: list[bytes] = []
-        for row in conn.execute(f"SELECT * FROM {quoted}"):
-            row_digest = sha256()
-            for value in tuple(row):
-                row_digest.update(_framed(_encoded_value(value)))
-            row_hashes.append(row_digest.digest())
-        digest.update(len(row_hashes).to_bytes(8, "big"))
-        for row_hash in sorted(row_hashes):
-            digest.update(row_hash)
+        update_with_rowset(digest, conn.execute(f"SELECT * FROM {quoted}"))
     return digest.hexdigest()
 
 
 __all__ = [
     "DatabaseIntegrityError",
+    "framed",
     "require_database_integrity",
     "read_snapshot",
+    "row_digest",
     "semantic_database_digest",
     "sql_contract_tokens",
+    "update_with_rowset",
 ]

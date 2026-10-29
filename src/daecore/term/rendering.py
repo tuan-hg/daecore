@@ -87,11 +87,11 @@ def _wrap_row(text: str, width: int, *, prefix: str = '', hang: str = '') -> str
     first, *lines = text.split('\n')
     body = first.lstrip(' ')
     lead = prefix + first[:len(first) - len(body)]
-    head = _wrap_text(body, max(1, width - _visible_len(lead)))[0]
+    head = wrap_text(body, max(1, width - _visible_len(lead)))[0]
     # The words after the first line continue under the hang.
     rest = body[len(head):].lstrip(' ')
     room = max(1, width - _visible_len(hang))
-    tail = [hang + chunk for line in ([rest] if rest else []) + lines for chunk in _wrap_text(line, room)]
+    tail = [hang + chunk for line in ([rest] if rest else []) + lines for chunk in wrap_text(line, room)]
     return '\n'.join([lead + head, *tail])
 
 
@@ -144,14 +144,14 @@ def _align_right(left: str, right_part: str, stream, *, width: int) -> str:
         return f'{left}{" " * max(2, gap)}{right_part}'
     body = left.lstrip(' ')
     lead = left[:len(left) - len(body)]
-    chunks = _wrap_text(body, max(8, width - _visible_len(lead)))
+    chunks = wrap_text(body, max(8, width - _visible_len(lead)))
     rows = [lead + chunks[0], *(lead + chunk for chunk in chunks[1:])]
     gap = width - _visible_len(rows[-1]) - _visible_len(right_part)
     if gap >= 2:
         rows[-1] += ' ' * gap + right_part
     else:
         rows.extend(' ' * max(0, width - _visible_len(row)) + row
-                    for row in _wrap_text(right_part, width))
+                    for row in wrap_text(right_part, width))
     return '\n'.join(rows)
 
 
@@ -288,7 +288,7 @@ def paragraph(text: str, *, indent: int = 0, preserve_whitespace: bool = False, 
             continue
         body = line[len(leading):]
         available = max(1, width - len(leading)) if width else 0
-        lines.extend(margin + leading + row for row in _wrap_text(body, available, preserve_whitespace=preserve_whitespace))
+        lines.extend(margin + leading + row for row in wrap_text(body, available, preserve_whitespace=preserve_whitespace))
     _emit_text(s, '\n'.join(lines) + '\n')
 
 
@@ -346,7 +346,7 @@ def excerpt(text: str, *, max_lines: int, inspect: str, complete: bool = True, i
             shown.append(row)
             continue
         hang = lead + (2 if body[:2] in ('- ', '* ', '+ ') else 0)
-        pieces = _wrap_text(body, max(1, width - lead), preserve_whitespace=verbatim)
+        pieces = wrap_text(body, max(1, width - lead), preserve_whitespace=verbatim)
         shown.extend(' ' * (lead if index == 0 else hang) + piece for index, piece in enumerate(pieces))
     hidden = shown[max_lines:]
     shown = shown[:max_lines]
@@ -418,7 +418,7 @@ def step(
             head = inline
         else:
             avail = max(8, width - _visible_len(indent))
-            beneath.extend(indent + _marked(chunk, (), s) for chunk in _wrap_text(detail, avail))
+            beneath.extend(indent + _marked(chunk, (), s) for chunk in wrap_text(detail, avail))
     rows = [_wrap_row(head, width, hang=indent) if tty else head]
     rows.extend(beneath)
     if path:
@@ -488,7 +488,7 @@ def state_notice(
     )
 
 
-def _wrap_text(text: str, width: int, *, preserve_whitespace: bool = False) -> list[str]:
+def wrap_text(text: str, width: int, *, preserve_whitespace: bool = False) -> list[str]:
     """Greedy word-wrap ``text`` to ``width`` visible columns.
 
     Breaks on spaces; a single token longer than ``width`` (a long path/URL) is
@@ -581,19 +581,19 @@ def report(rows, *, stream=None, indent: int = 2) -> None:
         mark = style(glyph(mark_ch, s), *codes, stream=s)
         if not detail or stacked:
             # Durable labels stay complete; only temporary live text may clip.
-            labels = _wrap_text(label, max(1, tw - margin_w - 2)) if is_tty else [label]
+            labels = wrap_text(label, max(1, tw - margin_w - 2)) if is_tty else [label]
             out.append(f'{margin}{mark} {labels[0]}')
             out.extend(margin + '  ' + chunk for chunk in labels[1:])
             if not detail:
                 continue
             stack_indent = margin + '    '
             vw = max(1, tw - _visible_len(stack_indent))
-            out.extend(stack_indent + _marked(c, ('dim',), s) for c in _wrap_text(detail, vw))
+            out.extend(stack_indent + _marked(c, ('dim',), s) for c in wrap_text(detail, vw))
             continue
         padding = ' ' * (label_w - _visible_len(label))
         head = f'{margin}{mark} {label}{padding}  '
         value_w = max(16, tw - value_col) if is_tty else 0
-        chunks = _wrap_text(detail, value_w) if value_w else [detail]
+        chunks = wrap_text(detail, value_w) if value_w else [detail]
         out.append(head + _marked(chunks[0], ('dim',), s))
         out.extend(cont_indent + _marked(c, ('dim',), s) for c in chunks[1:])
     _emit_text(s, '\n'.join(_opening(s, out, connector)) + '\n')
@@ -615,7 +615,7 @@ def summary(
     s = _resolve(stream)
     if elapsed is None:
         started = _COMMAND_T0.get()
-        elapsed = _fmt_secs(max(0.0, time.monotonic() - started)) if started else '0.0s'
+        elapsed = fmt_secs(max(0.0, time.monotonic() - started)) if started else '0.0s'
     if ok is None:
         mark = glyph('▲', s)
         codes = ('yellow', 'bold')
@@ -670,7 +670,7 @@ def panel(
     except Exception:  # noqa: BLE001 - unknown streams keep complete captured rows
         is_tty = False
     def heading(text):
-        return (_wrap_text(safe_text(text), tw - 1) if is_tty else [safe_text(text)]) if text else []
+        return (wrap_text(safe_text(text), tw - 1) if is_tty else [safe_text(text)]) if text else []
 
     out = ['', *(style(t, *title_styles, stream=s) for t in heading(title)),
            *(style(t, 'dim', stream=s) for t in heading(subtitle))]
@@ -679,11 +679,11 @@ def panel(
         prefix_width = _visible_len(prefix)
         if is_tty and tw - prefix_width < 24:
             out.extend('  ' + style(chunk, *kstyles, stream=s)
-                       for chunk in _wrap_text(k, tw - 2))
+                       for chunk in wrap_text(k, tw - 2))
             out.extend('    ' + _marked(chunk, vstyles, s)
-                       for chunk in _wrap_text(v, tw - 4))
+                       for chunk in wrap_text(v, tw - 4))
         else:
-            values = _wrap_text(v, tw - prefix_width) if is_tty else [v]
+            values = wrap_text(v, tw - prefix_width) if is_tty else [v]
             out.append(style(prefix, *kstyles, stream=s) + _marked(values[0], vstyles, s))
             out.extend(' ' * prefix_width + _marked(chunk, vstyles, s) for chunk in values[1:])
     lines = [connector + line for line in out]
@@ -745,7 +745,7 @@ def distribution(title: str, rows, *, total: int, subtitle: str | None = None, s
     _emit_text(s, '\n'.join(_opening(s, lines, style(glyph('│', s), 'dim', stream=s))) + '\n')
 
 
-def _fmt_secs(seconds: float) -> str:
+def fmt_secs(seconds: float) -> str:
     if seconds >= 60:
         m, s = divmod(int(round(seconds)), 60)
         return f'{m}m {s:02d}s'

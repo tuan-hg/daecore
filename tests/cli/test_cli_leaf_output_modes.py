@@ -12,7 +12,7 @@ import pytest
 
 from daecore import term
 from daecore.cli.commands import drift as drift_commands
-from daecore.cli.parser import build_parser
+from daecore.cli.parser.builder import build_parser
 
 
 class _Utf8Tty(io.StringIO):

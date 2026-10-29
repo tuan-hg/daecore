@@ -36,14 +36,14 @@ from daecore.term.live_region import (
 from daecore.term.rendering import (
     _emit_text,
     _flush_terminal,
-    _fmt_secs,
     _marked,
     _row_width,
     _timed,
     _visible_len,
     _wrap_row,
-    _wrap_text,
+    fmt_secs,
     step,
+    wrap_text,
 )
 from daecore.term.safety import safe_text
 
@@ -81,11 +81,11 @@ def _mark_interrupt_receipt() -> None:
     _INTERRUPT_RECEIPT.set(True)
 
 
-def _reset_interrupt_receipt() -> None:
+def reset_interrupt_receipt() -> None:
     _INTERRUPT_RECEIPT.set(False)
 
 
-def _consume_interrupt_receipt() -> bool:
+def consume_interrupt_receipt() -> bool:
     rendered = _INTERRUPT_RECEIPT.get()
     _INTERRUPT_RECEIPT.set(False)
     return rendered
@@ -104,7 +104,7 @@ def _start_state_line(stream, *, prefix=' ', label: str = ''):
     class _Row(ProgressColumn):
         def render(self, task):
             t0 = task.fields.get('t0')
-            elapsed = _fmt_secs(max(0.0, time.monotonic() - t0)) if t0 is not None else ''
+            elapsed = fmt_secs(max(0.0, time.monotonic() - t0)) if t0 is not None else ''
             body = _timed(str(task.description), f'{elapsed} elapsed' if elapsed else '', stream)
             detail = task.fields.get('detail')
             if detail:
@@ -321,7 +321,7 @@ class LifecycleRail:
         label = self._settled
         if not label:
             return
-        elapsed = _fmt_secs(max(0.0, time.monotonic() - self._stage_started)) if timed else None
+        elapsed = fmt_secs(max(0.0, time.monotonic() - self._stage_started)) if timed else None
         self._discard_active()
         step('ok', label, elapsed=elapsed, persistent=True, stream=self._s)
 
@@ -404,7 +404,7 @@ class LifecycleRail:
             if status in {'complete', 'ready', 'memory-ready'}:
                 self.complete_stage()
             verdict_text = title or _LIFECYCLE_VERDICTS.get(status, status.replace('-', ' ').capitalize())
-            elapsed = _fmt_secs(max(0.0, time.monotonic() - self._t0))
+            elapsed = fmt_secs(max(0.0, time.monotonic() - self._t0))
             # The last active row is transient. In particular, an approval that
             # never advanced must not become a false granted-approval receipt.
             self._discard_active()
@@ -425,7 +425,7 @@ class LifecycleRail:
                     body = inline
                 else:
                     connector = (style(glyph('│', self._s), 'dim', stream=self._s) if opened else ' ') + '  '
-                    for chunk in _wrap_text(str(detail), max(8, width - _visible_len(connector))):
+                    for chunk in wrap_text(str(detail), max(8, width - _visible_len(connector))):
                         self._s.write(connector + _marked(chunk, (), self._s) + '\n')
             # Titles may be outcome-specific; wrap under the verdict, never drop words.
             self._s.write((_wrap_row(body, width, hang='   ') if self._tty else body) + '\n')

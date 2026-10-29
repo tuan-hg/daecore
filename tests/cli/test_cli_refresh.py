@@ -67,7 +67,7 @@ def _register_cwd(root):
 
 
 def test_refresh_parser_exposes_cold_global_rebuild_mode():
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
 
     args = build_parser().parse_args(["refresh", "--all", "--cold"])
 
@@ -76,7 +76,7 @@ def test_refresh_parser_exposes_cold_global_rebuild_mode():
 
 
 def test_refresh_parser_refuses_the_retired_reembed_mode(capsys):
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
 
     with pytest.raises(SystemExit):
         build_parser().parse_args(["refresh", "--reembed-only"])

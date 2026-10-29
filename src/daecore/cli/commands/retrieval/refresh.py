@@ -869,7 +869,7 @@ def _cmd_refresh(
     elif not connected:
         term.summary(
             f"Indexed {term.count(chunk_count, 'chunk')}",
-            elapsed=term._fmt_secs(elapsed),
+            elapsed=term.fmt_secs(elapsed),
             ok=chunk_count > 0,
             stream=sys.stdout,
         )

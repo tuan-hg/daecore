@@ -12,7 +12,7 @@ import io
 import unittest
 from contextlib import redirect_stderr
 
-from daecore.cli.parser import build_parser
+from daecore.cli.parser.builder import build_parser
 from daecore.cli.parser.suggest import _SuggestiveParser
 
 

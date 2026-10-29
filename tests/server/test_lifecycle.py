@@ -32,7 +32,6 @@ from daecore.enablement import (  # noqa: E402
     is_disabled,
     sentinel_path,
     status,
-    user_daecore_home,
 )
 
 
@@ -169,7 +168,9 @@ def test_sentinel_path_helper_respects_daecore_home(fake_daecore_home, tmp_path)
     project.mkdir()
     assert sentinel_path('user') == fake_daecore_home / 'disabled'
     assert sentinel_path('project', project).parent == fake_daecore_home / 'disabled-workspaces'
-    assert user_daecore_home() == fake_daecore_home
+    from daecore.paths import home
+
+    assert home() == fake_daecore_home
 
 
 def test_invalid_scope_raises(fake_daecore_home, tmp_path):

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from daecore.term._console import console_for
 from daecore.term.capabilities import glyph, use_unicode
-from daecore.term.rendering import _bar, _fmt_secs, _visible_len
+from daecore.term.rendering import _bar, _visible_len, fmt_secs
 
 
 def literal_transcript_line(line):
@@ -47,7 +47,7 @@ def progress_frame(*, title, elapsed, measured, activity, completed, height, str
     dot = glyph('·', stream)
     rows = [Text(f'D A E C {glyph("◈", stream)} R E', style='bold cyan'), Text(''),
             Spinner('circleHalves' if use_unicode(stream) else 'line',
-                    text=Text.assemble(f'{title}...  ', (_fmt_secs(elapsed), 'dim')), style='cyan', speed=0.4)]
+                    text=Text.assemble(f'{title}...  ', (fmt_secs(elapsed), 'dim')), style='cyan', speed=0.4)]
     if measured is not None:
         label, done, total, note = measured
         pct = done * 100 // total if total else 0

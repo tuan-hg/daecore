@@ -49,9 +49,7 @@ class IsolationProofTests(_SentinelTestBase):
     def test_user_home_is_redirected_to_tmp(self) -> None:
         # If isolation failed, this resolves to the real ~/.daecore and the
         # remaining tests would mutate live state. Pin it explicitly.
-        resolved = lifecycle.user_daecore_home()
-        self.assertEqual(resolved, paths.home())
-        self.assertNotEqual(resolved, Path.home() / '.daecore')
+        self.assertNotEqual(paths.home(), Path.home() / '.daecore')
 
 
 class DisableEnableTests(_SentinelTestBase):

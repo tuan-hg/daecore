@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from daecore import exit_codes
-from daecore.cli.parser import build_parser
+from daecore.cli.parser.builder import build_parser
 
 
 @pytest.mark.parametrize(

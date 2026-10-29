@@ -253,36 +253,8 @@
       ]
     }
   },
-  "private_names": {
-    "daecore.term": {
-      "owner": "terminal public interface",
-      "reason": "Existing formatting and interrupt callers still use these private names.",
-      "remove_when": "Remove each name after its callers use the public terminal interface.",
-      "names": {
-        "_consume_interrupt_receipt": [
-          "daecore.cli.entry"
-        ],
-        "_fmt_secs": [
-          "daecore.cli.commands.models",
-          "daecore.cli.commands.retrieval.refresh",
-          "daecore.cli.commands.update",
-          "daecore.doctor.render"
-        ],
-        "_reset_interrupt_receipt": [
-          "daecore.cli.entry"
-        ],
-        "_wrap_text": [
-          "daecore.doctor.render"
-        ]
-      }
-    }
-  },
+  "private_names": {},
   "forwarding_modules": {
-    "daecore.cli.parser": {
-      "owner": "cli.parser module interfaces",
-      "reason": "Existing callers import this package interface.",
-      "remove_when": "Remove when callers import the modules that own these operations directly."
-    },
     "daecore.config": {
       "owner": "config public interface",
       "reason": "This is the approved public interface of one deep module.",

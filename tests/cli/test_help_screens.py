@@ -6,7 +6,7 @@ import shlex
 from rich.cells import cell_len
 
 from daecore.cli import help_screens
-from daecore.cli.parser import build_parser
+from daecore.cli.parser.builder import build_parser
 from daecore.cli.parser.surface import command_routes
 from tests.cli.test_cli_help_surface import _run_cli, _screen_commands
 

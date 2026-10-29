@@ -48,7 +48,7 @@ def test_accelerator_mode_refuses_mixed_host_actions(options):
 
 
 def test_retired_update_override_is_not_an_alias():
-    from daecore.cli.parser import build_parser
+    from daecore.cli.parser.builder import build_parser
     with pytest.raises(SystemExit) as error:
         build_parser().parse_args(['update', '--accelerator', 'cpu'])
     assert error.value.code == 2

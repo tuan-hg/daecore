@@ -1220,7 +1220,7 @@ def _finish_committed_update(resolved: _UpdateResolution, prepared: _PreparedUpd
     )
     final_rc = exit_codes.FAILED if issues.failed else exit_codes.OK
 
-    total = term._fmt_secs(time.monotonic() - prepared.started_at)
+    total = term.fmt_secs(time.monotonic() - prepared.started_at)
     # Content-addressed source identity stays in the update-state receipt
     # and runtime directory; normal CLI copy shows the package version.
     display_version = prepared.display_version if resolved.source_hash else version_after
