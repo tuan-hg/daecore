@@ -81,6 +81,39 @@ def test_only_the_exact_update_provenance_refusal_allows_later_claims(
     assert malformed.retained == [malformed.outcome]
 
 
+def test_the_sync_check_reads_the_policy_from_the_sources_report(verify_installation) -> None:
+    class Drive:
+        def __init__(self, report):
+            self.report = report
+            self.commands = []
+            self.retained = []
+            self.rows = []
+
+        def run(self, *args, **_kwargs):
+            self.commands.append(args)
+            return runner.Outcome(('daecore', *args), 0, self.report if args == ('sources',) else '', '', 1.0)
+
+        def retain_for_diagnosis(self, outcome):
+            self.retained.append(outcome)
+
+        def record(self, name, **fields):
+            self.rows.append((name, fields['status']))
+
+        def step(self, *_args, **_kwargs):
+            pass
+
+    rendered = Drive('automatic sync on · 1 workspace · 0 agent memory sources')
+    verify_installation._exercise_sync(rendered)
+    assert rendered.commands == [('sources',), ('sync',)]
+    assert rendered.rows == [('sync_status', verify_installation.STATUS_PASSED)]
+    assert rendered.retained == []
+
+    empty = Drive('')
+    verify_installation._exercise_sync(empty)
+    assert empty.rows == [('sync_status', verify_installation.STATUS_FAILED)]
+    assert len(empty.retained) == 1
+
+
 def test_release_key_storage_requires_a_readable_strong_backend(
     tmp_path,
     verify_installation,

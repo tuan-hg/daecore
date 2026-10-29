@@ -1103,20 +1103,20 @@ def _exercise_daemon_lifecycle(
 
 def _exercise_sync(drive: runner.Runner) -> None:
     """Read the synchronization policy back, then run one explicit catch-up."""
-    # 'automatic' is the report's own row label: finding it proves the
-    # policy panel rendered rather than an empty report, and no more --
-    # which value it holds is not something this profile knows to expect.
-    reported = drive.run('sync', 'status', timeout=600)
-    rendered = 'automatic' in (reported.stdout + reported.stderr)
+    # 'automatic sync' opens the sources report's summary: finding it proves
+    # the report rendered rather than an empty one, and no more -- which
+    # value it holds is not something this profile knows to expect.
+    reported = drive.run('sources', timeout=600)
+    rendered = 'automatic sync' in (reported.stdout + reported.stderr)
     if not (reported.accepted and rendered):
         drive.retain_for_diagnosis(reported)
     drive.record(
         'sync_status',
         status=STATUS_PASSED if reported.accepted and rendered else STATUS_FAILED,
         detail=(
-            'the synchronization report rendered its automatic-sync policy row'
+            'the sources report rendered its automatic-sync summary'
             if reported.accepted and rendered
-            else 'expected a report naming the automatic-sync policy; '
+            else 'expected a sources report naming the automatic-sync policy; '
                  f'{reported.failure_summary()}'
         ),
         data=reported.receipt_evidence(),

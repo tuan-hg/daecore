@@ -20,13 +20,23 @@ inventory entry alone does not prove that its boundary behavior has been tested.
 | Retrieval index | `INDEX_SCHEMA_VERSION` in [schema_versions.py](../../src/daecore/schema_versions.py), re-exported as `SCHEMA_VERSION` by [storage/index/schema.py](../../src/daecore/storage/index/schema.py) | Build a new index and switch the pointer only after it passes validation; never alter a served index in place. |
 | Memory store, `store.enc` | `ENCRYPTED_SCHEMA_VERSION` in [memory/canonical/store_schema.py](../../src/daecore/memory/canonical/store_schema.py) | Refuse unsupported table layouts without changing the file. |
 | Memory records and events | `MEMORY_SCHEMA_VERSION` in [schema_versions.py](../../src/daecore/schema_versions.py), re-exported by [memory/records/schema.py](../../src/daecore/memory/records/schema.py) | Change when a record or event has a meaning an existing reader cannot implement. |
-| Integrity and operation state, `meta.enc` | `ENCRYPTED_META_SCHEMA_VERSION` in [storage/encrypted_meta_schema.py](../../src/daecore/storage/encrypted_meta_schema.py) | Validate an existing file read-only before an update activates a candidate; refusal leaves the active runtime and file unchanged. |
+| Integrity and operation state, `meta.enc` | `ENCRYPTED_META_SCHEMA_VERSION` in [storage/encrypted_meta_schema.py](../../src/daecore/storage/encrypted_meta_schema.py) | Validate an existing file read-only; refusal leaves the file unchanged. |
 | Automatic-sync choice, `sync-policy.json` | `SYNC_POLICY_SCHEMA_VERSION` in [daemon/sync_policy.py](../../src/daecore/daemon/sync_policy.py) | Keep the reader, writer and policy tests together. |
 | Workspace registry, `workspaces.toml` | `REGISTRY_VERSION` in [workspace/registry.py](../../src/daecore/workspace/registry.py) | Validate the exact stored shape; do not infer missing workspace identity fields. |
 | Agent memory permissions, `external_imports.json` | `CONSENT_SCHEMA_VERSION` in [memory/consent.py](../../src/daecore/memory/consent.py) | Permissions describe sources on this machine. A transfer must not grant source access or rewrite this file. |
 | Agent memory source discovery, `native-discovery.json` | `DISCOVERY_SCHEMA_VERSION` in [sync/discovery.py](../../src/daecore/sync/discovery.py) | Keep discovery evidence distinct from permission to import a source. |
-| Erasure ledger, `erasure.enc` | `ERASURE_LEDGER_SCHEMA_VERSION` in [memory/canonical/erasure_ledger.py](../../src/daecore/memory/canonical/erasure_ledger.py) | Preserve exact-instance restore refusals, automatic re-import refusals and transferred comparison families; validate before activation without changing unsupported files. |
+| Erasure ledger, `erasure.enc` | `ERASURE_LEDGER_SCHEMA_VERSION` in [memory/canonical/erasure_ledger.py](../../src/daecore/memory/canonical/erasure_ledger.py) | Preserve exact-instance restore refusals, automatic re-import refusals and transferred comparison families; validate without changing unsupported files. |
 | Checkpoints | `CHECKPOINT_SCHEMA_VERSION` in [backup/checkpoint/contracts.py](../../src/daecore/backup/checkpoint/contracts.py) | Validate the complete backup contract and its recovery path, independently of the live store format. |
+
+Before an update activates a runtime, that runtime reads each saved file it
+accepts at only one version with the file owner's strict reader: the settings,
+registry, permissions, automatic-sync choice, memory store, integrity state and
+erasure ledger above, plus the classifier installation, execution profile,
+corpus pause and setup records. A file it cannot read stops the update with that
+file's path, and nothing changes. The index is rebuilt and restore checks each
+checkpoint, so the update leaves both out. A new exact-version file joins
+`validate_runtime_state_compatibility` in
+[daemon/update.py](../../src/daecore/daemon/update.py).
 
 The supported format of a file is not evidence of the format already installed.
 A source test cannot establish which bytes an installation holds. Do not relabel

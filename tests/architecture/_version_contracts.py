@@ -320,6 +320,15 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
+        kind='machine-output', compatibility='mirrored-exact', disposition='current',
+        test_owner='tests/daemon/test_runtime_candidate_validation.py', rows={
+            'src/daecore/server/candidate_check.py:CANDIDATE_CHECK_SCHEMA':
+                'update.candidate-check',
+            'src/daecore/daemon/update.py:_CANDIDATE_CHECK_SCHEMA':
+                'update.candidate-check',
+        },
+    ),
+    **_group(
         kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/cli/test_status_doctor_json_contract.py', rows={
             'src/daecore/status/snapshot.py:STATUS_SCHEMA_VERSION': 'cli.status-result',

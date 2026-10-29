@@ -29,9 +29,13 @@ class ClassifierInstallation:
     cleanup_pending: bool = False
 
 
+def installation_path(home_dir: Path | None = None) -> Path:
+    return (paths.home() if home_dir is None else home_dir) / 'classifier-installation.json'
+
+
 def read_installation(home_dir: Path | None = None) -> ClassifierInstallation:
     """Read without provisioning; malformed or inaccessible state is an error."""
-    path = (paths.home() if home_dir is None else home_dir) / 'classifier-installation.json'
+    path = installation_path(home_dir)
     try:
         raw = read_control_bytes(path, max_bytes=4096)
     except FileNotFoundError:
@@ -61,7 +65,7 @@ def requested_for_preparation() -> bool:
 
 
 def _write(state: ClassifierInstallation) -> ClassifierInstallation:
-    if not atomic_write_bytes(paths.home() / 'classifier-installation.json',
+    if not atomic_write_bytes(installation_path(),
                               (json.dumps({'schema': INSTALLATION_SCHEMA_VERSION, **asdict(state)}, sort_keys=True) + '\n').encode()):
         raise ClassifierInstallationError('classifier installation state could not be published')
     return state
@@ -107,5 +111,5 @@ def complete_cleanup(generation: int) -> None:
             _write(ClassifierInstallation(False, generation))
 
 
-__all__ = ['ClassifierInstallation', 'ClassifierInstallationError', 'complete_cleanup', 'installed',
-           'publish_installation', 'read_installation', 'requested_for_preparation']
+__all__ = ['ClassifierInstallation', 'ClassifierInstallationError', 'complete_cleanup', 'installation_path',
+           'installed', 'publish_installation', 'read_installation', 'requested_for_preparation']

@@ -676,90 +676,112 @@ def _validation_error(
 
 
 def validate_runtime_state_compatibility(config) -> None:
-    """Prove current encrypted installation state before runtime activation."""
+    """Prove this runtime reads every saved file kept at one exact version.
+
+    Each owner's strict reader checks the live home and changes nothing, so an
+    update refuses before activation rather than switching to a runtime that
+    cannot open the installation. The search index (rebuilt), discovery results
+    (discarded when unreadable) and backups (restore checks them) are not
+    checked here. The master key is resolved only when encrypted state exists,
+    because resolving it can create key material.
+    """
+    from daecore.classifier_installation import installation_path, read_installation
+    from daecore.corpus_pause import inspect_pause_file, watcher_state_path
+    from daecore.daemon.sync_policy import read_sync_policy, sync_policy_path
+    from daecore.inference.profile import load_state_strict, state_path
     from daecore.memory.canonical.erasure_ledger import (
         daecore_home_for,
         erasure_ledger_path,
         validate_existing_erasure_authority,
     )
-    from daecore.security.key_material import resolve_master
+    from daecore.memory.canonical.location import resolve_memory_store_location
+    from daecore.memory.canonical.store_schema import open_store_snapshot
+    from daecore.memory.consent import consent_path, consent_state
+    from daecore.security.key_material import derive_memory_key, resolve_master
+    from daecore.setup.record import read_record, record_path
     from daecore.storage.meta_store import (
         META_STORE_FILENAME,
         validate_existing_meta_store,
     )
+    from daecore.workspace.registry import load_registry, registry_path
+
+    def check(label: str, path: Path, read: Callable[[], object]) -> None:
+        try:
+            read()
+        except Exception as exc:  # noqa: BLE001 - each owner's refusal names its cause
+            raise RuntimeError(f'this runtime cannot read the {label} at {path}: {exc}') from exc
+
+    pauses = watcher_state_path()
+    for label, path, read in (
+        ('workspace registry', registry_path(), load_registry),
+        ('native-memory consent', consent_path(), consent_state),
+        ('sync policy', sync_policy_path(), read_sync_policy),
+        ('classifier installation', installation_path(), read_installation),
+        ('execution profile', state_path(), load_state_strict),
+        ('corpus pause state', pauses, lambda: inspect_pause_file(pauses)),
+        ('setup record', record_path(), read_record),
+    ):
+        check(label, path, read)
 
     state_home = daecore_home_for(config)
-    paths = (
-        state_home / META_STORE_FILENAME,
-        erasure_ledger_path(state_home),
-    )
-    present: set[Path] = set()
-    for path in paths:
+    store = resolve_memory_store_location(config).store_dir / 'store.enc'
+    present = []
+    for label, path in (
+        ('memory store', store),
+        ('integrity metadata', state_home / META_STORE_FILENAME),
+        ('erasure ledger', erasure_ledger_path(state_home)),
+    ):
         try:
             path.stat()
         except FileNotFoundError:
             continue
         except OSError as exc:
             raise RuntimeError(
-                f'candidate cannot inspect encrypted state at {path}: {exc}'
+                f'this runtime cannot inspect the {label} at {path}: {exc}'
             ) from exc
-        present.add(path)
+        present.append((label, path))
     if not present:
         return
 
     master_key = resolve_master(config=config, home=state_home).key
-    if paths[0] in present:
-        validate_existing_meta_store(state_home, master_key)
-    if paths[1] in present:
-        validate_existing_erasure_authority(config, master_key=master_key)
+
+    def read_store() -> None:
+        with open_store_snapshot(store, derive_memory_key(bytes(master_key))):
+            pass
+
+    readers = {
+        'memory store': read_store,
+        'integrity metadata': lambda: validate_existing_meta_store(state_home, master_key),
+        'erasure ledger': lambda: validate_existing_erasure_authority(config, master_key=master_key),
+    }
+    for label, path in present:
+        check(label, path, readers[label])
+
+
+# The answer schema of :mod:`daecore.server.candidate_check` this updater reads.
+_CANDIDATE_CHECK_SCHEMA = 1
 
 
 def validate_runtime_candidate(venv_dir: Path) -> None:
-    """Fail unless a candidate loads this installation and has clean deps.
+    """Fail unless a candidate serves this installation and has clean deps.
 
-    The probe runs in the candidate interpreter. The updater itself is still
+    The check runs in the candidate interpreter as
+    :mod:`daecore.server.candidate_check`. The updater itself is still
     executing old in-memory code, so importing in-process would validate the
-    wrong runtime. The candidate receives the exact live home and must load its
-    configuration authority, current encrypted-state contracts, and workspace
-    registry before activation. State compatibility runs before server import,
-    so a key-access or schema refusal names the real boundary and leaves the
-    active runtime untouched; validating an empty bootstrap home would not
-    prove that the promoted runtime can serve the installation it is about to
-    own.
+    wrong runtime. The candidate receives the exact live home and must read
+    every saved file the installation keeps at one exact version, then build
+    its server, before activation. State compatibility runs before server
+    import, so a key-access or schema refusal names the real boundary and
+    leaves the active runtime untouched; validating an empty bootstrap home
+    would not prove that the promoted runtime can serve the installation it is
+    about to own.
     """
     from daecore.package_install import require_uv
+    from daecore.paths import home
 
     sub = 'Scripts' if sys.platform == 'win32' else 'bin'
     suffix = '.exe' if sys.platform == 'win32' else ''
     python = venv_dir / sub / f'python{suffix}'
-    state_probe = (
-        'from daecore.config import load_daemon_config\n'
-        'from daecore.daemon.update import '
-        'validate_runtime_state_compatibility\n'
-        'validate_runtime_state_compatibility(load_daemon_config())\n'
-    )
-    server_probe = (
-        'from daecore.config import load_daemon_config\n'
-        'from mcp.server.mcpserver import MCPServer\n'
-        'load_daemon_config()\n'
-        'from daecore.agent_use.features import AgentFeatures\n'
-        'from daecore.server.application import create_application\n'
-        'for installed in (False, True):\n'
-        '    server = create_application(AgentFeatures(classifier_installed=installed))\n'
-        '    assert isinstance(server, MCPServer), type(server)\n'
-    )
-    # Each command is built when its turn comes, so a missing uv is reported
-    # as the dependency check, after the state and import refusals.
-    checks = (
-        (lambda: [str(python), '-I', '-B', '-X', 'utf8', '-c', state_probe], 'stored-state compatibility'),
-        (lambda: [str(python), '-I', '-B', '-X', 'utf8', '-c', server_probe], 'server import'),
-        (
-            lambda: [require_uv(str(python)), 'pip', 'check', '--no-config', '--python', str(python)],
-            'dependency check',
-        ),
-    )
-    from daecore.paths import home
-
     # uv settings belong to installs: configured dependency metadata would
     # replace what the candidate actually has installed and hide a missing
     # requirement. `--no-config` skips discovered configuration files, and
@@ -768,28 +790,58 @@ def validate_runtime_candidate(venv_dir: Path) -> None:
     probe_env.pop('PYTHONPATH', None)
     probe_env.pop('PYTHONHOME', None)
     probe_env['DAECORE_HOME'] = str(home())
-    for command, label in checks:
+
+    def run(label: str, command: Callable[[], list[str]], timeout: float):
         try:
-            proc = runtime_use.runtime_run(
+            return runtime_use.runtime_run(
                 command(),
                 capture_output=True,
                 text=True,
                 encoding='utf-8',
                 errors='replace',
-                timeout=120,
+                timeout=timeout,
                 env=probe_env,
                 **no_window_kwargs(),
             )
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
             raise RuntimeError(f'{label} could not run: {exc}') from exc
-        if proc.returncode != 0:
-            detail = ((proc.stdout or '') + (proc.stderr or '')).strip()
-            if len(detail) > 2000:
-                detail = detail[-2000:]
-            raise RuntimeError(
-                f'{label} failed'
-                + (f': {detail}' if detail else f' (exit {proc.returncode})')
-            )
+
+    # One process runs the state and server checks, within the time the two
+    # separate probes it replaces had together.
+    proc = run('candidate check', lambda: [
+        str(python), '-I', '-B', '-X', 'utf8', '-m', 'daecore.server.candidate_check',
+    ], 240)
+    answer = _candidate_answer(proc)
+    if answer is None:
+        raise RuntimeError('candidate check failed' + _probe_detail(proc))
+    if not answer['ok']:
+        raise RuntimeError(f"{answer['check']} failed: {answer['error'][-2000:]}")
+    # The uv command is built only now, so a missing uv is reported as the
+    # dependency check, after the state and import refusals.
+    proc = run('dependency check', lambda: [
+        require_uv(str(python)), 'pip', 'check', '--no-config', '--python', str(python),
+    ], 120)
+    if proc.returncode != 0:
+        raise RuntimeError('dependency check failed' + _probe_detail(proc))
+
+
+def _candidate_answer(proc) -> dict[str, Any] | None:
+    """The candidate's one JSON answer, or None when it broke the protocol."""
+    try:
+        answer = json.loads(proc.stdout)
+    except (TypeError, ValueError):
+        return None
+    if (not isinstance(answer, dict) or answer.get('schema_version') != _CANDIDATE_CHECK_SCHEMA
+            or type(answer.get('ok')) is not bool or answer['ok'] != (proc.returncode == 0)):
+        return None
+    if not answer['ok'] and not all(isinstance(answer.get(key), str) for key in ('check', 'error')):
+        return None
+    return answer
+
+
+def _probe_detail(proc) -> str:
+    detail = ((proc.stdout or '') + (proc.stderr or '')).strip()
+    return f': {detail[-2000:]}' if detail else f' (exit {proc.returncode})'
 
 
 def _runtime_is_complete(venv_dir: Path) -> bool:

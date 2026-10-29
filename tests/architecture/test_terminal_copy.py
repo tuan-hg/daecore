@@ -32,6 +32,7 @@ _RAW_OUTPUT_OWNERS = {
     'inference/probe.py': 'the probe result protocol read by its parent',
     'relay.py': 'the MCP relay stdio protocol',
     'relay_support/diagnostics.py': 'the relay diagnostics protocol',
+    'server/candidate_check.py': 'the candidate check answer read by the updater',
     'transfer/_verify.py': 'the transfer verifier result protocol',
 }
 

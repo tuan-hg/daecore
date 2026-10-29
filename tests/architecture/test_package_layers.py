@@ -22,7 +22,8 @@ model roles; and the flows above them: model preparation, status and progress,
 and the assurance plug-ins.
 
 Daemon: the pidfile, daemon identity, drain, the sealed relocation state, the
-update state record and the version helpers; the maintenance records, runtime
+update state record, the automatic-sync choice the update checks before
+switching, and the version helpers; the maintenance records, runtime
 custody and the uninstall transaction, whose loops stay inside them; the runtime
 switch steps, the update's staging, status and the spawn guard; process control;
 the maintenance drivers above it (the fence, recovery, quiescence, and the
@@ -47,6 +48,7 @@ LAYERS = {
             'daecore.daemon.tls',
             'daecore.daemon.relocation_state',
             'daecore.daemon.update_state',
+            'daecore.daemon.sync_policy',
             'daecore.daemon.version_policy',
         ),
         'custody': (
@@ -92,7 +94,6 @@ LAYERS = {
             'daecore.daemon.resource_observation',
             'daecore.daemon.serve',
             'daecore.daemon.services',
-            'daecore.daemon.sync_policy',
             'daecore.daemon.ticket_auth',
         ),
     },

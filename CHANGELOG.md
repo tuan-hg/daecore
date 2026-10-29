@@ -6,6 +6,17 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Fixed: an update stops before switching when the new runtime cannot
+  read a saved file (2026-10-29).** Before switching, `daecore update` now
+  has the new runtime read every saved file it accepts at only one version:
+  settings, the workspace registry, agent memory permissions, the
+  automatic-sync choice, the memory store, integrity state, the erasure
+  ledger, and the classifier installation, execution profile, corpus pause
+  and setup records. A file it cannot read stops the update with that
+  file's path, and the active runtime stays as it was. Before, only the
+  integrity state and erasure ledger were checked, so an update could switch
+  to a runtime that could not open the memory store.
+
 - **Fixed: Daecore can stop its daemon on every platform (2026-10-29).**
   `daecore disable`, `restart` and `update`, and maintenance that needs the
   daemon stopped, now ask the drained daemon to exit through an
