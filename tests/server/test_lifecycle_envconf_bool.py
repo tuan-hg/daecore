@@ -153,7 +153,6 @@ def test_reranker_cache_contention_respects_its_caller(warm_context, monkeypatch
     held, release = threading.Event(), threading.Event()
     other_runtime = tmp_path / 'other-runtime'
     publish = cache.atomic_write_bytes
-    monkeypatch.setattr(cache, '_CACHE_LOCK_TIMEOUT', 0.2 if mode == 'startup_timeout' else 5.0)
 
     def publish_other_lease(path, payload):
         if json.loads(payload)['runtime_path'] == str(other_runtime.resolve()):
@@ -166,8 +165,10 @@ def test_reranker_cache_contention_respects_its_caller(warm_context, monkeypatch
     def construct(*, wait, cache_wait, **_kwargs):
         assert wait is False, 'startup must not queue behind a bundle download'
         claiming.set()
+        # A startup claim waits for the cache, briefly when its wait is to run out.
         cache.record_runtime_lease(
-            (), runtime_path=tmp_path / 'runtime', lock_timeout=None if cache_wait else 0.0,
+            (), runtime_path=tmp_path / 'runtime',
+            lock_timeout=(0.2 if mode == 'startup_timeout' else 5.0) if cache_wait else 0.0,
         )
         return SimpleNamespace(rerank=lambda _q, passages, **_kw: (
             executed.set() or [0.5] * len(passages)
