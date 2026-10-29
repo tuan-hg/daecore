@@ -10,7 +10,6 @@ from daecore.backup.checkpoint.contracts import CheckpointError, canonical_json_
 from daecore.backup.checkpoint.engine import CanonicalCheckpointEngine
 from tests.backup.checkpoint._restore_fixtures import (
     MASTER_KEY,
-    _config,
     _seed_governed_state,
     _seed_project,
 )
@@ -88,4 +87,4 @@ def test_preview_cannot_mix_empty_manifest_with_populated_verification(tmp_path,
 
     monkeypatch.setattr(restore, 'load_manifest', swap)
     with pytest.raises(CheckpointError, match='changed'):
-        owner.plan_explicit_restore(_config(home), selected)
+        owner.plan_explicit_restore(selected)

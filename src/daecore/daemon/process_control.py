@@ -876,18 +876,6 @@ def _windows_daemon_interpreter(executable: Path) -> DaemonInterpreter:
     return DaemonInterpreter(str(executable))
 
 
-def daemon_python_executable() -> str:
-    """Resolve the interpreter the spawned daemon should run under.
-
-    The shared selector chooses intact current, the update target, then the
-    newest verified eligible managed runtime. Committed evidence without an intact target
-    refuses; only an installation without managed evidence uses this process's
-    interpreter. Windows uses its console interpreter or base bypass, started
-    with explicit no-window flags.
-    """
-    return daemon_interpreter().python
-
-
 class DaemonInterpreter(NamedTuple):
     """The interpreter a spawn runs and, on Windows, the venv launcher it
     stands in for (``None`` when it runs a venv stub or a plain interpreter)."""
@@ -900,12 +888,14 @@ class DaemonInterpreter(NamedTuple):
 def daemon_interpreter() -> DaemonInterpreter:
     """Resolve the daemon interpreter together with its venv launcher.
 
-    One choice, made once: the selected runtime's interpreter when the
-    runtime is complete, or this process's own only without managed evidence (see
-    :func:`daemon_python_executable` for the rule). On Windows the base
-    interpreter is chosen in place of the venv stub and the stub is carried
-    along with whether this is a managed selection. The child environment
-    follows that choice even if the runtime pointer changes before spawn.
+    One choice, made once. The shared selector chooses intact current, the
+    update target, then the newest verified eligible managed runtime;
+    committed evidence without an intact target refuses, and only an
+    installation without managed evidence uses this process's interpreter.
+    On Windows the base interpreter is chosen in place of the venv stub and
+    the stub is carried along with whether this is a managed selection. The
+    child environment follows that choice even if the runtime pointer
+    changes before spawn.
     """
     selection = identity.select_runtime(home())
     target_python = _selected_runtime_python(selection)
@@ -1395,7 +1385,6 @@ __all__ = [
     'DaemonInterpreter',
     'daemon_health',
     'daemon_interpreter',
-    'daemon_python_executable',
     'daemon_spawn_env',
     'daemon_trusted',
     'owned_daemon_pid',

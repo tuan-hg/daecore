@@ -292,7 +292,7 @@ def _erasure_floor_unknown(plan) -> bool:
 
 def _plan_restore(config, checkpoint: Path):
     engine = _checkpoint_engine(config)
-    return engine, engine.plan_explicit_restore(config, checkpoint)
+    return engine, engine.plan_explicit_restore(checkpoint)
 
 
 def _run_restore(config, engine, plan) -> RestoreOutcome:

@@ -225,7 +225,7 @@ _DRIVER = textwrap.dedent(
             key = b"w" * 32
         try:
             engine = CanonicalCheckpointEngine(HOME, key)
-            plan = engine.plan_explicit_restore(_config(), Path(ARGS[0]))
+            plan = engine.plan_explicit_restore(Path(ARGS[0]))
             result = engine.restore_explicit(_config(), plan)
             _emit({"restored": True, "records": result.record_count, "error": None})
         except Exception as exc:

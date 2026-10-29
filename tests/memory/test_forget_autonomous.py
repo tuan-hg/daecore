@@ -7,7 +7,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.forget import find_request, maybe_sweep_due, plan_forget, schedule_forget
+from daecore.memory.forget import (
+    ensure_erasure_ready,
+    find_request,
+    forget_watermark,
+    plan_forget,
+    schedule_forget,
+)
 from daecore.memory.store import MemoryStore
 
 pytestmark = pytest.mark.usefixtures('frozen_forget_clock', 'forget_executor_authority')
@@ -83,13 +89,13 @@ def test_autonomous_sweep_is_synchronous_and_returns_the_commit(tmp_path):
     store = MemoryStore(config)
     request, record = _schedule_due(config, store)
 
-    results = maybe_sweep_due(config, store_factory=lambda: store)
+    results = ensure_erasure_ready(config, store=store)
 
     assert [result.request_id for result in results] == [request.request_id]
     assert store.get(record.id) is None
 
 
-def test_future_request_does_not_open_a_second_store(tmp_path):
+def test_future_request_stops_at_the_watermark(tmp_path):
     config = _config(tmp_path)
     store = MemoryStore(config)
     record = store.remember('future memory', now=_NOW).record
@@ -97,12 +103,7 @@ def test_future_request_does_not_open_a_second_store(tmp_path):
         config, plan_forget(config, reference=record.id), now=_NOW,
     )
 
-    def _must_not_open():
-        raise AssertionError('future request should stop at encrypted watermark')
-
-    assert maybe_sweep_due(
-        config, now=_NOW, store_factory=_must_not_open,
-    ) == []
+    assert forget_watermark(config, now=_NOW) is False
 
 
 def test_future_request_does_not_hide_pending_projection_rows(tmp_path):

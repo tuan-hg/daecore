@@ -160,7 +160,7 @@ def _memory_item(
 
 
 def prepare_memory_context(
-    query: str, *, hits: list[MemorySearchHit] | None, now=None, pending_hit: MemorySearchHit | None = None,
+    *, hits: list[MemorySearchHit] | None, now=None, pending_hit: MemorySearchHit | None = None,
 ) -> dict[str, Any]:
     """Label the fused memory candidates and one bounded pending-write sidecar.
 

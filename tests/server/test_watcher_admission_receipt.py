@@ -60,10 +60,10 @@ def _receipt_tags(report) -> list[str]:
     return [verdict.rel_path for verdict in report.rejected]
 
 
-def _publish(index_path: Path, root: Path, policy, report) -> None:
+def _publish(index_path: Path, policy, report) -> None:
     """Write the workspace manifest a build publishes for these sources and this receipt."""
     discovered = workspace_resolution.sources_from_admission_report(
-        root, report, subtype='cascade', reserved_names=tuple(source.name for source in policy.sources),
+        report, subtype='cascade', reserved_names=tuple(source.name for source in policy.sources),
     )
     payload = workspace_resolution.workspace_manifest_payload(tuple(policy.sources) + tuple(discovered), report)
     with closing(connections.open_db(index_path)) as conn:
@@ -124,7 +124,7 @@ def discovered_corpus(monkeypatch, request):
         conn.commit()
     policy = resolve_workspace_policy(load_authority_document(), 'ws-test')
     identities = getattr(request, 'param', _RUNTIME)
-    _publish(base, root, policy, _receipt(
+    _publish(base, policy, _receipt(
         root, policy.policy_hash, guide.read_bytes(), 'before-update', identities=identities,
     ))
     serving.watchers.start_corpus()
@@ -140,7 +140,7 @@ def test_a_delta_uses_the_receipt_published_after_its_workspace_was_routed(disco
     # another process then publishes the receipt the current runtime decides.
     corpus.guide.write_bytes(b'# Guide\n\nEdited notes.\n')
     current = _receipt(corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'after-update')
-    _publish(corpus.base, corpus.root, corpus.policy, current)
+    _publish(corpus.base, corpus.policy, current)
     monkeypatch.setattr(prototypes, 'admission_bands', lambda _model: None)
     monkeypatch.setattr(cascade, 'classify_discovery_file', lambda *_args, **_kwargs: current)
     judged = []
@@ -167,7 +167,7 @@ def test_an_unreadable_published_receipt_defers_the_delta_until_it_reads(discove
     sibling = corpus.root / 'notes' / 'sibling.md'
     sibling.write_bytes(b'# Sibling\n')
     carried = _receipt(corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'before-update')
-    _publish(corpus.base, corpus.root, corpus.policy, replace(
+    _publish(corpus.base, corpus.policy, replace(
         carried,
         admitted=carried.admitted + (cascade.FileVerdict('notes/sibling.md', 'admit', 'stage1', 'fixture'),),
         discovery_inventory=replace(carried.discovery_inventory, candidates=(
@@ -209,7 +209,7 @@ def test_a_publication_that_newly_rejects_a_deleted_path_routes_it_to_discovery(
     deleted = corpus.root / 'notes' / 'rejected.md'
     previous = _receipt(corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'before-update')
     # Published after routing: the carried receipt never heard of this path.
-    _publish(corpus.base, corpus.root, corpus.policy, replace(
+    _publish(corpus.base, corpus.policy, replace(
         previous,
         rejected=(cascade.FileVerdict('notes/rejected.md', 'reject', 'stage1', 'fixture'),),
         discovery_inventory=replace(previous.discovery_inventory, candidates=(
@@ -322,7 +322,7 @@ def test_an_event_routed_before_another_policy_waits_for_it_and_never_writes_its
     applied, release = _route_under_new_policy(corpus, request, stanza)
     if discovers:
         receipt = _receipt(corpus.root, applied.policy_hash, corpus.guide.read_bytes(), 'applied')
-        _publish(corpus.base, corpus.root, applied, replace(
+        _publish(corpus.base, applied, replace(
             receipt, admitted=(), discovery_inventory=replace(receipt.discovery_inventory, candidates=()),
         ))
     else:
@@ -356,7 +356,7 @@ def test_an_event_routed_before_another_policy_was_published_runs_under_that_pol
     applied, release = _route_under_new_policy(
         corpus, request, lambda text: text + '\n[workspace."ws-test".ignore]\npatterns = ["drafts/**"]\n',
     )
-    _publish(corpus.base, corpus.root, applied,
+    _publish(corpus.base, applied,
              _receipt(corpus.root, applied.policy_hash, corpus.guide.read_bytes(), 'applied'))
     _apply_current_revision(corpus)
     judged = _stub_admission(corpus, monkeypatch, 'applied')
@@ -445,14 +445,14 @@ def test_only_a_published_receipt_for_the_current_policy_replaces_the_carried_on
     # A workspace without a discovery receipt has nothing to reread.
     assert workspace_resolution.with_published_discovery(declared_only) is declared_only
     # A publication under another policy, or without a receipt, makes the carried config obsolete.
-    _publish(index, tmp_path, no_declared_sources, _receipt(tmp_path, 'b' * 64, b'# Guide\n', 'other-policy'))
+    _publish(index, no_declared_sources, _receipt(tmp_path, 'b' * 64, b'# Guide\n', 'other-policy'))
     with pytest.raises(workspace_resolution.WorkspaceConfigObsolete):
         workspace_resolution.with_published_discovery(carried)
     _publish_declared_only(index)
     with pytest.raises(workspace_resolution.WorkspaceConfigObsolete):
         workspace_resolution.with_published_discovery(carried)
     # The receipt published under the current policy replaces the carried one.
-    _publish(index, tmp_path, no_declared_sources, _receipt(tmp_path, 'a' * 64, b'# Guide\n', 'published'))
+    _publish(index, no_declared_sources, _receipt(tmp_path, 'a' * 64, b'# Guide\n', 'published'))
     refreshed = workspace_resolution.with_published_discovery(carried)
     assert _receipt_tags(refreshed.admission_report) == ['receipt-published.md']
     assert [source.origin for source in refreshed.sources] == ['discovered']
@@ -483,7 +483,7 @@ def test_published_state_that_cannot_be_trusted_is_never_mistaken_for_none(tmp_p
         workspace_id='ws-test', repo_root=tmp_path, index_path=index, admission_report=receipt,
         policy_hash='a' * 64, discovery_inventory=receipt.discovery_inventory,
     )
-    _publish(index, tmp_path, SimpleNamespace(sources=()), receipt)
+    _publish(index, SimpleNamespace(sources=()), receipt)
     key = workspace_resolution.ws_source_manifest_key('ws-test')
     with closing(connections.open_db(index)) as conn:
         envelope = json.loads(metadata.get_meta(conn, key))
@@ -564,7 +564,7 @@ def test_an_edit_judged_by_a_receipt_from_another_policy_waits_for_its_workspace
     assert watchers.snapshot()['corpus']['readmission_pending'] == ['ws-test']
     assert classified == [] and judged == []
     # The background rebuild publishes a receipt decided under the current policy.
-    _publish(corpus.base, corpus.root, corpus.policy, _receipt(
+    _publish(corpus.base, corpus.policy, _receipt(
         corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'rebuilt',
     ))
     watchers.workspaces_republished(('ws-test',))
@@ -611,7 +611,7 @@ def test_a_receipt_still_drifted_after_admission_pauses_the_workspace_instead_of
     dispatched = _Dispatcher()
     watchers.reconcile_corpus(on_available=dispatched)
     assert dispatched == ['ws-test']
-    _publish(corpus.base, corpus.root, corpus.policy, _receipt(
+    _publish(corpus.base, corpus.policy, _receipt(
         corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'rebuilt', identities=published,
     ))
     watchers.workspaces_republished(('ws-test',))
@@ -637,7 +637,7 @@ def test_a_receipt_still_drifted_after_admission_pauses_the_workspace_instead_of
         # The replayed edit applies under the current receipt, which settles the workspace.
         wait_for(lambda: corpus.harness.receipts('modified'))
         # Settled, a later receipt from another policy asks for admission again.
-        _publish(corpus.base, corpus.root, corpus.policy, _receipt(
+        _publish(corpus.base, corpus.policy, _receipt(
             corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'later', identities=_BEFORE_UPDATE,
         ))
         assert watchers.readmission_needed(config, drift) is None
@@ -736,7 +736,7 @@ def test_a_failing_admission_pauses_only_its_workspace_and_a_held_lease_is_backp
         attempts.append(case)
         if case == 'refreshed-meanwhile' and len(attempts) == 3:
             # A refresh in another process publishes a current receipt during the last attempt.
-            _publish(corpus.base, corpus.root, corpus.policy, _receipt(
+            _publish(corpus.base, corpus.policy, _receipt(
                 corpus.root, corpus.policy.policy_hash, corpus.guide.read_bytes(), 'refreshed',
             ))
         raise (GenerationLeaseHeldError if case == 'lease-held' else OSError)('the index is busy')

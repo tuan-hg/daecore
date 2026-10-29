@@ -98,7 +98,6 @@ def _stamp_discovered_sources(data: dict, subtype: str) -> dict:
 
 
 def sources_from_admission_report(
-    root: Path,
     report,
     *,
     subtype: str = "convention",
@@ -274,7 +273,7 @@ def autodetect_workspace_config(
         )
         base = dataclasses.replace(
             installation,
-            sources=sources_from_admission_report(root, report),
+            sources=sources_from_admission_report(report),
         )
         resolved = dataclasses.replace(
             base,
@@ -825,7 +824,6 @@ def _merge_discovery_lane(
         if not remainder_admitted:
             return cfg
         discovered_sources = sources_from_admission_report(
-            cfg.repo_root,
             effective_report,
             subtype='cascade',
             reserved_names=tuple(source.name for source in cfg.sources),

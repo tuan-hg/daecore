@@ -484,11 +484,6 @@ class MemberValidator:
 
         return Exclusions(self.exclusion_families, self.exclusion_proofs.values(), self.cancellations.values())
 
-    @property
-    def has_exclusion_authority(self):
-        """Zero-removal cancellations still carry an irreversible decision."""
-        return bool(self.exclusion_proofs or self.cancellations)
-
     def _observe_record(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
         from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE

@@ -15,7 +15,6 @@ from daecore.memory.consent import (
     CONSENT_SCHEMA_VERSION,
     NativeConsentError,
     consent_state,
-    has_consent,
 )
 from daecore.memory.native_import import (
     SkippedItem,
@@ -514,7 +513,7 @@ def test_consent_is_codex_user_wide_and_unregistered_claude_per_project(
     state = consent_state()
     assert 'imported:codex' in state
     assert 'imported:claude-code:-tmp-project' in state
-    assert all(has_consent(source, state) for source in sources)
+    assert all(state[source.consent_key]['enabled'] is True for source in sources)
     payload = json.loads((fake_home / '.daecore' / 'external_imports.json').read_text(
         encoding='utf-8',
     ))
@@ -670,7 +669,7 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
         MemoryActionRefusal,
         prepare_memory_action,
     )
-    from daecore.memory.consent import filter_consent_eligible_records
+    from daecore.memory.consent import imported_record_is_eligible
     from daecore.memory.correction import CorrectionError, annotate_record
     from daecore.memory.evidence_inspection import (
         StaleEvidenceReference,
@@ -702,12 +701,11 @@ def test_revoked_source_is_hidden_from_every_content_read_before_cleanup(
             memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
         )]
         context = prepare_memory_context(
-            'revoked native evidence',
             hits=prefetched,
         )
         assert context['items'] == []
         assert context['filtered_reasons'] == {'source_consent_revoked': 1}
-        assert filter_consent_eligible_records([record]) == []
+        assert imported_record_is_eligible(record) is False
         prepared = prepare_memory_action(
             MemoryActionIntent.ANNOTATE,
             store=store,

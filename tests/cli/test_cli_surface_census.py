@@ -30,7 +30,6 @@ from daecore.cli.parser.visibility import (
     _GROUP_VISIBILITY,
     _RECOVERY_DISCLOSURE,
     CommandSurfaceError,
-    DiscoveryKind,
     VisibilityClass,
     classification_for,
 )
@@ -94,13 +93,6 @@ def test_every_hidden_route_declares_how_its_spelling_is_discovered(routes):
         f'{sorted(set(_RECOVERY_DISCLOSURE) - set(hidden))}'
     )
     for spelling, disclosure in _RECOVERY_DISCLOSURE.items():
-        if disclosure.kind is DiscoveryKind.DEVELOPER_HELP:
-            route = hidden[spelling]
-            assert VisibilityClass.INTERNAL not in (*route.ancestry, route.visibility), (
-                f'{spelling} is internal, so developer help never lists it'
-            )
-            assert disclosure.owner is None and disclosure.evidence is None
-            continue
         owner = _SRC / disclosure.owner
         assert owner.is_file(), f'{spelling}: no such owner {disclosure.owner}'
         assert disclosure.evidence in owner.read_text(encoding='utf-8'), (

@@ -174,7 +174,6 @@ class TestRefreshSurfaces:
 
         rc = refresh._cmd_refresh_offline(
             SimpleNamespace(),
-            SimpleNamespace(),
             _routable_decision(),
         )
 
@@ -205,7 +204,6 @@ class TestRefreshSurfaces:
 
         rc = refresh._cmd_refresh_offline(
             SimpleNamespace(),
-            SimpleNamespace(),
             _floor_decision(),
         )
 
@@ -225,7 +223,6 @@ class TestRefreshSurfaces:
         monkeypatch.setattr(operations_runtime, 'domain_operation_scope', _break)
 
         rc = refresh._cmd_refresh_offline(
-            SimpleNamespace(),
             SimpleNamespace(),
             _routable_decision(),
         )

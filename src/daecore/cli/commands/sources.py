@@ -100,7 +100,7 @@ def _source_rows(row, dot, *, verbose):
     return rows
 
 
-def _render_unconnected(found, dot, *, verbose, listed) -> None:
+def _render_unconnected(found, *, verbose, listed) -> None:
     """Memory folders agent apps keep that Daecore does not read: one line, or each with its command."""
     if verbose:
         rows = []
@@ -168,7 +168,7 @@ def render_sources(payload, *, verbose=False):
         term.step('warn' if incomplete else 'info',
                   'Source list unavailable' if incomplete else 'None connected', stream=sys.stdout)
     if found:
-        _render_unconnected(found, dot, verbose=verbose, listed=bool(connected))
+        _render_unconnected(found, verbose=verbose, listed=bool(connected))
     for row in corpus:
         _render_decisions(row, dot, verbose=verbose)
     for name, section in payload['sections'].items():

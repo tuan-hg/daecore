@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import shlex
 import sys
 from types import SimpleNamespace
 
@@ -170,7 +171,8 @@ def test_posix_activation_quotes_the_path_and_preserves_unowned_exports(tmp_path
     body = profile.read_text(encoding='utf-8')
     assert 'export DAECORE_HOME=/user-owned/value' in body
     assert 'export KEEP=this' in body
-    assert activation._owned_block_value(body, profile=profile) == intended
+    exports = [shlex.split(line) for line in body.splitlines() if line.startswith('export ')]
+    assert ['export', f'DAECORE_HOME={intended}'] in exports
 
 
 def test_posix_activation_restores_exact_preimages_after_a_partial_write(

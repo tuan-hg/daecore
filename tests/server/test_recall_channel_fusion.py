@@ -475,7 +475,7 @@ def test_recall_hands_scored_hits_to_the_store_side_stages(fused_recall, monkeyp
     fused_recall()
     seen = {}
 
-    def _capture(_query, **kwargs):
+    def _capture(**kwargs):
         seen.update(kwargs)
         return {'items': [], 'filtered_total': 0, 'filtered_reasons': {}}
 

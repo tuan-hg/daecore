@@ -555,22 +555,9 @@ class MemoryStore:
                 _pending_winner_for=_pending_winner_for,
             )
 
-    def delivered_queries_for(
-        self,
-        record_id: str,
-        *,
-        limit: int = 50,
-    ) -> list[dict[str, Any]]:
-        """Retained delivered-query occurrences naming ``record_id``."""
-        return self.backend.query_occurrences_for_record(record_id, limit=limit)
-
     def has_records(self) -> bool:
         """Whether any memory identity exists, without decoding record bodies."""
         return self.backend.has_records()
-
-    def delivered_query_count_for(self, record_id: str) -> int:
-        """Exact retained delivered-query count naming ``record_id``."""
-        return self.backend.query_occurrence_count_for_record(record_id)
 
     def delivered_query(self, occurrence_id: str) -> dict[str, Any] | None:
         """One retained delivered-query occurrence with its result links."""

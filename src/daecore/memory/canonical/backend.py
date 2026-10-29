@@ -36,7 +36,7 @@ import json
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
@@ -107,15 +107,6 @@ _OBSERVED_RECORDS_SQL = (
     '(SELECT value FROM daecore_meta WHERE key=?) AS publication_epoch '
     'FROM records WHERE id NOT IN (SELECT record_id FROM record_holds)'
 )
-
-
-@dataclass(frozen=True)
-class RecordPopulationPreview:
-    """Read-only validation census used by classifier recovery preview."""
-
-    records: tuple[MemoryRecord, ...]
-    held_count: int
-    records_requiring_hold: int
 
 
 def _requires_store_effect(effect: Effect):
@@ -863,33 +854,6 @@ class SqlcipherBackend:
                 )
             records.append(record)
         return records
-
-    def preview_record_population(self) -> RecordPopulationPreview:
-        """Decode readable rows without creating holds or mutating the store."""
-        from daecore.memory.canonical.record_holds import decode_record
-
-        conn = self._connection()
-        held_ids = {
-            str(row['record_id'])
-            for row in conn.execute('SELECT record_id FROM record_holds').fetchall()
-        }
-        records: list[MemoryRecord] = []
-        requiring_hold = 0
-        for row in conn.execute(
-            'SELECT id, payload FROM records ORDER BY id'
-        ).fetchall():
-            if str(row['id']) in held_ids:
-                continue
-            record, failure = decode_record(str(row['id']), row['payload'])
-            if failure is not None:
-                requiring_hold += 1
-            elif record is not None:
-                records.append(record)
-        return RecordPopulationPreview(
-            records=tuple(records),
-            held_count=len(held_ids),
-            records_requiring_hold=requiring_hold,
-        )
 
     def iter_record_batches(self, *, batch_size: int = 256):
         """Read bounded keyset pages without pinning a cursor during inference."""

@@ -224,7 +224,6 @@ def test_memory_items_carry_the_input_their_label_belongs_to(tmp_path) -> None:
         record = store.remember("Always validate trap handling before deployment.", now=now).record
 
         context = prepare_memory_context(
-            "trap handling",
             hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
                 memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
             )],

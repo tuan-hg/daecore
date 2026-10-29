@@ -118,7 +118,6 @@
  ],
  "daecore.home_activation": [
   "_apply_posix_activation",
-  "_owned_block_value",
   "_rewrite_posix_block"
  ],
  "daecore.ignore_policy": [

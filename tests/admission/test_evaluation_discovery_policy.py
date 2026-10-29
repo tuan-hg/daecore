@@ -60,7 +60,7 @@ def test_discovered_source_glob_cannot_admit_an_unreviewed_sibling(tmp_path, mon
                              rejected=(), unsure=())
     config = Config(repo_root=tmp_path, config_path=tmp_path / 'config.toml', index_path=tmp_path / 'index.db',
                     embedder_model='test', reranker_model='test',
-                    sources=sources_from_admission_report(tmp_path, report), admission_report=report)
+                    sources=sources_from_admission_report(report), admission_report=report)
     _write(tmp_path / 'docs/unreviewed.md', '# Unreviewed\n\nArrived after admission.')
     assert collect_source_files(config) == [approved]
     assert [path for _source, paths in plan_workspace_source_files(config) for path in paths] == [approved]

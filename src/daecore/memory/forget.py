@@ -523,24 +523,6 @@ def reconcile_erasure_publication(
             store.close()
 
 
-def maybe_sweep_due(
-    config,
-    *,
-    now: datetime | None = None,
-    store_factory: Callable[[], MemoryStore] | None = None,
-) -> list[ForgetExecutionResult]:
-    """Synchronously converge due requests before a content operation.
-
-    A deadline or executing request is never skipped because an earlier tool
-    call refreshed a process-local timer.
-    """
-
-    if not forget_watermark(config, now=now):
-        return []
-    store = store_factory() if store_factory is not None else None
-    return execute_due_forgets(config, now=now, store=store)
-
-
 def ensure_erasure_ready(
     config,
     *,
@@ -575,7 +557,6 @@ __all__ = [
     'find_request',
     'forget_watermark',
     'list_requests',
-    'maybe_sweep_due',
     'reconcile_erasure_publication',
     'schedule_forget',
     'undo_forget',

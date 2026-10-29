@@ -314,7 +314,7 @@ def manual_build_priority_requested_by_other() -> bool:
     owner = _read_build_priority_owner()
     if owner is None or owner == os.getpid():
         return False
-    from daecore.held_lock import pid_is_alive
+    from daecore.relay_support.identity import pid_is_alive
 
     return pid_is_alive(owner)
 

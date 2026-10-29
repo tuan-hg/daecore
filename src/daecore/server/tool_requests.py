@@ -18,7 +18,7 @@ from mcp.shared.exceptions import MCPError
 from pydantic import ValidationError
 
 from daecore import read_posture
-from daecore.agent_use.features import AgentFeatures, bind_features, current_features
+from daecore.agent_use.features import AgentFeatures, bind_features
 from daecore.operations.frozen_read import FrozenReadRefused
 from daecore.relay_support import protocol
 from daecore.server import content_access, tool_audit, tool_runtime
@@ -34,15 +34,6 @@ class ToolArguments:
     names: Mapping[str, frozenset[str]] = field(default_factory=dict)
     validation: Mapping[str, Callable[[dict[str, Any]], Any]] = field(default_factory=dict)
     content_readiness: frozenset[str] = frozenset()
-
-
-def request_agent_features() -> AgentFeatures | None:
-    """The serving contract within this request, including its worker context.
-
-    Non-MCP callers have no application capability and receive None. Reply
-    builders can capture this value rather than consulting installation state.
-    """
-    return current_features()
 
 
 def _refuse_unknown_arguments(contract: ToolArguments, tool_name: str, arguments: Mapping,
@@ -278,4 +269,4 @@ def harden_registered_tool_arguments(fastmcp: Any) -> ToolArguments:
     return contract
 
 
-__all__ = ['ToolArguments', 'ToolRequestMiddleware', 'harden_registered_tool_arguments', 'request_agent_features']
+__all__ = ['ToolArguments', 'ToolRequestMiddleware', 'harden_registered_tool_arguments']

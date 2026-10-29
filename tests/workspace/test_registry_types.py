@@ -8,7 +8,6 @@ from daecore.workspace.registry import (
     RegistryRenameRequiredError,
     load_registry,
     load_registry_cached,
-    registry_exists,
     registry_path,
 )
 
@@ -80,7 +79,7 @@ def test_retired_registry_name_refuses_without_reading_either_file(tmp_path, mon
 
         reads.setattr(builtins, 'open', refuse_open)
         reads.setattr(io, 'open', refuse_open)
-        for read in (load_registry, load_registry_cached, registry_exists, registry_path):
+        for read in (load_registry, load_registry_cached, registry_path):
             with pytest.raises(RegistryRenameRequiredError) as caught:
                 read()
             assert str(caught.value) == message
@@ -94,11 +93,11 @@ def test_new_registry_name_and_no_registry_have_distinct_membership(tmp_path, mo
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
     assert registry_path() == tmp_path / 'workspaces.toml'
     assert load_registry().workspaces == load_registry_cached().workspaces == ()
-    assert not registry_exists()
+    assert not registry_path().exists()
 
     (tmp_path / 'workspaces.toml').write_bytes(_ENTRY.encode())
 
-    assert registry_exists()
+    assert registry_path().exists()
     assert load_registry().get('ws').root_path == '/x'
     assert load_registry_cached() == load_registry()
 

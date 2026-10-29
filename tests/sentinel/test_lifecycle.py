@@ -2,8 +2,8 @@
 
 Named defect classes: scope idempotency (a second disable/enable must be
 a no-op, not a duplicate write or an error) and cross-scope composition
-(``is_disabled_any`` must go quiet when EITHER user or project scope is
-disabled). These exercise the real filesystem under an isolated
+(``sentinel_state_any`` must report disabled when EITHER user or project
+scope is disabled). These exercise the real filesystem under an isolated
 ``DAECORE_HOME`` (see conftest) rather than mocking ``Path`` — the bugs
 this guards against live in the path-resolution + exists() interplay.
 """
@@ -106,30 +106,27 @@ class DisableEnableTests(_SentinelTestBase):
 
 
 class ScopeCompositionTests(_SentinelTestBase):
-    """is_disabled_any composes user OR project scope."""
-
-    def test_any_false_when_neither_disabled(self) -> None:
-        self.assertFalse(lifecycle.is_disabled_any(project_root=self._project_root))
+    """sentinel_state_any composes user OR project scope."""
 
     def test_any_true_when_only_user_disabled(self) -> None:
         lifecycle.disable(scope='user')
-        self.assertTrue(lifecycle.is_disabled_any(project_root=self._project_root))
+        self.assertEqual(lifecycle.sentinel_state_any(project_root=self._project_root), 'disabled')
 
     def test_any_true_when_only_project_disabled(self) -> None:
         lifecycle.disable(scope='project', project_root=self._project_root)
-        self.assertTrue(lifecycle.is_disabled_any(project_root=self._project_root))
+        self.assertEqual(lifecycle.sentinel_state_any(project_root=self._project_root), 'disabled')
 
     def test_any_ignores_project_when_no_root_given(self) -> None:
-        # Project sentinel exists, but is_disabled_any without a root only
-        # consults user scope — so it stays False.
+        # Project sentinel exists, but sentinel_state_any without a root only
+        # consults user scope, so it stays enabled.
         lifecycle.disable(scope='project', project_root=self._project_root)
-        self.assertFalse(lifecycle.is_disabled_any())
+        self.assertEqual(lifecycle.sentinel_state_any(), 'enabled')
 
     def test_disable_all_creates_both_scopes(self) -> None:
         results = lifecycle.disable(scope='all', project_root=self._project_root)
         statuses = {r.scope: r.status for r in results}
         self.assertEqual(statuses, {'user': 'created', 'project': 'created'})
-        self.assertTrue(lifecycle.is_disabled_any(project_root=self._project_root))
+        self.assertEqual(lifecycle.sentinel_state_any(project_root=self._project_root), 'disabled')
 
     def test_disable_all_without_root_raises(self) -> None:
         # scope='all' needs a project_root to locate the project leg; absent

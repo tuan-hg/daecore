@@ -863,14 +863,11 @@ class CanonicalCheckpointEngine:
                         logging.getLogger(__name__).warning('checkpoint cleanup pending: %s', outcome.reason)
                 return result
 
-    def plan_explicit_restore(
-        self, config: Any, checkpoint: Path | str,
-    ):
+    def plan_explicit_restore(self, checkpoint: Path | str):
         """Build the immutable replacement plan shown before approval."""
         from .restore import plan_restore
 
         return plan_restore(
-            config,
             checkpoint,
             home=self.home,
             master_key=self.master_key,

@@ -264,7 +264,6 @@ def delta_update_for_file(
                 canonical_chunks,
                 geometry=geometry,
                 workspace_id=workspace_id,
-                source_path_str=source_path_str,
                 parse_outcome=parse_outcome,
             )
 
@@ -521,7 +520,6 @@ def _project_file(
     *,
     geometry,
     workspace_id,
-    source_path_str: str,
     parse_outcome,
 ):
     """Prepare canonical inputs and dates, then project and cut passages."""
@@ -882,7 +880,6 @@ def delta_update_discovered_file(
     updated = dataclasses.replace(
         updated,
         sources=declared_sources + workspace_resolution.sources_from_admission_report(
-            Path(updated.repo_root),
             updated.admission_report,
             subtype=subtype,
             reserved_names=tuple(source.name for source in declared_sources),

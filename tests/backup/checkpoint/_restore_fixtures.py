@@ -75,7 +75,7 @@ def _share_home_identity(source_home, destination_home) -> None:
 
 
 def _restore(engine, config, checkpoint):
-    plan = engine.plan_explicit_restore(config, checkpoint)
+    plan = engine.plan_explicit_restore(checkpoint)
     return engine.restore_explicit(config, plan)
 
 

@@ -60,20 +60,11 @@ class _SnapshotStore:
     def observe(self, record_id):
         return self.backend.observe_record(record_id)
 
-    def predecessors_of(self, record_id):
-        return self.backend.predecessors_of(record_id)
-
     def subject_events_for_record(self, record_id):
         return self.backend.subject_events_for_record(record_id)
 
     def pending_projection_observations(self, **options):
         return self.backend.pending_projection_observations(**options)
-
-    def delivered_queries_for(self, record_id, **options):
-        return self.backend.query_occurrences_for_record(record_id, **options)
-
-    def delivered_query_count_for(self, record_id):
-        return self.backend.query_occurrence_count_for_record(record_id)
 
 
 def _policy(registry, consent):

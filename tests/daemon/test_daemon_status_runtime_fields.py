@@ -5,7 +5,7 @@ from tests.daemon.test_daemon_status_snapshot import _pidfile, _serve_health
 
 def test_runtime_fields_come_from_the_single_health_response(tmp_path, monkeypatch) -> None:
     _pidfile(tmp_path, pid=9)
-    monkeypatch.setattr("daecore.held_lock.pid_is_alive", lambda _pid: True)
+    monkeypatch.setattr("daecore.relay_support.identity.pid_is_alive", lambda _pid: True)
     calls = _serve_health(monkeypatch, {
             "pid": 9,
             "version": "test",

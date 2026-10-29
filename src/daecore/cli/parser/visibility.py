@@ -107,9 +107,6 @@ class DiscoveryKind(str, Enum):
     CALLER = 'caller'
     """A production caller invokes the route; no human types it."""
 
-    DEVELOPER_HELP = 'developer_help'
-    """Listed once developer help exposes its nearest hidden parent."""
-
 
 @dataclass(frozen=True, slots=True)
 class RecoveryDisclosure:
@@ -122,8 +119,8 @@ class RecoveryDisclosure:
 
     kind: DiscoveryKind
     why: str
-    owner: str | None = None
-    evidence: str | None = None
+    owner: str
+    evidence: str
 
 
 _RECOVERY_DISCLOSURE: Mapping[str, RecoveryDisclosure] = {

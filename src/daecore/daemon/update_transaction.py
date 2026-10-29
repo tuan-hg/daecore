@@ -1007,7 +1007,7 @@ def _prepare_execution(request, directory, state, status):
     return config, configuration_sha256
 
 
-def _recover_interrupted(config, request, directory, state) -> bool:
+def _recover_interrupted(config, directory, state) -> bool:
     """Resume the existing fence, returning whether an aborted entry needs a fresh attempt."""
     from daecore import term
     from daecore.daemon.recovery import recover_offline_maintenance
@@ -1257,7 +1257,7 @@ def _execute(request, directory, *, restart_service: bool = True):
         return
     config, configuration_sha256 = prepared
     if status.active:
-        if _recover_interrupted(config, request, directory, state):
+        if _recover_interrupted(config, directory, state):
             return _execute(request, directory, restart_service=restart_service)
     elif not state.get("decided"):
         if not _run_fenced_update(config, request, directory, state, configuration_sha256, timings):

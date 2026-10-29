@@ -71,5 +71,4 @@ def test_the_gate_answers_without_opening_the_store(tmp_path, monkeypatch):
         'daecore.memory.store.MemoryStore', lambda config: opened.append(config),
     )
     assert forget.forget_watermark(object()) is False
-    assert forget.maybe_sweep_due(object()) == []
     assert opened == [], 'the gate opened the store to report no work'

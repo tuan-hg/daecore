@@ -736,10 +736,6 @@ def record_pending(
     return _mutate(home, _stage)
 
 
-def clear_pending(home: Path | None = None) -> ProfileRecord:
-    return _mutate(home, lambda record: _replaced(record, pending=None))
-
-
 def record_suspect(
     role: ModelRole | str,
     reason: str,
@@ -800,7 +796,6 @@ __all__ = [
     "active_profile",
     "build_activation_record",
     "record_from_payload",
-    "clear_pending",
     "clear_suspect",
     "distribution_for_mode",
     "invalidate_cache",

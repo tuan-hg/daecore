@@ -159,7 +159,6 @@ def _memory_context(
             return record.id.startswith(request.memory_prefixes) and (dates is None or dates.contains(position))
 
         context = prepare_memory_context(
-            request.query or '',
             hits=None if index_degradation else memory_hits,
             now=operation_now,
             pending_hit=pending_context_hit(store, request.query or '', limit=PENDING_SCAN,

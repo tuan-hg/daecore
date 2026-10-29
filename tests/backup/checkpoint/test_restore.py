@@ -244,7 +244,7 @@ def test_an_empty_checkpoint_declares_that_it_would_leave_nothing(tmp_path) -> N
         _seed_project(destination_home, "destination-record", "about to go")
 
     engine = CanonicalCheckpointEngine(destination_home, MASTER_KEY)
-    restore_plan = engine.plan_explicit_restore(_config(destination_home), checkpoint)
+    restore_plan = engine.plan_explicit_restore(checkpoint)
     plan = _restore_plan_lines(restore_plan)
 
     contents = [line for line in plan if line.startswith("contains:")]
@@ -269,7 +269,7 @@ def test_restore_refuses_if_the_approved_checkpoint_is_replaced(
         _seed_project(home, 'second', 'replacement checkpoint')
         engine.create_explicit(replacement)
     config = _config(home)
-    plan = engine.plan_explicit_restore(config, approved)
+    plan = engine.plan_explicit_restore(approved)
     shutil.rmtree(approved)
     shutil.copytree(replacement, approved)
 
@@ -290,7 +290,7 @@ def test_restore_refuses_if_the_live_preimage_changes_after_approval(
         engine = CanonicalCheckpointEngine(home, MASTER_KEY)
         engine.create_explicit(checkpoint)
     config = _config(home)
-    plan = engine.plan_explicit_restore(config, checkpoint)
+    plan = engine.plan_explicit_restore(checkpoint)
     with _canonical_mutation():
         _seed_project(home, 'second', 'arrived after approval')
 
@@ -386,7 +386,7 @@ def test_restore_replaces_a_damaged_store_and_keeps_its_exact_bytes(tmp_path, mo
     damaged_bytes = live_store.read_bytes()
     _project_with(monkeypatch, tmp_path)
 
-    plan = engine.plan_explicit_restore(_config(home), checkpoint)
+    plan = engine.plan_explicit_restore(checkpoint)
     assert [store.path for store in plan.damaged_live_stores] == ['projects/default/store.enc']
     result = engine.restore_explicit(_config(home), plan)
 
@@ -398,7 +398,7 @@ def test_restore_replaces_a_damaged_store_and_keeps_its_exact_bytes(tmp_path, mo
 def test_a_damaged_store_written_after_approval_is_kept_aside_as_replaced(tmp_path, monkeypatch):
     """Damage can still let Daecore write until restore stops it; those bytes are kept, not refused."""
     home, checkpoint, engine, live_store = _damaged_home(tmp_path, 'unreadable')
-    plan = engine.plan_explicit_restore(_config(home), checkpoint)
+    plan = engine.plan_explicit_restore(checkpoint)
     live_store.write_bytes(b'damaged differently after approval')
     _project_with(monkeypatch, tmp_path)
 
@@ -422,7 +422,7 @@ def test_restore_refuses_if_a_damaged_store_recovers_after_approval(tmp_path):
     live_store = home / 'projects' / 'default' / 'store.enc'
     healthy = live_store.read_bytes()
     live_store.write_bytes(b'not an encrypted database')
-    plan = engine.plan_explicit_restore(_config(home), checkpoint)
+    plan = engine.plan_explicit_restore(checkpoint)
     assert [store.path for store in plan.damaged_live_stores] == ['projects/default/store.enc']
     live_store.write_bytes(healthy)
 
@@ -436,7 +436,7 @@ def test_restore_refuses_if_a_damaged_store_stops_disclosing_its_erasure_floor(t
     from daecore.backup.checkpoint.contracts import CheckpointError
 
     home, checkpoint, engine, live_store = _damaged_home(tmp_path, 'schema')
-    plan = engine.plan_explicit_restore(_config(home), checkpoint)
+    plan = engine.plan_explicit_restore(checkpoint)
     assert [store.erasure_floor_unknown for store in plan.damaged_live_stores] == [False]
     live_store.write_bytes(b'not an encrypted database')
 
@@ -538,7 +538,7 @@ def test_contention_or_exhausted_memory_refuses_the_plan_rather_than_reading_as_
     if read == 'floor':
         monkeypatch.setattr(restore, 'open_encrypted_db', _unreadable)
     with pytest.raises(CheckpointError, match=f'could not be verified: .*{message}'):
-        engine.plan_explicit_restore(_config(home), checkpoint)
+        engine.plan_explicit_restore(checkpoint)
 
 
 def test_a_damaged_store_does_not_relax_the_installation_identity_check(tmp_path):
@@ -552,7 +552,7 @@ def test_a_damaged_store_does_not_relax_the_installation_identity_check(tmp_path
     home, _own_checkpoint, engine, _live_store = _damaged_home(tmp_path, 'unreadable')
 
     with pytest.raises(CheckpointError, match='different installation identity'):
-        engine.plan_explicit_restore(_config(home), checkpoint)
+        engine.plan_explicit_restore(checkpoint)
 
 
 def test_restore_preview_refuses_damaged_custody_on_a_partial_home(tmp_path, monkeypatch, capsys):
@@ -626,7 +626,7 @@ def test_empty_home_recovers_key_custody_from_the_checkpoint_identity(
     monkeypatch.setenv('DAECORE_HOME', str(destination))
     _project_with(monkeypatch, tmp_path)
     engine = CanonicalCheckpointEngine(destination, None)
-    plan = engine.plan_explicit_restore(config, checkpoint)
+    plan = engine.plan_explicit_restore(checkpoint)
     result = engine.restore_explicit(config, plan)
 
     assert result.record_count == 1
@@ -935,7 +935,7 @@ def test_restore_refuses_authority_older_than_the_live_store_floor(tmp_path, led
                 pass
         _damage_live_store(home / 'projects' / 'default' / 'store.enc', damage)
     with pytest.raises(CheckpointError, match='erasure'):
-        plan_restore(_config(home), checkpoint, home=home, master_key=MASTER_KEY)
+        plan_restore(checkpoint, home=home, master_key=MASTER_KEY)
     if damage is None:
         assert seeded_reference('historical memory') in _read_project(home)
 

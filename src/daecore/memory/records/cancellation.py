@@ -285,10 +285,6 @@ class Cancellation:
             raise ValueError('only a new local undo can seal its dependency proof')
         return replace(self, audits=(replace(self.audits[0], dependencies=tuple(sorted(dependencies))),))
 
-    def audit_facts(self):
-        """Public audit facts omit private retry recognition and dependency bindings."""
-        return [{'identity': audit.identity, 'at': audit.at, 'actor': list(audit.actor)} for audit in self.audits]
-
     @property
     def reference_map(self):
         return {item.commitment: item for item in self.references}

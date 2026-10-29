@@ -61,7 +61,7 @@ def test_note_replay_checks_citation_bindings_and_returned_notes_are_independent
     from daecore.retrieval.context_composer import prepare_memory_context
     from tests._helpers.read_facts import observed_facts
 
-    context = prepare_memory_context('Supported', hits=[
+    context = prepare_memory_context(hits=[
         MemorySearchHit(record, .9, [], store.observe(record.id).memory_revision,
                         read_facts=observed_facts(store, record.id))], now=NOW)
     preview = context['items'][0]['annotations_summary'][0]

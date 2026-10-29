@@ -266,7 +266,6 @@ def _checkpoint_master(
 
 
 def plan_restore(
-    config: Any,
     checkpoint: Path | str,
     *,
     home: Path | str,

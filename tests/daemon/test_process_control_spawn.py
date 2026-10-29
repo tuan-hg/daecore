@@ -67,10 +67,10 @@ class DaemonInterpreterTests:
         _point_at(home, target)
 
         expected = Path(sys._base_executable).resolve() if os.name == 'nt' else interp
-        assert Path(control.daemon_python_executable()) == expected
+        assert Path(control.daemon_interpreter().python) == expected
 
     def test_falls_back_to_this_interpreter_without_a_pointer(self, home):
-        assert Path(control.daemon_python_executable()).is_file()
+        assert Path(control.daemon_interpreter().python).is_file()
 
     @pytest.mark.skipif(os.name != 'nt', reason='Windows GUI redirector failures')
     def test_unavailable_venv_base_uses_only_the_console_redirector(self, home, tmp_path, monkeypatch):
@@ -92,7 +92,7 @@ class DaemonInterpreterTests:
             target, _ = _managed_target(home, with_daecore=False)
         _point_at(home, target)
         with pytest.raises(identity.DaemonRuntimeError, match="No intact managed runtime"):
-            control.daemon_python_executable()
+            control.daemon_interpreter()
 
     def test_current_target_spawn_env_removes_the_importing_checkout(self, home, monkeypatch):
         """A managed daemon must not inherit the spawner's source package path."""

@@ -55,7 +55,6 @@ def test_usage_state_is_preserved_for_inspection_without_repeating_it_in_recall(
 
         monkeypatch.setattr(store, 'subject_events_for_records', unused_events_read)
         memory_context = prepare_memory_context(
-            'CUDA reranker CPU allowance',
             hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
                 memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
             ) for record in store.list_records(include_inactive=True)],

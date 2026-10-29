@@ -33,7 +33,7 @@ def _hits(store, records):
 def test_ranked_order_and_all_candidates_survive_presentation(store):
     records = [store.remember(f'ranking fact {i}', now=_NOW).record for i in range(7)]
     incoming = [(records[i], score) for i, score in ((6, .1), (2, .9), (0, .4), (1, .8), (5, .2), (3, .7), (4, .3))]
-    context = prepare_memory_context('ranking fact', hits=_hits(store, incoming), now=_NOW)
+    context = prepare_memory_context(hits=_hits(store, incoming), now=_NOW)
     assert [item['memory_id'] for item in context['items']] == [record.id for record, _ in incoming]
     assert [item['score'] for item in context['items']] == [score for _, score in incoming]
     assert [item['rank'] for item in context['items']] == list(range(1, 8))
@@ -52,7 +52,7 @@ def test_retired_input_has_an_explicit_drop_but_dormant_input_remains(store):
     )
     dormant = store.remember('dormant widget fact', now=_NOW - timedelta(days=40)).record
     context = prepare_memory_context(
-        'widget fact', hits=_hits(store, [(store.get(old.id), .9), (current, .5), (dormant, .3)]), now=_NOW,
+        hits=_hits(store, [(store.get(old.id), .9), (current, .5), (dormant, .3)]), now=_NOW,
     )
     assert [item['memory_id'] for item in context['items']] == [current.id, dormant.id]
     assert context['items'][1]['lifecycle']['attention'] == 'dormant'
@@ -72,7 +72,7 @@ def test_missing_or_empty_ranking_never_scans_the_store(store, monkeypatch, hits
 
     monkeypatch.setattr(store, 'list_records', refuse_scan)
     pending = pending_context_hit(store, 'anchor', limit=PENDING_SCAN, admits=lambda _record: True, seen=set())
-    context = prepare_memory_context('anchor', hits=hits, pending_hit=pending, now=_NOW)
+    context = prepare_memory_context(hits=hits, pending_hit=pending, now=_NOW)
     assert context['items'] == []
     assert [item['memory_id'] for item in context['pending']] == [newest.id]
     assert 'rank' not in context['pending'][0]
@@ -88,12 +88,12 @@ def test_pending_write_cannot_evict_or_duplicate_ranked_input(store, ranked_coun
         pending = store.remember(f'anchor acknowledged {i}', now=_NOW).record
     candidate = pending_context_hit(store, 'anchor', limit=PENDING_SCAN, admits=lambda _record: True,
                                     seen={record.id for record in records})
-    context = prepare_memory_context('anchor', hits=_hits(store, [(record, .8) for record in records]),
+    context = prepare_memory_context(hits=_hits(store, [(record, .8) for record in records]),
                                      pending_hit=candidate, now=_NOW)
     assert [item['memory_id'] for item in context['items']] == [record.id for record in records]
     assert [item['memory_id'] for item in context['pending']] == [pending.id]
     candidate = pending_context_hit(store, 'anchor', limit=PENDING_SCAN, admits=lambda _record: True, seen={pending.id})
-    context = prepare_memory_context('anchor', hits=_hits(store, [(pending, .8)]), pending_hit=candidate, now=_NOW)
+    context = prepare_memory_context(hits=_hits(store, [(pending, .8)]), pending_hit=candidate, now=_NOW)
     assert [item['memory_id'] for item in context['items']] == [pending.id]
     assert context['pending'] == []
 
@@ -101,7 +101,7 @@ def test_pending_write_cannot_evict_or_duplicate_ranked_input(store, ranked_coun
 def test_presentation_is_read_only_and_earns_no_credit(store):
     record = store.remember('a read must not renew memory', now=_NOW).record
     before = store.read_identity_snapshot()
-    context = prepare_memory_context('read memory', hits=_hits(store, [(record, .8)]), now=_NOW)
+    context = prepare_memory_context(hits=_hits(store, [(record, .8)]), now=_NOW)
     assert [item['memory_id'] for item in context['items']] == [record.id]
     assert 'credited_deliveries' not in context['items'][0]['lifecycle']
     # The complete canonical identity, including events, proves no credit was
@@ -115,4 +115,4 @@ def test_presentation_is_read_only_and_earns_no_credit(store):
 ])
 def test_presentation_cannot_select_a_second_retrieval_route(store, retired):
     with pytest.raises(TypeError):
-        prepare_memory_context('query', hits=[], **retired)
+        prepare_memory_context(hits=[], **retired)

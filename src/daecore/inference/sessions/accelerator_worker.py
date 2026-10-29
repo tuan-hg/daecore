@@ -123,7 +123,7 @@ def _build_session_options(options: dict[str, Any], providers: list[str]):
     if threads is not None and (isinstance(threads, bool) or not isinstance(threads, int) or threads < 1):
         raise ValueError('Accelerator thread count must be a positive integer or null')
     session_options = resident_session_options(
-        log_severity_level=severity, intra_op_threads=threads, providers=providers,
+        log_severity_level=severity, intra_op_threads=threads,
     )
     if disable_cpu:
         session_options.add_session_config_entry(
@@ -685,7 +685,7 @@ def create_resident_session(
     from daecore.inference.sessions.locked_session import LockedSession
 
     options = resident_session_options(
-        log_severity_level=log_severity_level, intra_op_threads=intra_op_threads, providers=providers,
+        log_severity_level=log_severity_level, intra_op_threads=intra_op_threads,
     )
     if disable_cpu_fallback:
         options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")

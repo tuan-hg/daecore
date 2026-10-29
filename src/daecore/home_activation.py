@@ -217,10 +217,6 @@ def _owned_block_values(body: str, *, profile: Path) -> dict[str, str]:
     return values
 
 
-def _owned_block_value(body: str, *, profile: Path) -> str | None:
-    return _owned_block_values(body, profile=profile).get(ENV_VAR) or None
-
-
 def _read_posix_activation(profile_home: Path, variable: str = ENV_VAR) -> str | None:
     values: set[str] = set()
     for name in _POSIX_PROFILES:

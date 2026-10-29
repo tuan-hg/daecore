@@ -95,7 +95,6 @@ def test_prepare_memory_context_is_global_across_attributions(tmp_path):
         _record('zebra alpha-only fact', workspace_id='ws-a'),
     ])
     context = prepare_memory_context(
-        'zebra fact',
         hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
             memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
         ) for record in store.list_records(include_inactive=True)],
@@ -113,7 +112,6 @@ def test_workspace_filter_argument_is_retired(tmp_path):
     ])
     with pytest.raises(TypeError):
         prepare_memory_context(
-            'zebra fact',
             hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
                 memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
             ) for record in store.list_records(include_inactive=True)],
@@ -143,7 +141,6 @@ def test_recall_lists_the_workspaces_that_saved_a_memory_only_when_several_did(t
         _record('zebra alpha-only fact', workspace_id='ws-a', corroborations=['ws-a']),
     ])
     context = prepare_memory_context(
-        'zebra fact',
         hits=[MemorySearchHit(record=record, score=1., reasons=['hybrid=1'],
             memory_revision=store.observe(record.id).memory_revision, read_facts=observed_facts(store, record.id),
         ) for record in store.list_records(include_inactive=True)],

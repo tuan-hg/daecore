@@ -639,7 +639,6 @@ def _cmd_refresh(
     _residency = getattr(args, '_daecore_residency_decision', None)
     if _residency is not None and _residency.mode is ResidencyMode.OFFLINE_REQUIRED:
         return _cmd_refresh_offline(
-            args,
             config,
             _residency,
             cold=cold,
@@ -944,7 +943,6 @@ def _refuse_live_residency_escalation(exc) -> int:
 
 
 def _cmd_refresh_offline(
-    args,
     config,
     decision,
     *,

@@ -41,7 +41,7 @@ def _engine_stub(monkeypatch, config=None, *, render_plan=False, **members):
     monkeypatch.setattr(backup_commands, "load_config", lambda: resolved)
     members.setdefault(
         'plan_explicit_restore',
-        lambda _config, path: SimpleNamespace(path=Path(path), created_at='2026-10-14T14:00:00+00:00'),
+        lambda path: SimpleNamespace(path=Path(path), created_at='2026-10-14T14:00:00+00:00'),
     )
     monkeypatch.setattr(
         backup_commands,

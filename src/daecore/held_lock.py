@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any
 
 from daecore.private_files import control_descriptor, control_directory
-from daecore.relay_support.identity import pid_is_alive, read_lock_state
 
 
 def _platform_lock_ops() -> tuple[Callable[[int], None], Callable[[int], None]]:
@@ -37,8 +36,8 @@ def _platform_lock_ops() -> tuple[Callable[[int], None], Callable[[int], None]]:
         # Lock a sentinel byte far past the JSON body (written at offset 0), not
         # byte 0 itself: Windows byte-range locks are MANDATORY, so locking the
         # data region makes a reader's `read_text` of a held lock fail. A high
-        # sentinel keeps the state readable while the lock is held — which
-        # `lock_is_fresh` (and the update-lock interplay) depend on.
+        # sentinel keeps the state readable while the lock is held, which the
+        # update-lock readers depend on.
         lock_pos = 1 << 30
 
         def _lock(fd: int) -> None:
@@ -114,7 +113,7 @@ def acquire_held_lock(lock_path: Path, *, purpose: str | None = None) -> HeldFil
 
     The file is never unlinked: OS-held ownership is the exclusion, and the
     written ``{"pid", "state": "active"}`` body is what a reader keys on via
-    :func:`lock_is_fresh`.
+    ``daecore.relay_support.identity.read_lock_state``.
     """
     with control_directory(lock_path.parent, create=True):
         pass
@@ -153,18 +152,6 @@ def acquire_held_lock(lock_path: Path, *, purpose: str | None = None) -> HeldFil
         custody.close()
         raise
     return HeldFileLock(path=lock_path, _handle=handle, _unlock=_unlock, _custody=custody)
-
-
-def lock_is_fresh(path: Path) -> bool:
-    """Fresh iff the state is ``active`` AND its recorded pid is alive.
-
-    A crashed holder reads as stale regardless of file age (no TTL), so a
-    caller never waits on a dead process's lock.
-    """
-    state = read_lock_state(path)
-    if not state or state.get('state') != 'active':
-        return False
-    return pid_is_alive(state.get('pid'))
 
 
 def lock_is_held(path: Path) -> bool:

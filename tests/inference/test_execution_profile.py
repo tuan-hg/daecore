@@ -244,10 +244,22 @@ class TestPersistedState:
         snapshot = profile.status_snapshot(tmp_path, include_live=False)
         assert snapshot['pending']['served_generation'] == 7
         assert snapshot['suspect']['reranking']['reason'] == 'device removed'
-        profile.clear_pending(tmp_path)
         profile.clear_suspect(home=tmp_path)
         snapshot = profile.status_snapshot(tmp_path, include_live=False)
-        assert snapshot['pending'] is None and snapshot['suspect'] is None
+        assert snapshot['suspect'] is None
+        assert snapshot['pending']['served_generation'] == 7
+        profile.write_activation(
+            requested_mode='auto',
+            requested_source='auto',
+            profile=profile.get_profile('cpu.r3'),
+            runtime_target='daecore-1.1',
+            onnx_runtime_version='1.24.4',
+            selection_reason='test',
+            verification_detail='test',
+            home=tmp_path,
+        )
+        snapshot = profile.status_snapshot(tmp_path, include_live=False)
+        assert snapshot['pending'] is None
 
     def test_acceleration_unfinished_is_a_distinct_recorded_outcome(self, tmp_path):
         record = profile.write_activation(

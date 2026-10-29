@@ -338,9 +338,6 @@ class UpdateNoticeTests:
         observed = []
 
         def guarded_write(*args, **kwargs):
-            from daecore.held_lock import lock_is_fresh
-
-            assert lock_is_fresh(tmp_path / "update.lock")
             assert not update.update_in_progress()
             assert update.acquire_update_lock(tmp_path / "update.lock") is None
             observed.append(True)

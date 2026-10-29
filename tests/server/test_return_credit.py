@@ -64,7 +64,7 @@ def test_below_threshold_fill_is_recorded_without_lifecycle_credit(store):
     assert links[0]['lifecycle_credit'] is False
     result = store.record_return(response_id='resp_fill', occurrence=_occurrence(), links=list(links), now=NOW)
     assert result['credited'] == []
-    assert store.delivered_query_count_for(record.id) == 1
+    assert store.backend.query_occurrence_count_for_record(record.id) == 1
 
 
 def test_written_top_ten_return_moves_lifecycle_once_and_records_atomic_history(store):
@@ -80,7 +80,7 @@ def test_written_top_ten_return_moves_lifecycle_once_and_records_atomic_history(
     assert after.updated_at == NOW, 'the action time is its event time, not delayed bookkeeping'
     assert after.dormancy_basis_event_type == "returned"
     assert after.dormancy_basis_event_at == NOW
-    assert store.delivered_query_count_for(record.id) == 1
+    assert store.backend.query_occurrence_count_for_record(record.id) == 1
     conn = store.backend._connection()
     assert conn.execute("SELECT count(*) FROM response_writes").fetchone()[0] == 1
     assert (
@@ -102,7 +102,7 @@ def test_delivery_history_refuses_query_text_and_stores_none(store):
     assert "query" not in {row[1] for row in conn.execute("PRAGMA table_info(query_occurrences)")}
     (payload,) = conn.execute("SELECT payload FROM query_occurrences").fetchone()
     assert "query" not in json.loads(payload)
-    assert [sorted(row) for row in store.delivered_queries_for(record.id)] == [[
+    assert [sorted(row) for row in store.backend.query_occurrences_for_record(record.id)] == [[
         "created_at", "final_rank", "focus", "lifecycle_credit", "occurrence_id", "requester",
         "retrieval_identity", "score_kind",
     ]]
@@ -124,7 +124,7 @@ def test_recurrence_uses_elapsed_24_hours_not_a_calendar_boundary(store, elapsed
         now=at + elapsed,
     )
     assert bool(result["credited"]) is credited
-    assert store.delivered_query_count_for(record.id) == 2
+    assert store.backend.query_occurrence_count_for_record(record.id) == 2
     assert store.get(record.id).dormancy_basis_event_at == (at + elapsed if credited else at)
 
 
@@ -150,7 +150,7 @@ def test_only_exact_top_ten_revisions_earn_credit(store, rank, revision, expecte
     )
     assert bool(result["credited"]) is expected
     assert result["links"][-1]["lifecycle_credit"] is expected
-    assert store.delivered_query_count_for(record.id) == 1
+    assert store.backend.query_occurrence_count_for_record(record.id) == 1
 
 
 def test_boolean_rank_refuses_before_any_canonical_write(store):
@@ -179,7 +179,7 @@ def test_erased_incarnation_cannot_recreate_a_query_link(store):
     )
     assert result["credited"] == []
     assert store.get(record.id) is None
-    assert store.delivered_query_count_for(record.id) == 0
+    assert store.backend.query_occurrence_count_for_record(record.id) == 0
 
 
 def test_source_withdrawal_keeps_surviving_memory_at_its_original_rank(store, tmp_path):
@@ -252,7 +252,7 @@ def test_canonical_credit_refuses_a_busy_thread_lock_without_waiting_for_its_own
     finally:
         release.set()
         thread.join(2)
-    assert store.delivered_query_count_for(record.id) == 0
+    assert store.backend.query_occurrence_count_for_record(record.id) == 0
 
 
 def test_failure_rolls_back_history_and_lifecycle_together(store, monkeypatch):
@@ -302,7 +302,7 @@ def test_imported_return_uses_consent_without_requiring_a_corpus_index(
     )
     assert result["credited"] == []
     assert [row["memory_id"] for row in result["links"]] == ([record.id] if enabled else [])
-    assert store.delivered_query_count_for(record.id) == int(enabled)
+    assert store.backend.query_occurrence_count_for_record(record.id) == int(enabled)
 
 
 def test_concurrent_returns_share_one_credit_interval(store):
@@ -321,4 +321,4 @@ def test_concurrent_returns_share_one_credit_interval(store):
     with ThreadPoolExecutor(2) as pool:
         results = list(pool.map(record_response, ["one", "two"]))
     assert sum(len(result["credited"]) for result in results) == 1
-    assert store.delivered_query_count_for(record.id) == 2
+    assert store.backend.query_occurrence_count_for_record(record.id) == 2

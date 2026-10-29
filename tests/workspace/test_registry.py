@@ -14,7 +14,6 @@ from daecore.workspace.registry import (
     WorkspaceEntry,
     load_registry,
     register_workspace,
-    registry_exists,
     registry_path,
 )
 from daecore.workspace.scope import workspace_at_root
@@ -39,13 +38,13 @@ def _entry(pid="ws-aaa", name="repo-a", root=_REPO_A, **kw):
 class TestLoadSave:
     def test_no_file_is_empty_registry(self):
         assert load_registry().workspaces == ()
-        assert registry_exists() is False
+        assert not registry_path().exists()
 
     def test_round_trip(self):
         e = _entry(git_remote="github.com/org/a",
                    added_at="2026-06-13T00:00:00Z")
         register_workspace(e)
-        assert registry_exists() is True
+        assert registry_path().exists()
         loaded = load_registry()
         assert loaded is not None
         assert len(loaded.workspaces) == 1

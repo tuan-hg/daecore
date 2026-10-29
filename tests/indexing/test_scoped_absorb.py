@@ -352,9 +352,7 @@ class TestManifestWritten:
             repo_root=root_toml_less,
             embedder_model=_MODEL,
             is_global=False,
-            sources=sources_from_admission_report(
-                root_toml_less, admission_report,
-            ),
+            sources=sources_from_admission_report(admission_report),
             discovery_inventory=admission_report.discovery_inventory,
             admission_report=admission_report,
             discovery_content_snapshot_store=admission_report.content_snapshot_store,

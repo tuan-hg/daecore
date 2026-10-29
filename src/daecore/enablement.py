@@ -132,19 +132,6 @@ def is_disabled(*, scope: Scope, project_root: Path | None = None) -> bool:
     return sentinel_state(scope=scope, project_root=project_root) == 'disabled'
 
 
-def is_disabled_any(*, project_root: Path | None = None) -> bool:
-    """Composed boolean view: quiet when EITHER scope is definitely fenced.
-
-    Same display/stay-quiet contract as :func:`is_disabled`; gates on the
-    serving path use :func:`sentinel_state_any` and fail closed instead.
-    """
-    if is_disabled(scope='user'):
-        return True
-    if project_root is not None and is_disabled(scope='project', project_root=project_root):
-        return True
-    return False
-
-
 @dataclass
 class SentinelResult:
     """Single-scope outcome of a disable/enable call."""
@@ -422,7 +409,6 @@ __all__ = [
     'sentinel_state',
     'sentinel_state_any',
     'is_disabled',
-    'is_disabled_any',
     'disable',
     'enable',
     'status',

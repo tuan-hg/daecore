@@ -18,9 +18,8 @@ from daecore.agent_use.capabilities import (
     build_adoption_snapshot,
     render_compact_capability_summary,
 )
-from daecore.agent_use.features import AgentFeatures
+from daecore.agent_use.features import AgentFeatures, current_features
 from daecore.server.application import create_application
-from daecore.server.tool_requests import request_agent_features
 
 
 def listed(app):
@@ -118,7 +117,7 @@ def dispatch_apps(monkeypatch):
         @wraps(function)
         def dispatched(**kwargs):
             assert isinstance(kwargs.pop('ctx', None), Context)
-            installed = request_agent_features().classifier_installed
+            installed = current_features().classifier_installed
             reached.append((installed, function.__name__, kwargs))
             return {'installed': installed, 'arguments': kwargs}
         dispatched.__annotations__ = get_type_hints(function, include_extras=True)
@@ -177,7 +176,7 @@ def test_stale_arguments_are_rejected_and_valid_calls_stay_isolated(dispatch_app
             assert bodies[1]['arguments']['workspaces'] == 'current'
             assert 'focus' not in bodies[1]['arguments']
             assert len(reached) == len(calls)
-        assert request_agent_features() is None
+        assert current_features() is None
 
     asyncio.run(run())
 

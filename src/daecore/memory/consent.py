@@ -278,11 +278,6 @@ def _validate_consent_entry(entry: object, *, subject: str) -> str:
     return key
 
 
-def has_consent(source: NativeMemorySource, state: dict[str, dict[str, Any]] | None = None) -> bool:
-    entry = (state if state is not None else consent_state()).get(source.consent_key)
-    return bool(entry and entry.get('enabled') is True)
-
-
 def record_import_complete(
     sources: Sequence[NativeMemorySource],
     *,
@@ -459,20 +454,6 @@ def imported_record_is_eligible(record: Any, state: dict[str, dict[str, Any]] | 
     )
 
 
-def filter_consent_eligible_records(records: list[Any]) -> list[Any]:
-    """Filter one record population with at most one consent-ledger read."""
-    from daecore.memory.records.coordinates import Origin
-
-    if not any(getattr(record, 'origin', None) is Origin.IMPORTED for record in records):
-        return records
-    state = consent_state()
-    return [
-        record
-        for record in records
-        if imported_record_is_eligible(record, state)
-    ]
-
-
 @contextmanager
 def source_transition_guard(source_id: str):
     """Serialize one source transition, including nested importer calls."""
@@ -532,8 +513,6 @@ __all__ = [
     'consent_state',
     'consent_write_guard',
     'eligible_consent_keys',
-    'filter_consent_eligible_records',
-    'has_consent',
     'imported_record_is_eligible',
     'record_import_complete',
     'save_consent_entries',

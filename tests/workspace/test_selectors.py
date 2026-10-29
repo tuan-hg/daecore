@@ -18,7 +18,6 @@ from daecore.workspace.scope import (
     AmbiguousWorkspaceError,
     WorkspaceSelectorError,
     WorkspaceSuffixCollision,
-    ambiguity_rows,
     command_argument,
     display_label,
     resolve_selector,
@@ -116,13 +115,13 @@ class TestCollidingNames:
         ids = {entry.workspace_id for entry in excinfo.value.matches}
         assert ids == {a.workspace_id, b.workspace_id}
 
-    def test_the_refusal_prints_copyable_qualified_names_with_roots(self):
+    def test_the_refusal_prints_copyable_qualified_names(self):
         reg, a, b = self._colliding()
         with pytest.raises(AmbiguousWorkspaceError) as excinfo:
             resolve_selector(reg, "widget")
-        rows = dict(ambiguity_rows(excinfo.value.matches))
-        assert rows[qualified_name("widget", a.workspace_id)] == a.root_path
-        assert rows[qualified_name("widget", b.workspace_id)] == b.root_path
+        message = str(excinfo.value)
+        assert qualified_name("widget", a.workspace_id) in message
+        assert qualified_name("widget", b.workspace_id) in message
 
     def test_a_qualified_name_selects_one_of_them(self):
         reg, a, b = self._colliding()

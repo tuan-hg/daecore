@@ -12,12 +12,9 @@ import pytest
 
 from daecore._exclusive_lock import LifecycleLockError
 from daecore.daemon.uninstall_transaction import uninstall_journal_path
-from daecore.daemon_lock import LockHeldError, acquire_exclusive
 from daecore.lifecycle_gate import (
     LifecycleMode,
-    MaintenanceBusyError,
     UnsafeControlPathError,
-    acquire_exclusive_maintenance,
     acquire_host_config_lease,
     acquire_lifecycle_lease,
     host_config_lock_path,
@@ -191,45 +188,6 @@ def test_second_entrant_gets_structured_maintenance_refusal(
         assert second.decision.retryable is True
     finally:
         first.lease.release()
-
-
-def test_exclusive_maintenance_refuses_a_running_daemon_and_releases_lease(
-    isolated_control: Path,
-) -> None:
-    """Destructive maintenance needs both the external gate and daemon lock."""
-    daemon_lock = Path(os.environ['DAECORE_HOME']) / 'daemon.lock'
-
-    with acquire_exclusive(daemon_lock):
-        with pytest.raises(MaintenanceBusyError, match='Daecore is running'):
-            with acquire_exclusive_maintenance(operation='memory restore'):
-                raise AssertionError('maintenance entered while daemon owned the store')
-
-    assert read_lifecycle_decision().active is False
-
-
-def test_exclusive_maintenance_blocks_new_startup_for_its_full_extent(
-    isolated_control: Path,
-) -> None:
-    with acquire_exclusive_maintenance(operation='memory restore'):
-        startup = acquire_lifecycle_lease(
-            LifecycleMode.STARTUP,
-            operation='serve',
-        )
-        assert startup.lease is None
-        assert startup.decision.mode is LifecycleMode.MAINTENANCE
-        assert startup.decision.operation == 'memory restore'
-
-    retry = acquire_lifecycle_lease(LifecycleMode.STARTUP, operation='serve')
-    assert retry.lease is not None
-    retry.lease.release()
-
-
-def test_exclusive_maintenance_does_not_mislabel_body_lock_errors(
-    isolated_control: Path,
-) -> None:
-    with pytest.raises(LockHeldError, match='different subsystem'):
-        with acquire_exclusive_maintenance(operation='memory restore'):
-            raise LockHeldError('different subsystem lock failed')
 
 
 def test_host_config_writer_lease_is_independent_from_daemon_startup(

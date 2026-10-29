@@ -57,7 +57,7 @@ def cmd_sync(args) -> int:
             if action == 'disconnect':
                 return finish(_disconnect_result(args, flow))
             if mode == 'off':
-                return finish(_off_result(args, flow))
+                return finish(_off_result(args))
             if mode == 'auto':
                 return finish(_auto_result(args, flow))
             return finish(_manual_result(args, flow))
@@ -255,7 +255,7 @@ def _auto_result(args, flow=None) -> SyncResult:
     )
 
 
-def _off_result(args, flow=None) -> SyncResult:
+def _off_result(args) -> SyncResult:
     from daecore.daemon.sync_policy import SyncPolicyError, replace_sync_policy
     from daecore.sync.snapshot import load_source_snapshot
 

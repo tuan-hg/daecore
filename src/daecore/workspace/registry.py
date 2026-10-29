@@ -266,11 +266,6 @@ def registry_path() -> Path:
     return directory / "workspaces.toml"
 
 
-def registry_exists() -> bool:
-    """True when at least one workspace has been absorbed (registry file present)."""
-    return file_probe.path_exists(registry_path())
-
-
 def registry_writer_lock_path() -> Path:
     """Stable user-wide writer lock outside the removable Daecore home."""
     from daecore.lifecycle_gate import lifecycle_state_dir
@@ -682,7 +677,6 @@ __all__ = [
     "load_registry_cached",
     "project_registry_with_entry",
     "register_workspace",
-    "registry_exists",
     "registry_path",
     "registry_writer_lock",
     "registry_writer_lock_path",

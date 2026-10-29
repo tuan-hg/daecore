@@ -148,7 +148,7 @@ def test_offline_branch_enters_fence_with_journal_kind_and_marks_cutover(
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(), _config(tmp_path), _offline_decision(),
+        _config(tmp_path), _offline_decision(),
         connected=True,
     )
 
@@ -186,7 +186,6 @@ def test_offline_branch_completes_interrupted_publication_inside_fence(
     config = _config(tmp_path)
 
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(),
         config,
         _offline_decision(),
         registry_override=registry,
@@ -268,7 +267,6 @@ def test_offline_branch_threads_cold_mode_into_the_build(
     )
 
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(),
         _config(tmp_path),
         _offline_decision(),
         cold=True,
@@ -292,7 +290,7 @@ def test_offline_branch_binds_the_admitted_decision_into_reopen_evidence(
         lambda *a, **k: (_offline_seam["fence"].mark_cutover(), {"chunk_count": 3})[1],
     )
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(), _config(tmp_path), decision, connected=True,
+        _config(tmp_path), decision, connected=True,
     )
     assert rc == exit_codes.OK
     evidence = _offline_seam["fence"].reopen_evidence
@@ -319,7 +317,6 @@ def test_offline_branch_withholds_success_when_publication_is_incomplete(
     )
 
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(),
         _config(tmp_path),
         _offline_decision(),
         connected=True,
@@ -346,7 +343,6 @@ def test_offline_branch_renders_memory_projection_failure_consistently(
     )
 
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(),
         _config(tmp_path),
         _offline_decision(),
         connected=True,
@@ -374,7 +370,7 @@ def test_offline_branch_failure_before_cutover_reopens_frozen_then_refuses(
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(), _config(tmp_path), _offline_decision(),
+        _config(tmp_path), _offline_decision(),
         connected=True,
     )
     assert rc == exit_codes.FAILED
@@ -413,7 +409,7 @@ def test_offline_branch_refuses_neutrally_when_fence_entry_is_blocked(
     )
 
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(), _config(tmp_path), _offline_decision(),
+        _config(tmp_path), _offline_decision(),
         connected=True,
     )
 
@@ -443,7 +439,7 @@ def test_offline_branch_hands_a_lock_fault_to_the_command_boundary(tmp_path, mon
     )
     # Rerunning refresh cannot cure it, so the boundary, not this surface, names the operator's repair.
     with pytest.raises(MaintenanceFenceError) as raised:
-        retrieval._cmd_refresh_offline(SimpleNamespace(), _config(tmp_path), _offline_decision(), connected=True)
+        retrieval._cmd_refresh_offline(_config(tmp_path), _offline_decision(), connected=True)
     assert lock_fault(raised.value) is fault
     assert "offline refresh did not complete" not in capsys.readouterr().err
 
@@ -583,7 +579,6 @@ def test_offline_branch_drives_the_real_fence_end_to_end(
     monkeypatch.setattr("daecore.retrieval.build.global_build.build_global_index", _fake_build, raising=False)
 
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(),
         SimpleNamespace(index_path=tmp_path / "index.db"),
         _offline_decision(),
         connected=True,
@@ -847,7 +842,7 @@ def test_offline_branch_success_clears_the_daemon_residency_skip(
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(), _config(tmp_path), _offline_decision(),
+        _config(tmp_path), _offline_decision(),
         connected=True,
     )
     assert rc == exit_codes.OK
@@ -870,7 +865,7 @@ def test_offline_branch_failure_leaves_the_daemon_residency_skip(
     monkeypatch.setattr("daecore.workspace.registry.load_registry", _registry_stub, raising=False)
 
     rc = retrieval._cmd_refresh_offline(
-        SimpleNamespace(), _config(tmp_path), _offline_decision(),
+        _config(tmp_path), _offline_decision(),
         connected=True,
     )
     assert rc == exit_codes.FAILED

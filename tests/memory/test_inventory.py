@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from daecore.memory.canonical.backend import SqlcipherBackend
-from daecore.memory.consent import filter_consent_eligible_records
+from daecore.memory.consent import imported_record_is_eligible
 from daecore.memory.records.schema import MemoryRecord
 from tests._helpers.crypto import TEST_KEY
 from tests._helpers.records import commit_test_records, make_record, source_id_fixture
@@ -26,7 +26,10 @@ def test_counts_match_recall_eligibility_and_keep_history_separate(tmp_path, can
     consent = {'imported:codex': {'enabled': True, 'kind': 'codex', 'lifecycle': 'current',
                                  'source_id': source_id_fixture()}}
     monkeypatch.setattr('daecore.memory.consent.consent_state', lambda: consent)
-    expected = [record for record in filter_consent_eligible_records(records) if record.is_current]
+    expected = [
+        record for record in records
+        if record.is_current and imported_record_is_eligible(record, consent)
+    ]
     with closing(SqlcipherBackend(tmp_path / 'store', TEST_KEY)) as writer:
         commit_test_records(writer, records)
         with closing(SqlcipherBackend(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:

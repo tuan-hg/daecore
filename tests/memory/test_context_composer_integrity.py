@@ -136,7 +136,7 @@ def test_erased_predecessors_do_not_break_recall_or_reappear_as_references(state
     erased = {first, second} if state == 'whole-merge' else {first}
     assert scrub_record_fields(record, erased)
     context = composer.prepare_memory_context(
-        'current memory', hits=[MemorySearchHit(record, 1., ['hybrid=1'], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(record))],
+        hits=[MemorySearchHit(record, 1., ['hybrid=1'], memory_revision=ABSENT_REVISION, read_facts=uncorrected_facts(record))],
     )
     packet = packaged(_bundle(context['items']))
     # A shown reference is a prefix of its canonical form, so neither appears.

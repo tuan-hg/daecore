@@ -689,10 +689,6 @@ def known_event_names(log_name: str) -> frozenset[str]:
     return frozenset(schema.events)
 
 
-def is_known_event(log_name: str, event_name: str) -> bool:
-    return event_name in known_event_names(log_name)
-
-
 def runtime_issues_for_path(path: Path | str, record: dict[str, Any]) -> list[EventValidationIssue]:
     log_name = log_name_for_path(path)
     if log_name is None:
@@ -1227,7 +1223,6 @@ __all__ = [
     'EventValidationIssue',
     'EventVerificationReport',
     'SEMCONV_VERSION',
-    'is_known_event',
     'known_event_names',
     'log_name_for_path',
     'runtime_issues_for_path',

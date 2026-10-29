@@ -464,17 +464,6 @@ def selector_argument(entry, registry=None) -> str:
     return command_argument(display_label(entry, registry))
 
 
-def ambiguity_rows(matches) -> tuple[tuple[str, str], ...]:
-    """``(qualified name, root)`` pairs for an ambiguity refusal panel."""
-    return tuple(
-        (
-            qualified_name(entry.display_name, entry.workspace_id),
-            str(entry.root_path),
-        )
-        for entry in matches
-    )
-
-
 __all__ = [
     "AmbiguousWorkspaceError",
     "UnresolvedReason",
@@ -483,7 +472,6 @@ __all__ = [
     "WorkspaceSuffixCollision",
     "command_argument",
     "CORPUS_UNRESOLVED_CODE",
-    "ambiguity_rows",
     "display_label",
     "resolve_request_scope",
     "resolve_selector",

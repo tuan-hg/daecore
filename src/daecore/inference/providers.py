@@ -157,7 +157,6 @@ def resident_session_options(
     *,
     log_severity_level: int | None = None,
     intra_op_threads: int | None = None,
-    providers: list[str] | None = None,
 ):
     """``ort.SessionOptions`` for daemon-resident / long-lived sessions:
     capped thread pools, worker spinning DISABLED.
@@ -239,7 +238,7 @@ def session_arguments(providers: list[str], *, options=None, cuda_memory_limit_b
     if providers not in ([VULKAN_PROVIDER], [VULKAN_PROVIDER, 'CPUExecutionProvider']):
         raise ValueError('Vulkan must be the lead provider with only CPU shape/control allowance')
     if options is None:
-        options = resident_session_options(providers=providers)
+        options = resident_session_options()
     if 'CPUExecutionProvider' not in providers:
         options.add_session_config_entry('session.disable_cpu_ep_fallback', '1')
     configure_session(options)
