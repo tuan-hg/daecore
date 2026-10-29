@@ -73,6 +73,8 @@ def test_search_guide_matches_the_result_selection_policy() -> None:
         f'fills a short selection to {FALLBACK_RESULTS} if that many candidates exist',
         f'Unconfirmed selection returns up to {UNCONFIRMED_RESULTS} eligible candidates, retaining a valid '
         "reranker's order when one exists and using fusion order otherwise.",
+        'When the query embedder did not run, so keyword matching alone found them, it returns up to '
+        f'{FALLBACK_RESULTS}.',
         f'CLI search caps the selected list at {CLI_RESULT_LIMIT}.',
     ):
         assert statement in text, statement

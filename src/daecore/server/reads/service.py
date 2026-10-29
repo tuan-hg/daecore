@@ -538,6 +538,9 @@ def _execute_search(
                      and embedder_degradation is None
                      and corpus_index_degradation is None and memory_index_degradation is None),
         reranker_configured=rerank_served or rerank_configured(),
+        # Without the query embedder no channel ran dense search, so keyword
+        # matching alone found the candidates.
+        lexical_only=embedder_degradation is not None,
     )
     from daecore.retrieval.context_composer import CompositionBudgetExceeded
 

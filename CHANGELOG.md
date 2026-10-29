@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: keyword-only recall returns at most 3 results (2026-10-28).**
+  When the query embedder cannot run, so keyword matching alone finds the
+  candidates, recall now returns up to 3 unconfirmed results instead of 10,
+  even if the reranker orders them. A recall that only skips the reranker
+  still returns up to 10.
+
 - **Fixed: a busy model queue no longer drops semantic search from recall
   (2026-10-28).** When another Daecore process kept the shared model queue
   busy for more than two seconds, a recall could fall back to keyword

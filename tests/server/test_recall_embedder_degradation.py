@@ -12,6 +12,9 @@ channel-status telemetry, and it is never cached.
 """
 from __future__ import annotations
 
+import json
+from types import SimpleNamespace
+
 import pytest
 
 import daecore.server.reads.service as server_search_service
@@ -192,6 +195,48 @@ def test_a_busy_model_queue_delays_the_query_embedding_instead_of_dropping_it(re
     assert seen["embeddings"] == [[('deployment rollback', [0.1])]]
     # The wait spent the allowance, so reranking after it gets only what is left.
     assert remaining == [0.]
+
+
+@pytest.mark.parametrize('reranker', ['failed', 'calibrated'])
+def test_keyword_matching_alone_returns_only_three_results(recall_boundary, monkeypatch, reranker):
+    """Without the query embedder, keyword matching alone found the candidates.
+
+    That weakest pool returns the three-item fallback, unconfirmed even when a
+    calibrated reranker ordered it. With the embedder, a failed reranker keeps
+    the deeper unconfirmed list and a calibrated one its confident selection.
+    """
+    from daecore.retrieval.prefix_selection import Calibration, CalibrationBinding
+    from daecore.server.reads.recall import RecallCorpusResults
+
+    tool, _seen = recall_boundary
+    reranked = reranker == 'calibrated'
+    binding = CalibrationBinding('a' * 64, 'b' * 64, 'c' * 64)
+    calibration = Calibration(binding=binding, data_sha256='d' * 64, coefficients=(20., -10.))
+    results = RecallCorpusResults(
+        [{**_corpus_item(), 'id': corp_ref(f'keyword-{i}'), 'chunk_id': corp_ref(f'keyword-{i}'),
+          'title': f'Rollback step {i}', 'source_path': f'docs/rollback-{i}.md',
+          'text': f'Rollback step {i}: roll the deployment back before the index rebuild.',
+          **({'fused_rank': i + 1, 'rerank_score': 2. - i / 10} if reranked else {})}
+         for i in range(6)],
+        calibration_binding=binding if reranked else None,
+        rerank_degradation=None if reranked else SimpleNamespace(
+            code='rerank-failed', message='reranking failed; fused order served'),
+    )
+    monkeypatch.setenv('DAECORE_RERANK_MODE', 'replace')
+    # The profile registers a reranker, so its failure is a fault, not the designed absence.
+    monkeypatch.setattr(server_search_service, 'rerank_configured', lambda: True)
+    monkeypatch.setattr('daecore.retrieval.prefix_selection.registered_calibration',
+                        lambda actual: calibration if actual == binding else None)
+    monkeypatch.setattr(server_search_service, 'search_channels', lambda _query, _embedding, **_kwargs: (results, None, {}))
+    monkeypatch.setattr(serving_context(), 'embed', lambda query: [(query, [0.1])])
+    hybrid = json.loads(tool("deployment rollback", ctx=None))
+    assert len(hybrid['items']) == 6
+    assert hybrid.get('relevance') == (None if reranked else 'unconfirmed')
+
+    _break_embedder(monkeypatch)
+    keyword = json.loads(tool("deployment rollback", ctx=None))
+    assert [item['id'] for item in keyword['items']] == [item['id'] for item in hybrid['items'][:3]]
+    assert keyword['relevance'] == 'unconfirmed'
 
 
 def test_partial_query_batch_failure_is_an_embedder_fault_and_keeps_lexical_recall(recall_boundary, monkeypatch):

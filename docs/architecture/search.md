@@ -130,9 +130,10 @@ Reranking scores at most 50 candidates. With valid calibration, recall keeps the
 leading candidates with at least 75% estimated relevance, returning at most 20
 ranked items. It fills a short selection to 3 if that many candidates exist.
 Unconfirmed selection returns up to 10 eligible candidates, retaining a valid
-reranker's order when one exists and using fusion order otherwise. It applies no
-additional relevance cutoff and grants no lifecycle credit. CLI search caps the
-selected list at 10.
+reranker's order when one exists and using fusion order otherwise. When the query
+embedder did not run, so keyword matching alone found them, it returns up to 3.
+It applies no additional relevance cutoff and grants no lifecycle credit. CLI
+search caps the selected list at 10.
 
 The MCP `recall` request has no result-count argument. A longer query does not
 request more results, and changing `focus` does not change selection. Neither

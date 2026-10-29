@@ -6,6 +6,7 @@ from dataclasses import replace
 import pytest
 
 from daecore.retrieval.prefix_selection import (
+    FALLBACK_RESULTS,
     UNCONFIRMED_RESULTS,
     Calibration,
     CalibrationBinding,
@@ -147,6 +148,17 @@ def test_unconfirmed_ranking_is_never_padded_and_honors_a_lower_ceiling():
                                                  healthy=False).items] == [0, 1, 2, 3]
     capped = select_prefix(_rows([.99] * 15), calibration=None, binding=None, healthy=False, limit=5)
     assert [item['id'] for item in capped.items] == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.parametrize('change', [{'healthy': False}, {'reranker_configured': False}])
+def test_keyword_matching_alone_returns_only_the_fallback_size(change):
+    rows = _rows([.99] * 15)
+    deeper = select_prefix(rows, **(dict(calibration=None, binding=None, healthy=True) | change))
+    keyword = select_prefix(rows, **(dict(calibration=None, binding=None, healthy=True, lexical_only=True) | change))
+    assert len(deeper.items) == UNCONFIRMED_RESULTS
+    assert [item['id'] for item in keyword.items] == list(range(FALLBACK_RESULTS))
+    assert keyword.status == deeper.status
+    assert not any(item['selection_confident'] for item in keyword.items)
 
 
 @pytest.mark.parametrize('scores', [[1., None], [float('nan')], [float('inf')], [True], [0., 1.]])
