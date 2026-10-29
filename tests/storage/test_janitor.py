@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+import daecore.storage.janitor._artifacts as artifacts
+import daecore.storage.janitor._audit as audit_delivery
 from daecore.storage import janitor
 from tests._helpers.index_diagnostics import write_diagnostic
 
@@ -108,8 +110,8 @@ def test_partial_index_census_cannot_expire_a_newest_complete_sets_sidecar(tmp_p
     import time
     from contextlib import contextmanager
 
-    monkeypatch.setattr(janitor, '_MAX_FAMILY_SETS', 1)
-    stamp = int((time.time() - 10 * janitor.SECONDS_PER_DAY) * 1_000_000_000)
+    monkeypatch.setattr(artifacts, '_MAX_FAMILY_SETS', 1)
+    stamp = int((time.time() - 10 * (24 * 60 * 60)) * 1_000_000_000)
     primary = _write(tmp_path / f'index.db.gen-0001.quarantined-{stamp}', 'complete')
     sidecar = _write(primary.with_name(primary.name + '-wal'), 'committed data')
     scan = os.scandir
@@ -166,12 +168,12 @@ def _write(path: Path, content: str = 'data') -> Path:
 
 
 def _age_mtime(path: Path, now: float, age_days: float) -> None:
-    target = now - age_days * janitor.SECONDS_PER_DAY
+    target = now - age_days * (24 * 60 * 60)
     os.utime(path, (target, target))
 
 
 def _reclassify_stamp(now: float, age_days: float) -> str:
-    dt = datetime.fromtimestamp(now - age_days * janitor.SECONDS_PER_DAY, tz=UTC)
+    dt = datetime.fromtimestamp(now - age_days * (24 * 60 * 60), tz=UTC)
     return dt.strftime('%Y%m%dT%H%M%SZ')
 
 
@@ -179,7 +181,7 @@ def test_pidfile_publication_lock_is_hard_excluded(tmp_path):
     lock = tmp_path / '.daemon.pid.publish.lock'
     lock.write_text('held', encoding='utf-8')
 
-    assert janitor._is_hard_excluded(lock)
+    assert artifacts.protected(lock)
     assert all(action.path != lock for action in janitor.plan_prune(tmp_path))
 
 
@@ -228,7 +230,7 @@ def test_legacy_pre_forget_snapshot_directories_are_not_janitor_candidates(tmp_p
 @pytest.mark.parametrize('primary_present', [False, True])
 def test_filename_only_quarantine_families_require_local_review(tmp_path, age_days, primary_present):
     now = 1_800_000_000.0
-    stamp = int((now - age_days * janitor.SECONDS_PER_DAY) * 1_000_000_000)
+    stamp = int((now - age_days * (24 * 60 * 60)) * 1_000_000_000)
     primary = tmp_path / f'index.db.gen-0008.quarantined-{stamp}'
     if primary_present:
         _write(primary, 'failed index')
@@ -287,15 +289,15 @@ def test_hard_exclusions_survive_a_full_sweep_even_when_old(tmp_path):
 
 def test_is_hard_excluded_direct_assertions(tmp_path):
     """Direct unit coverage of the choke-point predicate itself."""
-    assert janitor._is_hard_excluded(tmp_path / 'queries.jsonl')
-    assert not janitor._is_hard_excluded(tmp_path / 'write_queue.wal.deadletter')
-    assert janitor._is_hard_excluded(tmp_path / 'reindex_events.jsonl.2')
-    assert janitor._is_hard_excluded(tmp_path / 'models' / 'managed' / 'bundle' / 'model.onnx')
-    assert janitor._is_hard_excluded(
+    assert artifacts.protected(tmp_path / 'queries.jsonl')
+    assert not artifacts.protected(tmp_path / 'write_queue.wal.deadletter')
+    assert artifacts.protected(tmp_path / 'reindex_events.jsonl.2')
+    assert artifacts.protected(tmp_path / 'models' / 'managed' / 'bundle' / 'model.onnx')
+    assert artifacts.protected(
         tmp_path / 'models' / 'managed' / 'bundle' / 'leftover.bak512'
     )
-    assert not janitor._is_hard_excluded(tmp_path / 'backups' / 'reclassify-20200101T000000Z')
-    assert not janitor._is_hard_excluded(
+    assert not artifacts.protected(tmp_path / 'backups' / 'reclassify-20200101T000000Z')
+    assert not artifacts.protected(
         tmp_path / 'index.db.gen-0008.quarantined-1700000000000000000'
     )
 
@@ -707,6 +709,36 @@ def test_an_unfinished_audit_job_cannot_claim_a_completed_removal(pending_audit)
     assert group.exists()
 
 
+@pytest.mark.parametrize(('field', 'invalid'), [
+    ('schema', True), ('schema', 1), ('audit_file', '../other.jsonl'),
+    ('run_id', 'unbound'), ('phase', 'unknown'), ('events', {}),
+    ('events.0.receipt_id', 'other-run:0'), ('events.0.ts', float('nan')),
+    ('events.0.bytes', True), ('events.0.bytes', -1), ('events.0.path', None),
+    ('delivery.file', [True, 0]), ('delivery.offset', -1), ('delivery.offset', True),
+    ('delivery.seen', [1]), ('delivery.seen', [0, 0]),
+])
+def test_malformed_pending_receipts_preserve_evidence_and_block_new_deletion(pending_audit, field, invalid):
+    audit, pending = pending_audit
+    job = json.loads(pending.read_bytes())
+    owner = job
+    *parents, name = field.split('.')
+    for part in parents:
+        owner = owner[int(part) if isinstance(owner, list) else part]
+    owner[name] = invalid
+    damaged = json.dumps(job).encode()
+    pending.write_bytes(damaged)
+    previous = audit.read_bytes()
+    target = write_diagnostic(audit.parent / 'index.db', 'later').primary
+
+    report = janitor.execute_prune(janitor.plan_prune(audit.parent), audit_path=audit)
+
+    assert report['deleted'] == 0 and report['errors']
+    assert 'preserved cleanup receipt requires review' in report['errors'][0]
+    assert target.read_text() == 'later'
+    assert pending.read_bytes() == damaged
+    assert audit.read_bytes() == previous
+
+
 def test_delivered_audit_keeps_pending_bookkeeping_visible(pending_audit, monkeypatch):
     audit, group = pending_audit
     original = audit.read_bytes()
@@ -751,7 +783,7 @@ def test_a_replaced_audit_log_is_searched_with_persisted_progress_in_small_pages
     original = audit.read_bytes()
     history = (json.dumps({'kind': 'older-model-cache-entry'}) + '\n').encode() * 12
     audit.write_bytes(history + original)
-    monkeypatch.setattr(janitor, '_CENSUS_SECONDS', 0)
+    monkeypatch.setattr(audit_delivery, '_CENSUS_SECONDS', 0)
     positions = []
     for _ in range(16):
         report = janitor.execute_prune([], audit_path=audit)

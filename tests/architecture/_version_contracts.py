@@ -147,9 +147,9 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
         },
     ),
     **_group(
-        kind='persisted-schema', compatibility='drain-v1-pending', disposition='current',
+        kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/storage/test_janitor.py', rows={
-            'src/daecore/storage/janitor.py:_AUDIT_SCHEMA_VERSION': 'storage.pending-prune-audit',
+            'src/daecore/storage/janitor/_audit.py:_AUDIT_SCHEMA_VERSION': 'storage.pending-prune-audit',
         },
     ),
     **_group(

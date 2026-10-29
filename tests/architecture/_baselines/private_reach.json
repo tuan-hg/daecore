@@ -236,9 +236,6 @@
  "daecore.storage.database.fs_safety": [
   "_monotonic"
  ],
- "daecore.storage.janitor": [
-  "_is_hard_excluded"
- ],
  "daecore.sync.catchup": [
   "_catch_up_native"
  ],

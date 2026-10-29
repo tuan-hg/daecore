@@ -306,10 +306,10 @@ def test_uncertain_ownership_preserves_family_but_not_unrelated_cleanup(tmp_path
 
 
 def test_action_page_never_splits_a_diagnostic_family(tmp_path, monkeypatch):
-    from daecore.storage import janitor
+    import daecore.storage.janitor._artifacts as artifacts
 
     record = write_diagnostic(tmp_path / 'index.db', sidecars={'-wal': 'journal', '-shm': 'shared memory'})
-    monkeypatch.setattr(janitor, '_MAX_PRUNE_FAMILIES', 1)
+    monkeypatch.setattr(artifacts, '_MAX_PRUNE_FAMILIES', 1)
     report = _cleanup(tmp_path)
     assert report['deleted'] == 3 and not report['errors'], report
     assert diagnostics.record_for_primary(record.base, record.primary).value['state'] == 'removed'
@@ -412,11 +412,11 @@ def test_diagnostic_disclosure_is_read_only_and_reports_missing_proof_and_extend
 
 
 def test_blocked_diagnostic_page_cannot_starve_a_later_family(tmp_path, monkeypatch):
-    from daecore.storage import janitor
+    import daecore.storage.janitor._artifacts as artifacts
 
     base = tmp_path / 'index.db'
     blocked, later = sorted([write_diagnostic(base), write_diagnostic(base)], key=lambda item: item.primary.name)
-    monkeypatch.setattr(janitor, '_MAX_PRUNE_FAMILIES', 1)
+    monkeypatch.setattr(artifacts, '_MAX_PRUNE_FAMILIES', 1)
     unlink = Path.unlink
 
     def held(path, *args, **kwargs):
