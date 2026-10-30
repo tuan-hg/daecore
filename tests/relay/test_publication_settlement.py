@@ -13,6 +13,7 @@ import pytest
 
 from daecore.daemon import pidfile
 from tests._helpers.processes import require_breakaway
+from tests.relay._settlement_trace import traced_settlement
 from tests.relay._support import load_relay
 
 
@@ -120,7 +121,10 @@ def test_publication_cannot_enter_between_decision_and_stop(attempt, monkeypatch
         pending['written_at'] -= relay.SPAWN_RECOVERY_WAIT_SEC + 1
         monitor.pending_path.write_text(json.dumps(pending))
     try:
-        assert (relay.settle_pending_spawn(home) if expiry else monitor.finish())
+        settled, account = traced_settlement(
+            relay, monitor, (lambda: relay.settle_pending_spawn(home)) if expiry else monitor.finish,
+        )
+        assert settled, account
         assert monitor.process.poll() is not None
     finally:
         for worker in workers:
@@ -259,7 +263,8 @@ def test_tokenless_publication_keeps_custody_until_the_child_exits(attempt, expi
     assert monitor.process.poll() is None and monitor.pending_path.exists()
     monitor.process.terminate()
     monitor.process.wait(timeout=5)
-    assert settle()
+    settled, account = traced_settlement(relay, monitor, settle)
+    assert settled, account
     assert not monitor.pending_path.exists()
 
 

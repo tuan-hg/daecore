@@ -16,6 +16,7 @@ import pytest
 from daecore.daemon import process_control as control
 from tests._helpers.processes import require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
+from tests.relay._settlement_trace import traced_settlement
 from tests.relay._support import load_relay
 
 relay = load_relay('daecore_relay_settlement')
@@ -288,7 +289,8 @@ def test_unverifiable_descendant_keeps_the_attempt_reserved(isolated_home, monke
         assert attempt.pending_path.exists() and attempt.process.poll() is None
     finally:
         monkeypatch.setattr(relay, 'process_start_token', identity)
-        assert attempt.finish()
+        settled, account = traced_settlement(relay, attempt, attempt.finish)
+        assert settled, account
         _cleanup(attempt)
 
 
@@ -425,7 +427,8 @@ def test_child_created_after_the_first_tree_snapshot_is_still_stopped(isolated_h
 
     monkeypatch.setattr(relay, '_spawn_descendants', let_redirector_launch)
     try:
-        assert attempt.finish()
+        settled, account = traced_settlement(relay, attempt, attempt.finish)
+        assert settled, account
         assert observed and all(not child.is_running() for child in observed)
         if publishes:
             assert not pidfile.exists(), 'settlement killed a descendant after it published'
