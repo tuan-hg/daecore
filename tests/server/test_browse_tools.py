@@ -462,7 +462,7 @@ def test_stats_close_streaming_cursors_when_a_budget_stops_the_read(population, 
         def execute(self, sql, parameters=()):
             cursor = self.connection.execute(sql, parameters)
             records = sql.startswith('WITH page AS MATERIALIZED (SELECT r.id,')
-            contributions = sql.startswith('SELECT record_id, event_type,')
+            contributions = sql.startswith('SELECT record_id, event_type AS kind,')
             if records or contributions:
                 # Retaining the real cursor prevents garbage collection from
                 # hiding a missing close on an early exit.

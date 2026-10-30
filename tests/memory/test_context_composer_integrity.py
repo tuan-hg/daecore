@@ -10,7 +10,7 @@ from daecore.memory.search import MemorySearchHit
 from daecore.retrieval import context_composer as composer
 from daecore.retrieval.presentation import FOCUS_VALUES
 from tests._helpers.annotations import make_annotation
-from tests._helpers.evidence_ids import corr_ref, evt_ref, mem_ref, shown
+from tests._helpers.evidence_ids import corr_ref, mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION
 from tests._helpers.read_facts import correction_facts, uncorrected_facts
 from tests._helpers.recall_packet import packaged, rendered_size
@@ -27,7 +27,7 @@ def _bundle(items, focus='general'):
 @pytest.mark.parametrize('metadata', [
     None,
     {},
-    {'annotations_summary': [make_annotation('Related context.', event_id=evt_ref('note'))]},
+    {'annotations_summary': [make_annotation('Related context.')]},
     {'lifecycle': {'attention': 'dormant', 'dormant_at': '2020-01-01T00:00:00Z',
                    'credited_deliveries': 0}},
 ], ids=['empty', 'complete', 'additive-note', 'long-dormant-unused'])
@@ -90,7 +90,7 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
     monkeypatch.setattr('daecore.server.packet_contracts.RECALL_METADATA_TARGET_BYTES', 5000)
     items = [{'memory_id': mem_ref(str(i)), 'kind': 'owned_memory', 'text': f'exact evidence {i}',
               'source_path': 'section/' * 19 + f'{i}.md',
-              'annotations_summary': [make_annotation('Additional context. ' * 10, event_id=evt_ref(f'note-{i}'))]}
+              'annotations_summary': [make_annotation('Additional context. ' * 10)]}
              for i in range(20)]
     packet = packaged(_bundle(items))
     assert [item['content'] for item in packet['items']] == [item['text'] for item in items]
@@ -105,7 +105,7 @@ def test_optional_presentation_overflow_preserves_every_selected_passage(monkeyp
 def test_note_text_is_dropped_before_source_labels_without_changing_evidence():
     items = [{'memory_id': mem_ref(str(i)), 'text': f'Exact body {i}.',
               'source_path': f'source-{i}.md',
-              'annotations_summary': [{'content': '\\"\n' * 170, 'event_id': evt_ref(f'{i}-{n}'),
+              'annotations_summary': [{'content': '\\"\n' * 170, 'note_id': f'note_{i:08x}{n:08x}',
                                        'at': f'2026-09-{n + 1:02d}T00:00:00Z'} for n in range(4)]}
              for i in range(3)]
     packet = packaged(_bundle(items))

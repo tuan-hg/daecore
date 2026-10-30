@@ -101,10 +101,7 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
         linked_memory_ids=[target.id],
         evidence={'related': target.id},
         metadata={
-            'annotations': [make_annotation(
-                f'note cites {target.id}', event_id='evt_' + 'a' * 64, at='2026-08-29T12:00:00Z',
-                citations=[_citation_of(target)],
-            )],
+            'annotations': [make_annotation(f'note names {target.id}', at='2026-08-29T12:00:00Z')],
         },
     )
     event = MemoryEvent(
@@ -122,9 +119,8 @@ def test_erasure_scrubs_record_and_event_references_via_reverse_index(tmp_path):
     restored = store.get(survivor.id)
     assert restored.linked_memory_ids == []
     assert restored.evidence == {}
-    annotation = restored.metadata['annotations'][0]
-    assert annotation['content'] == f'note cites {target.id}'
-    assert annotation['citations'] == []
+    # A note naming the erased memory is the user's own text, kept verbatim.
+    assert restored.metadata['annotations'][0]['content'] == f'note names {target.id}'
     event_row = store.backend._connection().execute(
         'SELECT reason, payload FROM events WHERE event_id = ?',
         (event.event_id,),
@@ -191,8 +187,7 @@ def test_erasure_does_not_scan_unrelated_record_payloads(tmp_path):
     )
 
 
-@pytest.mark.parametrize('owner', ['body', 'annotations', 'annotations_stale'])
-def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path, owner):
+def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path):
     from contextlib import closing
 
     from daecore.memory.canonical.record_holds import PayloadFailure, create_hold, payload_sha256
@@ -202,11 +197,7 @@ def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path, owner):
         target = _remember(store, 'target with a damaged citation')
         survivor = _remember(store, f'Exact body quoting {target.id}.')
         citation = {**_citation_of(target), 'target_id': [target.id]}
-        payload = {**survivor.to_dict(), 'origin': 'invalid-origin'}
-        if owner == 'body':
-            payload['citations'] = [citation]
-        else:
-            payload['metadata'] = {owner: [make_annotation('Keep this note.', citations=[citation])]}
+        payload = {**survivor.to_dict(), 'origin': 'invalid-origin', 'citations': [citation]}
         raw = json.dumps(payload)
         conn = store.backend._connection()
         with store._locked():
@@ -220,7 +211,7 @@ def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path, owner):
         assert conn.execute(
             'SELECT owner FROM durable_reference_index WHERE owner_id=? AND target_id=?',
             (survivor.id, target.id),
-        ).fetchone()[0] == ('body' if owner == 'body' else 'note')
+        ).fetchone()[0] == 'body'
         _schedule(config, target)
 
         execute_due_forgets(config, now=_DUE, store=store)
@@ -228,11 +219,7 @@ def test_erasure_finds_a_malformed_citation_in_a_held_record(tmp_path, owner):
         remaining = conn.execute('SELECT payload FROM records WHERE id=?', (survivor.id,)).fetchone()[0]
         held = json.loads(remaining)
         assert held['content'] == survivor.content and held['origin'] == 'invalid-origin'
-        if owner == 'body':
-            assert held['citations'] == []
-        else:
-            assert held['metadata'][owner][0]['citations'] == []
-            assert held['metadata'][owner][0]['content'] == 'Keep this note.'
+        assert held['citations'] == []
         assert conn.execute('SELECT payload_sha256 FROM record_holds WHERE record_id=?',
                             (survivor.id,)).fetchone()[0] == payload_sha256(remaining)
         assert store.get(target.id) is None
@@ -470,6 +457,7 @@ def test_erasure_keeps_a_survivor_alternate_phrasing_that_quotes_the_erased_id(t
 
 
 def test_erasure_commit_rolls_back_cleanup_and_deletion_after_sql_failure(tmp_path, monkeypatch):
+    from daecore.memory.records.citations import CitationInput
     from tests._helpers.sql_faults import fail_after_write
 
     store = MemoryStore(_config(tmp_path))
@@ -477,10 +465,8 @@ def test_erasure_commit_rolls_back_cleanup_and_deletion_after_sql_failure(tmp_pa
         target = _remember(store, 'A memory whose erasure must be atomic.')
         survivor = _remember(
             store, 'A surviving memory with a reference.', linked_memory_ids=[target.id],
-            metadata={'annotations': [make_annotation(
-                'A retained note.', event_id='evt_' + 'a' * 64, at='2026-08-29T12:00:00Z',
-                citations=[_citation_of(target)],
-            )]},
+            citations=(CitationInput(target.id),),
+            metadata={'annotations': [make_annotation('A retained note.', at='2026-08-29T12:00:00Z')]},
         )
         observations = {record.id: store.observe(record.id) for record in (target, survivor)}
         events = store.list_events()
@@ -504,8 +490,7 @@ def test_erasure_commit_rolls_back_cleanup_and_deletion_after_sql_failure(tmp_pa
         assert removed.events_deleted == sum(event.record_id == target.id for event in events)
         assert store.get(target.id) is None
         kept = store.get(survivor.id)
-        assert kept.linked_memory_ids == []
-        assert kept.metadata['annotations'][0]['citations'] == []
+        assert kept.linked_memory_ids == [] and kept.citations == []
         assert kept.metadata['annotations'][0]['content'] == 'A retained note.'
         assert store.backend.erasure_generation_floor() == 1
     finally:

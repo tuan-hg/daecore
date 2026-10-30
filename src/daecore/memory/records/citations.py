@@ -39,7 +39,6 @@ from daecore.evidence_identity import (
     require_canonical_kind,
 )
 from daecore.memory.records.contracts import (
-    ANNOTATIONS_KEY,
     REVISION_TOKEN_WIDTH,
     MemoryEventType,
     is_revision_token,
@@ -246,15 +245,10 @@ def cites_document(entry: dict[str, Any]) -> bool:
 
 
 def record_citations(record: Any) -> tuple[tuple[str, dict[str, Any]], ...]:
-    """Every citation a record's body and active notes make, each with its
-    owner: ``body`` or the note's event id. A correction's reason citations
-    live on its event, not here."""
+    """Every citation a record's body makes, each with its owner, ``body``. A
+    correction's reason citations live on its event, not here."""
 
-    notes = (record.metadata or {}).get(ANNOTATIONS_KEY) or ()
-    return (
-        *(('body', entry) for entry in record.citations),
-        *((str(note['event_id']), entry) for note in notes for entry in note['citations']),
-    )
+    return tuple(('body', entry) for entry in record.citations)
 
 
 def record_binding(record: Any) -> dict[str, str]:
@@ -367,25 +361,6 @@ def reason_edge_identity(
     )
 
 
-def note_edge_identity(
-    *,
-    annotation_event_id: str,
-    revision: str,
-    target: CitationTarget,
-    source_quote: str | None,
-    target_quote: str | None,
-) -> str:
-    """One deterministic identity for one citation a note version asserts.
-
-    The revision names the exact note version, so an edit re-mints its
-    citations and an old version can never supply a current edge.
-    """
-    return _edge_identity(
-        f'annotation:{annotation_event_id}\nrevision={revision}',
-        target=target, source_quote=source_quote, target_quote=target_quote,
-    )
-
-
 def _citation_entry(
     *,
     edge_for: Any,
@@ -466,70 +441,6 @@ def build_reason_citation_entry(
         target_quote=target_quote,
         now=now,
     )
-
-
-def build_note_citation_entry(
-    *,
-    annotation_event_id: str,
-    revision: str,
-    content: str,
-    target: CitationTarget,
-    source_quote: str | None,
-    target_quote: str | None,
-    now: Any,
-) -> dict[str, Any]:
-    """Mint one citation a note version asserts; the note text is its source."""
-    return _citation_entry(
-        edge_for=lambda **bound: note_edge_identity(
-            annotation_event_id=annotation_event_id, revision=revision, **bound,
-        ),
-        source_text=content,
-        source_name='the note',
-        target=target,
-        source_quote=source_quote,
-        target_quote=target_quote,
-        now=now,
-    )
-
-
-def rebind_note_citation_entries(
-    entries: list[dict[str, Any]],
-    *,
-    annotation_event_id: str,
-    revision: str,
-    content: str,
-) -> list[dict[str, Any]]:
-    """Carry a note's citations onto an edited version, exactly or not at all.
-
-    A source quote must still occur exactly once in the edited text; its
-    span is recomputed and every edge is re-minted for the new version.
-    Targets and target quotes are untouched by a note edit. Any quote that
-    no longer locates refuses the whole rebind.
-    """
-    rebound: list[dict[str, Any]] = []
-    for entry in entries:
-        source_quote = entry.get('source_quote')
-        try:
-            source_span = (
-                quote_span(content, source_quote, role='source_quote', within='the edited note')
-                if source_quote is not None else None
-            )
-        except CitationError as exc:
-            raise CitationError(
-                'citation_quote_stale',
-                f'the edited note no longer contains its cited words exactly once: {exc}; '
-                'supply the citations explicitly',
-            ) from exc
-        target = CitationTarget(id=entry['target_id'], content='', binding=dict(entry['target_binding']))
-        rebound.append({
-            **entry,
-            'edge_id': note_edge_identity(
-                annotation_event_id=annotation_event_id, revision=revision, target=target,
-                source_quote=source_quote, target_quote=entry.get('target_quote'),
-            ),
-            'source_span': source_span,
-        })
-    return rebound
 
 
 def rebind_citation_entry(entry: dict[str, Any], *, source_record: Any) -> dict[str, Any]:
@@ -651,17 +562,16 @@ def refuse_retired_targets(entries: Sequence[dict[str, Any]], retired: frozenset
 def refuse_held_retired_targets(record: Any, retired: frozenset[str]) -> None:
     """Refuse a correction whose reused replacement already cites a record it retires.
 
-    A reused replacement keeps its body and note citations, so one naming a
-    retired target would read gone from the commit on while only restating the
-    lineage the correction records. The owner removes it first.
+    A reused replacement keeps its citations, so one naming a retired target
+    would read gone from the commit on while only restating the lineage the
+    correction records. The owner removes it first.
     """
-    for owner, entry in record_citations(record):
+    for entry in record.citations:
         if entry['target_id'] in retired:
-            tool = 'update_citations' if owner == 'body' else 'annotate_memory'
             raise CitationError(
                 'citation_target_unavailable',
                 f"{record.id} already cites {entry['target_id']}, which this correction retires; "
-                f"remove citation {entry['edge_id']} with {tool}, then correct again",
+                f"remove citation {entry['edge_id']} with update_citations, then correct again",
             )
 
 
@@ -953,7 +863,6 @@ __all__ = [
     'DocumentTarget',
     'already_applied',
     'build_citation_entry',
-    'build_note_citation_entry',
     'build_reason_citation_entry',
     'citation_deltas_from',
     'citations_match',
@@ -964,12 +873,10 @@ __all__ = [
     'initial_citations_revision',
     'next_citations_revision',
     'normalize_citation_inputs',
-    'note_edge_identity',
     'quote_span',
     'refuse_held_retired_targets',
     'refuse_retired_targets',
     'reason_edge_identity',
-    'rebind_note_citation_entries',
     'record_binding',
     'record_citations',
     'reduce_citations',

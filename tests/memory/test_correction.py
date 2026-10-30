@@ -655,14 +655,12 @@ def test_imported_memory_can_be_annotated_but_not_superseded(store) -> None:
 def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     target = _remember(store, "Keep this fact.")
     before = store.get(target.id)
-
-    from daecore.memory.records.citations import CitationInput
+    events_before = len(store.list_events())
 
     annotate_record(
         store,
         target.id,
         content="Checked against the implementation.",
-        citations=(CitationInput(target.id),),
         runtime="codex",
         now=NOW + timedelta(seconds=1),
         expected_revisions=reviewed_revisions(store, target.id),
@@ -682,22 +680,13 @@ def test_annotation_preserves_the_memory_and_its_lifecycle(store) -> None:
     summary = active_annotations(after)[-1]
     assert summary["content"] == "Checked against the implementation."
     assert "class" not in summary
-    assert summary["event_id"].startswith("evt_")
-    annotated_event = next(
-        event
-        for event in store.list_events()
-        if event.event_type is MemoryEventType.ANNOTATED
-    )
-    assert annotated_event.reason == 'annotation added'
-    assert annotated_event.metadata['content'] == 'Checked against the implementation.'
+    assert summary["note_id"].startswith("note_")
+    assert len(store.list_events()) == events_before, 'no event records a note'
 
-    # Public readers return an isolated copy without the recursive-copy cost
-    # on every recall hit. Mutating either nested level cannot alter storage.
+    # Public readers return an isolated copy; mutating it cannot alter storage.
     summary['content'] = 'caller mutation'
-    summary['citations'].append({'edge_id': mem_ref('caller')})
     stored = active_annotations(store.get(target.id))[-1]
     assert stored['content'] == 'Checked against the implementation.'
-    assert [c['target_id'] for c in stored['citations']] == [target.id]
 
 
 def test_annotation_refuses_oversized_content_without_partial_storage(store) -> None:

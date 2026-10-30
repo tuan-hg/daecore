@@ -530,71 +530,41 @@ def test_annotation_packets_on_every_branch(harness):
     ),
         tool='annotate_memory')
     assert noted['outcome'] == 'annotated' and noted['id'] == shown(record.id)
-    assert set(noted) == ENVELOPE | {'id', 'memory_revision', 'annotation_event_id', 'annotation_revision', 'active_notes', 'retry'}
+    assert set(noted) == ENVELOPE | {'id', 'memory_revision', 'note_id', 'note_revision', 'active_notes', 'retry'}
     assert noted['active_notes'] == 1
     notes = serving_context().memory_store().get(record.id).metadata['annotations']
     assert len(notes) == 1 and notes[0]['content'] == 'Verified against the cluster inventory on 2026-09-09.'
-    assert (shown(notes[0]['event_id']), notes[0]['revision']) == (noted['annotation_event_id'], noted['annotation_revision'])
+    # A note id is short already and shown whole, as annotate_memory takes it.
+    assert (notes[0]['note_id'], notes[0]['revision']) == (noted['note_id'], noted['note_revision'])
 
     again = _checked(harness['annotate_memory'], harness['annotate_memory'](model='claude-other',
         id=record.id, content='Verified against the cluster inventory on 2026-09-09.',
         **tool_revision_arguments(record.id),
     ),
         tool='annotate_memory')
-    assert again['outcome'] == 'unchanged' and again['annotation_event_id'] == noted['annotation_event_id']
+    assert again['outcome'] == 'unchanged' and again['note_id'] == noted['note_id']
     assert again['active_notes'] == 1
 
-    evidence = serving_context().memory_store().remember('the inventory lists no GPU nodes').record
     edited = _checked(harness['annotate_memory'], harness['annotate_memory'](
         model='claude-test', id=record.id, operation='edit', content='Verified: the inventory lists no GPU nodes.',
-        annotation_event_id=noted['annotation_event_id'], annotation_revision=noted['annotation_revision'],
-        citations=[{'target_id': evidence.id, 'source_quote': 'inventory lists no GPU nodes'}],
+        note_id=noted['note_id'], note_revision=noted['note_revision'],
         **tool_revision_arguments(record.id),
     ), tool='annotate_memory')
-    assert edited['outcome'] == 'edited' and edited['annotation_revision'] != noted['annotation_revision']
+    assert edited['outcome'] == 'edited' and edited['note_revision'] != noted['note_revision']
     assert edited['active_notes'] == 1, 'an edit reuses the note\'s slot'
     (note,) = serving_context().memory_store().get(record.id).metadata['annotations']
-    assert note['content'] == 'Verified: the inventory lists no GPU nodes.' and note['citations'][0]['target_id'] == evidence.id
-
-    carried = _checked(harness['annotate_memory'], harness['annotate_memory'](
-        model='claude-test', id=record.id, operation='edit',
-        content='Re-verified: the inventory lists no GPU nodes.',
-        annotation_event_id=noted['annotation_event_id'], annotation_revision=edited['annotation_revision'],
-        **tool_revision_arguments(record.id),
-    ),
-        tool='annotate_memory')
-    assert carried['outcome'] == 'edited', 'omitted citations carry forward while their quote still occurs once'
-    (note,) = serving_context().memory_store().get(record.id).metadata['annotations']
-    assert [(entry['target_id'], entry['source_quote']) for entry in note['citations']] == [
-        (evidence.id, 'inventory lists no GPU nodes'),
-    ]
-    dropped = _checked(harness['annotate_memory'], harness['annotate_memory'](
-        model='claude-test', id=record.id, operation='edit', content='Re-verified against the inventory.',
-        annotation_event_id=noted['annotation_event_id'], annotation_revision=carried['annotation_revision'],
-        **tool_revision_arguments(record.id),
-    ),
-        tool='annotate_memory')
-    assert (dropped['outcome'], dropped['code']) == ('refused', 'citation_quote_stale')
-    cleared = _checked(harness['annotate_memory'], harness['annotate_memory'](
-        model='claude-test', id=record.id, operation='edit', content='Re-verified against the inventory.',
-        annotation_event_id=noted['annotation_event_id'], annotation_revision=carried['annotation_revision'],
-        citations=[],
-        **tool_revision_arguments(record.id),
-    ), tool='annotate_memory')
-    assert cleared['outcome'] == 'edited', 'an explicit empty list clears the citations'
-    (note,) = serving_context().memory_store().get(record.id).metadata['annotations']
-    assert note['citations'] == []
+    assert note['content'] == 'Verified: the inventory lists no GPU nodes.'
 
     for kwargs, outcome, code in (
-        (dict(operation='edit', content='x', annotation_event_id=noted['annotation_event_id'],
-              annotation_revision=noted['annotation_revision']), 'refused', 'annotation_revision_stale'),
-        (dict(operation='edit', content='x', annotation_event_id=mem_ref('not-an-event'),
-              annotation_revision=edited['annotation_revision']), 'refused', 'annotation_unknown'),
+        (dict(operation='edit', content='x', note_id=noted['note_id'],
+              note_revision=noted['note_revision']), 'refused', 'annotation_revision_stale'),
+        (dict(operation='edit', content='x', note_id='note_' + 'f' * 16,
+              note_revision=edited['note_revision']), 'refused', 'annotation_unknown'),
         (dict(operation='edit', content='x'), 'refused', 'invalid_request'),
-        (dict(operation='withdraw', content='x', annotation_event_id=noted['annotation_event_id'],
-              annotation_revision=edited['annotation_revision']), 'refused', 'invalid_request'),
+        (dict(operation='withdraw', content='x', note_id=noted['note_id'],
+              note_revision=edited['note_revision']), 'refused', 'invalid_request'),
         (dict(operation='retitle', content='x'), 'refused', 'invalid_request'),
-        (dict(content='cites nothing', citations=[{'target_id': mem_ref('phantom')}]), 'refused', 'citation_target_unavailable'),
+        (dict(content='x', note_id=noted['note_id']), 'refused', 'invalid_request'),
     ):
         packet = _checked(harness['annotate_memory'], harness['annotate_memory'](
             model='claude-test', id=record.id, **kwargs,
@@ -604,12 +574,12 @@ def test_annotation_packets_on_every_branch(harness):
 
     withdrawn = _checked(harness['annotate_memory'], harness['annotate_memory'](
         model='claude-test', id=record.id, operation='withdraw', content=None,
-        annotation_event_id=noted['annotation_event_id'], annotation_revision=cleared['annotation_revision'],
+        note_id=noted['note_id'], note_revision=edited['note_revision'],
         **tool_revision_arguments(record.id),
     ),
         tool='annotate_memory')
-    assert withdrawn['outcome'] == 'withdrawn' and withdrawn['annotation_event_id'] == noted['annotation_event_id']
-    assert 'annotation_revision' not in withdrawn, 'a withdrawn note has no version to name'
+    assert withdrawn['outcome'] == 'withdrawn' and withdrawn['note_id'] == noted['note_id']
+    assert 'note_revision' not in withdrawn, 'a withdrawn note has no version to name'
     assert withdrawn['active_notes'] == 0
     assert 'annotations' not in serving_context().memory_store().get(record.id).metadata
 
@@ -1455,23 +1425,6 @@ def test_a_source_lookup_that_finds_an_unusable_index_refuses_with_its_repair(ha
                             citations=[{'target_id': corp_ref('faulty')}], ctx=None)
     data = caught.value.data
     assert (data['failure_class'], data['repair'], data['retryable']) == ('index-fault', 'daecore refresh --all', False)
-
-
-def test_annotate_reports_a_failed_source_lookup_as_retryable(harness, monkeypatch):
-    """The note tool keeps the lookup-failure distinction its sibling writers report."""
-    context = serving_context()
-    record = serving_context().memory_store().remember('the inventory lists no GPU nodes').record
-
-    def locked(*, allow_build):
-        raise OSError('index is locked')
-
-    monkeypatch.setattr(context, 'searcher', locked)
-    packet = _checked(harness['annotate_memory'], harness['annotate_memory'](
-        model='claude-test', id=record.id, content='see the passage',
-        citations=[{'target_id': corp_ref('locked')}],
-        **tool_revision_arguments(record.id),
-    ), tool='annotate_memory')
-    assert (packet['outcome'], packet['code'], packet['retryable']) == ('error', 'citation_lookup_failed', True)
 
 
 def test_an_over_budget_response_preserves_note_disclosure_or_refuses(harness, projected_memory_index, monkeypatch):

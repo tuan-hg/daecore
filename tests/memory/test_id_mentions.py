@@ -36,17 +36,15 @@ def test_nonreferences_and_excluded_markdown_stay_text(text):
     assert not [link for link in links if link.kind == 'id']
 
 
-def test_ids_are_derived_only_from_owned_bodies_and_active_local_notes():
+def test_ids_are_derived_only_from_owned_bodies_and_local_notes():
     text = 'See mem_abcdef12 and `doc_12345678`.'
     assert not written_links(text, markdown_text=True)
     imported = make_record(text, origin=Origin.IMPORTED)
     assert memory_link_owners(imported) == ()
-    active = make_annotation(text)
-    stale = make_annotation('See mem_deadbeef.')
-    noted = dataclasses.replace(imported, metadata={**imported.metadata,
-        'annotations': [active], 'annotations_stale': [stale]})
+    note = make_annotation(text)
+    noted = dataclasses.replace(imported, metadata={**imported.metadata, 'annotations': [note]})
     ((owner, revision, links),) = memory_link_owners(noted)
-    assert (owner, revision) == (active['event_id'], active['revision'])
+    assert (owner, revision) == (note['note_id'], note['revision'])
     assert [link.target for link in links] == ['mem_abcdef12', 'doc_12345678']
 
 

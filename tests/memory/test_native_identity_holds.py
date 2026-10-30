@@ -176,7 +176,7 @@ def test_a_genuinely_new_passage_does_not_steal_a_stored_identity(mirror):
     assert grown['## B'] != record.id
 
 
-def test_an_edited_source_file_keeps_its_memory_and_its_note(mirror) -> None:
+def test_an_edited_passage_keeps_its_memory_and_deletes_its_note(mirror) -> None:
     """One real import, twice, over a file somebody edited in between."""
     (record,) = mirror.sync('Use Decimal for money.\n')
     mirror.annotate(record.id, 'Confirmed against the ledger.')
@@ -186,12 +186,9 @@ def test_an_edited_source_file_keeps_its_memory_and_its_note(mirror) -> None:
     (same,) = mirror.sync('Use Decimal for money, never a binary float.\n')
 
     assert same.id == record.id, 'the edit did not orphan the memory'
-    # The note described the OLD wording, so it is archived rather than left
-    # qualifying words its author never read -- but it is still attached, and
-    # before this it was lost with the identity.
-    assert [note['content'] for note in same.metadata.get('annotations_stale', [])] == [
-        'Confirmed against the ledger.'
-    ]
+    # The note described the old wording, so it is deleted rather than left
+    # qualifying words its author never read.
+    assert 'annotations' not in same.metadata
     from daecore.memory.correction import annotate_record
     from daecore.memory.records.revisions import MemoryRevisionError
 
@@ -204,15 +201,22 @@ def test_an_edited_source_file_keeps_its_memory_and_its_note(mirror) -> None:
         assert store.get(record.id).to_dict() == same.to_dict()
 
 
-def test_a_heading_only_edit_keeps_the_note_active(mirror) -> None:
+@pytest.mark.parametrize(('edited', 'kept'), [
+    ('# Currency\n\nUse Decimal for money.\n', True),
+    ('# Money\n\nUse Decimal for all money.\n', False),
+])
+def test_a_note_follows_its_passage_words(mirror, edited, kept) -> None:
+    """A heading-only edit keeps the note exactly as written; a word change deletes it."""
     (record,) = mirror.sync('# Money\n\nUse Decimal for money.\n')
     mirror.annotate(record.id, 'Confirmed against the ledger.')
-    (same,) = mirror.sync('# Currency\n\nUse Decimal for money.\n')
+    with closing(MemoryStore(mirror.config)) as store:
+        original = store.get(record.id).metadata['annotations']
+    (same,) = mirror.sync(edited)
     assert same.id == record.id
-    assert [note['content'] for note in same.metadata.get('annotations', [])] == [
-        'Confirmed against the ledger.'
-    ], (record.content, same.content)
-    assert not same.metadata.get('annotations_stale')
+    assert same.metadata.get('annotations') == (original if kept else None), (record.content, same.content)
+    if kept:
+        (again,) = mirror.sync(edited)
+        assert again.metadata['annotations'] == original
 
 
 @pytest.mark.parametrize('description', [False, True])
@@ -224,7 +228,6 @@ def test_a_heading_edit_preserves_notes_with_the_parsers_complete_lead(mirror, d
     (refreshed,) = mirror.sync(frontmatter + '# Currency\n\n' + body)
     assert refreshed.id == original.id
     assert [note['content'] for note in refreshed.metadata.get('annotations', [])] == ['Confirmed guidance.']
-    assert not refreshed.metadata.get('annotations_stale')
 
 
 @pytest.mark.parametrize('prefix', ['#', '####### '])
@@ -234,7 +237,6 @@ def test_hash_prefixed_body_edits_do_not_masquerade_as_heading_changes(mirror, p
     (refreshed,) = mirror.sync(f'{prefix}new-value\n\nThe following paragraph is unchanged.\n')
     assert refreshed.id == original.id
     assert not refreshed.metadata.get('annotations')
-    assert [note['content'] for note in refreshed.metadata['annotations_stale']] == ['Confirmed the old value.']
 
 
 def test_a_changed_description_remains_a_body_change(mirror):
@@ -243,172 +245,20 @@ def test_a_changed_description_remains_a_body_change(mirror):
     mirror.annotate(original.id, 'Confirmed the described ledger.')
     (refreshed,) = mirror.sync('---\ndescription: Use a different ledger.\n---\n\n' + body)
     assert not refreshed.metadata.get('annotations')
-    assert [note['content'] for note in refreshed.metadata['annotations_stale']] == ['Confirmed the described ledger.']
-
-
-def test_a_heading_edit_archives_a_note_that_cites_the_removed_heading(mirror) -> None:
-    from daecore.memory.records.citations import CitationInput
-
-    (record,) = mirror.sync('# Money\n\nUse Decimal for money.\n')
-    mirror.annotate(record.id, 'The heading is precise.', citations=(
-        CitationInput(record.id, target_quote='# Money'),
-    ))
-    (same,) = mirror.sync('# Currency\n\nUse Decimal for money.\n')
-    assert not same.metadata.get('annotations')
-    assert [note['content'] for note in same.metadata['annotations_stale']] == ['The heading is precise.']
-
-
-def test_newly_ambiguous_quotes_cannot_keep_a_note_live_after_refresh(mirror) -> None:
-    from daecore.memory.records.citations import CitationInput
-
-    (record,) = mirror.sync('# b\n\nab.\n')
-    mirror.annotate(record.id, 'The passage is precise.', citations=(CitationInput(record.id, target_quote='ab'),))
-    (refreshed,) = mirror.sync('# ab\n\nab.\n')
-    assert refreshed.id == record.id
-    assert not refreshed.metadata.get('annotations')
-    assert [note['content'] for note in refreshed.metadata['annotations_stale']] == ['The passage is precise.']
-
-
-@pytest.mark.parametrize('edited', [
-    '# Money\n\nUse dollars for currency.\n',
-    '# Money\n\nUse Decimal for currency. Audit monthly.\n',
-])
-def test_heading_quotes_survive_display_title_repetition_and_parser_shape_changes(mirror, edited):
-    from daecore.memory.records.citations import CitationInput
-
-    (record,) = mirror.sync('# Money\n\nUse Decimal for currency.\n')
-    mirror.annotate(record.id, 'Check the monetary heading.', citations=(
-        CitationInput(record.id, target_quote='Money'),
-    ))
-    (refreshed,) = mirror.sync(edited)
-    assert refreshed.id == record.id
-    assert [note['content'] for note in refreshed.metadata.get('annotations', [])] == ['Check the monetary heading.']
-    assert not refreshed.metadata.get('annotations_stale')
-
-
-def test_words_elsewhere_in_the_file_do_not_anchor_a_note_on_a_changed_passage(mirror):
-    from daecore.memory.records.citations import CitationInput
-
-    records = mirror.sync('# Guide\n\n## First\n\nUse Decimal for currency.\n\n## Second\n\nAudit monthly.\n')
-    assert len(records) == 2
-    (record,) = [item for item in records if 'Use Decimal' in item.content]
-    mirror.annotate(record.id, 'Check the first passage.', citations=(
-        CitationInput(record.id, target_quote='Use Decimal for currency.'),
-    ))
-    refreshed = {item.id: item for item in mirror.sync(
-        '# Guide\n\n## First\n\nUse dollars for currency.\n\n## Second\n\nUse Decimal for currency. Audit monthly.\n',
-    )}[record.id]
-    assert not refreshed.metadata.get('annotations')
-    assert [note['content'] for note in refreshed.metadata['annotations_stale']] == ['Check the first passage.']
-
-
-@pytest.mark.parametrize('heading', ['First', 'First (part 1/2)', '   First', '**First**', 'First > Branch'])
-def test_a_real_heading_places_a_passage_whose_body_also_occurs_elsewhere(mirror, heading):
-    from daecore.memory.records.citations import CitationInput
-
-    prefix = f'# Guide\n\n## {heading}\n\n'
-    suffix = '\n\n## Second\n\nUse dollars for currency.\n'
-    records = mirror.sync(prefix + 'Use Decimal for currency.' + suffix)
-    (record,) = [item for item in records if 'First' in item.content]
-    mirror.annotate(record.id, 'Check the first heading.', citations=(
-        CitationInput(record.id, target_quote='First'),
-    ))
-    refreshed = {item.id: item for item in mirror.sync(prefix + 'Use dollars for currency.' + suffix)}[record.id]
-    assert [note['content'] for note in refreshed.metadata.get('annotations', [])] == ['Check the first heading.']
-    assert not refreshed.metadata.get('annotations_stale')
 
 
 def test_a_title_edit_keeps_a_note_on_a_repeated_passage_with_nested_headings(mirror):
-    from daecore.memory.records.citations import CitationInput
-
     body = 'Use Decimal for currency.\n\n### Detail\n\nAudit monthly.\n'
     text = '# Guide\n\n## First\n\n' + body + '\n## Second\n\n' + body
     records = mirror.sync(text)
     [original] = [record for record in records if '## First' in record.content]
-    mirror.annotate(original.id, 'Check the first section.', citations=(
-        CitationInput(original.id, target_quote='First'),
-    ))
+    mirror.annotate(original.id, 'Check the first section.')
     refreshed = {record.id: record for record in mirror.sync(text.replace('# Guide', '# Handbook'))}[original.id]
     assert [note['content'] for note in refreshed.metadata.get('annotations', [])] == ['Check the first section.']
-    assert not refreshed.metadata.get('annotations_stale')
 
 
-@pytest.mark.parametrize(('edited', 'active'), [
-    ('# Money\n\nUse Decimal for money. Audit monthly.\n', True),
-    ('# Money\n\nUse Decimal for all money. Audit annually.\n', False),
-])
-def test_a_note_quoting_its_passage_stays_while_the_quoted_words_do(mirror, edited, active) -> None:
-    """An edit elsewhere in the passage keeps a note anchored by its quote, with
-    its citation as written; losing the quoted words archives it."""
-    from daecore.memory.records.citations import CitationInput
-
-    (record,) = mirror.sync('# Money\n\nUse Decimal for money. Audit annually.\n')
-    mirror.annotate(record.id, 'Confirmed guidance.', citations=(
-        CitationInput(record.id, target_quote='Use Decimal for money.'),
-    ))
-    (same,) = mirror.sync(edited)
-    assert same.id == record.id
-    kept = [note['content'] for note in same.metadata.get('annotations', [])]
-    archived = [note['content'] for note in same.metadata.get('annotations_stale', [])]
-    assert (kept, archived) == ((['Confirmed guidance.'], []) if active else ([], ['Confirmed guidance.']))
-
-
-@pytest.mark.parametrize(('edited', 'active'), [
-    ('# Currency\n\nUse Decimal for money.\n', True),
-    ('# Money\n\nUse Decimal for all money.\n', False),
-])
-def test_a_note_citing_its_passage_without_a_quote_follows_the_words(mirror, edited, active) -> None:
-    """Citing the whole passage makes a note no more fragile than citing
-    nothing: a heading-only edit keeps it and a word change archives it."""
-    from daecore.memory.records.citations import CitationInput
-
+def test_a_note_added_during_refresh_is_kept(mirror, monkeypatch) -> None:
     (record,) = mirror.sync('# Money\n\nUse Decimal for money.\n')
-    mirror.annotate(record.id, 'Confirmed guidance.', citations=(CitationInput(record.id),))
-    (same,) = mirror.sync(edited)
-    assert bool(same.metadata.get('annotations')) is active
-    assert bool(same.metadata.get('annotations_stale')) is not active
-
-
-def test_a_retained_note_keeps_its_citation_as_written(mirror) -> None:
-    """A stored citation is never rewritten. The note's locator names the note
-    file and the heading as they were when it was cited; after a heading-only
-    edit the quoted words are still in the passage, so the note stays the exact
-    version its author wrote and no note event is appended."""
-    from daecore.memory.records.annotations import active_annotations, reduce_annotations
-    from daecore.memory.records.citations import CitationInput
-
-    quote = 'Use Decimal for money.'
-    (record,) = mirror.sync(f'# Money\n\n{quote}\n')
-    mirror.annotate(record.id, 'Confirmed guidance.', citations=(CitationInput(record.id, target_quote=quote),))
-    store = MemoryStore(mirror.config)
-    try:
-        original = active_annotations(store.get(record.id))[0]
-    finally:
-        store.close()
-    (citation,) = original['citations']
-    binding = citation['target_binding']
-    assert (binding['scope'], binding['path'], binding['cited']) == (
-        record.metadata['_daecore_source_id'], mirror.FILE, 'section',
-    )
-    assert binding['heading']['path'] == ['Money']
-    start, end = citation['target_span']
-    assert f'# Money\n\n{quote}\n'.encode()[start:end].decode() == quote
-
-    (same,) = mirror.sync(f'# Currency €\n\n{quote}\n')
-    assert same.id == record.id
-    assert active_annotations(same) == [original]
-    store = MemoryStore(mirror.config)
-    try:
-        events = store.backend.subject_events_for_record(record.id)
-        assert reduce_annotations(events) == ([original], True)
-    finally:
-        store.close()
-    (again,) = mirror.sync(f'# Currency €\n\n{quote}\n')
-    assert active_annotations(again) == [original]
-
-
-def test_a_note_added_during_refresh_is_preserved(mirror, monkeypatch) -> None:
-    (record,) = mirror.sync('Use Decimal for money.\n')
     read = MemoryStore.get
     added = []
 
@@ -422,105 +272,9 @@ def test_a_note_added_during_refresh_is_preserved(mirror, monkeypatch) -> None:
         return found
 
     monkeypatch.setattr(MemoryStore, 'get', annotate_after_the_refresh_reads)
-    (same,) = mirror.sync('Use Decimal for money, never a binary float.\n')
+    (same,) = mirror.sync('# Currency\n\nUse Decimal for money.\n')
     assert added
-    assert [note['content'] for note in same.metadata['annotations_stale']] == [
-        'Added while the refresh was running.'
-    ]
-
-
-@pytest.mark.parametrize('quoted', [False, True])
-def test_source_preparation_leaves_writes_free_and_rechecks_notes_added_during_it(mirror, monkeypatch, quoted):
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
-    from contextvars import copy_context
-
-    from daecore.documents import outline
-    from daecore.memory.records.citations import CitationInput
-
-    original, edited = '# Money\n\nUse Decimal for money.\n', '# Currency\n\nUse Decimal for money.\n'
-    (record,) = mirror.sync(original)
-    mirror.annotate(record.id, 'First note.', citations=(CitationInput(record.id, target_quote='Use Decimal for money.'),))
-    entered, release = threading.Event(), threading.Event()
-    prepare = outline.outline_document
-    preparations = []
-
-    def held_source(text, *args, **kwargs):
-        if text == edited:
-            preparations.append(True)
-            entered.set()
-            assert release.wait(5)
-        return prepare(text, *args, **kwargs)
-
-    monkeypatch.setattr(outline, 'outline_document', held_source)
-    with ThreadPoolExecutor(2) as callers:
-        refreshed = callers.submit(copy_context().run, mirror.sync, edited)
-        try:
-            assert entered.wait(3)
-            if quoted:
-                # A new citation requires the file to match the stored source.
-                # An editor can restore that version while preparation holds
-                # the newer capture, then reinstate its edit before publication.
-                (mirror.memories / mirror.FILE).write_text(original, encoding='utf-8')
-            note = callers.submit(copy_context().run, mirror.annotate, record.id, 'Added during preparation.',
-                                  citations=(CitationInput(record.id, target_quote='Decimal'),) if quoted else ())
-            note.result(timeout=2)
-        finally:
-            if quoted:
-                (mirror.memories / mirror.FILE).write_text(edited, encoding='utf-8')
-            release.set()
-        (same,) = refreshed.result(timeout=5)
-    assert preparations == [True]
-    assert [note['content'] for note in same.metadata['annotations']] == ['First note.', 'Added during preparation.']
-    assert not same.metadata.get('annotations_stale')
-
-
-def test_unannotated_or_unchanged_native_records_do_not_prepare_source_words(mirror, monkeypatch):
-    from daecore.documents import outline
-    from daecore.memory.records.citations import CitationInput
-
-    (record,) = mirror.sync('# Money\n\nUse Decimal for money.\n')
-    with monkeypatch.context() as fault:
-        fault.setattr(outline, 'outline_document', lambda *_a, **_k: pytest.fail('unneeded source preparation'))
-        (changed,) = mirror.sync('# Currency\n\nUse Decimal for money.\n')
-    assert changed.id == record.id
-    mirror.annotate(record.id, 'A quoted note.', citations=(CitationInput(record.id, target_quote='Decimal'),))
-    with monkeypatch.context() as fault:
-        fault.setattr(outline, 'outline_document', lambda *_a, **_k: pytest.fail('unneeded source preparation'))
-        (unchanged,) = mirror.sync('# Currency\n\nUse Decimal for money.\n')
-    assert [note['content'] for note in unchanged.metadata['annotations']] == ['A quoted note.']
-
-
-def test_failed_quote_preparation_preserves_the_record_and_retry_can_finish(mirror, monkeypatch):
-    from contextlib import closing
-
-    from daecore.memory.records import citations
-    from daecore.memory.records.citations import CitationInput
-
-    (record,) = mirror.sync('# Money\n\nUse Decimal for money.\n')
-    mirror.annotate(record.id, 'Keep this note.', citations=(CitationInput(record.id, target_quote='Decimal'),))
-    with closing(MemoryStore(mirror.config)) as store:
-        before = store.get(record.id).to_dict()
-        events = [event.to_dict() for event in store.subject_events_for_record(record.id)]
-    (mirror.memories / mirror.FILE).write_text('# Currency\n\nUse Decimal for money.\n', encoding='utf-8')
-
-    def unavailable(*_args, **_kwargs):
-        raise OSError('quote preparation interrupted')
-
-    sources = [discover_native_memory_sources(mirror.home)[0]]
-    with monkeypatch.context() as fault:
-        fault.setattr(citations, 'quote_span', unavailable)
-        failed = import_native_memory_sources(mirror.config, sources)
-    assert len(failed.errors) == 1 and 'quote preparation interrupted' in failed.errors[0]
-    with closing(MemoryStore(mirror.config)) as store:
-        assert store.get(record.id).to_dict() == before
-        assert [event.to_dict() for event in store.subject_events_for_record(record.id)] == events
-    recovered = import_native_memory_sources(mirror.config, [discover_native_memory_sources(mirror.home)[0]])
-    assert not recovered.errors and recovered.records_updated == 1
-    with closing(MemoryStore(mirror.config)) as store:
-        changed = store.get(record.id)
-        assert 'Currency' in changed.content
-        assert [note['content'] for note in changed.metadata['annotations']] == ['Keep this note.']
+    assert [note['content'] for note in same.metadata['annotations']] == ['Added while the refresh was running.']
 
 
 def test_changing_one_passage_keeps_its_unchanged_sibling(mirror):
@@ -547,12 +301,11 @@ def test_a_refresh_earlier_than_the_retained_state_keeps_the_prior_body_notes_an
     from copy import deepcopy
     from datetime import timedelta
 
-    from daecore.memory.records.citations import CitationInput
     from tests._helpers.memory_state import set_exact_record_state
 
     quote = 'Use Decimal for money.'
     (original,) = mirror.sync(f'# Money\n\n{quote}\n')
-    mirror.annotate(original.id, 'Confirmed.', citations=(CitationInput(original.id, target_quote=quote),))
+    mirror.annotate(original.id, 'Confirmed.')
     with closing(MemoryStore(mirror.config)) as store:
         retained = store.get(original.id)
         ahead = deepcopy(retained)

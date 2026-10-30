@@ -4,8 +4,7 @@ A record's BODIES are exact user evidence: the canonical ``content``, every
 preserved alternate phrasing, and the exact text of an additive annotation. A
 ``mem_`` token that appears inside one is text the user wrote, not a durable
 link, so it is neither collected as a reference nor rewritten when its referent
-is erased. A note's citations are structural and are scrubbed the same way.
-A citation entry is structural as a whole: when its target is erased the
+is erased. A citation entry is structural as a whole: when its target is erased the
 entire entry goes, on the record and inside the change event that added it,
 while the exact quotes it carries are never rewritten. Everything else on
 the record -- links, supersession, evidence, event reasons, and
@@ -24,7 +23,6 @@ from typing import Any
 from daecore.memory.records.contracts import (
     ALTERNATE_PHRASINGS_KEY,
     ANNOTATIONS_KEY,
-    ANNOTATIONS_STALE_KEY,
     ASSERTION_EVENT_TYPES,
     CORRECTION_FORGOTTEN_KEY,
     SAC_CORRECTION_PROVENANCE_KEY,
@@ -104,22 +102,18 @@ def _protected_record_metadata(metadata: Any, *, carried: bool = False) -> Any:
         protected[ALTERNATE_PHRASINGS_KEY] = _WrittenBody(
             protected[ALTERNATE_PHRASINGS_KEY]
         )
-    for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
-        entries = protected.get(key)
-        if not isinstance(entries, list):
-            continue
+    entries = protected.get(ANNOTATIONS_KEY)
+    if isinstance(entries, list):
         copied: list[Any] = []
         for entry in entries:
             if isinstance(entry, dict) and 'content' in entry:
                 item = _protected_author_fields(entry)
                 item['content'] = _WrittenBody(item['content'], kind='note',
-                                               identity=f"{entry.get('event_id', '')}:{entry.get('revision', '')}")
-                if 'citations' in item:
-                    item['citations'] = _protected_citation_entries(item['citations'], carried=carried)
+                                               identity=f"{entry.get('note_id', '')}:{entry.get('revision', '')}")
                 copied.append(item)
             else:
                 copied.append(entry)
-        protected[key] = copied
+        protected[ANNOTATIONS_KEY] = copied
     return protected
 
 
@@ -161,7 +155,7 @@ def _protected_citation_entries(entries: Any, *, carried: bool = False) -> Any:
 
 
 def _protected_event_metadata(event_type: object, metadata: Any, *, carried: bool = False) -> Any:
-    """Protect the exact note body on an ANNOTATED event and citation quotes."""
+    """Protect attribution, exact assertion text and citation quotes on an event."""
 
     kind = getattr(event_type, 'value', event_type)
     if not isinstance(metadata, dict):
@@ -197,13 +191,7 @@ def _protected_event_metadata(event_type: object, metadata: Any, *, carried: boo
             operation['winner_before'] = snapshot(operation.get('winner_before'))
             protected['operation'] = operation
         return protected
-    if str(kind) not in {'annotated', 'annotation_edited'} or 'content' not in metadata:
-        return metadata
-    protected = dict(metadata)
-    protected['content'] = _WrittenBody(protected['content'], kind='event')
-    if 'citations' in protected:
-        protected['citations'] = _protected_citation_entries(protected['citations'], carried=carried)
-    return protected
+    return metadata
 
 
 def map_record_metadata_references(
@@ -231,7 +219,7 @@ def map_event_metadata_references(
     *,
     carried: bool = False,
 ) -> Any:
-    """Apply a reference transform while preserving an annotation event's note."""
+    """Apply a reference transform while preserving an event's exact text."""
 
     return _restore_exact_bodies(
         transform(_protected_event_metadata(event_type, metadata, carried=carried))
@@ -326,29 +314,6 @@ def scrub_citation_entries(entries: Any, erased: set[str]) -> tuple[Any, bool]:
     return kept, len(kept) != len(entries)
 
 
-def _scrub_note_citations(metadata: Any, erased: set[str]) -> tuple[Any, bool]:
-    """Drop every note citation whose target is erased; notes themselves stay."""
-
-    if not isinstance(metadata, dict):
-        return metadata, False
-    changed = False
-    rewritten = dict(metadata)
-    for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
-        entries = rewritten.get(key)
-        if not isinstance(entries, list):
-            continue
-        copied: list[Any] = []
-        for entry in entries:
-            if isinstance(entry, dict) and isinstance(entry.get('citations'), list):
-                kept, dropped = scrub_citation_entries(entry['citations'], erased)
-                if dropped:
-                    changed = True
-                    entry = {**entry, 'citations': kept}
-            copied.append(entry)
-        rewritten[key] = copied
-    return rewritten, changed
-
-
 def _count_forgotten_corrections(metadata: Any, erased: set[str]) -> tuple[Any, bool]:
     """Replace a correction's erased targets with a count of them.
 
@@ -384,13 +349,12 @@ def _count_forgotten_corrections(metadata: Any, erased: set[str]) -> tuple[Any, 
 def scrub_record_metadata(metadata: Any, erased: set[str]) -> tuple[Any, bool]:
     """Scrub structural metadata while exact record-side bodies stay verbatim."""
 
-    metadata, notes_changed = _scrub_note_citations(metadata, erased)
     metadata, counted = _count_forgotten_corrections(metadata, erased)
     rewritten, changed = scrub_owned_references(
         _protected_record_metadata(metadata),
         erased,
     )
-    return _restore_exact_bodies(rewritten), changed or notes_changed or counted
+    return _restore_exact_bodies(rewritten), changed or counted
 
 
 def _scrub_supersession(
@@ -554,7 +518,7 @@ def written_body_parts(payload: dict[str, Any], *, event: bool = False):
     Uses the same protected-field map as privacy scrubbing. A body added by
     transfer cannot disappear from dependency checks just because it is not
     searchable. Hashes distinguish retained wordings without array-position
-    identities; note versions and historical events keep their own handles.
+    identities; notes and historical events keep their own handles.
     """
     protected = _structural_event_payload(payload) if event else _structural_payload(payload)
 
@@ -579,8 +543,6 @@ def written_body_parts(payload: dict[str, Any], *, event: bool = False):
 
 _EVENT_CITATIONS = {
     'citations_changed': ('added', 'body'),
-    'annotated': ('citations', 'note'),
-    'annotation_edited': ('citations', 'note'),
     'superseded': ('reason_citations', 'correction'),
 }
 """The metadata field holding each event kind's citations, and their owner."""
@@ -607,31 +569,15 @@ def _citation_rows(entries: Any, owner: str) -> set[tuple[str, str]]:
 def record_reference_rows(payload: dict[str, Any]) -> set[tuple[str, str]]:
     """Every reference a record's structure makes, with the owner making it.
 
-    Its body's and notes' citations are theirs; every other owned reference
-    anywhere structural is the record's structure. A disconnect finds the
-    owned memory citing a source exactly as erasure finds the memory
-    referencing an erased one.
+    Its body's citations are the body's; every other owned reference anywhere
+    structural is the record's structure. A disconnect finds the owned memory
+    citing a source exactly as erasure finds the memory referencing an erased
+    one.
     """
 
     rows = _citation_rows(payload.get('citations'), 'body')
     structural = _structural_payload(payload)
     structural.pop('citations', None)
-    metadata = payload.get('metadata')
-    if isinstance(metadata, dict):
-        protected = dict(structural.get('metadata') or {})
-        for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
-            notes = metadata.get(key)
-            if not isinstance(notes, list):
-                continue
-            for note in notes:
-                if isinstance(note, dict):
-                    rows |= _citation_rows(note.get('citations'), 'note')
-            protected[key] = [
-                {field: value for field, value in note.items() if field != 'citations'}
-                if isinstance(note, dict) else note
-                for note in protected.get(key) or []
-            ]
-        structural['metadata'] = protected
     return rows | {('structure', target) for target in _memory_targets(structural)}
 
 
@@ -702,7 +648,7 @@ def scrub_record_references(
     erased: set[str],
     *, excluded_instances: Collection[tuple[str, str]] = (),
 ) -> tuple[dict[str, Any], bool]:
-    """Scrub structural and annotation refs while preserving every body."""
+    """Scrub structural refs while preserving every body."""
 
     structural = dict(payload)
     preserved = {

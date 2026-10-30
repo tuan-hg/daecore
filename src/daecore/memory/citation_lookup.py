@@ -1,4 +1,4 @@
-"""Bounded citation reads over canonical body, note and correction evidence.
+"""Bounded citation reads over canonical body and correction evidence.
 
 The canonical lookup selects individual entries by target or original file
 fingerprint. Forward readings still decide where they land. A page examines
@@ -24,7 +24,7 @@ Resume = tuple[str, str]
 
 @dataclass(frozen=True, slots=True)
 class IncomingCitation:
-    """A citation made by a body, active note, or standing correction reason."""
+    """A citation made by a body or a standing correction reason."""
 
     memory_id: str
     owner: str

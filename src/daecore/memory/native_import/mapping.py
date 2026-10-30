@@ -5,11 +5,9 @@ import hashlib
 import os
 import re
 import time
-from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime
-from functools import cache, partial
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from daecore import exception_text, file_read
 from daecore.chunking.structural import validate_header_length
@@ -25,9 +23,7 @@ from daecore.memory.native_import.contracts import (
     SkippedItem,
 )
 from daecore.memory.records.contracts import (
-    ANNOTATIONS_CAP,
     ANNOTATIONS_KEY,
-    ANNOTATIONS_STALE_KEY,
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEventType,
 )
@@ -48,10 +44,6 @@ from daecore.memory.records.schema import (
     validate_memory_content,
 )
 from daecore.memory.store import MemoryStore
-
-if TYPE_CHECKING:
-    from daecore.documents.outline import DocumentOutline
-
 
 # Mirrored memory chunks are read back as recall excerpts, so each one opens
 # with the file's title and its frontmatter description and starts at a
@@ -143,17 +135,6 @@ def _import_file(
         raise ValueError('stored native records belong to a different source identity')
     identities = assign_native_identities(source, item, chunks, prior_mirrors)
 
-    @cache
-    def source_outline() -> DocumentOutline:
-        # Only notes quoting their changed passage need this parse. Share it
-        # across the file, using the exact capture checked against the parser.
-        from daecore.document_formats import MARKDOWN_DOCUMENT_SUFFIXES
-        from daecore.documents.outline import outline_document
-        from daecore.documents.text import normalize_document_text
-
-        return outline_document(normalize_document_text(content),
-                                markdown=item.path.suffix.lower() in MARKDOWN_DOCUMENT_SUFFIXES)
-
     for chunk in chunks:
         record_id, source_uid = identities[chunk.index]
         accepted = _import_chunk(
@@ -169,7 +150,6 @@ def _import_file(
             source_uid=source_uid,
             source_id=source_id,
             reproject_unchanged=reproject_unchanged,
-            source_words=partial(_source_passage, source_outline, chunk),
         )
         if accepted:
             seen.add(record_id)
@@ -277,7 +257,6 @@ def _import_chunk(
     source_uid: str,
     source_id: str,
     reproject_unchanged: bool,
-    source_words: Callable[[], tuple[str, ...]],
 ) -> bool:
     # Parser output is already bounded and must remain exact. Intake admits a
     # source by FILE size, but a section parser may prepend the document title
@@ -385,7 +364,6 @@ def _import_chunk(
         _save_native_record(
             store,
             record,
-            source_words=source_words,
             event_type=MemoryEventType.CREATED,
             reason=(
                 'native external memory imported'
@@ -600,7 +578,6 @@ def _save_native_record(
     *,
     event_type: MemoryEventType,
     reason: str,
-    source_words: Callable[[], tuple[str, ...]],
 ) -> None:
     # Cross-field schema validation belongs on every persistence path, not just
     # the canonical Engine.remember() write. Native imports construct
@@ -608,178 +585,55 @@ def _save_native_record(
     # call ``validate_record`` here to keep enum-membership + temporal-ordering
     # invariants enforced consistently across all write entrypoints.
     from daecore.memory.records.validation import validate_record
-    captured = cache(source_words)
-    checked_quotes: dict[str, bool] = {}
-    while True:
-        with store._locked():
-            # Source preparation runs outside this lock.
-            # Read the latest notes on every attempt; a concurrent annotation
-            # can introduce a quote that still needs checking against capture.
-            prior = store.get(record.id)
-            if prior is None and store.backend.record_exists(record.id):
-                from daecore.memory.canonical.errors import MemoryStoreIntegrityError
 
-                raise MemoryStoreIntegrityError(
-                    f'native refresh cannot replace unreadable record {record.id}'
-                )
-            needed = {
-                quote for note in (prior.metadata or {}).get(ANNOTATIONS_KEY) or []
-                for quote in _note_self_quotes(note, record.id) if quote is not None
-            } if prior is not None and prior.content != record.content else set()
-            if needed <= checked_quotes.keys():
-                # Use the commit clock after all unlocked preparation. Notes
-                # added in between must precede this correction chronologically.
-                record.updated_at = datetime.now(tz=UTC)
-                if prior is None:
-                    record.created_at = record.updated_at
-                else:
-                    store.backend.require_write_time([record.id], record.updated_at)
-                    # The file clock belongs to these section bytes, not to a
-                    # later edit elsewhere in the file. Use the fresh record.
-                    if prior.is_current and prior.content == record.content:
-                        written = prior.metadata.get(SOURCE_WRITTEN_AT_KEY)
-                        if written is not None:
-                            record.metadata[SOURCE_WRITTEN_AT_KEY] = written
-                    _preserve_native_notes(record, prior, checked_quotes=checked_quotes)
-                validate_record(record)
-                store._backend.commit_correction([record], [MemoryEvent(
-                    record_id=record.id,
-                    event_type=event_type,
-                    created_at=record.updated_at,
-                    reason=reason,
-                )])
-                return
-        # The outline, passage location and quote scans use immutable captured
-        # source bytes. Retain only the current notes' checks, so concurrent
-        # note edits cannot grow this preparation cache without bound.
-        checked_quotes = {
-            quote: checked_quotes[quote] if quote in checked_quotes else _source_quote_holds(captured(), quote)
-            for quote in needed
-        }
+    with store._locked():
+        # Source preparation runs outside this lock; the notes carried are
+        # the ones current at commit.
+        prior = store.get(record.id)
+        if prior is None and store.backend.record_exists(record.id):
+            from daecore.memory.canonical.errors import MemoryStoreIntegrityError
+
+            raise MemoryStoreIntegrityError(
+                f'native refresh cannot replace unreadable record {record.id}'
+            )
+        # Use the commit clock after all unlocked preparation. Notes
+        # added in between must precede this correction chronologically.
+        record.updated_at = datetime.now(tz=UTC)
+        if prior is None:
+            record.created_at = record.updated_at
+        else:
+            store.backend.require_write_time([record.id], record.updated_at)
+            # The file clock belongs to these section bytes, not to a
+            # later edit elsewhere in the file. Use the fresh record.
+            if prior.is_current and prior.content == record.content:
+                written = prior.metadata.get(SOURCE_WRITTEN_AT_KEY)
+                if written is not None:
+                    record.metadata[SOURCE_WRITTEN_AT_KEY] = written
+            _preserve_native_notes(record, prior)
+        validate_record(record)
+        store._backend.commit_correction([record], [MemoryEvent(
+            record_id=record.id,
+            event_type=event_type,
+            created_at=record.updated_at,
+            reason=reason,
+        )])
 
 
-def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord, *, checked_quotes: dict[str, bool]) -> None:
-    """Carry current authorship and keep notes tied to the text they describe."""
+def _preserve_native_notes(record: MemoryRecord, prior: MemoryRecord) -> None:
+    """Carry current authorship, and the notes while the passage's words stand.
+
+    A note describes its passage's words: a heading-only change keeps it, and
+    any change to the words deletes it, keeping nothing of it.
+    """
     from daecore.memory.records.authorship import AUTHORS_KEY
 
     metadata = record.metadata
     authors = deepcopy((prior.metadata or {}).get(AUTHORS_KEY))
     if authors:
         metadata[AUTHORS_KEY] = authors
-    stale = deepcopy((prior.metadata or {}).get(ANNOTATIONS_STALE_KEY) or [])
-    active = []
-    unchanged = prior.content == record.content
-    same_body = body_signal(
+    notes = deepcopy((prior.metadata or {}).get(ANNOTATIONS_KEY) or [])
+    same_words = prior.content == record.content or body_signal(
         prior.content, title=(prior.metadata or {}).get('_daecore_parser_title'),
     ) == body_signal(record.content, title=metadata.get('_daecore_parser_title'))
-    for note in deepcopy((prior.metadata or {}).get(ANNOTATIONS_KEY) or []):
-        words_hold, anchored = (True, False) if unchanged else _quoted_words(note, record.id, checked_quotes)
-        if unchanged or (words_hold and (same_body or anchored)):
-            active.append(note)
-        else:
-            stale.append(note)
-    if active:
-        metadata[ANNOTATIONS_KEY] = active
-    if stale:
-        metadata[ANNOTATIONS_STALE_KEY] = stale[-ANNOTATIONS_CAP:]
-
-
-def _source_passage(source_outline: Callable[[], DocumentOutline], chunk: NativeMemoryChunk) -> tuple[str, ...]:
-    """The captured passage and its real enclosing headings, each counted once.
-
-    Headings outside the passage are separate regions: intervening paragraphs
-    do not become evidence for this note. An unplaceable passage provides no
-    evidence for keeping a quote anchored through an edit.
-    """
-    from daecore.documents.locators import passage_span
-
-    outline = source_outline()
-    raw = outline.text.encode('utf-8')
-    words = chunk.content[chunk.header_length:]
-    span = passage_span(outline, words)
-    if span is None and chunk.section_path:
-        # A repeated body is still placeable when the parser's actual heading
-        # path identifies one section. Part labels are parser framing, not
-        # headings; require the remaining breadcrumb to match source headings.
-        sections = {chunk.section_path, re.sub(r' \(part \d+/\d+\)$', '', chunk.section_path)}
-        breadcrumbs: dict[int, tuple[str, ...]] = {0: ()}
-
-        @cache
-        def matches(path: tuple[str, ...], section: str) -> bool:
-            if not path:
-                return False
-            title = path[-1]
-            if section == title:
-                return True
-            suffix = ' > ' + title
-            return section.endswith(suffix) and matches(path[:-1], section[:-len(suffix)])
-
-        candidates = []
-        for heading in outline.entries[1:]:
-            title = raw[heading.start:heading.heading_end].decode('utf-8').strip()
-            # The passage parser trims ATX padding but keeps inline Markdown
-            # and closing hashes. The outline's rendered title loses those,
-            # so match its source heading using the parser's whitespace rule.
-            if title.startswith('#'):
-                title = '#' * heading.level + ' ' + title.lstrip('#').strip()
-            parent = breadcrumbs[heading.parent or 0]
-            breadcrumb = (*parent, title)
-            breadcrumbs[heading.ordinal] = breadcrumb
-            if any(matches(breadcrumb, section) for section in sections):
-                candidates.append(heading)
-                if len(candidates) == 2:
-                    break
-        if len(candidates) == 1:
-            span = passage_span(outline, words, within=candidates[0])
-    if span is None:
-        return ()
-    first, last = span
-    regions = [(first, last)]
-    entry = next(entry for entry in reversed(outline.entries) if entry.start <= first)
-    while entry.ordinal:
-        if entry.heading_end <= first:
-            if not raw[entry.heading_end:regions[0][0]].strip():
-                regions[0] = entry.start, regions[0][1]
-            else:
-                regions.insert(0, (entry.start, entry.heading_end))
-        entry = outline.entries[entry.parent or 0]
-    return tuple(raw[start:end].decode('utf-8') for start, end in regions)
-
-
-def _note_self_quotes(note: dict[str, Any], record_id: str) -> list[str | None]:
-    return [citation['target_quote'] for citation in note.get('citations') or []
-            if citation['target_id'] == record_id]
-
-
-def _source_quote_holds(source_words: tuple[str, ...], quote: str) -> bool:
-    """Exactly one captured region contains the quote exactly once."""
-    from daecore.memory.records.citations import CitationError, quote_span
-
-    matches = 0
-    for words in source_words:
-        try:
-            quote_span(words, quote, role='target_quote', within='the note file')
-        except CitationError as exc:
-            if exc.code != 'quote_not_found':
-                return False
-        else:
-            matches += 1
-    return matches == 1
-
-
-def _quoted_words(
-    note: dict[str, Any], record_id: str, checked_quotes: dict[str, bool],
-) -> tuple[bool, bool]:
-    """Whether a note's quotes of its own passage all still hold, and whether
-    those quotes alone anchor it.
-
-    A note describes the words of its passage. One that quotes every word it
-    cites from the passage is anchored to them: it stays through edits
-    elsewhere and goes when any quoted word is gone or no longer unique.
-    Otherwise it follows the passage's words, so a heading-only edit keeps it.
-    A citation's locator is never rewritten; reads judge what changed around
-    the words.
-    """
-    quotes = _note_self_quotes(note, record_id)
-    words_hold = all(quote is None or checked_quotes[quote] for quote in quotes)
-    return words_hold, words_hold and bool(quotes) and None not in quotes
+    if notes and same_words:
+        metadata[ANNOTATIONS_KEY] = notes

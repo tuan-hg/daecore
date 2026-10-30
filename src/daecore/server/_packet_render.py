@@ -12,7 +12,7 @@ from . import packet_contracts as limits
 # excerpt or other string that looks like an ID is still the exact source data.
 _REFERENCE_FIELDS = frozenset({
     'id', 'reference', 'memory_id', 'record_id', 'event_id', 'edge_id',
-    'annotation_event_id', 'basis_event_id', 'correction_id', 'target_id', 'target_ids', 'parent_id',
+    'basis_event_id', 'correction_id', 'target_id', 'target_ids', 'parent_id',
     'adoption_event_id', 'current_id', 'replacement',
     'linked_memory_ids', 'superseded_by', 'replaced_by', 'replaces',
     'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped', 'added', 'removed',

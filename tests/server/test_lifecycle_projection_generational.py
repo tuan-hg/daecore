@@ -130,7 +130,7 @@ def test_live_note_refresh_reaches_the_serving_generation_without_body_publicati
     current = store.get(record.id)
     (note,) = current.metadata['annotations']
     with closing(connections.open_db_readonly(base, allow_wal=True)) as conn:
-        assert [link.target for link in current_memory_links(conn, current)[note['event_id']]] == ['docs/guide.md']
+        assert [link.target for link in current_memory_links(conn, current)[note['note_id']]] == ['docs/guide.md']
     assert full_publications == []
 
 

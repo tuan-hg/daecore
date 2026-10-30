@@ -34,7 +34,6 @@ from daecore.memory.records.continuity_provenance import (
 )
 from daecore.memory.records.contracts import (
     ANNOTATIONS_KEY,
-    ANNOTATIONS_STALE_KEY,
 )
 from daecore.memory.records.coordinates import governance as _governance
 from daecore.memory.records.lifecycle import (
@@ -259,26 +258,18 @@ def _record_payload(record: MemoryRecord, *, show=None) -> dict[str, Any]:
         'citations': [dict(entry) for entry in record.citations],
         'citations_revision': citations_revision_for(record) if record.is_owned else None,
         'metadata': {key: value for key, value in record.metadata.items()
-                     if key not in {ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY}},
+                     if key != ANNOTATIONS_KEY},
         'continuity': _continuity_payload(record, show=show),
     }
 
 
 def _annotations_payload(record: MemoryRecord) -> dict[str, Any]:
-    """Every active note in full, plus the notes archived by a body change.
-
-    Each active note carries its edit pointer (``event_id``), its current
-    ``revision``, its citations, and the attribution of its latest version;
-    earlier versions and withdrawals are the record's own events.
-    """
-    from daecore.memory.records.annotations import active_annotations, stale_annotations
+    """Every note in full: its ``note_id``, current ``revision``, text, and
+    who last wrote it and when. A note keeps no earlier versions."""
+    from daecore.memory.records.annotations import active_annotations
 
     active = active_annotations(record)
-    return {
-        'active': active,
-        'active_total': len(active),
-        'stale': stale_annotations(record),
-    }
+    return {'active': active, 'active_total': len(active)}
 
 
 def _continuity_payload(record: MemoryRecord, *, show=None) -> dict[str, Any] | None:

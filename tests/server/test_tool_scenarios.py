@@ -238,25 +238,25 @@ def test_changed_evidence_is_re_cited_and_a_note_records_what_it_needs(world):
         assert noted['outcome'] == 'annotated' and noted['id'] == memory['id']
         edited = await call('annotate_memory', id=memory['id'], model=MODEL, operation='edit',
                             memory_revision=noted['memory_revision'],
-                            annotation_event_id=noted['annotation_event_id'],
-                            annotation_revision=noted['annotation_revision'],
+                            note_id=noted['note_id'],
+                            note_revision=noted['note_revision'],
                             content='The restore window includes verification, starting with release 4.')
-        assert edited['outcome'] == 'edited' and edited['annotation_revision'] != noted['annotation_revision']
+        assert edited['outcome'] == 'edited' and edited['note_revision'] != noted['note_revision']
         stale = await call('annotate_memory', id=memory['id'], model=MODEL, operation='withdraw',
                            memory_revision=edited['memory_revision'],
-                           content=None, annotation_event_id=noted['annotation_event_id'],
-                           annotation_revision=noted['annotation_revision'])
+                           content=None, note_id=noted['note_id'],
+                           note_revision=noted['note_revision'])
         assert stale['code'] == 'annotation_revision_stale'
         # Follow the refusal's recovery through inspection, using the actual
         # response field names rather than keeping the successful edit's token.
         detail = await call('inspect', id=memory['id'])
         (active_note,) = detail['notes']
-        assert active_note['annotation_revision'] == edited['annotation_revision']
+        assert active_note['note_revision'] == edited['note_revision']
         withdrawn = await call('annotate_memory', id=memory['id'], model=MODEL, operation='withdraw',
                                memory_revision=detail['memory_revision'],
-                               content=None, annotation_event_id=active_note['annotation_event_id'],
-                               annotation_revision=active_note['annotation_revision'])
-        assert withdrawn['outcome'] == 'withdrawn' and 'annotation_revision' not in withdrawn
+                               content=None, note_id=active_note['note_id'],
+                               note_revision=active_note['note_revision'])
+        assert withdrawn['outcome'] == 'withdrawn' and 'note_revision' not in withdrawn
         assert world.store.get(stored(world.store, memory['id'])).content == DECISION
 
     _run(scenario, SCENARIO_TOOLS['changed evidence'])

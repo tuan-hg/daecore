@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import secrets
 from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING
@@ -11,15 +13,13 @@ from daecore.evidence_identity import EvidenceKind, derive, mint, require_canoni
 if TYPE_CHECKING:
     from daecore.memory.records.schema import MemoryEvent
 
-# An annotation is one additive note about an otherwise coherent memory. The
-# note is denormalized onto the record for O(1) recall rendering and linked to
-# its authoritative event by id. There is deliberately no class/kind field:
+# A note is one additive remark about an otherwise coherent memory, kept on
+# the record as current state: an edit overwrites it and a withdrawal deletes
+# it, so no version is retained. There is deliberately no class/kind field:
 # callers explain the qualification in ``content`` and nothing in the product
 # branches on a caller-supplied interpretation.
 ANNOTATIONS_KEY = 'annotations'
-ANNOTATIONS_STALE_KEY = 'annotations_stale'
-# A memory holds at most four active notes, and its archived-note summary
-# keeps the newest four; every note version stays in its event history.
+# A memory holds at most four notes.
 ANNOTATIONS_CAP = 4
 # Exact secondary wording retained by history and when continuity transfer
 # combines bodies differing only in line endings or a leading BOM.
@@ -29,27 +29,15 @@ ANNOTATIONS_CAP = 4
 ALTERNATE_PHRASINGS_KEY = 'alternate_phrasings'
 ALTERNATE_PHRASINGS_CAP = 32
 ANNOTATION_CONTENT_MAX = 512
-ANNOTATION_CITATIONS_MAX = 32
 CORRECTION_REASON_MAX = 256
 READOPTION_MAX_HOPS = 256
-# A note is identified by its creation event and versioned by an opaque
-# revision derived from its latest version event. ``client`` is the MCP
-# client the host declared and ``model`` the authoring model the caller
-# declared for that latest version; either is null when unknown, never a
-# placeholder. The original creator lives on the creation event.
-ANNOTATION_ENTRY_FIELDS = frozenset({
-    'event_id', 'revision', 'content', 'citations', 'client', 'model', 'at',
-})
-ANNOTATION_EVENT_FIELDS = frozenset({
-    'content', 'citations', 'revision', 'client', 'model', 'session',
-})
-ANNOTATION_EDIT_EVENT_FIELDS = frozenset({
-    'annotation_event_id', 'revision', 'previous_revision', 'content', 'citations',
-    'client', 'model', 'session',
-})
-ANNOTATION_WITHDRAW_EVENT_FIELDS = frozenset({
-    'annotation_event_id', 'revision', 'previous_revision', 'client', 'model', 'session',
-})
+# A note is named by its own id and versioned by a revision derived from its
+# current state. ``client`` is the MCP client the host declared and ``model``
+# the authoring model the caller declared for its latest write; either is null
+# when unknown, never a placeholder. ``at`` is when it was last written.
+ANNOTATION_ENTRY_FIELDS = frozenset({'note_id', 'revision', 'content', 'client', 'model', 'at'})
+NOTE_ID_PREFIX = 'note_'
+NOTE_ID_HEX = 16
 REVISION_TOKEN_WIDTH = 32
 
 # Correction provenance denormalized onto the winner of a supersede or merge:
@@ -134,15 +122,6 @@ class MemoryEventType(str, Enum):
     # The winner disposition and complete proof determine its restored state.
     # Repeating a completed undo is a replay/refusal, never a redo.
     CORRECTION_REVERTED = 'correction_reverted'
-    # Emitted by the annotate verb — one additive note about an otherwise
-    # coherent memory. The note is denormalised onto the record's metadata for
-    # O(1) recall surfacing and audited here. It never changes lifecycle state.
-    ANNOTATED = 'annotated'
-    # One later version of a note, chained to the version it replaces by
-    # revision; the note keeps its creation event as its pointer.
-    ANNOTATION_EDITED = 'annotation_edited'
-    # The note leaves the active set; its versions stay retained history.
-    ANNOTATION_WITHDRAWN = 'annotation_withdrawn'
     SOURCE_WITHDRAWN = 'source_withdrawn'
     HOLD_CREATED = 'hold_created'
     HOLD_RELEASED = 'hold_released'
@@ -173,8 +152,7 @@ def assertion_credit(metadata: dict) -> bool:
 
 
 ACTIVITY_EVENT_TYPES = (
-    MemoryEventType.CREATED, MemoryEventType.ANNOTATED,
-    MemoryEventType.ANNOTATION_EDITED, MemoryEventType.ANNOTATION_WITHDRAWN,
+    MemoryEventType.CREATED,
     MemoryEventType.CORRECTION_REVERTED, MemoryEventType.SUPERSEDED,
     MemoryEventType.ARRIVED,
     MemoryEventType.READOPTED,
@@ -184,9 +162,9 @@ ACTIVITY_EVENT_TYPES = (
 def is_revision_token(raw: object) -> bool:
     """Whether ``raw`` is an opaque revision token: 32 lowercase hex characters.
 
-    A note version and a citation set both carry a revision minted by
-    truncating a sha256 digest, so one rule decides whether a stored or
-    supplied token is usable at all.
+    A note and a citation set both carry a revision minted by truncating a
+    sha256 digest, so one rule decides whether a stored or supplied token is
+    usable at all.
     """
     return (
         type(raw) is str
@@ -195,9 +173,26 @@ def is_revision_token(raw: object) -> bool:
     )
 
 
-def annotation_revision(version_event_id: str) -> str:
-    """The opaque revision one note version carries: derived from its event."""
-    return hashlib.sha256(f'annotation.v1\n{version_event_id}'.encode()).hexdigest()[:REVISION_TOKEN_WIDTH]
+def new_note_id() -> str:
+    """A fresh note id: the prefix and 16 random lowercase hex characters."""
+    return NOTE_ID_PREFIX + secrets.token_hex(NOTE_ID_HEX // 2)
+
+
+def is_note_id(raw: object) -> bool:
+    """Whether ``raw`` has the exact shape of a note id."""
+    return (
+        type(raw) is str
+        and len(raw) == len(NOTE_ID_PREFIX) + NOTE_ID_HEX
+        and raw.startswith(NOTE_ID_PREFIX)
+        and all(char in '0123456789abcdef' for char in raw[len(NOTE_ID_PREFIX):])
+    )
+
+
+def note_revision(*, note_id: str, content: str, client: str | None, model: str | None, at: str) -> str:
+    """The opaque revision a note's current state carries; any change moves it."""
+    state = json.dumps({'note_id': note_id, 'content': content, 'client': client, 'model': model, 'at': at},
+                       sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+    return hashlib.sha256(f'note.v1\n{state}'.encode()).hexdigest()[:REVISION_TOKEN_WIDTH]
 
 
 def normalize_content(content: str) -> str:

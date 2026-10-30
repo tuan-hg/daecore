@@ -182,7 +182,7 @@ def test_every_returned_memory_flagged_still_fits_the_response(served):
     packet = _recall(recall)
     assert packet['ok'] and packet['items']
     assert all(item['support']['status'] == 'gone' for item in packet['items'])
-    assert all(item['support']['tool'] == 'update_citations' and item['support']['owner'] == 'body'
+    assert all(item['support']['tool'] == 'update_citations' and 'owner' not in item['support']
                and item['support']['memory_id'] == item['id'] for item in packet['items'])
 
 
@@ -204,45 +204,6 @@ def test_failed_later_support_lookup_keeps_independently_known_warning(served, m
     assert item['support']['status'] == 'gone'
     notice = next(notice for notice in packet['notices'] if notice['code'] == 'link_support_unavailable')
     assert 'Independently known support warnings remain visible' in notice['message']
-
-
-def test_note_support_carries_its_own_repair_token_and_repairs_in_one_call(served):
-    from daecore.memory.correction import annotate_record
-
-    tools, base, store = served
-    memory = _remember(store, base, 'The installer runs twice.',
-                       CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
-    annotate_record(store, memory, content='Installer logs are retained.',
-                    citations=(CitationInput(GUIDE_ID, target_quote='Keep the logs.'),), corpus_resolver=_resolve,
-        expected_revisions=reviewed_revisions(store, memory),
-    )
-    original = store.get(memory)
-    note = original.metadata['annotations'][0]
-    with closing(connections.open_db(base)) as conn:
-        index_projection.project_links(conn, original)
-        conn.commit()
-    _write(base, GUIDE.replace('Keep the logs.', 'Discard the logs.'))
-    item, = _recall(tools['recall'])['items']
-    repair = item['support']
-    assert repair == {
-        'status': 'gone', 'memory_id': shown(memory), 'edge_id': shown(note['citations'][0]['edge_id']),
-        'memory_revision': item['memory_revision'],
-        'target_id': shown(GUIDE_ID), 'owner': shown(note['event_id']), 'more': False,
-        'tool': 'annotate_memory', 'annotation_event_id': shown(note['event_id']),
-        'annotation_revision': note['revision'],
-    }
-    result = shown_packet(tools[repair['tool']](
-        id=repair['memory_id'], model='test-model', operation='edit', content=note['content'], citations=[],
-        memory_revision=repair['memory_revision'],
-        annotation_event_id=repair['annotation_event_id'], annotation_revision=repair['annotation_revision'],
-    ))
-    assert result['ok'], result
-    repaired = store.get(memory)
-    assert repaired.citations == original.citations and repaired.metadata['annotations'][0]['citations'] == []
-    with closing(connections.open_db(base)) as conn:
-        index_projection.project_links(conn, repaired)
-        conn.commit()
-    assert 'support' not in _recall(tools['recall'])['items'][0]
 
 
 def test_body_support_can_be_removed_with_the_returned_token_and_no_replacement(served):
@@ -458,7 +419,7 @@ def test_recall_does_not_hint_at_links_in_an_older_annotation_revision(served):
         conn.commit()
     assert _links_of(_recall(recall), memory) == {'links_to': 'out'}
     [note] = store.get(memory).metadata['annotations']
-    edit_annotation(store, memory, annotation_event_id=note['event_id'], annotation_revision=note['revision'],
+    edit_annotation(store, memory, note_id=note['note_id'], note_revision=note['revision'],
                     content='The installer observation is still useful.',
         expected_revisions=reviewed_revisions(store, memory),
     )
@@ -717,46 +678,3 @@ def test_corpus_link_hints_use_two_reads_for_the_whole_result_set(served, monkey
     reads = [sql for sql in statements if 'FROM document_links' in sql
              or 'SELECT id, workspace_id, source_path' in sql]
     assert len(reads) == 2, reads
-
-
-def test_a_citer_the_reader_may_not_see_gives_no_incoming_connection(served, tmp_path):
-    import dataclasses
-    from types import SimpleNamespace
-
-    from daecore.memory.consent import consent_state
-    from daecore.memory.records.citations import (
-        CitationTarget,
-        build_citation_entry,
-        record_binding,
-    )
-    from daecore.memory.records.coordinates import Origin
-    from daecore.sync.consent import grant_install_sources
-    from daecore.time_utils import utc_now
-    from tests._helpers.annotations import make_annotation
-    from tests._helpers.memory_state import set_exact_record_state
-    from tests._helpers.records import make_record
-
-    _tools, base, store = served
-    cited = _remember(store, base, 'The installer writes its log beside the binary.')
-    target = store.get(cited)
-
-    def imported_citer(content, source_id):
-        record = make_record(content, origin=Origin.IMPORTED, origin_subtype='codex',
-                             metadata={'_daecore_source_id': source_id})
-        entry = build_citation_entry(
-            source_record=record, target=CitationTarget(id=target.id, content=target.content,
-                                                        binding=record_binding(target)),
-            source_quote=None, target_quote=None, now=utc_now(),
-        )
-        return dataclasses.replace(record, metadata={
-            **record.metadata, 'annotations': [make_annotation('It relies on the log.', citations=[entry])],
-        })
-
-    hidden = imported_citer('A note from a source never connected.', 'src_' + '0' * 32)
-    set_exact_record_state(store, [store.get(cited), hidden])
-    assert _support([cited], store) == ({}, {})
-    grant_install_sources([SimpleNamespace(kind='codex', consent_key='imported:codex', workspace_id=None,
-                                           path=tmp_path / 'native-memory', segment_key='', files=())])
-    admitted = imported_citer('A note from a connected source.', consent_state()['imported:codex']['source_id'])
-    set_exact_record_state(store, [store.get(cited), hidden, admitted])
-    assert _support([cited], store) == ({}, {cited: {'cites': 'in'}})

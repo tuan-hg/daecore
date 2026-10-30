@@ -297,8 +297,7 @@ def write_citation_statuses(
 ) -> None:
     """Make one projected memory's cached statuses exactly those of ``citations``.
 
-    Each is its owner (``body`` or a note's event id) and its stored entry,
-    judged now. ``citing_scope`` is the import source of an imported memory,
+    Each is its owner (``body``) and its stored entry, judged now. ``citing_scope`` is the import source of an imported memory,
     None for owned memory: whose links revision the change advances. Rows
     already held for exactly these citations are left as they are: every
     document change judges them again as it happens. Inside the caller's transaction,

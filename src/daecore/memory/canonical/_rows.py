@@ -190,7 +190,7 @@ def query_state(payload):
 
 def links_state(payload):
     """Fields the index's links of a record follow: its citations and its
-    active notes, whose text and citations are links too."""
+    notes, whose text holds links too."""
     if payload is None:
         return None
     from daecore.memory.records.contracts import ANNOTATIONS_KEY

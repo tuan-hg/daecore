@@ -15,7 +15,6 @@ from daecore.memory.records.citations import (
     CitationTarget,
     DocumentTarget,
     build_citation_entry,
-    build_note_citation_entry,
     build_reason_citation_entry,
     record_binding,
 )
@@ -194,30 +193,8 @@ def resolve_reason_citation_entries(
     )
 
 
-def resolve_note_citation_entries(
-    inputs: tuple[CitationInput, ...],
-    *,
-    annotation_event_id: str,
-    revision: str,
-    content: str,
-    store: Any,
-    corpus_resolver: Any | None,
-    now: Any,
-) -> list[dict[str, Any]]:
-    """Resolve every citation a note version makes, or refuse all."""
-    return _resolve_entries(
-        inputs,
-        lambda **quotes: build_note_citation_entry(
-            annotation_event_id=annotation_event_id, revision=revision, content=content,
-            now=now, **quotes,
-        ),
-        store=store, corpus_resolver=corpus_resolver,
-    )
-
-
 __all__ = [
     'resolve_citation_entries',
     'resolve_citation_target',
-    'resolve_note_citation_entries',
     'resolve_reason_citation_entries',
 ]

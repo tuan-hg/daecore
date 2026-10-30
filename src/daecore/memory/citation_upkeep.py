@@ -10,12 +10,7 @@ import json
 from functools import lru_cache
 from typing import Literal, NotRequired, TypedDict
 
-from daecore.memory.records.citations import (
-    citations_revision_for,
-    cites_document,
-    record_citations,
-)
-from daecore.memory.records.contracts import ANNOTATIONS_KEY
+from daecore.memory.records.citations import citations_revision_for, cites_document
 
 SUPPORT_PRIORITY = ('gone', 'changed', 'moved')
 # Why nothing was read: the memories a forget erases are never shown first.
@@ -28,12 +23,9 @@ class CitationRepair(TypedDict):
     memory_revision: str
     edge_id: str
     target_id: str
-    owner: str
-    tool: Literal['update_citations', 'annotate_memory']
+    tool: Literal['update_citations']
     more: bool
-    citations_revision: NotRequired[str]
-    annotation_event_id: NotRequired[str]
-    annotation_revision: NotRequired[str]
+    citations_revision: str
     unchecked: NotRequired[bool]
 
 
@@ -92,21 +84,15 @@ def citation_state(entry, view, record_for, admit) -> str:
             str(cited.correction_revision_identity) else 'changed')
 
 
-def citation_repair(observation, owner: str, entry, status: str, *, more: bool = False) -> CitationRepair:
-    """Bind the repair to the body or active note that actually owns the edge."""
+def citation_repair(observation, entry, status: str, *, more: bool = False) -> CitationRepair:
+    """Bind the repair to the body citation it names."""
     record = observation.record
-    repair = {
+    return {
         'status': status, 'memory_id': record.id, 'edge_id': entry['edge_id'],
         'memory_revision': observation.memory_revision,
-        'target_id': entry['target_id'], 'owner': owner, 'more': more,
+        'target_id': entry['target_id'], 'more': more,
+        'tool': 'update_citations', 'citations_revision': citations_revision_for(record),
     }
-    if owner == 'body':
-        repair.update(tool='update_citations', citations_revision=citations_revision_for(record))
-    else:
-        note = next(note for note in (record.metadata or {}).get(ANNOTATIONS_KEY, ())
-                    if note['event_id'] == owner)
-        repair.update(tool='annotate_memory', annotation_event_id=owner, annotation_revision=note['revision'])
-    return repair
 
 
 def citation_states(entries, view, record_for, admit) -> list[str]:
@@ -133,16 +119,16 @@ def citation_support(observation, view, record_for, admit) -> CitationSupport | 
     found = []
     unavailable = False
     record = observation.record
-    entries = record_citations(record)
-    states = citation_states([entry for _, entry in entries], view, record_for, admit)
-    for (owner, entry), state in zip(entries, states, strict=True):
+    entries = record.citations
+    states = citation_states(entries, view, record_for, admit)
+    for entry, state in zip(entries, states, strict=True):
         unavailable |= state == 'unavailable'
         if state in SUPPORT_PRIORITY:
-            found.append((SUPPORT_PRIORITY.index(state), owner, entry, state))
+            found.append((SUPPORT_PRIORITY.index(state), entry, state))
     if not found:
         return {'status': 'unavailable'} if unavailable else None
-    _, owner, entry, state = min(found, key=lambda item: item[0])
-    repair = citation_repair(observation, owner, entry, state, more=len(found) > 1)
+    _, entry, state = min(found, key=lambda item: item[0])
+    repair = citation_repair(observation, entry, state, more=len(found) > 1)
     if unavailable:
         repair['unchecked'] = True
     return repair
@@ -150,7 +136,7 @@ def citation_support(observation, view, record_for, admit) -> CitationSupport | 
 
 def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
                      flagged: list[FlaggedMemory] | None = None, observe=None) -> CitationBacklog:
-    """Current visible bodies and notes, in bounded pages under held snapshots.
+    """Current visible bodies, in bounded pages under held snapshots.
 
     ``flagged``, when given, receives each memory holding a citation that
     needs rechecking, once, with the worst state among its citations and the
@@ -187,10 +173,10 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
         view = IndexCitationView(index_conn, scopes, roots=roots)
         for reference, payload in rows:
             record = MemoryRecord.from_dict(json.loads(payload))
-            citations = record_citations(record)
-            view.prefetch(entry for _, entry in citations if cites_document(entry))
+            citations = record.citations
+            view.prefetch(entry for entry in citations if cites_document(entry))
             found = []
-            for owner, entry in citations:
+            for entry in citations:
                 state = citation_state(entry, view, record_for, lambda target: record_is_consented(target, consent))
                 if state == 'unavailable':
                     continue
@@ -198,11 +184,11 @@ def citation_backlog(store_conn, index_conn, *, scopes, roots, consent,
                 counts['checked'] += int(state != 'pending')
                 counts['needs_rechecking'] += int(state in SUPPORT_PRIORITY)
                 if state in SUPPORT_PRIORITY:
-                    found.append((state, owner, entry))
+                    found.append((state, entry))
             if flagged is not None and found and (observation := observe(record.id)) is not None:
-                worst, owner, entry = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
+                worst, entry = min(found, key=lambda item: SUPPORT_PRIORITY.index(item[0]))
                 flagged.append({'id': record.id, 'status': worst, 'content': record.content,
-                                'repair': citation_repair(observation, owner, entry, worst, more=len(found) > 1)})
+                                'repair': citation_repair(observation, entry, worst, more=len(found) > 1)})
             after = str(reference)
     return counts
 

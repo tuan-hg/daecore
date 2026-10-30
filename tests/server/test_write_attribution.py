@@ -134,10 +134,9 @@ def test_writes_record_the_observed_client_and_the_declared_model(tools) -> None
         id=record_id, content='Checked on the cluster.', model=None, ctx=None,
     ))
     assert noted['ok'] and noted['id'] == record_id
-    annotated = _events(store, record_id, 'annotated')[-1].metadata
-    assert annotated['client'] is None and annotated['model'] is None
+    # A note records no event; it names its writer itself.
     note = store.get(stored(store, record_id)).metadata['annotations'][-1]
-    assert set(note) == {'event_id', 'revision', 'content', 'citations', 'client', 'model', 'at'}
+    assert set(note) == {'note_id', 'revision', 'content', 'client', 'model', 'at'}
     assert note['client'] is None and note['model'] is None
     assert 'unknown' not in json.dumps(note) and 'host-agent' not in json.dumps(note)
 
@@ -276,6 +275,12 @@ def test_each_mutator_persists_resolved_evidence_and_unknown_notices(tools, oper
     assert packet['ok'], packet
     codes = {notice['code'] for notice in packet.get('notices', [])}
     assert ('authoring_model_unknown' in codes) is (not host_evidence)
+    if operation == 'annotate_memory':
+        # A note records no event: the resolved model is stored on the note itself.
+        (note,) = store.get(first.id).metadata['annotations']
+        assert note['model'] == ('gpt-6-astra' if host_evidence else None)
+        assert not [e for e in store.list_events() if e.event_id not in before]
+        return
     events = [e for e in store.list_events() if e.event_id not in before and 'model' in e.metadata]
     assert events
     for event in events:

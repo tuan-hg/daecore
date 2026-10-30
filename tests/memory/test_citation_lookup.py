@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 from contextlib import closing
 from types import SimpleNamespace
@@ -15,28 +14,20 @@ from daecore.documents.outline import outline_document
 from daecore.memory import index_projection
 from daecore.memory.citation_lookup import incoming_citations as _incoming_citations
 from daecore.memory.citation_lookup import reason_citation_page
-from daecore.memory.correction import annotate_record, revert_correction, supersede_record
+from daecore.memory.correction import revert_correction, supersede_record
 from daecore.memory.records.citations import (
     CitationInput,
-    CitationTarget,
-    DocumentTarget,
-    build_citation_entry,
     record_citations,
 )
 from daecore.memory.records.contracts import MemoryEventType
-from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from daecore.retrieval.build.memory import project_memory_records
 from daecore.storage.index import connections, model_policy
 from daecore.storage.index.citation_reading import IndexCitationView
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
-from daecore.time_utils import utc_now
-from tests._helpers.annotations import make_annotation
 from tests._helpers.document_targets import document_target
 from tests._helpers.memory_revisions import reviewed_revisions
-from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
-from tests._helpers.records import make_record, source_id_fixture
 from tests._helpers.serving_index import create_index
 
 
@@ -58,9 +49,6 @@ ROLLBACK = '# Rollback\n\nRestore the last generation.\n'
 OPS = '# Operations\n\nPage the owner of a failing check.\n'
 CORPUS = {'docs/deploy.md': DEPLOY, 'docs/rollback.md': ROLLBACK, 'notes/ops.md': OPS}
 DIMENSIONS = model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
-# The import source of the imported memories these tests hide or show.
-SOURCE = 'imported:codex'
-ADMITTED = {SOURCE: {'enabled': True, 'source_id': source_id_fixture(SOURCE)}}
 
 
 def _doc(path):
@@ -92,28 +80,8 @@ def _remember(store, content, *cited):
     return store.remember(content, citations=cited, corpus_resolver=_resolve).record
 
 
-def _imported_citer(store, content, path, quote=None):
-    """An imported memory whose note cites ``path``: visible only to a reader
-    whose consent admits its source."""
-    record = make_record(content, origin=Origin.IMPORTED)
-    text = CORPUS[path]
-    cited = DocumentTarget(
-        scope=WS, path=path, outline=outline_document(text, markdown=True),
-        input_digest=hashlib.sha256(text.encode()).hexdigest(),
-    )
-    entry = build_citation_entry(
-        source_record=record, target=CitationTarget(id=_doc(path), content='', document=cited),
-        source_quote=None, target_quote=quote, now=utc_now(),
-    )
-    noted = dataclasses.replace(
-        record, metadata={**record.metadata, 'annotations': [make_annotation('Agreed.', citations=[entry])]},
-    )
-    set_exact_record_state(store, [noted])
-    return store.get(noted.id)
-
-
 def _memories(store):
-    """Body, note and correction-reason citations, and a retired memory's, whose
+    """Body and correction-reason citations, and a retired memory's, whose
     retirement gives its own reason; returns the memory it retired."""
     _remember(
         store, 'Deploys rebuild the index first.',
@@ -126,12 +94,7 @@ def _memories(store):
         _cite('docs/deploy.md', 'Rebuild the index before every deploy.'),
         _cite('docs/deploy.md', 'Run the installer twice.'), _cite('docs/deploy.md'),
     )
-    noted = _remember(store, 'Failing checks page someone.')
-    annotate_record(
-        store, noted.id, content='The ops notes say who.',
-        citations=(_cite('notes/ops.md', 'Page the owner of a failing check.'),), corpus_resolver=_resolve,
-        expected_revisions=reviewed_revisions(store, noted.id),
-    )
+    noted = _remember(store, 'Failing checks page someone.', _cite('notes/ops.md', 'Page the owner of a failing check.'))
     winner = _remember(store, 'Rollback restores a generation.')
     _remember(store, 'The rollback memory says so.', CitationInput(winner.id))
     replaced = _remember(store, 'Rollback restores a snapshot.')
@@ -259,7 +222,7 @@ def test_incoming_citations_are_the_outgoing_readings_that_land_there(tmp_path, 
     _memories(store)
     with closing(_index(tmp_path / 'index.db', store, CORPUS)) as conn:
         incoming, moved_reasons = _agrees(store, conn, CORPUS)
-    # Bodies, a note and a correction's reason each land; the retired memory's does not.
+    # Bodies and a correction's reason land; the retired memory's does not.
     assert [len(incoming[_doc(path)]) for path in CORPUS] == [5, 2, 1]
     assert not moved_reasons
 
@@ -327,29 +290,12 @@ def test_moved_reason_is_found_without_a_projected_memory_and_still_requires_uni
         assert _incoming(store, conn, _doc('docs/deploy.md'), history=True) == found
 
 
-def test_a_hidden_scope_or_memory_contributes_nothing(tmp_path, store):
+def test_a_hidden_scope_contributes_nothing(tmp_path, store):
     _memories(store)
     deploy = _doc('docs/deploy.md')
-    hidden = _imported_citer(store, 'An imported note on deploys.', 'docs/deploy.md', 'Run the installer twice.')
     with closing(_index(tmp_path / 'index.db', store, CORPUS)) as conn:
-        shown = _incoming(store, conn, deploy)
-        assert hidden.id not in {memory for memory, _edge in shown}
-        admitted = _incoming(store, conn, deploy, consent=ADMITTED)
-        assert {memory for memory, _edge in admitted - shown} == {hidden.id}
+        assert _incoming(store, conn, deploy)
         assert _incoming(store, conn, deploy, visible=('ws-b',)) == set()
-
-
-def test_hidden_citers_are_never_examined(tmp_path, store):
-    """More hidden citers than a page may examine leave the visible ones on the first page."""
-    visible = {_remember(store, f'Visible deploy note {number}.', _cite('docs/deploy.md')).id for number in range(2)}
-    for number in range(20):
-        _imported_citer(store, f'Hidden deploy note {number}.', 'docs/deploy.md')
-    with closing(_index(tmp_path / 'index.db', store, CORPUS)) as conn:
-        page, after, examined = incoming_citations(
-            store, conn, _doc('docs/deploy.md'), visible_scopes=(WS,), consent={}, limit=100, examine=8,
-        )
-    assert {citation.memory_id for citation in page} == visible and after is None
-    assert examined == len(visible)
 
 
 def test_retired_relocated_citers_are_filtered_before_the_examination_limit(tmp_path, store):

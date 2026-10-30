@@ -744,7 +744,7 @@ class IndexGraph:
     # -- presentation --------------------------------------------------------
 
     def repair_for(self, link: Link) -> dict | None:
-        """An inspection row's actionable body/note repair, whichever direction it faces."""
+        """An inspection row's actionable body citation repair, whichever direction it faces."""
         from daecore.memory.citation_upkeep import SUPPORT_PRIORITY, citation_repair, support_state
 
         if link.kind != 'cites' or link.detail.get('owner') == 'correction':
@@ -753,9 +753,8 @@ class IndexGraph:
         record = self._visible(link.source)
         if status not in SUPPORT_PRIORITY or record is None or not record.is_current:
             return None
-        found = next(((owner, entry) for owner, entry in record_citations(record)
-                      if entry['edge_id'] == link.detail.get('edge')), None)
-        return citation_repair(self._observations[record.id], *found, status) if found is not None else None
+        found = next((entry for entry in record.citations if entry['edge_id'] == link.detail.get('edge')), None)
+        return citation_repair(self._observations[record.id], found, status) if found is not None else None
 
     def describe(self, item: str, kind: str) -> dict[str, Any]:
         """One item as the inspection view names it: its id and kind, for a

@@ -41,7 +41,7 @@ def _derived_matches_stored(store: MemoryStore, record_id: str, *, now) -> bool:
     )
 
 
-def test_concurrent_annotation_and_reaffirmation_never_lose_accepted_events_or_state(
+def test_concurrent_annotation_and_reaffirmation_never_lose_accepted_notes_or_state(
     tmp_path,
 ) -> None:
     iterations = 30
@@ -91,13 +91,7 @@ def test_concurrent_annotation_and_reaffirmation_never_lose_accepted_events_or_s
 
         assert errors == []
         events = store.subject_events_for_record(record.id)
-        annotations = [
-            event for event in events
-            if event.event_type is MemoryEventType.ANNOTATED
-        ]
-        assert len(annotations) == len(accepted)
         assert len(accepted) + len(refused) == notes
-        assert {event.metadata['content'] for event in annotations} == set(accepted)
         assert {note['content'] for note in store.get(record.id).metadata.get('annotations', [])} == set(accepted)
         assert sum(event.event_type is MemoryEventType.REAFFIRMED for event in events) == iterations
         # Whichever order the two writers interleaved in, the record must end

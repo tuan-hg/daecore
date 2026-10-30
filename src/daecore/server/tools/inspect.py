@@ -68,7 +68,7 @@ def inspect(
         'projected history, total and cursor); delivered_queries (recent completed response deliveries, '
         'not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and '
         'classifier identities); lineage (paged correction relationships across the retained component, '
-        'including merge branches, reasons and dates, plus archived notes); '
+        'including merge branches, reasons and dates); '
         'lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact '
         'predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata '
         'and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence '
@@ -130,7 +130,7 @@ def inspect(
     Reading the reply: a retained memory returns its whole body even when
     retired, with origin, dates, labels, citations, active notes and, for
     owned memory, tier and lifecycle. Copy `memory_revision` into edits; notes
-    also need `annotation_event_id` and `annotation_revision`, and citations
+    also need `note_id` and `note_revision`, and citations
     `citations_revision`. `current` describes retained state, not truth.
     `correction` separates the immediate `replaced_by` from the resolved
     `current_id`, and its events carry each correction's id and reason.

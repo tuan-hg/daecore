@@ -113,7 +113,7 @@ class MemoryRead:
         self._reason_facts = {}
 
     def _reason_evidence(self, row):
-        """Historical reason support is distinct from editable body/note citations."""
+        """Historical reason support is distinct from editable body citations."""
         from daecore.memory.citation_upkeep import SUPPORT_PRIORITY, citation_states
 
         identity = row['correction_id']

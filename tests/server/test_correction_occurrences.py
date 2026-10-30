@@ -152,7 +152,7 @@ def test_explicit_merge_can_cross_workspace_origins_without_rewriting_them(serve
 
 
 @pytest.mark.parametrize('kind', ['citation', 'retired_citation', 'body', 'encoded_body', 'alternate', 'note', 'encoded_note',
-                                 'withdrawn_note', 'source'])
+                                 'source'])
 def test_reopening_undo_preserves_new_retained_references(served, kind):
     tools, base, store = served
     original, _replacement, _citing, _retired, _first, second = _return_to_retained(tools, store)
@@ -174,7 +174,7 @@ def test_reopening_undo_preserves_new_retained_references(served, kind):
         store.remember('A retained deployment instruction.', metadata={
             'alternate_phrasings': [f'The deployment follows {shown(original.id)}.'],
         })
-    elif kind in {'note', 'encoded_note', 'withdrawn_note'}:
+    elif kind in {'note', 'encoded_note'}:
         reference = shown(original.id)
         if kind == 'encoded_note':
             reference = f'<a href="{reference.replace("_", "&#95;")}">port</a>'
@@ -183,12 +183,6 @@ def test_reopening_undo_preserves_new_retained_references(served, kind):
             content=f'The new procedure relies on {reference}.', model=None,
         ))
         assert note['ok'], note
-        if kind == 'withdrawn_note':
-            withdrawn = shown_packet(tools['annotate_memory'](
-                id=holder.id, memory_revision=note['memory_revision'], operation='withdraw', content=None,
-                annotation_event_id=note['annotation_event_id'], annotation_revision=note['annotation_revision'], model=None,
-            ))
-            assert withdrawn['ok'], withdrawn
     else:
         _write(base, f'# Deployment\n\nUse {shown(original.id)} for the port decision.\n')
     before = [record.to_dict() for record in store.list_records(include_inactive=True)], store.list_events()

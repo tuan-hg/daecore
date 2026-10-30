@@ -11,9 +11,10 @@ from typing import Any
 from daecore.memory.canonical.erasure_ledger import ErasureTarget
 from daecore.memory.canonical.query_projection import succession_join_sql
 from daecore.memory.filtering import (
-    ACTIONS,
     CLASSIFIER_FILTER_KEYS,
+    EVENT_ACTIONS,
     EVENT_TYPE_ACTION,
+    NOTE_ACTION,
     memory_filter_sql,
     resolve_origin_workspace,
     retained_origin_exists,
@@ -158,10 +159,32 @@ def _held_membership_known(row, filters):
     payload = _payload(row['payload'], row['id'])
     if filters.origin_workspace is not None and _origins(payload) is None:
         return False
+    contributed = filters.contributed_by
+    if contributed is not None and contributed.get('action') in (None, NOTE_ACTION) and not _notes_known(
+            payload, contributed):
+        return False
     if filters.query is not None:
         return (payload is not None and isinstance(row['content'], str)
                 and payload.get('content') == row['content'] and memory_id(row['content']) == row['id'])
     return True
+
+
+def _notes_known(payload, predicate) -> bool:
+    """Whether a held row's notes carry the fields a contribution predicate reads, as the event scan checks events."""
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY
+
+    if payload is None or not isinstance(metadata := payload.get('metadata') or {}, dict):
+        return False
+    notes = metadata.get(ANNOTATIONS_KEY, [])
+    if not isinstance(notes, list) or any(not isinstance(note, dict) for note in notes):
+        return False
+    fields = predicate.keys() & {'client', 'model'}
+    dated = 'from' in predicate or 'to' in predicate
+    return all(
+        all(note.get(key) is None or (isinstance(note[key], str) and note[key].strip()) for key in fields)
+        and (not dated or _sql_time_known(note.get('at')))
+        for note in notes
+    )
 
 
 def _resolve_workspace(connection, token):
@@ -259,9 +282,10 @@ def _unknown_held_attribution(connection, filters, deadline, held_ids):
     predicates = []
     if filters.created_by is not None:
         predicates.append((filters.created_by, ('created',)))
-    if filters.contributed_by is not None:
+    if filters.contributed_by is not None and filters.contributed_by.get('action') != NOTE_ACTION:
+        # Held notes are checked with their row's payload.
         predicate = filters.contributed_by
-        predicates.append((predicate, ACTIONS[predicate['action']] if 'action' in predicate else EVENT_TYPE_ACTION))
+        predicates.append((predicate, EVENT_ACTIONS[predicate['action']] if 'action' in predicate else EVENT_TYPE_ACTION))
     unknown = set()
     if not predicates or not held_ids:
         return unknown

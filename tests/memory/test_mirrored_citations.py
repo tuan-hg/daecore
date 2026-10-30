@@ -15,7 +15,7 @@ import pytest
 from daecore.documents.identity import document_id
 from daecore.documents.locators import locator_from_binding
 from daecore.documents.text import normalize_document_text
-from daecore.memory.correction import annotate_record, supersede_record
+from daecore.memory.correction import supersede_record
 from daecore.memory.native_import import (
     discover_native_memory_sources,
     import_native_memory_sources,
@@ -151,15 +151,12 @@ def test_a_quote_holding_the_title_line_recall_shows_is_refused_with_its_reason(
 
 def test_a_rebuilt_reference_index_holds_exactly_the_rows_its_writers_recorded(tmp_path, monkeypatch):
     """Cleanup and document lookup indexes rebuild the same distinct projections
-    of body, note and correction citations from their canonical payloads."""
+    of body and correction citations from their canonical payloads."""
     _home, cfg, _note = _import(tmp_path, monkeypatch)
     with closing(MemoryStore(cfg)) as store:
         mirror = _mirror_holding(store, BETA)
         cited = CitationInput(mirror.id, target_quote=BETA)
-        record = store.remember('beta is documented', citations=(cited,)).record
-        annotate_record(store, record.id, content='Checked against the note.', citations=(cited,),
-            expected_revisions=reviewed_revisions(store, record.id),
-        )
+        store.remember('beta is documented', citations=(cited,))
         stale = store.remember('beta was never documented').record
         supersede_record(
             store, stale.id, reason='corrected against the note',
@@ -168,10 +165,10 @@ def test_a_rebuilt_reference_index_holds_exactly_the_rows_its_writers_recorded(t
         )
         citations_sql = 'SELECT * FROM canonical_citations ORDER BY edge_id'
         citation_rows = [tuple(row) for row in store.backend._connection().execute(citations_sql)]
-        assert len(citation_rows) == 3
+        assert len(citation_rows) == 2
     written = _reference_rows(cfg)
     assert not any(row[3].startswith('doc_') for row in written)
-    assert {row[2] for row in written if row[3] == mirror.id} == {'body', 'note', 'correction'}
+    assert {row[2] for row in written if row[3] == mirror.id} == {'body', 'correction'}
 
     with closing(MemoryStore(cfg)) as store:
         conn = store.backend._connection()

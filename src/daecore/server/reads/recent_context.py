@@ -30,7 +30,6 @@ OUTLINE_ENTRIES = 12
 OUTLINE_TITLE_CHARS = 80
 # Only corpus pages are cached. Canonical memory and its access policy are
 # checked on every call. The searcher owns and retires all cached pages.
-_NOTE_KINDS = frozenset({'annotated', 'annotation_edited'})
 
 
 class ActivityChanged(RuntimeError):
@@ -64,16 +63,6 @@ def _outline(conn, workspace_id: str, source_path: str) -> dict:
         ).fetchone()[0]
         shown['outline_omitted'] = int(total) - OUTLINE_ENTRIES
     return shown
-
-
-def _note_text(conn, event_rowid: int) -> str | None:
-    """The note an annotation event wrote; None when its event cannot be read."""
-    row = conn.execute('SELECT payload FROM events WHERE rowid=?', (event_rowid,)).fetchone()
-    try:
-        content = json.loads(row[0])['metadata']['content'] if row is not None else None
-    except (KeyError, TypeError, ValueError, RecursionError):
-        return None
-    return content if isinstance(content, str) else None
 
 
 def _corpus_activity(conn, workspace_ids, after):
@@ -217,8 +206,6 @@ def _memory_activity(reader, consent, after, *, memory_read):
                 stale = True
                 items.append(omitted)
                 continue
-            # A note's activity shows the note it wrote; a withdrawal shows
-            # only that the note was withdrawn, never the withdrawn text.
             reason = None
             if retired:
                 event = conn.execute('SELECT reason FROM events WHERE rowid=?', (row['event_rowid'],)).fetchone()
@@ -227,14 +214,6 @@ def _memory_activity(reader, consent, after, *, memory_read):
                     items.append(omitted)
                     continue
                 reason, text = event[0], None
-            elif row['activity_kind'] == 'annotation_withdrawn':
-                text = None
-            elif row['activity_kind'] in _NOTE_KINDS:
-                text = _note_text(conn, row['event_rowid'])
-                if text is None:
-                    unreadable = True
-                    items.append(omitted)
-                    continue
             else:
                 text = unframed_text(record.content, mirrored_header_length(record))
             opening = bounded_prefix(text, EXCERPT_CHARS) if text is not None else None

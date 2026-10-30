@@ -160,14 +160,14 @@ def _changes(store, today) -> dict:
     one windowed count by kind would also count each matching memory's older
     changes, so a memory saved long ago and annotated today would read as saved.
     """
-    from daecore.memory.filtering import ACTIONS
+    from daecore.memory.filtering import CONTRIBUTION_ACTIONS
 
     if store is None:
         return {'days': CHANGE_DAYS, 'actions': {}}
     window = {'from': (today - timedelta(days=CHANGE_DAYS - 1)).isoformat(), 'to': today.isoformat()}
     counts = {action: _stats(store, {'id_prefix': ['mem_'], 'state': 'all',
                                      'contributed_by': {**window, 'action': action}})['totals']['records']
-              for action in ACTIONS}
+              for action in CONTRIBUTION_ACTIONS}
     return {'days': CHANGE_DAYS, 'actions': {action: count for action, count in counts.items() if count}}
 
 

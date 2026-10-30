@@ -22,7 +22,6 @@ from typing import Any
 from daecore.evidence_identity import EvidenceKind, mint
 from daecore.memory.citation_resolution import (
     resolve_citation_entries,
-    resolve_note_citation_entries,
     resolve_reason_citation_entries,
 )
 from daecore.memory.correction_dates import _first_recorded_dates, first_recorded_at
@@ -53,8 +52,6 @@ from daecore.memory.records.annotations import (
     AnnotationError,
     active_annotations,
     build_note_entry,
-    citation_bindings,
-    stale_annotations,
 )
 from daecore.memory.records.authorship import (
     AUTHORS_KEY,
@@ -69,7 +66,6 @@ from daecore.memory.records.citations import (
     CITATIONS_PER_RECORD_MAX,
     cites_document,
     rebind_citation_entry,
-    rebind_note_citation_entries,
     refuse_held_retired_targets,
     refuse_retired_targets,
 )
@@ -82,9 +78,9 @@ from daecore.memory.records.contracts import (
     MemoryEventType,
     forgotten_count,
     memory_event_id,
+    new_note_id,
     normalize_correction_reason,
 )
-from daecore.memory.records.contracts import annotation_revision as annotation_revision_of
 from daecore.memory.records.correction_occurrences import (
     CORRECTION_OCCURRENCE_SCHEMA_VERSION,
     REOPENED_INCARNATION_KEY,
@@ -342,8 +338,9 @@ def _commit_correction_under_lock(
         # A write only reads its named participants. Repeated references share
         # one mutable object for this transaction; unrelated bodies stay unread.
         get_record = cache(store._backend.get_record)
+        at = now or utc_now()
         try:
-            events, result, changed = mutate(get_record, now or utc_now())
+            events, result, changed = mutate(get_record, at)
         except CorrectionHistoryError as exc:
             raise CorrectionDependencyError(str(exc)) from exc
         from daecore.memory.records.revisions import require_exact_revisions
@@ -355,8 +352,10 @@ def _commit_correction_under_lock(
             return result
         # Date propagation can report an already changed participant again.
         changed = list({id(record): record for record in changed}.values())
-        if events:
-            store._backend.require_write_time((record.id for record in changed), min(event.created_at for event in events))
+        if events or changed:
+            # A note change records no event; it happens at the write's own time.
+            written = min(event.created_at for event in events) if events else at
+            store._backend.require_write_time((record.id for record in changed), written)
         from daecore.memory.records.validation import validate_record
 
         for record in changed:
@@ -1018,64 +1017,27 @@ def _annotation_target(get_record: Callable[[str], MemoryRecord | None], target_
     return target
 
 
-def _note_pointer(target: MemoryRecord, annotation_event_id: str) -> str:
-    """The canonical pointer of the note a possibly shortened id names on ``target``.
-
-    A shortened pointer resolves only among this record's own notes, active or
-    archived; anything it cannot name stays as given and is refused as unknown.
-    """
-    from daecore.evidence_identity import (
-        AmbiguousEvidenceReference,
-        EvidenceIdentityError,
-        EvidenceKind,
-        require_kind,
-        resolve,
-    )
-
-    try:
-        parsed = require_kind(annotation_event_id, EvidenceKind.EVENT, operation='annotation change')
-        if parsed.is_canonical:
-            return parsed.text
-        pointers = {str(entry['event_id']) for entry in (*active_annotations(target), *stale_annotations(target))}
-        return resolve(parsed.text, sorted(pointers), operation='annotation change')
-    except AmbiguousEvidenceReference as exc:
-        raise AnnotationError('annotation_ambiguous', str(exc)) from exc
-    except EvidenceIdentityError:
-        return annotation_event_id
-
-
-def _active_note(
-    target: MemoryRecord, annotation_event_id: str, *, revision: str,
-) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
-    """Locate one active note by its creation pointer and check its revision."""
-    annotation_event_id = _note_pointer(target, annotation_event_id)
+def _active_note(target: MemoryRecord, note_id: str, *, revision: str) -> tuple[list[dict[str, Any]], int, dict[str, Any]]:
+    """Locate one note by its id and check its revision."""
     active = active_annotations(target)
     for index, entry in enumerate(active):
-        if entry['event_id'] == annotation_event_id:
+        if entry['note_id'] == note_id:
             if entry['revision'] != revision:
                 raise AnnotationError(
                     'annotation_revision_stale',
-                    f'note {annotation_event_id} on {target.id} has moved on; inspect the '
-                    "memory for the note's current text and revision, then decide again",
+                    f'note {note_id} on {target.id} has changed; inspect the memory for the '
+                    "note's current text and revision, then decide again",
                 )
             return active, index, entry
-    if any(entry['event_id'] == annotation_event_id for entry in stale_annotations(target)):
-        raise AnnotationError(
-            'annotation_stale',
-            f'note {annotation_event_id} describes an earlier body of {target.id} and is '
-            'retained history, not editable; add a new note for the current body',
-        )
-    raise AnnotationError(
-        'annotation_unknown', f'{annotation_event_id} is not an active note of {target.id}',
-    )
+    raise AnnotationError('annotation_unknown', f'{note_id} is not a note of {target.id}')
 
 
 def _note_result(target: MemoryRecord, outcome: str, entry: dict[str, Any] | None, active_count: int) -> dict[str, Any]:
     return {
         'target_id': target.id,
         'outcome': outcome,
-        'annotation_event_id': entry['event_id'] if entry else None,
-        'annotation_revision': entry['revision'] if entry else None,
+        'note_id': entry['note_id'] if entry else None,
+        'note_revision': entry['revision'] if entry else None,
         'annotation_count': active_count,
     }
 
@@ -1084,10 +1046,9 @@ def _require_annotation_room(target: MemoryRecord, active: list[dict[str, Any]])
     if len(active) >= ANNOTATIONS_CAP:
         raise AnnotationError(
             'annotation_capacity',
-            f'{target.id} carries {len(active)} active notes, the most a memory holds; '
+            f'{target.id} carries {len(active)} notes, the most a memory holds; '
             'edit or withdraw one of the notes listed before adding another',
-            notes=[{'annotation_event_id': entry['event_id'], 'annotation_revision': entry['revision']}
-                   for entry in active],
+            notes=[{'note_id': entry['note_id'], 'note_revision': entry['revision']} for entry in active],
         )
 
 
@@ -1097,74 +1058,34 @@ def annotate_record(
     *,
     content: str,
     expected_revisions: dict[str, str],
-    citations: tuple[Any, ...] = (),
-    corpus_resolver: Any | None = None,
     runtime: str | None = None,
-    session: str | None = None,
     model: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Add one note to a coherent memory without rewriting its content.
 
-    The note is a bounded projection on the record (so recall surfaces it
-    O(1)) of one ``ANNOTATED`` event that owns it; the event's identity is
-    the note's pointer for later edits and its revision is derived from that
-    event. ``citations`` belong to the note only and are resolved under the
-    commit lock with the note text as their source. A note identical in text
-    and citation bindings to an active one is reported ``unchanged`` with no
-    new event; a distinct addition at four or more active notes is refused,
-    never evicting an existing note.
-    Content, lifecycle, facet confidence, and ranking are untouched.
+    The note is current state on the record, named by its own id; no event
+    records it. A note identical in text to one already there is reported
+    ``unchanged``; a distinct addition at four notes is refused, never
+    evicting an existing note. Content, lifecycle, facet confidence, and
+    ranking are untouched.
     """
     content = _note_content(content)
 
     def _mutate(get_record, now):
         target = _annotation_target(get_record, target_id)
         active = active_annotations(target)
-        # Distinct text cannot be an unchanged note. Refuse a full set before
-        # reading its citation targets; equal text still needs fresh bindings
-        # to establish whether the request is genuinely unchanged.
-        if not any(entry['content'] == content for entry in active):
-            _require_annotation_room(target, active)
-        agent_client = (runtime or '').strip() or None
-        agent_session = (session or '').strip() or None
-        event_id = memory_event_id()
-        revision = annotation_revision_of(event_id)
-        entries = resolve_note_citation_entries(
-            citations, annotation_event_id=event_id, revision=revision, content=content,
-            store=store, corpus_resolver=corpus_resolver, now=now,
-        )
-        requested = citation_bindings(entries)
         for entry in active:
-            if entry['content'] == content and citation_bindings(entry['citations']) == requested:
+            if entry['content'] == content:
                 return [], _note_result(target, 'unchanged', entry, len(active)), []
         _require_annotation_room(target, active)
-        event = MemoryEvent(
-            record_id=target.id,
-            event_type=MemoryEventType.ANNOTATED,
-            created_at=now,
-            # Event reasons are system-authored summaries. The caller's exact
-            # note stays in typed metadata and cannot masquerade as one.
-            reason='annotation added',
-            event_id=event_id,
-            metadata={
-                'content': content,
-                'citations': entries,
-                'revision': revision,
-                'client': agent_client,
-                'model': model,
-                'session': agent_session,
-            },
-        )
-        entry = build_note_entry(
-            event_id=event_id, revision=revision, content=content, citations=entries,
-            at=now, client=agent_client, model=model,
-        )
+        entry = build_note_entry(note_id=new_note_id(), content=content, at=now,
+                                 client=(runtime or '').strip() or None, model=model)
         active.append(entry)
         _set_active_annotations(target, active)
         # A note keeps its own timestamp, so annotating leaves ``updated_at``
         # unchanged; that also keeps annotation from reordering retrieval history.
-        return [event], _note_result(target, 'annotated', entry, len(active)), [target]
+        return [], _note_result(target, 'annotated', entry, len(active)), [target]
 
     return _commit_correction_under_lock(
         store,
@@ -1180,72 +1101,31 @@ def edit_annotation(
     store: Any,
     target_id: str,
     *,
-    annotation_event_id: str,
-    annotation_revision: str,
+    note_id: str,
+    note_revision: str,
     content: str,
     expected_revisions: dict[str, str],
-    citations: tuple[Any, ...] | None = None,
-    corpus_resolver: Any | None = None,
     runtime: str | None = None,
-    session: str | None = None,
     model: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Author a new version of one active note.
+    """Overwrite one note's text under its revision; the earlier text is gone.
 
-    The note keeps its pointer; the version chains to ``annotation_revision``
-    and a stale token refuses without partial change. ``citations`` of
-    ``None`` carries the current citations onto the new text only when every
-    cited quote still occurs exactly once in it; an empty tuple clears them;
-    a tuple replaces the whole set atomically. The original creator stays on
-    the creation event; the editor is attributed on this version.
+    A stale revision refuses without change. The editor becomes the note's
+    writer, and the note keeps its id.
     """
     content = _note_content(content)
 
     def _mutate(get_record, now):
         target = _annotation_target(get_record, target_id)
-        active, index, current = _active_note(target, annotation_event_id, revision=annotation_revision)
-        pointer = current['event_id']
-        agent_client = (runtime or '').strip() or None
-        agent_session = (session or '').strip() or None
-        event_id = memory_event_id()
-        revision = annotation_revision_of(event_id)
-        if citations is None:
-            entries = rebind_note_citation_entries(
-                current['citations'], annotation_event_id=pointer,
-                revision=revision, content=content,
-            )
-        else:
-            entries = resolve_note_citation_entries(
-                citations, annotation_event_id=pointer, revision=revision,
-                content=content, store=store, corpus_resolver=corpus_resolver, now=now,
-            )
-        if current['content'] == content and citation_bindings(entries) == citation_bindings(current['citations']):
+        active, index, current = _active_note(target, note_id, revision=note_revision)
+        if current['content'] == content:
             return [], _note_result(target, 'unchanged', current, len(active)), []
-        event = MemoryEvent(
-            record_id=target.id,
-            event_type=MemoryEventType.ANNOTATION_EDITED,
-            created_at=now,
-            reason='annotation edited',
-            event_id=event_id,
-            metadata={
-                'annotation_event_id': pointer,
-                'revision': revision,
-                'previous_revision': current['revision'],
-                'content': content,
-                'citations': entries,
-                'client': agent_client,
-                'model': model,
-                'session': agent_session,
-            },
-        )
-        entry = build_note_entry(
-            event_id=pointer, revision=revision, content=content, citations=entries,
-            at=now, client=agent_client, model=model,
-        )
+        entry = build_note_entry(note_id=current['note_id'], content=content, at=now,
+                                 client=(runtime or '').strip() or None, model=model)
         active[index] = entry
         _set_active_annotations(target, active)
-        return [event], _note_result(target, 'edited', entry, len(active)), [target]
+        return [], _note_result(target, 'edited', entry, len(active)), [target]
 
     return _commit_correction_under_lock(
         store, _mutate, now=now, enqueue_projection=False,
@@ -1257,42 +1137,21 @@ def withdraw_annotation(
     store: Any,
     target_id: str,
     *,
-    annotation_event_id: str,
-    annotation_revision: str,
+    note_id: str,
+    note_revision: str,
     expected_revisions: dict[str, str],
-    runtime: str | None = None,
-    session: str | None = None,
-    model: str | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Remove one active note from the current view; its versions stay retained."""
+    """Delete one note under its revision; nothing of it is retained."""
 
     def _mutate(get_record, now):
         target = _annotation_target(get_record, target_id)
-        active, index, current = _active_note(target, annotation_event_id, revision=annotation_revision)
-        pointer = current['event_id']
-        event_id = memory_event_id()
-        event = MemoryEvent(
-            record_id=target.id,
-            event_type=MemoryEventType.ANNOTATION_WITHDRAWN,
-            created_at=now,
-            reason='annotation withdrawn',
-            event_id=event_id,
-            metadata={
-                'annotation_event_id': pointer,
-                'revision': annotation_revision_of(event_id),
-                'previous_revision': current['revision'],
-                'client': (runtime or '').strip() or None,
-                'model': model,
-                'session': (session or '').strip() or None,
-            },
-        )
+        active, index, current = _active_note(target, note_id, revision=note_revision)
         del active[index]
         _set_active_annotations(target, active)
-        # A withdrawn note has no current version, so there is no revision to
-        # hand back: edit and withdraw both need an active one.
-        withdrawn = {'event_id': pointer, 'revision': None}
-        return [event], _note_result(target, 'withdrawn', withdrawn, len(active)), [target]
+        # A deleted note has no revision left to hand back.
+        withdrawn = {'note_id': current['note_id'], 'revision': None}
+        return [], _note_result(target, 'withdrawn', withdrawn, len(active)), [target]
 
     return _commit_correction_under_lock(
         store, _mutate, now=now, enqueue_projection=False,

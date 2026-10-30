@@ -20,7 +20,6 @@ from daecore.documents.outline import outline_document
 from daecore.documents.text import normalize_document_text
 from daecore.memory.mirrored_documents import MAX_CACHED_FILES, MirroredFile
 from daecore.memory.records.citations import CitationError, CitationTarget, quote_span
-from daecore.transfer.contracts import TransferRefusal
 
 _TABLES = ('citation_files', 'citation_native_files', 'citation_copies', 'citation_targets',
            'citation_assertions', 'citation_candidates', 'citation_taken', 'citation_decisions')
@@ -50,34 +49,12 @@ class OwnedCopy:
 
 
 def _mint(owner, target, entry):
-    from daecore.evidence_identity import (
-        EvidenceIdentityError,
-        EvidenceKind,
-        require_canonical_kind,
-    )
-    from daecore.memory.records.citations import (
-        edge_identity,
-        note_edge_identity,
-        reason_edge_identity,
-    )
-    from daecore.memory.records.contracts import is_revision_token
+    from daecore.memory.records.citations import edge_identity, reason_edge_identity
 
     quotes = {'target': target, 'source_quote': entry.get('source_quote'), 'target_quote': entry.get('target_quote')}
     if owner[0] == 'body':
         return edge_identity(source_id=owner[1], source_incarnation_id=owner[2], **quotes)
-    if owner[0] == 'correction':
-        return reason_edge_identity(correction_id=owner[1], **quotes)
-    try:
-        require_canonical_kind(owner[1], EvidenceKind.EVENT, operation='transfer note citation')
-    except EvidenceIdentityError as exc:
-        raise TransferRefusal('source_state_inconsistent',
-                              'a note citation cannot be converted without its canonical annotation event id',
-                              repair='daecore doctor --verbose') from exc
-    if not is_revision_token(owner[2]):
-        raise TransferRefusal('source_state_inconsistent',
-                              'a note citation cannot be converted without its valid note revision',
-                              repair='daecore doctor --verbose')
-    return note_edge_identity(annotation_event_id=owner[1], revision=owner[2], **quotes)
+    return reason_edge_identity(correction_id=owner[1], **quotes)
 
 
 class CitationConversion:
@@ -122,14 +99,7 @@ class CitationConversion:
                                (owner, entry['edge_id'], version, _json(entry)))
 
     def observe_record(self, payload: dict[str, Any]) -> None:
-        from daecore.memory.records.contracts import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
-
         self._observe(('body', str(payload.get('id')), str(payload.get('incarnation_id'))), payload.get('citations'))
-        metadata = payload.get('metadata')
-        for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
-            for note in (metadata.get(key) if isinstance(metadata, dict) else None) or ():
-                if isinstance(note, dict):
-                    self._observe(('note', note.get('event_id'), note.get('revision')), note.get('citations'))
 
     def observe_event(self, payload: dict[str, Any], *, incarnations: Mapping[str, str]) -> None:
         kind, metadata = payload.get('event_type'), payload.get('metadata')
@@ -139,9 +109,6 @@ class CitationConversion:
             record_id = str(payload.get('record_id'))
             if record_id in incarnations:
                 self._observe(('body', record_id, incarnations[record_id]), metadata.get('added'))
-        elif kind in {'annotated', 'annotation_edited'}:
-            pointer = payload.get('event_id') if kind == 'annotated' else metadata.get('annotation_event_id')
-            self._observe(('note', pointer, metadata.get('revision')), metadata.get('citations'))
         elif kind == 'superseded':
             self._observe(('correction', str(metadata.get('correction_id'))), metadata.get('reason_citations'))
 
@@ -252,28 +219,12 @@ class CitationConversion:
                 )}
 
     def record(self, payload: dict[str, Any]) -> dict[str, Any]:
-        from daecore.memory.records.contracts import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
-
-        keys = (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY)
-        metadata = payload.get('metadata')
-        notes = [note for key in keys for note in (metadata.get(key) or ()) if isinstance(note, dict)] \
-            if isinstance(metadata, dict) else []
-        collections = [payload.get('citations'), *(note.get('citations') for note in notes)]
-        decisions = self._decisions([entry['edge_id'] for entries in collections if isinstance(entries, list)
-                                     for entry in entries if isinstance(entry, dict) and 'edge_id' in entry])
+        entries = payload.get('citations')
+        decisions = self._decisions([entry['edge_id'] for entry in entries if isinstance(entry, dict)
+                                     and 'edge_id' in entry] if isinstance(entries, list) else [])
         if not decisions:
             return payload
-        rewritten = dict(payload)
-        if 'citations' in payload:
-            rewritten['citations'] = self._entries(payload['citations'], decisions)
-        if isinstance(metadata, dict):
-            metadata = dict(metadata)
-            for key in keys:
-                if isinstance(metadata.get(key), list):
-                    metadata[key] = [{**note, 'citations': self._entries(note['citations'], decisions)}
-                                     if isinstance(note, dict) and 'citations' in note else note for note in metadata[key]]
-            rewritten['metadata'] = metadata
-        return rewritten
+        return {**payload, 'citations': self._entries(entries, decisions)}
 
     @staticmethod
     def _entries(entries, decisions):
@@ -282,8 +233,7 @@ class CitationConversion:
 
     def event(self, payload: dict[str, Any]) -> dict[str, Any]:
         kind, metadata = payload.get('event_type'), payload.get('metadata')
-        fields = {'citations_changed': 'added', 'annotated': 'citations',
-                  'annotation_edited': 'citations', 'superseded': 'reason_citations'}
+        fields = {'citations_changed': 'added', 'superseded': 'reason_citations'}
         field = fields.get(kind)
         if field is None or not isinstance(metadata, dict):
             return payload

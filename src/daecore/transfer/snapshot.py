@@ -43,7 +43,6 @@ from daecore.transfer.convert import (
     converted_creation_event,
     lifecycle_input_event_types,
     merge_native_into_owned,
-    native_event_metadata,
     native_target_id,
     normalize_links,
     owned_event_metadata,
@@ -820,9 +819,8 @@ def _stage_body_members(
                     continue
                 # Everything a mirror's event carried about the old machine --
                 # its file path, its consent key, its reconciliation epoch --
-                # is host state with no meaning here. Only the closed
-                # annotation shape survives, because a note is user evidence.
-                data['metadata'] = native_event_metadata(item)
+                # is host state with no meaning here.
+                data['metadata'] = {}
             else:
                 # Authored history crosses without local lifecycle credit.
                 # Deliveries and classifier work stay on their installation;
@@ -1097,9 +1095,7 @@ def _citation_conversion(staging: SenderStaging, conversion: _Conversion) -> Cit
             }, str(winner['content']))
         for native_id in natives_of[target_id]:
             citations.offer(native_id, copy)
-    for payload in staging.iter_events(frozenset({
-        'citations_changed', 'annotated', 'annotation_edited', 'superseded',
-    })):
+    for payload in staging.iter_events(frozenset({'citations_changed', 'superseded'})):
         citations.observe_event(payload, incarnations=conversion.citing_incarnations)
     citations.decide()
     return citations

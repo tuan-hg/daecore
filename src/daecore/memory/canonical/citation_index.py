@@ -36,7 +36,7 @@ CITATION_INDEX_DDL = f"""CREATE TABLE IF NOT EXISTS canonical_citations (
     CHECK (
         (owner_kind = 'record' AND ({sql_reference_check('owner_id', _MEMORY_KINDS)})
             AND holder_id = owner_id AND subject_id = owner_id AND correction_id IS NULL
-            AND (owner = 'body' OR ({sql_reference_check('owner', EvidenceKind.EVENT)})))
+            AND owner = 'body')
         OR (owner_kind = 'event' AND ({sql_reference_check('owner_id', EvidenceKind.EVENT)})
             AND owner = 'correction' AND correction_id IS NOT NULL
             AND ({sql_reference_check('correction_id', EvidenceKind.CORRECTION)}))
@@ -71,14 +71,10 @@ def _row(kind, owner_id, holder, subject, owner, entry, correction_id=None):
 
 
 def record_citation_rows(payload: Mapping) -> list[tuple]:
-    """The current body's and active local notes' citation selectors."""
+    """The current body's citation selectors."""
     record_id = payload['id']
-    rows = [_row('record', record_id, record_id, record_id, 'body', entry)
+    return [_row('record', record_id, record_id, record_id, 'body', entry)
             for entry in payload.get('citations') or ()]
-    for note in (payload.get('metadata') or {}).get('annotations') or ():
-        rows.extend(_row('record', record_id, record_id, record_id, note['event_id'], entry)
-                    for entry in note.get('citations') or ())
-    return rows
 
 
 def event_citation_rows(payload: Mapping) -> list[tuple]:
@@ -100,7 +96,7 @@ def write_record_citations(conn, payload: Mapping) -> None:
 
 def write_event_citations(conn, payload: Mapping) -> None:
     # Canceling a correction removes its reason's citation candidates too.
-    # Usage and note-version events still have no independent graph citations.
+    # Usage events have no independent graph citations.
     if payload.get('event_type') not in {'superseded', 'canceled_correction'}:
         return
     rows = event_citation_rows(payload)

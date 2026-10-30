@@ -139,7 +139,7 @@ def _link_texts(record: MemoryRecord) -> tuple[tuple[str, str, str], ...]:
     return (
         *((('body', str(record.correction_revision_identity), record.content),)
           if record.origin is not Origin.IMPORTED else ()),
-        *((str(note['event_id']), str(note['revision']), str(note['content'])) for note in notes),
+        *((str(note['note_id']), str(note['revision']), str(note['content'])) for note in notes),
     )
 
 
@@ -154,9 +154,9 @@ def link_revisions(record: MemoryRecord) -> dict[str, str]:
 
 
 def document_citations(record: MemoryRecord) -> tuple[tuple[str, dict[str, Any]], ...]:
-    """The citations of documents the record's body and active notes make,
-    each with its owner: ``body`` or the note's event id. A citation of owned
-    memory binds that memory's revision and has no document to judge."""
+    """The citations of documents the record's body makes, each with its
+    owner, ``body``. A citation of owned memory binds that memory's revision
+    and has no document to judge."""
     from daecore.memory.records.citations import cites_document, record_citations
 
     return tuple((owner, entry) for owner, entry in record_citations(record) if cites_document(entry))

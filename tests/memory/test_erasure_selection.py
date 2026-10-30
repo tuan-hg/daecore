@@ -333,6 +333,40 @@ def test_held_attribution_must_be_known_before_filter_selection(population, pred
     assert set(plan_forget(config, filters=predicate, now=_NOW).record_ids) == {damaged.id, healthy.id}
 
 
+@pytest.mark.parametrize('predicate,damage', [
+    ({'client': 'cursor'}, None),
+    ({'client': 'cursor'}, {'client': ['cursor']}),
+    ({'model': 'Example Model'}, {'model': ' '}),
+    ({'from': '2026-08-29'}, {'at': '2026-08-29T00:30:00+02:00'}),
+    ({}, 'not a note'),
+])
+def test_held_notes_must_be_known_before_a_note_filter_selects(population, predicate, damage):
+    """A held row's notes answer `annotated` from its own payload, so a field the filter reads must be readable."""
+    from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
+    from daecore.schema_versions import MEMORY_SCHEMA_VERSION
+    from tests._helpers.annotations import make_annotation
+
+    config, store = population
+    held = make_record('held noted memory', created_at=_NOW)
+    commit_test_records(store.backend, [held])
+    note = make_annotation('A held note.', client='cursor', model='Example Model', at='2026-08-29T12:00:00Z')
+    stored = damage if isinstance(damage, str) else {**note, **(damage or {})}
+    payload = json.dumps({**held.to_dict(), 'schema_version': -1,
+                          'metadata': {**held.metadata, 'annotations': [stored]}})
+    conn = store.backend._connection()
+    conn.execute('UPDATE records SET payload=? WHERE id=?', (payload, held.id))
+    assert create_hold(conn, record_id=held.id, raw_payload=payload,
+                       failure=PayloadFailure('note-damaged', MEMORY_SCHEMA_VERSION), current_runtime_identity='test')
+    conn.commit()
+    filters = {'contributed_by': {'action': 'annotated', **predicate}}
+    if damage is None:
+        assert held.id in plan_forget(config, filters=filters, now=_NOW).record_ids
+    else:
+        with pytest.raises(ForgetError, match='membership is unknown'):
+            plan_forget(config, filters=filters, now=_NOW)
+    assert plan_forget(config, reference=held.id, now=_NOW).record_ids == (held.id,)
+
+
 def test_workspace_excluded_hold_count_uses_final_predecessor_closure(population, monkeypatch):
     from daecore.memory.canonical.record_holds import PayloadFailure, create_hold
     from daecore.schema_versions import MEMORY_SCHEMA_VERSION

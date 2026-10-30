@@ -159,18 +159,24 @@ def test_held_memory_stays_retained_without_becoming_usable_or_fictitious_histor
 
 
 def test_counts_split_saved_memory_by_tier_and_count_the_last_days_saves(tmp_path, canonical_store_authority):
+    from daecore.memory.records.schema import format_time
     from daecore.time_utils import utc_now
+    from tests._helpers.annotations import make_annotation
 
     now = utc_now()
+    # Notes leave no event: the count reads each current note's last write.
+    notes = [make_annotation('Written today.', at=format_time(now - timedelta(hours=1))),
+             make_annotation('Written earlier.', at=format_time(now - timedelta(days=2)))]
     records = [
         make_record('promoted', auto_long_until=now + timedelta(days=30)),
         make_record('promotion lapsed', auto_long_until=now - timedelta(days=1)),
         make_record('short and recent'),
-        make_record('saved long ago', created_at=now - timedelta(days=3), updated_at=now - timedelta(days=3)),
+        make_record('saved long ago', created_at=now - timedelta(days=3), updated_at=now - timedelta(days=3),
+                    metadata={'annotations': notes}),
     ]
     with closing(SqlcipherBackend(tmp_path / 'store', TEST_KEY)) as writer:
         commit_test_records(writer, records)
         with closing(SqlcipherBackend(writer.memory_dir, TEST_KEY, mode='recovery-ro')) as reader:
             result = reader.inventory_counts(consent={}, now=now)
     assert (result['saved']['long_term'], result['saved']['short_term']) == (1, 3)
-    assert result['changes_24h'] == {'saved': 3, 'corrected': 0, 'annotated': 0, 'readopted': 0}
+    assert result['changes_24h'] == {'saved': 3, 'corrected': 0, 'annotated': 1, 'readopted': 0}

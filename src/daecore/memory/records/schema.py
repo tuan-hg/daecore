@@ -11,7 +11,6 @@ from daecore.evidence_identity import (
     require_canonical_kind,
 )
 from daecore.memory.records.contracts import (
-    ANNOTATIONS_CAP,
     ASSERTION_EVENT_TYPES,
     MAX_MEMORY_CONTENT_BYTES,
     MemoryEventType,
@@ -32,10 +31,6 @@ from daecore.memory.records.lifecycle import (
     TierMode,
     dormancy_deadline,
     tier_for_mode,
-)
-from daecore.memory.records.metadata import (
-    validate_annotation_change_metadata,
-    validate_annotation_event_metadata,
 )
 from daecore.memory.records.succession import SuccessionEndpoint
 from daecore.schema_versions import MEMORY_SCHEMA_VERSION
@@ -434,16 +429,7 @@ class MemoryEvent:
             raise ValueError('tier_mode_changed event is missing tier_mode')
         if raw_tier_mode is not None:
             TierMode(str(raw_tier_mode))
-        if self.event_type is MemoryEventType.ANNOTATED:
-            validate_annotation_event_metadata(self.metadata, event_id=self.event_id)
-        elif self.event_type in (
-            MemoryEventType.ANNOTATION_EDITED, MemoryEventType.ANNOTATION_WITHDRAWN,
-        ):
-            validate_annotation_change_metadata(
-                self.metadata, event_id=self.event_id,
-                withdrawal=self.event_type is MemoryEventType.ANNOTATION_WITHDRAWN,
-            )
-        elif self.event_type is MemoryEventType.CITATIONS_CHANGED:
+        if self.event_type is MemoryEventType.CITATIONS_CHANGED:
             from daecore.memory.records.citations import validate_citations_event_metadata
 
             validate_citations_event_metadata(self.metadata, record_id=self.record_id)
@@ -463,20 +449,13 @@ class MemoryEvent:
 
             validate_canceled_correction(self)
         elif self.event_type is MemoryEventType.ARRIVED:
-            if set(self.metadata) != {'lifecycle_credit', 'current', 'tier_mode', 'active_annotation_ids'}:
+            if set(self.metadata) != {'lifecycle_credit', 'current', 'tier_mode'}:
                 raise ValueError('arrived event must contain its received state and lifecycle credit')
             if any(type(self.metadata[key]) is not bool for key in ('lifecycle_credit', 'current')):
                 raise ValueError('arrived current and lifecycle_credit must be booleans')
             if self.metadata['lifecycle_credit'] and not self.metadata['current']:
                 raise ValueError('an inactive arrival cannot receive lifecycle credit')
             TierMode(self.metadata['tier_mode'])
-            pointers = self.metadata['active_annotation_ids']
-            if not isinstance(pointers, list) or len(pointers) > ANNOTATIONS_CAP:
-                raise ValueError('arrived active_annotation_ids exceeds the note bound')
-            for pointer in pointers:
-                require_canonical_kind(pointer, EvidenceKind.EVENT, operation='arrival note membership')
-            if len(set(pointers)) != len(pointers):
-                raise ValueError('arrived active_annotation_ids must be unique')
 
     def to_dict(self) -> dict[str, Any]:
         return {

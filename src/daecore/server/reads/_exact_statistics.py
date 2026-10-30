@@ -11,8 +11,11 @@ from typing import Any
 from daecore.memory.filtering import (
     EVENT_TYPE_ACTION,
     FACETS,
+    NOTE_ACTION,
     Filters,
     label_expressions,
+    note_field,
+    note_rows,
     plain_filter,
     requires_labels,
     scored_sql,
@@ -134,11 +137,12 @@ def _record_facts(reader, filters: Filters, *, consent: dict, now_text: str, bud
 
 def _contributions(reader, record_ids: set[str], *, budget_deadline: float, include_contributors: bool,
                    clock=time.monotonic):
-    """Every retained contribution event of the population, correlated per event.
+    """Every retained contribution event of the population, correlated per
+    event, and with contributors each current note by its last writer.
 
-    Events are read by record id in chunks, so the work is bounded by the
-    population rather than the whole store, and the time budget is checked
-    between chunks. Returns ``(contributions, complete, reason)``.
+    Events and notes are read by record id in chunks, so the work is bounded
+    by the population rather than the whole store, and the time budget is
+    checked between chunks. Returns ``(contributions, complete, reason)``.
     """
     conn = reader._connection()
     event_types = tuple(EVENT_TYPE_ACTION) if include_contributors else ('created',)
@@ -149,22 +153,32 @@ def _contributions(reader, record_ids: set[str], *, budget_deadline: float, incl
         if clock() >= budget_deadline:
             return out, False, 'the aggregate exceeded its time budget'
         chunk = ordered[start:start + 500]
-        with closing(conn.execute(
-            "SELECT record_id, event_type, json_extract(payload, '$.metadata.client') AS client, "
+        marks = ','.join('?' for _ in chunk)
+        queries = [(
+            "SELECT record_id, event_type AS kind, json_extract(payload, '$.metadata.client') AS client, "
             "json_extract(payload, '$.metadata.model') AS model FROM events "
-            'WHERE record_id IN (' + ','.join('?' for _ in chunk) + ') '
-            'AND event_type IN (' + type_marks + ') '
+            f'WHERE record_id IN ({marks}) AND event_type IN ({type_marks}) '
             'GROUP BY record_id, event_type, client, model ORDER BY MIN(rowid)',
             (*chunk, *event_types),
-        )) as rows:
-            for row in rows:
-                if clock() >= budget_deadline:
-                    return out, False, 'the aggregate exceeded its time budget'
-                out.setdefault(str(row['record_id']), []).append({
-                    'action': EVENT_TYPE_ACTION[str(row['event_type'])],
-                    'client': row['client'], 'model': row['model'],
-                    'creator': str(row['event_type']) == 'created',
-                })
+        )]
+        if include_contributors:
+            queries.append((
+                f"SELECT rec.id AS record_id, NULL AS kind, {note_field('client')} AS client, "
+                f"{note_field('model')} AS model FROM records rec CROSS JOIN {note_rows('rec.payload')} "
+                f'WHERE rec.id IN ({marks}) GROUP BY rec.id, client, model ORDER BY rec.id',
+                tuple(chunk),
+            ))
+        for sql, params in queries:
+            with closing(conn.execute(sql, params)) as rows:
+                for row in rows:
+                    if clock() >= budget_deadline:
+                        return out, False, 'the aggregate exceeded its time budget'
+                    kind = row['kind']
+                    out.setdefault(str(row['record_id']), []).append({
+                        'action': NOTE_ACTION if kind is None else EVENT_TYPE_ACTION[str(kind)],
+                        'client': row['client'], 'model': row['model'],
+                        'creator': kind == 'created',
+                    })
     return out, True, None
 
 

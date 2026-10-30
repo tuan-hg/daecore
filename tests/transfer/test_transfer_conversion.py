@@ -155,14 +155,13 @@ def test_a_mirrored_memory_citation_travels_whole_but_an_unconverted_link_refuse
     from daecore.memory.records.citations import (
         CitationTarget,
         DocumentTarget,
-        build_note_citation_entry,
+        build_citation_entry,
     )
     from daecore.transfer.contracts import TransferRefusal
     from daecore.transfer.members import MemberValidator
     from tests._helpers.records import make_record
 
     imported = 'imp_' + 'd' * 64
-    event_id = 'evt_' + 'e' * 64
     note_file = f'{DECIMAL_NOTE}\n'
     target = CitationTarget(id=imported, content=DECIMAL_NOTE, document=DocumentTarget(
         scope=CODEX_CONSENT_KEY, path='raw_memories.md', outline=outline_document(note_file, markdown=True),
@@ -171,16 +170,14 @@ def test_a_mirrored_memory_citation_travels_whole_but_an_unconverted_link_refuse
 
     def _payload(*, cited: bool, linked: bool = False) -> dict:
         record = make_record('an owned record carrying a native citation')
-        note = make_annotation(
-            f'The note quotes {imported} as exact prose.', event_id=event_id, at='2026-09-01T00:00:00Z',
-        )
+        record.metadata = {'annotations': [
+            make_annotation(f'The note quotes {imported} as exact prose.', at='2026-09-01T00:00:00Z'),
+        ]}
         if cited:
-            note['citations'] = [build_note_citation_entry(
-                annotation_event_id=event_id, revision=note['revision'], content=note['content'],
-                target=target, source_quote=None, target_quote='never a binary float',
+            record.citations = [build_citation_entry(
+                source_record=record, target=target, source_quote=None, target_quote='never a binary float',
                 now=datetime(2026, 9, 1, tzinfo=UTC),
             )]
-        record.metadata = {'annotations': [note]}
         if linked:
             record.linked_memory_ids = [imported]
         return record.to_dict()
@@ -363,18 +360,14 @@ def test_a_native_refresh_history_never_becomes_lifecycle_credit(homes) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> None:
-    from daecore.memory.records.contracts import (
-        ANNOTATIONS_KEY,
-        ANNOTATIONS_STALE_KEY,
-        memory_id,
-    )
+def test_notes_on_native_memory_cross_as_current_state(homes) -> None:
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY, memory_id
 
     seeded = homes.seed_source()
     first, second = homes.add_native_records(
         [DECIMAL_NOTE, '\ufeff' + DECIMAL_NOTE], seeded=seeded,
     )
-    homes.annotate_source_record(first, 'Checked against the ledger spec.')
+    kept = homes.annotate_source_record(first, 'Checked against the ledger spec.')
     homes.annotate_source_record(second, 'The reworded copy came from an old export.')
     homes.prepare_destination()
 
@@ -384,31 +377,16 @@ def test_notes_on_native_memory_survive_conversion_with_their_events(homes) -> N
 
     target = memory_id(DECIMAL_NOTE)
     destination = homes.read_store(homes.destination, DESTINATION_USER)
-    combined = destination['records'][target]
-    live = combined.metadata[ANNOTATIONS_KEY]
-    stale = combined.metadata[ANNOTATIONS_STALE_KEY]
-    # The winner's own note still describes the canonical body; the loser's
-    # note described different words, so it is archived rather than dropped.
-    assert [item['content'] for item in live] == ['Checked against the ledger spec.']
-    assert [item['content'] for item in stale] == [
-        'The reworded copy came from an old export.',
-    ]
-    assert all(item['client'] == 'test-runtime' and item['model'] is None for item in (*live, *stale))
-
-    # Every note still resolves to its authoritative event, now on the
-    # converted record. Doctor's memory check verifies exactly this linkage.
-    by_id = {event.event_id: event for event in destination['event_list']}
-    for item in (*live, *stale):
-        event = by_id[item['event_id']]
-        assert event.record_id == target
-        assert event.event_type.value == 'annotated'
-        assert event.metadata['content'] == item['content']
+    # The winner's own note still describes the canonical body and crosses
+    # unchanged; the loser's note described different words, so it is gone.
+    (note,) = destination['records'][target].metadata[ANNOTATIONS_KEY]
+    assert (note['note_id'], note['revision']) == (kept['note_id'], kept['note_revision'])
+    assert note['content'] == 'Checked against the ledger spec.'
+    assert (note['client'], note['model']) == ('test-runtime', None)
 
 
 def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> None:
-    """Structural links move to the new identity; quoted text stays text; a
-    citation of an unchanged note, quoted or not, follows it into its owned copy."""
-    from daecore.memory.records.citations import CitationTarget, note_edge_identity
+    """Structural links move to the new identity; quoted text stays text."""
     from daecore.memory.records.contracts import memory_id
 
     seeded = homes.seed_source()
@@ -416,7 +394,7 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
     quoting = f'The old note {native_id} is quoted inside this body verbatim.'
     linker_id = homes.link_owned_record_to(quoting, native_id, seeded=seeded)
     note = f'This annotation quotes {native_id} as text.'
-    homes.annotate_source_record(linker_id, note, cites=[native_id])
+    homes.annotate_source_record(linker_id, note)
     homes.prepare_destination()
 
     outcome, sent = homes.receive()
@@ -430,17 +408,7 @@ def test_references_to_native_memory_are_rewritten_and_bodies_are_not(homes) -> 
     # The body is exact user evidence and keeps the identity the user typed.
     assert native_id in linker.content
     assert target not in linker.content
-    annotation = linker.metadata['annotations'][0]
-    assert annotation['content'] == note
-    (cited,) = annotation['citations']
-    converted = records[target]
-    binding = {'incarnation_id': converted.incarnation_id, 'content_revision': converted.correction_revision_identity}
-    assert (cited['target_id'], cited['target_binding'], cited['target_span']) == (target, binding, None)
-    assert cited['edge_id'] == note_edge_identity(
-        annotation_event_id=annotation['event_id'], revision=annotation['revision'],
-        target=CitationTarget(id=target, content='', binding=binding),
-        source_quote=None, target_quote=None,
-    )
+    assert linker.metadata['annotations'][0]['content'] == note
 
 # ---------------------------------------------------------------------------
 # The destination's own sources stay independent
@@ -568,16 +536,15 @@ def test_the_same_source_state_always_produces_the_same_manifest(homes) -> None:
 def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None:
     """Source files do not move; a citation to one stays a typed dead reference."""
     from daecore.memory.citation_resolution import resolve_citation_target
-    from daecore.memory.records.citations import CitationError
-    from daecore.memory.records.contracts import ANNOTATIONS_KEY, memory_id
+    from daecore.memory.records.citations import CitationError, CitationInput
+    from tests._helpers.document_targets import document_target
 
     corpus_ref = 'corp_' + 'ab' * 32
-    seeded = homes.seed_source()
-    (native_id,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
-    homes.annotate_source_record(
-        native_id,
-        'The absorbed design document says the same thing.',
-        cites=[corpus_ref],
+    homes.seed_source()
+    # The source has no index behind it here; a stand-in serves the passage.
+    citing = homes.remember_on_source(
+        'The absorbed design document says the same thing.', citations=(CitationInput(corpus_ref),),
+        corpus_resolver=lambda ref: document_target(ref, 'served corpus passage\n', near='served corpus passage'),
     )
     homes.prepare_destination()
 
@@ -585,11 +552,9 @@ def test_corpus_is_absent_and_its_citations_render_as_unavailable(homes) -> None
     assert outcome.ok is True, outcome.to_dict()
     assert sent['ok'] is True
 
-    target = memory_id(DECIMAL_NOTE)
     records = _destination_records(homes)
-    annotation = records[target].metadata[ANNOTATIONS_KEY][0]
     # The citation crosses as typed historical evidence, not as a corpus row.
-    assert [entry['target_id'] for entry in annotation['citations']] == [corpus_ref]
+    assert [entry['target_id'] for entry in records[citing].citations] == [corpus_ref]
     assert not [
         record_id for record_id in records if record_id.startswith('corp_')
     ]
@@ -1213,7 +1178,7 @@ def test_every_host_field_the_importer_writes_is_named_by_the_guard(homes) -> No
     assert written <= HOST_FIELDS
 
 
-@pytest.mark.parametrize('field', ['created_at', 'id', 'at', 'event_id'])
+@pytest.mark.parametrize('field', ['created_at', 'id', 'at', 'note_id'])
 @pytest.mark.parametrize('damage', ['missing', None, ''])
 def test_conversion_refuses_missing_ordering_facts_without_fabricating_dates(field, damage):
     from copy import deepcopy
@@ -1227,7 +1192,7 @@ def test_conversion_refuses_missing_ordering_facts_without_fabricating_dates(fie
     target = NativeTarget(owned['id'])
     target.observe(record=native, kind='codex')
     payload = native.to_dict()
-    if field in {'at', 'event_id'}:
+    if field in {'at', 'note_id'}:
         note = make_annotation('A retained note.')
         payload['metadata']['annotations'] = [note]
         damaged = note
@@ -1246,7 +1211,7 @@ def test_conversion_refuses_missing_ordering_facts_without_fabricating_dates(fie
 
 @pytest.mark.parametrize('created_at', ['2026-09-01T00:00:00Z', '2026-09-01T00:00:00'])
 def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(created_at) -> None:
-    """Active notes are a ceiling: a collision that would exceed it refuses before mutation."""
+    """Notes are a ceiling: a collision that would exceed it refuses before mutation."""
     from daecore.memory.records.contracts import (
         ALTERNATE_PHRASINGS_CAP,
         ALTERNATE_PHRASINGS_KEY,
@@ -1255,17 +1220,14 @@ def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(
         memory_id,
     )
     from daecore.transfer.convert import NativeTarget, merge_native_into_owned
-    from tests._helpers.evidence_ids import evt_ref, imp_ref
+    from tests._helpers.evidence_ids import imp_ref
     from tests._helpers.records import make_record
 
     body = 'A capped owned record can still move to another installation.'
     owned = make_record(body)
     old_phrasings = [f'older wording {index}' for index in range(ALTERNATE_PHRASINGS_CAP)]
     old_notes = [
-        make_annotation(
-            f'older note {index}', event_id=evt_ref(f'old annotation {index}'),
-            at=f'2026-08-{index + 1:02d}T00:00:00Z',
-        )
+        make_annotation(f'older note {index}', at=f'2026-08-{index + 1:02d}T00:00:00Z')
         for index in range(ANNOTATIONS_CAP)
     ]
     owned.metadata = {
@@ -1273,9 +1235,7 @@ def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(
         ANNOTATIONS_KEY: old_notes,
     }
     incoming_phrasing = 'newest wording from native memory'
-    incoming_note = make_annotation(
-        'newest note from native memory', event_id=evt_ref('new annotation'), at='2026-09-01T00:00:00Z',
-    )
+    incoming_note = make_annotation('newest note from native memory', at='2026-09-01T00:00:00Z')
     note_contributor = {
         'id': imp_ref('one more native copy'),
         'created_at': created_at,
@@ -1319,22 +1279,18 @@ def test_a_full_owned_note_set_refuses_one_more_native_note_but_takes_a_wording(
     assert merged['metadata'][ANNOTATIONS_KEY] == old_notes
 
 
-def test_note_edits_and_withdrawals_cross_with_their_chain(homes) -> None:
-    """A converted record's note events still replay to the notes it carries."""
-    from daecore.memory.records.annotations import annotations_match, reduce_annotations
+def test_edited_and_withdrawn_notes_cross_as_they_stand(homes) -> None:
+    """A converted record carries its notes as they stand: no event records them."""
     from daecore.memory.records.contracts import ANNOTATIONS_KEY, memory_id
 
     seeded = homes.seed_source()
     (first,) = homes.add_native_records([DECIMAL_NOTE], seeded=seeded)
     kept = homes.annotate_source_record(first, 'First draft of the note.')
     edited = homes.revise_source_note(
-        first, event_id=kept['annotation_event_id'], revision=kept['annotation_revision'],
-        content='Second draft of the note.',
+        first, note_id=kept['note_id'], revision=kept['note_revision'], content='Second draft of the note.',
     )
     gone = homes.annotate_source_record(first, 'A note the operator withdrew.')
-    homes.revise_source_note(
-        first, event_id=gone['annotation_event_id'], revision=gone['annotation_revision'],
-    )
+    homes.revise_source_note(first, note_id=gone['note_id'], revision=gone['note_revision'])
     homes.prepare_destination()
 
     outcome, sent = homes.receive()
@@ -1344,16 +1300,10 @@ def test_note_edits_and_withdrawals_cross_with_their_chain(homes) -> None:
     target = memory_id(DECIMAL_NOTE)
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     live = destination['records'][target].metadata[ANNOTATIONS_KEY]
-    assert [(item['content'], item['revision']) for item in live] == [
-        ('Second draft of the note.', edited['annotation_revision']),
+    assert [(item['note_id'], item['content'], item['revision']) for item in live] == [
+        (kept['note_id'], 'Second draft of the note.', edited['note_revision']),
     ]
-    events = [event for event in destination['event_list'] if event.record_id == target]
-    assert sorted(
-        event.event_type.value for event in events if event.event_type.value.startswith('annotat')
-    ) == ['annotated', 'annotated', 'annotation_edited', 'annotation_withdrawn']
-    # Doctor's memory check replays exactly this chain against the denormalized notes.
-    replayed, consistent = reduce_annotations(events)
-    assert consistent and annotations_match(live, replayed)
+    assert 'A note the operator withdrew.' not in json.dumps([event.to_dict() for event in destination['event_list']])
 
 
 def test_citations_of_unchanged_native_memory_follow_it_and_a_duplicate_keeps_its_locator(homes) -> None:
@@ -1549,7 +1499,7 @@ def test_carried_native_citation_never_binds_a_same_keyed_destination_file(homes
             assert page.skipped == {'unresolved': 1}
 
 
-@pytest.mark.parametrize('missing_field', ['at', 'event_id'])
+@pytest.mark.parametrize('missing_field', ['at', 'note_id'])
 def test_malformed_native_notes_refuse_before_combining(homes, missing_field):
     from daecore.transfer.contracts import Endpoint, TransferRefusal
     from daecore.transfer.request import new_receive_request

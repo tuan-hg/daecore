@@ -43,7 +43,8 @@ from daecore.sqlite_identity import sql_contract_tokens
 # the runtime.
 # Store 24 requires the payload-20 canceled correction representation.
 # Store 26 keeps no query text in delivered-query occurrences.
-ENCRYPTED_SCHEMA_VERSION = 26
+# Store 27 requires the payload-21 notes, which no event records.
+ENCRYPTED_SCHEMA_VERSION = 27
 
 def _table_name(value: str) -> str:
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value) is None:

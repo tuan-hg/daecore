@@ -600,20 +600,16 @@ class TransferHomes:
         session: str,
     ) -> None:
         """Write one state-establishing event with the attribution a real write
-        carries: who asked, which model answered, and on which session."""
+        carries: who asked, which model answered, and on which session. An
+        exact repeat reaffirms the record."""
         from daecore.config import load_config
-        from daecore.memory.correction import annotate_record
         from daecore.memory.store import MemoryStore
 
         with self.as_source():
             store = MemoryStore(load_config())
             try:
                 with canonical_mutation():
-                    annotate_record(
-                        store, record_id, content='Context from the attributed session.',
-                        runtime=client, model=model, session=session,
-                        expected_revisions=reviewed_revisions(store, record_id),
-                    )
+                    store.remember(store.get(record_id).content, client=client, model=model, session=session)
             finally:
                 store.close()
 
@@ -768,24 +764,11 @@ class TransferHomes:
         self,
         record_id: str,
         note: str,
-        *,
-        cites: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Append one operator note to a source record through the real verb.
-
-        ``cites`` are whole-record citation targets; a corpus id resolves
-        through a stand-in that serves any current-looking occurrence as the
-        only passage of its file, since the source has no index behind it in
-        these tests.
-        """
+        """Append one operator note to a source record through the real verb."""
         from daecore.config import load_config
         from daecore.memory.correction import annotate_record
-        from daecore.memory.records.citations import CitationInput
         from daecore.memory.store import MemoryStore
-        from tests._helpers.document_targets import document_target
-
-        def corpus(ref: str) -> dict[str, Any]:
-            return document_target(ref, 'served corpus passage\n', near='served corpus passage')
 
         with self.as_source():
             store = MemoryStore(load_config())
@@ -793,8 +776,6 @@ class TransferHomes:
                 with canonical_mutation():
                     return annotate_record(
                         store, record_id, content=note, runtime='test-runtime',
-                        citations=tuple(CitationInput(ref) for ref in cites or []),
-                        corpus_resolver=corpus,
                         expected_revisions=reviewed_revisions(store, record_id),
                     )
             finally:
@@ -804,7 +785,7 @@ class TransferHomes:
         self,
         record_id: str,
         *,
-        event_id: str,
+        note_id: str,
         revision: str,
         content: str | None = None,
     ) -> dict[str, Any]:
@@ -819,14 +800,12 @@ class TransferHomes:
                 with canonical_mutation():
                     if content is None:
                         return withdraw_annotation(
-                            store, record_id, annotation_event_id=event_id,
-                            annotation_revision=revision, runtime='test-runtime',
+                            store, record_id, note_id=note_id, note_revision=revision,
                             expected_revisions=reviewed_revisions(store, record_id),
                         )
                     return edit_annotation(
-                        store, record_id, annotation_event_id=event_id,
-                        annotation_revision=revision, content=content, runtime='test-runtime',
-                        expected_revisions=reviewed_revisions(store, record_id),
+                        store, record_id, note_id=note_id, note_revision=revision, content=content,
+                        runtime='test-runtime', expected_revisions=reviewed_revisions(store, record_id),
                     )
             finally:
                 store.close()

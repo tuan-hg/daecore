@@ -42,7 +42,6 @@ from daecore.server.tools._arguments import (
     AnnotationOperation,
     CarriedCitations,
     Citation,
-    Citations,
     CorrectionOperation,
     CorrectionTarget,
     MemoryRevision,
@@ -426,20 +425,18 @@ def annotate_memory(
         'The note, at most 512 characters, for add and edit; omit it when withdrawing.'
     ))] = None,
     operation: Annotated[AnnotationOperation, Field(description='`add` (default), `edit` or `withdraw`.')] = 'add',
-    annotation_event_id: Annotated[str | None, Field(description=(
-        "For edit and withdraw: the note's `annotation_event_id`, as inspect's `notes` or its last result "
+    note_id: Annotated[str | None, Field(description=(
+        "For edit and withdraw: the note's `note_id`, as inspect's `notes` or its last result shows it."
+    ))] = None,
+    note_revision: Annotated[str | None, Field(description=(
+        "For edit and withdraw: the note's full `note_revision`, as inspect's `notes` or its last result "
         "shows it."
     ))] = None,
-    annotation_revision: Annotated[str | None, Field(description=(
-        "For edit and withdraw: the note's full `annotation_revision`, as inspect's `notes` or its last "
-        "result shows it."
-    ))] = None,
-    citations: Citations = None,
     ctx: Context | None = None,
 ) -> AnnotationPacket:
     """Add, edit or withdraw a dated note on a memory whose core claim still
     holds: a scope, an exception or a later confirmation that future readers
-    need, with its own citations, leaving the memory's text unchanged.
+    need, leaving the memory's text unchanged.
 
     Use when the memory is right but incomplete. A recall or inspection alone
     does not justify a note, and one that repeats the record adds nothing.
@@ -450,14 +447,13 @@ def annotate_memory(
     `corp_` passages take none; change their source.
 
     Effective use: note a memory you have read whole; inspect one a reply
-    showed `shortened` first. A memory holds at most four active notes; to
-    refine one, edit it in place instead of adding another. An edit replaces the note
-    text: omitted `citations` keeps its citations only if every `source_quote`
-    still occurs once in the edited note, `[]` clears them but keeps the
-    note, and a list replaces them. To repair a note's flagged citation, edit
-    the note with its text and the corrected citations, using the handles in
-    the `support` repair block. Withdrawing removes the note and its citations
-    from the active view; every version stays retained in history.
+    showed `shortened` first. A note carries no citations: to point at a
+    memory, passage or document, write its id in the note (a mention, never
+    evidence); evidence for the claim belongs in the memory's own citations
+    (`update_citations`). A memory holds at most four notes; to refine one,
+    edit it in place instead of adding another. A note is there or gone: an
+    edit overwrites its text and a withdrawal deletes it, and neither keeps
+    the earlier text.
 
     Arguments: `id` (required): the owned `mem_` or imported `imp_` memory;
     the short form or a unique prefix of at least 8 characters works. `model`
@@ -466,15 +462,13 @@ def annotate_memory(
     (required): the token of the memory you reviewed. `operation` (default
     `add`): `add`, `edit` or `withdraw`. `content` (required for `add` and
     `edit`, omitted for `withdraw`): the note, at most 512 characters.
-    `annotation_event_id` and `annotation_revision` (required for `edit` and
-    `withdraw`): the note's handles, as inspect's `notes` or your last result
-    show them. `citations` (default omitted): up to 32 objects in the shape
-    `remember` takes, with each `source_quote` occurring once in the note.
+    `note_id` and `note_revision` (required for `edit` and `withdraw`): the
+    note's handles, as inspect's `notes` or your last result show them.
 
     Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn` or
-    `unchanged` (an identical active note, or no change), with the memory's
-    short `id`, the note's `annotation_event_id`, unless withdrawn its new
-    `annotation_revision`, and `active_notes`. Notes leave the memory's body,
+    `unchanged` (a note with the same text, or no change), with the memory's
+    short `id`, the note's `note_id`, unless withdrawn its new
+    `note_revision`, and `active_notes`. Notes leave the memory's body,
     lifecycle, tier, classification and ranking unchanged; recall shows a
     bounded preview and inspect every note. An identical retry within an hour
     replays the committed result (`retry.replayed`).
@@ -482,13 +476,11 @@ def annotate_memory(
     Refusals: an unknown memory (`action_preflight.target_missing`) or a
     `corp_` passage (`action_preflight.invalid_target`): use an owned or
     imported memory id a read tool returned; a passage changes at its source.
-    Four active notes (`annotation_capacity`): the refusal lists them
-    in `notes` with their handles; edit one, or withdraw one before adding. A
-    note changed since you read it (`annotation_revision_stale`,
-    `annotation_stale`) or a changed memory (`memory_changed`): inspect again
-    and decide again. Unknown or ambiguous note handles
-    (`annotation_unknown`, `annotation_ambiguous`): copy them from inspect's
-    `notes`. A quote missing from the note or repeated in it: fix the quote.
+    Four notes (`annotation_capacity`): the refusal lists them in `notes`
+    with their handles; edit one, or withdraw one before adding. A note
+    changed since you read it (`annotation_revision_stale`) or a changed
+    memory (`memory_changed`): inspect again and decide again. An unknown
+    note (`annotation_unknown`): copy its `note_id` from inspect's `notes`.
     """
 
     from daecore.memory.action_preflight import (
@@ -504,7 +496,6 @@ def annotate_memory(
         withdraw_annotation,
     )
     from daecore.memory.records.annotations import AnnotationError
-    from daecore.memory.records.citations import CitationError
 
     packet = annotation_packet
     if not id or not isinstance(id, str):
@@ -513,28 +504,18 @@ def annotate_memory(
         return _failed(packet, 'invalid_request', "operation must be 'add', 'edit', or 'withdraw'.")
     if operation != 'withdraw' and (not content or not isinstance(content, str)):
         return _failed(packet, 'invalid_request', "content must be a non-empty annotation.")
-    if operation == 'withdraw' and (content is not None or citations is not None):
-        return _failed(packet, 'invalid_request', "withdraw takes no content or citations.")
-    if operation == 'add' and (annotation_event_id is not None or annotation_revision is not None):
-        return _failed(packet, 'invalid_request',
-                       "add takes no annotation_event_id or annotation_revision; use edit or withdraw.")
+    if operation == 'withdraw' and content is not None:
+        return _failed(packet, 'invalid_request', "withdraw takes no content.")
+    if operation == 'add' and (note_id is not None or note_revision is not None):
+        return _failed(packet, 'invalid_request', "add takes no note_id or note_revision; use edit or withdraw.")
     if operation != 'add' and not (
-        isinstance(annotation_event_id, str) and annotation_event_id.strip()
-        and isinstance(annotation_revision, str) and annotation_revision.strip()
+        isinstance(note_id, str) and note_id.strip() and isinstance(note_revision, str) and note_revision.strip()
     ):
-        return _failed(packet, 'invalid_request',
-                       f"{operation} needs the note's annotation_event_id and current annotation_revision.")
+        return _failed(packet, 'invalid_request', f"{operation} needs the note's note_id and current note_revision.")
 
     model, refusal = _admit_model(packet, model)
     if refusal is not None:
         return refusal
-    # An omitted list on edit carries the note's citations forward; an
-    # explicit list, even an empty one, replaces them.
-    requested_citations = None
-    if citations is not None or operation != 'edit':
-        requested_citations, refusal = _admit_citations(packet, citations, name='citations')
-        if refusal is not None:
-            return refusal
 
     store = get_context().memory_store()
     prepared = prepare_memory_action(
@@ -559,30 +540,23 @@ def annotate_memory(
             "source from a note on owned memory instead."
         ), refused=True)
 
-    agent_runtime, agent_session = extract_agent_attribution(ctx)
+    agent_runtime, _agent_session = extract_agent_attribution(ctx)
     client = declared_client(agent_runtime)
-    attribution = dict(runtime=client, session=agent_session, model=model,
-                       expected_revisions={target_memory_id: memory_revision})
+    expected = {target_memory_id: memory_revision}
 
     try:
         if operation == 'add':
-            result = annotate_record(
-                store, target_memory_id, content=note_content, citations=requested_citations or (),
-                corpus_resolver=corpus_citation_resolver(requested_citations or ()), **attribution,
-            )
+            result = annotate_record(store, target_memory_id, content=note_content, runtime=client, model=model,
+                                     expected_revisions=expected)
         elif operation == 'edit':
             result = edit_annotation(
-                store, target_memory_id, annotation_event_id=annotation_event_id.strip(),
-                annotation_revision=annotation_revision.strip(), content=note_content,
-                citations=requested_citations, corpus_resolver=corpus_citation_resolver(requested_citations or ()),
-                **attribution,
+                store, target_memory_id, note_id=note_id.strip(), note_revision=note_revision.strip(),
+                content=note_content, runtime=client, model=model, expected_revisions=expected,
             )
         else:
-            result = withdraw_annotation(
-                store, target_memory_id, annotation_event_id=annotation_event_id.strip(),
-                annotation_revision=annotation_revision.strip(), **attribution,
-            )
-    except (AnnotationError, CitationError, MemoryWriteTimeError) as exc:
+            result = withdraw_annotation(store, target_memory_id, note_id=note_id.strip(),
+                                         note_revision=note_revision.strip(), expected_revisions=expected)
+    except (AnnotationError, MemoryWriteTimeError) as exc:
         return _failed_from(packet, exc, notes=getattr(exc, 'notes', ()))
     except MEMORY_STORE_ACQUISITION_ERRORS:
         raise
@@ -591,6 +565,6 @@ def annotate_memory(
 
     return _finish(packet, outcome=result['outcome'],
                    memory_revision=result['memory_revisions'][target_memory_id],
-                   annotation_event_id=result['annotation_event_id'],
-                   annotation_revision=result['annotation_revision'],
+                   note_id=result['note_id'],
+                   note_revision=result['note_revision'],
                    active_notes=result['annotation_count'])

@@ -968,25 +968,27 @@ class SqlcipherBackend:
             rotate_publication_epoch(conn)
 
     def require_write_time(self, record_ids: Iterable[str], at: datetime) -> None:
-        """Refuse a local change earlier than its records or retained events.
+        """Refuse a local change earlier than its records, current notes or retained events.
 
         Call under the canonical writer lock, before mutating storage. The
-        event-time index includes withdrawals whose active note/citation set
-        is now empty. Receipt starts a new local clock boundary; carried
-        source dates remain provenance and cannot block an immediate edit.
+        event-time index includes removals whose citation set is now empty; a
+        withdrawn note keeps no time. Receipt starts a new local clock
+        boundary; carried source dates, a carried note's included, remain
+        provenance and cannot block an immediate edit.
         """
         from daecore.memory.canonical.errors import MemoryWriteTimeError
+        from daecore.memory.records.contracts import ANNOTATIONS_KEY
 
         at = parse_time(at)
         conn = self._connection()
         event_time = padded_time_sql('created_at')
         for record_id in dict.fromkeys(record_ids):
             row = conn.execute(
-                'SELECT created_at, updated_at, invalid_at FROM records WHERE id=?', (record_id,),
+                'SELECT created_at, updated_at, invalid_at, payload FROM records WHERE id=?', (record_id,),
             ).fetchone()
             if row is None:
                 continue
-            times = [value for value in row if value is not None]
+            times = [value for value in tuple(row)[:3] if value is not None]
             try:
                 if any(not isinstance(value, str) or not value for value in times):
                     raise ValueError('missing stored date')
@@ -1003,12 +1005,16 @@ class SqlcipherBackend:
                 ).fetchone()
                 if receipt is not None:
                     stored_times = []
+                else:
+                    # A note records no event: its write time is stored with it.
+                    metadata = json.loads(row['payload']).get('metadata') or {}
+                    stored_times.extend(parse_time(note['at']) for note in metadata.get(ANNOTATIONS_KEY) or [])
                 if latest_event is not None:
                     if not isinstance(latest_event['at'], str) or not latest_event['at']:
                         raise ValueError('missing event date')
                     stored_times.append(parse_time(latest_event['at']))
                 latest = max(stored_times)
-            except (ValueError, TypeError, OverflowError) as exc:
+            except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
                 raise MemoryStoreIntegrityError(f'memory {record_id} has an invalid stored timestamp') from exc
             if at < latest:
                 raise MemoryWriteTimeError.precedes(record_id, at, latest)
@@ -1817,8 +1823,7 @@ class SqlcipherBackend:
         """Retained event references and relevant assertion chains, in append order."""
         from daecore.memory.records.contracts import ASSERTION_EVENT_TYPES
 
-        event_types = sorted({event.value for event in ASSERTION_EVENT_TYPES}
-                             | {'annotated', 'annotation_edited', 'citations_changed'})
+        event_types = sorted({event.value for event in ASSERTION_EVENT_TYPES} | {'citations_changed'})
         slots = ','.join('?' for _ in event_types)
         rows = self._connection().execute(
             'SELECT e.payload FROM events e WHERE EXISTS (SELECT 1 FROM durable_reference_index d '

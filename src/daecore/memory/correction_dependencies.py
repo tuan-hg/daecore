@@ -256,8 +256,8 @@ def canonical_dependencies(store, target_id, *, omitted_events=frozenset(), omit
             if kind == 'body':
                 asserted_references[record.id].update(written)
 
-    # Event-held note versions and reasserted citations survive retirement and
-    # withdrawal. Indexed structural candidates do not include exact note bodies.
+    # Reasserted citations, assertion chains and reasons are held by events and
+    # survive retirement; notes were read with their records above.
     cited_edges = set()
     for payload in store.backend.correction_reference_events(target_id):
         require_proof_budget(deadline)
@@ -365,6 +365,19 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline, 
     return omitted, detours, cancellations
 
 
+def _noted_since(store, winner, correction_id) -> bool:
+    """Whether the winner holds a note written since the correction was applied.
+
+    A note records no event, so its own write time is its only witness.
+    """
+    from daecore.memory.records.annotations import active_annotations
+    from daecore.time_utils import parse_time
+
+    applied = [event.created_at for event in store.backend.correction_events(correction_id)
+               if event.event_type is MemoryEventType.SUPERSEDED]
+    return bool(applied) and any(parse_time(note['at']) >= max(applied) for note in active_annotations(winner))
+
+
 def prove_winner_isolation(store, winner, *, correction_id, owned_events, restored_targets,
                           incoming_before, source_references, deadline, exclusions, applied_cancellations=(),
                           removing_instances=frozenset()):
@@ -389,7 +402,8 @@ def prove_winner_isolation(store, winner, *, correction_id, owned_events, restor
         if item.winner is not None:
             omitted.add(item.inverse_event_id(item.winner, effect='citations'))
     detours.update(removing_instances)
-    if any(event.event_id not in omitted and event.event_type not in _AUTOMATIC_EVENTS for event in later):
+    if (any(event.event_id not in omitted and event.event_type not in _AUTOMATIC_EVENTS for event in later)
+            or _noted_since(store, winner, correction_id)):
         raise CorrectionIsolationError('Later authored work on the winner must be preserved; this accident cannot be undone cleanly.')
     omitted.update(owned_events)
     references = source_references(winner.id) | canonical_dependencies(

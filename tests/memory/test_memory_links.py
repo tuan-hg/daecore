@@ -61,7 +61,7 @@ def test_a_projected_memory_records_its_body_and_note_links_at_their_stored_byte
     assert [stored[link.start:link.end].decode('utf-8') for link in links['body']] == [
         link.written for link in links['body']
     ]
-    noted = links[note['event_id']]
+    noted = links[note['note_id']]
     assert [(link.kind, link.target) for link in noted] == [('wiki', 'Glossary')]
     assert [note['content'].encode()[link.start:link.end].decode() for link in noted] == ['[[Glossary]]']
 
@@ -70,14 +70,14 @@ def test_links_show_only_for_the_revision_they_were_derived_from(index):
     note = make_annotation('See [[Glossary]].')
     record = _with_note(make_record(BODY), note)
     # Before the index catches up every owner is pending, never shown empty.
-    assert current_memory_links(index, record) == {'body': None, note['event_id']: None}
+    assert current_memory_links(index, record) == {'body': None, note['note_id']: None}
     _project(index, record)
 
     edited = _with_note(record, {**note, 'content': 'See [[Index]].', 'revision': 'f' * 32})
     pending = current_memory_links(index, edited)
-    assert pending['body'] is not None and pending[note['event_id']] is None
+    assert pending['body'] is not None and pending[note['note_id']] is None
     _project(index, edited)
-    assert [link.target for link in current_memory_links(index, edited)[note['event_id']]] == [
+    assert [link.target for link in current_memory_links(index, edited)[note['note_id']]] == [
         'Index',
     ]
 
@@ -104,19 +104,17 @@ def test_a_memory_leaving_the_index_takes_its_links(index):
     assert current_memory_links(index, record) == {'body': None}
 
 
-def test_imported_notes_follow_consent_and_exclude_archived_notes(index):
+def test_imported_notes_follow_consent(index):
     active = make_annotation('See [[Current guide]].')
-    archived = make_annotation('See [[Former guide]].')
     record = _with_note(make_record(BODY, origin=Origin.IMPORTED), active)
-    record.metadata['annotations_stale'] = [archived]
     _project(index, record)
-    assert set(stored_memory_links(index, record.id)) == {active['event_id']}
-    assert [link.target for link in current_memory_links(index, record)[active['event_id']]] == ['Current guide']
+    assert set(stored_memory_links(index, record.id)) == {active['note_id']}
+    assert [link.target for link in current_memory_links(index, record)[active['note_id']]] == ['Current guide']
     assert index_projection.project_record(index, record, [0.25] * DIMENSIONS, consent={}) == 0
     index.commit()
     assert stored_memory_links(index, record.id) == {}
     _project(index, record)
-    assert [link.target for link in current_memory_links(index, record)[active['event_id']]] == ['Current guide']
+    assert [link.target for link in current_memory_links(index, record)[active['note_id']]] == ['Current guide']
 
 
 def test_a_link_page_bounds_hydration_across_owners_and_marks_pending(index):
@@ -140,7 +138,7 @@ def test_a_link_page_bounds_hydration_across_owners_and_marks_pending(index):
     page, after = index_projection.current_memory_link_page(index, pending, after=(0, 4), limit=1)
     assert len(page) == 1 and after == (0, 5)
     page, after = index_projection.current_memory_link_page(index, pending, after=after, limit=1)
-    assert page == (((1, -1), note['event_id'], None),) and after is None
+    assert page == (((1, -1), note['note_id'], None),) and after is None
 
 
 class _Embedder:
@@ -165,7 +163,7 @@ def test_a_full_build_records_the_same_links_as_a_live_save(tmp_path, index, ori
     _project(index, stale)
     _project(index, record)
     live = stored_memory_links(index, record.id)
-    assert [link.target for link in live[note['event_id']][1]] == ['Glossary']
+    assert [link.target for link in live[note['note_id']][1]] == ['Glossary']
     assert ('body' in live) == (origin is not Origin.IMPORTED)
 
     built_path = tmp_path / 'built.db'

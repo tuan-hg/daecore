@@ -17,7 +17,6 @@ from daecore.memory.records.citations import (
     CitationInput,
     CitationRevisionConflict,
     CitationTarget,
-    build_note_citation_entry,
     build_reason_citation_entry,
     citations_revision_for,
     initial_citations_revision,
@@ -102,9 +101,6 @@ def test_a_quote_refusal_names_the_citation_and_the_text_it_searched(tmp_path) -
     with pytest.raises(CitationError, match='source_quote does not occur in the correction reason'):
         build_reason_citation_entry(correction_id='0' * 32, reason='stale', target=target,
                                     source_quote='fresh', target_quote=None, now=evidence.created_at)
-    with pytest.raises(CitationError, match='source_quote does not occur in the note'):
-        build_note_citation_entry(annotation_event_id='0' * 32, revision='0' * 32, content='a note', target=target,
-                                  source_quote='fresh', target_quote=None, now=evidence.created_at)
 
 
 def test_remember_with_citations_binds_targets_and_mints_one_replayable_event(tmp_path) -> None:

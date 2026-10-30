@@ -19,7 +19,9 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     homes.prepare_destination()
     erased = seeded['records'][1]
     survivor = seeded['records'][0]
-    homes.annotate_source_record(survivor.id, 'Evidence from a related record.', cites=[erased.id])
+    # A note links only by mentioning an id; its words are text the writer chose.
+    note = f'Evidence from the related record {erased.id}.'
+    homes.annotate_source_record(survivor.id, note)
     # A retained state event exercises structural free-text and metadata
     # redaction; source-local usage events deliberately do not travel.
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
@@ -44,15 +46,10 @@ def test_records_the_destination_erased_are_withheld_and_their_references_scrubb
     destination = homes.read_store(homes.destination, DESTINATION_USER)
     assert erased.id not in destination['records']
     assert survivor.id in destination['records']
-    # Creations, reinforcement, note and state event, minus erased creation, plus arrivals.
-    assert destination['events'] == len(seeded['record_ids']) + 2 + len(destination['records'])
-    annotations = [
-        event for event in destination['event_list']
-        if event.record_id == survivor.id and event.event_type.value == 'annotated'
-    ]
-    assert len(annotations) == 1
-    assert annotations[0].metadata['citations'] == []
-    assert destination['records'][survivor.id].metadata['annotations'][0]['citations'] == []
+    # Creations, reinforcement and state event, minus erased creation, plus arrivals.
+    assert destination['events'] == len(seeded['record_ids']) + 1 + len(destination['records'])
+    (kept,) = destination['records'][survivor.id].metadata['annotations']
+    assert kept['content'] == note
     decision = next(row for row in destination['event_list'] if row.event_id == event.event_id)
     assert erased.id not in decision.reason and erased.id not in str(decision.metadata)
     assert '[erased-memory-reference]' in decision.reason

@@ -13,8 +13,8 @@ dormant, and finally forget.
 Because owned identity is content-derived, several native records -- and
 sometimes an owned record the source already had -- collapse onto one target.
 This module owns the deterministic rules for that collapse: which body is
-canonical, how provenance, active-note limits and historical/wording summaries
-combine, and which events remain true afterwards. Citation conversion is
+canonical, how provenance, note limits and alternate wordings combine, and
+which events remain true afterwards. Citation conversion is
 handled separately over the encrypted transfer staging database.
 Every rule here is a pure function of the source snapshot and receive-request
 identity. Retrying one request therefore reproduces its manifest while a later
@@ -86,12 +86,7 @@ def transferable_native_event_types() -> frozenset[str]:
     """
     from daecore.memory.records.contracts import MemoryEventType
 
-    return frozenset({
-        MemoryEventType.ANNOTATED.value,
-        MemoryEventType.ANNOTATION_EDITED.value,
-        MemoryEventType.ANNOTATION_WITHDRAWN.value,
-        MemoryEventType.SOURCE_WITHDRAWN.value,
-    })
+    return frozenset({MemoryEventType.SOURCE_WITHDRAWN.value})
 
 
 def _native_local_event_types() -> frozenset[str]:
@@ -111,8 +106,8 @@ def _owned_state_event_types() -> frozenset[str]:
     """Event types an owned record carries across a continuity transfer.
 
     The split is between what the events say ABOUT THE MEMORY and what they
-    say about the machine that held it. Creation, correction, annotation,
-    citation and deliberate assertions establish authored state. The receiver
+    say about the machine that held it. Creation, correction, citation and
+    deliberate assertions establish authored state. The receiver
     needs their history to preserve provenance and know what an undo may change.
     Carried assertions grant no local credit. Deliveries and classifier stamps
     stay local, as do custody holds; a held row refuses the whole read anyway.
@@ -124,9 +119,6 @@ def _owned_state_event_types() -> frozenset[str]:
         MemoryEventType.SUPERSEDED.value,
         MemoryEventType.CANCELED_CORRECTION.value,
         MemoryEventType.CORRECTION_REVERTED.value,
-        MemoryEventType.ANNOTATED.value,
-        MemoryEventType.ANNOTATION_EDITED.value,
-        MemoryEventType.ANNOTATION_WITHDRAWN.value,
         MemoryEventType.CITATIONS_CHANGED.value,
         MemoryEventType.SOURCE_WITHDRAWN.value,
         MemoryEventType.ARRIVED.value,
@@ -160,9 +152,8 @@ HOST_EVENT_ATTRIBUTION = frozenset({'session'})
 def owned_event_metadata(event: Any) -> dict[str, Any]:
     """One owned event's metadata with the host-local handles emptied.
 
-    Emptied rather than removed: an annotation delta and a citation delta are
-    validated against an EXACT key set, so dropping a declared field makes the
-    event unreplayable. A null attribution is already the declared way to say
+    Emptied rather than removed: a citation delta is validated against an
+    EXACT key set, so dropping a declared field makes the event unreplayable. A null attribution is already the declared way to say
     "not known here" — the same way ``client`` and ``model`` say it — and it
     keeps one shape for an event whichever machine is reading it.
     """
@@ -226,27 +217,6 @@ def classify_native_event(event_type: str, record_id: str) -> str:
         f'({event_type}) that mirrored memory cannot earn',
         repair='daecore doctor --verbose',
     )
-
-
-def native_event_metadata(event: Any) -> dict[str, Any]:
-    """What one converted native event may still say.
-
-    A mirror's events describe the old machine: the file the record came from,
-    the consent key that granted it, the reconciliation epoch that observed it.
-    None of that is authority or even meaning on the new device, so only the
-    closed annotation shape survives -- a note is the operator's own evidence
-    about the body, and the chain of events that created, edited, and
-    withdrew it must still replay to the notes denormalized on the record.
-    """
-    from daecore.memory.records.contracts import MemoryEventType
-
-    if event.event_type in (
-        MemoryEventType.ANNOTATED,
-        MemoryEventType.ANNOTATION_EDITED,
-        MemoryEventType.ANNOTATION_WITHDRAWN,
-    ):
-        return dict(event.metadata or {})
-    return {}
 
 
 # ---------------------------------------------------------------------------
@@ -319,90 +289,52 @@ def _combined_annotations(
     contributors: list[dict[str, Any]],
     *,
     preserve_canonical: bool = False,
-) -> tuple[list[Any], list[Any]]:
-    """Combine active notes losslessly and keep the bounded historical summary.
+) -> list[Any]:
+    """Combine the notes on one body without evicting any.
 
-    A note explains a specific body. When a contributor's wording differs from
-    the canonical body, its live notes move to the stale archive -- the same
-    rule native re-sync already applies when a source rewrites its text -- so
-    the note stays auditable without silently qualifying words nobody
-    annotated.
+    A note explains a specific body. A contributor whose wording differs from
+    the canonical body loses its notes -- the rule native re-sync applies when
+    a source rewrites its text -- so no note qualifies words nobody annotated.
     """
-    from daecore.memory.records.contracts import (
-        ANNOTATIONS_CAP,
-        ANNOTATIONS_KEY,
-        ANNOTATIONS_STALE_KEY,
-    )
+    from daecore.memory.records.contracts import ANNOTATIONS_CAP, ANNOTATIONS_KEY
 
-    canonical_live = [
-        dict(item) for item in (canonical_metadata.get(ANNOTATIONS_KEY) or [])
-    ]
-    canonical_stale = [
-        dict(item) for item in (canonical_metadata.get(ANNOTATIONS_STALE_KEY) or [])
-    ]
-    incoming_live: list[dict[str, Any]] = []
-    incoming_stale: list[dict[str, Any]] = []
-    ordered_contributors = sorted(
-        contributors,
-        key=_payload_order,
+    def order(item):
+        return _payload_order(item, time_key='at', id_key='note_id')
+
+    canonical = [dict(item) for item in (canonical_metadata.get(ANNOTATIONS_KEY) or [])]
+    incoming = sorted(
+        (dict(item) for payload in contributors if str(payload.get('content') or '') == canonical_body
+         for item in (payload.get('metadata') or {}).get(ANNOTATIONS_KEY) or []),
+        key=order,
     )
-    for payload in ordered_contributors:
-        metadata = payload.get('metadata') or {}
-        same_body = str(payload.get('content') or '') == canonical_body
-        for item in metadata.get(ANNOTATIONS_KEY) or []:
-            (incoming_live if same_body else incoming_stale).append(dict(item))
-        for item in metadata.get(ANNOTATIONS_STALE_KEY) or []:
-            incoming_stale.append(dict(item))
-    for notes in (incoming_live, incoming_stale):
-        notes.sort(key=lambda item: _payload_order(item, time_key='at', id_key='event_id'))
     seen: set[str] = set()
-    for notes in (
-        canonical_live,
-        canonical_stale,
-        incoming_live,
-        incoming_stale,
-    ):
-        for item in notes:
-            event_id = str(item.get('event_id'))
-            if event_id in seen:
-                # Event identities are minted per occurrence, so two records
-                # cannot legitimately share one. A store that produced this is
-                # inconsistent, not a merge the operator can consolidate.
-                raise TransferRefusal(
-                    'source_state_inconsistent',
-                    f'note event {event_id} is denormalized onto more than one '
-                    'native memory that combines onto a single identity',
-                    repair='daecore doctor --verbose',
-                )
-            seen.add(event_id)
-    if preserve_canonical:
-        # A native duplicate may enrich owned memory, but it must never evict a
-        # note already attached to that owned record. The stale archive keeps
-        # its history bound; the active set is a ceiling, never a queue.
-        live = canonical_live + incoming_live
-        stale_room = max(0, ANNOTATIONS_CAP - len(canonical_stale))
-        stale = canonical_stale + (incoming_stale[-stale_room:] if stale_room else [])
-    else:
-        # A native-only collapse has no pre-existing owned record to protect.
-        live = sorted(
-            [*canonical_live, *incoming_live],
-            key=lambda item: _payload_order(item, time_key='at', id_key='event_id'),
-        )
-        stale = sorted(
-            [*canonical_stale, *incoming_stale],
-            key=lambda item: _payload_order(item, time_key='at', id_key='event_id'),
-        )[-ANNOTATIONS_CAP:]
-    if len(live) > ANNOTATIONS_CAP:
-        # An active note is never evicted to make a collision fit: the
-        # operator withdraws notes deliberately, then moves again.
+    for item in (*canonical, *incoming):
+        note_id = str(item.get('note_id'))
+        if note_id in seen:
+            # Note ids are minted per note, so two records cannot legitimately
+            # share one. A store that produced this is inconsistent, not a
+            # merge the operator can consolidate.
+            raise TransferRefusal(
+                'source_state_inconsistent',
+                f'note {note_id} is denormalized onto more than one '
+                'native memory that combines onto a single identity',
+                repair='daecore doctor --verbose',
+            )
+        seen.add(note_id)
+    # A native duplicate may enrich owned memory, but it must never reorder or
+    # evict a note already attached to that owned record.
+    notes = canonical + incoming if preserve_canonical else sorted([*canonical, *incoming], key=order)
+    if len(notes) > ANNOTATIONS_CAP:
+        # A note is never evicted to make a collision fit: the operator
+        # withdraws notes deliberately, then moves again.
         raise TransferRefusal(
             'source_state_inconsistent',
-            f'combining these native memories would carry {len(live)} active notes onto '
+            f'combining these native memories would carry {len(notes)} notes onto '
             f'one owned memory, above the {ANNOTATIONS_CAP}-note ceiling; withdraw notes '
             'on the source before transferring',
             repair='daecore doctor --verbose',
         )
-    return live, stale
+    return notes
 
 
 def _combined_phrasings(
@@ -502,11 +434,7 @@ def build_converted_record(
         CONTINUITY_PROVENANCE_KEY,
         CONTINUITY_TRANSFER_SUBTYPE,
     )
-    from daecore.memory.records.contracts import (
-        ALTERNATE_PHRASINGS_KEY,
-        ANNOTATIONS_KEY,
-        ANNOTATIONS_STALE_KEY,
-    )
+    from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY, ANNOTATIONS_KEY
     from daecore.memory.records.coordinates import Origin
     from daecore.memory.records.lifecycle import materialize_lifecycle
     from daecore.memory.records.schema import (
@@ -518,12 +446,11 @@ def build_converted_record(
     body = str(winner['content'])
     subject_id = str(winner['id'])
     others = [payload for payload in contributors if payload is not winner]
-    live, stale = _combined_annotations(body, winner.get('metadata') or {}, others)
+    notes = _combined_annotations(body, winner.get('metadata') or {}, others)
     phrasings = _combined_phrasings(body, winner.get('metadata') or {}, others)
     metadata: dict[str, Any] = {CONTINUITY_PROVENANCE_KEY: target.provenance()}
     for key, value in (
-        (ANNOTATIONS_KEY, live),
-        (ANNOTATIONS_STALE_KEY, stale),
+        (ANNOTATIONS_KEY, notes),
         (ALTERNATE_PHRASINGS_KEY, phrasings),
     ):
         if value:
@@ -589,18 +516,14 @@ def merge_native_into_owned(
         combine_continuity_provenance,
         validate_continuity_provenance,
     )
-    from daecore.memory.records.contracts import (
-        ALTERNATE_PHRASINGS_KEY,
-        ANNOTATIONS_KEY,
-        ANNOTATIONS_STALE_KEY,
-    )
+    from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY, ANNOTATIONS_KEY
     from daecore.memory.records.schema import MemoryRecord
     from daecore.memory.records.validation import validate_record
 
     subject_id = str(owned['id'])
     body = str(owned['content'])
     metadata = dict(owned.get('metadata') or {})
-    live, stale = _combined_annotations(
+    notes = _combined_annotations(
         body,
         metadata,
         contributors,
@@ -623,8 +546,7 @@ def merge_native_into_owned(
         raise _merge_refusal(subject_id, f'its continuity provenance cannot combine: {exc}') from exc
     metadata[CONTINUITY_PROVENANCE_KEY] = provenance
     for key, value in (
-        (ANNOTATIONS_KEY, live),
-        (ANNOTATIONS_STALE_KEY, stale),
+        (ANNOTATIONS_KEY, notes),
         (ALTERNATE_PHRASINGS_KEY, phrasings),
     ):
         if value:
@@ -718,7 +640,6 @@ __all__ = [
     'classify_native_event',
     'converted_creation_event',
     'merge_native_into_owned',
-    'native_event_metadata',
     'native_target_id',
     'owned_event_metadata',
     'normalize_links',

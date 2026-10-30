@@ -78,7 +78,7 @@ Ordinary recall and graph walks exclude superseded or withdrawn bodies. Explicit
 history requests can return retained old bodies with their state. An old ID in a
 citation or a correction notice does not make its wording current. Citations are
 not silently redirected to a replacement. Correction-reason evidence belongs to
-its event; body and note citation repair handles identify different owners.
+its event; a body citation's repair handle names the memory that holds it.
 
 Workspace names describe origin, not restrictions on shared memory or proof
 that two sources independently verified a claim. Diagnostic hashes describe
@@ -97,8 +97,8 @@ For example, inspect A, review its wording and copy its `memory_revision` into i
 no longer matches and the correction refuses without applying it. Read A again,
 consider the note, then decide whether the correction still makes sense. A merge
 carries one token per target; an existing replacement needs its own token too.
-Citation and annotation revisions additionally identify the particular part
-being edited. Never shorten, manufacture or automatically refresh these tokens
+Citation and note revisions additionally identify the particular part being
+edited. Never shorten, manufacture or automatically refresh these tokens
 without reviewing the changed evidence.
 
 `updated_at`, shown when it differs from `created_at`, is the time of the

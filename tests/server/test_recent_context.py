@@ -85,31 +85,19 @@ def test_a_changed_document_shows_its_title_and_bounded_outline_not_a_passage(re
     assert plain['source_path'] == 'notes.txt' and not {'title', 'outline'} & plain.keys()
 
 
-def test_a_note_shows_its_own_text_and_a_withdrawal_shows_none(recent):
-    from daecore.memory.records.contracts import annotation_revision, memory_event_id
-    from tests._helpers.annotations import note_and_event
+def test_a_note_is_not_activity(recent):
+    from tests._helpers.annotations import make_annotation
 
     _, backend, _, snapshot = recent
-    record = _record('The memory body stays out of note activity.', BASE)
+    body = 'The memory body is the activity.'
+    record = _record(body, BASE)
     commit_test_records(backend, [record])
     note = 'A later confirmation of the claim.'
-    entry, added = note_and_event(record.id, note, at='2026-09-01T01:00:00Z')
-    record.annotations = [entry]
-    backend.commit_correction([record], [added], enqueue_projection=False)
-    page = snapshot()['items']
-    assert (page[0]['activity_kind'], page[0]['excerpt']) == ('annotated', note)
-    withdrawal_id = memory_event_id()
-    withdrawn = MemoryEvent(event_type=MemoryEventType.ANNOTATION_WITHDRAWN, record_id=record.id,
-                            created_at=BASE + timedelta(hours=2), event_id=withdrawal_id,
-                            metadata={'annotation_event_id': entry['event_id'],
-                                      'previous_revision': entry['revision'],
-                                      'revision': annotation_revision(withdrawal_id), 'client': 'test',
-                                      'model': None, 'session': None})
-    record.annotations = []
-    backend.commit_correction([record], [withdrawn], enqueue_projection=False)
-    (latest, *_rest) = snapshot()['items']
-    assert latest['activity_kind'] == 'annotation_withdrawn'
-    assert 'excerpt' not in latest and note not in str(latest)
+    record.annotations = [make_annotation(note, at='2026-09-01T01:00:00Z')]
+    backend.commit_correction([record], [], enqueue_projection=False)
+    (item,) = snapshot()['items']
+    assert (item['activity_kind'], item['excerpt']) == ('created', body)
+    assert note not in str(item)
 
 
 def test_observed_source_changes_collapse_and_merge_with_global_memory(recent):

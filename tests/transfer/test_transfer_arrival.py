@@ -132,7 +132,7 @@ def test_a_travelling_event_keeps_its_author_and_loses_its_session(homes):
     carried = [
         event for event in destination['event_list']
         if event.record_id == subject
-        and event.event_type.value == 'annotated'
+        and event.event_type.value == 'reaffirmed'
     ]
     assert len(carried) == 1
     metadata = carried[0].metadata
@@ -283,8 +283,8 @@ def test_future_dated_memory_can_be_changed_and_replayed_across_two_transfers(ho
         arrival = next(event for event in store.subject_events_for_record(original.id)
                        if event.event_type.value == 'arrived')
         changed_at = arrival.created_at + timedelta(microseconds=1)
-        edited = edit_annotation(store, original.id, annotation_event_id=note['annotation_event_id'],
-                                 annotation_revision=note['annotation_revision'], content='The local qualification.',
+        edited = edit_annotation(store, original.id, note_id=note['note_id'],
+                                 note_revision=note['note_revision'], content='The local qualification.',
                                  now=changed_at,
             expected_revisions=reviewed_revisions(store, original.id),
         )
@@ -338,43 +338,16 @@ def test_a_correction_at_receipt_time_supersedes_the_received_snapshot(homes):
         assert store.get(winner.id).is_current and not store.get(target.id).is_current
 
 
-def test_doctor_checks_the_received_note_membership_against_current_notes(homes):
-    import json
-
-    from daecore.memory.store import MemoryStore
-
-    seeded = homes.seed_source(imported=False)
-    subject = seeded['owned_ids'][0]
-    homes.annotate_source_record(subject, 'A note present on receipt.')
-    homes.prepare_destination()
-    outcome, sent = homes.receive()
-    assert outcome.ok and sent['ok'], outcome.to_dict()
-    assert homes.destination_memory_faults()['correction_faults'] == 0
-    with homes.receiving() as config, closing(MemoryStore(config)) as store:
-        arrival = next(event for event in store.subject_events_for_record(subject)
-                       if event.event_type.value == 'arrived')
-        arrival.metadata['active_annotation_ids'] = []
-        connection = store.backend._connection()
-        connection.execute('UPDATE events SET payload=? WHERE event_id=?',
-                           (json.dumps(arrival.to_dict()), arrival.event_id))
-        connection.commit()
-    assert homes.destination_memory_faults()['correction_faults'] == 1
-
-
-def test_erasing_a_cited_memory_preserves_received_note_order_and_history(homes):
+def test_erasing_a_cited_memory_preserves_received_history_order(homes):
     from daecore.config import load_config
-    from daecore.memory.correction import annotate_record
     from daecore.memory.records.citations import CitationInput
     from daecore.memory.store import MemoryStore
 
     homes.seed_source()
     with homes.as_source(), closing(MemoryStore(load_config())) as store:
         evidence = store.remember('Evidence that may later be forgotten.').record
-        subject = store.remember('The received claim with an independently useful note.').record
-        note = annotate_record(store, subject.id, content='Keep this qualification.',
-                               citations=(CitationInput(evidence.id),),
-            expected_revisions=reviewed_revisions(store, subject.id),
-        )
+        subject = store.remember('The received claim with independently useful support.',
+                                 citations=(CitationInput(evidence.id),)).record
     homes.prepare_destination()
     outcome, sent = homes.receive()
     assert outcome.ok and sent['ok'], outcome.to_dict()
@@ -384,14 +357,13 @@ def test_erasing_a_cited_memory_preserves_received_note_order_and_history(homes)
                                    (subject.id,)))
         arrival = next(event for event in store.subject_events_for_record(subject.id)
                        if event.event_type.value == 'arrived')
-        updated_at = store.get(subject.id).updated_at
         with store._locked():
             store.backend.commit_erasure({evidence.id: evidence.incarnation_id})
-        assert store.get(subject.id).updated_at == updated_at
         after = list(conn.execute('SELECT rowid, event_id FROM events WHERE record_id=? ORDER BY rowid',
                                   (subject.id,)))
         assert [tuple(row) for row in after] == [tuple(row) for row in before]
         events = store.subject_events_for_record(subject.id)
-        rewritten = next(event for event in events if event.event_id == note['annotation_event_id'])
-        assert rewritten.metadata['citations'] == []
-        assert [event.event_id for event in events].index(rewritten.event_id) < [event.event_id for event in events].index(arrival.event_id)
+        cited = next(event for event in events if event.event_type.value == 'citations_changed')
+        assert cited.metadata['added'] == [] and store.get(subject.id).citations == []
+        order = [event.event_id for event in events]
+        assert order.index(cited.event_id) < order.index(arrival.event_id)

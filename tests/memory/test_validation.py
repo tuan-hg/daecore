@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 import pytest
 
 from daecore.evidence_identity import abbreviate
-from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.records.origin_rights import IMPORTED_SOURCE_UID_KEY
 from daecore.memory.records.schema import (
@@ -44,17 +43,15 @@ def test_record_metadata_is_a_required_object() -> None:
         validate_record(rec)
 
 
-@pytest.mark.parametrize('key', ['annotations', 'annotations_stale'])
-def test_annotation_storage_has_one_closed_additive_note_shape(key: str) -> None:
+def test_annotation_storage_has_one_closed_additive_note_shape() -> None:
     rec = _base()
-    rec.metadata[key] = [make_annotation(
-        'Additional context without rewriting the memory.', event_id=evt_ref('annotation'),
-        at='2026-08-29T00:00:00Z',
+    rec.metadata['annotations'] = [make_annotation(
+        'Additional context without rewriting the memory.', at='2026-08-29T00:00:00Z',
     )]
     validate_record(rec)
 
-    rec.metadata[key][0]['class'] = 'confirmed'
-    with pytest.raises(RecordValidationError, match='exactly event_id'):
+    rec.metadata['annotations'][0]['class'] = 'confirmed'
+    with pytest.raises(RecordValidationError, match='exactly note_id'):
         validate_record(rec)
 
 
@@ -64,58 +61,27 @@ def test_annotation_storage_has_one_closed_additive_note_shape(key: str) -> None
 )
 def test_annotation_storage_requires_a_canonical_timestamp(timestamp: str) -> None:
     rec = _base()
-    rec.metadata['annotations'] = [make_annotation(
-        'Additional context without rewriting the memory.', event_id=evt_ref('annotation'), at=timestamp,
-    )]
+    rec.metadata['annotations'] = [{**make_annotation('Additional context without rewriting the memory.'),
+                                    'at': timestamp}]
 
     with pytest.raises(RecordValidationError, match='timestamp'):
         validate_record(rec)
 
 
-def test_annotation_storage_rejects_duplicate_event_links_across_collections() -> None:
-    note = make_annotation(
-        'Additional context without rewriting the memory.', event_id=evt_ref('annotation'),
-        at='2026-08-29T00:00:00Z',
-    )
+def test_annotation_storage_rejects_a_repeated_note() -> None:
+    note = make_annotation('Additional context without rewriting the memory.', at='2026-08-29T00:00:00Z')
     rec = _base()
-    rec.metadata['annotations'] = [dict(note)]
-    rec.metadata['annotations_stale'] = [dict(note)]
+    rec.metadata['annotations'] = [dict(note), dict(note)]
 
     with pytest.raises(RecordValidationError, match='more than once'):
         validate_record(rec)
 
 
-def test_annotated_event_refuses_the_retired_classified_shape() -> None:
-    with pytest.raises(ValueError, match='exactly content'):
-        MemoryEvent(
-            record_id=mem_ref('annotated'),
-            event_type=MemoryEventType.ANNOTATED,
-            metadata={
-                'annotation_class': 'confirmed',
-                'content': 'Checked.',
-                'citations': [],
-                'revision': 'a' * 32,
-                'client': 'test',
-                'model': None,
-                'session': None,
-            },
-        )
+@pytest.mark.parametrize('kind', ['annotated', 'annotation_edited', 'annotation_withdrawn'])
+def test_no_event_records_a_note(kind: str) -> None:
+    with pytest.raises(ValueError):
+        MemoryEvent(record_id=mem_ref('annotated'), event_type=kind, metadata={'content': 'Checked.'})
 
-
-def test_annotated_event_revision_must_derive_from_its_own_event() -> None:
-    with pytest.raises(ValueError, match='derive from its own event'):
-        MemoryEvent(
-            record_id=mem_ref('annotated'),
-            event_type=MemoryEventType.ANNOTATED,
-            metadata={
-                'content': 'Checked.',
-                'citations': [],
-                'revision': 'a' * 32,
-                'client': 'test',
-                'model': None,
-                'session': None,
-            },
-        )
 
 def test_unknown_tier_mode_raises() -> None:
     # Attention is no longer a stored field to validate; the stored lifecycle

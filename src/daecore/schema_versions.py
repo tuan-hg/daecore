@@ -20,6 +20,8 @@
 # SHA-256 identities are stored as 32 bytes and read as hex through virtual
 # columns. Noncurrent layouts are refused; preparation happens outside the runtime.
 #
+# Memory schema 21 keeps notes as current state: each has its own id, carries no
+# citations and leaves no event.
 # Memory schema 20 distinguishes body-free canceled correction facts from applied decisions.
 # Memory schema 19 records explicit readoption and its reviewed retirement path.
 # Memory schema 18 binds surviving replacement routes to exact saved instances.
@@ -45,7 +47,8 @@
 # One version covers everything an index saves, including complete record
 # parser units, workspace source manifests, discovery inventories and
 # ingestion reports; served reads that interpret them check it.
-INDEX_SCHEMA_VERSION = 32
-MEMORY_SCHEMA_VERSION = 20
+# Index schema 33 names a note's links by its note id and caches body citations only.
+INDEX_SCHEMA_VERSION = 33
+MEMORY_SCHEMA_VERSION = 21
 
 __all__ = ["INDEX_SCHEMA_VERSION", "MEMORY_SCHEMA_VERSION"]

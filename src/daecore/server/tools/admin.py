@@ -158,9 +158,7 @@ def health(
     it. To work through `recheck`, read each memory's claim, unless you
     already reviewed it, and the cited source: correct a claim that no longer
     holds; otherwise call the named repair tool with the given tokens.
-    Editing a note's citations also needs the note's text, which inspect
-    shows. These are indexed support judgments, within this reader's
-    visibility.
+    These are indexed support judgments, within this reader's visibility.
 
     Arguments: `telemetry` (default false): add the operator's figures:
     recent call latency (`performance`), `faults`, disk `storage`, search
@@ -173,7 +171,7 @@ def health(
     serve; `content` counts current memories and the passages recall can
     return, archived ones apart; `memory_search` shows search updates still
     pending or failed; `models` names each model and its configured routes,
-    not a fresh inference test. `citations` counts current body and note
+    not a fresh inference test. `citations` counts current memory
     citations needing rechecking (`gone`, `changed` or probably `moved`;
     `pending` is not yet judged), and `recheck` lists the first five memories
     holding them, worst first, each with the repair its worst citation needs:

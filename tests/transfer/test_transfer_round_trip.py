@@ -117,7 +117,7 @@ def test_round_trip_publishes_every_record_and_leaves_the_source_untouched(homes
     # What crosses is the source's history minus what only this machine did
     # with it; what lands adds one arrival per record now living here.
     # One creation per identity, the authored reinforcement and attributed
-    # note travel. The three delivery events belong to the source only.
+    # reaffirmation travel. The three delivery events belong to the source only.
     offered_events = len(seeded['record_ids']) + 2
     assert outcome.counts == {
         'records': len(seeded['record_ids']),

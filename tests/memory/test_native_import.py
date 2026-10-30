@@ -1212,18 +1212,14 @@ def test_resync_still_skips_an_unchanged_non_dormant_record(tmp_path, monkeypatc
     assert again.records_updated == 0
 
 
-def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch):
-    """An annotation is a judgment about a specific body: a content-changing
-    re-sync must NOT re-attach it live to text the operator never judged.
-
-    Carrying a note onto new content would claim it describes text the caller
-    never saw. The annotation moves to the stale-archive key (auditable, no live reader)
-    while the authorship chain — bound to record identity, not body —
-    carries forward."""
+def test_resync_deletes_notes_when_the_body_changed(tmp_path, monkeypatch):
+    """A note is a judgment about a specific body: a content-changing re-sync
+    deletes it rather than attach it to text the operator never judged, and
+    keeps nothing of it. The authorship chain, bound to record identity rather
+    than body, carries forward."""
     from daecore.memory.correction import annotate_record, edit_annotation, withdraw_annotation
     from daecore.memory.records.annotations import AnnotationError, active_annotations
     from daecore.memory.records.authorship import AUTHORS_KEY
-    from daecore.memory.records.contracts import ANNOTATIONS_STALE_KEY
 
     fake_home = _wire_home(monkeypatch, tmp_path)
     codex_memory = fake_home / '.codex' / 'memories'
@@ -1237,7 +1233,7 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
     import_native_memory_sources(cfg, [source])
     store = MemoryStore(cfg)
     record = store.list_records(include_inactive=True)[0]
-    annotate_record(
+    added = annotate_record(
         store, record.id,
         content='operator verified this note',
         expected_revisions=reviewed_revisions(store, record.id),
@@ -1253,24 +1249,21 @@ def test_resync_archives_annotations_when_the_body_changed(tmp_path, monkeypatch
 
     rebuilt = MemoryStore(cfg).get(record.id)
     assert rebuilt.content == 'raw_memories\n\nUpdated raw memory.'  # the rebuild happened
-    assert active_annotations(rebuilt) == []  # never live on unjudged text
-    stale = (rebuilt.metadata or {}).get(ANNOTATIONS_STALE_KEY) or []
-    assert len(stale) == 1  # archived, not dropped
-    assert stale[0]['content'] == 'operator verified this note'
+    assert 'annotations' not in rebuilt.metadata
+    assert 'operator verified this note' not in str(rebuilt.to_dict())
     before = rebuilt.to_dict(), store.backend.event_count()
     for operation in (edit_annotation, withdraw_annotation):
-        arguments = {'content': 'Must remain historical.'} if operation is edit_annotation else {}
+        arguments = {'content': 'Must not return.'} if operation is edit_annotation else {}
         with pytest.raises(AnnotationError) as refused:
-            operation(store, rebuilt.id, annotation_event_id=stale[0]['event_id'][:20],
-                      annotation_revision=stale[0]['revision'], **arguments,
-                      expected_revisions=reviewed_revisions(store, rebuilt.id))
-        assert refused.value.code == 'annotation_stale'
+            operation(store, rebuilt.id, note_id=added['note_id'], note_revision=added['note_revision'],
+                      **arguments, expected_revisions=reviewed_revisions(store, rebuilt.id))
+        assert refused.value.code == 'annotation_unknown'
         assert (store.get(rebuilt.id).to_dict(), store.backend.event_count()) == before
     if had_authors:
         assert (rebuilt.metadata or {}).get(AUTHORS_KEY)  # lineage carried
 
 
-def test_resync_of_a_withdrawn_record_keeps_its_old_annotations_historical(
+def test_resync_of_a_withdrawn_record_starts_without_its_old_notes(
     tmp_path, monkeypatch,
 ):
     """The same body after withdrawal gets a fresh identity without the old notes."""

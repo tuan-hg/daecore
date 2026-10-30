@@ -572,7 +572,7 @@ class AnnotateToolTests(_CorrectionToolCase):
         )))
         assert refused['error']['code'] == 'annotation_capacity'
         assert len(refused['notes']) == ANNOTATIONS_CAP
-        assert all(set(note) == {'annotation_event_id', 'annotation_revision'} for note in refused['notes'])
+        assert all(set(note) == {'note_id', 'note_revision'} for note in refused['notes'])
 
         withdrawn = json.loads(_text(server_tools_correction.annotate_memory(model='claude-test',
             id=rec.id, operation='withdraw', content=None, **refused['notes'][0],
@@ -600,14 +600,13 @@ class AnnotateToolTests(_CorrectionToolCase):
         ).record
         result = _text(server_tools_correction.annotate_memory(model='claude-test',
             id=rec.id,
-            content='canonical says 10s', citations=[{'target_id': evidence.id}],
+            content=f'canonical says 10s, per {evidence.id}',
             **tool_revision_arguments(rec.id),
         ))
         after = self._fresh_store().get(rec.id)
         entry = after.metadata['annotations'][0]
-        assert set(entry) == {'event_id', 'revision', 'content', 'citations', 'client', 'model', 'at'}
-        assert entry['content'] == 'canonical says 10s'
-        assert [c['target_id'] for c in entry['citations']] == [evidence.id]
+        assert set(entry) == {'note_id', 'revision', 'content', 'client', 'model', 'at'}
+        assert entry['content'] == f'canonical says 10s, per {evidence.id}'
         assert json.loads(result)['outcome'] == 'annotated'
         assert '[' not in result
 
@@ -654,37 +653,31 @@ class AnnotateToolTests(_CorrectionToolCase):
         assert not after.is_current
         assert after.metadata['annotations'][0]['content'] == 'historical correction independently verified'
 
-    def test_annotate_persists_normalized_citations(self):
+    def test_annotate_trims_content_and_edits_and_withdraws_by_note_id(self):
         store = self._fresh_store()
         rec = store.remember('Outbox polled every 60s.').record
-        evidence = store.remember('Deployment evidence.').record
-        raw_ref = f'  {evidence.id}  '
 
         result = _text(server_tools_correction.annotate_memory(model='claude-test',
             id=rec.id,
             content='  checked in deployment  ',
-            citations=[{'target_id': raw_ref}, {'target_id': raw_ref}],
             **tool_revision_arguments(rec.id),
         ))
 
         entry = self._fresh_store().get(rec.id).metadata['annotations'][0]
         assert json.loads(result)['outcome'] == 'annotated'
         assert entry['content'] == 'checked in deployment'
-        # The typed reference is the whole reference: no wrapper, one edge.
-        assert [c['target_id'] for c in entry['citations']] == [evidence.id]
 
         edited = json.loads(_text(server_tools_correction.annotate_memory(
             model='claude-test', id=rec.id, operation='edit', content='checked in deployment again',
-            annotation_event_id=entry['event_id'][:20], annotation_revision=entry['revision'],
+            note_id=entry['note_id'], note_revision=entry['revision'],
             **tool_revision_arguments(rec.id),
         )))
         current = self._fresh_store().get(rec.id).metadata['annotations'][0]
         assert edited['outcome'] == 'edited'
-        assert current['event_id'] == entry['event_id']
-        assert [c['target_id'] for c in current['citations']] == [evidence.id]
+        assert current['note_id'] == entry['note_id'] and current['content'] == 'checked in deployment again'
         withdrawn = json.loads(_text(server_tools_correction.annotate_memory(
             model='claude-test', id=rec.id, operation='withdraw', content=None,
-            annotation_event_id=entry['event_id'][:20], annotation_revision=current['revision'],
+            note_id=entry['note_id'], note_revision=current['revision'],
             **tool_revision_arguments(rec.id),
         )))
         assert withdrawn['outcome'] == 'withdrawn'

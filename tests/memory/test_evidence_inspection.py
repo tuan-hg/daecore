@@ -230,7 +230,7 @@ def test_owned_inspection_walks_supersession_chain_both_ways(tmp_path):
 
 def test_inspection_is_read_only(tmp_path, canonical_store_authority):
     from daecore.memory.correction import annotate_record
-    from daecore.memory.records.contracts import ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY
 
     store = MemoryStore(_config(tmp_path))
     record = _remember_typed(store, 'read only proof', ['constraint'])
@@ -242,7 +242,7 @@ def test_inspection_is_read_only(tmp_path, canonical_store_authority):
 
     detail = inspect_evidence(record.id, store=store)
     assert [note['content'] for note in detail['annotations']['active']] == ['A separate note.']
-    assert not {ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY} & detail['record']['metadata'].keys()
+    assert ANNOTATIONS_KEY not in detail['record']['metadata']
 
     assert store.get(record.id).to_dict() == before
     assert len(store.list_events()) == events_before

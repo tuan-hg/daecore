@@ -262,7 +262,7 @@ def test_prepared_values_are_normalized_immutable_and_commit_exactly(
     stored = store.get(target.id)
     assert stored is not None
     assert stored.metadata["annotations"][0]["content"] == prepared.content
-    assert stored.metadata["annotations"][0]["citations"] == []
+    assert "citations" not in stored.metadata["annotations"][0]
 
 
 def test_remember_preparation_carries_resolved_workspace_and_origin(tmp_path: Path) -> None:

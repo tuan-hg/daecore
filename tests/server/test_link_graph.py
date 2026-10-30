@@ -23,12 +23,7 @@ from daecore.memory.native_import import (
     import_native_memory_sources,
 )
 from daecore.memory.policy import consented_source_ids, indexed_memory_selection
-from daecore.memory.records.citations import (
-    CitationInput,
-    CitationTarget,
-    DocumentTarget,
-    build_citation_entry,
-)
+from daecore.memory.records.citations import CitationInput
 from daecore.memory.records.coordinates import Origin
 from daecore.memory.store import MemoryStore
 from daecore.server.reads.link_graph import IndexGraph
@@ -44,7 +39,6 @@ from daecore.server.reads.link_walks import (
 )
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
-from daecore.time_utils import utc_now
 from tests._helpers.annotations import make_annotation
 from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.document_targets import document_target
@@ -113,17 +107,13 @@ def world(tmp_path, store):
     """The corpus, and memories citing and linking it in every way a walk follows."""
     remember = lambda content, *cited: store.remember(content, citations=cited, corpus_resolver=_resolve).record  # noqa: E731
     memories = {
-        'first': remember('Installs run twice; see [usage](docs/guide.md#usage).', _cite(_doc('docs/guide.md'), QUOTE)),
+        'first': remember('Installs run twice; see [usage](docs/guide.md#usage).',
+                          _cite(_doc('docs/guide.md'), QUOTE), _cite(_doc('docs/deploy.md'))),
         'same_words': remember('The installer really runs twice.', _cite(_doc('docs/guide.md'), QUOTE)),
         'same_section': remember('Installing is covered.', _cite(_doc('docs/guide.md', 'Guide', 'Install'))),
         'gone': remember('Deploys rebuild first.', _cite(_doc('docs/deploy.md'), 'Rebuild the index before every deploy.')),
     }
     memories['citer'] = remember('The install memory is right.', _cite(memories['first'].id))
-    annotate_record(
-        store, memories['first'].id, content='The deploy notes agree.',
-        citations=(_cite(_doc('docs/deploy.md')),), corpus_resolver=_resolve,
-        expected_revisions=reviewed_revisions(store, memories['first'].id),
-    )
     path = tmp_path / 'index.db'
     create_index(path)
     conn = connections.open_db(path)
@@ -190,20 +180,12 @@ def _shown(pages):
     ]
 
 
-def _imported_citer(store, content, target, quote):
-    """An imported memory whose note cites ``target`` in the guide: visible only
-    to a reader whose consent admits its source."""
+def _imported_linker(store, content):
+    """An imported memory whose note links the guide: visible only to a
+    reader whose consent admits its source."""
     record = make_record(content, origin=Origin.IMPORTED)
-    cited = DocumentTarget(
-        scope=WS, path='docs/guide.md', outline=outline_document(GUIDE, markdown=True),
-        input_digest=hashlib.sha256(GUIDE.encode()).hexdigest(),
-    )
-    entry = build_citation_entry(
-        source_record=record, target=CitationTarget(id=target, content='', document=cited),
-        source_quote=None, target_quote=quote, now=utc_now(),
-    )
     noted = dataclasses.replace(
-        record, metadata={**record.metadata, 'annotations': [make_annotation('The guide agrees.', citations=[entry])]},
+        record, metadata={**record.metadata, 'annotations': [make_annotation('See the [guide](docs/guide.md).')]},
     )
     set_exact_record_state(store, [noted])
     return store.get(noted.id)
@@ -537,7 +519,7 @@ def test_hidden_evidence_changes_nothing_a_page_shows_while_narrowing_or_withdra
     guide = _doc('docs/guide.md')
     shown = _walk(conn, store, guide)
     # A memory the reader may not see, and a file of a workspace it did not select.
-    hidden = _imported_citer(store, 'A hidden memory cites the guide.', guide, QUOTE)
+    hidden = _imported_linker(store, 'A hidden memory links the guide.')
     index_projection.project_record(conn, hidden, [0.25] * DIMENSIONS, consent=ADMITTED)
     conn.commit()
     _write(conn, 'docs/elsewhere.md', '# Elsewhere\n\nSee [guide](../../a/docs/guide.md).\n', workspace=OTHER)
@@ -552,14 +534,14 @@ def test_hidden_evidence_changes_nothing_a_page_shows_while_narrowing_or_withdra
 
 
 def test_hidden_candidates_cost_a_page_nothing(world, store):
-    """More hidden citers and linking files than a page may examine leave every
-    page, its status and its cursor exactly as they were."""
+    """More hidden linking memories and files than a page may examine leave
+    every page, its status and its cursor exactly as they were."""
     conn, _memories = world
     guide = _doc('docs/guide.md')
     small = PageLimits(examined=8)
     before = _shown(_walk(conn, store, guide, direction='incoming', limits=small))
     for number in range(20):
-        hidden = _imported_citer(store, f'Hidden memory {number} cites the guide.', guide, QUOTE)
+        hidden = _imported_linker(store, f'Hidden memory {number} links the guide.')
         index_projection.project_record(conn, hidden, [0.25] * DIMENSIONS, consent=ADMITTED)
         _write(
             conn, f'docs/linking{number:02}.md', f'# Linking {number}\n\nSee [guide](../../a/docs/guide.md).\n',
@@ -585,8 +567,8 @@ def test_a_memory_whose_links_wait_for_the_index_counts_pending_both_ways(world,
     assert record.id in _items(_walk(conn, store, usage, direction='incoming'))
     # The note changes; the index has not caught up with it yet.
     edit_annotation(
-        store, record.id, annotation_event_id=note['annotation_event_id'],
-        annotation_revision=note['annotation_revision'], content='The usage notes cover it.',
+        store, record.id, note_id=note['note_id'], note_revision=note['note_revision'],
+        content='The usage notes cover it.',
         expected_revisions=reviewed_revisions(store, record.id),
     )
     incoming = _walk(conn, store, usage, direction='incoming')
@@ -629,8 +611,8 @@ def test_imported_local_annotation_links_follow_consent_and_current_revision(wor
     with pytest.raises(WalkRootError):
         _walk(conn, store, record.id, direction='outgoing', consent=other_source)
     edit_annotation(
-        store, record.id, annotation_event_id=note['annotation_event_id'],
-        annotation_revision=note['annotation_revision'], content='No longer a link.',
+        store, record.id, note_id=note['note_id'], note_revision=note['note_revision'],
+        content='No longer a link.',
         expected_revisions=reviewed_revisions(store, record.id),
     )
     outgoing = _walk(conn, store, record.id, direction='outgoing', consent=consent)

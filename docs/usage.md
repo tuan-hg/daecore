@@ -103,13 +103,20 @@ Cite only what a claim rests on. To refer to a memory it replaces, overturns or
 only names, write the id as a mention: a citation to a retired memory reads
 `gone`, and the correction itself records the replacement.
 
-When recall flags `support`, check the source. Its repair details identify the
-edge and owner: body citations use `update_citations` and `citations_revision`;
-note citations use `annotate_memory` and the note's event id and revision.
-Inspect the note if its preview is incomplete. Edit a body citation in place,
-by its edge id with the target and quotes it should have now; an unchanged
-edit renews it. A body citation can also be removed without a replacement.
-Correct the memory when its claim is wrong.
+When recall flags `support`, check the source. Its repair details name the
+citation's edge id and the memory's `citations_revision` for `update_citations`.
+Edit a citation in place, by its edge id with the target and quotes it should
+have now; an unchanged edit renews it. A citation can also be removed without a
+replacement. Correct the memory when its claim is wrong.
+
+A note carries no citations: it points at a memory, passage or document by
+writing its id, a mention, and evidence for the claim belongs in the memory's
+own citations. A note is there or gone. Editing overwrites its text and
+withdrawing deletes it; neither keeps the earlier text. A note shows who last
+wrote it and when, and `note_id` with `note_revision` names it for an edit or a
+withdrawal. Notes stay on a retired memory and return with it when the
+correction is reverted. On imported memory, a note survives a heading change and
+is deleted when its passage's words change or the passage goes.
 Save replies summarize outgoing links; correction replies list current
 referrers, with an inspection route for more. These summaries follow the write
 and cannot undo it; an unavailable summary is reported separately.
@@ -118,8 +125,7 @@ and cannot undo it; an unavailable summary is reported separately.
 support is changed, gone or probably moved. Pending evaluation is separate.
 `health` gives the first five memories holding them, worst first, each with the
 repair its worst citation needs: the citation, the repair tool and its revision
-tokens; a note's citation also needs the note's text, which `inspect` shows.
-`daecore memory health -v` lists every one. These counts
+tokens. `daecore memory health -v` lists every one. These counts
 describe indexed support, not verified truth. While a forget is due but not
 yet applied, both leave citations out rather than read memory it will erase.
 

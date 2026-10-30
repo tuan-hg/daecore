@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 import pytest
 
 from daecore.memory.records.contracts import memory_id
-from tests._helpers.evidence_ids import evt_ref, mem_ref
+from tests._helpers.evidence_ids import mem_ref
 from tests._helpers.memory_revisions import reviewed_revisions
 
 _ASSURANCE_CONTENT = "memory lifecycle assurance"
@@ -148,13 +148,10 @@ def _connection_with_record(
     for statement in CURRENT_DDL:
         connection.execute(statement)
     now = datetime(2026, 8, 14, 12, tzinfo=UTC)
-    annotation_event = None
     if with_annotation:
-        from tests._helpers.annotations import note_and_event
+        from tests._helpers.annotations import make_annotation
 
-        note, annotation_event = note_and_event(
-            _ASSURANCE_ID, 'Additional assurance context.', at='2026-08-14T12:00:00Z',
-        )
+        note = make_annotation('Additional assurance context.', at='2026-08-14T12:00:00Z')
         metadata = {**(metadata or {}), 'annotations': [note]}
     record = MemoryRecord(
         id=_ASSURANCE_ID,
@@ -181,8 +178,6 @@ def _connection_with_record(
     # Use the store's own INSERT rather than a hand-written column list: two
     # writers against one table is exactly how the ledger drifted before.
     connection.execute(RAW_EVENT_INSERT_SQL, raw_event_values(event))
-    if annotation_event is not None:
-        connection.execute(RAW_EVENT_INSERT_SQL, raw_event_values(annotation_event))
     return connection
 
 
@@ -239,7 +234,7 @@ def test_assurance_checks_pending_winner_column_against_payload(column, payload)
         connection.close()
 
 
-def test_memory_lifecycle_validator_matches_annotation_by_event_id() -> None:
+def test_memory_lifecycle_validator_accepts_a_note_no_event_records() -> None:
     from daecore.memory.assurance_provider import inspect_memory_connection
 
     connection = _connection_with_record(with_annotation=True)
@@ -249,82 +244,32 @@ def test_memory_lifecycle_validator_matches_annotation_by_event_id() -> None:
         projection_outbox_count=0,
     )
 
-    assert inspection.consistency_faults == 0
-    assert inspection.event_count == 2
+    assert (inspection.consistency_faults, inspection.payload_faults, inspection.correction_faults) == (0, 0, 0)
+    assert inspection.event_count == 1
     connection.close()
 
 
-def test_memory_lifecycle_validator_detects_dangling_annotation_event() -> None:
+@pytest.mark.parametrize('field,value', [
+    ('content', 'Rewritten without a new revision.'), ('client', 'other-client'), ('model', 'other-model'),
+    ('at', '2026-08-14T13:00:00Z'),
+])
+def test_a_note_changed_without_its_revision_is_a_payload_fault(field, value) -> None:
+    """A note's revision derives from its text, writer and time, so no part changes unnoticed."""
     from daecore.memory.assurance_provider import inspect_memory_connection
 
     connection = _connection_with_record(with_annotation=True)
-    row = connection.execute(
-        'SELECT payload FROM records WHERE id=?', (_ASSURANCE_ID,),
-    ).fetchone()
-    payload = json.loads(row['payload'])
-    payload['metadata']['annotations'][0]['event_id'] = evt_ref('missing')
-    connection.execute(
-        'UPDATE records SET payload=? WHERE id=?',
-        (json.dumps(payload, sort_keys=True), _ASSURANCE_ID),
-    )
+    try:
+        row = connection.execute('SELECT payload FROM records WHERE id=?', (_ASSURANCE_ID,)).fetchone()
+        payload = json.loads(row['payload'])
+        payload['metadata']['annotations'][0][field] = value
+        connection.execute('UPDATE records SET payload=? WHERE id=?',
+                           (json.dumps(payload, sort_keys=True), _ASSURANCE_ID))
 
-    inspection = inspect_memory_connection(
-        connection,
-        record_count=1,
-        projection_outbox_count=0,
-    )
+        inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
 
-    assert inspection.payload_faults == 0
-    assert inspection.correction_faults == 1
-    connection.close()
-
-
-def _archived_notes(count: int):
-    from tests._helpers.annotations import note_and_event
-
-    return [
-        note_and_event(
-            _ASSURANCE_ID, f'archived note {index}', event_id=evt_ref(f'archived note {index}'),
-            at=f'2026-08-14T12:{index:02d}:00Z',
-        )
-        for index in range(count)
-    ]
-
-
-def _connection_with_archived_notes(retained: int, total: int):
-    from tests._helpers.memory_state import RAW_EVENT_INSERT_SQL, raw_event_values
-
-    notes = _archived_notes(total)
-    connection = _connection_with_record(
-        metadata={'annotations_stale': [entry for entry, _event in notes[total - retained:]]},
-    )
-    for _entry, event in notes:
-        connection.execute(RAW_EVENT_INSERT_SQL, raw_event_values(event))
-    return connection
-
-
-def test_memory_lifecycle_validator_tolerates_notes_a_full_archive_dropped() -> None:
-    """The stale archive is a capped FIFO, so a full one explains a replayed note that is nowhere."""
-    from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.records.contracts import ANNOTATIONS_CAP
-
-    connection = _connection_with_archived_notes(retained=ANNOTATIONS_CAP, total=ANNOTATIONS_CAP + 1)
-    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
-
-    assert inspection.correction_faults == 0
-    assert inspection.event_count == ANNOTATIONS_CAP + 2
-    connection.close()
-
-
-def test_memory_lifecycle_validator_faults_a_missing_note_while_the_archive_has_room() -> None:
-    from daecore.memory.assurance_provider import inspect_memory_connection
-    from daecore.memory.records.contracts import ANNOTATIONS_CAP
-
-    connection = _connection_with_archived_notes(retained=ANNOTATIONS_CAP - 1, total=ANNOTATIONS_CAP + 1)
-    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
-
-    assert inspection.correction_faults == 1
-    connection.close()
+        assert inspection.payload_faults == 1
+    finally:
+        connection.close()
 
 
 @pytest.mark.parametrize('provenance,faults', [
@@ -485,22 +430,6 @@ def test_memory_provider_reports_verified_lifecycle_as_pass() -> None:
     assert dict(grown.measures) == {"events": 9, "records": 4}
     assert (grown.counts, grown.evidence_digest) == (result.counts, result.evidence_digest)
 
-def test_memory_lifecycle_validator_faults_a_tampered_archived_note() -> None:
-    """An archived note is one exact version of its chain, not merely a known event id."""
-    from daecore.memory.assurance_provider import inspect_memory_connection
-    from tests._helpers.memory_state import RAW_EVENT_INSERT_SQL, raw_event_values
-
-    ((entry, event),) = _archived_notes(1)
-    connection = _connection_with_record(
-        metadata={'annotations_stale': [{**entry, 'content': 'rewritten after archiving'}]},
-    )
-    connection.execute(RAW_EVENT_INSERT_SQL, raw_event_values(event))
-    inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
-
-    assert inspection.correction_faults == 1
-    connection.close()
-
-
 @pytest.mark.parametrize('drift', ['missing_token', 'changed_binding'])
 def test_memory_lifecycle_validator_faults_citation_history_drift(drift) -> None:
     """Replay must match the independent materialization's token and full bindings."""
@@ -584,23 +513,3 @@ def test_an_obligation_naming_no_record_is_a_projection_fault(operation) -> None
     )
     assert orphaned.projection_faults == 1
     connection.close()
-
-
-@pytest.mark.parametrize('field,value', [('client', None), ('client', 'other-client'), ('model', 'other-model')])
-def test_annotation_attribution_must_match_its_authoritative_event(field, value) -> None:
-    from daecore.memory.assurance_provider import inspect_memory_connection
-
-    connection = _connection_with_record(with_annotation=True)
-    try:
-        row = connection.execute('SELECT payload FROM records WHERE id=?', (_ASSURANCE_ID,)).fetchone()
-        payload = json.loads(row['payload'])
-        payload['metadata']['annotations'][0][field] = value
-        connection.execute('UPDATE records SET payload=? WHERE id=?',
-                           (json.dumps(payload, sort_keys=True), _ASSURANCE_ID))
-
-        inspection = inspect_memory_connection(connection, record_count=1, projection_outbox_count=0)
-
-        assert inspection.payload_faults == 0
-        assert inspection.correction_faults == 1
-    finally:
-        connection.close()

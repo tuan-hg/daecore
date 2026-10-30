@@ -6,6 +6,20 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: a note is there or gone, and cites nothing (2026-10-30).** An
+  `annotate_memory` edit overwrites a note and a withdrawal deletes it; no
+  earlier version is kept, so neither can be undone. Each note has its own
+  `note_id`, which `annotate_memory` takes with `note_revision` in place of
+  `annotation_event_id` and `annotation_revision`. A note no longer takes
+  citations: it links to other items only by mentioning their ids, so
+  evidence belongs in the memory's own citations, and a `support` repair no
+  longer names an owner. Notes stay on a retired memory and return with it on
+  revert; on an imported memory they are deleted when their section's text
+  changes or the section goes. `recent_context` no longer lists notes:
+  `browse` with `contributed_by` `{"action": "annotated", "from": day}` finds
+  memories noted since then. The store schema is 27 and the index schema 33,
+  so a store at 26 needs a one-time conversion before it opens.
+
 - **Changed: JSON results carry one version each (2026-10-29).**
   `search --json`, `status --json` and the MCP `inspect` links view no
   longer repeat a version inside each result's evidence, the request a

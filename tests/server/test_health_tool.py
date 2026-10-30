@@ -281,7 +281,7 @@ def _backlog(*, current=0, gone=0, changed=0, moved=0, pending=0, recheck=()):
 
 
 # What an agent needs to repair the citation without reading the memory first.
-_REPAIR_KEYS = {'status', 'memory_id', 'memory_revision', 'edge_id', 'target_id', 'owner', 'tool', 'more'}
+_REPAIR_KEYS = {'status', 'memory_id', 'memory_revision', 'edge_id', 'target_id', 'tool', 'more'}
 
 
 def _citations(packet=None):
@@ -302,7 +302,7 @@ def test_health_reports_immediate_upkeep_under_its_visibility(indexed, monkeypat
     for number, status in enumerate(('moved', 'gone', 'changed') * 4, start=1):
         memory_id = 'mem_' + f'{number:02x}' * 32
         repair = {'status': status, 'memory_id': memory_id, 'memory_revision': 'mrv1_' + '0' * 64,
-                  'edge_id': 'edge_' + f'{number:02x}' * 8, 'target_id': 'corp_' + '1' * 32, 'owner': 'body',
+                  'edge_id': 'edge_' + f'{number:02x}' * 8, 'target_id': 'corp_' + '1' * 32,
                   'tool': 'update_citations', 'more': False, 'citations_revision': '2' * 32}
         memories.append({'id': memory_id, 'status': status, 'content': 'A cited claim.', 'repair': repair})
 
@@ -365,7 +365,7 @@ def test_a_recheck_entry_is_enough_to_repair_its_citation(indexed):
             delete_document(conn, 'ws-test', 'guide.md')
             conn.commit()
     (entry,) = surfaces()[0]['citations']['recheck']
-    assert (entry['status'], entry['owner'], entry['tool']) == ('gone', 'body', 'update_citations')
+    assert (entry['status'], entry['tool']) == ('gone', 'update_citations')
     result = update_citations(id=entry['memory_id'], memory_revision=entry['memory_revision'],
                               citations_revision=entry['citations_revision'], remove=[entry['edge_id']],
                               model='claude-test')

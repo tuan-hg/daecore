@@ -19,7 +19,7 @@ from daecore.server.rendering import EVIDENCE_LINE, SOURCE_EVIDENCE_LINE
 from eval.memory.context import (
     evaluate_context_bundle_cases,
 )
-from tests._helpers.evidence_ids import evt_ref, mem_ref, shown
+from tests._helpers.evidence_ids import mem_ref, shown
 from tests._helpers.memory_revisions import ABSENT_REVISION, reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
 from tests._helpers.memory_store import store_config
@@ -206,8 +206,7 @@ class ContextComposerTests:
 
         record = make_record('annotated recall evidence')
         record.metadata['annotations'] = [make_annotation(
-            'Verified against the current implementation.', event_id=evt_ref('annotation'),
-            client='codex', at='2026-08-29T00:00:00Z',
+            'Verified against the current implementation.', client='codex', at='2026-08-29T00:00:00Z',
         )]
 
         item = prepare_memory_context(
@@ -216,7 +215,7 @@ class ContextComposerTests:
         )["items"][0]
 
         note = record.metadata['annotations'][0]
-        assert item['annotations_summary'] == [{'content': 'Verified against the current implementation.', 'event_id': note['event_id'], 'at': '2026-08-29T00:00:00Z'}]
+        assert item['annotations_summary'] == [{'content': 'Verified against the current implementation.', 'note_id': note['note_id'], 'at': '2026-08-29T00:00:00Z'}]
         assert note['client'] == 'codex'
         assert 'class' not in item['annotations_summary'][0]
 

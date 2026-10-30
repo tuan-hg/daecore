@@ -19,28 +19,27 @@ from daecore.memory.canonical.reference_cleanup import (
     scrub_record_references,
 )
 from daecore.memory.records.contracts import ALTERNATE_PHRASINGS_KEY
-from tests._helpers.annotations import make_annotated_event
+from tests._helpers.annotations import make_annotation
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
 
 QUOTED = 'mem_' + 'a1' * 32
 LINKED = 'mem_' + 'b2' * 32
-ANNOTATION_LINK = 'mem_' + 'e5' * 32
+CITED = 'mem_' + 'e5' * 32
 
 
 def _note() -> dict:
-    from tests._helpers.annotations import make_annotation
+    return make_annotation(f'An additive note quoting {QUOTED} verbatim.', at='2026-09-01T00:00:00Z')
 
-    return make_annotation(
-        f'An additive note quoting {QUOTED} verbatim.', event_id='evt_' + 'f6' * 32,
-        at='2026-09-01T00:00:00Z',
-        citations=[{
-            'edge_id': 'edge_' + 'c' * 64, 'target_id': ANNOTATION_LINK,
-            'target_binding': {'incarnation_id': 'a' * 64, 'content_revision': 'b' * 64},
-            'source_quote': f'quoting {QUOTED}', 'source_span': [17, 17 + len(f'quoting {QUOTED}')],
-            'target_quote': None, 'target_span': None, 'at': '2026-09-01T00:00:00Z',
-        }],
-    )
+
+def _citation() -> dict:
+    """A body citation: the one structural reference a memory's citations make."""
+    return {
+        'edge_id': 'edge_' + 'c' * 64, 'target_id': CITED,
+        'target_binding': {'incarnation_id': 'a' * 64, 'content_revision': 'b' * 64},
+        'source_quote': f'quotes {QUOTED}', 'source_span': [9, 9 + len(f'quotes {QUOTED}')],
+        'target_quote': None, 'target_span': None, 'at': '2026-09-01T00:00:00Z',
+    }
 
 
 def _payload() -> dict:
@@ -48,6 +47,7 @@ def _payload() -> dict:
         'id': 'mem_' + 'c3' * 32,
         'incarnation_id': 'd4' * 32,
         'content': f'The body quotes {QUOTED} as plain text.',
+        'citations': [_citation()],
         'linked_memory_ids': [LINKED],
         'metadata': {
             ALTERNATE_PHRASINGS_KEY: [f'A reworded body quoting {QUOTED} too.'],
@@ -58,7 +58,7 @@ def _payload() -> dict:
 
 
 def test_a_quoted_identity_in_any_body_is_not_a_durable_reference() -> None:
-    assert owned_record_references(_payload()) == {LINKED, ANNOTATION_LINK}
+    assert owned_record_references(_payload()) == {LINKED, CITED}
 
 
 @pytest.mark.parametrize('prefix', ['mem_', 'imp_'])
@@ -79,7 +79,7 @@ def test_malformed_targets_remain_cleanup_dependencies(prefix, container):
 def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_path, canonical_store_authority):
     from contextlib import closing
 
-    from daecore.memory.correction import annotate_record, edit_annotation, supersede_record
+    from daecore.memory.correction import annotate_record, supersede_record
     from daecore.memory.records.citations import CitationInput, citations_revision_for
     from daecore.memory.store import MemoryStore
 
@@ -87,12 +87,8 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
         target = store.remember('Reference evidence.').record
         source = store.remember('Reference owner.', linked_memory_ids=[target.id],
                                 citations=(CitationInput(target.id),)).record
-        annotate_record(store, source.id, content='A separate note.', citations=(CitationInput(target.id),),
-            expected_revisions=reviewed_revisions(store, source.id),
-        )
-        note = store.get(source.id).metadata['annotations'][0]
-        edit_annotation(store, source.id, annotation_event_id=note['event_id'],
-                        annotation_revision=note['revision'], content='An edited separate note.',
+        # A note naming the target is a mention, never a durable reference.
+        annotate_record(store, source.id, content=f'A separate note naming {target.id}.',
             expected_revisions=reviewed_revisions(store, source.id),
         )
         retired = store.remember('Earlier claim.').record
@@ -103,14 +99,11 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
         conn = store.backend._connection()
         sql = 'SELECT owner_kind, owner_id, owner, target_id FROM durable_reference_index'
         written = {tuple(row) for row in conn.execute(sql)}
-        assert {row[2] for row in written if row[1] == source.id and row[3] == target.id} == {
-            'body', 'note', 'structure',
-        }
+        assert {row[2] for row in written if row[1] == source.id and row[3] == target.id} == {'body', 'structure'}
         events = {event.event_id: event.event_type.value
                   for record_id in (source.id, retired.id) for event in store.subject_events_for_record(record_id)}
         assert {(events[row[1]], row[2]) for row in written if row[0] == 'event' and row[3] == target.id} == {
-            ('citations_changed', 'body'), ('annotated', 'note'),
-            ('annotation_edited', 'note'), ('superseded', 'correction'),
+            ('citations_changed', 'body'), ('superseded', 'correction'),
         }
         with store._locked():
             conn.execute('DELETE FROM durable_reference_index')
@@ -124,9 +117,7 @@ def test_reference_owners_survive_rebuild_and_independent_citation_edits(tmp_pat
                                remove=(source.citations[0]['edge_id'],),
             memory_revision=store.observe(source.id).memory_revision,
         )
-        assert {row[2] for row in conn.execute(sql) if row[1] == source.id and row[3] == target.id} == {
-            'note', 'structure',
-        }
+        assert {row[2] for row in conn.execute(sql) if row[1] == source.id and row[3] == target.id} == {'structure'}
 
 
 def _document_citation() -> dict:
@@ -158,7 +149,7 @@ def test_erasure_scrubbing_preserves_every_body_verbatim() -> None:
     payload = _payload()
     scrubbed, changed = scrub_record_references(
         payload,
-        {LINKED, QUOTED, ANNOTATION_LINK},
+        {LINKED, QUOTED, CITED},
     )
 
     assert changed is True
@@ -171,7 +162,7 @@ def test_erasure_scrubbing_preserves_every_body_verbatim() -> None:
     )
     # Structural references are still redacted and dropped.
     assert scrubbed['linked_memory_ids'] == []
-    assert scrubbed['metadata']['annotations'][0]['citations'] == []
+    assert scrubbed['citations'] == []
     assert ERASED_REFERENCE_TEXT in scrubbed['metadata']['note']
 
 
@@ -208,6 +199,7 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
 
     record = make_record(
         f'The body quotes {QUOTED} as plain text.',
+        citations=[_citation()],
         linked_memory_ids=[LINKED],
         evidence={'cites': LINKED},
         metadata={
@@ -218,18 +210,18 @@ def test_a_live_record_is_scrubbed_by_the_same_rule_as_its_payload() -> None:
     )
     phrasings = list(record.metadata[ALTERNATE_PHRASINGS_KEY])
 
-    assert scrub_record_fields(record, {LINKED, QUOTED, ANNOTATION_LINK}) is True
+    assert scrub_record_fields(record, {LINKED, QUOTED, CITED}) is True
 
     assert record.content == f'The body quotes {QUOTED} as plain text.'
     assert record.metadata[ALTERNATE_PHRASINGS_KEY] == phrasings
     assert record.metadata['annotations'][0]['content'] == (
         f'An additive note quoting {QUOTED} verbatim.'
     )
-    assert record.metadata['annotations'][0]['citations'] == []
+    assert record.citations == []
     assert record.linked_memory_ids == []
     assert record.evidence == {}
     assert ERASED_REFERENCE_TEXT in record.metadata['note']
-    assert scrub_record_fields(record, {LINKED, QUOTED, ANNOTATION_LINK}) is False
+    assert scrub_record_fields(record, {LINKED, QUOTED, CITED}) is False
 
 
 def test_an_event_is_scrubbed_in_reason_and_metadata_only() -> None:
@@ -255,36 +247,33 @@ def test_an_event_is_scrubbed_in_reason_and_metadata_only() -> None:
     assert scrub_event_fields(dropped, {LINKED}) is True
     assert dropped.reason is None
 
-    annotated = make_annotated_event('mem_' + 'c3' * 32, _note())
-    assert scrub_event_fields(annotated, {QUOTED, ANNOTATION_LINK}) is True
-    assert annotated.metadata['content'] == (
-        f'An additive note quoting {QUOTED} verbatim.'
-    )
-    assert annotated.metadata['citations'] == []
-
 
 def test_an_older_reference_projection_converges_to_the_body_policy(
     tmp_path,
     canonical_store_authority,
 ) -> None:
     """A quoted ID indexed by an older runtime is removed once, not forever."""
-
+    from datetime import UTC, datetime
 
     from daecore.memory.canonical.backend import (
         DURABLE_REFERENCE_INDEX_REVISION,
         SqlcipherBackend,
     )
+    from daecore.memory.records.schema import MemoryEvent
     from tests._helpers.records import make_record
 
     memory_dir = tmp_path / 'memory'
     memory_dir.mkdir()
     key = b'r' * 32
-    record = make_record('reference projection convergence')
-    note = _note()
-    event = make_annotated_event(record.id, note)
-    record.metadata = {'annotations': [note]}
+    target = make_record('the record a link names')
+    record = make_record('reference projection convergence', linked_memory_ids=[target.id])
+    record.metadata = {'annotations': [_note()]}
+    created = datetime(2026, 9, 1, tzinfo=UTC)
+    event = MemoryEvent(record_id=record.id, event_type='created', created_at=created, metadata={})
     backend = SqlcipherBackend(memory_dir, key)
-    backend.commit_record_events([record], [event])
+    backend.commit_record_events([target, record], [
+        MemoryEvent(record_id=target.id, event_type='created', created_at=created, metadata={}), event,
+    ])
     conn = backend._connection()
     # Simulate an unstamped projection that indexed note text as a link.
     conn.executemany(
@@ -312,8 +301,7 @@ def test_an_older_reference_projection_converges_to_the_body_policy(
     }
     assert ('record', record.id, QUOTED) not in rows
     assert ('event', event.event_id, QUOTED) not in rows
-    assert ('record', record.id, ANNOTATION_LINK) in rows
-    assert ('event', event.event_id, ANNOTATION_LINK) in rows
+    assert ('record', record.id, target.id) in rows
     assert current.execute(
         'SELECT value FROM runtime_state WHERE key = ?',
         ('durable_reference_index_revision',),

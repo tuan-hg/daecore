@@ -319,12 +319,12 @@ def test_a_reviewed_noop_holds_its_state_until_receipt_then_erasure_redacts_repl
             with pytest.raises(TimeoutError):
                 future.result(timeout=0.05)
             invocation.complete({'tool': 'annotate_memory', 'ok': True, 'outcome': 'unchanged', 'duration_ms': 0.0,
-                                 'id': record.id, 'annotation_event_id': note['annotation_event_id']}, [record.id])
+                                 'id': record.id, 'note_id': note['note_id']}, [record.id])
             assert invocation.availability == 'unchanged'
         future.result(timeout=5)
     with MutationInvocation(store, 'annotate_memory', arguments) as replay:
         assert replay.availability == 'unavailable' and replay.replay['outcome'] == 'unchanged'
-        assert 'id' not in replay.replay and 'annotation_event_id' not in replay.replay
+        assert 'id' not in replay.replay and 'note_id' not in replay.replay
 
 
 def test_erasing_a_neighbor_removes_only_its_id_from_a_saved_result(store):

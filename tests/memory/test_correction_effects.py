@@ -252,19 +252,18 @@ def test_undo_of_a_citation_refresh_restores_its_prior_locator_unless_reasserted
 def test_assurance_rejects_an_effect_id_borrowed_from_independent_work(store):
     from copy import deepcopy
 
-    from daecore.memory.correction import annotate_record
     from daecore.memory.correction_state import correction_state_conflicts
     from daecore.memory.records.contracts import MemoryEventType
 
     winner = store.remember('The valid shared policy.', now=NOW).record
     target = store.remember('A mistaken policy.', now=NOW).record
     correction = _replace(store, target, winner)
-    annotate_record(store, winner.id, content='An independent later qualification.', now=NOW,
-                    expected_revisions=reviewed_revisions(store, winner.id))
+    # An independent later assertion of the same policy.
+    store.remember('The valid shared policy.', now=NOW)
     events = deepcopy(store.list_events())
-    note = next(event for event in events if event.event_type is MemoryEventType.ANNOTATED)
+    later = next(event for event in events if event.event_type is MemoryEventType.REAFFIRMED)
     header = next(event for event in events if event.metadata.get('operation'))
-    header.metadata['operation']['owned_event_ids'].append(note.event_id)
+    header.metadata['operation']['owned_event_ids'].append(later.event_id)
 
     assert correction['correction_id'] in correction_state_conflicts(
         {record.id: record for record in store.list_records(include_inactive=True)}, events,

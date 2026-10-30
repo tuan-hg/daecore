@@ -17,7 +17,7 @@ Description:
 ```text
 Add, edit or withdraw a dated note on a memory whose core claim still
 holds: a scope, an exception or a later confirmation that future readers
-need, with its own citations, leaving the memory's text unchanged.
+need, leaving the memory's text unchanged.
 
 Use when the memory is right but incomplete. A recall or inspection alone
 does not justify a note, and one that repeats the record adds nothing.
@@ -28,14 +28,13 @@ note on `imp_` is local context and never rewrites its source text.
 `corp_` passages take none; change their source.
 
 Effective use: note a memory you have read whole; inspect one a reply
-showed `shortened` first. A memory holds at most four active notes; to
-refine one, edit it in place instead of adding another. An edit replaces the note
-text: omitted `citations` keeps its citations only if every `source_quote`
-still occurs once in the edited note, `[]` clears them but keeps the
-note, and a list replaces them. To repair a note's flagged citation, edit
-the note with its text and the corrected citations, using the handles in
-the `support` repair block. Withdrawing removes the note and its citations
-from the active view; every version stays retained in history.
+showed `shortened` first. A note carries no citations: to point at a
+memory, passage or document, write its id in the note (a mention, never
+evidence); evidence for the claim belongs in the memory's own citations
+(`update_citations`). A memory holds at most four notes; to refine one,
+edit it in place instead of adding another. A note is there or gone: an
+edit overwrites its text and a withdrawal deletes it, and neither keeps
+the earlier text.
 
 Arguments: `id` (required): the owned `mem_` or imported `imp_` memory;
 the short form or a unique prefix of at least 8 characters works. `model`
@@ -44,15 +43,13 @@ instructions name it, or null when nothing names it. `memory_revision`
 (required): the token of the memory you reviewed. `operation` (default
 `add`): `add`, `edit` or `withdraw`. `content` (required for `add` and
 `edit`, omitted for `withdraw`): the note, at most 512 characters.
-`annotation_event_id` and `annotation_revision` (required for `edit` and
-`withdraw`): the note's handles, as inspect's `notes` or your last result
-show them. `citations` (default omitted): up to 32 objects in the shape
-`remember` takes, with each `source_quote` occurring once in the note.
+`note_id` and `note_revision` (required for `edit` and `withdraw`): the
+note's handles, as inspect's `notes` or your last result show them.
 
 Reading the reply: `outcome` is `annotated`, `edited`, `withdrawn` or
-`unchanged` (an identical active note, or no change), with the memory's
-short `id`, the note's `annotation_event_id`, unless withdrawn its new
-`annotation_revision`, and `active_notes`. Notes leave the memory's body,
+`unchanged` (a note with the same text, or no change), with the memory's
+short `id`, the note's `note_id`, unless withdrawn its new
+`note_revision`, and `active_notes`. Notes leave the memory's body,
 lifecycle, tier, classification and ranking unchanged; recall shows a
 bounded preview and inspect every note. An identical retry within an hour
 replays the committed result (`retry.replayed`).
@@ -60,13 +57,11 @@ replays the committed result (`retry.replayed`).
 Refusals: an unknown memory (`action_preflight.target_missing`) or a
 `corp_` passage (`action_preflight.invalid_target`): use an owned or
 imported memory id a read tool returned; a passage changes at its source.
-Four active notes (`annotation_capacity`): the refusal lists them
-in `notes` with their handles; edit one, or withdraw one before adding. A
-note changed since you read it (`annotation_revision_stale`,
-`annotation_stale`) or a changed memory (`memory_changed`): inspect again
-and decide again. Unknown or ambiguous note handles
-(`annotation_unknown`, `annotation_ambiguous`): copy them from inspect's
-`notes`. A quote missing from the note or repeated in it: fix the quote.
+Four notes (`annotation_capacity`): the refusal lists them in `notes`
+with their handles; edit one, or withdraw one before adding. A note
+changed since you read it (`annotation_revision_stale`) or a changed
+memory (`memory_changed`): inspect again and decide again. An unknown
+note (`annotation_unknown`): copy its `note_id` from inspect's `notes`.
 ```
 
 <details>
@@ -76,36 +71,6 @@ and decide again. Unknown or ambiguous note handles
 {
   "additionalProperties": false,
   "properties": {
-    "annotation_event_id": {
-      "description": "For edit and withdraw: the note's `annotation_event_id`, as inspect's `notes` or its last result shows it.",
-      "type": "string"
-    },
-    "annotation_revision": {
-      "description": "For edit and withdraw: the note's full `annotation_revision`, as inspect's `notes` or its last result shows it.",
-      "type": "string"
-    },
-    "citations": {
-      "description": "Evidence this text rests on, up to 32 objects: `target_id` (a `mem_`, `imp_`, `corp_` or `doc_` id a read tool returned), optional `source_quote` (words occurring exactly once in this text) and optional `target_quote` (unambiguous source words, without added display titles); the spacing and line breaks between quoted words need not match. A quoted citation of a document is flagged only when its words, the text right beside them or the headings above them change, so quote the words the claim rests on. Without a target quote, `mem_` cites its body, `corp_` or `imp_` its containing section, and `doc_` a heading subtree or whole file, flagged when anything in it changes. A records file (CSV, JSON, JSONL, NDJSON or log) is cited whole and takes no target quote. A citation is a link, never proof. Cite only what the text rests on; to refer to a memory it replaces, overturns or only names, write its id in the text instead (a mention, never evidence).",
-      "items": {
-        "additionalProperties": false,
-        "properties": {
-          "source_quote": {
-            "type": "string"
-          },
-          "target_id": {
-            "type": "string"
-          },
-          "target_quote": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "target_id"
-        ],
-        "type": "object"
-      },
-      "type": "array"
-    },
     "content": {
       "description": "The note, at most 512 characters, for add and edit; omit it when withdrawing.",
       "type": "string"
@@ -128,6 +93,14 @@ and decide again. Unknown or ambiguous note handles
         }
       ],
       "description": "Required: the model making this change, as your request, session or instructions name it. A display name such as \"Claude Opus 5.5\" counts; case, spaces, dots and dashes do not matter. Pass null only when nothing names it, never a guess from the host name, a default setting or another agent. A supported host may attach call-bound model evidence; both are kept as provenance, never treated as verified identity."
+    },
+    "note_id": {
+      "description": "For edit and withdraw: the note's `note_id`, as inspect's `notes` or its last result shows it.",
+      "type": "string"
+    },
+    "note_revision": {
+      "description": "For edit and withdraw: the note's full `note_revision`, as inspect's `notes` or its last result shows it.",
+      "type": "string"
     },
     "operation": {
       "default": "add",
@@ -237,7 +210,7 @@ read (`retrieval_busy`) is `retryable`: retry shortly. An empty listing's
     },
     "filters": {
       "additionalProperties": false,
-      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `label`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `label`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true adds passages of archived documents (an `archive` or `archived` folder, configuration, or an opening status such as Superseded), each marked `archived: true`.",
+      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event, or for `annotated` one current note by its last writer and write time. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `label`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `label`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true adds passages of archived documents (an `archive` or `archived` folder, configuration, or an opening status such as Superseded), each marked `archived: true`.",
       "properties": {
         "archived": {
           "type": "boolean"
@@ -1062,7 +1035,7 @@ lifecycle credit.
       "type": "object"
     },
     "group_by": {
-      "description": "At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, contributor_action, source_provider, label (stored labels), strict_label (contract cut), lifecycle, tier, origin_workspace. Contributor dimensions keep same-event correlation and can overlap, so their buckets need not sum to the total. Unknown attribution, or the strict label of a record the current classifier never scored, is an explicit null bucket; a value a record kind cannot carry is `inapplicable`.",
+      "description": "At most two of id_prefix, creator_client, creator_model, contributor_client, contributor_model, contributor_action, source_provider, label (stored labels), strict_label (contract cut), lifecycle, tier, origin_workspace. Contributor dimensions keep same-event or same-note correlation and can overlap, so their buckets need not sum to the total. Unknown attribution, or the strict label of a record the current classifier never scored, is an explicit null bucket; a value a record kind cannot carry is `inapplicable`.",
       "items": {
         "enum": [
           "id_prefix",
@@ -1083,7 +1056,7 @@ lifecycle credit.
       "type": "array"
     },
     "include": {
-      "description": "Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic host-agent fallback is unknown unless a retained event names the client); classification (current records labeled under the current classifier contract); citations (current owned bodies with at least one citation); labels (loose stored labels, strict current-classifier contract labels and unscored records; one record can carry several); links (body and note citations by indexed status, including pending and probable moves, and written links in owned bodies, active notes and selected source files by what they resolve to for this reader); snapshot (the memory and index revisions read). Each report's `population` field is its denominator; `more` names omitted reports. Duplicates are invalid_request.",
+      "description": "Optional distinct names: attribution (known, unknown and inapplicable creator coverage; a generic host-agent fallback is unknown unless a retained event names the client); classification (current records labeled under the current classifier contract); citations (current owned bodies with at least one citation); labels (loose stored labels, strict current-classifier contract labels and unscored records; one record can carry several); links (body citations by indexed status, including pending and probable moves, and written links in owned bodies, active notes and selected source files by what they resolve to for this reader); snapshot (the memory and index revisions read). Each report's `population` field is its denominator; `more` names omitted reports. Duplicates are invalid_request.",
       "items": {
         "enum": [
           "attribution",
@@ -1146,9 +1119,7 @@ write's result, repeat the identical call within the hour, which replays
 it. To work through `recheck`, read each memory's claim, unless you
 already reviewed it, and the cited source: correct a claim that no longer
 holds; otherwise call the named repair tool with the given tokens.
-Editing a note's citations also needs the note's text, which inspect
-shows. These are indexed support judgments, within this reader's
-visibility.
+These are indexed support judgments, within this reader's visibility.
 
 Arguments: `telemetry` (default false): add the operator's figures:
 recent call latency (`performance`), `faults`, disk `storage`, search
@@ -1161,7 +1132,7 @@ naming each problem. `readiness` says whether memory and the index can
 serve; `content` counts current memories and the passages recall can
 return, archived ones apart; `memory_search` shows search updates still
 pending or failed; `models` names each model and its configured routes,
-not a fresh inference test. `citations` counts current body and note
+not a fresh inference test. `citations` counts current memory
 citations needing rechecking (`gone`, `changed` or probably `moved`;
 `pending` is not yet judged), and `recheck` lists the first five memories
 holding them, worst first, each with the repair its worst citation needs:
@@ -1236,7 +1207,7 @@ sources. `workspaces` (default `current`): with links only: `current`,
 Reading the reply: a retained memory returns its whole body even when
 retired, with origin, dates, labels, citations, active notes and, for
 owned memory, tier and lifecycle. Copy `memory_revision` into edits; notes
-also need `annotation_event_id` and `annotation_revision`, and citations
+also need `note_id` and `note_revision`, and citations
 `citations_revision`. `current` describes retained state, not truth.
 `correction` separates the immediate `replaced_by` from the resolved
 `current_id`, and its events carry each correction's id and reason.
@@ -1288,7 +1259,7 @@ lifecycle credit.
     },
     "include": {
       "default": [],
-      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates, plus archived notes); lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
+      "description": "Distinct requested sections; [] requests no explicit expansion. Small useful context may appear automatically; more names available omitted sections. Memory: events (this page's projected history, total and cursor); delivered_queries (recent completed response deliveries, not proof of host use, and lifecycle-credit flags); scores (stored scores, labels and classifier identities); lineage (paged correction relationships across the retained component, including merge branches, reasons and dates); lifecycle_details (full state and deadlines); hashes (revision and citation target bindings); bodies (exact predecessor/successor wording, up to 32 bodies per page); provenance (workspace, origin, stored metadata and continuity). Passage: context (surrounding indexed passages), hashes (identities), occurrence (source occurrence details), scores. Keep include unchanged when continuing. For a doc_ or links: true leave it empty. Duplicates or names from the other lane are invalid_request.",
       "items": {
         "enum": [
           "events",
@@ -1516,10 +1487,11 @@ A document or imported file appears once however much of it changed;
 unchanged rebuilds and recall activity are not changes, and deleted, held
 or disabled material is left out. Each item has a short `id`,
 `activity_at` and an `activity_kind` such as `source_changed`, `created`,
-`imported`, `annotated`, `corrected`, `merged` or `retired`. A memory
-change carries a bounded `content` excerpt (`shortened` when cut), a note
-change the note itself, and a withdrawn note no text. A retirement carries
-its time and `reason` without the retired claim. A changed document carries
+`imported`, `corrected`, `merged` or `retired`. A memory change carries a
+bounded `content` excerpt (`shortened` when cut), and a retirement its
+time and `reason` without the retired claim. Notes are not listed: `browse`
+with `contributed_by` {"action": "annotated", "from": day} finds memories
+noted since then. A changed document carries
 its `title` and heading `outline` instead; git shows the exact change.
 Memory items keep their correction, support and origin cues.
 
@@ -1784,9 +1756,8 @@ source changed or moved, or drop one that should no longer count.
 
 Use when a memory's claim still holds but the evidence behind it changed,
 including after a `support` flag from recall, browse, inspect or health.
-Not for wrong text (`correct_memory`), a note's citations
-(`annotate_memory` edits a note with its citations), or imported and
-document evidence, which changes at its source. It edits links only; the
+Not for wrong text (`correct_memory`), or imported and document
+evidence, which changes at its source. It edits links only; the
 body, creator, classification, lifecycle and notes stay as they were.
 
 Effective use: read the memory's claim, unless already reviewed, and the

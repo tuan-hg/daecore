@@ -21,14 +21,7 @@ from daecore.memory.records.citations import (
     CitationTarget,
     DocumentTarget,
     build_citation_entry,
-    build_note_citation_entry,
-    rebind_note_citation_entries,
     record_binding,
-)
-from daecore.memory.records.contracts import (
-    ANNOTATIONS_STALE_KEY,
-    annotation_revision,
-    memory_event_id,
 )
 from daecore.memory.records.coordinates import Origin
 from daecore.retrieval.build.memory import clear_projected_memory_rows, project_memory_records
@@ -95,17 +88,6 @@ def _citing(content, *cited):
     """An owned memory whose body cites each ``(target, quote)``."""
     record = make_record(content)
     return dataclasses.replace(record, citations=[_cite(record, target, quote) for target, quote in cited])
-
-
-def _note(content, *cited):
-    event_id = memory_event_id()
-    return make_annotation(content, event_id=event_id, citations=[
-        build_note_citation_entry(
-            annotation_event_id=event_id, revision=annotation_revision(event_id), content=content,
-            target=target, source_quote=None, target_quote=quote, now=utc_now(),
-        )
-        for target, quote in cited
-    ])
 
 
 def _project(conn, record):
@@ -191,33 +173,27 @@ def test_a_changed_workspace_boundary_invalidates_cached_judgments_until_reproje
     assert view.cached(entry['target_binding'], quote=QUOTE, edge_id=entry['edge_id']).status == expected
 
 
-def test_body_and_active_note_citations_of_documents_are_cached_and_nothing_else(index):
+def test_body_citations_of_documents_are_cached_and_nothing_else(index):
     _write(index, 'docs/deploy.md')
     other = make_record('Another memory the body cites.')
     record = _citing('Deploys rebuild first.', (_target(), QUOTE))
     record = dataclasses.replace(record, citations=[
         *record.citations,
         _cite(record, CitationTarget(id=other.id, content=other.content, binding=record_binding(other)), None),
-    ])
-    active = _note('Checked against the whole file.', (_target(entry=0), None))
-    archived = _note('An earlier reading.', (_target(), QUOTE))
-    record = dataclasses.replace(record, metadata={'annotations': [active], ANNOTATIONS_STALE_KEY: [archived]})
+    ], metadata={'annotations': [make_annotation('A note names docs/deploy.md and cites nothing.')]})
     _project(index, record)
 
     rows = _rows(index)
     assert {edge: (row['owner'], row['status']) for edge, row in rows.items()} == {
         record.citations[0]['edge_id']: ('body', 'current'),
-        active['citations'][0]['edge_id']: (active['event_id'], 'current'),
     }
     _agrees(index)
 
 
-def test_imported_memory_contributes_only_its_notes_citations():
-    note = _note('Operator context for this passage.', (_target(), QUOTE))
+def test_imported_memory_contributes_no_document_citations():
+    note = make_annotation('Operator context for this passage.')
     imported = make_record('A mirrored passage.', origin=Origin.IMPORTED, metadata={'annotations': [note]})
-    assert [(owner, entry['edge_id']) for owner, entry in index_projection.document_citations(imported)] == [
-        (note['event_id'], note['citations'][0]['edge_id']),
-    ]
+    assert list(index_projection.document_citations(imported)) == []
 
 
 def test_every_document_change_judges_again_the_citations_it_touches(index):
@@ -385,23 +361,6 @@ def test_prefetch_preserves_missing_recited_and_hidden_cache_results(index):
     assert cached(hidden, missing) is NOT_AVAILABLE
 
 
-
-
-def test_an_edited_note_rebinds_its_cached_citation(index):
-    _write(index, 'docs/deploy.md', WORDS_GONE)
-    note = _note('Checked against the deploy notes.', (_target(), QUOTE))
-    record = dataclasses.replace(make_record('Deploys rebuild first.'), metadata={'annotations': [note]})
-    _project(index, record)
-    index.commit()
-    # An edited note is a new version whose citations are new edges.
-    revision, content = 'f' * 32, 'Checked again against the deploy notes.'
-    edited = {**note, 'content': content, 'revision': revision, 'citations': rebind_note_citation_entries(
-        note['citations'], annotation_event_id=note['event_id'], revision=revision, content=content,
-    )}
-    _project(index, dataclasses.replace(record, metadata={'annotations': [edited]}))
-    (row,) = _rows(index).values()
-    assert row['edge_id'] == edited['citations'][0]['edge_id'] != note['citations'][0]['edge_id']
-    assert row['status'] == 'stale'
 
 
 class _Embedder:

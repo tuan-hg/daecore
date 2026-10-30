@@ -76,7 +76,7 @@ def test_a_published_value_set_is_the_one_its_reader_accepts(served):
         (filters['lifecycle'], filtering.LIFECYCLES),
         (filters['tier'], filtering.TIERS),
         (filters['match'], filtering.MATCH_MODES),
-        (contribution['action'], tuple(filtering.ACTIONS)),
+        (contribution['action'], filtering.CONTRIBUTION_ACTIONS),
         (links['type'], filtering.LINK_TYPES),
         (links['direction'], filtering.LINK_DIRECTIONS),
         (links['status'], filtering.CITATION_STATUSES),
@@ -99,8 +99,7 @@ def test_a_closed_object_takes_exactly_the_keys_its_reader_reads(served):
     stats = _branch(served['fetch_stats']['properties']['filters'], 'object')
     assert {key: value for key, value in stats.items() if key != 'description'} == shared
     for tool, argument in (('remember', 'citations'), ('correct_memory', 'citations'),
-                           ('correct_memory', 'reason_citations'), ('annotate_memory', 'citations'),
-                           ('update_citations', 'add')):
+                           ('correct_memory', 'reason_citations'), ('update_citations', 'add')):
         citation = _branch(served[tool]['properties'][argument], 'array')['items']
         assert citation['additionalProperties'] is False, (tool, argument)
         assert set(citation['properties']) == _CITATION_INPUT_FIELDS, (tool, argument)

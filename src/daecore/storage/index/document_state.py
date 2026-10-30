@@ -65,7 +65,8 @@ DocumentOrigin = Literal['corpus', 'imported']
 
 _DOCUMENT_CHECK = sql_reference_check('id', EvidenceKind.DOCUMENT)
 _MEMBER_CHECK = sql_reference_check('memory_id', EvidenceKind.IMPORTED)
-_NOTE_CHECK = sql_reference_check('owner', EvidenceKind.EVENT)
+# A note's link owner is its note id; the store validates its exact shape.
+_NOTE_CHECK = "owner GLOB 'note_*'"
 _LINK_SOURCE_CHECK = sql_reference_check('source_id', (EvidenceKind.DOCUMENT, EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
 _EDGE_CHECK = sql_reference_check('edge_id', EvidenceKind.EDGE)
 _CITING_CHECK = sql_reference_check('memory_id', (EvidenceKind.MEMORY, EvidenceKind.IMPORTED))
@@ -252,8 +253,8 @@ DOCUMENT_DDL = (
 ) WITHOUT ROWID""",
     """CREATE INDEX IF NOT EXISTS link_key_source
     ON link_keys(source_id, owner)""",
-    # Each document citation of a projected memory's body and active notes, as
-    # judged against the documents indexed now: the locator it was judged from,
+    # Each document citation of a projected memory's body, as judged against
+    # the documents indexed now: the locator it was judged from,
     # the document it was judged in and that document's revision, and when it
     # was first seen stale.
     f"""CREATE TABLE IF NOT EXISTS citation_statuses (
@@ -263,7 +264,7 @@ DOCUMENT_DDL = (
                                    AND json_array_length(visibility) = 4),
     memory_id TEXT NOT NULL CHECK ({_CITING_CHECK}),
     citing_scope TEXT CHECK (citing_scope IS NULL OR length(citing_scope) > 0),
-    owner TEXT NOT NULL CHECK (owner = 'body' OR ({_NOTE_CHECK})),
+    owner TEXT NOT NULL CHECK (owner = 'body'),
     scope TEXT NOT NULL CHECK (length(scope) > 0),
     cited_document_id TEXT NOT NULL CHECK ({_CITED_CHECK}),
     {_digest_ddl('file_fingerprint')},
@@ -940,7 +941,7 @@ def current_link_owner_sql(record_alias: str = 'rec') -> str:
     return (
         f"((o.owner = 'body' AND o.revision = json_extract({payload}, '$.correction_revision_identity')) OR "
         f"EXISTS (SELECT 1 FROM json_each({payload}, '$.metadata.annotations') n "
-        "WHERE json_extract(n.value, '$.event_id') = o.owner "
+        "WHERE json_extract(n.value, '$.note_id') = o.owner "
         "AND json_extract(n.value, '$.revision') = o.revision))"
     )
 

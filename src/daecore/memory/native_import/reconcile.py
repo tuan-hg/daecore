@@ -12,7 +12,7 @@ from daecore.memory.native_import.contracts import (
     NativeMemorySource,
     NativeReconciliation,
 )
-from daecore.memory.records.contracts import MemoryEventType
+from daecore.memory.records.contracts import ANNOTATIONS_KEY, MemoryEventType
 from daecore.memory.records.schema import (
     MemoryEvent,
     MemoryRecord,
@@ -138,6 +138,8 @@ def _reconcile_native_records(
                 continue
             record.invalid_at = reconciliation.observed_at
             record.updated_at = reconciliation.observed_at
+            # Its notes described words the source no longer holds.
+            record.metadata.pop(ANNOTATIONS_KEY, None)
             validate_record(record)
             changed_records.append(record)
             withdrawal_events.append(MemoryEvent(

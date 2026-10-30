@@ -1,7 +1,6 @@
 """The browse links filter and the fetch_stats link counts, over a real store and a real serving index."""
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import os
 from contextlib import closing
@@ -16,23 +15,17 @@ from daecore.memory import index_projection
 from daecore.memory.correction import annotate_record, supersede_record
 from daecore.memory.records.citations import (
     CitationInput,
-    CitationTarget,
-    DocumentTarget,
-    build_citation_entry,
     citations_revision_for,
-    record_binding,
 )
 from daecore.memory.records.coordinates import Origin
 from daecore.server.lifecycle import get_context as serving_context
 from daecore.storage.index import chunk_projection, connections, model_policy
 from daecore.storage.index.document_writers import IndexedDocument, delete_document, write_document
-from daecore.time_utils import utc_now
-from tests._helpers.annotations import make_annotation
 from tests._helpers.document_targets import document_target
 from tests._helpers.evidence_ids import shown, stored
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_state import set_exact_record_state
-from tests._helpers.records import make_record, source_id_fixture
+from tests._helpers.records import make_record
 from tests._helpers.replies import shown_packet
 from tests._server_test_helpers import _BASIC_TOML, configured_server
 
@@ -195,9 +188,10 @@ def test_metadata_read_never_mixes_a_citation_change_between_its_snapshots(serve
 
     def add_citation():
         with operation_scope(INTERNAL_OPERATION_TYPES['canonical-store-mutation'], initiator=Initiator.INTERNAL):
-            annotate_record(served.store, memory, content='New support.',
-                            citations=(CitationInput(document_id(WS, 'docs/guide.md')),), corpus_resolver=_resolve,
-                expected_revisions=reviewed_revisions(served.store, memory),
+            served.store.update_citations(
+                memory, citations_revision=citations_revision_for(served.store.get(memory)),
+                memory_revision=served.store.observe(memory).memory_revision,
+                add=(CitationInput(document_id(WS, 'docs/guide.md')),), corpus_resolver=_resolve,
             )
 
     def racing(reader, connection, **kwargs):
@@ -243,12 +237,6 @@ def graph(served):
     # A web address and a path in plain prose are not links to a file here.
     ids.web = _remember(served, 'The vendor explains it at [their site](https://example.com/guide).')
     ids.prose = _remember(served, 'The steps live in docs/guide.md for now.')
-    ids.noted = _remember(served, 'Installs are checked by hand.')
-    annotate_record(served.store, ids.noted, content='The guide says so.', corpus_resolver=_resolve,
-                    citations=(CitationInput(document_id(WS, 'docs/guide.md'), target_quote=QUOTES['docs/guide.md']),),
-        expected_revisions=reviewed_revisions(served.store, ids.noted),
-    )
-    _project(served, ids.noted)
     ids.plain = _remember(served, 'Nothing links from here.')
     ids.cites_memory = _remember(served, 'The plain note stands.', ids.plain)
     ids.old = _remember(served, 'The port is 3001.')
@@ -268,11 +256,11 @@ def graph(served):
 
 def test_the_filter_lists_memories_by_their_citations_and_statuses(served, graph):
     assert _listed(served, {'type': 'cites'}) == {
-        graph.current, graph.stale, graph.moved, graph.other, graph.cites_memory, graph.cites_old, graph.noted,
+        graph.current, graph.stale, graph.moved, graph.other, graph.cites_memory, graph.cites_old,
     }
     assert _listed(served, {'type': 'cites', 'status': 'stale'}) == {graph.stale, graph.cites_old}
     assert _listed(served, {'type': 'cites', 'status': 'current'}) == {
-        graph.current, graph.moved, graph.other, graph.cites_memory, graph.noted,
+        graph.current, graph.moved, graph.other, graph.cites_memory,
     }
     assert _listed(served, {'type': 'cites', 'moved': True}) == {graph.moved}
     assert _listed(served, {'type': 'cites', 'status': 'unresolved'}) == set()
@@ -310,7 +298,7 @@ def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served)
                                  memory_revision=served.store.observe(cited).memory_revision,
                                  remove=(record.citations[0]['edge_id'],))
     note = served.store.get(noted).metadata['annotations'][0]
-    edit_annotation(served.store, noted, annotation_event_id=note['event_id'], annotation_revision=note['revision'],
+    edit_annotation(served.store, noted, note_id=note['note_id'], note_revision=note['revision'],
                     content='The note no longer links anywhere.',
         expected_revisions=reviewed_revisions(served.store, noted),
     )
@@ -376,12 +364,11 @@ def test_stats_count_citations_by_status_and_written_links_by_resolution(served,
     assert packet['ok'] and packet['complete'], packet
     links = packet['links']
     assert links['citations'] == {
-        'current': 5, 'modified': 0, 'stale': 2, 'unresolved': 0, 'pending': 0, 'moved': 1,
-        'by_owner': {'body': 6, 'note': 1},
+        'current': 4, 'modified': 0, 'stale': 2, 'unresolved': 0, 'pending': 0, 'moved': 1,
     }
     assert links['written'] == {'resolved': 1, 'not available here': 0, 'ambiguous': 0, 'web address': 1}
     narrowed = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces=['test'], include=['citations', 'links'])['links']
-    assert narrowed['citations']['unresolved'] == 1 and narrowed['citations']['current'] == 4
+    assert narrowed['citations']['unresolved'] == 1 and narrowed['citations']['current'] == 3
     everything = _call(served.stats, workspaces=['test'], include=['citations', 'links'])['links']
     # The guide's link to the notes, which are gone, beside the memories' links.
     assert everything['written'] == {'resolved': 1, 'not available here': 1, 'ambiguous': 0, 'web address': 1}
@@ -426,52 +413,6 @@ def test_stats_include_local_annotation_links_on_consented_imported_memories(ser
     packet = _call(served.stats, filters={'id_prefix': ['imp_']}, workspaces='all', include=['links'])
     assert packet['ok'] and packet['complete']
     assert packet['links']['written']['resolved'] == 1
-
-
-def test_hidden_evidence_changes_neither_the_filter_nor_the_counts(served, graph):
-    def seen():
-        pages = {
-            name: _call(served.browse, filters={'links': links}, workspaces='all')['items']
-            for name, links in (('in', {'type': 'cites', 'direction': 'in'}),
-                                ('stale', {'type': 'cites', 'status': 'stale'}),
-                                ('none', {'absent': True}))
-        }
-        stats = _call(served.stats, filters={'id_prefix': ['mem_', 'imp_']}, workspaces='all', include=['links'])
-        return pages, stats['links'], stats['totals']
-
-    before = seen()
-    # An imported memory whose source this reader never consented to cites the
-    # linking memory, which nothing else cites, and a gone file; the index judged it
-    # while its source was admitted.
-    record = make_record('A hidden note cites things.', origin=Origin.IMPORTED)
-    gone = CitationTarget(id=document_id(WS, 'docs/gone.md'), content='', document=DocumentTarget(
-        scope=WS, path='docs/gone.md', outline=outline_document('# Gone\n\nGone words.\n', markdown=True),
-        input_digest=hashlib.sha256(b'# Gone\n\nGone words.\n').hexdigest(),
-    ))
-    linking = served.store.get(graph.linking)
-    entries = [
-        build_citation_entry(source_record=record, target=gone, source_quote=None,
-                             target_quote='Gone words.', now=utc_now()),
-        build_citation_entry(
-            source_record=record, target=CitationTarget(id=linking.id, content=linking.content,
-                                                        binding=record_binding(linking)),
-            source_quote=None, target_quote=None, now=utc_now(),
-        ),
-    ]
-    hidden = dataclasses.replace(record, metadata={
-        **record.metadata, 'annotations': [make_annotation('It is gone.', citations=entries)],
-    })
-    set_exact_record_state(served.store, [hidden])
-    _project(served, hidden.id, consent={'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}})
-    with closing(connections.open_db(served.base)) as conn:
-        assert conn.execute('SELECT COUNT(*) FROM citation_statuses WHERE memory_id = ?', (hidden.id,)).fetchone()[0]
-    assert seen() == before
-    # The hidden memory's own citations stay unseen while an admitted reader sees them.
-    candidates = served.store.backend.incoming_citation_candidates(
-        graph.linking, document=False, moved=None, after=None, limit=5,
-        consent={'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}, history=False,
-    )
-    assert [candidate.holder_id for candidate in candidates] == [hidden.id]
 
 
 def test_link_counts_that_run_out_of_time_leave_every_other_count_exact(served, graph, monkeypatch):

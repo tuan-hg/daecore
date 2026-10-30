@@ -203,10 +203,7 @@ def _plan_arrival(validator: MemberValidator, refused: set[str], *, now: datetim
 
 
 def _arrival_event(record: Any, arrival: _Arrival) -> Any:
-    from daecore.memory.records.contracts import (
-        ANNOTATIONS_KEY,
-        MemoryEventType,
-    )
+    from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.schema import MemoryEvent
 
     return MemoryEvent(
@@ -220,8 +217,6 @@ def _arrival_event(record: Any, arrival: _Arrival) -> Any:
         metadata={
             'lifecycle_credit': record.is_current, 'current': record.is_current,
             'tier_mode': record.tier_mode.value,
-            'active_annotation_ids': sorted(note['event_id'] for note in
-                                            (record.metadata or {}).get(ANNOTATIONS_KEY) or []),
         },
     )
 

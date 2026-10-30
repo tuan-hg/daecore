@@ -160,8 +160,9 @@ each `correct_memory` target carries its own token. Reusing an existing
 replacement also needs its token as `replacement_revision`. The writer checks
 these observations together before applying any part of the change. Missing
 or stale tokens require another read and a new decision. Notes and citations
-also retain their own revision fields, which identify the specific part being
-edited.
+also carry their own revision tokens, which identify the specific part being
+edited. A note is current state on its memory: an edit overwrites it, a
+withdrawal deletes it, and no event records either.
 
 A content-based `remember` call is a separate assertion and needs no prior
 token. Ordinary reading and delivery leave tokens valid; authored changes,

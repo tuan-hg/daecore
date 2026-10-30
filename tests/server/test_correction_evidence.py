@@ -5,8 +5,9 @@ from contextlib import closing
 
 import pytest
 
+from daecore.memory.records.citations import citations_revision_for
 from daecore.server.lifecycle import get_context
-from daecore.server.tools import correction
+from daecore.server.tools import correction, memory
 from daecore.storage.index import chunk_projection, connections
 from daecore.storage.index import generations as gens
 from tests._helpers.chunks import make_chunk, project_chunks, write_source_document
@@ -22,8 +23,16 @@ def correction_store(tmp_path):
     configured_server(_BASIC_TOML)
     serving = get_context()
     store = serving.memory_store()
-    target = store.remember('A valid target for an evidence note.').record
+    target = store.remember('A memory that new evidence supports.').record
     return serving, store, target
+
+
+def _cite(store, record, citations):
+    """Add citations to one memory through the real tool, after reading its tokens."""
+    return shown_packet(memory.update_citations(
+        record.id, citations_revision=citations_revision_for(store.get(record.id)), model='claude-test',
+        add=citations, **tool_revision_arguments(record.id),
+    ))
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
@@ -57,12 +66,8 @@ def test_citations_do_not_copy_retained_text_from_an_ineligible_workspace(correc
     from daecore.server.tools._evidence import corpus_citation_resolver
     assert corpus_citation_resolver((CitationInput(reference),))(reference) is not None
     citation = {'target_id': reference, 'target_quote': 'Private disabled source words.'}
-    allowed = shown_packet(correction.annotate_memory(
-        target.id, content='This citation is allowed while its workspace serves.', model='claude-test',
-        citations=[citation],
-        **tool_revision_arguments(target.id),
-    ))
-    assert allowed['ok'] is True
+    assert _cite(store, target, [citation])['ok'] is True, 'allowed while its workspace serves'
+    other = store.remember('Another memory the same source could support.').record
     registry = load_registry()
     entries = () if access == 'unregistered' else tuple(
         replace(entry, disabled=True) if access == 'disabled'
@@ -71,23 +76,17 @@ def test_citations_do_not_copy_retained_text_from_an_ineligible_workspace(correc
         for entry in registry.workspaces
     )
     save_registry(replace(registry, workspaces=entries))
-    before = store.get(target.id).to_dict()
-    result = shown_packet(correction.annotate_memory(
-        target.id, content='A note referencing a disabled source.', model='claude-test',
-        citations=[citation],
-        **tool_revision_arguments(target.id),
-    ))
+    before = store.get(other.id).to_dict()
+    result = _cite(store, other, [citation])
     assert result['ok'] is False and result['code'] == 'citation_target_unavailable'
-    assert store.get(target.id).to_dict() == before
+    assert store.get(other.id).to_dict() == before
 
 
 def test_an_absent_reference_never_schedules_an_index_build(correction_store, monkeypatch):
     serving, store, target = correction_store
     builds = []
     monkeypatch.setattr(serving.index_rebuilds, 'rebuild', lambda: builds.append(True))
-    result = shown_packet(correction.annotate_memory(target.id, content='A supporting note.', model='claude-test', citations=[{'target_id': corp_ref('missing')}],
-        **tool_revision_arguments(target.id),
-    ))
+    result = _cite(store, target, [{'target_id': corp_ref('missing')}])
     serving.close()
     assert not builds, 'validating an exact reference started a full index build'
     assert result['ok'] is False and result['code'] == 'citation_lookup_failed'
@@ -140,14 +139,10 @@ def test_a_citation_list_reads_one_generation_and_reuses_duplicate_targets(corre
             yield value
 
     monkeypatch.setattr(searcher, 'read_snapshot', counted)
-    result = shown_packet(correction.annotate_memory(
-        target.id, content='A note with several sources.', model='claude-test',
-        citations=[{'target_id': ref} for ref in [*refs, refs[0]]],
-        **tool_revision_arguments(target.id),
-    ))
+    result = _cite(store, target, [{'target_id': ref} for ref in [*refs, refs[0]]])
     assert result['ok'] is True
     assert len(snapshots) == 1
-    assert len(store.get(target.id).metadata['annotations'][0]['citations']) == 3
+    assert len(store.get(target.id).citations) == 3
 
 
 @pytest.mark.usefixtures('generation_publication_authority')
@@ -182,17 +177,11 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
     install = heading_id('ws-test', 'docs/guide.md', ('Guide', 'Install'), 0)
     records = document_id('ws-test', 'data/records.jsonl')
 
-    def annotate(content, citations):
-        return shown_packet(correction.annotate_memory(
-            target.id, content=content, model='claude-test', citations=citations,
-            **tool_revision_arguments(target.id),
-        ))
-
-    assert annotate('The guide and its records.', [
+    assert _cite(store, target, [
         {'target_id': guide}, {'target_id': install, 'target_quote': 'Run the installer.'},
         {'target_id': records},
     ])['ok'] is True
-    whole, heading, data = store.get(target.id).metadata['annotations'][0]['citations']
+    whole, heading, data = store.get(target.id).citations
     assert [entry['target_id'] for entry in (whole, heading, data)] == [guide, install, records]
     located = [
         locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=entry['target_span'])
@@ -205,7 +194,7 @@ def test_a_document_handle_cites_its_file_its_heading_or_a_records_file_whole(co
     assert located[2].file_fingerprint == hashlib.sha256(records_bytes).digest()
 
     # A records file keeps no document text, so it cannot be quoted.
-    refused = annotate('Quoting the records.', [{'target_id': records, 'target_quote': '"id"'}])
+    refused = _cite(store, target, [{'target_id': records, 'target_quote': '"id"'}])
     assert (refused['ok'], refused['code']) == (False, 'invalid_citation')
 
 
@@ -283,17 +272,11 @@ def test_reference_validation_retries_a_retired_reader(correction_store, monkeyp
         return value
 
     monkeypatch.setattr(reference_module, 'resolve_evidence_reference', flip_between_reads)
-    result = shown_packet(correction.annotate_memory(target.id, content='A supporting note.', model='claude-test', citations=[{'target_id': reference}],
-        **tool_revision_arguments(target.id),
-    ))
+    result = _cite(store, target, [{'target_id': reference}])
     assert len(calls) >= 2, 'the retired reader was not retried'
     assert result['ok'] is retained
     if retained:
-        events = store.list_events()
-        assert any(
-            reference in [entry.get('target_id') for entry in (event.metadata or {}).get('citations') or []]
-            for event in events
-        )
+        assert [entry['target_id'] for entry in store.get(target.id).citations] == [reference]
     else:
         assert result['code'] == 'citation_target_unavailable'
 

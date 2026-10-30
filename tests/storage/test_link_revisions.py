@@ -95,15 +95,8 @@ def test_a_memory_moves_it_only_when_its_links_or_citations_change(index):
 
 def test_an_imported_memory_moves_only_the_readers_of_its_source(index):
     _write(index)
-    cited = DocumentTarget(
-        scope='ws-a', path='docs/deploy.md', outline=outline_document(TEXT, markdown=True),
-        input_digest=hashlib.sha256(TEXT.encode()).hexdigest(),
-    )
     record = make_record('Deploys rebuild first.', origin=Origin.IMPORTED)
-    note = make_annotation('The [deploy notes](docs/deploy.md) agree.', citations=[build_citation_entry(
-        source_record=record, target=CitationTarget(id=document_id('ws-a', 'docs/deploy.md'), content='', document=cited),
-        source_quote=None, target_quote=None, now=utc_now(),
-    )])
+    note = make_annotation('The [deploy notes](docs/deploy.md) agree.')
     noted = dataclasses.replace(record, metadata={**record.metadata, 'annotations': [note]})
     source = noted.metadata['_daecore_source_id']
     consent = {noted.metadata['_daecore_source_consent_key']: {'enabled': True, 'source_id': source}}

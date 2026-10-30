@@ -301,7 +301,7 @@ def test_a_returning_file_resets_its_pending_removal(tmp_path, monkeypatch):
     assert states[records[0].id].missing_readable_epochs == 1
 
 
-def test_positive_file_removal_keeps_old_annotations_historical_after_restoration(
+def test_positive_file_removal_deletes_notes_and_restoration_starts_without_them(
     tmp_path,
     monkeypatch,
 ):
@@ -353,8 +353,8 @@ def test_positive_file_removal_keeps_old_annotations_historical_after_restoratio
     current, = [item for item in records if item.is_current]
     assert not old.is_current
     assert current.id != old.id
-    assert active_annotations(current) == []
-    assert active_annotations(old)[0]['content'] == 'operator verified this note'
+    # The withdrawn passage's note described words its source no longer holds.
+    assert active_annotations(current) == [] and active_annotations(old) == []
 
 
 def test_missing_source_directory_is_transient_and_preserves_annotations(
@@ -1044,7 +1044,7 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     mirror record goes with its quote, on the body, in notes, in correction
     reasons and inside the immutable history, exactly as erasure does."""
     from daecore.memory.canonical.retry_outcomes import MutationInvocation
-    from daecore.memory.correction import annotate_record, supersede_record
+    from daecore.memory.correction import supersede_record
     from daecore.memory.records.citations import CitationInput
     from daecore.transfer.members import MEMBER_RECORD, MemberValidator
 
@@ -1075,18 +1075,13 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
         ).record
         invocation.complete({'tool': 'remember', 'outcome': 'created', 'ok': True,
                              'duration_ms': 0.0, 'id': citing.id}, [citing.id])
-    annotate_record(
-        store, citing.id, content='Checked against the mirror.',
-        citations=(CitationInput(imported.id),),
-        expected_revisions=reviewed_revisions(store, citing.id),
-    )
     stale = store.remember('The old interval was five seconds.').record
     supersede_record(
         store, stale.id, reason='corrected against the host note',
         reason_citations=(CitationInput(imported.id, source_quote='corrected'),),
         expected_revisions=reviewed_revisions(store, stale.id),
     )
-    assert store.get(citing.id).citations and store.get(citing.id).metadata['annotations'][0]['citations']
+    assert store.get(citing.id).citations
     store.close()
 
     record_ids = native_mirror_record_ids(cfg, 'imported:codex')
@@ -1103,7 +1098,6 @@ def test_native_mirror_removal_scrubs_owned_citations_of_the_removed_records(
     assert after.backend._connection().execute('SELECT count(*) FROM mutation_invocation_references').fetchone()[0] == 0
     after.close()
     assert owned.citations == []
-    assert [note['citations'] for note in owned.metadata['annotations']] == [[]]
     # The locators into the note file go with their entries.
     for revoked in (imported.id, quote, 'raw_memories.md'):
         assert revoked not in repr(owned.to_dict())

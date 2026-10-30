@@ -47,12 +47,11 @@ _SHOWN_TIMES = (
     *(('retirement', *path) for path in MEMORY_STATE_TIME_PATHS), ('adoption', 'at'),
     ('created_at',), ('first_recorded_at',), ('updated_at',), ('invalid_at',), ('revision_first_seen_at',),
     ('date',), ('corpus_date',),
-    ('citations', '[]', 'at'), ('notes', '[]', 'at'), ('notes', '[]', 'citations', '[]', 'at'),
+    ('citations', '[]', 'at'), ('notes', '[]', 'at'),
     *(('events', 'rows', '[]', *path) for path in EVENT_HEADER_TIME_PATHS),
     ('delivered_queries', 'rows', '[]', 'created_at'),
-    # The citations an event keeps whole: one since removed, a past note version's, a correction reason's.
+    # The citations an event keeps whole: one since removed, a correction reason's.
     ('events', 'rows', '[]', 'metadata', 'added', '[]', 'at'),
-    ('events', 'rows', '[]', 'metadata', 'citations', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'reason_citations', '[]', 'at'),
     ('events', 'rows', '[]', 'metadata', 'state_after', 'invalid_at'),
     ('events', 'rows', '[]', 'metadata', 'path', '[]', 'invalid_at'),
@@ -62,7 +61,6 @@ _SHOWN_TIMES = (
                     ('first_recorded', 'carried', '*'), ('provenance', 'producer_history', '[]', 'ts'))),
     ('lifecycle_details', 'dormant_at'), ('lifecycle_details', 'auto_long_until'),
     ('lifecycle_details', 'basis_event_at'), ('lifecycle_details', 'last_credited_at'),
-    ('lineage', 'archived_notes', '[]', 'at'), ('lineage', 'archived_notes', '[]', 'citations', '[]', 'at'),
     ('provenance', 'continuity', 'first_seen_at'), ('provenance', 'continuity', 'last_seen_at'),
     # Stored metadata: the times Daecore wrote into it, and the date its parser read from the source.
     ('provenance', 'metadata', '_sac_correction', 'at'), ('provenance', 'metadata', '_sac_first_recorded', '*'),
@@ -120,23 +118,20 @@ def _citation(entry: dict) -> dict:
 
 
 # A note's references, named as annotate_memory takes them.
-_NOTE_FIELDS = (('event_id', 'annotation_event_id'), ('revision', 'annotation_revision'), ('content', 'content'),
-                ('at', 'at'))
+_NOTE_FIELDS = (('note_id', 'note_id'), ('revision', 'note_revision'), ('content', 'content'), ('at', 'at'))
 
 
 def _note(note: dict) -> dict:
     shown = {name: note[key] for key, name in _NOTE_FIELDS if key in note}
-    if note.get('citations'):
-        shown['citations'] = [_citation(entry) for entry in note['citations']]
-    # A note's attribution is its latest version's, so an edit names the editor.
+    # A note names who last wrote it, so an edit names the editor.
     writer = _known_creator(note)
     if writer:
         shown['written_by'] = writer
     return shown
 
 
-def _events(section: dict, *, notes: list[dict], citations: list[dict]) -> dict:
-    """Project duplicates only; older event-only wording remains inspectable."""
+def _events(section: dict, *, citations: list[dict]) -> dict:
+    """Name a citation the memory still holds by its edge id; the rest stays as recorded."""
     from daecore.memory.records.contracts import MemoryEventType
 
     known_types = {kind.value for kind in MemoryEventType}
@@ -147,15 +142,7 @@ def _events(section: dict, *, notes: list[dict], citations: list[dict]) -> dict:
             continue
         row.pop('schema_version', None)
         metadata = row.get('metadata', {})
-        if kind in {'annotated', 'annotation_edited'}:
-            pointer = row['event_id'] if kind == 'annotated' else metadata.get('annotation_event_id')
-            if any(note['event_id'] == pointer and note['revision'] == metadata.get('revision')
-                   and note['content'] == metadata.get('content')
-                   and note.get('citations', []) == metadata.get('citations', []) for note in notes):
-                metadata.pop('content', None)
-                metadata['annotation_event_id'] = pointer
-                metadata['citations'] = [{'edge_id': entry['edge_id']} for entry in metadata.get('citations', [])]
-        elif kind == 'citations_changed':
+        if kind == 'citations_changed':
             metadata['added'] = [({'edge_id': entry['edge_id']} if entry in citations else entry)
                                  for entry in metadata.get('added', [])]
     return {**section, 'rows': rows}
@@ -213,8 +200,6 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
     if active:
         view['notes'] = [_note(note) for note in active]
     lineage = deepcopy(payload.get('lineage') or {})
-    if annotations.get('stale') and 'lineage' in payload:
-        lineage['archived_notes'] = annotations['stale']
     provenance = {'workspace': extras.workspace} if 'workspace_id' in record else {}
     provenance.update({key: record[key] for key in ('origin', 'origin_subtype', 'continuity') if key in record})
     for key in ('provenance', 'metadata'):
@@ -222,14 +207,9 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
             provenance[key] = record[key]
     hashes = _non_null(record, ('revision_identity',))
     bindings = [{**_non_null(entry, ('edge_id', 'target_binding'))} for entry in citations]
-    for note in active:
-        bindings.extend({'annotation_event_id': note['event_id'], 'annotation_revision': note['revision'],
-                         **_non_null(entry, ('edge_id', 'target_binding'))} for entry in note.get('citations', []))
     if bindings:
         hashes['citations'] = bindings
-    shown_notes = [*active, *(annotations.get('stale', []) if 'lineage' in include else [])]
-    known_citations = [*citations, *(entry for note in shown_notes for entry in note.get('citations', []))]
-    events = _events(payload['events'], notes=shown_notes, citations=known_citations) if 'events' in payload else None
+    events = _events(payload['events'], citations=citations) if 'events' in payload else None
     sections = {
         'events': events, 'delivered_queries': payload.get('delivered_queries'),
         'scores': {key: record[key] for key in _SCORE_FIELDS if key in record},
@@ -240,7 +220,7 @@ def _memory_view(payload: dict, include: frozenset[str], extras: InspectionExtra
         'events': bool(events and events.get('rows')),
         'delivered_queries': bool((payload.get('delivered_queries') or {}).get('rows')),
         'bodies': bool(payload.get('expanded_bodies') or payload.get('related_bodies_total')),
-        'lineage': bool(payload.get('read_facts', {}).get('correction') or annotations.get('stale') or lineage),
+        'lineage': bool(payload.get('read_facts', {}).get('correction') or lineage),
     })
     if payload.get('continuation'):
         view['continuation'] = payload['continuation']

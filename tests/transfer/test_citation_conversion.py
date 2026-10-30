@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
-from copy import deepcopy
 from datetime import UTC, datetime
 
 import pytest
@@ -14,12 +13,9 @@ from daecore.memory.records.citations import (
     CitationTarget,
     DocumentTarget,
     build_citation_entry,
-    build_note_citation_entry,
 )
 from daecore.memory.records.contracts import memory_id
 from daecore.transfer.citations import CitationConversion, OwnedCopy
-from daecore.transfer.contracts import TransferRefusal
-from tests._helpers.annotations import make_annotation
 from tests._helpers.evidence_ids import imp_ref
 from tests._helpers.records import make_record
 
@@ -140,58 +136,6 @@ def test_two_different_citations_of_one_note_both_convert() -> None:
     converted = conversion.record(payload)['citations']
     assert [entry['target_id'] for entry in converted] == [OWNED.target_id, OWNED.target_id]
     assert len({entry['edge_id'] for entry in converted}) == 2
-
-
-@pytest.mark.parametrize('surface', ['active', 'archived', 'annotated', 'annotation_edited'])
-@pytest.mark.parametrize('field', ['event_id', 'revision'])
-@pytest.mark.parametrize('damage', ['missing', None, 'None'])
-def test_a_note_citation_converts_only_with_its_note_identity(surface, field, damage) -> None:
-    note = make_annotation('The mirror says so.')
-    note['citations'] = [build_note_citation_entry(
-        annotation_event_id=note['event_id'], revision=note['revision'], content=note['content'],
-        target=_mirror(), source_quote=None, target_quote=QUOTE, now=NOW,
-    )]
-    if damage == 'missing':
-        note.pop(field)
-    else:
-        note[field] = damage
-    if surface in {'active', 'archived'}:
-        key = 'annotations' if surface == 'active' else 'annotations_stale'
-        payload = {'id': make_record('A noted memory.').id, 'incarnation_id': 'c' * 32, 'metadata': {key: [note]}}
-
-        def observe(conversion):
-            conversion.observe_record(payload)
-
-        def rewrite(conversion):
-            return conversion.record(payload)
-    else:
-        metadata = {key: value for key, value in note.items() if key != 'event_id'}
-        payload = {'event_type': surface, 'metadata': metadata}
-        if 'event_id' in note:
-            if surface == 'annotated':
-                payload['event_id'] = note['event_id']
-            else:
-                metadata['annotation_event_id'] = note['event_id']
-
-        def observe(conversion):
-            conversion.observe_event(payload, incarnations={})
-
-        def rewrite(conversion):
-            return conversion.event(payload)
-    before = deepcopy(payload)
-
-    # A note whose citations stay as written is carried without judging it.
-    unchanged = _conversion(None)
-    observe(unchanged)
-    unchanged.decide()
-    assert rewrite(unchanged) == before
-
-    converting = _conversion(_file())
-    observe(converting)
-    with pytest.raises(TransferRefusal) as refused:
-        converting.decide()
-    assert refused.value.code == 'source_state_inconsistent'
-    assert payload == before
 
 
 @pytest.mark.parametrize('history_first', [False, True])

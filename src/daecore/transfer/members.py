@@ -487,10 +487,6 @@ class MemberValidator:
     def _observe_record(self, data: dict[str, Any]) -> Any:
         from daecore.evidence_identity import EvidenceIdentityError
         from daecore.memory.records.continuity_provenance import CONTINUITY_TRANSFER_SUBTYPE
-        from daecore.memory.records.contracts import (
-            ANNOTATIONS_KEY,
-            ANNOTATIONS_STALE_KEY,
-        )
         from daecore.memory.records.coordinates import Origin
         from daecore.memory.records.schema import MemoryRecord
         from daecore.memory.records.succession import SuccessionNode
@@ -546,12 +542,6 @@ class MemberValidator:
         if record.dormancy_basis_event_id:
             self._pending_typed_refs.append((record.id, 'event', record.dormancy_basis_event_id))
             self._add_facts()
-        for key in (ANNOTATIONS_KEY, ANNOTATIONS_STALE_KEY):
-            for annotation in (record.metadata or {}).get(key, []) or []:
-                event_id = annotation.get('event_id') if isinstance(annotation, dict) else None
-                if isinstance(event_id, str):
-                    self._pending_typed_refs.append((record.id, 'event', event_id))
-                    self._add_facts()
         return record
 
     def _observe_event(self, data: dict[str, Any]) -> Any:

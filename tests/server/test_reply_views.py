@@ -13,11 +13,7 @@ from daecore.memory.correction import SAC_FIRST_RECORDED_KEY
 from daecore.memory.evidence_inspection import inspect_evidence
 from daecore.memory.records.annotations import build_note_entry
 from daecore.memory.records.citations import CitationTarget, build_citation_entry
-from daecore.memory.records.contracts import (
-    ANNOTATIONS_KEY,
-    MemoryEventType,
-    annotation_revision,
-)
+from daecore.memory.records.contracts import ANNOTATIONS_KEY, MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
 from daecore.server.packets import (
     browse_packet,
@@ -41,6 +37,7 @@ from tests._helpers.records import make_record
 from tests.retrieval.test_roles import stamp
 
 _AT = datetime(2026, 1, 2, tzinfo=UTC)
+NOTE_ID = 'note_' + 'a' * 16
 
 
 def memory_packet(first_recorded=None):
@@ -54,17 +51,13 @@ def memory_packet(first_recorded=None):
         }), source_quote=None, target_quote='support', now=_AT,
     )
     record.citations = [citation]
-    note_id = evt_ref('note')
-    note = build_note_entry(event_id=note_id, revision=annotation_revision(note_id), content='Exact note.',
-                            citations=[citation], at=_AT, client='Claude Code', model=None)
+    note = build_note_entry(note_id=NOTE_ID, content='Exact note.', at=_AT, client='Claude Code', model=None)
     record.metadata[ANNOTATIONS_KEY] = [note]
     record.metadata['custom'] = {'null': None, 'empty': []}
     events = [MemoryEvent(record.id, MemoryEventType.CREATED, created_at=_AT,
                          metadata={'client': 'Codex', 'model': 'model-a'})]
-    events.append(MemoryEvent(record.id, MemoryEventType.ANNOTATED, created_at=_AT, event_id=note_id,
-                              metadata={'content': note['content'], 'citations': [citation],
-                                        'revision': note['revision'], 'client': 'Claude Code', 'model': None,
-                                        'session': None}))
+    events.append(MemoryEvent(record.id, MemoryEventType.REAFFIRMED, created_at=_AT,
+                              metadata={'client': 'Claude Code', 'model': None, 'session': None}))
     store = CurrentInspectionStore(
         record, events=events,
         label_reader=lambda digests, *, contract: {input_digest(record.content): label('decision', posteriors=stamp(decision=1)['facet_posteriors'])},
@@ -126,8 +119,8 @@ def test_memory_default_is_closed_and_preserves_action_pointers():
     assert result['corrected'] is True and result['correction']['events'][0]['replaces'] == [mem_ref('prior')]
     note = result['notes'][0]
     # Named as annotate_memory takes them, so an edit copies them as shown.
-    assert note['annotation_event_id'] == evt_ref('note')
-    assert note['annotation_revision'] == annotation_revision(evt_ref('note'))
+    stored = packet['inspection']['annotations']['active'][0]
+    assert (note['note_id'], note['note_revision']) == (NOTE_ID, stored['revision'])
     assert note['written_by'] == {'client': 'Claude Code'} and note['content'] == 'Exact note.'
     assert 'created_by' not in note
     assert 'target_binding' not in result['citations'][0] and 'source_quote' not in result['citations'][0]
@@ -182,7 +175,7 @@ def test_inspect_shows_the_times_daecore_wrote_in_the_request_calendar():
                                   datetime(2000, 1, 1, tzinfo=UTC), datetime(2100, 1, 1, tzinfo=UTC)))
     shifted = inspection_view(packet, include=frozenset(), extras=InspectionExtras(), calendar=shifting)
     assert (shifted['created_at'], shifted['updated_at']) == (evening, '2026-01-01T20:00:00-04:00')
-    assert view['notes'][0]['at'] == view['citations'][0]['at'] == view['notes'][0]['citations'][0]['at'] == evening
+    assert view['notes'][0]['at'] == view['citations'][0]['at'] == evening
     assert [row['created_at'] for row in view['events']['rows']] == [evening]
     assert view['lineage']['events'][0]['at'] == view['correction']['events'][0]['at'] == evening
     # Stored metadata shows its times locally, the date its parser read from the source included; a
@@ -218,22 +211,20 @@ def test_inspect_shows_the_citation_times_retained_events_keep_in_the_request_ca
         source_record=make_record('The memory.'), target=CitationTarget(support.id, support.content, {
             'incarnation_id': support.incarnation_id, 'content_revision': support.correction_revision_identity,
         }), source_quote=None, target_quote='Earlier', now=datetime(2025, 12, 31, 17, tzinfo=UTC))
-    # A citation since removed, a withdrawn note's and a correction reason's keep their whole entries.
+    # A citation since removed and a correction reason's keep their whole entries.
     packet['inspection']['events']['rows'] += [
         {'event_id': evt_ref('cited'), 'event_type': 'citations_changed', 'created_at': current['at'],
          'metadata': {'added': [current, removed]}},
-        {'event_id': evt_ref('withdrawn'), 'event_type': 'annotated', 'created_at': current['at'],
-         'metadata': {'content': 'A withdrawn note.', 'citations': [removed], 'revision': 'd' * 32}},
         {'event_id': evt_ref('corrected'), 'event_type': 'superseded', 'created_at': current['at'],
          'metadata': {'reason_citations': [removed]}},
     ]
     view = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras(),
                            calendar=LocalCalendar(tzinfo_zone(timezone(timedelta(hours=-5)))))
-    cited, noted, corrected = view['events']['rows'][1:]
+    cited, corrected = view['events']['rows'][1:]
     # The current citation is named by its id, as the memory shows it in full.
     noon = '2025-12-31T12:00:00-05:00'
     assert cited['metadata']['added'] == [{'edge_id': current['edge_id']}, {**removed, 'at': noon}]
-    assert noted['metadata']['citations'][0]['at'] == corrected['metadata']['reason_citations'][0]['at'] == noon
+    assert corrected['metadata']['reason_citations'][0]['at'] == noon
 
 
 @pytest.mark.parametrize('kind', ['superseded', 'canceled_correction'])
@@ -406,38 +397,27 @@ def test_passage_keeps_full_framing_roots_dates_and_zero_ordinal():
     assert 'workspace_root' not in result and 'corpus_date_basis' not in result
 
 
-def test_event_projection_preserves_unknown_payloads_and_older_only_wording():
+def test_event_projection_preserves_unknown_payloads_and_names_held_citations():
     packet = memory_packet()
-    note = packet['inspection']['annotations']['active'][0]
-    current = {'event_type': 'annotated', 'event_id': note['event_id'], 'record_id': packet['inspection']['record']['id'],
-               'schema_version': 1, 'metadata': {key: note[key] for key in ('revision', 'content', 'citations')}}
-    old = copy.deepcopy(current)
-    old['metadata'].update(content='Older wording retained only in history.', revision='d' * 32)
     unknown = {'event_type': 'future_event', 'schema_version': 900, 'metadata':
                {'id': mem_ref('opaque'), 'content': 'Uninterpreted', 'null': None, 'empty': [], 'false': False}}
     citation = packet['inspection']['record']['citations'][0]
     citation_event = {'event_type': 'citations_changed', 'schema_version': 1,
                       'metadata': {'added': [citation, {**citation, 'target_quote': 'Earlier support'}], 'removed': []}}
-    packet['inspection']['events'] = {'total': 4, 'returned': 4, 'continuation': None,
-                                     'rows': [current, old, unknown, citation_event]}
+    packet['inspection']['events'] = {'total': 2, 'returned': 2, 'continuation': None,
+                                     'rows': [unknown, citation_event]}
     before = copy.deepcopy(packet)
     result = inspection_view(packet, include=frozenset({'events'}), extras=InspectionExtras())
     rows = result['events']['rows']
-    assert 'content' not in rows[0]['metadata']
-    assert rows[0]['metadata']['annotation_event_id'] == note['event_id']
-    assert rows[1]['metadata']['content'] == 'Older wording retained only in history.'
-    assert rows[3]['metadata']['added'][0] == {'edge_id': citation['edge_id']}
-    assert rows[3]['metadata']['added'][1]['target_quote'] == 'Earlier support'
-    assert shortened_references(result)['events']['rows'][2] == unknown
+    assert rows[1]['metadata']['added'][0] == {'edge_id': citation['edge_id']}
+    assert rows[1]['metadata']['added'][1]['target_quote'] == 'Earlier support'
+    assert shortened_references(result)['events']['rows'][0] == unknown
     assert packet == before
 
 
-def test_archived_notes_and_opaque_provenance_remain_reachable():
+def test_opaque_provenance_remains_reachable():
     packet = memory_packet()
-    archived = {**packet['inspection']['annotations']['active'][0], 'content': 'Archived note'}
-    packet['inspection']['annotations']['stale'] = [archived]
     result = inspection_view(packet, include=frozenset({'lineage', 'provenance', 'hashes'}), extras=InspectionExtras())
-    assert result['lineage']['archived_notes'] == [archived]
     assert result['provenance']['metadata']['custom'] == {'null': None, 'empty': []}
     assert result['hashes']['citations'][0]['target_binding'] == packet['inspection']['record']['citations'][0]['target_binding']
 

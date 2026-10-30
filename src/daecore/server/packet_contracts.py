@@ -513,16 +513,16 @@ class CorrectionPacket(MutationPacket):
 
 
 class NoteHandle(TypedDict):
-    annotation_event_id: str
-    annotation_revision: str
+    note_id: str
+    note_revision: str
 
 
 class AnnotationPacket(MutationPacket):
     id: NotRequired[str]
-    annotation_event_id: NotRequired[str]
-    annotation_revision: NotRequired[str]
+    note_id: NotRequired[str]
+    note_revision: NotRequired[str]
     active_notes: NotRequired[int]
-    # A full memory's active notes, on the refusal that names them.
+    # A full memory's notes, on the refusal that names them.
     notes: NotRequired[list[NoteHandle]]
 
 
@@ -575,9 +575,9 @@ class InspectionPacket(ToolPacket):
 
 
 class ActivityItem(MemoryReadFacts):
-    """One recent change. A memory change carries its words in ``content`` (a
-    note's activity, the note); a changed document carries its ``title`` and
-    heading ``outline`` instead; a withdrawn note carries no text."""
+    """One recent change. A memory change carries its words in ``content`` and
+    a retirement its ``reason``; a changed document carries its ``title`` and
+    heading ``outline`` instead."""
 
     id: str
     memory_revision: NotRequired[str]

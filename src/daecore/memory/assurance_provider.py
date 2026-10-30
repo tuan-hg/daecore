@@ -56,9 +56,6 @@ def inspect_memory_connection(
     """Fully validate lifecycle links on an already read-only connection."""
     from daecore.memory.canonical.record_holds import decode_record, payload_sha256
     from daecore.memory.records.contracts import (
-        ANNOTATIONS_CAP,
-        ANNOTATIONS_KEY,
-        ANNOTATIONS_STALE_KEY,
         SAC_CORRECTION_PROVENANCE_KEY,
         MemoryEventType,
         forgotten_count,
@@ -165,26 +162,17 @@ def inspect_memory_connection(
 
     correction_faults = 0
     corrections: dict[str, list[Any]] = {}
-    note_events: dict[str, list[Any]] = {}
     citation_events: dict[str, list[Any]] = {}
     for _rowid, event in parsed_events:
         metadata = event.metadata or {}
         correction_id = metadata.get("correction_id")
         if event.event_type is MemoryEventType.SUPERSEDED and isinstance(correction_id, str):
             corrections.setdefault(correction_id, []).append(event)
-        elif event.event_type in (
-            MemoryEventType.ANNOTATED,
-            MemoryEventType.ANNOTATION_EDITED,
-            MemoryEventType.ANNOTATION_WITHDRAWN,
-            MemoryEventType.ARRIVED,
-        ):
-            note_events.setdefault(event.record_id, []).append(event)
         elif event.event_type is MemoryEventType.CITATIONS_CHANGED:
             citation_events.setdefault(event.record_id, []).append(event)
     from daecore.memory.correction_state import correction_state_conflicts
 
     correction_faults += len(correction_state_conflicts(records, [event for _rowid, event in parsed_events]))
-    from daecore.memory.records.annotations import annotations_at, annotations_match, note_versions
     from daecore.memory.records.citations import (
         citations_match,
         citations_revision_for,
@@ -216,37 +204,9 @@ def inspect_memory_connection(
             named = provenance.get("target_id") or provenance.get("target_ids")
             if named or not forgotten_count(provenance):
                 correction_faults += 1
-        # decode_record already enforced the closed note shape. Every active
-        # note must be exactly what the record's own note events replay to,
-        # and a replayed note may be absent only because a body change
-        # archived it. The archive is a capped FIFO: once it holds
-        # ANNOTATIONS_CAP notes, older archived notes are gone from the
-        # record while their creation events still replay, so an absence
-        # is a fault only while the archive has room. A note deleted from a
-        # record whose archive is full is the one case this cannot tell.
-        active_notes = metadata.get(ANNOTATIONS_KEY) or []
-        active_ids = {annotation["event_id"] for annotation in active_notes}
-        stale_notes = metadata.get(ANNOTATIONS_STALE_KEY) or []
-        archived = {annotation["event_id"] for annotation in stale_notes}
-        replayed_notes, notes_consistent = annotations_at(note_events.get(record.id, []))
-        expected_active = [note for note in replayed_notes if note["event_id"] not in archived]
-        present = [note for note in expected_active if note["event_id"] in active_ids]
-        absent = len(expected_active) - len(present)
-        if (
-            not notes_consistent
-            or not annotations_match(active_notes, present)
-            or (absent and len(stale_notes) < ANNOTATIONS_CAP)
-        ):
-            correction_faults += 1
-        # An archived note is one exact version of its chain: the version its
-        # own events wrote under that revision, or the archive was altered.
-        versions = note_versions(note_events.get(record.id, []))
-        if any(
-            (annotation["event_id"], annotation["revision"]) not in versions
-            or not annotations_match([annotation], [versions[(annotation["event_id"], annotation["revision"])]])
-            for annotation in stale_notes
-        ):
-            correction_faults += 1
+        # Notes are current state with no history to replay: decode_record
+        # already enforced their bound and closed shape, and each note's
+        # revision derives from its own text, writer and time.
 
     # occurrence; an occurrence must resolve to a retained response write; and any
     # link that GRANTED lifecycle credit must still name a retained record.

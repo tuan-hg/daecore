@@ -489,10 +489,11 @@ def recent_context(
     unchanged rebuilds and recall activity are not changes, and deleted, held
     or disabled material is left out. Each item has a short `id`,
     `activity_at` and an `activity_kind` such as `source_changed`, `created`,
-    `imported`, `annotated`, `corrected`, `merged` or `retired`. A memory
-    change carries a bounded `content` excerpt (`shortened` when cut), a note
-    change the note itself, and a withdrawn note no text. A retirement carries
-    its time and `reason` without the retired claim. A changed document carries
+    `imported`, `corrected`, `merged` or `retired`. A memory change carries a
+    bounded `content` excerpt (`shortened` when cut), and a retirement its
+    time and `reason` without the retired claim. Notes are not listed: `browse`
+    with `contributed_by` {"action": "annotated", "from": day} finds memories
+    noted since then. A changed document carries
     its `title` and heading `outline` instead; git shows the exact change.
     Memory items keep their correction, support and origin cues.
 

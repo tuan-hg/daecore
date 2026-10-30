@@ -29,6 +29,7 @@ def counts(connection, *, consent, now) -> dict:
     """
     from daecore.memory.canonical.errors import MemoryStoreIntegrityError
     from daecore.memory.canonical.query_projection import padded_time_sql
+    from daecore.memory.filtering import note_field, note_rows
 
     rows = connection.execute(
         f"""SELECT r.origin, r.origin_subtype, q.source_consent_key, q.source_id,
@@ -85,18 +86,24 @@ def counts(connection, *, consent, now) -> dict:
     saved['short_term'] = saved['current'] - saved['long_term']
     imported['withheld'] = imported['current'] - imported['usable']
     held = int(connection.execute('SELECT COUNT(*) FROM record_holds').fetchone()[0])
-    # Saved memories, corrections and notes from the last day, from the audit events.
+    # Saved memories and corrections from the last day, from the audit events.
     # Stored times share their first 19 characters' layout, so the raw prefix
     # bound can use the time index; the padded comparison keeps the cutoff exact.
     cutoff = sortable_time((now - timedelta(days=1)).isoformat())
     changes = dict(connection.execute(
         f"""SELECT e.event_type, COUNT(*) FROM events e JOIN records r ON r.id = e.record_id
             WHERE e.created_at >= ? AND {padded_time_sql('e.created_at')} >= ?
-              AND (e.event_type IN ('superseded', 'annotated', 'readopted')
+              AND (e.event_type IN ('superseded', 'readopted')
                    OR (e.event_type = 'created' AND r.origin = 'authored'))
             GROUP BY e.event_type""",
         (cutoff[:19], cutoff),
     ).fetchall())
+    # Notes keep no events: count the current notes last written in that day,
+    # which reads every record's metadata once.
+    changes['annotated'] = int(connection.execute(
+        f"SELECT COUNT(*) FROM records r CROSS JOIN {note_rows('r.payload')} "
+        f"WHERE {padded_time_sql(note_field('at'))} >= ?", (cutoff,),
+    ).fetchone()[0])
     return {
         'usable': saved['current'] + imported['usable'],
         'saved': saved,

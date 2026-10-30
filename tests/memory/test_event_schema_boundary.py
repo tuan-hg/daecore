@@ -53,14 +53,14 @@ def test_correction_reason_citations_use_the_durable_citation_validator(citation
 
 
 @pytest.mark.parametrize('change', [
-    {'current': None}, {'current': False}, {'active_annotation_ids': [mem_ref('not-a-note')]},
-    {'active_annotation_ids': ['evt_' + 'a' * 64] * 2}, {'tier_mode': None},
+    {'current': None}, {'current': False}, {'tier_mode': None}, {'notes': []},
 ])
 def test_arrival_requires_an_unambiguous_received_snapshot(change) -> None:
+    received = {'lifecycle_credit': True, 'current': True, 'tier_mode': 'auto'}
+    MemoryEvent(record_id=mem_ref('received'), event_type=MemoryEventType.ARRIVED, metadata=received)
     with pytest.raises(ValueError):
         MemoryEvent(record_id=mem_ref('received'), event_type=MemoryEventType.ARRIVED,
-                    metadata={'lifecycle_credit': True, 'current': True, 'tier_mode': 'auto',
-                              'active_annotation_ids': [], **change})
+                    metadata={**received, **change})
 
 
 @pytest.mark.parametrize('value', [None, '', False])

@@ -122,18 +122,18 @@ def citations_packet(*, memory_id: str | None = None, memory_revision: str | Non
     return packet
 
 
-def annotation_packet(*, memory_id: str | None = None, annotation_event_id: str | None = None,
-                      annotation_revision: str | None = None, active_notes: int | None = None,
+def annotation_packet(*, memory_id: str | None = None, note_id: str | None = None,
+                      note_revision: str | None = None, active_notes: int | None = None,
                       memory_revision: str | None = None, notes=(), **status) -> AnnotationPacket:
     packet = envelope('annotate_memory', **status)
     if memory_id is not None and packet['ok']:
         packet['id'] = memory_id
     if memory_revision is not None:
         packet['memory_revision'] = memory_revision
-    if annotation_event_id is not None:
-        packet['annotation_event_id'] = annotation_event_id
-    if annotation_revision is not None:
-        packet['annotation_revision'] = annotation_revision
+    if note_id is not None:
+        packet['note_id'] = note_id
+    if note_revision is not None:
+        packet['note_revision'] = note_revision
     if active_notes is not None:
         packet['active_notes'] = active_notes
     if notes:

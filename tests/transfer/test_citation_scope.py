@@ -22,7 +22,6 @@ def test_split_source_citations_keep_their_scope_across_a_real_transfer(tmp_path
         CitationInput(partial.id, target_quote='Paragraph 0:'),
         CitationInput(complete.id),
     ))
-    homes.annotate_source_record(citing, 'The whole policy applies.', cites=[partial.id])
     retired = homes.remember_on_source('The old policy was incomplete.')
     homes.supersede_on_source(retired, 'Use the complete policy.', reason_citations=(CitationInput(partial.id),))
     source = homes.read_store(homes.source, SOURCE_USER)
@@ -43,7 +42,6 @@ def test_split_source_citations_keep_their_scope_across_a_real_transfer(tmp_path
                for entry in record.citations)
     assert any(entry['target_id'] == memory_id(complete.content) and entry['target_quote'] is None
                for entry in record.citations)
-    assert record.metadata['annotations'][0]['citations'] == original.metadata['annotations'][0]['citations']
     reason = next(event for event in destination['event_list']
                   if event.record_id == retired and event.event_type.value == 'superseded').metadata['reason_citations']
     assert reason == original_reason

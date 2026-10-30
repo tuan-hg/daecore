@@ -36,16 +36,22 @@ LIFECYCLES = ('active', 'dormant')
 
 TIERS = ('short', 'long')
 
-ACTIONS: dict[str, tuple[str, ...]] = {
+# Contributions a retained event records, by the public action naming them.
+EVENT_ACTIONS: dict[str, tuple[str, ...]] = {
     'created': ('created',),
     'reaffirmed': ('reaffirmed',),
     'readopted': ('readopted',),
     'reinforced': ('reinforced',),
-    'annotated': ('annotated', 'annotation_edited', 'annotation_withdrawn'),
     'superseded': ('superseded',),
     'reverted': ('correction_reverted',),
     'cited': ('citations_changed',),
 }
+# A note keeps no history, so this action matches a memory's current notes by
+# their last writer and write time; a withdrawn note no longer counts.
+NOTE_ACTION = 'annotated'
+
+CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', NOTE_ACTION, 'superseded', 'reverted',
+                        'cited')
 
 _FILTER_KEYS = frozenset({
     'id_prefix', 'state', 'created_by', 'contributed_by', 'source_provider',
@@ -60,8 +66,29 @@ _ATTRIBUTION_KEYS = frozenset({'client', 'model'})
 _CONTRIBUTION_KEYS = _ATTRIBUTION_KEYS | {'action', 'from', 'to'}
 
 EVENT_TYPE_ACTION = {
-    event_type: action for action, event_types in ACTIONS.items() for event_type in event_types
+    event_type: action for action, event_types in EVENT_ACTIONS.items() for event_type in event_types
 }
+
+# The attribution fields of a contribution event ``e`` and of a note ``n``.
+_EVENT_FIELD = "json_extract(e.payload, '$.metadata.{key}')"
+_NOTE_FIELD = "CASE WHEN n.type = 'object' THEN json_extract(n.value, '$.{key}') END"
+
+
+def note_rows(payload: str) -> str:
+    """Each current note of the record whose payload is ``payload``, as ``n``.
+
+    A payload that is not JSON has no notes, and a note that is not an object
+    has no fields, so a damaged held row cannot fail a read that scans every
+    record.
+    """
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY
+
+    return f"json_each(CASE WHEN json_valid({payload}) THEN {payload} END, '$.metadata.{ANNOTATIONS_KEY}') n"
+
+
+def note_field(key: str) -> str:
+    """One stored field of the note ``n``: client, model or at."""
+    return _NOTE_FIELD.format(key=key)
 
 
 @dataclass(frozen=True)
@@ -189,8 +216,8 @@ def _attribution(raw: Any, name: str, allowed: frozenset[str],
             out[key] = None if raw[key] is None else _text(raw[key], f'{name}.{key}')
     if 'action' in raw:
         action = raw['action']
-        if not isinstance(action, str) or action not in ACTIONS:
-            raise FilterError('invalid_filter', f'{name}.action must be one of ' + ', '.join(ACTIONS))
+        if not isinstance(action, str) or action not in CONTRIBUTION_ACTIONS:
+            raise FilterError('invalid_filter', f'{name}.action must be one of ' + ', '.join(CONTRIBUTION_ACTIONS))
         out['action'] = action
     days = _days(raw, ('from', 'to'), lambda key: f'{name}.{key}')
     selection = calendar.select(days.get('from'), days.get('to')) if days else None
@@ -460,13 +487,14 @@ def resolve_origin_workspace(registry, token: str, *, retained_origin) -> tuple[
     return entry.workspace_id, display_label(entry, registry)
 
 
-def _attribution_sql(alias: str, predicate: dict[str, Any]) -> tuple[list[str], list[Any]]:
+def _attribution_sql(field: str, predicate: dict[str, Any]) -> tuple[list[str], list[Any]]:
+    """Match ``predicate``'s client and model against ``field``, formatted with each key."""
     clauses: list[str] = []
     params: list[Any] = []
     for key in ('client', 'model'):
         if key not in predicate:
             continue
-        expression = f"json_extract({alias}.payload, '$.metadata.{key}')"
+        expression = field.format(key=key)
         if predicate[key] is None:
             clauses.append(f'{expression} IS NULL')
         elif key == 'model':
@@ -584,25 +612,45 @@ def memory_filter_sql(filters: Filters, *, now_text: str, database: str = 'main'
         clauses.append(long_now if filters.tier == 'long' else 'NOT ' + long_now)
         params.append(now_text)
     if filters.created_by is not None:
-        inner, inner_params = _attribution_sql('e', filters.created_by)
+        inner, inner_params = _attribution_sql(_EVENT_FIELD, filters.created_by)
         clauses.append(
             f"EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id AND e.event_type = 'created'"
             + ''.join(' AND ' + clause for clause in inner) + ')'
         )
         params.extend(inner_params)
     if filters.contributed_by is not None:
-        predicate = filters.contributed_by
-        inner, inner_params = _attribution_sql('e', predicate)
-        event_types = ACTIONS[predicate['action']] if 'action' in predicate else tuple(EVENT_TYPE_ACTION)
+        clause, clause_params = _contribution_sql(filters, database=database)
+        clauses.append(clause)
+        params.extend(clause_params)
+    return ' AND '.join(clauses), params
+
+
+def _contribution_sql(filters: Filters, *, database: str) -> tuple[str, list[Any]]:
+    """True when ``rec`` has one contribution meeting every ``contributed_by`` field:
+    a retained event or, for ``annotated``, a current note."""
+    predicate = filters.contributed_by
+    action = predicate.get('action')
+    sources: list[str] = []
+    params: list[Any] = []
+    if action != NOTE_ACTION:
+        inner, inner_params = _attribution_sql(_EVENT_FIELD, predicate)
+        event_types = EVENT_ACTIONS[action] if action else tuple(EVENT_TYPE_ACTION)
         inner.append('e.event_type IN (' + ','.join('?' for _ in event_types) + ')')
         inner_params.extend(event_types)
         if filters.contributed is not None:
             clause, clause_params = filters.contributed.sql(padded_time_sql('e.created_at'))
             inner.append(clause)
             inner_params.extend(clause_params)
-        clauses.append(
-            f'EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id'
-            + ''.join(' AND ' + clause for clause in inner) + ')'
-        )
+        sources.append(f'EXISTS (SELECT 1 FROM {database}.events e WHERE e.record_id = rec.id'
+                       + ''.join(' AND ' + clause for clause in inner) + ')')
         params.extend(inner_params)
-    return ' AND '.join(clauses), params
+    if action in (None, NOTE_ACTION):
+        inner, inner_params = _attribution_sql(_NOTE_FIELD, predicate)
+        if filters.contributed is not None:
+            clause, clause_params = filters.contributed.sql(padded_time_sql(note_field('at')))
+            inner.append(clause)
+            inner_params.extend(clause_params)
+        sources.append(f"EXISTS (SELECT 1 FROM {note_rows('rec.payload')}"
+                       + (' WHERE ' + ' AND '.join(inner) if inner else '') + ')')
+        params.extend(inner_params)
+    return '(' + ' OR '.join(sources) + ')', params

@@ -178,7 +178,7 @@ def test_attached_notes_keep_their_text_in_every_focus(focus):
     notes = ['Applies only after startup.\nKeep the previous setting during recovery.',
              'Checked the "fast" path; its limit is unchanged.']
     item.update(chunk_id=None, memory_id=mem_ref('annotated'),
-                annotations_summary=[{'content': note, 'event_id': f'evt_{index:064d}',
+                annotations_summary=[{'content': note, 'note_id': f'note_{index:016d}',
                                       'at': f'2026-09-0{index + 1}T00:00:00Z'} for index, note in enumerate(notes)])
     packet = packaged(compose([item], focus))
     shown = {'total': 2, 'items': [{'content': notes[1], 'at': '2026-09-02T00:00:00Z'},

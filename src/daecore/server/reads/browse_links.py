@@ -33,12 +33,8 @@ _CITES_MEMORY = "json_type(c.value, '$.target_binding.incarnation_id') IS NOT NU
 
 
 def _any_citation(payload: str, condition: str) -> str:
-    """SQL true when a body or active-note citation in ``payload``, as ``c``, meets ``condition``."""
-    return (
-        f"(EXISTS (SELECT 1 FROM json_each({payload}, '$.citations') c WHERE {condition}) OR "
-        f"EXISTS (SELECT 1 FROM json_each({payload}, '$.metadata.annotations') n, "
-        f"json_each(n.value, '$.citations') c WHERE {condition}))"
-    )
+    """SQL true when a body citation in ``payload``, as ``c``, meets ``condition``."""
+    return f"EXISTS (SELECT 1 FROM json_each({payload}, '$.citations') c WHERE {condition})"
 
 
 def _cached_status_sql(links: Mapping[str, Any], scopes: Collection[str], roots: Mapping[str, str]) -> tuple[str, list[Any]]:
@@ -115,15 +111,15 @@ def links_sql(links: Mapping[str, Any], *, consent: dict, scopes: Collection[str
         else:
             parts.append(_any_citation('rec.payload', '1'))
     if kind in ('cites', 'any') and into:
-        # A current citer the reader may see whose body or active notes cite
-        # the record; the reference index narrows, the citer's payload decides.
+        # A current citer the reader may see whose body cites the record;
+        # the reference index narrows, the citer's payload decides.
         eligible, eligible_params = canonical_selection_sql(consent, current=True, alias='w', database='canonical_memory')
         names = "json_extract(c.value, '$.target_id') = rec.id"
         parts.append(
             'EXISTS (SELECT 1 FROM canonical_memory.durable_reference_index x '
             'JOIN canonical_memory.record_queries w ON w.id = x.owner_id '
             "JOIN canonical_memory.records cr ON cr.id = x.owner_id WHERE x.target_id = rec.id AND x.owner_kind = 'record' "
-            f"AND x.owner IN ('body', 'note') AND {eligible} AND {_any_citation('cr.payload', names)})"
+            f"AND x.owner = 'body' AND {eligible} AND {_any_citation('cr.payload', names)})"
         )
         params.extend(eligible_params)
     if kind in ('links_to', 'any') and out:
@@ -187,12 +183,9 @@ def _chunks(values: Sequence[Any]):
 
 
 _CITATIONS_SQL = (
-    "SELECT 'body', json_extract(c.value, '$.edge_id'), json_extract(c.value, '$.target_id'), "
+    "SELECT json_extract(c.value, '$.edge_id'), json_extract(c.value, '$.target_id'), "
     f"{_CITES_MEMORY}, c.value FROM records rec, json_each(rec.payload, '$.citations') c "
-    'WHERE rec.id IN (SELECT value FROM json_each(?)) '
-    "UNION ALL SELECT 'note', json_extract(c.value, '$.edge_id'), json_extract(c.value, '$.target_id'), "
-    f"{_CITES_MEMORY}, c.value FROM records rec, json_each(rec.payload, '$.metadata.annotations') n, "
-    "json_each(n.value, '$.citations') c WHERE rec.id IN (SELECT value FROM json_each(?))"
+    'WHERE rec.id IN (SELECT value FROM json_each(?))'
 )
 
 
@@ -200,23 +193,20 @@ def citation_counts(
     store_conn, index_conn, memory_ids: Sequence[str], *, scopes: Collection[str], consent: dict, deadline: float,
     roots: Mapping[str, str], clock=time.monotonic,
 ) -> dict[str, Any]:
-    """The citations the bodies and active notes of ``memory_ids`` make, by
-    status as this reader sees it, with how many probably moved and how many
-    each owner makes. ``pending`` counts document citations the index has not
-    judged yet. Raises :class:`LinkCountDeadline` past ``deadline``."""
+    """The citations ``memory_ids`` make, by status as this reader sees it,
+    with how many probably moved. ``pending`` counts document citations the
+    index has not judged yet. Raises :class:`LinkCountDeadline` past
+    ``deadline``."""
     from daecore.memory.policy import canonical_selection_sql
     from daecore.storage.index.citation_reading import IndexCitationView
 
     statuses = dict.fromkeys((*CITATION_STATUSES, 'pending'), 0)
-    owners = {'body': 0, 'note': 0}
     documents: dict[str, dict] = {}
     memories: list[str] = []
     for chunk in _chunks(list(memory_ids)):
         if clock() >= deadline:
             raise LinkCountDeadline
-        encoded = json.dumps(chunk)
-        for owner, edge_id, target_id, cites_memory, entry in store_conn.execute(_CITATIONS_SQL, (encoded, encoded)):
-            owners[str(owner)] += 1
+        for edge_id, target_id, cites_memory, entry in store_conn.execute(_CITATIONS_SQL, (json.dumps(chunk),)):
             if cites_memory:
                 memories.append(str(target_id))
             else:
@@ -249,7 +239,7 @@ def citation_counts(
         for target_id in chunk:
             state = found.get(target_id)
             statuses['unresolved' if state is None else 'current' if state else 'stale'] += 1
-    return {**statuses, 'moved': moved, 'by_owner': owners}
+    return {**statuses, 'moved': moved}
 
 
 def written_link_counts(

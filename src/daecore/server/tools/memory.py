@@ -291,9 +291,8 @@ def update_citations(
 
     Use when a memory's claim still holds but the evidence behind it changed,
     including after a `support` flag from recall, browse, inspect or health.
-    Not for wrong text (`correct_memory`), a note's citations
-    (`annotate_memory` edits a note with its citations), or imported and
-    document evidence, which changes at its source. It edits links only; the
+    Not for wrong text (`correct_memory`), or imported and document
+    evidence, which changes at its source. It edits links only; the
     body, creator, classification, lifecycle and notes stay as they were.
 
     Effective use: read the memory's claim, unless already reviewed, and the

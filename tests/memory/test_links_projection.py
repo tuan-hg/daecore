@@ -178,7 +178,7 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
     refresh = drainer.project_links
 
     def edit_after_read(old_record):
-        edit_annotation(store, record.id, annotation_event_id=note['event_id'], annotation_revision=note['revision'],
+        edit_annotation(store, record.id, note_id=note['note_id'], note_revision=note['revision'],
                         content='See [[New guide]].',
             expected_revisions=reviewed_revisions(store, record.id),
         )
@@ -190,7 +190,7 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
     assert queued.op == 'links'
     current = store.get(record.id)
     with closing(connections.open_db_readonly(index)) as conn:
-        assert current_memory_links(conn, current)[note['event_id']] is None
+        assert current_memory_links(conn, current)[note['note_id']] is None
 
     drainer.project_links = refresh
     assert drainer.drain_once() == 1
@@ -198,9 +198,9 @@ def test_a_note_edit_during_refresh_is_pending_until_its_own_refresh(world):
     with closing(connections.open_db_readonly(index)) as conn:
         links = current_memory_links(conn, current)
         assert [link.target for link in links['body']] == ['ops/runbook.md']
-        assert [link.target for link in links[note['event_id']]] == ['New guide']
+        assert [link.target for link in links[note['note_id']]] == ['New guide']
     (edited,) = current.metadata['annotations']
-    withdraw_annotation(store, record.id, annotation_event_id=edited['event_id'], annotation_revision=edited['revision'],
+    withdraw_annotation(store, record.id, note_id=edited['note_id'], note_revision=edited['revision'],
         expected_revisions=reviewed_revisions(store, record.id),
     )
     assert drainer.drain_once() == 1
@@ -243,22 +243,21 @@ def test_a_failed_canonical_write_rolls_back_its_link_revision(world, monkeypatc
     store, _index, _drainer, _calls = world
     record = store.remember('A failed note must change neither the body nor its links.').record
     before = store.backend.links_revision(())
-    # Fail at event publication after the real record/counter writes. The
-    # transaction must roll them both back; none of those writes is mocked.
+    # Fail when the note's link work is queued, after the real record and
+    # counter writes. The transaction must roll them all back; none of those
+    # writes is mocked.
     from tests._helpers.sql_faults import fail_after_write
 
     fault = fail_after_write(monkeypatch, store.backend,
-        matches=lambda sql, _args: sql.startswith('INSERT INTO events '),
-        error=RuntimeError('event publication failed'))
-    with pytest.raises(RuntimeError, match='event publication failed'):
-        annotate_record(store, record.id, content='This note cannot commit.',
-                        citations=(CitationInput(GUIDE_ID),), corpus_resolver=_resolve,
+        matches=lambda sql, _args: sql.startswith('INSERT INTO projection_outbox'),
+        error=RuntimeError('link publication failed'))
+    with pytest.raises(RuntimeError, match='link publication failed'):
+        annotate_record(store, record.id, content='This note cannot commit: see [[Guide]].',
             expected_revisions=reviewed_revisions(store, record.id),
         )
     assert fault.matches == 1
     assert store.backend.links_revision(()) == before
     assert not (store.get(record.id).metadata or {}).get('annotations')
-    assert store.backend._connection().execute('SELECT COUNT(*) FROM canonical_citations').fetchone()[0] == 0
 
 
 @pytest.mark.parametrize('imported,admitted', [(False, True), (True, True), (True, False)],

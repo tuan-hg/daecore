@@ -11,6 +11,7 @@ from daecore.memory.correction import (
     withdraw_annotation,
 )
 from daecore.memory.records.citations import CitationInput, citations_revision_for
+from daecore.memory.records.schema import format_time
 from daecore.memory.store import MemoryStore
 from tests._helpers.memory_revisions import reviewed_revisions
 from tests._helpers.memory_store import store_config
@@ -32,20 +33,27 @@ def test_independent_backdated_write_is_allowed_but_annotating_future_state_is_n
     assert (store.get(latest.id).to_dict(), len(store.list_events())) == before
 
 
-def test_a_withdrawn_note_still_fences_a_later_local_change(store):
-    parent = store.remember('A parent with a withdrawn note.', now=EARLY).record
+def test_a_current_note_fences_a_later_local_change_and_a_withdrawn_one_keeps_no_time(store):
+    parent = store.remember('A parent with a note.', now=EARLY).record
+    target = store.remember('Evidence.', now=EARLY).record
     note = annotate_record(store, parent.id, content='A note.', now=LATE, expected_revisions=reviewed_revisions(store, parent.id))
-    withdrew_at = LATE + timedelta(microseconds=1)
-    withdraw_annotation(store, parent.id, annotation_event_id=note['annotation_event_id'],
-                        annotation_revision=note['annotation_revision'], now=withdrew_at,
-        expected_revisions=reviewed_revisions(store, parent.id),
-    )
+    regressed = EARLY + timedelta(microseconds=500_000)
     before = store.get(parent.id).to_dict(), len(store.list_events())
     with pytest.raises(ValueError, match='clock'):
-        annotate_record(store, parent.id, content='A new note from a regressed clock.', now=LATE,
+        annotate_record(store, parent.id, content='A new note from a regressed clock.', now=regressed,
             expected_revisions=reviewed_revisions(store, parent.id),
         )
+    with pytest.raises(ValueError, match='clock'):
+        store.update_citations(parent.id, citations_revision=citations_revision_for(parent),
+                               add=(CitationInput(target.id),), now=regressed,
+                               memory_revision=store.observe(parent.id).memory_revision)
     assert (store.get(parent.id).to_dict(), len(store.list_events())) == before
+    withdraw_annotation(store, parent.id, note_id=note['note_id'], note_revision=note['note_revision'],
+                        now=LATE + timedelta(microseconds=1), expected_revisions=reviewed_revisions(store, parent.id))
+    # A withdrawal leaves nothing behind, its time included.
+    later = annotate_record(store, parent.id, content='Written after the withdrawal.', now=regressed,
+                            expected_revisions=reviewed_revisions(store, parent.id))
+    assert later['outcome'] == 'annotated'
 
 
 def test_removing_the_last_citation_does_not_erase_its_time_fence(store):
@@ -142,7 +150,12 @@ def test_live_clock_is_sampled_after_waiting_for_the_writer_lock(store, monkeypa
                                add=(CitationInput(target.id),),
             memory_revision=store.observe(parent.id).memory_revision,
         )
-    assert max(event.created_at for event in store.subject_events_for_record(parent.id)) == clock[0]
+    if operation == 'annotate':
+        # A note records no event; it carries the time it was written.
+        (note,) = store.get(parent.id).metadata['annotations']
+        assert note['at'] == format_time(clock[0])
+    else:
+        assert max(event.created_at for event in store.subject_events_for_record(parent.id)) == clock[0]
 
 
 def test_pending_replacement_checks_its_target_before_saving_anything(store):
