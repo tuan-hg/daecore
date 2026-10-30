@@ -56,6 +56,20 @@ def test_missing_or_unreadable_configured_authority_refuses_identity_capture():
         capture_installation_identity(config)
 
 
+def test_an_index_without_a_generation_pointer_refuses_identity_capture(tmp_path, monkeypatch):
+    from daecore.daemon import identity
+
+    # Every build publishes a generation; a bare base file is not one of them.
+    (tmp_path / "index.db").write_bytes(b"bare base file")
+    config = SimpleNamespace(
+        config_path=None, index_path=tmp_path / "index.db", memory_root=tmp_path / "home" / "memory",
+        registry_signature="d" * 16,
+    )
+    monkeypatch.setattr(identity, "runtime_fingerprint", lambda: "a" * 32)
+    with pytest.raises(identity_module.MaintenanceIdentityError, match="no generation pointer"):
+        capture_installation_identity(config)
+
+
 def test_encrypted_store_snapshot_is_read_only_and_complete(tmp_path: Path) -> None:
     store = MemoryStore(store_config(tmp_path))
     try:

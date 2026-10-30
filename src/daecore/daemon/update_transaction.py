@@ -410,16 +410,8 @@ def _converge_data(config, fence) -> dict:
     from daecore.retrieval.embedders import make_embedder
     from daecore.retrieval.rebuild import rebuild_in_maintenance
     from daecore.storage.index.generations import index_exists
-    from daecore.storage.index.pointer import read_pointer
 
     update_id = fence.manifest.operation_journal_id
-    # A readable pre-generation index can carry current model stamps but still
-    # needs governed publication. Malformed activated pointers raise; they are
-    # never interpreted as an unactivated base file.
-    if index_exists(config.index_path) and read_pointer(config.index_path) is None:
-        _progress_stage("Rebuilding the search index")
-        with measure_update_step('index_rebuild', update_id=update_id):
-            rebuild_in_maintenance(config, before_publish=fence.before_index_publication)
     seen = set()
     while rules := plan_current(config):
         signature = _sha(stored_fingerprints_for(config))

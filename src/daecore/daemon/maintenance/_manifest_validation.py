@@ -123,11 +123,6 @@ def _validate_index_presence(value: dict[str, Any]) -> None:
             raise MaintenanceManifestIntegrityError(
                 "maintenance manifest absent-index identity is inconsistent"
             )
-    elif generation == 0 and pointer_sha is None:
-        if index_sha is None:
-            raise MaintenanceManifestIntegrityError(
-                "maintenance manifest legacy index identity is incomplete"
-            )
     elif pointer_sha is None or index_sha is None:
         raise MaintenanceManifestIntegrityError(
             "maintenance manifest present-index identity is incomplete"

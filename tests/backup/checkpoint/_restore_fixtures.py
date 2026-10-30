@@ -6,12 +6,27 @@ redirecting DAECORE_HOME for the engine and retention suites too.
 """
 from __future__ import annotations
 
+import json
 import shutil
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
 MASTER_KEY = b"r" * 32
+
+
+def _publish_index_bytes(base, payload: bytes, generation: int) -> Path:
+    """Stand in for a built index: ``payload`` as one generation its pointer names."""
+    from daecore.storage.index.pointer import generation_path, pointer_path
+
+    base = Path(base)
+    target = generation_path(base, generation)
+    target.write_bytes(payload)
+    pointer_path(base).write_text(json.dumps({
+        'schema': 1, 'generation': generation, 'filename': target.name, 'created_at': 1,
+    }), encoding='utf-8')
+    return base
 
 
 @pytest.fixture(autouse=True)

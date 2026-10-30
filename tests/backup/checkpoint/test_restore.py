@@ -9,12 +9,14 @@ from types import SimpleNamespace
 
 import pytest
 
+from daecore.storage.index.pointer import resolve_index_path
 from tests.backup.checkpoint._restore_fixtures import (  # noqa: F401
     MASTER_KEY,
     _canonical_mutation,
     _config,
     _offline_restore_host,
     _project_with,
+    _publish_index_bytes,
     _read_project,
     _restore,
     _seed_governed_state,
@@ -40,11 +42,12 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
         _share_home_identity(source_home, destination_home)
         _seed_project(destination_home, "destination-record", "replace me")
         _seed_governed_state(destination_home)
-    derived_index = destination_home / "index.db"
-    derived_index.write_bytes(b"derived-index-is-not-a-checkpoint-member")
+    derived_index = _publish_index_bytes(
+        destination_home / "index.db", b"derived-index-is-not-a-checkpoint-member", 1,
+    )
 
     def _rebuild(config):
-        Path(config.index_path).write_bytes(b"rebuilt-from-restored-canonical-state")
+        _publish_index_bytes(config.index_path, b"rebuilt-from-restored-canonical-state", 2)
         return 7
 
     _project_with(monkeypatch, tmp_path, _rebuild)
@@ -61,7 +64,7 @@ def test_checkpoint_restore_replaces_canonical_state_and_rebuilds_derived_index(
     records = _read_project(destination_home)
     assert set(records) == {seeded_reference("from checkpoint")}
     assert records[seeded_reference("from checkpoint")].content == "from checkpoint"
-    assert derived_index.read_bytes() == b"rebuilt-from-restored-canonical-state"
+    assert resolve_index_path(derived_index).read_bytes() == b"rebuilt-from-restored-canonical-state"
     assert result.path == checkpoint
     assert result.project_count == 1
     assert result.record_count == 1
@@ -142,11 +145,10 @@ def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
         CanonicalCheckpointEngine(source_home, MASTER_KEY).create_explicit(checkpoint)
         _share_home_identity(source_home, destination_home)
         _seed_project(destination_home, "destination-record", "keep me")
-    derived_index = destination_home / "index.db"
-    derived_index.write_bytes(b"original-derived-index")
+    derived_index = _publish_index_bytes(destination_home / "index.db", b"original-derived-index", 1)
 
-    def _fail_rebuild(_config):
-        derived_index.write_bytes(b"partial-rebuild")
+    def _fail_rebuild(config):
+        _publish_index_bytes(config.index_path, b"partial-rebuild", 2)
         raise RuntimeError("rebuild failed")
 
     _project_with(monkeypatch, tmp_path, _fail_rebuild, workspaces=workspaces)
@@ -160,7 +162,7 @@ def test_checkpoint_restore_rolls_back_canonical_and_index_when_rebuild_fails(
     records = _read_project(destination_home)
     assert set(records) == {seeded_reference("keep me")}
     assert records[seeded_reference("keep me")].content == "keep me"
-    assert derived_index.read_bytes() == b"original-derived-index"
+    assert resolve_index_path(derived_index).read_bytes() == b"original-derived-index"
 
 
 def test_empty_checkpoint_restore_needs_no_registry_or_derived_index(tmp_path) -> None:

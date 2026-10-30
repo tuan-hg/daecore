@@ -231,11 +231,16 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
         raise MaintenanceIdentityError(
             "maintenance identity could not capture the serving generation"
         ) from exc
-    if snapshot.generation is None and not file_probe.path_exists(snapshot.path):
+    if snapshot.generation is None:
+        if file_probe.path_exists(snapshot.path):
+            # Every build publishes a generation, so a bare base file is
+            # an index this version never wrote.
+            raise MaintenanceIdentityError(
+                "the serving index has no generation pointer"
+            )
         return IndexIdentitySnapshot(-1, None, None, None, None, 0, None)
-    legacy = snapshot.generation is None
     pointer = pointer_path(index_path)
-    pointer_sha256 = None if legacy else _sha256_file(pointer)
+    pointer_sha256 = _sha256_file(pointer)
     try:
         conn = connections.open_db_readonly(snapshot.path, allow_wal=True)
         try:
@@ -268,7 +273,7 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
             # missing key plane attests bytes on a possibly healthy index,
             # while any other read failure is corruption-shaped evidence.
             return IndexIdentitySnapshot(
-                generation=0 if legacy else int(snapshot.generation),
+                generation=int(snapshot.generation),
                 pointer_sha256=pointer_sha256,
                 semantic_sha256=_raw_family_sha256(snapshot.path, 'index'),
                 schema_version=(
@@ -287,12 +292,12 @@ def _capture_index_identity(index_path: Path) -> IndexIdentitySnapshot:
         raise MaintenanceIdentityError(
             "serving index changed during maintenance identity capture"
         )
-    if not legacy and _sha256_file(pointer) != pointer_sha256:
+    if _sha256_file(pointer) != pointer_sha256:
         raise MaintenanceIdentityError(
             "serving index pointer changed during maintenance identity capture"
         )
     return IndexIdentitySnapshot(
-        generation=0 if legacy else snapshot.generation,
+        generation=snapshot.generation,
         pointer_sha256=pointer_sha256,
         semantic_sha256=semantic_sha256,
         schema_version=schema_version,

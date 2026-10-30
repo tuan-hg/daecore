@@ -1395,11 +1395,9 @@ def test_failed_first_adoption_restores_an_absent_profile(installation, monkeypa
 
 
 @pytest.mark.parametrize("fail_after_convergence", [False, True])
-@pytest.mark.parametrize("missing_stamp", [False, True])
-def test_readable_base_index_is_rebuilt_under_update_without_losing_source_content(
+def test_update_rebuilds_an_index_owing_new_stamps_without_losing_source_content(
     installation,
     monkeypatch,
-    missing_stamp,
     fail_after_convergence,
 ):
 
@@ -1443,8 +1441,8 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     try:
         for name, value in package_fingerprints(RECONCILE_RULES, config=config).items():
             metadata.set_meta(conn, name, value)
-        if missing_stamp:
-            metadata.delete_meta(conn, 'corpus_embed_realization')
+        # A missing embedding stamp owes the rebuild only update may run.
+        metadata.delete_meta(conn, 'corpus_embed_realization')
         conn.commit()
         from daecore.storage.index.payloads import hydrate_text_rows
 
@@ -1456,13 +1454,8 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
     finally:
         conn.close()
     assert before
-    # Represent the supported pre-generation base-file state using the same
-    # valid encrypted payload. Activated malformed pointers remain a refusal.
-    connections.snapshot_index_copy(pointer.resolve_index_path(config.index_path), config.index_path)
-    pointer.pointer_path(config.index_path).unlink()
-    pointer.generation_activation_marker(config.index_path).unlink()
-    assert pointer.read_pointer(config.index_path) is None
-    assert bool(plan_current(config)) is missing_stamp
+    served = pointer.read_pointer(config.index_path).generation
+    assert plan_current(config)
     if fail_after_convergence:
         original = transaction._converge_data
 
@@ -1476,11 +1469,11 @@ def test_readable_base_index_is_rebuilt_under_update_without_losing_source_conte
         # The update's checkpoint restores the predecessor with its runtime:
         # the rebuild is undone and its drift is owed again.
         assert runtime.current_target() == item.old
-        assert pointer.read_pointer(config.index_path) is None
-        assert bool(plan_current(config)) is missing_stamp
+        assert pointer.read_pointer(config.index_path).generation == served
+        assert plan_current(config)
     else:
         assert runtime.current_target() == item.candidate, transaction._state(item.directory)
-        assert pointer.read_pointer(config.index_path) is not None
+        assert pointer.read_pointer(config.index_path).generation > served
         assert plan_current(config) == ()
     conn = connections.open_db_readonly(config.index_path, allow_wal=True)
     try:

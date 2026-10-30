@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import tracemalloc
 from types import SimpleNamespace
 
@@ -27,6 +28,8 @@ def capture_family(tmp_path, monkeypatch):
     monkeypatch.setattr(connections, 'open_db_readonly', unreadable_index)
 
     def capture(path, resource):
+        from daecore.storage.index.pointer import pointer_path
+
         def unreadable_store():
             raise ValueError('unreadable store fixture')
 
@@ -37,8 +40,14 @@ def capture_family(tmp_path, monkeypatch):
                                    read_identity_snapshot=unreadable_store, close=lambda: None)
 
         monkeypatch.setattr(memory_store, 'MemoryStore', open_store)
+        base = tmp_path / 'index.db'
+        if resource == 'index':
+            # The served generation is the file under test, as a build publishes it.
+            pointer_path(base).write_text(json.dumps({
+                'schema': 1, 'generation': 1, 'filename': path.name, 'created_at': 1,
+            }), encoding='utf-8')
         config = SimpleNamespace(memory_root=tmp_path / 'home' / 'memory',
-                                 index_path=path if resource == 'index' else None,
+                                 index_path=base if resource == 'index' else None,
                                  config_path=None, registry_signature='fixture')
         captured = identity.capture_installation_identity(config)
         if resource == 'index':
