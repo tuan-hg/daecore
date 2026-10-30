@@ -13,7 +13,7 @@ from pathlib import Path
 
 from daecore import term
 from daecore.cli import data
-from daecore.setup import uninstall_execution
+from daecore.setup import uninstall_execution, uninstall_types
 
 
 def cmd_setup(args):
@@ -501,7 +501,7 @@ def _cmd_uninstall(args, *, flow):
         )
         return exit_codes.FAILED
 
-    apply_plan = uninstall_execution.ApprovedUninstallPlan(
+    apply_plan = uninstall_types.ApprovedUninstallPlan(
         items=tuple(items), dry_run=dry_run, purge=purge, system_home=system_home,
         frozen_record_count=frozen_record_count,
         frozen_manifest_version=frozen_manifest_version,
@@ -547,7 +547,7 @@ def _cmd_uninstall(args, *, flow):
     return apply_rc
 
 
-def _render_uninstall_notice(notice: uninstall_execution.UninstallNotice) -> None:
+def _render_uninstall_notice(notice: uninstall_types.UninstallNotice) -> None:
     term.step(
         notice.level, notice.label, detail=notice.detail,
         stream=sys.stderr if notice.error_stream else sys.stdout,

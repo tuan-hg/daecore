@@ -797,7 +797,8 @@ def test_a_lock_fault_before_the_transaction_reaches_the_command_boundary(tmp_pa
     import errno
 
     from daecore._exclusive_lock import LifecycleLockError, OperationAdmissionLockError, lock_fault
-    from daecore.setup.uninstall_execution import ApprovedUninstallPlan, run_approved_uninstall
+    from daecore.setup.uninstall_execution import run_approved_uninstall
+    from daecore.setup.uninstall_types import ApprovedUninstallPlan
 
     denial = OSError(errno.EACCES, 'denied')
     denial.winerror = 5

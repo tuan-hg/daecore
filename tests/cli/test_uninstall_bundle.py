@@ -1309,7 +1309,8 @@ def test_false_stop_is_safe_only_when_the_singleton_lock_is_proven_absent(
     )
     monkeypatch.setattr(daemon_lock, 'read_lock_owner', lambda _path: None)
 
-    from daecore.setup.uninstall_execution import ApprovedUninstallPlan, execute_uninstall
+    from daecore.setup.uninstall_execution import execute_uninstall
+    from daecore.setup.uninstall_types import ApprovedUninstallPlan
 
     notices = []
     execute_uninstall(
