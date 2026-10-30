@@ -364,14 +364,14 @@ def locate_citation(
         byte_start = positions.char_to_byte(char_start)
         byte_end = positions.char_to_byte(char_end)
         holder, cited = _covering(outline, byte_start, byte_end)
-        own_start, own_end = _char_range(positions, holder, subtree=cited != 'section')
+        prefix, suffix = _quote_context(text, positions, holder, cited, (char_start, char_end))
         return DocumentLocator(
             scope=scope,
             path=path,
             heading=_heading_locator(outline, holder),
             quote=quote,
-            prefix=text[max(own_start, char_start - CONTEXT_CHARS):char_start] or None,
-            suffix=text[char_end:min(own_end, char_end + CONTEXT_CHARS)] or None,
+            prefix=prefix,
+            suffix=suffix,
             span=(byte_start, byte_end),
             cited=cited,
             file_fingerprint=file_fingerprint,
@@ -454,7 +454,17 @@ _GONE = LocatorReading('stale')
 _AMBIGUOUS = (-1, -1)
 
 
+def _quote_context(
+    text: str, positions: TextPositions, holder: OutlineEntry, cited: CitedScope, span: tuple[int, int],
+) -> tuple[str | None, str | None]:
+    """Up to CONTEXT_CHARS on each side of quoted words, within their own scope."""
+    own_start, own_end = _char_range(positions, holder, subtree=cited != 'section')
+    return (text[max(own_start, span[0] - CONTEXT_CHARS):span[0]] or None,
+            text[span[1]:min(own_end, span[1] + CONTEXT_CHARS)] or None)
+
+
 def _context_fits(text: str, span: tuple[int, int], locator: DocumentLocator) -> bool:
+    """Whether a copy of quoted words could be the cited one, to tell copies apart."""
     return (
         (locator.prefix is None or text.endswith(locator.prefix, 0, span[0]))
         and (locator.suffix is None or text.startswith(locator.suffix, span[1]))
@@ -546,7 +556,7 @@ def read_locator(
             # as unchanged; a quote stored with other spacing than the
             # document's falls back to its section.
             or (text[placed[0]:placed[1]] == locator.quote.replace('\r\n', '\n')
-                and _context_fits(text, placed, locator))
+                and _quote_context(text, positions, holder, cited, placed) == (locator.prefix, locator.suffix))
         )
         return LocatorReading(
             'current' if current else 'modified', holder.path or None, (byte_start, byte_end), holder.ordinal,

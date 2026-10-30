@@ -114,6 +114,20 @@ def test_an_edit_away_from_quoted_words_leaves_them_current() -> None:
     assert _read(section, edited).status == 'modified'
 
 
+@pytest.mark.parametrize(('text', 'edited'), [
+    # Nothing follows the quote, so any words added right after it are new context.
+    ('# Notes\n\nDeployment is safe.', '# Notes\n\nDeployment is safe. Except on production.'),
+    # Only a line break follows it before the next section.
+    ('# Notes\n\nDeployment is safe.\n# Next\n\nOther.\n',
+     '# Notes\n\nDeployment is safe.\nExcept on production.\n# Next\n\nOther.\n'),
+])
+def test_words_added_beside_a_quote_at_the_end_of_its_section_are_a_change(text, edited) -> None:
+    quoted = locate_citation(outline_document(text, markdown=True), scope='ws-a', path='docs/notes.md',
+                             quote='Deployment is safe.')
+    assert _read(quoted, text).status == 'current'
+    assert _read(quoted, edited).status == 'modified'
+
+
 def test_a_quote_stored_with_other_spacing_falls_back_to_its_section() -> None:
     wrapped = NOTES.replace('rebuilt before', 'rebuilt\nbefore')
     quoted = locate_citation(outline_document(wrapped, markdown=True), scope='ws-a', path='docs/notes.md',
