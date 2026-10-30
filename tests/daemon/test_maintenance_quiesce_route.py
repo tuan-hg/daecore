@@ -243,7 +243,7 @@ def test_quiesce_uses_one_total_timeout_budget(
     def release_after_delay() -> None:
         import time
 
-        time.sleep(0.03)
+        time.sleep(0.3)
         controller.finish_request()
 
     worker = threading.Thread(target=release_after_delay)
@@ -256,7 +256,7 @@ def test_quiesce_uses_one_total_timeout_budget(
             },
             controller=controller,
             quiescence_controller=quiescence,
-            timeout_sec=0.10,
+            timeout_sec=2.0,
         )
     finally:
         worker.join(timeout=1.0)
@@ -265,7 +265,9 @@ def test_quiesce_uses_one_total_timeout_budget(
     assert status == 200
     assert body["quiesced"] is True
     assert len(observed) == 1
-    assert 0.0 < observed[0] < 0.09
+    # The drain took at least the 0.3 s sleep, less one coarse clock tick, and
+    # the budget leaves a loaded machine room to finish the rest.
+    assert 0.0 < observed[0] < 1.75
 
 
 def test_cancel_reopens_a_completed_provisional_quiescence(

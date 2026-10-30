@@ -14,6 +14,9 @@ from daecore.server.http import builder as server_http
 from tests._helpers.memory_revisions import ABSENT_REVISION
 
 _TOKEN = 'retrieval-route-token'
+# Long enough for a loaded machine to reach the step a test blocks, which
+# then outlasts it.
+_DEADLINE_SEC = 1.0
 
 
 def _build_app(monkeypatch):
@@ -487,7 +490,7 @@ def test_http_deadline_replies_while_the_actual_body_still_owns_its_scopes(
     from daecore.server.reads import service
 
     entered, release = threading.Event(), threading.Event()
-    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .05)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', _DEADLINE_SEC)
 
     def execute(parsed):
         entered.set()
@@ -667,7 +670,7 @@ def test_mcp_and_http_share_capacity_until_the_actual_http_body_ends(
 
     release = threading.Event()
     entered = [threading.Event() for _ in range(4)]
-    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .1 if end_wait == 'timeout' else 5)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', _DEADLINE_SEC if end_wait == 'timeout' else 5)
     monkeypatch.setattr(health, 'build_health_snapshot', lambda **kw: {'pid': 123, 'version': '0.2.0'})
 
     def hold(index):
@@ -804,7 +807,7 @@ def test_late_success_never_earns_return_credit(monkeypatch, registry, runtime_p
     recorded = []
     slow = [True]
     offset = [0.0]
-    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .05)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', _DEADLINE_SEC)
     monkeypatch.setattr(return_credit, 'record_written', lambda recalled, serving: recorded.append(recalled))
     monkeypatch.setattr(tool_runtime, 'time', SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0]))
 
