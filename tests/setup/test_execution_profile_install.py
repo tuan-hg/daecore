@@ -91,6 +91,28 @@ def test_available_cpu_profile_is_recorded_when_the_approved_plan_is_applied(
     assert active.record.acceleration_unfinished is None
 
 
+@pytest.mark.parametrize('command_exit', [0, 4])
+def test_model_command_exit_keeps_the_unfinished_acceleration_note(
+    apply_install_plan, install_commands, monkeypatch, command_exit,
+):
+    select(monkeypatch, 'vulkan.r1')
+    monkeypatch.setattr('daecore.inference.accelerator.verify_runtime_provider',
+                        lambda *_args, **_kwargs: (False, 'missing provider'))
+    monkeypatch.setattr('daecore.daemon.profile_setup.configure_accelerator',
+                        lambda *_args, **_kwargs: 1)
+    def exit_models(*_args, **_kwargs):
+        raise SystemExit(command_exit)
+
+    commands = replace(install_commands['commands'], prepare_models=exit_models)
+    _, result = apply_install_plan(commands=commands)
+
+    models = next(step for step in result.steps if step.name == 'models')
+    assert models.status == 'unfinished'
+    assert 'acceleration unfinished' in models.note
+    assert result.exit_code == 4
+    assert result.readiness.verified
+
+
 def test_fresh_cpu_requires_a_managed_runtime_without_probing_the_seed(install_project, install_commands, monkeypatch):
     select(monkeypatch, 'cpu.r3')
     monkeypatch.setattr('daecore.daemon.runtime.current_target', lambda: None)
