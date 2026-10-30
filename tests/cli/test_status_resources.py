@@ -196,11 +196,11 @@ def test_status_shows_the_newest_automatic_checkpoint_apart_from_manual_backups(
     (0, [], None),
 ])
 def test_plain_status_flags_retained_files_that_need_attention(tmp_path, monkeypatch, attention, issues, shown):
-    from daecore import resources
+    from daecore import time_utils
     from daecore.artifact_observation import ArtifactObservation, ArtifactSize
 
     # The list is an hour old, so the line says when it was checked.
-    monkeypatch.setattr(resources, 'utc_now', lambda: datetime(2026, 10, 27, 13, 0, tzinfo=UTC))
+    monkeypatch.setattr(time_utils, 'utc_now', lambda: datetime(2026, 10, 27, 13, 0, tzinfo=UTC))
 
     def artifact(name, **changes):
         return ArtifactObservation(**{

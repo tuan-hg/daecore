@@ -88,7 +88,7 @@ def render_retained(value: dict, *, stream) -> None:
     """Retained files that need attention, one row per kind and reason, with when the list was checked;
     never inspects storage."""
     from daecore import term
-    from daecore.resources import observed_ago
+    from daecore.artifact_observation import observed_ago
 
     if value.get('state') == 'unavailable' or not value:
         term.step('info', 'Retained file details unavailable',
