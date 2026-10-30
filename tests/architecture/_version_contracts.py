@@ -795,7 +795,6 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='absent'": 1,
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='locked'": 1,
         "src/daecore/daemon/maintenance/identity.py:constructor:schema_version='unreadable'": 1,
-        'src/daecore/daemon/maintenance/manifest.py:reader:descriptor_schema_version=0': 1,
         'src/daecore/daemon/maintenance/verification.py:writer:schema_version=1': 1,
         "src/daecore/doctor/runner.py:default:provider_version='1'": 1,
         'src/daecore/inference/assurance.py:constructor:declaration_version=1': 2,

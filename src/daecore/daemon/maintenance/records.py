@@ -8,7 +8,7 @@ from typing import Any, Final
 # Version 2 added the operation policy binding (operation_type,
 # descriptor_schema_version, descriptor_hash, registry_generation,
 # resource_profile). There is no cross-version reader: a version-1 artifact
-# refuses in manifest._manifest_from_dict with a schema diagnostic that
+# refuses during manifest decoding with a schema diagnostic that
 # routes the operator to the runtime that opened maintenance or to the
 # documented manual runbook.
 MAINTENANCE_MANIFEST_SCHEMA_VERSION: Final[int] = 2
