@@ -973,8 +973,9 @@ class SqlcipherBackend:
         Call under the canonical writer lock, before mutating storage. The
         event-time index includes removals whose citation set is now empty; a
         withdrawn note keeps no time. Receipt starts a new local clock
-        boundary; carried source dates, a carried note's included, remain
-        provenance and cannot block an immediate edit.
+        boundary; carried source dates, those of a note still as it was
+        carried included, remain provenance and cannot block an immediate
+        edit. A note written or edited here counts again.
         """
         from daecore.memory.canonical.errors import MemoryWriteTimeError
         from daecore.memory.records.contracts import ANNOTATIONS_KEY
@@ -994,7 +995,8 @@ class SqlcipherBackend:
                     raise ValueError('missing stored date')
                 stored_times = [parse_time(value) for value in times]
                 receipt = conn.execute(
-                    "SELECT rowid FROM events WHERE record_id=? AND event_type='arrived' ORDER BY rowid DESC LIMIT 1",
+                    "SELECT rowid, payload FROM events WHERE record_id=? AND event_type='arrived' "
+                    'ORDER BY rowid DESC LIMIT 1',
                     (record_id,),
                 ).fetchone()
                 local_clause = ' AND rowid >= ?' if receipt is not None else ''
@@ -1003,12 +1005,14 @@ class SqlcipherBackend:
                     f'SELECT {event_time} AS at FROM events WHERE record_id=?{local_clause} '
                     f'ORDER BY {event_time} DESC LIMIT 1', parameters,
                 ).fetchone()
+                carried = set()
                 if receipt is not None:
                     stored_times = []
-                else:
-                    # A note records no event: its write time is stored with it.
-                    metadata = json.loads(row['payload']).get('metadata') or {}
-                    stored_times.extend(parse_time(note['at']) for note in metadata.get(ANNOTATIONS_KEY) or [])
+                    carried = set(json.loads(receipt['payload'])['metadata']['carried_notes'])
+                # A note records no event: its write time is stored with it.
+                metadata = json.loads(row['payload']).get('metadata') or {}
+                stored_times.extend(parse_time(note['at']) for note in metadata.get(ANNOTATIONS_KEY) or []
+                                    if note['revision'] not in carried)
                 if latest_event is not None:
                     if not isinstance(latest_event['at'], str) or not latest_event['at']:
                         raise ValueError('missing event date')

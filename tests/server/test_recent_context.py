@@ -85,19 +85,74 @@ def test_a_changed_document_shows_its_title_and_bounded_outline_not_a_passage(re
     assert plain['source_path'] == 'notes.txt' and not {'title', 'outline'} & plain.keys()
 
 
-def test_a_note_is_not_activity(recent):
+def test_an_added_or_edited_note_shows_its_memory_with_that_note_and_a_withdrawal_none(recent):
     from tests._helpers.annotations import make_annotation
 
     _, backend, _, snapshot = recent
-    body = 'The memory body is the activity.'
+    body = 'The memory body is the creation activity.'
     record = _record(body, BASE)
     commit_test_records(backend, [record])
-    note = 'A later confirmation of the claim.'
-    record.annotations = [make_annotation(note, at='2026-09-01T01:00:00Z')]
+    note = make_annotation('A later confirmation of the claim.', at='2026-09-01T01:00:00Z')
+    record.metadata['annotations'] = [note]
+    backend.commit_correction([record], [], enqueue_projection=False)
+    (item,) = snapshot()['items']
+    assert (item['reference'], item['activity_kind'], item['excerpt']) == (record.id, 'annotated', note['content'])
+    assert item['activity_at'] == '2026-09-01T01:00:00.000000Z' and body not in str(item)
+    edited = make_annotation('Confirmed again.', note_id=note['note_id'], at='2026-09-01T02:00:00Z')
+    record.metadata['annotations'] = [edited]
+    backend.commit_correction([record], [], enqueue_projection=False)
+    (item,) = snapshot()['items']
+    assert (item['activity_at'], item['excerpt']) == ('2026-09-01T02:00:00.000000Z', 'Confirmed again.')
+    record.metadata['annotations'] = []
     backend.commit_correction([record], [], enqueue_projection=False)
     (item,) = snapshot()['items']
     assert (item['activity_kind'], item['excerpt']) == ('created', body)
-    assert note not in str(item)
+    assert 'Confirmed again.' not in str(item)
+
+
+def test_a_memory_appears_once_at_its_newest_change_whether_note_or_event(recent):
+    from tests._helpers.annotations import make_annotation
+
+    _, backend, _, snapshot = recent
+    head = _record('existing current winner', BASE)
+    loser = _record('merged old', BASE)
+    commit_test_records(backend, [head, loser])
+    head.metadata['annotations'] = [make_annotation('Noted before the merge.', at='2026-09-01T01:00:00Z')]
+    backend.commit_correction([head], [], enqueue_projection=False)
+    at = BASE + timedelta(days=2)
+    loser.superseded_by = head.id
+    loser.succession = SuccessionEndpoint('successor', head.id, head.incarnation_id)
+    loser.invalid_at = at
+    backend.commit_correction([loser], [MemoryEvent(record_id=loser.id, event_type=MemoryEventType.SUPERSEDED,
+                                                    created_at=at, metadata={'winner_id': head.id, 'merge': True})])
+    (item,) = snapshot()['items']
+    assert (item['reference'], item['activity_kind']) == (head.id, 'merged')
+    head.metadata['annotations'] = [*head.metadata['annotations'], make_annotation('Noted after the merge.', at='2026-09-04T00:00:00Z')]
+    backend.commit_correction([head], [], enqueue_projection=False)
+    (item,) = snapshot()['items']
+    assert (item['reference'], item['activity_kind'], item['excerpt']) == (head.id, 'annotated', 'Noted after the merge.')
+
+
+def test_a_noted_imported_section_represents_its_file_once_across_pages(recent):
+    from tests._helpers.annotations import make_annotation
+
+    _, backend, policy, snapshot = recent
+    sections = [_record(f'imported section {index}', BASE + timedelta(minutes=index), origin='imported',
+                        origin_subtype='codex', metadata={'_daecore_source_path': 'notes/MEMORY.md'})
+                for index in range(3)]
+    owned = [_record(f'an owned memory {index}', BASE + timedelta(hours=1, minutes=index)) for index in range(12)]
+    commit_test_records(backend, [*sections, *owned])
+    policy['consent'] = {'imported:codex': {'enabled': True, 'source_id': source_id_fixture()}}
+    sections[0].metadata['annotations'] = [make_annotation('Noted on the oldest section.', at='2026-09-01T00:30:00Z')]
+    backend.commit_correction([sections[0]], [], enqueue_projection=False)
+    first = snapshot()
+    second = snapshot(cursor=first['cursor'])
+    assert not second['cursor']
+    seen = first['items'] + second['items']
+    assert [(item['reference'], item['activity_kind'], item['excerpt']) for item in seen
+            if item.get('source_path') == 'notes/MEMORY.md'] == [(sections[0].id, 'annotated', 'Noted on the oldest section.')]
+    assert len(seen) == 13 and len({item['reference'] for item in seen}) == 13
+    assert [item['activity_at'] for item in seen] == sorted((item['activity_at'] for item in seen), reverse=True)
 
 
 def test_observed_source_changes_collapse_and_merge_with_global_memory(recent):
@@ -294,7 +349,7 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
     monkeypatch.setattr(SqlcipherBackend, 'observe_record', record_read)
     from contextlib import contextmanager
 
-    memory_statements, corpus_statements, memory_plan = [], [], []
+    memory_statements, corpus_statements, memory_plan, note_plan = [], [], [], []
     query_snapshot = backend.query_snapshot
 
     @contextmanager
@@ -306,6 +361,8 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
                 yield reader
                 query = next(sql for sql in memory_statements if 'FROM event_activity e ' in sql)
                 memory_plan.extend(row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query))
+                query = next(sql for sql in memory_statements if 'INDEXED BY idx_records_noted' in sql)
+                note_plan.extend(row[3] for row in conn.execute('EXPLAIN QUERY PLAN ' + query))
             finally:
                 conn.set_trace_callback(None)
 
@@ -335,6 +392,8 @@ def test_activity_order_uses_indexes_and_hydrates_one_imported_file_once(recent,
     assert not any('TEMP B-TREE' in step for step in memory_plan), memory_plan
     assert not any('SCAN record_queries' in step for step in memory_plan), memory_plan
     assert any('idx_records_source_file' in step for step in memory_plan), memory_plan
+    assert any('idx_records_noted' in step for step in note_plan), note_plan
+    assert not any('TEMP B-TREE' in step for step in note_plan), note_plan
 
     assert any('search_occurrence_activity' in step for step in corpus_plan), corpus_plan
     assert any('search_occurrence_source' in step for step in corpus_plan), corpus_plan

@@ -203,6 +203,7 @@ def _plan_arrival(validator: MemberValidator, refused: set[str], *, now: datetim
 
 
 def _arrival_event(record: Any, arrival: _Arrival) -> Any:
+    from daecore.memory.records.annotations import active_annotations
     from daecore.memory.records.contracts import MemoryEventType
     from daecore.memory.records.schema import MemoryEvent
 
@@ -217,6 +218,9 @@ def _arrival_event(record: Any, arrival: _Arrival) -> Any:
         metadata={
             'lifecycle_credit': record.is_current, 'current': record.is_current,
             'tier_mode': record.tier_mode.value,
+            # The notes as received: their times come from the source's clock,
+            # while a note written or edited here has a new revision.
+            'carried_notes': sorted(note['revision'] for note in active_annotations(record)),
         },
     )
 

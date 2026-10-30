@@ -564,9 +564,9 @@ class InspectionPacket(ToolPacket):
 
 
 class ActivityItem(MemoryReadFacts):
-    """One recent change. A memory change carries its words in ``content`` and
-    a retirement its ``reason``; a changed document carries its ``title`` and
-    heading ``outline`` instead."""
+    """One recent change. A memory change carries its words in ``content``, an
+    annotated memory its newest note, and a retirement its ``reason``; a
+    changed document carries its ``title`` and heading ``outline`` instead."""
 
     id: str
     memory_revision: NotRequired[str]

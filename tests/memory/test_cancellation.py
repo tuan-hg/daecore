@@ -43,7 +43,7 @@ def test_undo_keeps_a_note_added_after_the_winner_arrived_from_another_clock(sto
     received = _AT - timedelta(hours=1)
     append_historical_events(store, [MemoryEvent(
         record_id=b.id, event_type=MemoryEventType.ARRIVED, created_at=received,
-        metadata={'lifecycle_credit': True, 'current': True, 'tier_mode': 'auto'},
+        metadata={'lifecycle_credit': True, 'current': True, 'tier_mode': 'auto', 'carried_notes': []},
     )])
     annotate_record(store, b.id, content='Added here after it arrived.', now=received + timedelta(minutes=10),
                     expected_revisions=reviewed_revisions(store, b.id))

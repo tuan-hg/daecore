@@ -10,6 +10,7 @@ from daecore.documents.excerpts import bounded_prefix, unframed_text
 from daecore.memory.canonical.errors import MemoryQueryChanged, MemoryStoreIntegrityError
 from daecore.memory.canonical.query_projection import padded_time_sql, succession_join_sql
 from daecore.memory.policy import canonical_selection_sql, memory_context_filter_reason
+from daecore.memory.records.annotations import active_annotations
 from daecore.memory.records.origin_rights import mirrored_header_length
 from daecore.retrieval import candidate_cache
 from daecore.retrieval.searcher import RetrievalStateChanged
@@ -21,6 +22,7 @@ from daecore.server.reads.pagination import (
     digest,
     encode_cursor,
 )
+from daecore.time_utils import sortable_time
 
 ACTIVITY_LIMIT = 10
 EXCERPT_CHARS = 800
@@ -136,10 +138,24 @@ def _memory_activity(reader, consent, after, *, memory_read):
         # newest represents it, and any sibling with a newer one takes the
         # place instead. Deciding that here rather than while collecting a
         # page is what lets the file stay single across a continuation.
+        def newer_sibling(at, identity):
+            return (
+                "(r.origin<>'imported' OR r.source_path IS NULL OR NOT EXISTS ("
+                "SELECT 1 FROM record_queries r2 "
+                "WHERE r2.source_consent_key IS r.source_consent_key "
+                f"AND r2.source_path=r.source_path AND r2.id<>r.id AND ({sibling}) "
+                f"AND ((r2.noted_at,r2.id)>({at},{identity}) OR EXISTS ("
+                "SELECT 1 FROM event_activity peer WHERE peer.activity_record_id=r2.id "
+                f"AND (peer.activity_at,peer.activity_record_id)>({at},{identity}) "
+                f"AND {valid_event('peer')}))))"
+            )
+
         resume, resume_parameters = '', ()
         if after is not None:
             resume = 'AND (e.activity_at,e.activity_record_id)<(?,?) '
             resume_parameters = tuple(after)
+        # A record's newest event represents it unless a note was written
+        # after it; an event and a note at the same instant show the event.
         cursor = conn.execute(
             "SELECT r.id, r.source_path, r.source_consent_key, r.origin, e.activity_at, e.rowid AS event_rowid, "
             "CASE WHEN e.activity_kind='created' "
@@ -152,19 +168,27 @@ def _memory_activity(reader, consent, after, *, memory_read):
             "WHERE newer.activity_record_id=e.activity_record_id "
             "AND (newer.activity_at,newer.rowid)>(e.activity_at,e.rowid) "
             f"AND {valid_event('newer')}) "
-            "AND (r.origin<>'imported' OR r.source_path IS NULL OR NOT EXISTS ("
-            "SELECT 1 FROM record_queries r2 "
-            "JOIN event_activity peer ON peer.activity_record_id=r2.id "
-            "WHERE r2.source_consent_key IS r.source_consent_key "
-            "AND r2.source_path=r.source_path AND r2.id<>r.id "
-            "AND (peer.activity_at,peer.activity_record_id)>(e.activity_at,e.activity_record_id) "
-            f"AND ({sibling}) AND {valid_event('peer')})) "
+            "AND (r.noted_at IS NULL OR r.noted_at<=e.activity_at) "
+            f"AND {newer_sibling('e.activity_at', 'e.activity_record_id')} "
             "ORDER BY e.activity_at DESC, e.activity_record_id DESC, e.rowid DESC LIMIT ?",
             (*parameters, *resume_parameters, *sibling_parameters, ACTIVITY_LIMIT + 1),
         )
         rows = list(cursor)
         cursor.close()
         cursor = None
+        # A note records no event: its record's newest note time is the
+        # activity, shown as that note, and a withdrawn note leaves none.
+        resume = 'AND (r.noted_at,r.id)<(?,?) ' if after is not None else ''
+        rows.extend(conn.execute(
+            "SELECT r.id, r.source_path, r.source_consent_key, r.origin, r.noted_at AS activity_at, "
+            "NULL AS event_rowid, 'annotated' AS activity_kind FROM record_queries r INDEXED BY idx_records_noted "
+            f"WHERE r.noted_at IS NOT NULL AND ({eligibility}) {resume}"
+            "AND NOT EXISTS (SELECT 1 FROM event_activity newer WHERE newer.activity_record_id=r.id "
+            f"AND newer.activity_at>=r.noted_at AND {valid_event('newer')}) "
+            f"AND {newer_sibling('r.noted_at', 'r.id')} "
+            "ORDER BY r.noted_at DESC, r.id DESC LIMIT ?",
+            (*parameters, *resume_parameters, *sibling_parameters, ACTIVITY_LIMIT + 1),
+        ).fetchall())
         # Pure retirements have no activity winner. Read those existing rows
         # separately, binding each to the correction still retiring its root.
         # Merge before hydration so the page still reads at most eleven bodies.
@@ -214,6 +238,14 @@ def _memory_activity(reader, consent, after, *, memory_read):
                     items.append(omitted)
                     continue
                 reason, text = event[0], None
+            elif row['activity_kind'] == 'annotated':
+                # An annotated memory shows its newest note rather than its body.
+                notes = active_annotations(record)
+                if not notes:
+                    stale = True
+                    items.append(omitted)
+                    continue
+                text = max(notes, key=lambda note: (sortable_time(note['at']), note['note_id']))['content']
             else:
                 text = unframed_text(record.content, mirrored_header_length(record))
             opening = bounded_prefix(text, EXCERPT_CHARS) if text is not None else None
@@ -240,8 +272,9 @@ def recent_context_snapshot(*, searcher, memory_backend, selection, policy_snaps
     """Return a bounded current view and refuse a mixed read after mutation.
 
     Source observation stamps survive unchanged rebuilds. Memory ordering uses
-    canonical content events; delivery, classification and tier maintenance do
-    not create activity. No response cache or lifecycle write occurs here.
+    canonical content events and note write times; delivery, classification
+    and tier maintenance do not create activity. No response cache or
+    lifecycle write occurs here.
 
     ``cursor`` continues the same feed from where a page ended. It binds the
     read it came from, so any change to the sources, the memory activity or

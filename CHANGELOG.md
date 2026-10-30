@@ -25,10 +25,11 @@ Notable changes to Daecore are recorded here. The format follows
   evidence belongs in the memory's own citations, and a `support` repair no
   longer names an owner. Notes stay on a retired memory and return with it on
   revert; on an imported memory they are deleted when their section's text
-  changes or the section goes. `recent_context` no longer lists notes:
-  `browse` with `contributed_by` `{"action": "annotated", "from": day}` finds
-  memories noted since then. The store schema is 27 and the index schema 33,
-  so a store at 26 needs a one-time conversion before it opens.
+  changes or the section goes. `recent_context` lists a memory whose note was
+  added or edited as `annotated`, showing that note instead of the memory's
+  words; a withdrawn note leaves no entry. The store schema is 27 and the
+  index schema 33, so a store at 26 needs a one-time conversion before it
+  opens.
 
 - **Changed: JSON results carry one version each (2026-10-29).**
   `search --json`, `status --json` and the MCP `inspect` links view no

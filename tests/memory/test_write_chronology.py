@@ -56,6 +56,34 @@ def test_a_current_note_fences_a_later_local_change_and_a_withdrawn_one_keeps_no
     assert later['outcome'] == 'annotated'
 
 
+def test_after_a_transfer_only_a_note_still_as_carried_keeps_its_source_time_out(store):
+    """Receipt resets the clock once: a carried note's source date cannot block
+    a change here, but a note written or edited here fences a regressed clock."""
+    from daecore.memory.correction import edit_annotation
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.memory_state import append_historical_events
+
+    received = LATE + timedelta(hours=1)
+    record = store.remember('Received from a machine whose clock ran ahead.', now=EARLY).record
+    carried = annotate_record(store, record.id, content='Dated by the source clock.', now=received + timedelta(days=1),
+                              expected_revisions=reviewed_revisions(store, record.id))
+    append_historical_events(store, [MemoryEvent(
+        record_id=record.id, event_type=MemoryEventType.ARRIVED, created_at=received,
+        metadata={'lifecycle_credit': True, 'current': True, 'tier_mode': 'auto',
+                  'carried_notes': [carried['note_revision']]},
+    )])
+    edited = edit_annotation(store, record.id, note_id=carried['note_id'], note_revision=carried['note_revision'],
+                             content='Restated here.', now=received + timedelta(minutes=10),
+                             expected_revisions=reviewed_revisions(store, record.id))
+    assert edited['outcome'] == 'edited'
+    before = store.get(record.id).to_dict()
+    with pytest.raises(ValueError, match='clock'):
+        withdraw_annotation(store, record.id, note_id=edited['note_id'], note_revision=edited['note_revision'],
+                            now=received + timedelta(minutes=5), expected_revisions=reviewed_revisions(store, record.id))
+    assert store.get(record.id).to_dict() == before
+
+
 def test_removing_the_last_citation_does_not_erase_its_time_fence(store):
     target = store.remember('Evidence.', now=EARLY).record
     parent = store.remember('A supported claim.', now=EARLY, citations=(CitationInput(target.id),)).record

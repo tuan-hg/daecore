@@ -1474,12 +1474,13 @@ A document or imported file appears once however much of it changed;
 unchanged rebuilds and recall activity are not changes, and deleted, held
 or disabled material is left out. Each item has a short `id`,
 `activity_at` and an `activity_kind` such as `source_changed`, `created`,
-`imported`, `corrected`, `merged` or `retired`. A memory change carries a
-bounded `content` excerpt (`shortened` when cut), and a retirement its
-time and `reason` without the retired claim. Notes are not listed: `browse`
-with `contributed_by` {"action": "annotated", "from": day} finds memories
-noted since then. A changed document carries
-its `title` and heading `outline` instead; git shows the exact change.
+`imported`, `annotated`, `corrected`, `merged` or `retired`. A memory
+change carries a bounded `content` excerpt (`shortened` when cut); an
+`annotated` memory, whose note was added or edited, carries that note
+instead of its own words, and a withdrawn note leaves no entry. A
+retirement carries its time and `reason` without the retired claim. A
+changed document carries its `title` and heading `outline` instead; git
+shows the exact change.
 Memory items keep their correction, support and origin cues.
 
 Refusals: `activity_changed` or a cursor error: start again without the

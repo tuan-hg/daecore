@@ -449,13 +449,19 @@ class MemoryEvent:
 
             validate_canceled_correction(self)
         elif self.event_type is MemoryEventType.ARRIVED:
-            if set(self.metadata) != {'lifecycle_credit', 'current', 'tier_mode'}:
-                raise ValueError('arrived event must contain its received state and lifecycle credit')
+            from daecore.memory.records.contracts import ANNOTATIONS_CAP, is_revision_token
+
+            if set(self.metadata) != {'lifecycle_credit', 'current', 'tier_mode', 'carried_notes'}:
+                raise ValueError('arrived event must contain its received state, lifecycle credit and carried notes')
             if any(type(self.metadata[key]) is not bool for key in ('lifecycle_credit', 'current')):
                 raise ValueError('arrived current and lifecycle_credit must be booleans')
             if self.metadata['lifecycle_credit'] and not self.metadata['current']:
                 raise ValueError('an inactive arrival cannot receive lifecycle credit')
             TierMode(self.metadata['tier_mode'])
+            carried = self.metadata['carried_notes']
+            if (not isinstance(carried, list) or len(carried) > ANNOTATIONS_CAP
+                    or not all(is_revision_token(item) for item in carried) or carried != sorted(set(carried))):
+                raise ValueError('arrived carried_notes must be sorted, distinct note revisions')
 
     def to_dict(self) -> dict[str, Any]:
         return {

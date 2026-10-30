@@ -15,7 +15,7 @@ from daecore.memory.canonical.citation_index import CITATION_INDEX_DDL, CITATION
 RECORD_QUERY_COLUMNS = (
     'timeline_at', 'content_sha256', 'source_consent_key', 'source_id', 'source_path',
     'origin', 'invalid_at', 'superseded_by', 'pending_winner_for', 'closed_by',
-    'incarnation_id', 'successor_incarnation_id', 'successor_unavailable',
+    'incarnation_id', 'successor_incarnation_id', 'successor_unavailable', 'noted_at',
 )
 
 
@@ -42,6 +42,7 @@ def padded_time_sql(column: str) -> str:
 
 def record_query_values(values: Mapping) -> tuple:
     """Derive indexed fields from the same values written to the canonical row."""
+    from daecore.memory.records.contracts import ANNOTATIONS_KEY
     from daecore.memory.records.origin_rights import recorded_time
     from daecore.time_utils import sortable_time
 
@@ -51,6 +52,8 @@ def record_query_values(values: Mapping) -> tuple:
     source_id = metadata.get('_daecore_source_id')
     path = metadata.get('_daecore_source_path')
     succession = values.get('succession') or {}
+    # A note records no event, so its write time is the record's note activity.
+    noted_at = max((sortable_time(note['at']) for note in metadata.get(ANNOTATIONS_KEY) or ()), default=None)
     return (
         sortable_time(recorded_time(values['origin'], values.get('created_at'), metadata)[0]),
         hashlib.sha256(values['content'].encode('utf-8')).hexdigest(),
@@ -60,7 +63,7 @@ def record_query_values(values: Mapping) -> tuple:
         values['origin'], values.get('invalid_at'), values.get('superseded_by'),
         values.get('pending_winner_for'), values.get('closed_by'),
         values['incarnation_id'], succession.get('target_incarnation_id'),
-        int(succession.get('state') == 'unavailable'),
+        int(succession.get('state') == 'unavailable'), noted_at,
     )
 
 
@@ -121,7 +124,8 @@ RECORD_QUERIES_DDL = f"""CREATE TABLE IF NOT EXISTS record_queries (
     )),
     incarnation_id TEXT NOT NULL,
     successor_incarnation_id TEXT,
-    successor_unavailable INTEGER NOT NULL CHECK (successor_unavailable IN (0,1))
+    successor_unavailable INTEGER NOT NULL CHECK (successor_unavailable IN (0,1)),
+    noted_at TEXT
 )"""
 
 
@@ -182,6 +186,7 @@ QUERY_INDEX_DDL = (
     'CREATE INDEX IF NOT EXISTS idx_records_successor_instance ON record_queries(superseded_by, successor_incarnation_id, id)',
     'CREATE INDEX IF NOT EXISTS idx_events_activity ON event_activity(activity_at DESC, activity_record_id DESC, rowid DESC)',
     'CREATE INDEX IF NOT EXISTS idx_events_activity_record ON event_activity(activity_record_id, activity_at DESC, rowid DESC)',
+    'CREATE INDEX IF NOT EXISTS idx_records_noted ON record_queries(noted_at DESC, id DESC) WHERE noted_at IS NOT NULL',
     # Match one imported file without walking its provider's entire population.
     'CREATE INDEX IF NOT EXISTS idx_records_source_file ON record_queries(source_consent_key, source_path, id)',
 )
