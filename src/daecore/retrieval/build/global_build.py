@@ -705,8 +705,7 @@ def existing_index_is_populated(db_path: str) -> bool:
             ).fetchone()
             if not row:
                 return False
-            count = ro_conn.execute('SELECT COUNT(*) FROM chunks').fetchone()[0]
-            return count > 0
+            return ro_conn.execute('SELECT 1 FROM chunks LIMIT 1').fetchone() is not None
         finally:
             ro_conn.close()
     except Exception:  # noqa: BLE001 — unreadable/corrupt is intentionally not populated

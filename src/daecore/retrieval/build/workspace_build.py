@@ -101,18 +101,6 @@ def build_workspace_index(
     config = discovery._pin_build_authority_revision(config, registry)
     effective_embedder = config.embedder_model
     effective_dim = model_policy.infer_embed_dim(effective_embedder)
-    probe = connections.open_db(str(serving))
-    try:
-        idx_model = metadata.get_meta(probe, 'embedder_model')
-    finally:
-        probe.close()
-    if idx_model and idx_model != effective_embedder:
-        # Whole index is stale under a new embedder — only a full rebuild is correct.
-        return global_build.build_global_index(
-            config, registry,
-            workspace_config_overrides=workspace_config_overrides,
-            yield_to_manual_priority=yield_to_manual_priority,
-        )
 
     if config.authority_geometry_hash is not None:
         from daecore.workspace.availability import prepare_refresh
@@ -235,27 +223,19 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
     serving, pointer_repair_required = global_build.resolve_rebuild_source(config.index_path)
     if pointer_repair_required:
         return True
-    if (
-        entry is None
-        or not file_probe.path_exists(serving)
-        or not global_build.existing_index_is_populated(str(serving))
-    ):
+    if entry is None or not file_probe.path_exists(serving):
         return True
+    # One read-only connection answers every check below.
     try:
         probe = connections.open_db_readonly(serving, allow_wal=True, require_current_schema=True, metadata_only=True)
-        try:
-            indexed_model = metadata.get_meta(probe, 'embedder_model')
-            indexed_embedding_semantics = metadata.get_meta(
-                probe,
-                'embedding_semantic_sha256',
-            )
-        finally:
-            probe.close()
     except Exception:  # noqa: BLE001 - uncertainty requires the safe full path
         return True
-    if indexed_model and indexed_model != config.embedder_model:
-        return True
     try:
+        if probe.execute('SELECT 1 FROM chunks LIMIT 1').fetchone() is None:
+            return True
+        indexed_model = metadata.get_meta(probe, 'embedder_model')
+        if indexed_model and indexed_model != config.embedder_model:
+            return True
         from daecore.retrieval.build.identity import (
             embedding_semantic_sha256_for_config,
             passage_geometry_for_config,
@@ -270,27 +250,22 @@ def workspace_refresh_requires_global(config: Config, registry, workspace_id: st
             config,
             embedder_bundle_path=staged_bundle,
         )
+        if metadata.get_meta(probe, 'embedding_semantic_sha256') != expected_embedding_semantics:
+            return True
+        expected_geometry_meta = freshness.build_contract_meta_values(expected_geometry)
+        if probe.execute('SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1').fetchone() is None:
+            # An index of memory alone has no passages to cut; the first
+            # workspace's scoped build stamps their geometry.
+            del expected_geometry_meta['passage_counter_sha256']
+            del expected_geometry_meta['passage_total_tokens']
+        return any(
+            metadata.get_meta(probe, key) != value
+            for key, value in expected_geometry_meta.items()
+        )
     except Exception:  # noqa: BLE001 - uncertainty requires the safe full path
         return True
-    if indexed_embedding_semantics != expected_embedding_semantics:
-        return True
-    expected_geometry_meta = freshness.build_contract_meta_values(expected_geometry)
-    try:
-        probe = connections.open_db_readonly(serving, allow_wal=True, require_current_schema=True, metadata_only=True)
-        try:
-            if probe.execute('SELECT 1 FROM chunks WHERE memory_id IS NULL LIMIT 1').fetchone() is None:
-                # An index of memory alone has no passages to cut; the first
-                # workspace's scoped build stamps their geometry.
-                del expected_geometry_meta['passage_counter_sha256']
-                del expected_geometry_meta['passage_total_tokens']
-            return any(
-                metadata.get_meta(probe, key) != value
-                for key, value in expected_geometry_meta.items()
-            )
-        finally:
-            probe.close()
-    except Exception:  # noqa: BLE001 - uncertainty requires the safe full path
-        return True
+    finally:
+        probe.close()
 
 
 def _build_workspace_rows_into(
@@ -597,7 +572,7 @@ def _replace_workspace_rows(
     is the corpus/memory discriminator (storage chunks schema).
     """
     old = cur.execute(
-        'SELECT id, rowid, source FROM chunks '
+        'SELECT id, source FROM chunks '
         'WHERE workspace_id = ? AND memory_id IS NULL',
         (workspace_id,),
     ).fetchall()
@@ -642,8 +617,11 @@ def _replace_workspace_rows(
             "for a moved/empty source or a glob that now matches "
             "nothing. Set DAECORE_ALLOW_EMPTY_REBUILD=1 to force."
         )
-    for r in old:
-        cur.execute('DELETE FROM chunks WHERE id = ?', (r['id'],))
+    # One statement; the delete triggers still run for each row.
+    cur.execute(
+        'DELETE FROM chunks WHERE workspace_id = ? AND memory_id IS NULL',
+        (workspace_id,),
+    )
 
     cur.execute(
         "DELETE FROM chunk_parents WHERE workspace_id = ?",
