@@ -89,11 +89,37 @@ def test_a_passage_crossing_top_level_sections_covers_the_file() -> None:
     assert _read(citation, text.replace('Second words.', 'Other words.')).status == 'modified'
 
 
-def test_a_renamed_heading_keeps_its_citations_and_reads_show_the_new_title() -> None:
+def test_a_renamed_heading_keeps_quoteless_citations_and_reads_show_the_new_title() -> None:
     renamed = GUIDE.replace('## Install', '## Installation')
-    for kwargs in ({'quote': 'Run the installer once.'}, {'near': 'Run the installer once.'}, {'entry': 2}):
+    for kwargs in ({'near': 'Run the installer once.'}, {'entry': 2}):
         reading = _read(_cite(**kwargs), renamed)
         assert (reading.status, reading.heading) == ('current', ('Guide', 'Installation'))
+    # The headings above quoted words are part of what they say.
+    quoted = _read(_cite(quote='Run the installer once.'), renamed)
+    assert (quoted.status, quoted.heading) == ('modified', ('Guide', 'Installation'))
+
+
+NOTES = ('# Notes\n\nThe index must be rebuilt before every deploy.\n\n'
+         'Unrelated: the build cache is cleared weekly, and backups run nightly.\n')
+
+
+def test_an_edit_away_from_quoted_words_leaves_them_current() -> None:
+    """The quoted words, the context stored beside them and the headings above
+    them decide; a quoteless citation of the same section still reads the edit."""
+    outline = outline_document(NOTES, markdown=True)
+    quoted = locate_citation(outline, scope='ws-a', path='docs/notes.md', quote='rebuilt before every deploy.')
+    section = locate_citation(outline, scope='ws-a', path='docs/notes.md', entry=1)
+    edited = NOTES.replace('nightly', 'hourly')
+    assert _read(quoted, edited).status == 'current'
+    assert _read(section, edited).status == 'modified'
+
+
+def test_a_quote_stored_with_other_spacing_falls_back_to_its_section() -> None:
+    wrapped = NOTES.replace('rebuilt before', 'rebuilt\nbefore')
+    quoted = locate_citation(outline_document(wrapped, markdown=True), scope='ws-a', path='docs/notes.md',
+                             quote='rebuilt before every deploy.')
+    assert _read(quoted, wrapped).status == 'current'
+    assert _read(quoted, wrapped.replace('nightly', 'hourly')).status == 'modified'
 
 
 def test_a_section_moved_within_the_file_is_found_where_it_went() -> None:

@@ -461,6 +461,11 @@ def _context_fits(text: str, span: tuple[int, int], locator: DocumentLocator) ->
     )
 
 
+def _headings_kept(holder: OutlineEntry, locator: DocumentLocator) -> bool:
+    """Whether the headings above quoted words are those they had when cited."""
+    return tuple(holder.path) == (() if locator.heading is None else tuple(locator.heading.path))
+
+
 def _place_quote(
     outline: DocumentOutline, positions: TextPositions, locator: DocumentLocator,
 ) -> tuple[int, int] | None:
@@ -508,8 +513,11 @@ def read_locator(
     cited scope, the parent section's own text included, leaves the citation
     current; a renamed heading whose words remain is found by those words.
     Only a whole-file citation is judged by the file's complete normalized text;
-    every other citation by its section's, with spacing intact. An edit that moves a
-    heading still changes the sections it touched. Quoted words that now occur
+    every other quoteless citation by its section's, with spacing intact. An edit
+    that moves a heading still changes the sections it touched. Quoted words are
+    judged by themselves, the context stored beside them and the headings above
+    them: other edits in their section leave them current, as long as the
+    document still holds them exactly as quoted. Quoted words that now occur
     more than once, where neither their section nor their context tells which
     copy was cited, stay current only while the cited section is unchanged;
     otherwise they still exist but their place is unconfirmed, so the citation
@@ -532,7 +540,14 @@ def read_locator(
             return LocatorReading('modified')
         byte_start, byte_end = positions.char_to_byte(placed[0]), positions.char_to_byte(placed[1])
         holder, cited = _covering(outline, byte_start, byte_end)
-        current = _scope_fingerprint(holder, cited) == locator.scope_fingerprint
+        current = _headings_kept(holder, locator) and (
+            _scope_fingerprint(holder, cited) == locator.scope_fingerprint
+            # Exact words keep a re-indented or re-wrapped quote from passing
+            # as unchanged; a quote stored with other spacing than the
+            # document's falls back to its section.
+            or (text[placed[0]:placed[1]] == locator.quote.replace('\r\n', '\n')
+                and _context_fits(text, placed, locator))
+        )
         return LocatorReading(
             'current' if current else 'modified', holder.path or None, (byte_start, byte_end), holder.ordinal,
         )

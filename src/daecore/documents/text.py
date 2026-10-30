@@ -17,11 +17,11 @@ import hashlib
 import re
 from bisect import bisect_right
 
-RESOLVER_CONTRACT_VERSION = 5
+RESOLVER_CONTRACT_VERSION = 6
 """Version of the document rules: text normalization, byte positions, outline,
-slug and anchor rules, fingerprints, written-link extraction and link
-resolution. A change rebuilds derived document data; stored citations are never
-rewritten."""
+slug and anchor rules, fingerprints, how a citation is judged, written-link
+extraction and link resolution. A change rebuilds derived document data; stored
+citations are never rewritten."""
 
 _BYTE_ORDER_MARK = '\ufeff'
 _WHITESPACE_RUN = re.compile(r'\s+')
