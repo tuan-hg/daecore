@@ -558,7 +558,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='persisted-schema', compatibility='exact', disposition='current',
         test_owner='tests/daemon/test_relocation_recovery.py', rows={
-            'src/daecore/daemon/relocation_copy.py:_BACKUP_SCHEMA': 'backup.relocation-copy',
+            'src/daecore/daemon/_relocation_backup.py:BACKUP_SCHEMA': 'backup.relocation-copy',
         },
     ),
     **_group(

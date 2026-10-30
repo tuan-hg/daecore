@@ -41,6 +41,7 @@ from tests.architecture import _import_graph
 LAYERS = {
     'daecore.daemon': {
         'state': (
+            'daecore.daemon._relocation_backup',
             'daecore.daemon._version_util',
             'daecore.daemon.drain',
             'daecore.daemon.identity',
