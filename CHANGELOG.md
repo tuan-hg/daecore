@@ -6,6 +6,12 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: `remove --json` names its command `remove` (2026-10-29).** The
+  result now reports `"command": "remove"` instead of the retired
+  `unregister` name, at schema version 3. Restore's recovery policy also
+  carries the current `memory restore` name, so a restore interrupted under
+  an earlier version must be recovered with that version before updating.
+
 - **Changed: agents keep task progress out of memory (2026-10-29).** The
   `remember` description and the continuity instructions now say memory is
   not a task log: the progress, status and next steps of work in hand stay in

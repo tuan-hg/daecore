@@ -94,7 +94,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/workspace/test_removal.py', rows={
-            'src/daecore/cli/commands/remove.py:REMOVE_SCHEMA_VERSION': 'cli.unregister-result',
+            'src/daecore/cli/commands/remove.py:REMOVE_SCHEMA_VERSION': 'cli.remove-result',
         },
     ),
     **_group(

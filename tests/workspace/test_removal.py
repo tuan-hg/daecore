@@ -375,7 +375,7 @@ def test_public_unregister_command_needs_no_index_or_models(tmp_path, monkeypatc
     assert completed.returncode == 0, completed.stderr
     result = json.loads(completed.stdout)
     assert result['ok'] and result['memories_retained'] and result['removed_chunks'] == 0
-    assert result['schema_version'] == 2
+    assert result['schema_version'] == 3 and result['command'] == 'remove'
     assert not load_registry().workspaces
     assert not load_authority_document().stanzas
     assert source.read_text() == 'keep this source file'

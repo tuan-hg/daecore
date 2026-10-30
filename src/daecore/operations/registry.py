@@ -585,8 +585,7 @@ _CLI_AUTHORITY: Mapping[str, Mapping[str, Any]] = _checked_cli_authority({
     },
     # Offline fenced operations.
     "memory restore": {
-        # The owner participates in retained maintenance descriptor hashes.
-        "": _offline_spec("store restore", resource="model-heavy"),
+        "": _offline_spec("memory restore", resource="model-heavy"),
         "preview": {
             "claims": _claims(
                 (Authority.CONFIGURATION, Effect.OBSERVE),

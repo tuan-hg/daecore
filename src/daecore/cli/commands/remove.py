@@ -8,7 +8,7 @@ from pathlib import Path
 from daecore import exit_codes, term
 from daecore.cli import machine
 
-REMOVE_SCHEMA_VERSION = 2
+REMOVE_SCHEMA_VERSION = 3
 
 
 def cmd_remove(args) -> int:
@@ -66,7 +66,7 @@ def cmd_remove(args) -> int:
                               'documents': list(plan.inventory.documents), 'pending': entry.availability == 'removing',
                               'can_cancel': entry.availability == 'removing', 'original_files_untouched': True}
                     if as_json:
-                        machine.emit_success({'command': 'unregister', 'workspace': label, 'memories_retained': True,
+                        machine.emit_success({'command': 'remove', 'workspace': label, 'memories_retained': True,
                                               **result}, schema_version=REMOVE_SCHEMA_VERSION)
                     else:
                         _render_plan(plan, label, stream=out)
@@ -97,7 +97,7 @@ def cmd_remove(args) -> int:
                     detail = decision.detail or 'workspace removal was not approved'
                     if as_json:
                         machine.emit_error(detail, schema_version=REMOVE_SCHEMA_VERSION,
-                                           command='unregister', cancelled=True, pending=False)
+                                           command='remove', cancelled=True, pending=False)
                     else:
                         flow.finish('skip', title='Nothing removed', detail=detail)
                     return exit_codes.FAILED
@@ -115,7 +115,7 @@ def cmd_remove(args) -> int:
                       'workspace': label, 'memories_retained': True, **result}
             code = exit_codes.OK
         if as_json:
-            payload = {'command': 'unregister', **result}
+            payload = {'command': 'remove', **result}
             if payload.pop('ok'):
                 machine.emit_success(payload, schema_version=REMOVE_SCHEMA_VERSION)
             else:
