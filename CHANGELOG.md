@@ -83,8 +83,10 @@ Notable changes to Daecore are recorded here. The format follows
   longer matches `tools/scripts/build/`. A `!` pattern can no longer bring
   back a path inside an excluded folder: bring the folder back first, as the
   configuring guide shows. Escapes, trailing spaces, character classes and
-  `**` also behave as in git. At the next sync, documents the new rules
-  exclude leave the index and documents they no longer exclude join it.
+  `**` also behave as in git 2.52 and later, where a `**` that follows other
+  characters, as in `a**/b`, stays within one name. At the next sync,
+  documents the new rules exclude leave the index and documents they no
+  longer exclude join it.
 
 - **Improved: workspace scans keep only document files in memory
   (2026-10-29).** A scan still visits every file and counts it against the

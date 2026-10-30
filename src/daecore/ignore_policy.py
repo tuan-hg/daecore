@@ -214,14 +214,10 @@ def _regex(
     """Compile one wildcard pattern as git matches it; None if it never matches.
 
     A ``**`` run spans folders only in a pattern matched against the whole
-    path, when it starts the pattern, follows a ``/`` or is the pattern's first
-    wildcard, and ends the pattern or comes before a ``/``. Any other run of
-    stars matches within one name.
+    path, when it starts the pattern or follows a ``/``, and ends the pattern
+    or comes before a ``/``. Any other run of stars matches within one name.
     """
     end = len(pattern)
-    first_wildcard = next(
-        (index for index, byte in enumerate(pattern) if byte in _WILDCARDS), end,
-    )
     pieces: list[bytes] = []
     index = 0
     while index < end:
@@ -241,7 +237,7 @@ def _regex(
             spans_folders = (
                 whole_path
                 and run_end - index > 1
-                and (index == first_wildcard or pattern[index - 1] == _SLASH)
+                and (index == 0 or pattern[index - 1] == _SLASH)
             )
             if spans_folders and run_end == end:
                 pieces.append(b'.*')
