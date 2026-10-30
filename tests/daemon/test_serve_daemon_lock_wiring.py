@@ -443,3 +443,102 @@ def test_the_boot_log_keeps_status_marks_without_utf8(monkeypatch, tmp_path):
 
     log.flush()
     assert 'x could not load the configuration authority: ' in log.buffer.getvalue().decode('cp1252')
+
+@pytest.mark.parametrize('transport_fails', [False, True])
+def test_configuration_remains_pinned_until_the_daemon_lock_is_released(tmp_path, monkeypatch, transport_fails):
+    """A normal exit and a transport failure both retain authority through unlock."""
+    from daecore import daemon_lock
+    from daecore.server import transport
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    _neutralise_cmd_serve_side_effects(monkeypatch, transport)
+    real_thread = threading.Thread
+    monkeypatch.setattr(threading, 'Thread', lambda *args, **kwargs: (
+        types.SimpleNamespace(start=lambda: None)
+        if kwargs.get('name') in {'daecore-pidfile-writer', 'daecore-lifecycle-watcher'}
+        else real_thread(*args, **kwargs)
+    ))
+    events = []
+    real_pin = configuration.pin_daemon_config
+    real_lock = daemon_lock.acquire_exclusive
+
+    def pin(config):
+        real_pin(config)
+        events.append('unpin' if config is None else 'pin')
+
+    @contextlib.contextmanager
+    def locked(path):
+        try:
+            with real_lock(path):
+                events.append('lock')
+                yield
+        finally:
+            events.append('unlock')
+
+    def run_http(**kwargs):
+        events.append('transport')
+        if transport_fails:
+            raise RuntimeError('transport failed after admission')
+
+    monkeypatch.setattr(configuration, 'pin_daemon_config', pin)
+    monkeypatch.setattr(daemon_lock, 'acquire_exclusive', locked)
+    monkeypatch.setattr(transport, 'run_http', run_http)
+    expectation = pytest.raises(RuntimeError, match='transport failed') if transport_fails else contextlib.nullcontext()
+    with expectation:
+        serve_command.cmd_serve(_make_args(tmp_path))
+
+    assert events == ['lock', 'pin', 'transport', 'unlock', 'unpin']
+    with real_lock(tmp_path / 'daemon.lock'):
+        pass
+
+
+def test_lifecycle_observation_retries_failure_but_retains_a_disabled_result(tmp_path, monkeypatch):
+    """Failed construction retries; a successful no-observer result stays settled."""
+    from daecore.server import config_observer, transport
+    from daecore.server.watcher import WatcherService
+
+    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
+    _neutralise_cmd_serve_side_effects(monkeypatch, transport)
+    observed_four_ticks = threading.Event()
+    factory_calls = []
+    ticks = []
+    workers = []
+    real_thread = threading.Thread
+
+    def thread(*args, **kwargs):
+        if kwargs.get('name') == 'daecore-pidfile-writer':
+            return types.SimpleNamespace(start=lambda: None)
+        worker = real_thread(*args, **kwargs)
+        if kwargs.get('name') == 'daecore-lifecycle-watcher':
+            workers.append(worker)
+        return worker
+
+    def construct(**kwargs):
+        factory_calls.append(kwargs['serving'])
+        if len(factory_calls) == 1:
+            raise RuntimeError('temporary observation setup failure')
+        return None
+
+    def reconcile(self, *, on_available):
+        ticks.append(on_available)
+        if len(ticks) >= 4:
+            observed_four_ticks.set()
+
+    def run_http(**kwargs):
+        assert observed_four_ticks.wait(8), 'lifecycle polling did not recover'
+
+    monkeypatch.setattr(threading, 'Thread', thread)
+    monkeypatch.setattr(config_observer, 'start_config_observer', construct)
+    monkeypatch.setattr(WatcherService, 'reconcile_corpus', reconcile)
+    monkeypatch.setattr(WatcherService, 'reconcile_native_coverage', lambda self: None)
+    monkeypatch.setattr(transport, 'run_http', run_http)
+    try:
+        serve_command.cmd_serve(_make_args(tmp_path))
+    finally:
+        for worker in workers:
+            worker.join(timeout=2)
+            assert not worker.is_alive()
+
+    assert len(factory_calls) == 2
+    assert factory_calls[0] is factory_calls[1]
+    assert ticks == [None] * len(ticks)

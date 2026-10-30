@@ -366,6 +366,24 @@ def _selected_runtime_python(selection: runtime_selection.RuntimeSelection | Non
     return str(target / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
 
 
+def python_environment_matches(claimed: Path, expected: Path, *, paths_match) -> bool:
+    """Compare one Python environment under the caller's path-evidence policy.
+
+    Startup compares this process strictly. Process control separately selects
+    the installed runtime. Only the Windows console/GUI alias rule is shared.
+    """
+    import os
+
+    if paths_match(claimed, expected):
+        return True
+    if os.name != 'nt':
+        return False
+    python_bins = {'python.exe', 'pythonw.exe'}
+    if not {claimed.name.lower(), expected.name.lower()} <= python_bins:
+        return False
+    return paths_match(claimed.parent, expected.parent)
+
+
 def _same_python_environment(executable: str) -> bool:
     """Return true when a daemon Python belongs to the expected runtime.
 
@@ -383,13 +401,7 @@ def _same_python_environment(executable: str) -> bool:
         if expected_runtime_python is not None
         else Path(sys.executable)
     )
-    if _paths_match(daemon_python, expected_python):
-        return True
-    if os.name == "nt":
-        python_bins = {"python.exe", "pythonw.exe"}
-        if daemon_python.name.lower() in python_bins and expected_python.name.lower() in python_bins:
-            return _paths_match(daemon_python.parent, expected_python.parent)
-    return False
+    return python_environment_matches(daemon_python, expected_python, paths_match=_paths_match)
 
 
 def _expected_runtime_fingerprint() -> str | None:
