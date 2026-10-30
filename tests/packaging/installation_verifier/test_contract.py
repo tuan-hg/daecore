@@ -138,7 +138,12 @@ def test_background_child_uses_isolated_environment_and_is_reaped_on_failure(box
                 assert 'PYTHONPATH' not in environment
                 raise RuntimeError('proof failed')
         assert child.poll() is not None
-        assert not actual.is_running(), 'terminating a redirector must not leave the interpreter alive'
+        # Windows can keep listing an exited process while another program
+        # holds a handle to it, so ask for its exit rather than its listing.
+        try:
+            actual.wait(timeout=5)
+        except psutil.TimeoutExpired:
+            pytest.fail('terminating a redirector must not leave the interpreter alive')
     finally:
         # A broken implementation must not leak the negative control itself.
         if actual is not None and actual.is_running():

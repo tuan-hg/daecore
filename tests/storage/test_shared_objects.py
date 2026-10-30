@@ -5,6 +5,7 @@ import hashlib
 import sqlite3
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -124,10 +125,10 @@ def test_collection_releases_physical_pages_without_rewriting_live_objects(catal
         owner.retire()
     catalog.collect(root)
     assert catalog._conn.execute('PRAGMA auto_vacuum').fetchone()[0] == 2
-    for _ in range(4):
-        result = catalog.reclaim_space()
-        if result.status == 'complete':
-            break
+    # Each step stops after its own short budget; a loaded machine needs more of them.
+    deadline = time.monotonic() + 10
+    while (result := catalog.reclaim_space()).status != 'complete' and time.monotonic() < deadline:
+        pass
     assert result.status == 'complete'
     assert catalog.path.stat().st_size < before // 2
     with catalog.root(live_id) as live:

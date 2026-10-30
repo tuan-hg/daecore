@@ -12,6 +12,10 @@ from watchdog.observers.polling import PollingObserver
 
 from daecore.observability import query_log
 
+# A quiet window for tests whose events must overflow a one-slot queue: every
+# event arrives before the first is due, even on a loaded machine.
+OVERFLOW_QUIET_MS = 1000
+
 
 def wait_for(predicate, *, timeout: float = 20.0):
     # Watcher workers are threads a loaded machine can take seconds to schedule;

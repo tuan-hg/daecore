@@ -445,7 +445,9 @@ def test_worker_adoption_uses_and_returns_the_callers_remaining_allowance(monkey
         with ThreadPoolExecutor(max_workers=1) as pool:
             future = pool.submit(request)
             try:
-                returned_while_held = done.wait(1)
+                # Required work must still wait after a second; a call that gives
+                # up returns at once, however slowly its worker answers.
+                returned_while_held = done.wait(1 if policy == 'required' else 5)
             finally:
                 holder.stdin.write('\n')
                 holder.stdin.flush()

@@ -42,13 +42,15 @@ def window(canonical_store_authority, request, monkeypatch):
     scenario = getattr(request, 'param', None)
     owner_config = world.serving.config()
     if scenario == 'index-location':
-        from daecore.storage.index import connections
+        from daecore.storage.index import connections, generations
 
         owner_config = replace(owner_config, index_path=owner_config.index_path.with_name('requested-index.db'))
         with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+            target = generations.begin_generation(owner_config.index_path)
             with closing(connections.open_db(world.serving.config().index_path)) as source:
-                with closing(connections.open_db(owner_config.index_path)) as destination:
+                with closing(connections.open_db(target)) as destination:
                     source.backup(destination)
+            generations.commit_generation(owner_config.index_path, target)
     elif scenario == 'signature':
         owner_config = replace(owner_config, registry_signature='c' * 16)
     if scenario == 'generation':

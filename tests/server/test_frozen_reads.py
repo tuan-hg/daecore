@@ -30,8 +30,10 @@ def frozen_world(monkeypatch):
     from daecore.memory.index_projection import record_to_chunk
     from daecore.memory.projection_outbox import OutboxDrainer
     from daecore.memory.store import MemoryStore
+    from daecore.operations.contract import Initiator
+    from daecore.operations.runtime import operation_scope
     from daecore.server import model_residency
-    from daecore.storage.index import chunk_projection, connections, model_policy
+    from daecore.storage.index import chunk_projection, connections, generations, model_policy
     from tests._helpers.chunk_geometry import character_geometry, stamp_build_contract_meta
     from tests._helpers.chunks import make_chunk, project_chunks
     from tests._helpers.execution_profile import (
@@ -52,16 +54,20 @@ def frozen_world(monkeypatch):
     store = serving.memory_store(prepare=False)
     record = make_record('Keep the cache coherent nightly.', created_at=at - timedelta(days=1))
     commit_test_records(store.backend, [record])
-    with closing(connections.open_db(serving.config().index_path)) as connection:
-        chunk_projection.init_schema(connection, embed_dim=3)
-        stamp_build_contract_meta(connection, character_geometry())
-        stamp_active_embedding_execution(connection)
-        chunk_projection.upsert_memory_chunk(connection, chunk=record_to_chunk(record),
-                                             embedding=[1., 0., 0.], now_epoch=0)
-        (chunk,) = project_chunks([make_chunk('Rebuild the cache nightly.', source_path='docs/lessons.md')])
-        rowid = chunk_projection.insert_chunk(connection, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
-        chunk_id = connection.execute("SELECT id FROM chunks WHERE rowid=?", (rowid,)).fetchone()[0]
-        connection.commit()
+    # Published as a build publishes it: one generation its pointer names.
+    with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL):
+        target = generations.begin_generation(serving.config().index_path)
+        with closing(connections.open_db(target)) as connection:
+            chunk_projection.init_schema(connection, embed_dim=3)
+            stamp_build_contract_meta(connection, character_geometry())
+            stamp_active_embedding_execution(connection)
+            chunk_projection.upsert_memory_chunk(connection, chunk=record_to_chunk(record),
+                                                 embedding=[1., 0., 0.], now_epoch=0)
+            (chunk,) = project_chunks([make_chunk('Rebuild the cache nightly.', source_path='docs/lessons.md')])
+            rowid = chunk_projection.insert_chunk(connection, chunk=chunk, embedding=[1., 0., 0.], now_epoch=0)
+            chunk_id = connection.execute("SELECT id FROM chunks WHERE rowid=?", (rowid,)).fetchone()[0]
+            connection.commit()
+        generations.commit_generation(serving.config().index_path, target)
     monkeypatch.setattr(model_policy, 'infer_embed_dim', lambda _model: 3)
     class QueryModel:
         def __init__(self):

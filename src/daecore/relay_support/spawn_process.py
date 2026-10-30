@@ -94,7 +94,10 @@ class _SpawnTermination:
         with identity._spawn_process_handle(pid) as (kernel, handle, start):
             if start != expected or kernel.WaitForSingleObject(handle, 0) == 0:
                 return True
-            if not kernel.TerminateProcess(handle, 1):
+            # Windows refuses to terminate a process that is already exiting,
+            # as a venv interpreter is once its stopped redirector took it
+            # down. Only a confirmed exit counts as stopped.
+            if not kernel.TerminateProcess(handle, 1) and kernel.WaitForSingleObject(handle, 5000) != 0:
                 return False
             self.stopped_parent = True
             if kernel.WaitForSingleObject(handle, 5000) != 0:

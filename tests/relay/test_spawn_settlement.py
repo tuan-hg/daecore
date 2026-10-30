@@ -1,6 +1,7 @@
 """Managed imports and failed starts are contained at the spawning boundary."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -263,6 +264,40 @@ def test_unverifiable_owner_blocks_before_the_recovery_bound(isolated_home, monk
         assert attempt.pending_path.exists() and attempt.process.poll() is None
     finally:
         monkeypatch.setattr(relay, 'process_start_token', identity)
+        _cleanup(attempt)
+
+
+@pytest.mark.skipif(os.name != 'nt', reason='Windows process termination')
+def test_a_process_already_exiting_when_settlement_reaches_it_counts_as_stopped(isolated_home, monkeypatch):
+    require_breakaway()
+    attempt = _sleeping_attempt()
+    handle_for = relay._spawn_process_handle
+
+    class Exiting:
+        """Windows refuses to terminate a process that is already exiting."""
+
+        def __init__(self, kernel):
+            self.kernel = kernel
+
+        def __getattr__(self, name):
+            return getattr(self.kernel, name)
+
+        def TerminateProcess(self, handle, code):  # noqa: N802 - the Windows API name
+            self.kernel.TerminateProcess(handle, code)
+            return 0
+
+    @contextlib.contextmanager
+    def exiting(pid):
+        with handle_for(pid) as (kernel, handle, start):
+            yield Exiting(kernel), handle, start
+
+    monkeypatch.setattr(relay, '_spawn_process_handle', exiting)
+    try:
+        settled, account = traced_settlement(relay, attempt, attempt.finish)
+        assert settled, account
+        assert attempt.process.poll() is not None and not attempt.pending_path.exists()
+    finally:
+        monkeypatch.setattr(relay, '_spawn_process_handle', handle_for)
         _cleanup(attempt)
 
 

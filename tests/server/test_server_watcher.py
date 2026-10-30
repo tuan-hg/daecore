@@ -22,7 +22,7 @@ from daecore.server import watch_events, watch_queues
 from daecore.workspace.config_transaction import set_workspace_disabled
 from daecore.workspace.registry import load_registry
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
-from tests._helpers.watching import wait_for
+from tests._helpers.watching import OVERFLOW_QUIET_MS, wait_for
 
 
 def write_document(harness, name='guide.md'):
@@ -248,6 +248,7 @@ def test_config_pause_retains_work_and_a_disabled_workspace_drops_it(watched_cor
     assert [path for _scope, path, _thread in deltas] == [paths[0]]
 
 
+@pytest.mark.parametrize('watched_corpus', [OVERFLOW_QUIET_MS], indirect=True)
 @pytest.mark.parametrize('overflow', [False, True])
 def test_repairing_a_config_pause_applies_retained_work(watched_corpus, monkeypatch, deltas, overflow):
     harness = watched_corpus

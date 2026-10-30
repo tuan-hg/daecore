@@ -16,7 +16,7 @@ from daecore.operations.context import current_operation_context
 from daecore.operations.contract import Authority, Effect
 from daecore.server import native_sync, watch_queues
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream
-from tests._helpers.watching import wait_for
+from tests._helpers.watching import OVERFLOW_QUIET_MS, wait_for
 
 
 @pytest.fixture
@@ -39,11 +39,6 @@ def native_events(watched_corpus, monkeypatch):
     harness.serving.watchers.reconcile_native_coverage()
     assert len(harness.observers) == 2
     return harness, sources
-
-
-# Two events reach a one-slot queue within one quiet window, so the second
-# overflows it even when a loaded machine delivers them far apart.
-_OVERFLOW_QUIET_MS = 1000
 
 
 def native_file(source, name='feedback_choice.md'):
@@ -95,7 +90,7 @@ def test_both_observers_route_native_content_only_to_its_consented_store_owner(n
     assert kwargs['reconciliation'].positive_removed_paths == ()
 
 
-@pytest.mark.parametrize('watched_corpus', [_OVERFLOW_QUIET_MS], indirect=True)
+@pytest.mark.parametrize('watched_corpus', [OVERFLOW_QUIET_MS], indirect=True)
 @pytest.mark.parametrize('permanent', [False, True])
 @pytest.mark.parametrize('failure', ['errors', 'transient_unavailable_sources'])
 def test_native_overflow_retries_only_its_root_without_false_removal_or_recovery(native_events, monkeypatch, permanent, failure):
@@ -129,7 +124,7 @@ def test_native_overflow_retries_only_its_root_without_false_removal_or_recovery
         assert kwargs['reconciliation'].positive_removed_paths == ()
 
 
-@pytest.mark.parametrize('watched_corpus', [_OVERFLOW_QUIET_MS], indirect=True)
+@pytest.mark.parametrize('watched_corpus', [OVERFLOW_QUIET_MS], indirect=True)
 @pytest.mark.parametrize('resume', ['native-full-sync', 'change-after-cooldown'])
 def test_a_blocked_native_scope_resumes_without_a_restart(native_events, monkeypatch, resume):
     from daecore.sync import discovery
@@ -257,7 +252,7 @@ def test_each_native_attempt_reads_its_source_files_again(native_events, monkeyp
     assert seen == [{kept, deleted}, {kept}]
 
 
-@pytest.mark.parametrize('watched_corpus', [_OVERFLOW_QUIET_MS], indirect=True)
+@pytest.mark.parametrize('watched_corpus', [OVERFLOW_QUIET_MS], indirect=True)
 def test_a_size_refusal_finishes_the_scope_without_a_retry(native_events, monkeypatch):
     harness, sources = native_events
     monkeypatch.setattr(watch_queues, 'NATIVE_CHANGE_QUEUE_LIMIT', 1)
