@@ -340,3 +340,23 @@ def test_accidental_undo_has_no_authored_reason_and_rejects_one_before_writing(s
     inverse = [event for event in store.list_events() if event.event_type is MemoryEventType.CORRECTION_REVERTED]
     assert {event.record_id for event in inverse} == {target.id, winner.id}
     assert all(event.reason is None for event in inverse)
+
+
+def test_undo_keeps_exact_instance_checks_after_reopening_a_target(store):
+    from copy import deepcopy
+
+    from daecore.memory.correction_state import correction_state_conflicts
+
+    target = store.remember('A retained original claim.', now=NOW).record
+    winner = store.remember('A separately retained replacement.', now=NOW).record
+    correction = _replace(store, target, winner)
+    revert_correction(store, correction['correction_id'], now=NOW + timedelta(seconds=1))
+    records = {record.id: deepcopy(record) for record in store.list_records(include_inactive=True)}
+    events = store.list_events()
+    assert correction_state_conflicts(records, events) == set()
+
+    # The public content id is unchanged, but this is no longer the saved
+    # instance reviewed by the correction and restored by its inverse.
+    records[target.id].incarnation_id = 'f' * 64
+    assert records[target.id].incarnation_id != target.incarnation_id
+    assert correction_state_conflicts(records, events) == {target.id}
