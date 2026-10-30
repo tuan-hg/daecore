@@ -31,6 +31,27 @@ def _replace(store):
     return a, b, changed['correction_id']
 
 
+def test_undo_keeps_a_note_added_after_the_winner_arrived_from_another_clock(store):
+    """A receipt starts a new local clock, so a note added here can be dated
+    before a correction made on a machine whose clock ran ahead."""
+    from daecore.memory.correction import annotate_record
+    from daecore.memory.records.contracts import MemoryEventType
+    from daecore.memory.records.schema import MemoryEvent
+    from tests._helpers.memory_state import append_historical_events
+
+    _a, b, correction = _replace(store)
+    received = _AT - timedelta(hours=1)
+    append_historical_events(store, [MemoryEvent(
+        record_id=b.id, event_type=MemoryEventType.ARRIVED, created_at=received,
+        metadata={'lifecycle_credit': True, 'current': True, 'tier_mode': 'auto'},
+    )])
+    annotate_record(store, b.id, content='Added here after it arrived.', now=received + timedelta(minutes=10),
+                    expected_revisions=reviewed_revisions(store, b.id))
+    with pytest.raises(CorrectionDependencyError, match='Later authored work'):
+        revert_correction(store, correction, now=_AT + timedelta(seconds=1))
+    assert store.get(b.id) is not None
+
+
 def test_undo_removes_created_instance_but_allows_a_new_intentional_save(store):
     a, b, correction = _replace(store)
     result = revert_correction(store, correction, now=_AT + timedelta(seconds=1))

@@ -365,17 +365,24 @@ def _canceled_bookkeeping(store, target_id, later, source_references, deadline, 
     return omitted, detours, cancellations
 
 
-def _noted_since(store, winner, correction_id) -> bool:
-    """Whether the winner holds a note written since the correction was applied.
+def _noted_since(store, winner, correction_id, later) -> bool:
+    """Whether the winner holds a note that may have been written since the correction was applied.
 
-    A note records no event, so its own write time is its only witness.
+    A note records no event, so its own write time is its only witness. Once
+    the winner has arrived by transfer after the correction, its notes' times
+    may come from another machine's clock, so every note counts.
     """
     from daecore.memory.records.annotations import active_annotations
     from daecore.time_utils import parse_time
 
+    notes = active_annotations(winner)
+    if not notes:
+        return False
+    if any(event.event_type is MemoryEventType.ARRIVED for event in later):
+        return True
     applied = [event.created_at for event in store.backend.correction_events(correction_id)
                if event.event_type is MemoryEventType.SUPERSEDED]
-    return bool(applied) and any(parse_time(note['at']) >= max(applied) for note in active_annotations(winner))
+    return bool(applied) and any(parse_time(note['at']) >= max(applied) for note in notes)
 
 
 def prove_winner_isolation(store, winner, *, correction_id, owned_events, restored_targets,
@@ -403,7 +410,7 @@ def prove_winner_isolation(store, winner, *, correction_id, owned_events, restor
             omitted.add(item.inverse_event_id(item.winner, effect='citations'))
     detours.update(removing_instances)
     if (any(event.event_id not in omitted and event.event_type not in _AUTOMATIC_EVENTS for event in later)
-            or _noted_since(store, winner, correction_id)):
+            or _noted_since(store, winner, correction_id, later)):
         raise CorrectionIsolationError('Later authored work on the winner must be preserved; this accident cannot be undone cleanly.')
     omitted.update(owned_events)
     references = source_references(winner.id) | canonical_dependencies(
