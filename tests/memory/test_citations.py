@@ -422,6 +422,22 @@ def test_reciting_rechunked_corpus_refreshes_binding_and_replay_proof(tmp_path, 
         )
 
 
+def test_a_document_quote_keeps_the_files_spacing_so_retyping_it_renews_the_citation(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    words = 'The deploy failed because\nthe index was stale.'
+    passages = _corpus({PASSAGE: document_target(PASSAGE, f'# Deploys\n\n{words}\n', path='docs/deploy.md', near=words)})
+    record = store.remember('the deploy failed on a stale index', corpus_resolver=passages,
+                            citations=(CitationInput(PASSAGE, target_quote='failed because the index'),)).record
+    (entry,) = record.citations
+    assert entry['target_quote'] == 'failed because\nthe index'
+    result = store.update_citations(
+        record.id, citations_revision=citations_revision_for(record), corpus_resolver=passages,
+        memory_revision=store.observe(record.id).memory_revision,
+        edit=((entry['edge_id'], CitationInput(PASSAGE, target_quote='failed  because the\nindex')),),
+    )
+    assert result['edited'] == [{'from': entry['edge_id'], 'to': entry['edge_id']}]
+
+
 def test_erasure_drops_whole_citation_entries_but_never_rewrites_quotes() -> None:
     erased = mem_ref('gone')
     kept = mem_ref('kept')

@@ -267,16 +267,20 @@ def record_binding(record: Any) -> dict[str, str]:
     }
 
 
-def _bind(target: CitationTarget, target_quote: str | None) -> tuple[CitationTarget, list[int] | None]:
-    """The target as one citation binds it, and the span of its quoted words.
+def _bind(
+    target: CitationTarget, target_quote: str | None,
+) -> tuple[CitationTarget, list[int] | None, str | None]:
+    """The target as one citation binds it, the span of its quoted words and
+    the quote it keeps.
 
     An owned memory's words are placed in its body. A document citation's
-    words are placed in its file, whose locator becomes the binding.
+    words are placed in its file, whose locator becomes the binding, and are
+    kept as the file writes them.
     """
     if target.document is None:
         span = (quote_span(target.content, target_quote, role='target_quote', within='the cited memory')
                 if target_quote is not None else None)
-        return target, span
+        return target, span, target_quote
     document = target.document
     try:
         if document.outline is None:
@@ -298,7 +302,7 @@ def _bind(target: CitationTarget, target_quote: str | None) -> tuple[CitationTar
             )) from exc
         raise CitationError(exc.code, str(exc)) from exc
     bound = CitationTarget(id=target.id, content=target.content, binding=locator.to_binding())
-    return bound, list(locator.span) if locator.span is not None else None
+    return bound, list(locator.span) if locator.span is not None else None, locator.quote
 
 
 def _binding_identity(target: CitationTarget, *, target_quote: str | None) -> str:
@@ -377,7 +381,7 @@ def _citation_entry(
     to fix, and the text a quote was sought in by ``source_name``.
     """
     try:
-        bound, target_span = _bind(target, target_quote)
+        bound, target_span, target_quote = _bind(target, target_quote)
         source_span = (
             quote_span(source_text, source_quote, role='source_quote', within=source_name)
             if source_quote is not None else None

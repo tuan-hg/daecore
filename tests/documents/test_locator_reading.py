@@ -128,12 +128,19 @@ def test_words_added_beside_a_quote_at_the_end_of_its_section_are_a_change(text,
     assert _read(quoted, edited).status == 'modified'
 
 
-def test_a_quote_stored_with_other_spacing_falls_back_to_its_section() -> None:
+def test_a_quote_typed_with_other_spacing_keeps_the_documents_and_is_judged_like_any_quote() -> None:
     wrapped = NOTES.replace('rebuilt before', 'rebuilt\nbefore')
     quoted = locate_citation(outline_document(wrapped, markdown=True), scope='ws-a', path='docs/notes.md',
                              quote='rebuilt before every deploy.')
+    assert quoted.quote == 'rebuilt\nbefore every deploy.'
     assert _read(quoted, wrapped).status == 'current'
-    assert _read(quoted, wrapped.replace('nightly', 'hourly')).status == 'modified'
+    assert _read(quoted, wrapped.replace('nightly', 'hourly')).status == 'current'
+    assert _read(quoted, NOTES).status == 'modified'
+    # A stored quote spaced unlike its document cannot tell a re-wrap from its
+    # own spacing, so it falls back to its section.
+    typed = dataclasses.replace(quoted, quote='rebuilt before every deploy.')
+    assert _read(typed, wrapped).status == 'current'
+    assert _read(typed, wrapped.replace('nightly', 'hourly')).status == 'modified'
 
 
 def test_a_section_moved_within_the_file_is_found_where_it_went() -> None:

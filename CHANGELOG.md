@@ -16,6 +16,16 @@ Notable changes to Daecore are recorded here. The format follows
   block, `status` and `sources` count every passage, and the `history` option
   of `inspect` and `explore_link` now reaches retired memories only.
 
+- **Changed: a quoted citation is flagged only when its own text changes
+  (2026-10-30).** A citation with a `target_quote` into a document now reads
+  `modified` only when the quoted words or their spacing, the 32 characters
+  beside them or the headings above them change, not after any edit
+  elsewhere in its section. A quote is stored as the document spaces it, so
+  one typed with other spacing is judged the same way, and a re-indented
+  quoted code example is still flagged. A citation already stored with other
+  spacing keeps its section rule until it is cited again. The index rejudges
+  every citation's status after the update.
+
 - **Changed: a note is there or gone, and cites nothing (2026-10-30).** An
   `annotate_memory` edit overwrites a note and a withdrawal deletes it; no
   earlier version is kept, so neither can be undone. Each note has its own

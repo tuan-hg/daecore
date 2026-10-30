@@ -319,7 +319,8 @@ def locate_citation(
     ``near`` is the full own text of a recalled passage, which places the cited
     scope for a quoteless citation and settles a quote the file repeats.
     A quote must occur exactly once in the file, or exactly once in the cited
-    heading's subtree or the complete passage; otherwise it is refused.
+    heading's subtree or the complete passage; otherwise it is refused. The
+    locator keeps the quoted words as the document writes them.
     """
     text = outline.text
     positions = TextPositions(text)
@@ -369,7 +370,9 @@ def locate_citation(
             scope=scope,
             path=path,
             heading=_heading_locator(outline, holder),
-            quote=quote,
+            # The words as the document spaces them: a later change to that
+            # spacing counts, while the spacing an agent typed does not.
+            quote=text[char_start:char_end],
             prefix=prefix,
             suffix=suffix,
             span=(byte_start, byte_end),
