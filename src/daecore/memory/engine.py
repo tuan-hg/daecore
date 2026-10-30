@@ -12,11 +12,13 @@ strength, half-life, decay sweep, working-set cap, or budget-driven dormancy.
 """
 from __future__ import annotations
 
+import logging
 import math
 from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from daecore import exception_text
 from daecore.memory.policy import may_earn_lifecycle_events
 from daecore.memory.records.authorship import assertion_provenance, reaffirm_provenance
 from daecore.memory.records.contracts import (
@@ -49,6 +51,8 @@ from daecore.memory.records.validation import validate_record as _validate_recor
 
 if TYPE_CHECKING:
     from daecore.memory.store import MemoryStore
+
+logger = logging.getLogger(__name__)
 
 # A new memory's reply lists its closest current memories as candidates to
 # compare. Calibrated 2026-10-15 on 54 known pairs (a replacement or a fix note
@@ -287,7 +291,9 @@ class Engine:
                     raise ValueError('similarity probe returned an invalid cosine')
                 if observed >= min(NEIGHBOR_MIN_COSINE, float(self._similar_memory_threshold)):
                     neighbors.append((matched_id, observed))
-        except Exception:  # noqa: BLE001 — a probe error must never block a write
+        except Exception as exc:  # noqa: BLE001 — a probe error must never block a write
+            # The reply's notice cannot say why; the daemon log keeps the cause.
+            logger.warning('similar-memory hint skipped (%s)', exception_text.diagnostic_text(exc))
             return (), 'similar_memory_probe_unavailable'
         return tuple(neighbors), None
 
