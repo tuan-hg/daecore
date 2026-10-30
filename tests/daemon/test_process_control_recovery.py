@@ -380,14 +380,26 @@ class ReplacementRequestTests:
         assert json.loads(sent[0].data.decode("utf-8")) == {"schema": 1}
 
 class StopDrainedDaemonTests:
-    def test_a_daemon_that_exits_on_request_is_never_signalled(self, monkeypatch):
-        monkeypatch.setattr(control, "request_exit", lambda host, port, **_kwargs: "accepted")
+    @pytest.mark.parametrize("outcome, answer", [
+        (202, "accepted"), (409, "unavailable"), (URLError("connection reset"), "unanswered"),
+    ])
+    def test_an_exit_request_without_a_reply_reads_as_unanswered(self, monkeypatch, outcome, answer):
+        _pin_replace_transport(monkeypatch, outcome)
+
+        assert control.request_exit(HOST, PORT, expected_pid=4321) == answer
+
+    # No reply may still mean the daemon received the request, so it gets the same grace.
+    @pytest.mark.parametrize("answer", ["accepted", "unanswered"])
+    def test_a_daemon_that_exits_on_request_is_never_signalled(self, monkeypatch, answer):
+        monkeypatch.setattr(control, "request_exit", lambda host, port, **_kwargs: answer)
         monkeypatch.setattr(control, "wait_for_process_exit", lambda pid, timeout_sec: True)
         monkeypatch.setattr(control, "terminate", lambda *_a: pytest.fail("a self-exiting daemon was signalled"))
 
         assert control.stop_drained_daemon(HOST, PORT, 4321, "start") is True
 
-    @pytest.mark.parametrize("answer, lingers", [("unavailable", False), ("unproven", False), ("accepted", True)])
+    @pytest.mark.parametrize("answer, lingers", [
+        ("unavailable", False), ("unproven", False), ("accepted", True), ("unanswered", True),
+    ])
     def test_a_daemon_that_did_not_exit_on_request_is_signalled(self, monkeypatch, answer, lingers):
         signalled = []
         monkeypatch.setattr(control, "request_exit", lambda host, port, **_kwargs: answer)

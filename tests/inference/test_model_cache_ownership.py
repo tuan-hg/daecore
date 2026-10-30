@@ -250,8 +250,15 @@ def test_absent_runtime_keeps_its_bundle_until_absence_exceeds_grace(
     assert not bundle.dir().exists()
 
 
+def _sealed_absence(material: dict) -> str:
+    """An absence record sealed the way the cache seals its own."""
+    canonical = json.dumps(material, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return json.dumps({**material, "self_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest()})
+
+
+@pytest.mark.parametrize('damage', ['torn', 'unexpected-field'])
 def test_invalid_absence_evidence_keeps_the_lease_and_bundle(
-    models_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path, damage,
 ) -> None:
     bundle = _bundle("shared", _REV_A, b"shared")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"shared"))
@@ -263,7 +270,11 @@ def test_invalid_absence_evidence_keeps_the_lease_and_bundle(
     record_runtime_lease((), runtime_path=current)
     lease = record_runtime_lease((bundle,), runtime_path=other)
     _age(bundle.dir(), 1_000.0)
-    lease.with_suffix(".absent").write_text("{torn", encoding="utf-8")
+    # This version's record stays refused when torn or carrying a field it never writes.
+    lease.with_suffix(".absent").write_text("{torn" if damage == "torn" else _sealed_absence({
+        "schema": "daecore.model-runtime-absence.v1", "runtime_path": str(other.resolve()),
+        "first_observed_absent": 1.0, "recorded_by": "unknown",
+    }), encoding="utf-8")
     protect_runtimes(monkeypatch, current.resolve())
     other.rmdir()
 
@@ -273,8 +284,9 @@ def test_invalid_absence_evidence_keeps_the_lease_and_bundle(
     assert any("absence evidence is invalid" in blocker for blocker in report.blockers)
 
 
+@pytest.mark.parametrize('extra', [{}, {'recorded_by': 'another build'}])
 def test_another_versions_absence_record_restarts_the_clock(
-    models_home, monkeypatch, tmp_path,
+    models_home, monkeypatch, tmp_path, extra,
 ) -> None:
     bundle = _bundle("shared", _REV_A, b"shared")
     monkeypatch.setattr("huggingface_hub.hf_hub_download", _download(b"shared"))
@@ -286,16 +298,16 @@ def test_another_versions_absence_record_restarts_the_clock(
     record_runtime_lease((), runtime_path=current)
     lease = record_runtime_lease((bundle,), runtime_path=other)
     _age(bundle.dir(), 1_000.0)
-    # Sealed like any absence record, in a format another version writes. Its
-    # long-past start would allow deletion at once if this version trusted it.
+    # Sealed like any absence record, in a format another version writes, which
+    # may name other fields. Its long-past start would allow deletion at once if
+    # this version trusted it.
     material = {
         "schema": "daecore.model-runtime-absence.v0",
         "runtime_path": str(other.resolve()),
         "first_observed_absent": 1.0,
+        **extra,
     }
-    canonical = json.dumps(material, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    sealed = {**material, "self_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest()}
-    lease.with_suffix(".absent").write_text(json.dumps(sealed), encoding="utf-8")
+    lease.with_suffix(".absent").write_text(_sealed_absence(material), encoding="utf-8")
     protect_runtimes(monkeypatch, current.resolve())
     other.rmdir()
 

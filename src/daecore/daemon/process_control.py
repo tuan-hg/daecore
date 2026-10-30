@@ -708,16 +708,19 @@ def request_replacement(
     payload: dict = {"schema": REPLACEMENT_REQUEST_SCHEMA}
     if target_version:
         payload["target_version"] = target_version
-    return _post_admin(host, port, "/admin/replace", payload, expected_pid=expected_pid, timeout=timeout)
+    outcome = _post_admin(host, port, "/admin/replace", payload, expected_pid=expected_pid, timeout=timeout)
+    return "unavailable" if outcome == "unanswered" else outcome
 
 
 def request_exit(
     host: str, port: int, *, expected_pid: int, timeout: float = IDENTITY_PROOF_TIMEOUT_SEC,
-) -> Literal["accepted", "unavailable", "unproven"]:
+) -> Literal["accepted", "unanswered", "unavailable", "unproven"]:
     """Ask the daemon whose drain the caller holds to finish its own shutdown.
 
     The daemon exits from inside, after its ordinary quiescence and cleanup, so
-    no signal is needed. ``'unavailable'`` includes a daemon without the route.
+    no signal is needed. ``'unavailable'`` means it answered without accepting,
+    including a daemon without the route; ``'unanswered'`` means no reply came,
+    so it may have received the request and be exiting.
     """
     outcome = _post_admin(host, port, "/admin/exit", {}, expected_pid=expected_pid, timeout=timeout)
     return "unavailable" if outcome == "refused" else outcome
@@ -725,8 +728,11 @@ def request_exit(
 
 def _post_admin(
     host: str, port: int, route: str, payload: dict, *, expected_pid: int, timeout: float,
-) -> Literal["accepted", "refused", "unavailable", "unproven"]:
-    """POST ``payload`` to an authenticated admin ``route`` of the proven daemon."""
+) -> Literal["accepted", "refused", "unanswered", "unavailable", "unproven"]:
+    """POST ``payload`` to an authenticated admin ``route`` of the proven daemon.
+
+    ``'unanswered'`` means no reply arrived, so the daemon may have acted on it.
+    """
     import json as _json
     from urllib.error import HTTPError, URLError
     from urllib.request import Request
@@ -757,7 +763,7 @@ def _post_admin(
     except HTTPError as exc:
         return "refused" if exc.code == 409 else "unavailable"
     except (OSError, TimeoutError, URLError):
-        return "unavailable"
+        return "unanswered"
 
 
 def stop_drained_daemon(host: str, port: int, pid: int, start: str | None) -> bool:
@@ -766,8 +772,10 @@ def stop_drained_daemon(host: str, port: int, pid: int, start: str | None) -> bo
     It is first asked to exit on its own, which needs no signal and so also
     works where a process cannot be pinned (macOS). Only a process still
     running after that grace is signalled, where a pin makes signalling safe.
+    A request left without a reply gets the same grace, since the daemon may
+    have received it; one the daemon declined is signalled at once.
     """
-    if (request_exit(host, port, expected_pid=pid) == "accepted"
+    if (request_exit(host, port, expected_pid=pid) in {"accepted", "unanswered"}
             and wait_for_process_exit(pid, EXIT_REQUEST_GRACE_SEC)):
         return True
     return terminate(pid, start)
