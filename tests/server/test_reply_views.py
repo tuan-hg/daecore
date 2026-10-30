@@ -74,7 +74,7 @@ def memory_packet(first_recorded=None):
         patch.setattr(evidence_inspection, '_EVENTS_PAGE_DEFAULT', 1)
         patch.setattr('daecore.inference.roles.classifier.current_contract', lambda: CONTRACT)
         produced = inspect_evidence(record.id, store=store, now=_AT, classifier_installed=True)
-    payload = {'schema_version': evidence_inspection.INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection',
+    payload = {'kind': 'evidence_inspection',
                'lane': 'owned_memory',
                'record': produced['record'],
                'annotations': produced['annotations'],
@@ -94,7 +94,7 @@ def memory_packet(first_recorded=None):
 
 def passage_packet():
     return inspection_result(outcome='served', duration_ms=1, inspection={
-        'schema_version': evidence_inspection.INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection',
+        'kind': 'evidence_inspection',
         'lane': 'source_projection',
         'occurrence': {'id': corp_ref('passage'), 'content': 'Title\nHeading\nThe whole passage.',
                        'source_path': 'docs/a.md', 'section_path': 'Heading', 'workspace_root': 'C:/work',

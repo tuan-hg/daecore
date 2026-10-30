@@ -12,7 +12,6 @@ import pytest
 
 from daecore.classifier_inputs import input_digest
 from daecore.memory.evidence_inspection import (
-    INSPECTION_SCHEMA_VERSION,
     classification_state,
     inspect_evidence,
 )
@@ -303,7 +302,6 @@ def test_corpus_inspection_reads_labels_without_reading_a_memory_record(rows, re
     for index in (0, 1):
         payload = inspect_evidence(rows.passages[index], index_conn=rows.conn, store=store, classifier_installed=True)
         occurrence = payload['occurrence']
-        assert payload['schema_version'] == INSPECTION_SCHEMA_VERSION
         assert occurrence['content'] == rows.records[index].content
         assert occurrence['content_types'] == (['decision'] if readable and index == 0 else None)
         assert occurrence['classification'] == (('complete' if index == 0 else 'pending') if readable else None)

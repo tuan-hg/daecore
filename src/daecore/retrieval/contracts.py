@@ -14,13 +14,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-RETRIEVAL_REQUEST_SCHEMA_VERSION = 4
 RETRIEVAL_RESPONSE_SCHEMA_VERSION = 8
 
 RetrievalMode = Literal['search', 'inspect']
 
 _REQUEST_KEYS = frozenset({
-    'schema_version',
     'mode',
     'query',
     'reference',
@@ -373,19 +371,12 @@ def _validate_notice(notice: dict[str, Any]) -> None:
 
 
 def _validate_inspection(inspection: dict[str, Any]) -> None:
-    """Validate the independent inspection contract at the wire boundary.
+    """Validate the inspection at the wire boundary.
 
-    Its nested payload has its own schema owner, so retrieval does not copy
-    every field. It does require the identity and lane discriminators needed
+    The inspection's producer owns its fields, so retrieval does not copy
+    every one. It does require the identity and lane discriminators needed
     to render the response safely and refuses a success-shaped empty object.
     """
-    from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
-
-    if inspection.get('schema_version') != INSPECTION_SCHEMA_VERSION:
-        raise RetrievalContractError(
-            'unsupported inspection schema: '
-            f"{inspection.get('schema_version')!r}"
-        )
     if inspection.get('kind') != 'evidence_inspection':
         raise RetrievalContractError("inspection kind must be 'evidence_inspection'")
     identity = inspection.get('id')
@@ -546,14 +537,12 @@ class RetrievalRequest:
     def from_payload(cls, payload: object) -> RetrievalRequest:
         if not isinstance(payload, dict):
             raise RetrievalContractError('request body must be a JSON object')
-        if type(payload.get('schema_version')) is not int or payload['schema_version'] != RETRIEVAL_REQUEST_SCHEMA_VERSION:
-            raise RetrievalContractError('unsupported retrieval request schema')
         _exact_keys(payload, _REQUEST_KEYS, field='request')
-        return cls(**{key: value for key, value in payload.items() if key != 'schema_version'})
+        return cls(**payload)
 
     def to_payload(self) -> dict[str, Any]:
         return {
-            'schema_version': RETRIEVAL_REQUEST_SCHEMA_VERSION, 'mode': self.mode,
+            'mode': self.mode,
             'query': self.query, 'reference': self.reference,
             'workspaces': list(self.workspaces) if isinstance(self.workspaces, tuple) else self.workspaces,
             'focus': self.focus, 'id_prefix': list(self.id_prefix) if self.id_prefix is not None else None,
@@ -787,7 +776,6 @@ class RetrievalResponse:
 
 
 __all__ = [
-    'RETRIEVAL_REQUEST_SCHEMA_VERSION',
     'RETRIEVAL_RESPONSE_SCHEMA_VERSION',
     'RetrievalContractError',
     'RetrievalRequest',

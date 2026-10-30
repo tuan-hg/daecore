@@ -46,7 +46,6 @@ from daecore.memory.records.schema import MemoryRecord
 from daecore.storage.database import DB_ERRORS, is_database_interruption
 from daecore.time_utils import format_time, utc_now
 
-INSPECTION_SCHEMA_VERSION = 13
 SOURCE_CONTEXT_UNAVAILABLE = 'Source context could not be read; surrounding passages are unknown here, not absent.'
 
 _EVENTS_PAGE_MAX = 200
@@ -383,7 +382,6 @@ def _inspect_store_record(
         state = derive_lifecycle(created_at=record.created_at, events=events, now=now)
         stamp_lifecycle(record, state)
     payload: dict[str, Any] = {
-        'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
         'id': record.id,
         'lane': 'owned_memory' if owned else 'mirrored_memory',
@@ -608,7 +606,6 @@ def _inspect_corpus_occurrence(index_conn, row, *, store, contract: str | None,
         metadata = {}
     source_document = metadata.get('source_document') if isinstance(metadata, dict) else None
     return {
-        'schema_version': INSPECTION_SCHEMA_VERSION,
         'kind': 'evidence_inspection',
         'id': str(row['id']),
         'lane': 'source_projection',
@@ -695,8 +692,8 @@ def _inspect_document(conn, reference: str) -> dict[str, Any]:
         if entry.ordinal:
             document['source_document']['locations'] = [section['location'] for section in stored.extraction['sections']
                                                        if section['heading'] == entry.title]
-    return {'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection',
-            'id': reference, 'lane': 'source_document', 'document': document}
+    return {'kind': 'evidence_inspection', 'id': reference, 'lane': 'source_document',
+            'document': document}
 
 
 def inspect_evidence(
@@ -813,7 +810,6 @@ def _require_source_consent(record) -> None:
 
 
 __all__ = [
-    'INSPECTION_SCHEMA_VERSION',
     'SOURCE_CONTEXT_UNAVAILABLE',
     'ClassificationState',
     'classification_state',

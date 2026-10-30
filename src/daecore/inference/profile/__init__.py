@@ -102,8 +102,6 @@ from daecore.inference.profile.state import (
     write_activation,
 )
 
-PROFILE_STATUS_SCHEMA = 1
-
 
 def select_update_target(accelerator, profile_record, pre_python):
     """The profile an update activates, with the mode, source, and reason it records.
@@ -206,7 +204,6 @@ def status_snapshot(
     record = active.record
     provider_circuits = circuits_for(home).snapshot_all() if classifier_installed else {}
     result = {
-        "schema": PROFILE_STATUS_SCHEMA,
         "active_profile": active.profile.profile_id,
         "label": active.profile.label,
         "mode": active.profile.mode,
@@ -321,7 +318,6 @@ __all__ = [
     "ProfileNotSupported",
     "ProfileRecord",
     "ProfileStateError",
-    "PROFILE_STATUS_SCHEMA",
     "Resolution",
     "RolePlacement",
     "StateView",

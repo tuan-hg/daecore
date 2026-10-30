@@ -79,8 +79,6 @@ def test_catalog_refuses_an_incomplete_tool_inventory():
 
 @pytest.mark.parametrize('installed', [False, True])
 def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unknowns(installed):
-    from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
-
     features = AgentFeatures(classifier_installed=installed)
     app = create_application(features)
     functions = {tool.name: tool.fn for tool in app._tool_manager.list_tools()}
@@ -96,8 +94,8 @@ def test_read_schemas_reject_incomplete_success_without_rejecting_explicit_unkno
     assert not validators['fetch_stats'].is_valid({key: value for key, value in incomplete.items() if key != 'reason'})
     assert not validators['fetch_stats'].is_valid({**incomplete, 'totals': {'records': 3}})
     link_page = {'root': {'id': 'mem_0123456789abcdef', 'kind': 'memory'}, 'items': [], 'cursor': None}
-    inspected = {**empty, 'inspection': {'schema_version': INSPECTION_SCHEMA_VERSION,
-                                        'kind': 'link_inspection', 'lane': 'links', 'links': link_page}}
+    inspected = {**empty, 'inspection': {'kind': 'link_inspection', 'lane': 'links',
+                                        'links': link_page}}
     validators['inspect'].validate(inspected)
     for field in ('root', 'items', 'cursor'):
         broken = deepcopy(inspected)

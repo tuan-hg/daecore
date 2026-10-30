@@ -373,13 +373,6 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     ),
     **_group(
         kind='machine-output', compatibility='exact', disposition='current',
-        test_owner='tests/inference/test_execution_profile.py', rows={
-            'src/daecore/inference/profile/__init__.py:PROFILE_STATUS_SCHEMA':
-                'inference.profile-status',
-        },
-    ),
-    **_group(
-        kind='machine-output', compatibility='exact', disposition='current',
         test_owner='tests/resources/test_resources.py', rows={
             'src/daecore/resources/__init__.py:RESOURCE_SCHEMA_VERSION': 'resources.observation',
         },
@@ -516,16 +509,10 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='machine-output', compatibility=None, disposition='query-surfaces',
         test_owner=None, rows={
-            'src/daecore/retrieval/evidence.py:EVIDENCE_SCHEMA_VERSION':
-                'retrieval.evidence-packet',
-            'src/daecore/retrieval/contracts.py:RETRIEVAL_REQUEST_SCHEMA_VERSION':
-                'retrieval.request',
             'src/daecore/retrieval/contracts.py:RETRIEVAL_RESPONSE_SCHEMA_VERSION':
                 'retrieval.response',
             'src/daecore/status/sources.py:SOURCES_SCHEMA_VERSION':
                 'sources',
-            'src/daecore/memory/evidence_inspection.py:INSPECTION_SCHEMA_VERSION':
-                'memory.evidence-inspection',
             'src/daecore/memory/evidence_inspection.py:_CURSOR_VERSION':
                 'memory.inspection-cursor',
             'src/daecore/observability/semconv.py:QUERY_RESULT_SCHEMA_VERSION':

@@ -4,8 +4,6 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-EVIDENCE_SCHEMA_VERSION = 5
-
 
 def content_hash(text: str | None) -> str:
     """Return the full SHA-256 digest for retrieved content."""
@@ -35,10 +33,9 @@ def evidence_for_result(
     pipeline: str,
     rank: int | None = None,
 ) -> dict[str, Any]:
-    """Build the versioned evidence contract for one retrieval result."""
+    """Build the evidence contract for one retrieval result."""
     score = result.get('score')
     evidence = {
-        'schema_version': EVIDENCE_SCHEMA_VERSION,
         'chunk_id': result.get('chunk_id'),
         'source': result.get('source'),
         'source_path': result.get('source_path'),
@@ -61,7 +58,7 @@ def attach_evidence(
     *,
     pipeline: str,
 ) -> list[dict[str, Any]]:
-    """Return result copies carrying their versioned evidence object."""
+    """Return result copies carrying their evidence object."""
     output: list[dict[str, Any]] = []
     if not results:
         return output
@@ -80,7 +77,6 @@ def attach_evidence(
 
 
 __all__ = [
-    'EVIDENCE_SCHEMA_VERSION',
     'attach_evidence',
     'content_hash',
     'evidence_for_result',

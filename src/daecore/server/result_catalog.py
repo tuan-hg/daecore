@@ -145,7 +145,7 @@ def _success(tool, packet_type, view_type=None, *, reference=None, features):
         # The links view intentionally retains its existing nested envelope.
         _require(schema, {(): ('inspection',)})
         for inspection in _nodes(schema, schema, ('inspection',)):
-            keep = {'schema_version', 'kind', 'lane', 'links'}
+            keep = {'kind', 'lane', 'links'}
             inspection['properties'] = {key: value for key, value in inspection['properties'].items() if key in keep}
             inspection['required'] = sorted(keep)
             inspection['properties']['kind'] = {'const': 'link_inspection'}

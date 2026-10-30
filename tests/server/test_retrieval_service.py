@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
 from daecore.retrieval.contracts import RetrievalRequest
 from daecore.server.lifecycle import get_context
 from tests._helpers.evidence_ids import corp_ref
@@ -105,7 +104,6 @@ def test_corpus_inspection_never_constructs_the_active_searcher(monkeypatch) -> 
     monkeypatch.setattr(
         'daecore.memory.evidence_inspection.inspect_evidence',
         lambda value, **_kwargs: {
-            'schema_version': INSPECTION_SCHEMA_VERSION,
             'kind': 'evidence_inspection',
             'id': value,
             'lane': 'source_projection',
@@ -152,7 +150,7 @@ def test_corpus_inspection_routes_relative_paths_to_their_own_workspace(
     # This fixture isolates location enrichment after evidence lookup. The
     # tool tests cover access refusal and recovery with persisted passages.
     monkeypatch.setattr('daecore.memory.evidence_inspection.inspect_evidence', lambda value, **_kw: {
-        'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection',
+        'kind': 'evidence_inspection',
         'id': value, 'lane': 'source_projection', 'context': {},
         'occurrence': {'id': value, 'source_path': 'docs/same.md', 'workspace_id': row_workspace},
     })

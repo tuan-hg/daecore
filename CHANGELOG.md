@@ -6,6 +6,15 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: JSON results carry one version each (2026-10-29).**
+  `search --json`, `status --json` and the MCP `inspect` links view no
+  longer repeat a version inside each result's evidence, the request a
+  search reply repeats, an inspection or the execution profile; check the
+  top-level `schema_version`, or `tool_contract_version` for MCP replies.
+  `search --json` is now version 12, `status --json` version 18 and the
+  MCP tool contract version 10, so connected agents should reconnect after
+  updating.
+
 - **Changed: `remove --json` names its command `remove` (2026-10-29).** The
   result now reports `"command": "remove"` instead of the retired
   `unregister` name, at schema version 3. Restore's recovery policy also

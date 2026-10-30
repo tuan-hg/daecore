@@ -197,7 +197,7 @@ def test_json_search_emits_exactly_one_versioned_object(monkeypatch, capsys) -> 
     assert cmd_search(_args(json=True)) == 0
 
     payload = json.loads(capsys.readouterr().out)
-    assert payload['schema_version'] == 11
+    assert payload['schema_version'] == 12
     assert payload['mode'] == 'search'
     assert payload['items'][0]['reference'] == 'mem_' + 'a' * 64
 
@@ -304,12 +304,10 @@ def test_available_correction_details_use_the_same_local_date_as_the_required_su
 
 
 def test_a_passage_inspection_shows_a_source_timestamp_in_local_time(monkeypatch, capsys):
-    from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
-
     _evening(monkeypatch)
     passage = 'corp_' + 'c' * 64
     inspection = {
-        'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'evidence_inspection', 'id': passage,
+        'kind': 'evidence_inspection', 'id': passage,
         'lane': 'source_projection', 'lineage_note': 'Source passages have no lineage.', 'context': {'siblings': []},
         'occurrence': {
             'source': 'docs', 'source_path': 'docs/guide.md', 'section_path': 'Guide', 'corpus_state': 'live',
@@ -398,7 +396,7 @@ def test_json_flag_conflict_emits_one_machine_usage_envelope(
     streams = capsys.readouterr()
     payload = json.loads(streams.out)
     assert streams.err == ''
-    assert payload['schema_version'] == 11
+    assert payload['schema_version'] == 12
     assert payload['ok'] is False
     assert payload['code'] == 'invalid_request'
 

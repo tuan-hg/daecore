@@ -537,7 +537,6 @@ class InspectionPayload(TypedDict, total=False):
 
     retirement: dict[str, Any]
     adoption: dict[str, Any]
-    schema_version: int
     memory_revisions: dict[str, str]
     read_facts: dict[str, Any]
     read_state: list[Any]

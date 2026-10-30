@@ -286,7 +286,6 @@ def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memo
         EvidenceKind,
         require_kind,
     )
-    from daecore.memory.evidence_inspection import INSPECTION_SCHEMA_VERSION
     from daecore.server.attribution import request_cwd
     from daecore.server.lifecycle import get_context
     from daecore.server.reads.link_walks import WalkRootError
@@ -345,7 +344,7 @@ def _inspect_links(reference, *, cursor, workspaces, history, ctx, started, memo
         return inspection_result(outcome=outcome, ok=False, code=code, error=error, action=action,
                                  duration_ms=elapsed_ms, notices=notices, retryable=retryable)
     result = inspection_result(outcome='served', duration_ms=elapsed_ms, notices=notices, inspection={
-        'schema_version': INSPECTION_SCHEMA_VERSION, 'kind': 'link_inspection', 'lane': 'links', 'links': page,
+        'kind': 'link_inspection', 'lane': 'links', 'links': page,
     })
     result.audit = {'records_read': len(page['items'])}
     result.view = reply_view(workspaces, access.workspaces)

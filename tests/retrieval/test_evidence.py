@@ -3,7 +3,6 @@ from __future__ import annotations
 import math
 
 from daecore.retrieval.evidence import (
-    EVIDENCE_SCHEMA_VERSION,
     attach_evidence,
     content_hash,
     evidence_for_result,
@@ -34,14 +33,13 @@ def test_content_hash_is_full_deterministic_sha256() -> None:
     assert content_hash(None) == content_hash('')
 
 
-def test_evidence_stamps_schema_rank_pipeline_and_signature() -> None:
+def test_evidence_stamps_rank_pipeline_and_signature() -> None:
     evidence = evidence_for_result(
         _result(),
         index_signature=_Config().index_signature(),
         pipeline='hybrid',
         rank=3,
     )
-    assert evidence['schema_version'] == EVIDENCE_SCHEMA_VERSION
     assert evidence['rank'] == 3
     assert evidence['retrieval_pipeline'] == 'hybrid'
     assert evidence['index_signature'] == 'idx-sig-1'
