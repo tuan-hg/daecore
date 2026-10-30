@@ -305,7 +305,11 @@ def corpus_predicate(filters: Filters, selection, *, contract: str | None = None
         # A date known only to the day matches by that day, at its stored
         # position; any other time by the selection's spans. One range covering
         # both keeps a single seek on the timeline index, which an OR of the
-        # two would split in two.
+        # two would split in two. With a word filter the matched words drive
+        # the lookup instead: a unary plus keeps the bounds off that index,
+        # which, without planner statistics, SQLite would otherwise rescan once
+        # per matched word.
+        column = 'c.timeline_at' if filters.query is None else '+c.timeline_at'
         clauses.append(dated_sql('c'))
         first_day, last_day = (None if day is None else day_position(day.isoformat()) for day in recorded.days)
         covered = [(first_day, last_day), *([recorded.hull] if recorded.hull else [])]
@@ -313,7 +317,7 @@ def corpus_predicate(filters: Filters, selection, *, contract: str | None = None
         def within(low, high, *parts):
             for operator, bound in (('>=', low), ('<=', high)):
                 if bound is not None:
-                    parts += (f'c.timeline_at {operator} ?',)
+                    parts += (f'{column} {operator} ?',)
                     params.append(bound)
             # A range open at both ends restricts nothing.
             return ' AND '.join(parts) or '1'
@@ -321,7 +325,7 @@ def corpus_predicate(filters: Filters, selection, *, contract: str | None = None
         lows, highs = [low for low, _ in covered], [high for _, high in covered]
         clauses.append(within(None if None in lows else min(lows), None if None in highs else max(highs)))
         day_arm = within(first_day, last_day, "c.timeline_precision = 'day'")
-        instants, instant_params = recorded.sql('c.timeline_at')
+        instants, instant_params = recorded.sql(column)
         params.extend(instant_params)
         clauses.append(f"(({day_arm}) OR (c.timeline_precision <> 'day' AND {instants}))")
     label_clauses, label_params = label_filter_sql(

@@ -364,6 +364,46 @@ def test_revoked_population_is_scanned_once_and_does_not_hide_later_matches(chro
     assert 'SorterOpen' not in opcodes, opcodes
 
 
+@pytest.mark.parametrize('words', ['anchor', None])
+def test_a_date_bound_never_moves_a_word_lookup_onto_the_timeline_index(chronology, monkeypatch, words):
+    """Matched words drive the passage lookup and dates are checked afterwards.
+    Without planner statistics a date bound would pull the lookup onto the
+    timeline index and rescan every dated passage once per matched word. A
+    read by date alone keeps its seek on that index."""
+    from contextlib import contextmanager
+
+    searcher, backend, policy, _ = chronology
+    for day in range(1, 6):
+        _dated(searcher, f'{day}.md', f'anchor passage {day}', f'2026-09-0{day}')
+    raw = {'recorded_from': '2026-09-02', 'id_prefix': ['corp_'],
+           **({'contains': words} if words is not None else {})}
+    statements = []
+    original = searcher.read_snapshot
+
+    @contextmanager
+    def traced(*args, **kwargs):
+        # The page reads through the snapshot's own handle.
+        with original(*args, **kwargs) as revision:
+            searcher.conn.set_trace_callback(statements.append)
+            try:
+                yield revision
+            finally:
+                searcher.conn.set_trace_callback(None)
+
+    monkeypatch.setattr(searcher, 'read_snapshot', traced)
+    result = read_browse(compile_filters(raw, resolve_workspace=lambda value: value), order='oldest_first',
+                         searcher=searcher, memory_backend=backend,
+                         selection=CorpusWorkspaceSelection.pinned('a'), policy_snapshot=lambda: dict(policy))
+    assert len(result['items']) == 4
+    page_sql = next(sql for sql in statements if ' AS recorded_key' in sql and 'search_occurrences c' in sql)
+    plan = [row[3] for row in searcher.conn.execute('EXPLAIN QUERY PLAN ' + page_sql)]
+    if words is None:
+        assert any('search_occurrence_timeline' in step for step in plan), plan
+    else:
+        assert any('PRIMARY KEY (atom_id=?)' in step for step in plan), plan
+        assert not any('search_occurrence_timeline' in step for step in plan), plan
+
+
 @pytest.mark.parametrize(('query', 'text'), [('resume', 'résumé'), ('A', 'a'), ('beta delta', 'beta delta')])
 def test_word_rules_agree_across_corpus_and_canonical_memory(chronology, query, text):
     searcher, backend, policy, _ = chronology
