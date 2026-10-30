@@ -13,6 +13,7 @@ import re
 import secrets
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 
 from daecore.evidence_identity import EvidenceKind, derive, require_canonical_kind
 from daecore.memory.records.contracts import MemoryEventType
@@ -51,6 +52,14 @@ def _time(value):
         raise ValueError('a cancellation time must be canonical UTC')
 
 
+def _require_fields(value, fields, message, *, list_fields=()):
+    """All cancellation wire objects are closed records; collections stay lists."""
+    if not isinstance(value, dict) or set(value) != fields:
+        raise ValueError(message)
+    if any(not isinstance(value[key], list) for key in list_fields):
+        raise ValueError(message)
+
+
 @dataclass(frozen=True)
 class CancellationReference:
     commitment: str
@@ -71,8 +80,8 @@ class CancellationReference:
 
     @classmethod
     def from_dict(cls, value):
-        if not isinstance(value, dict) or set(value) != {'commitment', 'record_id', 'incarnation_id'}:
-            raise ValueError('invalid cancellation reference fields')
+        _require_fields(value, {'commitment', 'record_id', 'incarnation_id'},
+                        'invalid cancellation reference fields')
         return cls(**value)
 
     def to_dict(self):
@@ -82,6 +91,19 @@ class CancellationReference:
         if self.record_id is not None and exclusions.matching(self.record_id, self.incarnation_id):
             return replace(self, record_id=None, incarnation_id=None)
         return self
+
+    def resolve_successor(self, state, exclusions, allow_opaque):
+        if self.record_id is not None:
+            endpoint = SuccessionEndpoint(state, self.record_id, self.incarnation_id)
+        elif exclusions is not None and self.commitment in exclusions.instances:
+            endpoint = merge_succession_proofs([exclusions.resolved_routes[key]
+                                                for key in exclusions.instances[self.commitment]])
+        elif allow_opaque:
+            endpoint = SuccessionEndpoint('unavailable')
+        else:
+            raise ValueError('a cancellation prior successor lacks exclusion evidence')
+        return endpoint
+
 
     def union(self, other):
         if self.commitment != other.commitment:
@@ -115,8 +137,8 @@ class CancellationParticipant:
 
     @classmethod
     def from_dict(cls, value):
-        if not isinstance(value, dict) or set(value) != {'commitment', 'role', 'event_id', 'state_commitment', 'before'}:
-            raise ValueError('invalid cancellation participant fields')
+        _require_fields(value, {'commitment', 'role', 'event_id', 'state_commitment', 'before'},
+                        'invalid cancellation participant fields')
         return cls(**deepcopy(value))
 
     def to_dict(self):
@@ -125,6 +147,20 @@ class CancellationParticipant:
 
     def identity(self):
         return self.commitment, self.role, self.event_id, self.state_commitment
+
+    def require_restoration(self, reference, disposition):
+        """Created winners have no preimage; erased participants cannot keep one."""
+        if self.role == 'winner' and disposition is WinnerDisposition.CREATED:
+            valid = (self.before, self.state_commitment) == (None, _digest(None))
+            reason = 'a newly created winner cannot have a prior snapshot'
+        elif reference.record_id is None:
+            valid = self.before is None
+            reason = 'an erased participant cannot retain its snapshot'
+        else:
+            valid = self.before is not None
+            reason = 'a retained participant requires its restoration snapshot'
+        if not valid:
+            raise ValueError(reason)
 
 
 def _snapshot_template(snapshot, *, participant, targets, reference):
@@ -173,7 +209,7 @@ class CancellationAudit:
         _hex(self.identity)
         _time(self.at)
         if (not isinstance(self.actor, tuple) or len(self.actor) != 3
-                or any(value is not None and not isinstance(value, str) for value in self.actor)):
+                or any(not isinstance(value, str | None) for value in self.actor)):
             raise ValueError('invalid cancellation authorship')
         if self.dependencies != tuple(sorted(set(self.dependencies))):
             raise ValueError('cancellation dependencies must be unique and ordered')
@@ -188,10 +224,86 @@ class CancellationAudit:
 
     @classmethod
     def from_dict(cls, value):
-        if (not isinstance(value, dict) or set(value) != {'identity', 'at', 'actor', 'dependencies', 'retry_digest'}
-                or not isinstance(value['actor'], list) or not isinstance(value['dependencies'], list)):
-            raise ValueError('invalid cancellation audit fields')
+        _require_fields(value, {'identity', 'at', 'actor', 'dependencies', 'retry_digest'},
+                        'invalid cancellation audit fields', list_fields=('actor', 'dependencies'))
         return cls(value['identity'], value['at'], tuple(value['actor']), tuple(value['dependencies']), value['retry_digest'])
+
+
+class _AuditFacts:
+    """One ordered set of independent undo facts, never a device-clock winner."""
+
+    def __init__(self, audits, original_at):
+        message = 'a cancellation requires distinct ordered undo audit facts'
+        if not isinstance(audits, tuple) or not audits:
+            raise ValueError(message)
+        if not all(isinstance(audit, CancellationAudit) for audit in audits):
+            raise ValueError(message)
+        identities = tuple(audit.identity for audit in audits)
+        if identities != tuple(sorted(set(identities))):
+            raise ValueError(message)
+        if any(parse_time(audit.at) < parse_time(original_at) for audit in audits):
+            raise ValueError('a cancellation cannot precede its correction')
+        self.by_identity = dict(zip(identities, audits, strict=True))
+        self.dependencies = tuple(sorted({identity for audit in audits for identity in audit.dependencies}))
+        self.times = frozenset(audit.at for audit in audits)
+
+    def merge(self, other):
+        facts = self.by_identity.copy()
+        for identity, audit in other.by_identity.items():
+            previous = facts.setdefault(identity, audit)
+            if previous != audit:
+                raise ValueError('conflicting facts for one cancellation audit identity')
+        return tuple(facts[key] for key in sorted(facts))
+
+
+class _ParticipantBinding:
+    """Validated participant roles and references shared by all inverse readers."""
+
+    def __init__(self, decision):
+        self.references = self._references(decision.references)
+        self._require_participants(decision.participants, self.references)
+        self.targets = tuple(item for item in decision.participants if item.role == 'target')
+        winners = tuple(item for item in decision.participants if item.role == 'winner')
+        self._require_targets(decision.mode, decision.header_id)
+        self._require_winner(winners, decision.winner_disposition, decision.mode)
+        self.winner = next(iter(winners), None)
+        self.winner_reference = self.references[self.winner.commitment] if self.winner is not None else None
+
+    @staticmethod
+    def _references(references):
+        refs = {item.commitment: item for item in references}
+        if (len(refs) != len(references)
+                or tuple(refs) != tuple(sorted(refs))):
+            raise ValueError('cancellation references must have unique ordered commitments')
+        return refs
+
+    @staticmethod
+    def _require_participants(participants, refs):
+        subjects = {item.commitment for item in participants}
+        if len(subjects) != len(participants) or not subjects <= refs.keys():
+            raise ValueError('cancellation participants require distinct exact references')
+
+    def _require_targets(self, mode, header_id):
+        targets = self.targets
+        valid_count = len(targets) >= 2 if mode == 'merge' else len(targets) == 1
+        if not valid_count:
+            raise ValueError('cancellation target count disagrees with its mode')
+        if len({item.event_id for item in targets}) != len(targets) or targets[0].event_id != header_id:
+            raise ValueError('cancellation target events disagree with their header')
+
+    @staticmethod
+    def _require_winner(winners, disposition, mode):
+        no_winner = disposition is WinnerDisposition.NONE
+        if len(winners) != (0 if no_winner else 1) or no_winner != (mode == 'retire'):
+            raise ValueError('cancellation winner disagrees with its disposition')
+
+    def winner_instance(self, winner):
+        ref = self.winner_reference
+        if winner is not None:
+            if ref is None or ref.commitment != instance_commitment(winner.id, winner.incarnation_id):
+                raise CorrectionHistoryError('the cancellation does not own this winner instance')
+            return winner.id, winner.incarnation_id
+        return (ref.record_id, ref.incarnation_id) if ref is not None else (None, None)
 
 
 @dataclass(frozen=True)
@@ -206,50 +318,33 @@ class Cancellation:
     owned_event_ids: tuple[str, ...]
     incoming_before: tuple[str, ...]
     audits: tuple[CancellationAudit, ...]
+    _binding: _ParticipantBinding = dataclass_field(init=False, repr=False, compare=False)
+    _audit_facts: _AuditFacts = dataclass_field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         require_canonical_kind(self.correction_id, EvidenceKind.CORRECTION, operation='canceled correction')
         require_canonical_kind(self.header_id, EvidenceKind.EVENT, operation='canceled operation header')
         _time(self.original_at)
-        if (not isinstance(self.audits, tuple) or not self.audits
-                or any(not isinstance(audit, CancellationAudit) for audit in self.audits)
-                or tuple(audit.identity for audit in self.audits) != tuple(sorted({audit.identity for audit in self.audits}))):
-            raise ValueError('a cancellation requires distinct ordered undo audit facts')
-        if any(parse_time(audit.at) < parse_time(self.original_at) for audit in self.audits):
-            raise ValueError('a cancellation cannot precede its correction')
+        object.__setattr__(self, '_audit_facts', _AuditFacts(self.audits, self.original_at))
+        self._validate_mode()
+        object.__setattr__(self, '_binding', _ParticipantBinding(self))
+        self._validate_restoration_snapshots(self._binding.references)
+        self._validate_evidence()
+        self._validate_incoming()
+
+    def _validate_mode(self):
         if not isinstance(self.winner_disposition, WinnerDisposition):
             raise ValueError('invalid cancellation winner disposition')
         if self.mode not in {'replace', 'merge', 'retire'}:
             raise ValueError('invalid cancellation mode')
-        refs = {item.commitment: item for item in self.references}
-        if (len(refs) != len(self.references)
-                or tuple(refs) != tuple(sorted(refs))):
-            raise ValueError('cancellation references must have unique ordered commitments')
-        subjects = {item.commitment for item in self.participants}
-        if len(subjects) != len(self.participants) or not subjects <= refs.keys():
-            raise ValueError('cancellation participants require distinct exact references')
-        targets = [item for item in self.participants if item.role == 'target']
-        winners = [item for item in self.participants if item.role == 'winner']
-        if (not targets or self.mode != 'merge' and len(targets) != 1
-                or self.mode == 'merge' and len(targets) < 2):
-            raise ValueError('cancellation target count disagrees with its mode')
-        if len({item.event_id for item in targets}) != len(targets) or targets[0].event_id != self.header_id:
-            raise ValueError('cancellation target events disagree with their header')
-        no_winner = self.winner_disposition is WinnerDisposition.NONE
-        if len(winners) != (0 if no_winner else 1) or no_winner != (self.mode == 'retire'):
-            raise ValueError('cancellation winner disagrees with its disposition')
+
+    def _validate_restoration_snapshots(self, refs):
         for item in self.participants:
-            ref = refs[item.commitment]
-            created = item.role == 'winner' and self.winner_disposition is WinnerDisposition.CREATED
-            if created:
-                if item.before is not None or item.state_commitment != _digest(None):
-                    raise ValueError('a newly created winner cannot have a prior snapshot')
-            elif ref.record_id is not None and item.before is None:
-                raise ValueError('a retained participant requires its restoration snapshot')
-            if ref.record_id is None and item.before is not None:
-                raise ValueError('an erased participant cannot retain its snapshot')
+            item.require_restoration(refs[item.commitment], self.winner_disposition)
             if item.before is not None:
                 self.snapshot(item, allow_opaque=True)
+
+    def _validate_evidence(self):
         for field in (self.owned_event_ids, self.dependencies):
             if len(set(field)) != len(field):
                 raise ValueError('cancellation evidence contains duplicate operation identities')
@@ -259,6 +354,8 @@ class Cancellation:
             require_canonical_kind(identity, EvidenceKind.CORRECTION, operation='cancellation dependency')
         if self.correction_id in self.dependencies:
             raise ValueError('a cancellation cannot depend on itself')
+
+    def _validate_incoming(self):
         if self.incoming_before != tuple(sorted(set(self.incoming_before))):
             raise ValueError('cancellation dependency commitments must be unique and ordered')
         for value in self.incoming_before:
@@ -268,7 +365,7 @@ class Cancellation:
 
     @property
     def dependencies(self):
-        return tuple(sorted({identity for audit in self.audits for identity in audit.dependencies}))
+        return self._audit_facts.dependencies
 
     @property
     def canceled_at(self):
@@ -287,25 +384,19 @@ class Cancellation:
 
     @property
     def reference_map(self):
-        return {item.commitment: item for item in self.references}
+        return dict(self._binding.references)
 
     @property
     def winner(self):
-        return next((item for item in self.participants if item.role == 'winner'), None)
+        return self._binding.winner
 
     @property
     def targets(self):
-        return tuple(item for item in self.participants if item.role == 'target')
+        return self._binding.targets
 
     def winner_effects(self, history, *, winner=None):
         """The same exact ownership proof survives erasure of the original header."""
-        ref = self.reference_map[self.winner.commitment] if self.winner is not None else None
-        if winner is not None:
-            if ref is None or ref.commitment != instance_commitment(winner.id, winner.incarnation_id):
-                raise CorrectionHistoryError('the cancellation does not own this winner instance')
-            winner_id, incarnation = winner.id, winner.incarnation_id
-        else:
-            winner_id, incarnation = (ref.record_id, ref.incarnation_id) if ref is not None else (None, None)
+        winner_id, incarnation = self._binding.winner_instance(winner)
         if winner_id is None:
             if history:
                 raise CorrectionHistoryError('an erased winner cannot own another instance history')
@@ -318,19 +409,12 @@ class Cancellation:
 
     def canceled_effects(self, operation_events, winner_history):
         """Prove retained canceled bookkeeping without reviving erased participants."""
-        inverse_ids = {self.inverse_event_id(part) for part in self.participants}
-        inverse = [event for event in operation_events if event.event_id in inverse_ids]
-        if not inverse:
+        inverse = self._bound_inverse_events(operation_events)
+        if inverse is None:
             return None  # Admitted authority is not proof that this snapshot applied it.
-        if any(
-            event.event_type is not MemoryEventType.CORRECTION_REVERTED
-            or event.metadata.get('correction_id') != self.correction_id
-            or event.metadata.get('operation_head') != self.header_id
-            or event.metadata.get('cancellation_commitment') != self.commitment for event in inverse
-        ):
-            raise CorrectionHistoryError('the cancellation lacks its bound canonical inverse')
+        inverse_ids = {self.inverse_event_id(part) for part in self.participants}
         effects = self.winner_effects(winner_history)
-        ref = self.reference_map[self.winner.commitment] if self.winner is not None else None
+        ref = self._binding.winner_reference
         # The original target's audit row may have been erased. The sealed
         # inverse still owns this exact citation cleanup event on its survivor.
         citation_inverse = self.inverse_event_id(self.winner, effect='citations') if self.winner is not None else None
@@ -341,6 +425,21 @@ class Cancellation:
         )
         return {part.event_id for part in self.targets} | {event.event_id for event in effects} | inverse_ids | compensating
 
+    def _bound_inverse_events(self, operation_events):
+        inverse_ids = {self.inverse_event_id(part) for part in self.participants}
+        inverse = [event for event in operation_events if event.event_id in inverse_ids]
+        if not inverse:
+            return None
+        binding = {'correction_id': self.correction_id, 'operation_head': self.header_id,
+                   'cancellation_commitment': self.commitment}
+        for event in inverse:
+            bound = event.event_type is MemoryEventType.CORRECTION_REVERTED
+            if bound:
+                bound = all(event.metadata.get(key) == expected for key, expected in binding.items())
+            if not bound:
+                raise CorrectionHistoryError('the cancellation lacks its bound canonical inverse')
+        return inverse
+
     def snapshot(self, participant, *, exclusions=None, allow_opaque=False):
         if participant.before is None:
             return None
@@ -350,35 +449,22 @@ class Cancellation:
         result['incarnation_id'] = subject.incarnation_id
         route = result[SUCCESSION_KEY]
         if route is not None:
-            if not isinstance(route, dict) or set(route) not in ({'state'}, {'state', 'target'}):
-                raise ValueError('invalid cancellation prior succession')
-            if 'target' in route:
-                ref = refs[route['target']]
-                if ref.record_id is not None:
-                    endpoint = SuccessionEndpoint(route['state'], ref.record_id, ref.incarnation_id)
-                elif exclusions is not None and ref.commitment in exclusions.instances:
-                    endpoint = merge_succession_proofs([exclusions.resolved_routes[key]
-                                                        for key in exclusions.instances[ref.commitment]])
-                elif allow_opaque:
-                    endpoint = SuccessionEndpoint('unavailable')
-                else:
-                    raise ValueError('a cancellation prior successor lacks exclusion evidence')
-                if route['state'] not in {'successor', 'unavailable'}:
-                    raise ValueError('only a prior successor can carry a target')
-            else:
-                endpoint = SuccessionEndpoint.from_dict(route)
+            endpoint = _restored_succession(route, refs, exclusions, allow_opaque)
             result[SUCCESSION_KEY] = endpoint.to_dict()
             result['superseded_by'] = endpoint.target_id
         else:
             result['superseded_by'] = None
         if 'linked_memory_ids' in result:
-            links = result['linked_memory_ids']
-            if (not isinstance(links, list) or links != sorted(set(links))
-                    or not set(links) <= {item.commitment for item in self.targets}):
-                raise ValueError('the cancellation link basis must reference its own targets')
-            result['linked_memory_ids'] = [refs[key].record_id for key in links if refs[key].record_id is not None]
+            self._restore_target_links(result, refs)
         validate_snapshot(result, winner=participant.role == 'winner')
         return result
+
+    def _restore_target_links(self, result, refs):
+        links = result['linked_memory_ids']
+        if (not isinstance(links, list) or links != sorted(set(links))
+                or not set(links) <= {item.commitment for item in self.targets}):
+            raise ValueError('the cancellation link basis must reference its own targets')
+        result['linked_memory_ids'] = [refs[key].record_id for key in links if refs[key].record_id is not None]
 
     @classmethod
     def capture(cls, occurrence, *, canceled_at, incoming_before=(), dependencies=(), retry_digest=None,
@@ -426,16 +512,11 @@ class Cancellation:
 
     def minimize_event(self, event):
         """Replace only this decision's target event with a body-free audit fact."""
-        part = next((part for part in self.targets if part.event_id == event.event_id), None)
+        self._require_target_event(event)
         metadata = event.metadata
-        if (part is None or metadata.get('correction_id') != self.correction_id
-                or metadata.get('operation_head') != self.header_id
-                or format_time(event.created_at) != self.original_at
-                or instance_commitment(event.record_id, metadata['snapshot']['incarnation_id']) != part.commitment):
-            raise CorrectionHistoryError('a cancellation cannot minimize another decision or saved instance')
         if event.event_type is MemoryEventType.CANCELED_CORRECTION:
             if (metadata['cancellation_commitment'] != self.commitment
-                    or metadata['canceled_at'] not in {audit.at for audit in self.audits}):
+                    or metadata['canceled_at'] not in self._audit_facts.times):
                 raise CorrectionHistoryError('the canceled fact disagrees with its authenticated decision')
             return event
         if event.event_type is not MemoryEventType.SUPERSEDED:
@@ -444,11 +525,26 @@ class Cancellation:
         metadata.update(cancellation_commitment=self.commitment, canceled_at=self.canceled_at)
         return replace(event, event_type=MemoryEventType.CANCELED_CORRECTION, reason=None, metadata=metadata)
 
+    def _require_target_event(self, event):
+        part = next((part for part in self.targets if part.event_id == event.event_id), None)
+        metadata = event.metadata
+        message = 'a cancellation cannot minimize another decision or saved instance'
+        if part is None:
+            raise CorrectionHistoryError(message)
+        if (metadata.get('correction_id'), metadata.get('operation_head')) != (self.correction_id, self.header_id):
+            raise CorrectionHistoryError(message)
+        if format_time(event.created_at) != self.original_at:
+            raise CorrectionHistoryError(message)
+        if instance_commitment(event.record_id, metadata['snapshot']['incarnation_id']) != part.commitment:
+            raise CorrectionHistoryError(message)
+
     def minimize(self, exclusions):
         refs = tuple(item.minimize(exclusions) for item in self.references)
+        return replace(self, references=refs, participants=self._retained_participants(refs))
+
+    def _retained_participants(self, refs):
         erased = {item.commitment for item in refs if item.record_id is None}
-        return replace(self, references=refs, participants=tuple(
-            replace(item, before=None) if item.commitment in erased else item for item in self.participants))
+        return tuple(replace(item, before=None) if item.commitment in erased else item for item in self.participants)
 
     def validate_exclusions(self, exclusions):
         for ref in self.references:
@@ -461,14 +557,8 @@ class Cancellation:
         if self.identity() != other.identity():
             raise ValueError('conflicting immutable cancellation decisions')
         refs = tuple(left.union(right) for left, right in zip(self.references, other.references, strict=True))
-        audits = {audit.identity: audit for audit in self.audits}
-        for audit in other.audits:
-            if audit.identity in audits and audits[audit.identity] != audit:
-                raise ValueError('conflicting facts for one cancellation audit identity')
-            audits[audit.identity] = audit
-        erased = {item.commitment for item in refs if item.record_id is None}
-        return replace(self, references=refs, audits=tuple(audits[key] for key in sorted(audits)), participants=tuple(
-            replace(item, before=None) if item.commitment in erased else item for item in self.participants))
+        audits = self._audit_facts.merge(other._audit_facts)
+        return replace(self, references=refs, audits=audits, participants=self._retained_participants(refs))
 
     def to_dict(self):
         return {'schema_version': CANCELLATION_SCHEMA_VERSION, 'correction_id': self.correction_id, 'mode': self.mode,
@@ -483,10 +573,9 @@ class Cancellation:
         fields = {'schema_version', 'correction_id', 'mode', 'original_at', 'header_id',
                   'winner_disposition', 'participants', 'references', 'owned_event_ids', 'incoming_before',
                   'audits'}
-        if (not isinstance(value, dict) or set(value) != fields
-                or type(value['schema_version']) is not int or value['schema_version'] != CANCELLATION_SCHEMA_VERSION
-                or any(not isinstance(value[key], list) for key in
-                       ('participants', 'references', 'owned_event_ids', 'incoming_before', 'audits'))):
+        _require_fields(value, fields, 'invalid or unsupported cancellation descriptor',
+                        list_fields=('participants', 'references', 'owned_event_ids', 'incoming_before', 'audits'))
+        if type(value['schema_version']) is not int or value['schema_version'] != CANCELLATION_SCHEMA_VERSION:
             raise ValueError('invalid or unsupported cancellation descriptor')
         return cls(**{key: value[key] for key in fields - {'schema_version', 'winner_disposition', 'participants',
                                                          'references', 'owned_event_ids', 'incoming_before', 'audits'}},
@@ -495,6 +584,21 @@ class Cancellation:
                    references=tuple(CancellationReference.from_dict(item) for item in value['references']),
                    owned_event_ids=tuple(value['owned_event_ids']), incoming_before=tuple(value['incoming_before']),
                    audits=tuple(CancellationAudit.from_dict(item) for item in value['audits']))
+
+
+def _restored_succession(route, refs, exclusions, allow_opaque):
+    """Resolve exact saved instances; an erased pointer needs exclusion proof."""
+    if not isinstance(route, dict) or set(route) not in ({'state'}, {'state', 'target'}):
+        raise ValueError('invalid cancellation prior succession')
+    if 'target' in route:
+        ref = refs[route['target']]
+        endpoint = ref.resolve_successor(route['state'], exclusions, allow_opaque)
+        if route['state'] not in {'successor', 'unavailable'}:
+            raise ValueError('only a prior successor can carry a target')
+    else:
+        endpoint = SuccessionEndpoint.from_dict(route)
+    return endpoint
+
 
 
 def ordered_cancellations(cancellations):
@@ -511,10 +615,12 @@ def ordered_cancellations(cancellations):
                 visiting.remove(identity)
                 visited.add(identity)
                 ordered.append(indexed[identity])
-            elif identity not in visited:
-                if identity in visiting or identity not in indexed:
-                    raise ValueError('cancellation dependencies are cyclic or incomplete')
-                visiting.add(identity)
-                pending.append((identity, True))
-                pending.extend((key, False) for key in reversed(indexed[identity].dependencies))
+                continue
+            if identity in visited:
+                continue
+            if identity in visiting or identity not in indexed:
+                raise ValueError('cancellation dependencies are cyclic or incomplete')
+            visiting.add(identity)
+            pending.append((identity, True))
+            pending.extend((key, False) for key in reversed(indexed[identity].dependencies))
     return tuple(ordered)

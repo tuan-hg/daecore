@@ -109,3 +109,20 @@ def test_independent_undos_agree_without_discarding_either_audit_or_selecting_a_
         assert original.union(incoming).cancellations == incoming.union(original).cancellations
         assert left.import_exclusions(original) == 2
         assert left.exclusions().cancellations == merged.cancellations
+
+
+def test_reading_a_cancellation_cannot_change_its_sealed_proof(store):
+    _target, _winner, decision = _decision(store)
+    encoded = decision.to_dict()
+    participant = decision.targets[0]
+    expected = decision.snapshot(participant)
+
+    references = decision.reference_map
+    references.clear()
+    snapshot = decision.snapshot(participant)
+    snapshot['incarnation_id'] = 'f' * 64
+    snapshot['authors'].clear()
+
+    assert decision.snapshot(participant) == expected
+    assert decision.to_dict() == encoded
+    assert Cancellation.from_dict(encoded).commitment == decision.commitment
