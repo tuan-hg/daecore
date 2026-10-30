@@ -174,9 +174,24 @@ CarriedCitations = Annotated[list[Citation] | None, Field(description=(
 # A list whose absence cites nothing.
 CitationList = Annotated[Sequence[Citation], Field(description=_CITATIONS)]
 
+
+@with_config(ConfigDict(extra='forbid'))
+class CitationEdit(TypedDict):
+    edge_id: str
+    target_id: str
+    source_quote: NotRequired[str | None]
+    target_quote: NotRequired[str | None]
+
+
+CitationEdits = Annotated[list[CitationEdit] | None, Field(description=(
+    "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect "
+    'or a `support` block shows it, with its new `target_id` and optional `source_quote` and `target_quote`, '
+    'read as in `add`. An unchanged citation is renewed; a changed one is replaced under a new edge id.'
+))]
+
 __all__ = [
-    'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'CarriedCitations', 'Citation', 'CitationList',
-    'CitationStatus', 'Citations', 'CorrectionOperation', 'CorrectionTarget',
+    'AnnotationOperation', 'AttributionFilter', 'BrowseSection', 'CarriedCitations', 'Citation', 'CitationEdit',
+    'CitationEdits', 'CitationList', 'CitationStatus', 'Citations', 'CorrectionOperation', 'CorrectionTarget',
     'ContributionAction', 'ContributionFilter', 'Facet', 'Filters', 'Focus', 'GroupDimension', 'IdPrefix',
     'InspectSection', 'Lifecycle', 'LinkDirection', 'LinkType', 'LinksFilter', 'MatchMode', 'Model', 'Order',
     'MemoryRevision', 'Readopt', 'ReplacementRevision', 'RecordState', 'StatsSection', 'Tier', 'Workspaces',

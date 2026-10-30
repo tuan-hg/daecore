@@ -673,6 +673,7 @@ class Engine:
         memory_revision: str,
         add: tuple[Any, ...],
         remove: tuple[str, ...],
+        edit: tuple[tuple[str, Any], ...] = (),
         corpus_resolver: Any | None,
         client: str | None,
         model: str | None,
@@ -683,7 +684,9 @@ class Engine:
 
         Everything is validated under the writer lock against the fresh
         record: ownership, currency, the token, every target and quote, and
-        the add/remove sets. A stale token conflicts unless the retained
+        the add/remove sets. An edit pairs one active citation's edge with its
+        new form: it removes the one and adds the other, which renews the
+        citation when nothing changed. A stale token conflicts unless the retained
         events prove this exact delta already applied from that token and
         nothing changed since, in which case the earlier result is returned
         without a new event. The
@@ -697,7 +700,7 @@ class Engine:
             resolve,
         )
         from daecore.memory.citation_resolution import resolve_citation_entries
-        from daecore.memory.records.citation_changes import apply_citation_delta
+        from daecore.memory.records.citation_changes import apply_citation_delta, without_renewed
         from daecore.memory.records.citations import (
             CitationError,
             CitationRevisionConflict,
@@ -717,8 +720,8 @@ class Engine:
                     f'{record_id} is not a current owned memory; only current owned bodies edit citations',
                 )
             removed = list(dict.fromkeys(remove))
-            if not add and not removed:
-                raise CitationError('empty_request', 'update_citations needs at least one addition or removal')
+            if not add and not removed and not edit:
+                raise CitationError('empty_request', 'update_citations needs at least one addition, removal or edit')
             # Comparing the token is local, while resolving targets reads the
             # corpus index under the writer lock. A token that advanced
             # nothing can never prove a lost response applied, so it
@@ -737,24 +740,32 @@ class Engine:
             # head, so later edits cannot be overwritten or reported as applied.
             candidates = ([edge for event in deltas for edge in (event.metadata or {}).get('removed', ())]
                           if stale else [entry['edge_id'] for entry in record.citations])
-            resolved = []
-            for edge in removed:
+            def resolved_edge(edge: str) -> str:
                 try:
                     parsed = require_kind(edge, EvidenceKind.EDGE, operation='update_citations')
-                    resolved.append(parsed.text if parsed.is_canonical else resolve(
+                    return parsed.text if parsed.is_canonical else resolve(
                         parsed.text, candidates, operation='update_citations',
-                    ))
+                    )
                 except EvidenceIdentityError as exc:
                     if stale:
                         raise CitationRevisionConflict(stale_message) from exc
                     raise CitationError('invalid_citation', str(exc)) from exc
-            removed = list(dict.fromkeys(resolved))
-            entries = resolve_citation_entries(
-                add, source_record=record, store=self._store, corpus_resolver=corpus_resolver, now=at,
-            )
+
+            def resolved_entries(inputs):
+                return resolve_citation_entries(
+                    inputs, source_record=record, store=self._store, corpus_resolver=corpus_resolver, now=at,
+                )
+
+            # Each edit resolves alone, so its new form stays paired with the
+            # citation it replaces even when two edits produce the same one.
+            edits = [(resolved_edge(edge), resolved_entries((change,))[0]) for edge, change in edit]
+            edited = [{'from': old, 'to': entry['edge_id']} for old, entry in edits]
+            removed = list(dict.fromkeys([*map(resolved_edge, removed), *(old for old, _ in edits)]))
+            entries = [*resolved_entries(add), *(entry for _, entry in edits)]
             if stale:
                 proven = already_applied(
-                    deltas, added_entries=entries, current_entries=record.citations, removed=removed,
+                    deltas, added_entries=entries, current_entries=record.citations,
+                    removed=without_renewed(removed, entries),
                 )
                 # A lost response is proven applied only while the delta it
                 # produced is still the head of the chain. A proof naming a
@@ -767,7 +778,7 @@ class Engine:
                         expected_revisions={record_id: memory_revision}, revision_ids=(record_id,),
                     )
                     return {'outcome': 'already_applied', 'revision': proven, 'added': [], 'removed': [], 'reasserted': [],
-                            'memory_revision': revisions[record_id]}
+                            'edited': [], 'memory_revision': revisions[record_id]}
                 raise CitationRevisionConflict(stale_message)
             self._b.require_write_time([record.id], at)
             event = apply_citation_delta(
@@ -784,4 +795,5 @@ class Engine:
                 'added': [entry['edge_id'] for entry in metadata['added']
                           if entry['edge_id'] not in metadata['reasserted']],
                 'removed': list(metadata['removed']), 'reasserted': list(metadata['reasserted']),
+                'edited': edited,
             }

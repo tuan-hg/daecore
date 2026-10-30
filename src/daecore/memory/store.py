@@ -619,6 +619,7 @@ class MemoryStore:
         memory_revision: str,
         add: tuple[Any, ...] = (),
         remove: tuple[str, ...] = (),
+        edit: tuple[tuple[str, Any], ...] = (),
         corpus_resolver: Any | None = None,
         client: str | None = None,
         model: str | None = None,
@@ -628,5 +629,5 @@ class MemoryStore:
         """Edit one current owned memory's citations; see the engine owner."""
         return self._engine.update_citations(
             record_id, citations_revision=citations_revision, memory_revision=memory_revision, add=add, remove=remove,
-            corpus_resolver=corpus_resolver, client=client, model=model, session=session, now=now,
+            edit=edit, corpus_resolver=corpus_resolver, client=client, model=model, session=session, now=now,
         )

@@ -104,7 +104,7 @@ def correction_packet(tool: str, *, correction_id: str | None = None, target_ids
 
 def citations_packet(*, memory_id: str | None = None, memory_revision: str | None = None,
                      citations_revision: str | None = None,
-                     added=(), removed=(), reasserted=(), notices=(), **status) -> CitationsPacket:
+                     added=(), removed=(), reasserted=(), edited=(), notices=(), **status) -> CitationsPacket:
     packet = envelope('update_citations', **status)
     if memory_id is not None and packet['ok']:
         packet['id'] = memory_id
@@ -116,6 +116,7 @@ def citations_packet(*, memory_id: str | None = None, memory_revision: str | Non
         packet['added'] = list(added)
         packet['removed'] = list(removed)
         packet['reasserted'] = list(reasserted)
+        packet['edited'] = [{'from': change['from'], 'to': change['to']} for change in edited]
     if notices:
         packet['notices'] = list(notices)
     return packet

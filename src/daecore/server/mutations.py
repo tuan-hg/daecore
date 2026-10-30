@@ -39,7 +39,7 @@ from daecore.server.scoping import resolve_request_workspace
 # requires an explicit disclosure decision.
 _OUTCOME_FIELDS = frozenset({
     'removed_count',
-    'tool', 'ok', 'outcome', 'id', 'citations_revision', 'added', 'removed', 'reasserted',
+    'tool', 'ok', 'outcome', 'id', 'citations_revision', 'added', 'removed', 'reasserted', 'edited',
     'correction_id', 'retired', 'restored', 'citations_removed', 'citations_carried', 'citations_dropped',
     'annotation_event_id', 'annotation_revision', 'active_notes', 'notes_left',
     'memory_revision', 'memory_revisions',

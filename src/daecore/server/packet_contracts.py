@@ -485,12 +485,17 @@ class RememberPacket(MutationPacket):
     retirement: NotRequired[dict[str, Any]]
 
 
+# One edited citation's edge id before (``from``) and after (``to``); the same when renewed.
+CitationChange = TypedDict('CitationChange', {'from': str, 'to': str})
+
+
 class CitationsPacket(MutationPacket):
     id: NotRequired[str]
     citations_revision: NotRequired[str]
     added: NotRequired[list[str]]
     removed: NotRequired[list[str]]
     reasserted: NotRequired[list[str]]
+    edited: NotRequired[list[CitationChange]]
 
 
 class CorrectionPacket(MutationPacket):

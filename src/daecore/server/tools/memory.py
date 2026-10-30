@@ -33,7 +33,14 @@ from daecore.server.packets import (
     remember_packet,
 )
 from daecore.server.tool_runtime import mcp_tool_guard
-from daecore.server.tools._arguments import CitationList, Citations, MemoryRevision, Model, Readopt
+from daecore.server.tools._arguments import (
+    CitationEdits,
+    CitationList,
+    Citations,
+    MemoryRevision,
+    Model,
+    Readopt,
+)
 from daecore.server.tools._evidence import corpus_citation_resolver
 
 logger = logging.getLogger(__name__)
@@ -275,11 +282,12 @@ def update_citations(
     remove: Annotated[list[str] | None, Field(description=(
         "`edge_` ids of this memory's citations to retract, as inspect shows them. Omitted or [] removes nothing."
     ))] = None,
+    edit: CitationEdits = None,
     ctx: Context | None = None,
 ) -> CitationsPacket:
-    """Add, remove or renew citations on one current owned memory without
-    changing its text: attach newly found evidence, drop a citation that
-    should no longer count, or repair one whose source changed or moved.
+    """Add, edit, remove or renew citations on one current owned memory
+    without changing its text: attach newly found evidence, repoint one whose
+    source changed or moved, or drop one that should no longer count.
 
     Use when a memory's claim still holds but the evidence behind it changed,
     including after a `support` flag from recall, browse, inspect or health.
@@ -291,11 +299,11 @@ def update_citations(
     Effective use: read the memory's claim, unless already reviewed, and the
     cited source first; indexed targets are snapshots, not a live check. If
     the claim no longer holds, correct it with `correct_memory` instead. To
-    repoint a changed or moved citation, remove its old `edge_` id and add
-    the new target in the same call: all changes apply or none do. Re-adding
-    an existing citation renews its recorded support, which still cannot
-    prove the source's claims. Citations you do not mention stay; retracting
-    removes only the link.
+    repair a flagged citation, edit it: its `edge_` id with the target and
+    quotes it should have now. An unchanged edit, or re-adding a citation,
+    renews its recorded support, which still cannot prove the source's
+    claims. All changes in one call apply or none do. Citations you do not
+    mention stay; removing one retracts only the link.
 
     Arguments: `id` (required): the current owned `mem_` memory; the short
     form or a unique prefix of at least 8 characters works. `memory_revision`
@@ -307,15 +315,21 @@ def update_citations(
     optional `source_quote` occurring exactly once in the memory's text, and
     an optional `target_quote`. `remove` (default none): `edge_` ids of this
     memory's citations to retract, as a `support` block or inspect shows them.
+    `edit` (default none): up to 32 objects, each an `edge_id` of this
+    memory's citations with its new `target_id` and optional quotes, as `add`
+    takes them.
 
     Reading the reply: `outcome` is `updated`, with the new full
-    `citations_revision` and the `edge_` ids `added`, `removed` and
-    `reasserted`, or `already_applied` when a lost response's change is still
-    in force and the memory token is current. An identical retry within an
-    hour replays the committed result (`retry.replayed`).
+    `citations_revision`, the `edge_` ids `added`, `removed` and
+    `reasserted`, and `edited`, which pairs each edited citation's old id
+    (`from`) with its id now (`to`, the same when renewed); or
+    `already_applied` when a lost response's change is still in force and the
+    memory token is current. An identical retry within an hour replays the
+    committed result (`retry.replayed`).
 
-    Refusals: neither `add` nor `remove` (`empty_request`): name a change. One
-    citation both added and removed (`citation_conflict`): choose one. Another
+    Refusals: no `add`, `remove` or `edit` (`empty_request`): name a change.
+    An `edge_id` that is not one of this memory's citations
+    (`citation_edge_unknown`): copy it from inspect. Another
     change came first (`citations_revision_stale`): the message names the
     current token; inspect what changed, then decide again. A changed memory
     (`memory_changed`): read it again before deciding. Over 32 changes or 32
@@ -365,17 +379,31 @@ def update_citations(
             removals.append(parsed.text)
         except EvidenceIdentityError as exc:
             return _citations_failed('invalid_citation', f'remove[{index}]: {exc}')
-    if len(additions) + len(removals) > CITATION_DELTA_MAX:
+    replaced: list[str] = []
+    for index, change in enumerate(edit or []):
+        try:
+            edge = change.get('edge_id') if isinstance(change, dict) else None
+            replaced.append(require_kind(str(edge).strip(), EvidenceKind.EDGE, operation='update_citations').text)
+        except EvidenceIdentityError as exc:
+            return _citations_failed('invalid_citation', f'edit[{index}].edge_id: {exc}')
+    try:
+        # The new form of each edited citation is read exactly as an addition.
+        changes = normalize_citation_inputs(
+            [{key: value for key, value in change.items() if key != 'edge_id'} for change in edit or []], field='edit',
+        )
+    except CitationError as exc:
+        return _citations_failed(exc.code, str(exc))
+    if len(additions) + len(removals) + len(changes) > CITATION_DELTA_MAX:
         return _citations_failed(
-            'citation_limit', f'at most {CITATION_DELTA_MAX} additions and removals per request.',
+            'citation_limit', f'at most {CITATION_DELTA_MAX} additions, removals and edits per request.',
         )
     agent_runtime, agent_session = extract_agent_attribution(ctx)
     store = get_context().memory_store()
     try:
         result = store.update_citations(
             memory_id, citations_revision=citations_revision.strip(), memory_revision=memory_revision,
-            add=additions, remove=tuple(removals),
-            corpus_resolver=corpus_citation_resolver(additions),
+            add=additions, remove=tuple(removals), edit=tuple(zip(replaced, changes, strict=True)),
+            corpus_resolver=corpus_citation_resolver((*additions, *changes)),
             client=declared_client(agent_runtime), model=declared, session=agent_session,
         )
     except (CitationError, MemoryWriteTimeError) as exc:
@@ -392,5 +420,5 @@ def update_citations(
         outcome=result['outcome'], duration_ms=0, memory_id=memory_id,
         memory_revision=result['memory_revision'],
         citations_revision=result['revision'], added=result['added'], removed=result['removed'],
-        reasserted=result['reasserted'],
+        reasserted=result['reasserted'], edited=result['edited'],
     ))

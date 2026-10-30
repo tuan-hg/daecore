@@ -262,7 +262,7 @@ def test_update_citations_is_atomic_token_checked_and_replay_safe(tmp_path) -> N
         memory_revision=store.observe(record.id).memory_revision,
     )
     assert replay == {'outcome': 'already_applied', 'revision': result['revision'], 'added': [], 'removed': [], 'reasserted': [],
-                      'memory_revision': result['memory_revision']}
+                      'edited': [], 'memory_revision': result['memory_revision']}
     with pytest.raises(CitationRevisionConflict):
         store.update_citations(record.id, citations_revision=token, add=(CitationInput(evidence.id),),
             memory_revision=store.observe(record.id).memory_revision,
@@ -279,7 +279,7 @@ def test_update_citations_is_atomic_token_checked_and_replay_safe(tmp_path) -> N
         )
 
 
-def test_citation_limits_and_conflicts_are_refused_atomically(tmp_path) -> None:
+def test_citation_limits_are_refused_atomically(tmp_path) -> None:
     store = MemoryStore(_config(tmp_path))
     targets = [store.remember(f'evidence number {index}').record for index in range(33)]
     record = store.remember('a heavily cited claim', citations=tuple(CitationInput(t.id) for t in targets[:32])).record
@@ -289,12 +289,38 @@ def test_citation_limits_and_conflicts_are_refused_atomically(tmp_path) -> None:
         store.update_citations(record.id, citations_revision=token, add=(CitationInput(targets[32].id),),
             memory_revision=store.observe(record.id).memory_revision,
         )
-    edge = record.citations[0]['edge_id']
-    with pytest.raises(CitationError, match='added and removed'):
-        store.update_citations(record.id, citations_revision=token, add=(CitationInput(targets[0].id),), remove=(edge,),
-            memory_revision=store.observe(record.id).memory_revision,
-        )
     assert store.get(record.id).citations_revision == record.citations_revision
+
+
+def test_removing_and_adding_one_citation_renews_it(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    evidence = store.remember('measured evidence').record
+    record = store.remember('a claim with evidence', citations=(CitationInput(evidence.id),)).record
+    edge = record.citations[0]['edge_id']
+    result = store.update_citations(
+        record.id, citations_revision=citations_revision_for(record), add=(CitationInput(evidence.id),),
+        remove=(edge,), memory_revision=store.observe(record.id).memory_revision,
+    )
+    assert (result['added'], result['removed'], result['reasserted']) == ([], [], [edge])
+    assert [entry['edge_id'] for entry in store.get(record.id).citations] == [edge]
+
+
+def test_an_edit_replaces_a_changed_citation_and_renews_an_unchanged_one(tmp_path) -> None:
+    store = MemoryStore(_config(tmp_path))
+    old, new, kept = (store.remember(f'{name} evidence').record for name in ('older', 'newer', 'steady'))
+    record = store.remember('a claim with evidence', citations=(CitationInput(old.id), CitationInput(kept.id))).record
+    edges = {entry['target_id']: entry['edge_id'] for entry in record.citations}
+    result = store.update_citations(
+        record.id, citations_revision=citations_revision_for(record),
+        memory_revision=store.observe(record.id).memory_revision,
+        edit=((edges[old.id], CitationInput(new.id)), (edges[kept.id], CitationInput(kept.id))),
+    )
+    current = {entry['target_id']: entry['edge_id'] for entry in store.get(record.id).citations}
+    assert set(current) == {new.id, kept.id}
+    assert result['edited'] == [{'from': edges[old.id], 'to': current[new.id]},
+                                {'from': edges[kept.id], 'to': edges[kept.id]}]
+    assert (result['added'], result['removed'], result['reasserted']) == (
+        [current[new.id]], [edges[old.id]], [edges[kept.id]])
 
 
 @pytest.mark.parametrize('short', [False, True], ids=['full-id', 'short-id'])
@@ -533,7 +559,7 @@ def test_a_stale_token_conflicts_before_any_target_is_resolved(tmp_path) -> None
         )
     assert looked_up == [], 'a stale token refuses before the corpus index is read'
 
-    with pytest.raises(CitationError, match='at least one addition or removal'):
+    with pytest.raises(CitationError, match='at least one addition, removal or edit'):
         store.update_citations(record.id, citations_revision='0' * 32, corpus_resolver=resolver,
             memory_revision=store.observe(record.id).memory_revision,
         )

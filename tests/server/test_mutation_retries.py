@@ -213,6 +213,26 @@ def test_no_tool_asks_for_a_retry_key(harness):
     assert not [tool.name for tool in manager.list_tools() if 'idempotency_key' in tool.parameters['properties']]
 
 
+def test_a_citation_edit_reports_and_replays_each_change(harness):
+    from daecore.memory.records.citations import CitationInput
+
+    manager, store = harness
+    old = store.remember('A measured latency bound.').record
+    new = store.remember('A newer measured latency bound.').record
+    record = store.remember('A supported claim.', citations=(CitationInput(old.id),)).record
+    edge = record.citations[0]['edge_id']
+    arguments = dict(id=record.id, citations_revision=citations_revision_for(record),
+                     memory_revision=store.observe(record.id).memory_revision, model=None,
+                     edit=[{'edge_id': edge, 'target_id': new.id}])
+    changed = call(manager, 'update_citations', **arguments)
+    (now,) = store.get(record.id).citations
+    assert now['target_id'] == new.id
+    assert changed['ok'] and changed['edited'] == [{'from': shown(edge), 'to': shown(now['edge_id'])}], changed
+    # The identical retry replays the same mapping.
+    replayed = call(manager, 'update_citations', **arguments)
+    assert replayed['retry']['replayed'] and replayed['edited'] == changed['edited'], replayed
+
+
 @pytest.mark.parametrize('short', [False, True], ids=['full-id', 'displayed-id'])
 def test_citation_removal_recovery_after_response_cache_expires_requires_review(harness, monkeypatch, short):
     from daecore.memory.records.citations import CitationInput

@@ -106,8 +106,10 @@ only names, write the id as a mention: a citation to a retired memory reads
 When recall flags `support`, check the source. Its repair details identify the
 edge and owner: body citations use `update_citations` and `citations_revision`;
 note citations use `annotate_memory` and the note's event id and revision.
-Inspect the note if its preview is incomplete. A body citation can be removed
-without adding a replacement. Correct the memory when its claim is wrong.
+Inspect the note if its preview is incomplete. Edit a body citation in place,
+by its edge id with the target and quotes it should have now; an unchanged
+edit renews it. A body citation can also be removed without a replacement.
+Correct the memory when its claim is wrong.
 Save replies summarize outgoing links; correction replies list current
 referrers, with an inspection route for more. These summaries follow the write
 and cannot undo it; an unavailable summary is reported separately.

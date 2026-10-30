@@ -1778,9 +1778,9 @@ history and indexed sources; incomplete or busy evidence refuses with
 Description:
 
 ```text
-Add, remove or renew citations on one current owned memory without
-changing its text: attach newly found evidence, drop a citation that
-should no longer count, or repair one whose source changed or moved.
+Add, edit, remove or renew citations on one current owned memory
+without changing its text: attach newly found evidence, repoint one whose
+source changed or moved, or drop one that should no longer count.
 
 Use when a memory's claim still holds but the evidence behind it changed,
 including after a `support` flag from recall, browse, inspect or health.
@@ -1792,11 +1792,11 @@ body, creator, classification, lifecycle and notes stay as they were.
 Effective use: read the memory's claim, unless already reviewed, and the
 cited source first; indexed targets are snapshots, not a live check. If
 the claim no longer holds, correct it with `correct_memory` instead. To
-repoint a changed or moved citation, remove its old `edge_` id and add
-the new target in the same call: all changes apply or none do. Re-adding
-an existing citation renews its recorded support, which still cannot
-prove the source's claims. Citations you do not mention stay; retracting
-removes only the link.
+repair a flagged citation, edit it: its `edge_` id with the target and
+quotes it should have now. An unchanged edit, or re-adding a citation,
+renews its recorded support, which still cannot prove the source's
+claims. All changes in one call apply or none do. Citations you do not
+mention stay; removing one retracts only the link.
 
 Arguments: `id` (required): the current owned `mem_` memory; the short
 form or a unique prefix of at least 8 characters works. `memory_revision`
@@ -1808,15 +1808,21 @@ none): up to 32 citation objects: a `target_id` a read tool returned, an
 optional `source_quote` occurring exactly once in the memory's text, and
 an optional `target_quote`. `remove` (default none): `edge_` ids of this
 memory's citations to retract, as a `support` block or inspect shows them.
+`edit` (default none): up to 32 objects, each an `edge_id` of this
+memory's citations with its new `target_id` and optional quotes, as `add`
+takes them.
 
 Reading the reply: `outcome` is `updated`, with the new full
-`citations_revision` and the `edge_` ids `added`, `removed` and
-`reasserted`, or `already_applied` when a lost response's change is still
-in force and the memory token is current. An identical retry within an
-hour replays the committed result (`retry.replayed`).
+`citations_revision`, the `edge_` ids `added`, `removed` and
+`reasserted`, and `edited`, which pairs each edited citation's old id
+(`from`) with its id now (`to`, the same when renewed); or
+`already_applied` when a lost response's change is still in force and the
+memory token is current. An identical retry within an hour replays the
+committed result (`retry.replayed`).
 
-Refusals: neither `add` nor `remove` (`empty_request`): name a change. One
-citation both added and removed (`citation_conflict`): choose one. Another
+Refusals: no `add`, `remove` or `edit` (`empty_request`): name a change.
+An `edge_id` that is not one of this memory's citations
+(`citation_edge_unknown`): copy it from inspect. Another
 change came first (`citations_revision_stale`): the message names the
 current token; inspect what changed, then decide again. A changed memory
 (`memory_changed`): read it again before deciding. Over 32 changes or 32
@@ -1856,6 +1862,32 @@ text or repeated in it: fix the quote.
     "citations_revision": {
       "description": "The full token inspect or the memory's last write returned for its current citation set.",
       "type": "string"
+    },
+    "edit": {
+      "description": "This memory's citations to change in place, up to 32 objects: `edge_id`, one of its citations as inspect or a `support` block shows it, with its new `target_id` and optional `source_quote` and `target_quote`, read as in `add`. An unchanged citation is renewed; a changed one is replaced under a new edge id.",
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "edge_id": {
+            "type": "string"
+          },
+          "source_quote": {
+            "type": "string"
+          },
+          "target_id": {
+            "type": "string"
+          },
+          "target_quote": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "edge_id",
+          "target_id"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
     "id": {
       "description": "The current owned `mem_` memory to change; the short form shown or a unique prefix of at least 8 characters works.",

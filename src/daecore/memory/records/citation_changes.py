@@ -16,6 +16,12 @@ from daecore.memory.records.contracts import MemoryEventType
 from daecore.memory.records.schema import MemoryEvent
 
 
+def without_renewed(removed: Sequence[str], added: Sequence[dict[str, Any]]) -> list[str]:
+    """The removals left once citations the same change adds again renew instead."""
+    readded = {entry['edge_id'] for entry in added}
+    return [edge for edge in removed if edge not in readded]
+
+
 def apply_citation_delta(
     record: Any,
     *,
@@ -45,8 +51,8 @@ def apply_citation_delta(
                 f'{edge_id} is not an active citation of {record.id}',
             )
     added = [dict(entry) for entry in added]
-    if any(entry['edge_id'] in removed for entry in added):
-        raise CitationError('citation_conflict', 'a citation cannot be added and removed in one request')
+    # Removing a citation and adding it again in one change renews it.
+    removed = without_renewed(removed, added)
     remaining = {edge: entry for edge, entry in current.items() if edge not in removed}
     changed_entries: list[dict[str, Any]] = []
     for entry in added:
