@@ -103,10 +103,6 @@
   "_verify_candidate",
   "_write"
  ],
- "daecore.home_activation": [
-  "_apply_posix_activation",
-  "_rewrite_posix_block"
- ],
  "daecore.inference.device_memory": [
   "_cudart_reading",
   "_dxgi_reading",

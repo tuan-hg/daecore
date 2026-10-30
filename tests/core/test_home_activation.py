@@ -155,8 +155,7 @@ def _plan(preimages, intended):
     )
 
 
-def test_posix_activation_quotes_the_path_and_preserves_unowned_exports(tmp_path):
-    from daecore import home_activation as activation
+def test_posix_activation_quotes_the_path_and_preserves_unowned_exports(tmp_path, isolated_home_profiles):
 
     profile = tmp_path / '.bashrc'
     profile.write_text(
@@ -166,7 +165,7 @@ def test_posix_activation_quotes_the_path_and_preserves_unowned_exports(tmp_path
     intended = str(tmp_path / 'da"$HOME`touch nope`\'s data')
     plan = _plan((_preimage(profile),), intended)
 
-    activation._apply_posix_activation(plan)
+    apply_activation(plan)
 
     body = profile.read_text(encoding='utf-8')
     assert 'export DAECORE_HOME=/user-owned/value' in body
@@ -178,6 +177,7 @@ def test_posix_activation_quotes_the_path_and_preserves_unowned_exports(tmp_path
 def test_posix_activation_restores_exact_preimages_after_a_partial_write(
     tmp_path,
     monkeypatch,
+    isolated_home_profiles,
 ):
     from daecore import _atomic_file
     from daecore import home_activation as activation
@@ -200,13 +200,13 @@ def test_posix_activation_restores_exact_preimages_after_a_partial_write(
     monkeypatch.setattr(_atomic_file, 'atomic_write_bytes', fail_second)
 
     with pytest.raises(activation.ActivationError, match='restored exactly'):
-        activation._apply_posix_activation(_plan(preimages, '/new/home'))
+        apply_activation(_plan(preimages, '/new/home'))
 
     assert first.read_bytes() == b'first\n'
     assert second.read_bytes() == b'second\n'
 
 
-def test_posix_activation_refuses_a_profile_changed_after_approval(tmp_path):
+def test_posix_activation_refuses_a_profile_changed_after_approval(tmp_path, isolated_home_profiles):
     from daecore import home_activation as activation
 
     profile = tmp_path / '.bashrc'
@@ -215,12 +215,12 @@ def test_posix_activation_refuses_a_profile_changed_after_approval(tmp_path):
     profile.write_bytes(b'changed\n')
 
     with pytest.raises(activation.ActivationError, match='changed after'):
-        activation._apply_posix_activation(plan)
+        apply_activation(plan)
 
     assert profile.read_bytes() == b'changed\n'
 
 
-def test_posix_activation_preserves_an_edit_between_profile_writes(tmp_path, monkeypatch):
+def test_posix_activation_preserves_an_edit_between_profile_writes(tmp_path, monkeypatch, isolated_home_profiles):
     from daecore import _atomic_file, home_activation
 
     first, second = tmp_path / '.bashrc', tmp_path / '.zshrc'
@@ -238,12 +238,12 @@ def test_posix_activation_preserves_an_edit_between_profile_writes(tmp_path, mon
 
     monkeypatch.setattr(_atomic_file, 'atomic_write_bytes', edit_after_first)
     with pytest.raises(home_activation.ActivationError, match='changed after'):
-        home_activation._apply_posix_activation(plan)
+        apply_activation(plan)
     assert first.read_bytes() == b'first\n'
     assert second.read_bytes() == changed
 
 
-def test_posix_activation_refuses_a_malformed_owned_block(tmp_path):
+def test_posix_activation_refuses_a_malformed_owned_block(tmp_path, isolated_home_profiles):
     from daecore import home_activation as activation
 
     profile = tmp_path / '.bashrc'
@@ -252,10 +252,10 @@ def test_posix_activation_refuses_a_malformed_owned_block(tmp_path):
         encoding='utf-8',
     )
 
+    before = profile.read_bytes()
     with pytest.raises(activation.ActivationError, match='malformed'):
-        activation._rewrite_posix_block(
-            profile.read_text(encoding='utf-8'), '/new/home',
-        )
+        apply_activation(_plan((_preimage(profile),), '/new/home'))
+    assert profile.read_bytes() == before
 
 
 @pytest.fixture
@@ -322,9 +322,9 @@ def test_windows_activation_restores_exact_value_and_type(tmp_path, windows_home
 @pytest.mark.parametrize('fault', [OSError, KeyboardInterrupt])
 @pytest.mark.parametrize('after_write', [False, True])
 def test_interrupted_activation_restores_every_attempted_profile(
-    tmp_path, monkeypatch, fault, after_write,
+    tmp_path, monkeypatch, isolated_home_profiles, fault, after_write,
 ):
-    from daecore import _atomic_file, home_activation
+    from daecore import _atomic_file
 
     first, second = tmp_path / '.bashrc', tmp_path / '.zshrc'
     first.write_bytes(b'first\n')
@@ -344,7 +344,7 @@ def test_interrupted_activation_restores_every_attempted_profile(
 
     monkeypatch.setattr(_atomic_file, 'atomic_write_bytes', interrupted_write)
     with pytest.raises(fault, match='interrupted profile write'):
-        home_activation._apply_posix_activation(plan)
+        apply_activation(plan)
     assert first.read_bytes() == b'first\n'
     assert second.read_bytes() == b'second\n'
 
