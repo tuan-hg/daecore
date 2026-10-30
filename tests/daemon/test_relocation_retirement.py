@@ -115,6 +115,21 @@ def test_divergent_original_is_visible_and_never_deleted(tmp_path, monkeypatch):
     assert (target / 'accepted').read_bytes() == b'original accepted data'
 
 
+def test_unrenderable_copy_metadata_keeps_its_verified_measurement_root(tmp_path, monkeypatch):
+    from daecore.artifact_observation import ObservationBudget
+    from daecore.daemon.relocation_copy import relocation_record_path
+
+    source, target, journal = _move(tmp_path, monkeypatch)
+    area = WorkArea(relocation_work_home())
+    with area.open(relocation_record_path(journal), timeout=0) as group:
+        group.retain('retained', reason='r' * 4097, reference=group.reference)
+    budget = ObservationBudget(seconds=10)
+    observations, roots = relocation_retirement.observe_relocation_artifacts(budget)
+    assert any(root == source for _, root in roots)
+    assert not any(item.owner == 'relocation' for item in observations)
+    assert source.is_dir() and (target / 'accepted').read_bytes() == b'original accepted data'
+
+
 @pytest.mark.parametrize('internal_models', [False, True], ids=['external-models', 'internal-models'])
 def test_runtime_pin_blocks_then_releases_original_copy(tmp_path, monkeypatch, internal_models):
     from daecore import runtime_use
