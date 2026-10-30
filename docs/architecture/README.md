@@ -96,6 +96,11 @@ are distinct from the search entry published from them: a completed save can
 precede search visibility, and current-record checks prevent stale search
 entries from reviving retired memory.
 
+The observability package owns content-free call timings. Storage reader
+acquisition, retrieval stages and model admission use its shared timing collector;
+the tool guard carries that collector into its worker. Health reports the bounded
+process windows. Timings do not change storage, ranking or execution admission.
+
 Disk admission shares one standard-library-only helper for free-space
 observations and requirements grouped by volume. Each operation owns its
 required bytes, safety margin and response to missing capacity information.

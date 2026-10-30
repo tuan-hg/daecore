@@ -122,7 +122,7 @@ def test_health_windows_report_calls_by_tool_and_outcome(monkeypatch):
     rolling.record_mcp_call('recall', 'completed', 100.0)
     rolling.record_mcp_call('remember', 'refused:action_preflight.content_invalid', 2.0)
     windows = rolling.health_windows()
-    assert set(windows) == {'mcp_calls', 'recalls', 'rerank_attempts', 'write_attribution'}
+    assert set(windows) == {'mcp_calls', 'recalls', 'rerank_attempts', 'write_attribution', 'background_model_holds'}
     assert windows['mcp_calls']['by_tool'] == {'recall': 1, 'remember': 1}
     assert windows['mcp_calls']['by_outcome'] == {'completed': 1, 'refused:action_preflight.content_invalid': 1}
     assert windows['mcp_calls']['count'] == 2

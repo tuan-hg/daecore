@@ -160,6 +160,11 @@ class _WorkerClient(_WorkerTransport):
                 code = 'gpu_availability_timeout' if availability_limited else 'gpu_request_deadline'
                 raise AcceleratorError(code, provider=provider, operation=operation)
             if budget is not None and operation not in _MEMORY_PROBES:
+                from daecore.observability.timings import current_timings
+
+                timings = current_timings()
+                if timings is not None:
+                    timings.add_elapsed('model_queue_wait', call.admission_seconds)
                 budget.wait_remaining = max(0., budget.wait_remaining - call.admission_wait)
                 if budget.batch_waits:
                     budget.batch_waits[-1]['wait_ms'] += call.admission_seconds * 1000

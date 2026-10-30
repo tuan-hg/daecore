@@ -199,6 +199,7 @@ def _worker_main(connection) -> None:
                     "result": result,
                 }
             try:
+                response['hold_seconds'] = native_scope.hold_seconds if native_scope is not None else None
                 response['memory_decisions'] = native_scope.memory_decisions if native_scope is not None else []
                 response['admission_wait'] = 0. if admission is None else wait_remaining - admission.wait_remaining
                 # Elapsed admission: a required wait can outlast the allowance it charges.

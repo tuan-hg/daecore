@@ -26,6 +26,7 @@ from typing import Any, TypeVar
 from mcp.shared.exceptions import MCPError
 
 from daecore import envconf, exception_text, read_posture
+from daecore.observability.timings import CallTimings, bind_timings, current_timings, stage
 from daecore.relay_support import protocol
 from daecore.server import content_access, tool_audit
 from daecore.server.lifecycle import get_context
@@ -87,79 +88,81 @@ def mcp_tool_guard(
 
             request = _TOOL_REQUEST.get()
             started = request[0] if request is not None else time.perf_counter()
-            audit = tool_audit.current_call_audit()
-            if audit is not None:
-                audit.ran = True
-                audit.frozen = read_posture.active()
-            ctx = _extract_ctx(args, kwargs)
-            frozen = read_posture.current()
-            reply = None
-
-            def finalize(result):
-                # Checking the packet and producing its one JSON body are the call's work too, so
-                # the timed worker does them under the call's deadline, before its slot is released.
-                nonlocal reply
-                if isinstance(result, PendingToolResult):
-                    result.validate(fn)
-                    reply = result.serialize(started)
-                return result
-
-            mutating = tool_name in write_audit_tools()
-            outcome = 'completed'
-            try:
-                def execute():
-                    from daecore.memory.publication import current_stamp, preparation_scope
-
-                    serving = get_context()
-                    publication = (preparation_scope(serving.config(), serving.memory_store(prepare=False))
-                                   if tool_name != 'health' else nullcontext())
-                    with publication:
-                        if mutating:
-                            from daecore.server.mutations import run_memory_mutation
-
-                            result = run_memory_mutation(fn, args, kwargs, tool_name=tool_name, ctx=ctx)
-                        else:
-                            result = fn(*args, **kwargs)
-                        if isinstance(result, PendingToolResult):
-                            result.publication_stamp = current_stamp()
-                        return result
-
-                result = run_mcp_tool(
-                    tool_name,
-                    ctx,
-                    execute,
-                    breach_check=breach_check,
-                    content_readiness=content_readiness,
-                    finalize=finalize,
-                )
-                if frozen is not None and isinstance(result, PendingToolResult):
-                    # The final live proof already ran in the timed worker. Never queue a second,
-                    # unbounded wait.
-                    frozen.admit(tool_name)
-                try:
-                    outcome = tool_audit.result_outcome(result)
-                except Exception:  # noqa: BLE001 - observability cannot alter a completed tool result
-                    outcome = 'outcome_unavailable'
-            except BaseException as exc:
-                # Every refusal the runtime raises is an `MCPError`; its code
-                # is what tells a throttled or fenced call from a failure.
-                code = getattr(getattr(exc, 'error', None), 'code', None)
-                outcome = f'error:{exception_text.type_name(exc)}' + (
-                    f':{code}' if code is not None else ''
-                )
+            with bind_timings(CallTimings(started)):
+                audit = tool_audit.current_call_audit()
                 if audit is not None:
-                    audit.failed(exc)
-                raise
-            finally:
-                tool_audit.record_call(tool_name, outcome, (time.perf_counter() - started) * 1000)
-            if not isinstance(result, PendingToolResult):
-                return result
-            if audit is not None:
-                # Only a reply that exists reports its packet's outcome.
-                audit.outcome = result.packet['outcome']
-                audit.code = None if result.packet['ok'] else result.packet.get('code')
-                audit.facts.update(result.audit or {})
-            return reply
+                    audit.ran = True
+                    audit.frozen = read_posture.active()
+                ctx = _extract_ctx(args, kwargs)
+                frozen = read_posture.current()
+                reply = None
+
+                @stage("reply")
+                def finalize(result):
+                    # Checking the packet and producing its one JSON body are the call's work too, so
+                    # the timed worker does them under the call's deadline, before its slot is released.
+                    nonlocal reply
+                    if isinstance(result, PendingToolResult):
+                        result.validate(fn)
+                        reply = result.serialize(started)
+                    return result
+
+                mutating = tool_name in write_audit_tools()
+                outcome = 'completed'
+                try:
+                    def execute():
+                        from daecore.memory.publication import current_stamp, preparation_scope
+
+                        serving = get_context()
+                        publication = (preparation_scope(serving.config(), serving.memory_store(prepare=False))
+                                       if tool_name != 'health' else nullcontext())
+                        with publication:
+                            if mutating:
+                                from daecore.server.mutations import run_memory_mutation
+
+                                result = run_memory_mutation(fn, args, kwargs, tool_name=tool_name, ctx=ctx)
+                            else:
+                                result = fn(*args, **kwargs)
+                            if isinstance(result, PendingToolResult):
+                                result.publication_stamp = current_stamp()
+                            return result
+
+                    result = run_mcp_tool(
+                        tool_name,
+                        ctx,
+                        execute,
+                        breach_check=breach_check,
+                        content_readiness=content_readiness,
+                        finalize=finalize,
+                    )
+                    if frozen is not None and isinstance(result, PendingToolResult):
+                        # The final live proof already ran in the timed worker. Never queue a second,
+                        # unbounded wait.
+                        frozen.admit(tool_name)
+                    try:
+                        outcome = tool_audit.result_outcome(result)
+                    except Exception:  # noqa: BLE001 - observability cannot alter a completed tool result
+                        outcome = 'outcome_unavailable'
+                except BaseException as exc:
+                    # Every refusal the runtime raises is an `MCPError`; its code
+                    # is what tells a throttled or fenced call from a failure.
+                    code = getattr(getattr(exc, 'error', None), 'code', None)
+                    outcome = f'error:{exception_text.type_name(exc)}' + (
+                        f':{code}' if code is not None else ''
+                    )
+                    if audit is not None:
+                        audit.failed(exc)
+                    raise
+                finally:
+                    tool_audit.record_call(tool_name, outcome, (time.perf_counter() - started) * 1000)
+                if not isinstance(result, PendingToolResult):
+                    return result
+                if audit is not None:
+                    # Only a reply that exists reports its packet's outcome.
+                    audit.outcome = result.packet['outcome']
+                    audit.code = None if result.packet['ok'] else result.packet.get('code')
+                    audit.facts.update(result.audit or {})
+                return reply
 
         # Census marker: the public-tool guard test proves every registered
         # tool passes through this one guard (and so through its rate policy)
@@ -345,13 +348,24 @@ class _TimedExecution:
             error = self.deadline_error()
             self.observe_timeout(error, None)
             raise error
+        timings = current_timings()
+        waiting = timings.begin('worker_wait') if timings is not None else None
+
+        def timed_fn():
+            if timings is not None:
+                timings.end(waiting)
+            with bind_timings(timings):
+                return fn()
+
         if not _acquire_worker_slot():
+            if timings is not None:
+                timings.end(waiting)
             _runtime_observation(self.name, self.client_id, 'busy', active_timed_workers=_MAX_ACTIVE_TIMED_WORKERS)
             raise ToolWorkersBusy()
         try:
             if frozen is not None:
                 # Keep the snapshot's actual future: no second worker may hide queued cancellation.
-                self.future = frozen.submit(self.name, fn, deadline=self.deadline,
+                self.future = frozen.submit(self.name, timed_fn, deadline=self.deadline,
                                              check_complete=self.check_complete)
             else:
                 transport = 'http' if self.name.startswith('/') else 'mcp'
@@ -359,12 +373,14 @@ class _TimedExecution:
                     max_workers=1, thread_name_prefix=f'daecore-{transport}-{_safe_thread_name(self.name)}',
                 )
                 def execute():
-                    result = fn()
+                    result = timed_fn()
                     self.check_complete()
                     return result
 
                 self.future = self.executor.submit(execute)
         except BaseException:
+            if timings is not None:
+                timings.end(waiting)
             self.shutdown()
             _release_worker_slot()
             raise

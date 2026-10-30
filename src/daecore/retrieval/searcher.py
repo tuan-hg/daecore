@@ -27,6 +27,7 @@ from typing import Any
 
 from daecore import envconf, file_probe
 from daecore.observability import profile_io as _profile_io
+from daecore.observability.timings import stage
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.retrieval.channel_fusion import (
     RERANK_MAX,
@@ -552,7 +553,8 @@ class SemanticSearcher:
         with self.read_snapshot(workspace_ids=()):
             if not selection.exists(self.conn):
                 return []
-            embedding = next(iter(embedder.embed([content], input_role='passage')))
+            with stage('query_embedding'):
+                embedding = next(iter(embedder.embed([content], input_role='passage')))
             if on_embedding is not None:
                 on_embedding(embedding)
             dense = self._dense_retrieve(embedding, top_n=limit, selection=selection)
@@ -565,6 +567,7 @@ class SemanticSearcher:
     def _dense_retrieve(self, query_embedding, top_n, *, selection=None):
         return self._dense_retrieve_many([query_embedding], top_n, selection=selection)[0]
 
+    @stage('search')
     def _dense_retrieve_many(self, query_embeddings, top_n, *, selection=None, stats=None, canonical_revision=0,
                              observe_capacity=True):
         """One eligible block read serves all query forms, including inspection."""
@@ -802,6 +805,7 @@ class SemanticSearcher:
         return (fusion, {atom: fusion_scores[atom] for atom in fusion},
                 {atom: dense_scores[atom] for atom in fusion if atom in dense_scores}, stages)
 
+    @stage('search')
     def _cached_first_stage(self, variants, selection, canonical_revision):
         """Reuse exact eligible candidates while reporting only work done by this call."""
         owner = getattr(self._query_connections, 'dense_owner', None)
@@ -841,6 +845,7 @@ class SemanticSearcher:
             stages = {**stages, 'first_stage_cached': not computed}
         return fusion, fusion_scores, dense_scores, stages
 
+    @stage('reranking')
     def _rerank_head(self, query_text, fusion, stages, *, rerank):
         """Score the complete head once and retain session and degradation accounting."""
         texts = None
@@ -971,6 +976,7 @@ class SemanticSearcher:
             out[name].append(result)
         return out
 
+    @stage('search')
     def search(self, query_embedding, source_filter=None, max_results=50, threshold=None):
         """Dense-only inspection; reactive recall uses the complete ranking pipeline."""
         selected = ChunkSelection.source(source_filter) if source_filter else ChunkSelection()
@@ -1052,6 +1058,7 @@ def query_variants(query_text: str, max_variants: int = _QUERY_VARIANT_MAX) -> l
     return variants[:max_variants]
 
 
+@stage('query_embedding')
 def query_variant_pairs(
     model,
     query_text: str,

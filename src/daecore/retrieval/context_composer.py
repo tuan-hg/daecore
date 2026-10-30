@@ -23,6 +23,7 @@ from daecore.memory.records.origin_rights import (
     recorded_time,
 )
 from daecore.memory.search import MemorySearchHit
+from daecore.observability.timings import stage
 from daecore.retrieval.presentation import (
     DEFAULT_FOCUS,
     FOCUS_PROFILES,
@@ -393,6 +394,7 @@ def _pack_passages(items: list[dict], budget: int | None) -> list[dict]:
     return prepared
 
 
+@stage('reply')
 def compose_context_bundle(
     query: str, selected: list[dict] | tuple[dict, ...], *,
     selection: dict, memory_context: dict | None = None,

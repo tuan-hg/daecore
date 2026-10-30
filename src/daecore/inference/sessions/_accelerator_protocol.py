@@ -18,7 +18,7 @@ from daecore.inference.execution import (
     request_budget,
 )
 
-_PROTOCOL_SCHEMA = 9
+_PROTOCOL_SCHEMA = 10
 
 
 class AcceleratorWorkerError(AcceleratorError):

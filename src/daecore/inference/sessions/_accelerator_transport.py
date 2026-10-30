@@ -244,6 +244,7 @@ class _WorkerTransport:
                 "memory_decisions",
                 "admission_wait",
                 "admission_seconds",
+                "hold_seconds",
                 "queue_fault",
             })
         ):
@@ -256,6 +257,10 @@ class _WorkerTransport:
         if not _valid_seconds(spent) or spent > allowance or not _valid_seconds(waited):
             self._discard_locked(terminate=True)
             raise AcceleratorWorkerError('Accelerator worker returned invalid admission wait')
+        held = response.get('hold_seconds')
+        if 'hold_seconds' not in response or (held is not None and not _valid_seconds(held)):
+            self._discard_locked(terminate=True)
+            raise AcceleratorWorkerError('Accelerator worker returned invalid execution duration')
         call.admission_wait, call.admission_seconds = spent, waited
         observations = response.get('memory_decisions', [])
         if not isinstance(observations, list) or not all(isinstance(row, dict) for row in observations):
@@ -307,7 +312,17 @@ class _WorkerTransport:
             "quiet": call.quiet,
             **call.payload,
         }
-        response = self._exchange_locked(call, process, connection, message)
-        self._validate_response(response, request_id, call)
-        self._raise_queue_fault(response)
-        return self._operation_result(response, call)
+        held, outcome = None, 'error'
+        try:
+            response = self._exchange_locked(call, process, connection, message)
+            self._validate_response(response, request_id, call)
+            held = response['hold_seconds']
+            self._raise_queue_fault(response)
+            result = self._operation_result(response, call)
+            outcome = 'completed'
+            return result
+        finally:
+            if call.budget is None and not call.quiet:
+                from daecore.observability.rolling import record_background_model_hold
+
+                record_background_model_hold(call.provider, operation, held, outcome=outcome)

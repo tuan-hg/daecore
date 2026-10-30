@@ -1,9 +1,10 @@
 """Content-free rolling windows the health snapshot summarizes.
 
-Five bounded process windows: the last 1,000 MCP calls by tool and outcome,
+Bounded process windows: the last 1,000 MCP calls by tool and outcome,
 the last 1,000 recall calls by served state and stage timing, the last 1,000
 reranker attempts for the degradation objective, the last 1,000 memory writes
-by host runtime and where their model came from, and faults from the last 24
+by host runtime and where their model came from, 1,000 background native hold
+durations by provider and operation, and faults from the last 24
 hours by kind. Entries carry codes, counts, durations and host runtime names
 only; no query, result text, record identity or path enters a window.
 """
@@ -88,14 +89,27 @@ class FaultWindow:
 
 
 MCP_CALLS = RollingWindow()
+BACKGROUND_MODEL_HOLDS = RollingWindow()
 RECALLS = RollingWindow()
 RERANK_ATTEMPTS = RollingWindow()
 WRITE_ATTRIBUTIONS = RollingWindow()
 FAULTS = FaultWindow()
 
 
-def record_mcp_call(tool: str, outcome: str, duration_ms: float) -> None:
-    MCP_CALLS.record(tool=tool, outcome=outcome, duration_ms=round(duration_ms, 1))
+def record_mcp_call(tool: str, outcome: str, duration_ms: float, *, stages: dict | None = None) -> None:
+    from daecore.observability.timings import STAGES
+
+    MCP_CALLS.record(tool=tool, outcome=outcome, duration_ms=round(duration_ms, 1),
+                     **{'stage_' + name + '_ms': round(stages[name + '_ms'], 1)
+                        for name in STAGES if stages is not None and name + '_ms' in stages})
+
+
+def record_background_model_hold(provider: str, operation: str, seconds: float | None, *, outcome: str) -> None:
+    try:
+        BACKGROUND_MODEL_HOLDS.record(provider=provider, operation=operation, outcome=outcome,
+                                     duration_ms=None if seconds is None else round(seconds * 1000, 1))
+    except Exception:  # noqa: BLE001 - telemetry cannot change a model operation's result
+        pass
 
 
 def record_write_attribution(client: str, source: str) -> None:
@@ -144,12 +158,30 @@ def _stage_percentiles(entries):
             for name, values in sorted(stages.items())}
 
 
+def _background_holds():
+    entries = BACKGROUND_MODEL_HOLDS.entries()
+    summary = _summarize(entries, BACKGROUND_MODEL_HOLDS.capacity, groups=('provider', 'operation', 'outcome'))
+    summary['unmeasured'] = sum(row['duration_ms'] is None for row in entries)
+    summary['by_execution'] = {}
+    for provider, operation in sorted({(row['provider'], row['operation']) for row in entries}):
+        rows = [row for row in entries if (row['provider'], row['operation']) == (provider, operation)]
+        summary['by_execution'].setdefault(provider, {})[operation] = {
+            **_summarize(rows, BACKGROUND_MODEL_HOLDS.capacity),
+            'max_ms': max((row['duration_ms'] for row in rows if row['duration_ms'] is not None), default=None),
+            'unmeasured': sum(row['duration_ms'] is None for row in rows),
+        }
+    return summary
+
+
 def health_windows() -> dict:
     """The call windows as health reports them: counts, codes and timings only.
 
     Faults are a separate snapshot (``FAULTS.snapshot()``) beside the windows.
     """
-    calls = _summarize(MCP_CALLS.entries(), MCP_CALLS.capacity, groups=('tool', 'outcome'))
+    call_entries = MCP_CALLS.entries()
+    calls = _summarize(call_entries, MCP_CALLS.capacity, groups=('tool', 'outcome'))
+    calls['stages_by_tool'] = {tool: _stage_percentiles([row for row in call_entries if row['tool'] == tool])
+                               for tool in sorted({row['tool'] for row in call_entries})}
     recalls = RECALLS.entries()
     reranks = RERANK_ATTEMPTS.snapshot()
     degraded = rerank_degraded_count(reranks)
@@ -160,6 +192,7 @@ def health_windows() -> dict:
         'rerank_attempts': {**reranks, 'degraded': degraded,
                             'objective': {'max_degraded_per_window': 1, 'breached': degraded > 1}},
         'write_attribution': _attribution_window(),
+        'background_model_holds': _background_holds(),
     }
 
 

@@ -81,7 +81,7 @@ def test_worker_refuses_the_previous_protocol_before_dispatch():
         EOFError(),
     ]
     worker._worker_main(connection)
-    assert connection.send.call_args_list[0].args[0] == {'schema': 9, 'kind': 'ready'}
+    assert connection.send.call_args_list[0].args[0] == {'schema': 10, 'kind': 'ready'}
     assert connection.send.call_args_list[1].args[0]['detail'] == 'Accelerator worker request has an unsupported schema'
 
 
@@ -95,7 +95,7 @@ def test_parent_rejects_inconsistent_queue_fault_fields(monkeypatch, fields):
     client._connection = Mock()
     client._connection.poll.return_value = True
     client._connection.recv.return_value = {
-        'schema': 9, 'request_id': 1, 'admission_wait': 0., 'admission_seconds': 0.,
+        'schema': 10, 'request_id': 1, 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.,
         'code': 'execution_queue_lock_failed', **fields,
     }
     discard = Mock()
@@ -246,7 +246,7 @@ def test_worker_preserves_body_outcome_and_its_cleanup_diagnostic_policy(monkeyp
     try:
         with gate.dispatch() as ticket:
             connection.recv.side_effect = [
-                {'schema': 9, 'request_id': 1, 'operation': 'echo', 'admission': None,
+                {'schema': 10, 'request_id': 1, 'operation': 'echo', 'admission': None,
                  'ticket': ticket.identity, 'quiet': quiet}, EOFError(),
             ]
             worker._worker_main(connection)

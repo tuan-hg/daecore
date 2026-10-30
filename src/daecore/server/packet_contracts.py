@@ -339,6 +339,7 @@ class CallWindow(TypedDict):
     p95_ms: float | None
     by_tool: dict[str, int]
     by_outcome: dict[str, int]
+    stages_by_tool: dict[str, dict[str, StagePercentiles]]
 
 
 class RecallWindow(TypedDict):
@@ -373,11 +374,34 @@ class AttributionWindow(TypedDict):
     by_client: dict[str, dict[str, int]]
 
 
+class ModelHoldGroup(TypedDict):
+    window: int
+    count: int
+    p50_ms: float | None
+    p95_ms: float | None
+    by_outcome: dict[str, int]
+    max_ms: float | None
+    unmeasured: int
+
+
+class ModelHoldWindow(TypedDict):
+    window: int
+    count: int
+    p50_ms: float | None
+    p95_ms: float | None
+    by_provider: dict[str, int]
+    by_operation: dict[str, int]
+    by_outcome: dict[str, int]
+    unmeasured: int
+    by_execution: dict[str, dict[str, ModelHoldGroup]]
+
+
 class HealthWindows(TypedDict):
     mcp_calls: CallWindow
     recalls: RecallWindow
     rerank_attempts: RerankWindow
     write_attribution: AttributionWindow
+    background_model_holds: ModelHoldWindow
 
 
 class FaultWindowSnapshot(TypedDict):

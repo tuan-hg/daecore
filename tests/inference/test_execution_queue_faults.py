@@ -66,6 +66,9 @@ def test_completion_fault_preserves_the_body_and_exclusion_until_repaired(monkey
     from daecore import read_posture
     from daecore._exclusive_lock import ExecutionQueueLockError, lock_contended, lock_operations
     from daecore.lifecycle_gate import lifecycle_control_dir
+    from daecore.observability import rolling
+
+    monkeypatch.setattr(rolling, 'BACKGROUND_MODEL_HOLDS', rolling.RollingWindow())
 
     gate = ModelScheduler()
     state = gate._state()
@@ -122,6 +125,9 @@ def test_completion_fault_preserves_the_body_and_exclusion_until_repaired(monkey
         with pytest.raises(ExecutionQueueLockError), gate.dispatch():
             pytest.fail('new work was registered behind a retained queue fault')
         assert registrations == [True] and unlocks == []
+        holds = rolling.health_windows()['background_model_holds']
+        assert holds['count'] == holds['unmeasured'] == int(not quiet)
+        assert holds['p50_ms'] is None and holds['p95_ms'] is None
         assert second_attempt.wait(5)
         assert attempts[1] - attempts[0] >= 1.0
     finally:
@@ -171,6 +177,31 @@ def test_an_unlock_timeout_is_not_retried_as_completion_contention(monkeypatch, 
     with pytest.raises(TimeoutError, match='unlock failed'), getattr(gate, mode)():
         monkeypatch.setattr(state, '_control_unlock', failed_once)
     assert gate.snapshot()['active'] is None
+
+
+def test_native_unlock_failure_never_certifies_a_complete_hold(monkeypatch):
+    from daecore.observability import rolling
+
+    monkeypatch.setattr(rolling, 'BACKGROUND_MODEL_HOLDS', rolling.RollingWindow())
+    gate = ModelScheduler()
+    state = gate._state()
+    unlock = state._native_unlock
+    held = []
+
+    def failed_unlock(fd):
+        held.append(fd)
+        raise TimeoutError('native unlock failed')
+
+    try:
+        with pytest.raises(TimeoutError, match='native unlock failed'), gate.hold():
+            monkeypatch.setattr(state, '_native_unlock', failed_unlock)
+        (entry,) = rolling.BACKGROUND_MODEL_HOLDS.entries()
+        assert entry['duration_ms'] is None and entry['outcome'] == 'error'
+    finally:
+        if held:
+            unlock(held[0])
+        monkeypatch.setattr(state, '_native_unlock', unlock)
+        settled(gate)
 
 
 def test_a_child_retains_native_ownership_until_its_completion_is_repaired():

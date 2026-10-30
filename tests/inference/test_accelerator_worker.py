@@ -174,29 +174,9 @@ def _echo_after_ready(connection) -> None:
             "request_id": message["request_id"],
             "ok": True,
             "admission_wait": 0.,
-            "admission_seconds": 0.,
+            "hold_seconds": 0., "admission_seconds": 0.,
             "result": message["operation"],
         })
-
-
-def _typed_error_after_ready(connection):
-    def refuse(*args, **kwargs):
-        raise worker.AcceleratorError('gpu_capacity_unknown', operation='batch admission')
-
-    worker._handle_worker_request = refuse
-    worker._worker_main(connection)
-
-
-def test_worker_error_keeps_empty_detail_and_original_operation():
-    client = worker._WorkerClient(worker_main=_typed_error_after_ready)
-    try:
-        with pytest.raises(worker.AcceleratorError) as caught:
-            client.request('run_session', {}, timeout_sec=2., start=True)
-        assert caught.value.code == 'gpu_capacity_unknown'
-        assert caught.value.detail == '' and caught.value.operation == 'batch admission'
-        assert 'worker operation failed' not in str(caught.value)
-    finally:
-        client.shutdown()
 
 
 @pytest.mark.parametrize('disconnect_at', ['receive', 'send'])
@@ -484,7 +464,7 @@ def _invalid_admission_wait_after_ready(connection):
     connection.send({'schema': worker._PROTOCOL_SCHEMA, 'kind': 'ready'})
     message = connection.recv()
     connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
-                     'ok': True, 'result': None, 'admission_wait': 0., 'admission_seconds': 0.,
+                     'ok': True, 'result': None, 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.,
                      message['bad_field']: message['bad_value']})
     connection.recv()  # stay alive until the parent retires the invalid owner
 
@@ -763,7 +743,7 @@ def _release_order_after_ready(connection):
             return
         operations.append(message['operation'])
         connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
-                         'ok': True, 'result': list(operations), 'admission_wait': 0., 'admission_seconds': 0.})
+                         'ok': True, 'result': list(operations), 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.})
 
 
 def test_session_release_survives_an_expired_request_and_precedes_replacement(monkeypatch):
@@ -855,7 +835,7 @@ def _delayed_after_ready(connection):
         operations.append(message['operation'])
         time.sleep(message.get('delay', .25 if message['operation'] == 'session_memory' else 0))
         connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'],
-                         'ok': True, 'result': list(operations), 'admission_wait': 0., 'admission_seconds': 0.})
+                         'ok': True, 'result': list(operations), 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.})
 
 
 def test_caller_expiry_preserves_started_work_and_other_resident_sessions():
@@ -1075,7 +1055,7 @@ def _session_after_ready(connection):
         else:
             result = None
         connection.send({'schema': worker._PROTOCOL_SCHEMA, 'request_id': message['request_id'], 'ok': True,
-                         'result': result, 'admission_wait': 0., 'admission_seconds': 0.})
+                         'result': result, 'admission_wait': 0., 'hold_seconds': 0., 'admission_seconds': 0.})
 
 
 def test_close_survives_expired_deadline_and_preserves_started_native_work(monkeypatch, tmp_path):

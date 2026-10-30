@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from threading import Lock
 
 from daecore import exception_text
+from daecore.observability.timings import stage
 
 READ_POOL_CAPACITY = 8
 READ_PAGE_CACHE_KIB = 2 * 1024
@@ -28,7 +29,7 @@ class ReadPool:
 
     @contextmanager
     def acquire(self):
-        with self._lock:
+        with stage('reader_wait'), self._lock:
             if self._closed or self._active >= self._capacity:
                 raise ReadPoolUnavailable('read handles are retired or fully occupied; retry the request')
             self._active += 1

@@ -16,6 +16,7 @@ from queue import Empty, SimpleQueue
 from daecore import read_posture
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.hardware import CPU_PROVIDER
+from daecore.observability.timings import stage
 from daecore.relay_support.diagnostics import stderr_note
 
 AVAILABILITY_WAIT_SECONDS = 2.0
@@ -414,7 +415,8 @@ def wait_for_availability(wait, *, provider: str, operation: str) -> None:
     if not ready:
         started, seconds, ran_out = time.perf_counter(), _wait_seconds(), False
         try:
-            ready = wait(timeout=seconds)
+            with stage('model_queue_wait'):
+                ready = wait(timeout=seconds)
             ran_out = not ready
         finally:
             _spend_wait(started, seconds if ran_out else None)
@@ -436,7 +438,8 @@ def request_lock(lock, *, provider: str, availability_wait: bool = True):
         started, ran_out = time.perf_counter(), False
         try:
             seconds = _wait_seconds() if availability_wait else operation_seconds(float('inf'))
-            acquired = lock.acquire() if seconds == float('inf') else lock.acquire(timeout=seconds)
+            with stage('model_queue_wait'):
+                acquired = lock.acquire() if seconds == float('inf') else lock.acquire(timeout=seconds)
             ran_out = not acquired
         finally:
             if availability_wait:
@@ -492,6 +495,7 @@ class _NativeScope:
     pid: int
     thread: int
     active: bool = True
+    hold_seconds: float | None = None
     memory_decisions: list[dict] = field(default_factory=list)
 
 
@@ -695,29 +699,30 @@ class ModelScheduler:
         ticket = None
         admitted = False
         try:
-            try:
-                self._start_completions(quiet=quiet)
-                wait.check()
-                state = self._state(deadline=wait.deadline, on_wait=wait.on_wait)
-                self._raise_completion_fault(state)
-                identity = state.register(interactive=budget is not None, deadline=wait.operation_deadline,
-                                          wait_deadline=wait.deadline, on_wait=wait.on_wait)
-                ticket = _DispatchTicket(state, identity, self._complete, quiet=quiet)
-                while True:
+            with stage('model_queue_wait'):
+                try:
+                    self._start_completions(quiet=quiet)
                     wait.check()
-                    if state.select(ticket.identity, deadline=wait.deadline, on_wait=wait.on_wait):
+                    state = self._state(deadline=wait.deadline, on_wait=wait.on_wait)
+                    self._raise_completion_fault(state)
+                    identity = state.register(interactive=budget is not None, deadline=wait.operation_deadline,
+                                              wait_deadline=wait.deadline, on_wait=wait.on_wait)
+                    ticket = _DispatchTicket(state, identity, self._complete, quiet=quiet)
+                    while True:
                         wait.check()
-                        admitted = True
-                        break
-                    wait.pause()
-            except TimeoutError as exc:
-                raise wait.failure(provider=provider, operation=operation) from exc
-            finally:
-                wait_seconds = time.perf_counter() - started
-                wait.finish()
-                if budget is not None:
-                    budget.batch_waits.append({'provider': provider, 'operation': operation,
-                                               'wait_ms': wait_seconds * 1000, 'admitted': admitted})
+                        if state.select(ticket.identity, deadline=wait.deadline, on_wait=wait.on_wait):
+                            wait.check()
+                            admitted = True
+                            break
+                        wait.pause()
+                except TimeoutError as exc:
+                    raise wait.failure(provider=provider, operation=operation) from exc
+                finally:
+                    wait_seconds = time.perf_counter() - started
+                    wait.finish()
+                    if budget is not None:
+                        budget.batch_waits.append({'provider': provider, 'operation': operation,
+                                                   'wait_ms': wait_seconds * 1000, 'admitted': admitted})
             yield ticket
         finally:
             if ticket is not None:
@@ -733,24 +738,26 @@ class ModelScheduler:
             raise RuntimeError('a native executor cannot adopt another dispatch')
         budget = request_budget() if budget is None else budget
         wait = _AdmissionWait(budget, background_timeout)
-        try:
-            wait.check()
-            state = self._state(deadline=wait.deadline, on_wait=wait.on_wait)
-            self._raise_completion_fault(state)
-            while True:
+        with stage('model_queue_wait'):
+            try:
                 wait.check()
-                native = state.claim(identity, cleanup=cleanup, deadline=wait.deadline, on_wait=wait.on_wait)
-                if native is not None:
-                    break
-                wait.pause()
-        except TimeoutError as exc:
-            raise wait.failure(provider='GPU', operation='native dispatch') from exc
-        finally:
-            spent = wait.finish()
-            if budget is not None and budget.batch_waits:
-                budget.batch_waits[-1]['wait_ms'] += spent * 1000
+                state = self._state(deadline=wait.deadline, on_wait=wait.on_wait)
+                self._raise_completion_fault(state)
+                while True:
+                    wait.check()
+                    native = state.claim(identity, cleanup=cleanup, deadline=wait.deadline, on_wait=wait.on_wait)
+                    if native is not None:
+                        break
+                    wait.pause()
+            except TimeoutError as exc:
+                raise wait.failure(provider='GPU', operation='native dispatch') from exc
+            finally:
+                spent = wait.finish()
+                if budget is not None and budget.batch_waits:
+                    budget.batch_waits[-1]['wait_ms'] += spent * 1000
         scope = _NativeScope(os.getpid(), threading.get_ident())
         token = self._scope.set(scope)
+        held_at = time.perf_counter()
         try:
             self._drain_cleanup()
             yield scope
@@ -761,6 +768,9 @@ class ModelScheduler:
                 scope.active = False
                 self._scope.reset(token)
                 self._complete(state, identity, native=native, quiet=quiet)
+                # Both successful completion and a closed lease are required:
+                # close marks itself closed before the OS unlock can fail.
+                scope.hold_seconds = time.perf_counter() - held_at if native.closed else None
 
     @contextmanager
     def hold(self, *, provider='GPU', operation='inference',
@@ -770,8 +780,17 @@ class ModelScheduler:
             return
         with self.dispatch(provider=provider, operation=operation,
                            background_timeout=background_timeout) as ticket:
-            with self.execute(ticket.identity, background_timeout=background_timeout):
-                yield
+            scope = None
+            outcome = 'error'
+            try:
+                with self.execute(ticket.identity, background_timeout=background_timeout) as scope:
+                    yield
+                outcome = 'completed'
+            finally:
+                if request_budget() is None and scope is not None:
+                    from daecore.observability.rolling import record_background_model_hold
+
+                    record_background_model_hold(provider, operation, scope.hold_seconds, outcome=outcome)
 
 
 MODEL_SCHEDULER = ModelScheduler()

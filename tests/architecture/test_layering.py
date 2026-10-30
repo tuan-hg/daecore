@@ -215,7 +215,8 @@ ALLOWED: dict[str, set[str]] = {
     # fresh-process verifier runs without a window.
     "transfer": {"_atomic_file", "memory", "operations", "subprocesses", "operation_files"},
     # operations: canonical-store and recovery-artifact guards on writers.
-    "storage": {"_atomic_file", "assurance", "operations", "operation_files"},
+    # Reader acquisition contributes to the shared content-free call timing collector.
+    "storage": {"_atomic_file", "assurance", "operations", "operation_files", "observability"},
     # Workspace identity reads git without a console window.
     "workspace": {"subprocesses"},
 }

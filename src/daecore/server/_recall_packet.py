@@ -1,6 +1,7 @@
 """Fit recall metadata and evidence without changing selected identities or order."""
 
 from daecore.memory.read_facts import MemoryReadFacts
+from daecore.observability.timings import stage
 from daecore.retrieval.presentation import (
     OPTIONAL_METADATA,
 )
@@ -51,6 +52,7 @@ def recall_error_packet(code: str, error: str, *, retryable: bool = False, durat
     }
 
 
+@stage('reply')
 def recall_packet(*, response, bundle: dict, duration_ms: float, index_building: bool = False, notices=(),
                   next_step: str | None = None, view: ReplyView | None = None,
                   calendar: Calendar | None = None) -> RecallPacket:
