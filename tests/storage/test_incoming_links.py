@@ -175,23 +175,17 @@ def test_a_moved_file_and_a_cold_rebuild_keep_both_directions_in_agreement(tmp_p
 
 
 @pytest.mark.parametrize('fold_case', [False, True])
-@pytest.mark.parametrize('hidden', ['nested', 'origin', 'archive'])
+@pytest.mark.parametrize('hidden', ['nested', 'origin'])
 def test_hidden_document_sources_do_not_spend_the_incoming_page(tmp_path, fold_case, hidden):
     path = 'vendor/inner/shadow.md' if hidden == 'nested' else 'hidden.md'
     corpus = {('ws-a', 'README.md'): '# Root\n', ('ws-a', path): '[root](/README.md)'}
     with closing(_build(tmp_path / 'index.db', corpus, [])) as conn:
         if hidden == 'origin':
             conn.execute("UPDATE documents SET origin='imported' WHERE source_path=?", (path,))
-        elif hidden == 'archive':
-            conn.execute("UPDATE documents SET corpus_state='sealed' WHERE source_path=?", (path,))
         view = documents.IndexLinkView(conn, ['ws-a'], roots=ROOTS, fold_case=fold_case)
         target = view.document('ws-a', 'README.md')
         assert view.document('ws-a', path) is None
         assert view.incoming(target, examine=1) == ((), None, 0)
-        if hidden == 'archive':
-            historical = documents.IndexLinkView(conn, ['ws-a'], roots=ROOTS, history=True, fold_case=fold_case)
-            found, _after, examined = historical.incoming(target, examine=1)
-            assert len(found) == examined == 1
 
 
 def test_case_sensitive_workspace_roots_keep_incoming_and_outgoing_links_equal(tmp_path):

@@ -122,7 +122,7 @@ def test_unavailable_root_is_an_explicit_frozen_exclusion(tmp_path, install_work
         frozen.cleanup()
 
 
-def test_frozen_sources_preserve_the_resolved_discovery_and_archive_options(tmp_path):
+def test_frozen_sources_preserve_the_resolved_discovery_options(tmp_path):
     root = tmp_path / 'workspace'
     root.mkdir()
     (root / 'guide.md').write_text('# Guide\n\nA retained statement with sufficient text to index.\n', encoding='utf-8')
@@ -130,8 +130,6 @@ def test_frozen_sources_preserve_the_resolved_discovery_and_archive_options(tmp_
     authority = b'''schema_version = 2
 [workspace."ws-options".discovery]
 cascade = false
-[workspace."ws-options".archive]
-patterns = ["guide.md"]
 [[workspace."ws-options".sources]]
 name = "guide"
 path = "guide.md"
@@ -143,7 +141,6 @@ path = "guide.md"
         config = frozen.workspace_configs['ws-options']
         assert config.discovery.cascade is False
         assert config.discovery.cascade_explicit is True
-        assert config.archive.patterns == ('guide.md',)
     finally:
         frozen.cleanup()
 
@@ -260,8 +257,7 @@ def test_frozen_manifest_restores_discovered_admission_for_finalization(tmp_path
             "workspace_id": "ws-a",
             "root_path": str(workspace),
             "policy_hash": policy_hash,
-            "index_options": {"discovery": {"cascade": True, "cascade_explicit": False},
-                              "archive": {"patterns": []}},
+            "index_options": {"discovery": {"cascade": True, "cascade_explicit": False}},
             "sources": sources_to_manifest_data((source,)),
             "discovery_inventory": report_to_payload(report)[
                 "discovery_inventory"

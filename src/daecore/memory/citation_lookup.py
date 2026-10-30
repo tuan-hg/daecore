@@ -108,7 +108,7 @@ def incoming_citations(
     if limit < 1 or examine < 1:
         raise ValueError('an incoming page holds and examines at least one citation')
     document = parse_lookup(target).kind is EvidenceKind.DOCUMENT
-    view = IndexCitationView(conn, visible_scopes, history=history, documents=documents)
+    view = IndexCitationView(conn, visible_scopes, documents=documents)
     moved = None
     if document:
         row = conn.execute(

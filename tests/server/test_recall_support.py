@@ -461,66 +461,6 @@ def test_a_probably_moved_citation_stays_flagged_until_it_is_cited_again(served)
     assert 'support' not in item
 
 
-def test_hidden_copies_do_not_change_default_tools_but_history_can_see_them(served):
-    from daecore.storage.index.document_writers import delete_document
-
-    tools, base, store = served
-    recall = tools['recall']
-    memory = _remember(store, base, 'The installer runs twice.',
-                       CitationInput(GUIDE_ID, target_quote='Run the installer twice.'))
-
-    def call(name, **arguments):
-        packet = shown_packet(tools[name](workspaces='all', **arguments))
-        assert packet['ok'], packet
-        return packet
-
-    def write(path, state, text=GUIDE):
-        with closing(connections.open_db(base)) as conn:
-            write_document(conn, IndexedDocument(
-                workspace_id=WS, source_path=path, corpus_state=state,
-                input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
-            ))
-            conn.commit()
-
-    def visible():
-        walk = call('explore_link', root=memory)
-        return {
-            'recall': [(item['id'], item.get('support', {}).get('status')) for item in _recall(recall)['items']],
-            'browse': [item['id'] for item in call('browse', filters={'links': {'type': 'cites', 'moved': True}})['items']],
-            'counts': call('fetch_stats', filters={'id_prefix': ['mem_']}, include=['links'])['links']['citations'],
-            'inspect': call('inspect', id=memory, links=True)['inspection']['links']['items'],
-            'walk': {key: walk.get(key) for key in ('items', 'skipped', 'status')},
-        }
-
-    with closing(connections.open_db(base)) as conn:
-        delete_document(conn, WS, 'docs/guide.md')
-        conn.commit()
-    write('docs/moved.md', 'live')
-    before = visible()
-    assert before['recall'] == [(shown(memory), 'moved')] and before['browse'] == [shown(memory)]
-    assert before['counts']['current'] == before['counts']['moved'] == 1
-    assert len(before['walk']['items']) == 2
-    for path in ('archive/copy.md', 'docs/guide.md'):
-        write(path, 'sealed')
-        assert visible() == before
-    # The hidden original path must not suppress the visible moved match,
-    # even when its contents no longer contain the quoted support.
-    write('docs/guide.md', 'sealed', GUIDE.replace('Run the installer twice.', 'Run it once.'))
-    assert visible() == before
-    history = call('explore_link', root=memory, history=True)
-    assert len(history['items']) == 1 and history['skipped']['stale'] == 1
-    with closing(connections.open_db(base)) as conn:
-        delete_document(conn, WS, 'docs/guide.md')
-        conn.commit()
-    history = call('explore_link', root=memory, history=True)
-    assert len(history['items']) == 1 and history['skipped']['stale'] == 1
-    with closing(connections.open_db(base)) as conn:
-        delete_document(conn, WS, 'archive/copy.md')
-        conn.commit()
-    assert visible() == before
-    assert len(call('explore_link', root=memory, history=True)['items']) == 2
-
-
 def test_each_item_names_its_own_followable_connections(served):
     """A citation between returned memories reads as out on the citer and in on
     the cited; a memory with nothing to follow carries no connection field."""

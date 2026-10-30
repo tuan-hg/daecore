@@ -28,7 +28,6 @@ class HoldType(str, Enum):
 
 class CorpusState(str, Enum):
     LIVE = "live"
-    SEALED = "sealed"
 
 
 _DISCOVERED_SUBTYPES = frozenset({"cascade", "convention"})

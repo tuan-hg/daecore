@@ -70,7 +70,6 @@ class SourceConfig:
     files: tuple[str, ...] = ()
     parser: str = "auto"
     parser_options: dict = field(default_factory=dict)
-    sealed: bool = False
     # Resolved admission provenance. These fields are internal build facts,
     # not user-authored TOML knobs: an explicit ``[[sources]]`` entry is
     # declared, while the two discovery paths stamp cascade or convention.
@@ -256,26 +255,6 @@ def _reranker_passage_geometry_identity(reranker_model: str) -> str | None:
 
 
 @dataclass(frozen=True)
-class ArchiveConfig:
-    """A workspace's archive patterns, read as the lines of a .gitignore.
-
-    A path the lines match, alone or through a folder above it, is sealed; a
-    `!` line matching the path itself keeps it live over every automatic
-    sealing rule (`retrieval.projection.detect_corpus_state`).
-    """
-
-    patterns: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.patterns, tuple):
-            raise ValueError('archive.patterns must be a list of patterns')
-        for pattern in self.patterns:
-            problem = pattern_problem(pattern)
-            if problem:
-                raise ValueError(f'archive.patterns {problem}')
-
-
-@dataclass(frozen=True)
 class Config:
     repo_root: Path
     config_path: Path | None
@@ -283,7 +262,6 @@ class Config:
     embedder_model: str
     reranker_model: str
     sources: tuple[SourceConfig, ...]
-    archive: ArchiveConfig = field(default_factory=ArchiveConfig, kw_only=True)
     # `[discovery]` table -- two-lane hybrid admission kill switch. Defaulted
     # so existing callers that construct `Config(...)` without it (tests,
     # hand-built sub-configs) keep working unchanged.
@@ -426,7 +404,6 @@ class Config:
             # doctor notice, with no actual change to `cascade`'s value).
             'discovery_cascade': self.discovery.cascade,
             'ignore_patterns': list(self.ignore_patterns),
-            'archive': {'patterns': list(self.archive.patterns)},
             'repo_root': str(self.repo_root.resolve()) if self.repo_root else '',
             'sources': [
                 {
@@ -435,7 +412,6 @@ class Config:
                     'files': list(s.files),
                     'parser': s.parser,
                     'parser_options': s.parser_options,
-                    'sealed': s.sealed,
                     'origin': s.origin,
                     'origin_subtype': s.origin_subtype,
                 }

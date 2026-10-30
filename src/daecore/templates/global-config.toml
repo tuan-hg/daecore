@@ -118,20 +118,6 @@ patterns = [
 #     "!/tests/knowledge-fixtures/",  # and keep this one folder inside it
 # ]
 #
-# # Ignoring omits files from discovery. Archiving keeps admitted files as
-# # history, outside ordinary recall; folders named archive or archived
-# # already qualify. These patterns work like .gitignore lines from the
-# # workspace root: a line archives what it matches, and a ! line keeps a
-# # file current over every other archive rule. Nothing inside an archived
-# # folder comes back, so archive a folder's contents to except one file.
-# [workspace."ws-example".archive]
-# patterns = [
-#     "docs/history/",              # archive this folder,
-#     "docs/old/*",                 # this folder's contents,
-#     "!docs/old/INDEX.md",         # except this file,
-#     "!docs/archive/README.md",    # and keep this one current
-# ]
-#
 # # A declared source takes one file, or a folder and the files it lists in
 # # `files`: lines read as a .gitignore placed in that folder.
 # [[workspace."ws-example".sources]]

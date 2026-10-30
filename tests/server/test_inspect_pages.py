@@ -23,11 +23,11 @@ from tests.server.test_recall_support import served as served
 pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 
-def _write(base, text, *, path='docs/read.md', state='live', records=False, scope='ws-test',
+def _write(base, text, *, path='docs/read.md', records=False, scope='ws-test',
            origin='corpus', markdown=True, extraction=None):
     with closing(connections.open_db(base)) as conn:
         write_document(conn, IndexedDocument(
-            workspace_id=scope, source_path=path, corpus_state=state, origin=origin, extraction=extraction,
+            workspace_id=scope, source_path=path, corpus_state='live', origin=origin, extraction=extraction,
             input_sha256=hashlib.sha256(text.encode()).hexdigest(),
             outline=None if records else outline_document(text, markdown=markdown),
             record_units=(text,) if records else None,
@@ -104,13 +104,13 @@ def test_records_files_refuse_document_text(served, suffix):
     assert page['error']['code'] == 'document_text_unavailable'
 
 
-def test_exact_document_lookup_admits_archives_and_ignores_search_scope(served):
+def test_exact_document_lookup_ignores_search_scope(served):
     tools, base, _store = served
-    reference = _write(base, '# Archived\nRetained indexed words.\n', state='sealed')
+    reference = _write(base, '# Old notes\nRetained indexed words.\n', path='archive/read.md')
     # Exact reads do not use the search selector, even if it would be invalid for links.
     page = rendered(tools['inspect'](id=reference, workspaces=['not a registered workspace']))
     assert page['outcome'] == 'served', page
-    assert page['archived'] is True and page['content'].endswith('Retained indexed words.\n')
+    assert 'archived' not in page and page['content'].endswith('Retained indexed words.\n')
 
 
 def _family(store, contents):

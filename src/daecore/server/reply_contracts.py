@@ -345,7 +345,6 @@ class PassageInspectionView(_EvidenceView, total=False):
     source_path: str
     section_path: str
     source_document: dict[str, Any]
-    archived: bool
     date: str
     date_basis: str
     corpus_date: str
@@ -371,7 +370,6 @@ class DocumentInspectionView(TypedDict):
 class DocumentPageView(DocumentInspectionView, total=False):
     workspace: str
     source_document: dict[str, Any]
-    archived: bool
     continuation: str
 
 
@@ -388,7 +386,6 @@ class BrowseItemView(MemoryDecisionFacts, total=False):
     section_path: str
     created_by: dict[str, str]
     source_provider: str
-    archived: bool
     workspace_id: str | None
     origin_workspace_ids: list[str]
     invalid_at: str

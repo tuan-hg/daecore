@@ -6,7 +6,6 @@ a shadow list, and the template parses as a valid empty-installation document.
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 from daecore.config import (
     packaged_authority_template_bytes,
@@ -14,7 +13,6 @@ from daecore.config import (
     validate_authority_document,
 )
 from daecore.parsers import expand_paths
-from daecore.retrieval.projection import archive_rules, detect_corpus_state
 from daecore.workspace.registry import Registry, WorkspaceEntry
 
 TEMPLATE = (
@@ -47,13 +45,7 @@ def test_commented_workspace_example_works_when_uncommented(tmp_path) -> None:
     assert stanza.ignore_patterns == (
         'docs/private/', '!/tests/', '/tests/*', '!/tests/knowledge-fixtures/',
     )
-    # The archive and source hints do what their comments say.
-    archive = archive_rules(SimpleNamespace(repo_root=tmp_path, archive=stanza.archive))
-    assert detect_corpus_state('docs/history/2024.md', archive=archive) == ('sealed', 'pattern')
-    assert detect_corpus_state('docs/old/notes.md', archive=archive) == ('sealed', 'pattern')
-    assert detect_corpus_state('docs/old/INDEX.md', archive=archive) == ('live', None)
-    assert detect_corpus_state('docs/archive/README.md', archive=archive) == ('live', None)
-    assert detect_corpus_state('docs/archive/other.md', archive=archive) == ('sealed', 'path_segment')
+    # The source hint does what its comment says.
     [source] = stanza.sources
     for rel in ('docs/notes/a.md', 'docs/notes/deep/b.md', 'docs/notes/private/c.md', 'docs/notes/d.txt'):
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)

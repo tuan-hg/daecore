@@ -63,7 +63,8 @@ explains the fixed execution limits.
 
 ## Workspace sources and discovery
 
-A workspace section accepts `sources`, `ignore`, `discovery` and `archive`.
+A workspace section accepts `sources`, `ignore` and `discovery`. To leave
+documents out, ignore them; Daecore has no archived state.
 Putting an installation setting inside it does not configure that setting; it
 is reported as an unknown key.
 
@@ -120,7 +121,6 @@ folder and below it, or `files = ["/*"]` for the folder's own files only.
 | `path` | string | One file or folder relative to the workspace root. |
 | `files` | list of strings | Required for a folder and refused for a file: the files the folder source takes, as `.gitignore` lines relative to that folder. |
 | `parser_options` | table | Options for the detected shape: `labels`, `chunking`, `lead_field`, `title_field`, `date_field`, `date_from_filename`, `doc_title_from_first_h1`, `title_from_filename` and `csv_rows_per_chunk`. |
-| `sealed` | boolean | Treat every file the source takes as archived material. |
 
 The parser is selected automatically; there is no `parser` setting. Paths must
 stay within the workspace. Avoid overlapping source declarations: incremental
@@ -220,49 +220,7 @@ takes everything inside it. So a `!` line cannot drop a file inside a folder
 another line takes; take the folder's contents instead, as in
 `["notes/*", "!notes/drafts/"]`. A `!` line naming a folder does not drop the
 files a broader line still matches: `"!drafts/**"` drops everything below the
-`drafts` folder. Letter case follows the rule above, and the archive patterns
-below work the same way from the workspace root.
-
-## Archived documents
-
-Archived documents remain indexed but are excluded from ordinary recall.
-Folder components named `archive` or `archived`, ignoring case, mark files
-as archived. Names such as `history`, `old` or `archives` do not do so by
-themselves. A source's `sealed = true` marks every file it takes, and the
-workspace's archive patterns can mark others, declared or discovered:
-
-```toml
-[workspace."ws-example".archive]
-patterns = [
-    "docs/history/",
-    "docs/old/*",
-    "!docs/old/INDEX.md",
-    "!docs/archive/README.md",
-]
-```
-
-The patterns read as `.gitignore` lines relative to the workspace. A path they
-match, alone or through a folder they match, is archived. A `!` line matching a
-file itself keeps it current over every other archive rule, including archive
-folder names, status metadata and `sealed = true`, so the last line above keeps
-that README current. As in git, a `!` line cannot bring a file back from a
-folder another line archives: archive the folder's contents, as `docs/old/*`
-does, to make an exception inside it. The patterns never admit ignored,
-excluded or unsupported files.
-
-Opening YAML or TOML metadata, or a leading metadata header, can also mark a
-text document with a `status` value of `archived`, `sealed`, `superseded`, `retired`,
-`withdrawn` or `deprecated`. Only bounded opening metadata is examined; a
-mention in body text, an example or an incomplete declaration does not archive
-the document. File content cannot override an archive path or explicit rule.
-Structured-record contents are not treated as document-status declarations.
-
-Agents can request archived passages with `filters.archived: true` in `browse` and
-`fetch_stats`, follow them with `explore_link` using
-`history: true`, or inspect a known reference. `recall`, `recent_context` and
-new citations exclude archived passages. Archiving changes search eligibility;
-it does not create historical copies or prevent edits. See the
-[MCP reference](reference/mcp-tools.md) for exact arguments.
+`drafts` folder. Letter case follows the rule above.
 
 ## What happens after a save
 
@@ -274,7 +232,7 @@ intermediate edits. `daecore status` reports staged settings and pending work.
 | Change | Response |
 |---|---|
 | Comments, formatting, or explicitly writing an unchanged default | No rebuild. |
-| One workspace's sources, ignore, discovery or archive policy | A cache-aware rebuild of that workspace. |
+| One workspace's sources, ignore or discovery policy | A cache-aware rebuild of that workspace. |
 | Global ignore or several workspace policies | A cache-aware rebuild across the affected installation. |
 | A setting in the catalogue above | The timing shown in its Takes effect column. |
 

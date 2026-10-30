@@ -47,7 +47,7 @@ def test_cached_first_stage_returns_the_uncached_ranking(native_text_searcher, m
     assert calls == [1, 1] and uncached != first
 
 
-@pytest.mark.parametrize('mutation', ['insert', 'delete', 'seal', 'vector'])
+@pytest.mark.parametrize('mutation', ['insert', 'delete', 'retire', 'vector'])
 def test_relevant_writes_invalidate_the_first_stage(native_text_searcher, monkeypatch, mutation, _fresh_first_stage):
     searcher = native_text_searcher
     rowid = _put(searcher, 'a.md', 'anchor first', vector=(1., 0., 0.))
@@ -58,8 +58,8 @@ def test_relevant_writes_invalidate_the_first_stage(native_text_searcher, monkey
         _put(searcher, 'c.md', 'anchor third', vector=(0.95, 0.05, 0.))
     elif mutation == 'delete':
         searcher.conn.execute('DELETE FROM chunks WHERE rowid=?', (rowid,))
-    elif mutation == 'seal':
-        searcher.conn.execute("UPDATE chunks SET corpus_state='sealed', corpus_state_reason='superseded' WHERE rowid=?", (rowid,))
+    elif mutation == 'retire':
+        searcher.conn.execute("UPDATE chunks SET invalid_at='2026-09-09' WHERE rowid=?", (rowid,))
     else:
         replace_chunk_vector(searcher.conn, rowid, vector_encoding.pack_embedding([0., 1., 0.]))
     searcher.conn.commit()

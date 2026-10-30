@@ -17,8 +17,7 @@ that does not resolve and the links of a memory the index has not caught up
 with are counted and never followed; each such step still carries what it
 names, for the inspection view that lists them. What the reader may not see is
 neither followed nor counted, so hidden evidence changes nothing a page shows.
-With history, retired memories and archived documents are reachable too, and a
-memory is also expanded by its correction history: what replaced it and what
+With history, retired memories are reachable too, and a memory is also expanded by its correction history: what replaced it and what
 it replaced.
 """
 
@@ -62,7 +61,7 @@ OUTLINE_ENTRIES = 32
 _LEADING_NEWLINES = re.compile(b'\n*')
 _PASSAGE_SQL = (
     'SELECT rowid, * FROM chunks WHERE id = ? AND memory_id IS NULL '
-    "AND invalid_at IS NULL AND (corpus_state = 'live' OR ? = 1) LIMIT 1"
+    'AND invalid_at IS NULL LIMIT 1'
 )
 
 
@@ -140,14 +139,9 @@ class IndexGraph:
         self._scopes = tuple(scopes)
         imports = [scope for scope in self._scopes if scope not in request.workspaces]
         self._view = IndexLinkView(
-            conn, request.workspaces, history=request.history, roots=roots, imports=imports,
-            memory_selection=memory_selection,
+            conn, request.workspaces, roots=roots, imports=imports, memory_selection=memory_selection,
         )
-        self._history_view = self._view if request.history else IndexLinkView(
-            conn, request.workspaces, history=True, roots=roots, imports=imports,
-            memory_selection=memory_selection,
-        )
-        self._citations = IndexCitationView(conn, self._scopes, history=request.history, roots=roots, documents=self._view)
+        self._citations = IndexCitationView(conn, self._scopes, roots=roots, documents=self._view)
         from daecore.memory.read_facts import MemoryRead
 
         self._memory_read = MemoryRead(store.backend, citations=self._citations, admit=self._admit)
@@ -307,9 +301,9 @@ class IndexGraph:
         passages = (
             'SELECT c.id FROM chunks c JOIN documents d '
             'ON d.workspace_id=c.workspace_id AND d.source_path=c.source_path '
-            "WHERE c.memory_id IS NULL AND c.invalid_at IS NULL AND (c.corpus_state='live' OR ?=1) "
+            'WHERE c.memory_id IS NULL AND c.invalid_at IS NULL '
             f'AND EXISTS (SELECT 1 FROM ({documents}) visible_document WHERE visible_document.id=d.id)',
-            (int(self._request.history), *document_params),
+            document_params,
         )
         return resolve_evidence_reference(reference, store=self._store if memory_available else None,
                                           index_conn=self._conn, selections={
@@ -321,7 +315,7 @@ class IndexGraph:
         """The heading holding an admitted passage's words, else its file."""
         from daecore.storage.index.payloads import hydrate_text_rows
 
-        row = self._conn.execute(_PASSAGE_SQL, (passage, int(self._request.history))).fetchone()
+        row = self._conn.execute(_PASSAGE_SQL, (passage,)).fetchone()
         rows = hydrate_text_rows(self._conn, [row]) if row is not None else []
         visible = self._view.document(str(rows[0]['workspace_id']), str(rows[0]['source_path'])) if rows else None
         if visible is None:
@@ -355,10 +349,6 @@ class IndexGraph:
             if document is not None
         ]
         if not found:
-            if not self._request.history and any(
-                self._history_view.document(workspace, path) is not None for workspace in self._request.workspaces
-            ):
-                raise WalkRootError('archived', 'root is an archived file; walk with history to start from it')
             raise WalkRootError('not_available', 'root names no indexed file of the selected workspaces')
         if len(found) > 1:
             raise WalkRootError(
@@ -772,8 +762,6 @@ class IndexGraph:
         document = self._document(item) if kind == 'document' else None
         if document is not None:
             shown['file'] = document.visible.path
-            if document.visible.archived:
-                shown['archived'] = True
             if document.entry is not None:
                 shown['heading'] = list(document.entry.path)
         return shown
@@ -809,8 +797,6 @@ class IndexGraph:
             return '', False
         shown['workspace_id'] = document.visible.workspace_id
         shown['file'] = document.visible.path
-        if document.visible.archived:
-            shown['archived'] = True
         if document.entry is not None:
             shown['heading'] = list(document.entry.path)
         file_id = document.visible.id
@@ -885,8 +871,6 @@ def _read(detail: dict[str, Any], reading: CitationReading) -> dict[str, Any]:
     detail = {**detail, 'status': reading.status}
     if reading.moved:
         detail['moved_to'] = reading.path
-    if reading.archived:
-        detail['archived'] = True
     if reading.span is not None:
         detail['span'] = reading.span
     return detail

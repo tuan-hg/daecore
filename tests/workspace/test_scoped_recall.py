@@ -193,7 +193,7 @@ def _open_searcher(cfg) -> SemanticSearcher:
 
 
 def _selected_rowids(searcher, workspace_ids):
-    selection = (ChunkSelection.corpus(state=None) & ChunkSelection.workspaces(workspace_ids)) | ChunkSelection.memory()
+    selection = (ChunkSelection.corpus() & ChunkSelection.workspaces(workspace_ids)) | ChunkSelection.memory()
     return {int(r[0]) for r in searcher.conn.execute(
         'SELECT c.rowid FROM chunks c WHERE ' + selection.sql, selection.parameters,
     )}
@@ -258,8 +258,7 @@ class TestWorkspaceEligibility:
                 f"""UPDATE chunks
                    SET memory_id = '{mem_ref("scoped-recall-stamp")}',
                        correction_revision_identity = 'rev-test',
-                       corpus_state = NULL,
-                       corpus_state_reason = NULL
+                       corpus_state = NULL
                    WHERE workspace_id = 'ws-b'"""
             )
             conn.commit()

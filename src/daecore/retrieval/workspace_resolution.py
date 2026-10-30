@@ -321,7 +321,6 @@ def sources_to_manifest_data(sources) -> dict:
         d: dict = {
             'name': s.name,
             'path': s.path,
-            'sealed': bool(s.sealed),
             'origin': s.origin,
             'origin_subtype': s.origin_subtype,
         }
@@ -1005,7 +1004,6 @@ def resolve_workspace_config(
         return None
     resolved = dataclasses.replace(
         cfg,
-        archive=policy.archive,
         workspace_id=entry.workspace_id,
         repo_root=root,
         embedder_model=embedder_model,

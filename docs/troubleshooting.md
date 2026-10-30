@@ -30,8 +30,7 @@ report of readiness, memory publication backlog and configured model routes.
 Its outcomes are `healthy`, `degraded` and `unavailable`; a healthy report does
 not establish that particular evidence exists. On a readable, compatible index,
 `content.corpus_chunks` counts current passages from serving workspaces that
-recall can return; archived passages are counted separately. Unknown counts are
-null. With no workspace registered, memory alone is a normal setup: a missing
+recall can return. Unknown counts are null. With no workspace registered, memory alone is a normal setup: a missing
 index is expected there, and the count is 0. Ask for `telemetry: true` only when
 latency, faults, disk, capacity or index figures help diagnose the problem.
 Health does not run models or replace Doctor's integrity checks.
@@ -247,7 +246,7 @@ An agent should use `browse` first for exact words, identifiers, dates or a
 topic's retained revisions, and `fetch_stats` for counts. An empty browse page
 can still have a cursor; continue before changing the filters. Otherwise its
 `next` suggests applicable changes, such as any-word matching, fewer words,
-other memory states or archived documents. An unresolved-workspace notice names
+or other memory states. An unresolved-workspace notice names
 serving workspaces the request can select; with no workspace registered, memory
 alone is normal and needs no such notice.
 

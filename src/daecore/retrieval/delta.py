@@ -531,7 +531,6 @@ def _project_file(
 
     from daecore.retrieval.projection import (
         CorpusProjector,
-        archive_rules,
         read_previous_source_revisions,
     )
     from daecore.storage.index.schema import PROJECTION_VERSION
@@ -541,7 +540,7 @@ def _project_file(
         projection_version=PROJECTION_VERSION,
         updated_at=projection_time,
         previous_revisions=read_previous_source_revisions(conn),
-    ).project_source(canonical_chunks, source, archive=archive_rules(config))
+    ).project_source(canonical_chunks, source)
     if geometry is None:
         raise AssertionError("projected source has no passage geometry")
     projection = geometry.project(canonical_chunks)

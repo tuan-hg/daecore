@@ -11,12 +11,11 @@ from tests._helpers.chunks import make_chunk, project_chunks
 from tests._helpers.reranking import serving_reranker
 
 
-def _put(native_text_searcher, path, text, *, workspace='a', state='live', vector=(1.0, 0.0, 0.0), commit=True):
+def _put(native_text_searcher, path, text, *, workspace='a', retired=False, vector=(1.0, 0.0, 0.0), commit=True):
     chunk = project_chunks([make_chunk(
         text, source='docs', source_path=path, section_path=path, workspace_id=workspace,
     )], source_name='docs')[0]
-    chunk['corpus_state'] = state
-    chunk['corpus_state_reason'] = 'superseded' if state == 'sealed' else None
+    chunk['invalid_at'] = '2026-09-09' if retired else None
     rowid = chunk_projection.insert_chunk(native_text_searcher.conn, chunk=chunk, embedding=vector, now_epoch=1)
     if commit:
         native_text_searcher.conn.commit()
@@ -98,7 +97,7 @@ def test_one_cached_native_reader_serves_independent_concurrent_snapshots(native
 
 
 def test_eligibility_intersects_on_one_occurrence_not_on_shared_text(native_text_searcher):
-    _put(native_text_searcher, 'old.md', 'anchor shared', workspace='a', state='sealed')
+    _put(native_text_searcher, 'old.md', 'anchor shared', workspace='a', retired=True)
     _put(native_text_searcher, 'current.md', 'anchor shared', workspace='b')
     selection = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
     assert _search(native_text_searcher, selection) == []
@@ -107,7 +106,7 @@ def test_eligibility_intersects_on_one_occurrence_not_on_shared_text(native_text
 def test_candidate_lanes_do_not_read_wide_canonical_rows(native_text_searcher):
     searcher = native_text_searcher
     _put(searcher, 'eligible.md', 'anchor current')
-    _put(searcher, 'excluded.md', 'anchor sealed', state='sealed')
+    _put(searcher, 'excluded.md', 'anchor retired', retired=True)
     selection = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
 
     def authorize(action, table, _column, _database, _trigger):
@@ -155,8 +154,8 @@ def test_candidate_identity_reads_use_covering_pages(native_text_searcher):
 
 def test_stale_candidate_eligibility_is_an_error_not_an_empty_success(native_text_searcher):
     searcher = native_text_searcher
-    _put(searcher, 'a.md', 'anchor sealed', state='sealed')
-    searcher.conn.execute("UPDATE chunk_search_atoms SET corpus_state='live'")
+    _put(searcher, 'a.md', 'anchor retired', retired=True)
+    searcher.conn.execute('UPDATE chunk_search_atoms SET invalid_at=NULL')
     searcher.conn.commit()
     _put(searcher, 'b.md', 'anchor valid')
     with pytest.raises(RuntimeError, match='no eligible canonical occurrence'):

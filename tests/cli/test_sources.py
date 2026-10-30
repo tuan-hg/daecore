@@ -486,12 +486,11 @@ def test_sources_reports_searchable_counts_not_the_last_scan(source_home):
                 conn, chunk=projected_chunk(f'passage {number}', workspace_id='ws-alpha', source_path=path),
                 embedding=[1.0, 0.0, 0.0], now_epoch=1,
             )
-        conn.execute("UPDATE chunks SET corpus_state = 'sealed', corpus_state_reason = 'superseded' "
-                     "WHERE source_path = 'archive/old.md'")
         conn.commit()
     row = build_sources_snapshot(workspace='Alpha')['sources'][0]
-    # What status reports too: neither the last scan's tally of 2 nor the archived passage.
-    assert (row['indexed_count'], row['searchable_files']) == (3, 2)
+    # What status reports too, not the last scan's tally of 2; a passage in an
+    # archive folder is searchable like any other.
+    assert (row['indexed_count'], row['searchable_files']) == (4, 3)
 
 
 def test_sources_keeps_its_decisions_when_the_searchable_count_fails(source_home, monkeypatch, capsys):

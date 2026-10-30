@@ -34,7 +34,7 @@ INSPECTION_CURSOR = 'inspect_links'
 # What the inspection view lists around an item: its own links both ways. The
 # co-citation shortcut, structure and correction history are walks' business.
 _LISTED = ('cites_out', 'reasons_out', 'links_out', 'passage_links_out', 'cites_in', 'links_in')
-_ROW_DETAIL = ('owner', 'status', 'moved_to', 'archived', 'path', 'form', 'written', 'match', 'path_case_fallback', 'reason')
+_ROW_DETAIL = ('owner', 'status', 'moved_to', 'path', 'form', 'written', 'match', 'path_case_fallback', 'reason')
 
 
 class LinkReadError(RuntimeError):

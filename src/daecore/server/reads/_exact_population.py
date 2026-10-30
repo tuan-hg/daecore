@@ -143,7 +143,7 @@ def corpus_match(row, *, contract, labels_readable, matcher, query):
         classification=(classification_state(contract=contract, labeled=row['label_input_digest'] is not None).value
                         if labels_readable else None),
         workspace_id=row['workspace_id'], source_path=row['source_path'], section_path=row['section_path'],
-        source_provider=row['source'], archived=row['corpus_state'] == 'sealed',
+        source_provider=row['source'],
     )
     return ExactMatch(position.id, position, body, span, facts)
 
@@ -295,8 +295,7 @@ def corpus_predicate(filters: Filters, selection, *, contract: str | None = None
     """The WHERE clauses a corpus page and its statistics share, over alias ``c``."""
     from daecore.retrieval.selection import ChunkSelection
 
-    allowed = (ChunkSelection.corpus(state=None if filters.archived else 'live')
-               & ChunkSelection.workspaces(selection.workspace_ids))
+    allowed = ChunkSelection.corpus() & ChunkSelection.workspaces(selection.workspace_ids)
     clauses = [f'({allowed.sql})']
     params: list[Any] = list(allowed.parameters)
     recorded = filters.recorded

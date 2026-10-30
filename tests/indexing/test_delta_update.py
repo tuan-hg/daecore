@@ -25,7 +25,7 @@ from unittest import mock
 
 import pytest
 
-from daecore.config import ArchiveConfig, Config, DiscoveryConfig, LiveReindexConfig, SourceConfig
+from daecore.config import Config, DiscoveryConfig, LiveReindexConfig, SourceConfig
 from daecore.ignore_policy import WorkspaceIgnore
 from daecore.inference import profile as execution_profile
 from daecore.inference.roles import classifier as classifier_role
@@ -532,9 +532,8 @@ class FrontmatterOnlyEditRefreshesUnchangedChunksTests:
         "threshold and stays byte-identical across the frontmatter edit.\n"
     )
 
-    def _doc(self, date: str, *, sealed: bool = False) -> str:
-        status = "status: sealed\n" if sealed else ""
-        return f"---\ndate: {date}\n{status}---\n\n{self._BODY}"
+    def _doc(self, date: str) -> str:
+        return f"---\ndate: {date}\n---\n\n{self._BODY}"
 
     def _h2_row(self, db_path: Path):
         conn = connections.open_db(db_path)
@@ -563,7 +562,7 @@ class FrontmatterOnlyEditRefreshesUnchangedChunksTests:
 
             # Edit ONLY the frontmatter; the H2 body is byte-identical, so the
             # H2 chunk id does not change -> it is an `unchanged` chunk.
-            f.write_text(self._doc("2026-05-31", sealed=True), encoding="utf-8")
+            f.write_text(self._doc("2026-05-31"), encoding="utf-8")
             result = delta.delta_update_for_file(cfg, f)
 
             # The H2 chunk was not re-inserted (its content is unchanged); the
@@ -573,54 +572,9 @@ class FrontmatterOnlyEditRefreshesUnchangedChunksTests:
 
             after = self._h2_row(cfg.index_path)
             assert after["id"] == h2_id, "H2 chunk id must be stable"
-            # The load-bearing assertions: the surviving chunk now carries the
-            # NEW frontmatter-derived corpus_date and corpus_state, not the stale.
+            # The load-bearing assertion: the surviving chunk now carries the
+            # NEW frontmatter-derived corpus_date, not the stale one.
             assert after["corpus_date"] == "2026-05-31"
-            assert after["corpus_state"] == "sealed"
-
-            # A source-only header edit can also restore the same passage.
-            f.write_text(self._doc("2026-05-31"), encoding="utf-8")
-            result = delta.delta_update_for_file(cfg, f)
-            restored = self._h2_row(cfg.index_path)
-            assert restored['id'] == h2_id
-            assert restored['corpus_state'] == 'live'
-            assert result['unchanged'] >= 1
-
-    def test_corpus_state_flip_refreshes_unchanged_rows(self) -> None:
-        # A config-only sealing change refreshes unchanged rows in place.
-        import dataclasses
-
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp).resolve()
-            (repo / "docs").mkdir()
-            f = repo / "docs" / "note.md"
-            f.write_text(self._BODY, encoding="utf-8")
-            cfg = _make_config(repo)
-            _seed(cfg)
-
-            sealed_cfg = dataclasses.replace(
-                cfg,
-                sources=tuple(
-                    dataclasses.replace(src, sealed=True)
-                    for src in cfg.sources
-                ),
-            )
-            result = delta.delta_update_for_file(sealed_cfg, f)
-            assert result["inserted"] == 0
-            assert result["deleted"] == 0
-            assert result["unchanged"] >= 1
-            assert self._h2_row(cfg.index_path)['corpus_state'] == 'sealed'
-
-            # A workspace `!` line also applies to declared sources, even when
-            # the source stays sealed and the bytes do not change.
-            restored_cfg = dataclasses.replace(
-                sealed_cfg, archive=ArchiveConfig(patterns=('!docs/note.md',)),
-            )
-            restored = delta.delta_update_for_file(restored_cfg, f)
-            assert restored['inserted'] == 0
-            assert restored['deleted'] == 0
-            assert restored['unchanged'] >= 1
-            assert self._h2_row(cfg.index_path)['corpus_state'] == 'live'
 
     def test_byte_identical_rewrite_preserves_dates_and_state(self) -> None:
         # An editor save with identical bytes preserves the projection.
@@ -654,18 +608,17 @@ class FrontmatterOnlyEditRefreshesUnchangedChunksTests:
             _seed(cfg)
             nonce_before = _meta(cfg.index_path, 'rebuild_nonce')
 
-            f.write_text(self._doc("2026-05-31", sealed=True), encoding="utf-8")
+            f.write_text(self._doc("2026-05-31"), encoding="utf-8")
             delta.delta_update_for_file(cfg, f)
 
             # Publication remains valid, its invalidation marker advances, and
-            # the surviving passage carries the current date and state.
+            # the surviving passage carries the current date.
             assert _meta(cfg.index_path, "indexed_at") is not None
             nonce_after = _meta(cfg.index_path, 'rebuild_nonce')
             assert nonce_after is not None
             assert nonce_after != nonce_before
             after = self._h2_row(cfg.index_path)
             assert after["corpus_date"] == "2026-05-31"
-            assert after["corpus_state"] == "sealed"
 
 
 class FreshnessWatermarkTests:

@@ -25,7 +25,6 @@ def test_serialize_rebuild_round_trips_every_source_field(tmp_path):
             path="docs/x",
             files=("*.md", "!a/b.md", "c/\\[x].md"),
             parser_options={"k": "v", "n": 2},
-            sealed=True,
         ),
         SourceConfig(name="single", path="docs/guide.md"),
     )
@@ -280,9 +279,7 @@ def _pinned_workspace(tmp_path, monkeypatch, *, pinned_under_current_policy):
         workspace_id="ws-pinned", display_name="workspace", root_path=str(repo),
     )
     register_workspace(entry)
-    write_authority(home, workspace_ids=("ws-pinned",), stanza_bodies={
-        'ws-pinned': '[workspace."ws-pinned".archive]\npatterns = ["!docs/archived/guide.md"]\n',
-    })
+    write_authority(home, workspace_ids=("ws-pinned",))
     policy_hash = resolve_workspace_policy(
         _cached_authority_document(), "ws-pinned",
     ).policy_hash
@@ -311,7 +308,6 @@ def test_manifest_only_resolution_returns_the_build_pinned_source_set(
 
     assert config is not None
     assert [source.path for source in config.sources] == ["docs"]
-    assert config.archive.patterns == ('!docs/archived/guide.md',)
 
 
 def test_manifest_only_resolution_refuses_to_walk_on_a_manifest_miss(

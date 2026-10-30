@@ -13,8 +13,8 @@ Establish which boundary failed before changing anything:
 - **Daecore is reachable:** read MCP `health` and `daecore status` for the
   current service and readiness state. Health's default report includes readiness,
   backlog, model routes and notices; request `telemetry: true` when operator
-  figures such as latency, faults or capacity matter. Unknown counts are null,
-  and archived passages are separate from those recall can return. A CPU
+  figures such as latency, faults or capacity matter. Unknown counts are null.
+  A CPU
   profile's recall `relevance` of `unconfirmed_no_reranker` is its normal posture.
   If an operation is still progressing,
   `daecore status --watch` provides a read-only view. Healthy service does

@@ -128,7 +128,6 @@ CHUNK_COLUMNS = (
     "origin",
     "origin_subtype",
     "corpus_state",
-    "corpus_state_reason",
     "invalid_at",
     "corpus_date",
     "updated_at",
@@ -318,8 +317,7 @@ CREATE TABLE {existence}{table} (
         origin IN ('declared', 'discovered', 'authored', 'imported')
     ),
     origin_subtype               TEXT,
-    corpus_state                 TEXT CHECK (corpus_state IN ('live', 'sealed')),
-    corpus_state_reason          TEXT,
+    corpus_state                 TEXT CHECK (corpus_state = 'live'),
     invalid_at                   TEXT,
     -- The document's own date: a day, or a UTC instant where one exists.
     corpus_date                  TEXT,
@@ -339,11 +337,6 @@ CREATE TABLE {existence}{table} (
             AND origin_subtype NOT GLOB '*[^a-z0-9_-]*'
             AND substr(origin_subtype, 1, 1) GLOB '[a-z]'
         )
-    ),
-    CHECK (
-        (corpus_state = 'live' AND corpus_state_reason IS NULL)
-        OR (corpus_state = 'sealed' AND corpus_state_reason IS NOT NULL)
-        OR corpus_state IS NULL
     ),
     CHECK (
         (memory_id IS NULL AND corpus_state IS NOT NULL

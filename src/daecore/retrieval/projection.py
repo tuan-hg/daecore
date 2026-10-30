@@ -10,15 +10,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from functools import lru_cache
-from pathlib import Path
 
 from daecore.chunk_identity import (
     passage_content_hash,
     stable_qrel_target_id,
 )
 from daecore.documents.identity import normalize_path
-from daecore.ignore_policy import IgnoreRules, PatternList, workspace_ignore_case
 from daecore.storage.index.schema import (
     CorpusRevisionIdentity,
     corpus_revision_identity,
@@ -26,9 +23,6 @@ from daecore.storage.index.schema import (
     stable_atom_identity,
     stable_source_uid,
 )
-
-# No archive patterns: only the automatic sealing rules apply.
-_NO_ARCHIVE_PATTERNS = IgnoreRules()
 
 
 class CorpusProjectionError(ValueError):
@@ -41,49 +35,6 @@ class PreviousSourceRevision:
     content_revision_id: str
     revision_occurrence_id: str
     updated_at: str
-
-
-def detect_corpus_state(
-    source_path: str,
-    *,
-    document_sealed: bool = False,
-    source_sealed: bool = False,
-    archive: IgnoreRules = _NO_ARCHIVE_PATTERNS,
-) -> tuple[str, str | None]:
-    """Apply operator policy before automatic document-sealing rules.
-
-    The archive patterns read as .gitignore lines: a path they match, alone
-    or through a folder above it, is sealed, and a `!` line matching the path
-    itself keeps it live over every automatic rule. Neither admits an excluded
-    file. Automatic archive folder names ignore case. An absent parser
-    declaration supplies no reason to hide a document.
-    """
-
-    normalized = normalize_path(source_path)
-    if archive.is_ignored(normalized):
-        return "sealed", "pattern"
-    if archive.decide(normalized, is_dir=False) is False:
-        return "live", None
-    if source_sealed:
-        return "sealed", "source"
-    if any(part.lower() in ('archive', 'archived') for part in normalized.split("/")[:-1]):
-        return "sealed", "path_segment"
-    if document_sealed:
-        return "sealed", "banner"
-    return "live", None
-
-
-def archive_rules(config) -> IgnoreRules:
-    """A workspace's archive patterns, compiled under its case rule."""
-    patterns = tuple(config.archive.patterns)
-    if not patterns:
-        return _NO_ARCHIVE_PATTERNS
-    return _compiled_archive(patterns, workspace_ignore_case(Path(config.repo_root)))
-
-
-@lru_cache(maxsize=64)
-def _compiled_archive(patterns: tuple[str, ...], ignore_case: bool) -> IgnoreRules:
-    return IgnoreRules((PatternList('\n'.join(patterns), ignore_case=ignore_case),))
 
 
 def read_previous_source_revisions(conn) -> dict[str, PreviousSourceRevision]:
@@ -143,9 +94,7 @@ class CorpusProjector:
         self._updated_at = updated_at
         self._previous = dict(previous_revisions or {})
 
-    def project_source(
-        self, chunks: list[dict], source, *, archive: IgnoreRules = _NO_ARCHIVE_PATTERNS,
-    ) -> list[dict]:
+    def project_source(self, chunks: list[dict], source) -> list[dict]:
         """Stamp one complete source revision in parser emission order."""
 
         if not chunks:
@@ -190,15 +139,6 @@ class CorpusProjector:
         )
         updated_at = previous.updated_at if unchanged_revision else self._updated_at
 
-        corpus_state, state_reason = detect_corpus_state(
-            source_path,
-            document_sealed=all(
-                (chunk.get('metadata') or {}).get('parser_trace', {}).get('document_sealed') is True
-                for chunk in chunks
-            ),
-            source_sealed=bool(source.sealed),
-            archive=archive,
-        )
         section_ordinals: dict[str, int] = {}
         for chunk in chunks:
             section = str(chunk.get("section_path") or "")
@@ -222,8 +162,7 @@ class CorpusProjector:
                 projection_version=self._projection_version,
                 origin=source.origin,
                 origin_subtype=source.origin_subtype,
-                corpus_state=corpus_state,
-                corpus_state_reason=state_reason,
+                corpus_state="live",
                 correction_revision_identity=None,
                 updated_at=updated_at,
             )
@@ -234,8 +173,6 @@ def project_sources(
     projector: CorpusProjector,
     chunks: Iterable[dict],
     sources: Iterable[object],
-    *,
-    archive: IgnoreRules = _NO_ARCHIVE_PATTERNS,
 ) -> list[dict]:
     """Project a mixed chunk list by its resolved source and path."""
 
@@ -257,7 +194,7 @@ def project_sources(
             raise CorpusProjectionError(
                 f"chunk source {source_name!r} has no resolved source config"
             ) from exc
-        projected.extend(projector.project_source(source_chunks, source, archive=archive))
+        projected.extend(projector.project_source(source_chunks, source))
     return projected
 
 
@@ -265,7 +202,6 @@ __all__ = [
     "CorpusProjectionError",
     "CorpusProjector",
     "PreviousSourceRevision",
-    "detect_corpus_state",
     "project_sources",
     "read_previous_source_revisions",
 ]

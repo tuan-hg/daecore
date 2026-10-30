@@ -125,8 +125,6 @@ def _render_workspace_stanza(
             lines.append(f'files = {_toml_value(list(source.files))}')
         if source.parser_options:
             lines.append(f'parser_options = {_toml_value(source.parser_options)}')
-        if source.sealed:
-            lines.append('sealed = true')
     return '\n'.join(lines) + '\n'
 
 

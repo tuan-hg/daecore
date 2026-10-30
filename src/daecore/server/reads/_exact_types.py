@@ -99,7 +99,6 @@ class RecordFacts:
     citations: int | None = None
     lifecycle: str | None = None
     tier: str | None = None
-    archived: bool = False
     invalid_at: str | None = None
     memory_revision: str | None = None
     memory_facts: dict | None = None

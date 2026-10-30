@@ -4,7 +4,7 @@ from contextlib import nullcontext
 from types import SimpleNamespace
 
 
-def membership_connection(corpus=(), memory=(), sealed=()):
+def membership_connection(corpus=(), memory=(), retired=()):
     # Tool bodies run on the daemon's timed worker threads.
     conn = sqlite3.connect(':memory:', check_same_thread=False)
     conn.execute(
@@ -12,11 +12,11 @@ def membership_connection(corpus=(), memory=(), sealed=()):
         'invalid_at TEXT, workspace_id TEXT)',
     )
     conn.execute('CREATE VIEW search_occurrences AS SELECT * FROM chunks')
-    for rowid in set(corpus) | set(memory) | set(sealed):
+    for rowid in set(corpus) | set(memory) | set(retired):
         conn.execute(
-            'INSERT INTO chunks(rowid, id, memory_id, corpus_state, workspace_id) VALUES(?,?,?,?,?)',
-            (rowid, str(rowid), str(rowid) if rowid in memory else None,
-             'sealed' if rowid in sealed else 'live', 'ws-local'),
+            'INSERT INTO chunks(rowid, id, memory_id, corpus_state, invalid_at, workspace_id) VALUES(?,?,?,?,?,?)',
+            (rowid, str(rowid), str(rowid) if rowid in memory else None, 'live',
+             '2026-09-09' if rowid in retired else None, 'ws-local'),
         )
     return conn
 

@@ -256,7 +256,7 @@ Permanently erase memory Daecore owns: one memory by its mem_ reference, every m
 | `REQUEST` | Request ID: optional for `status`, required for `undo` |
 | `--workspace WORKSPACE` | Erase every memory from this workspace (name, NAME@SUFFIX, or its origin ID after removal) |
 | `--all` | Erase all memory Daecore owns |
-| `--filter JSON\|@FILE` | Select memory with a fetch_stats JSON filter (no links, source_provider or archived); current revisions only by default |
+| `--filter JSON\|@FILE` | Select memory with a fetch_stats JSON filter (no links or source_provider); current revisions only by default |
 | `--dry-run` | Preview the exact impact without scheduling erasure |
 | `--yes` | Approve the resolved changes without prompting; the 24-hour wait still applies |
 | `--json` | Emit a versioned JSON result; scheduling also requires --yes |

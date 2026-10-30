@@ -123,11 +123,10 @@ def test_a_file_save_rewrites_its_own_rows_and_judges_again_only_the_citations_i
         'document_links': {edited}, 'link_keys': set(), 'citation_statuses': {edited},
     }
     status = conn.execute(
-        'SELECT memory_id, history, status FROM citation_statuses WHERE cited_document_id = ? ORDER BY history',
-        (edited,),
+        'SELECT memory_id, status FROM citation_statuses WHERE cited_document_id = ?', (edited,),
     ).fetchall()
-    # Both visibility policies must refresh, with no duplicate or missing view.
-    assert [tuple(row) for row in status] == [(records[7].id, 0, 'modified'), (records[7].id, 1, 'modified')]
+    # The one cached status refreshes, with no duplicate or missing row.
+    assert [tuple(row) for row in status] == [(records[7].id, 'modified')]
 
 
 def test_a_memory_save_touches_only_its_own_rows(index):

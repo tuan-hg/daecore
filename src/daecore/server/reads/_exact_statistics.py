@@ -260,13 +260,13 @@ def _link_report(snapshot, conn, filters: Filters, selection, facts: list[dict[s
         'written': written_link_counts(
             conn, memory_ids=current,
             files=files, selected=selection.workspace_ids, imports=consented_source_ids(consent),
-            roots=snapshot.link_roots(), history=filters.archived,
+            roots=snapshot.link_roots(),
             consent=consent,
             deadline=deadline, clock=clock,
         ),
-        'unit': ('citations the current memories of the population make in their bodies and notes, by status '
+        'unit': ('citations the current memories of the population make in their bodies, by status '
                  'as the index last judged them for this reader (pending: not judged yet; moved: judged where '
-                 'the cited file probably moved); written links in owned bodies, active local notes and the files holding '
+                 'the cited file probably moved); written links in owned bodies, local notes and the files holding '
                  'its source passages, by what each resolves to here'),
     }
 

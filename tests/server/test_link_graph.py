@@ -319,19 +319,6 @@ def test_a_readoption_link_is_distinct_from_the_original_retirement(world, store
         )
 
 
-def test_archived_document_items_are_labeled_whatever_route_reaches_them(world, store):
-    conn, _memories = world
-    path = 'docs/deploy.md'
-    conn.execute("UPDATE documents SET corpus_state='sealed' WHERE source_path=?", (path,))
-    conn.commit()
-    with pytest.raises(WalkRootError):
-        _walk(conn, store, _doc(path))
-    for root in (_doc(path), _doc('docs/guide.md', 'Guide', 'Install')):
-        pages = _walk(conn, store, root, direction='outgoing', history=True)
-        archived = [item for item in _items(pages).values() if item.presentation.get('file') == path]
-        assert archived and all(item.presentation.get('archived') is True for item in archived)
-
-
 def test_a_file_reaches_what_cites_it_and_its_links_both_ways_counting_the_rest(world, store):
     conn, memories = world
     guide = _doc('docs/guide.md')

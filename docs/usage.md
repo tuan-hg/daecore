@@ -38,8 +38,7 @@ use these arguments:
 ```
 
 The default order is `newest_first` and the default memory state is `current`.
-Retired revisions show `retired_at` and, when present, `replaced_by`. Add
-`filters.archived: true` when archived documents are relevant. Continue with
+Retired revisions show `retired_at` and, when present, `replaced_by`. Continue with
 the returned `cursor` and unchanged options, even after a short or empty page.
 If a cursor is stale, restart without it. An empty listing's `next` suggests
 applicable filter changes; it is not evidence that no relevant information exists.
@@ -91,8 +90,7 @@ Exact document and passage inspection checks enabled-workspace access and import
 consent; it does not narrow a known id to the request's current workspace.
 Inspect's `workspaces` selection applies only with `links: true`. Use that mode
 for connections and unresolved targets, or `explore_link` to follow them.
-With `links: true`, `history: true` also admits retired memories and archived
-sources. A `corp_` graph item keeps its exact passage identity and text.
+With `links: true`, `history: true` also admits retired memories. A `corp_` graph item keeps its exact passage identity and text.
 
 Ids written in an owned memory body or active note are mentions: `mem_`, `imp_`,
 `corp_` and `doc_`, followed by 8–64 lowercase hexadecimal characters. Prose
@@ -217,8 +215,8 @@ daecore add /path/to/cedar
 daecore sources
 ```
 
-You can also run `daecore add` inside that directory. Source selection, ignore
-rules and archive rules belong in [the installation settings file](configuring.md).
+You can also run `daecore add` inside that directory. Source selection and
+ignore rules belong in [the installation settings file](configuring.md).
 Repository-local `daecore.toml` and `.daecoreignore` files have no effect.
 
 Use `daecore sources --path docs/previews.md` inside the workspace to explain
@@ -386,6 +384,5 @@ confirms that the previously published site stays unchanged.
 ```
 
 Use the structure that fits your material; there is no required folder layout
-or document size threshold. If older material should remain available only
-when requested, configure [archived documents](configuring.md#archived-documents).
+or document size threshold. To keep older material out of search, ignore it.
 These are writing practices, not a guarantee of retrieval quality.

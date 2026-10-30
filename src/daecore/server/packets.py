@@ -100,9 +100,6 @@ from .packet_contracts import (
     AnnotationPacket as AnnotationPacket,
 )
 from .packet_contracts import (
-    ArchiveCounts as ArchiveCounts,
-)
-from .packet_contracts import (
     AttributionWindow as AttributionWindow,
 )
 from .packet_contracts import (

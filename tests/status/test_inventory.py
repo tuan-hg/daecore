@@ -80,27 +80,6 @@ def test_a_count_that_runs_out_of_time_is_marked_for_a_rerun(tmp_path, monkeypat
     assert memory['interrupted'] is True, memory['error']
 
 
-def test_corpus_counts_keep_archived_passages_out_of_the_searchable_counts(tmp_path, monkeypatch):
-    from daecore.status.inventory import read_corpus_inventory
-    from daecore.storage.index import chunk_projection, connections
-    from tests._helpers.chunks import projected_chunk
-
-    monkeypatch.setenv('DAECORE_HOME', str(tmp_path))
-    with closing(connections.open_db(tmp_path / 'index.db')) as conn:
-        chunk_projection.init_schema(conn, embed_dim=3)
-        for number, path in enumerate(('README.md', 'README.md', 'archive/old.md')):
-            chunk_projection.insert_chunk(
-                conn, chunk=projected_chunk(f'passage {number}', workspace_id='ws-one', source_path=path),
-                embedding=[1.0, 0.0, 0.0], now_epoch=1,
-            )
-        conn.execute("UPDATE chunks SET corpus_state = 'sealed', corpus_state_reason = 'superseded' "
-                     "WHERE source_path = 'archive/old.md'")
-        conn.commit()
-    assert read_corpus_inventory()['workspaces'] == [{
-        'workspace_id': 'ws-one', 'files': 2, 'chunks': 3, 'live_chunks': 2, 'live_files': 1, 'sealed_chunks': 1,
-    }]
-
-
 def test_corpus_counts_files_per_workspace_and_refuses_damaged_publication(tmp_path, monkeypatch):
     import json
 
@@ -125,7 +104,7 @@ def test_corpus_counts_files_per_workspace_and_refuses_damaged_publication(tmp_p
     result = read_corpus_inventory()
     assert result['chunks'] == 3 and result['files'] == 2
     assert result['workspaces'][0] == {
-        'workspace_id': 'ws-one', 'files': 1, 'chunks': 2, 'live_chunks': 2, 'live_files': 1, 'sealed_chunks': 0,
+        'workspace_id': 'ws-one', 'files': 1, 'chunks': 2,
     }
     with closing(InventoryReader()) as observer:
         first = observer.sample()

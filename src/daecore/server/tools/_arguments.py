@@ -107,7 +107,6 @@ class Filters(TypedDict, total=False):
     contains: str | None
     match: MatchMode
     links: LinksFilter
-    archived: bool
 
 
 def _own_workspace_when_null(choice):

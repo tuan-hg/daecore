@@ -27,7 +27,7 @@ class _StubSearcher:
         self._corpus = corpus_rowids
         self._memory = memory_rowids
         self._ranked = ranked
-        self.conn = membership_connection(self._corpus, self._memory, getattr(self, "_sealed", ()))
+        self.conn = membership_connection(self._corpus, self._memory)
         self.fused_kwargs = None
 
     def _rowids_for_facets(self, _facets, corpus_state=None):  # noqa: ARG002

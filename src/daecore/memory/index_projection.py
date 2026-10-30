@@ -92,7 +92,6 @@ def record_to_chunk(record: MemoryRecord) -> dict[str, Any]:
         'origin': record.origin.value,
         'origin_subtype': record.origin_subtype,
         'corpus_state': None,
-        'corpus_state_reason': None,
         'invalid_at': format_time(record.invalid_at) if record.invalid_at else None,
         'corpus_date': None,
         'updated_at': sortable_time(recorded_time(record.origin, record.created_at, record.metadata)[0]),

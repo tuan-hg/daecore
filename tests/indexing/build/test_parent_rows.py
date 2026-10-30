@@ -14,7 +14,6 @@ from daecore.retrieval.build.rows import (
     stage_chunk_batch,
 )
 from daecore.retrieval.build.state import initialize_build_state, read_stage
-from daecore.retrieval.projection import archive_rules
 from daecore.storage.index import chunk_projection, connections
 from tests._helpers.build_contract import make_build_semantic_contract
 from tests._helpers.chunks import make_chunk, project_chunks
@@ -110,8 +109,6 @@ def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    from daecore.config import ArchiveConfig
-
     source_file = tmp_path / "notes.txt"
     source_file.write_text("abcdefghijk", encoding="utf-8")
     source = SimpleNamespace(name="notes", parser="auto")
@@ -120,15 +117,13 @@ def test_workspace_windows_apply_canonical_geometry_after_parser_evidence(
         sources=(source,),
         discovery_content_snapshot_store=None,
         workspace_id="ws-test",
-        archive=ArchiveConfig(),
     )
     parsed = []
     projected = []
 
     class _Projector:
         @staticmethod
-        def project_source(chunks, _source, *, archive):
-            assert archive is archive_rules(config)
+        def project_source(chunks, _source):
             projected.extend(dict(chunk) for chunk in chunks)
 
     monkeypatch.setattr(

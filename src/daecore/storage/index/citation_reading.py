@@ -11,14 +11,14 @@ as indexed now. Nothing is rewritten: the stored locator stays as the agent
 wrote it. A reader who may not see the cited scope learns nothing about it.
 
 The index caches that judgement for every document citation of a projected
-memory's body and active notes. Each writer judges the rows its change can
+memory's body. Each writer judges the rows its change can
 alter, in the transaction that makes the change: projecting a memory judges
 its citations, and writing or removing a document judges every citation that
 names it or was judged in it, and every citation of its scope whose cited file
 had its words before or after the change, so a move is followed both ways. A
 reader serves a row only while it
 describes the stored citation, its document is unchanged, and the reader's
-document eligibility matches. Normal and history reads have separate rows.
+document eligibility matches.
 An uncached read judges now; cache-only readers wait for projection to catch up.
 """
 
@@ -64,7 +64,6 @@ class CitationReading:
     document_id: str | None = None
     path: str | None = None
     moved: bool = False
-    archived: bool = False
     heading: tuple[str, ...] | None = None
     span: tuple[int, int] | None = None
     entry: int | None = None
@@ -74,14 +73,14 @@ NOT_AVAILABLE = CitationReading(None)
 
 _CACHED_SQL = (
     'SELECT s.edge_id, s.locator, s.quote, s.status, s.cited_document_id, s.resolved_document_id, '
-    's.target_revision, s.heading, s.span_start, s.span_end, s.heading_entry, r.source_path, r.corpus_state, '
+    's.target_revision, s.heading, s.span_start, s.span_end, s.heading_entry, r.source_path, '
     'r.input_sha256_bytes, s.visibility, r.origin, r.source_path_key, '
-    'c.origin, c.corpus_state, c.source_path, c.source_path_key '
+    'c.origin, c.source_path, c.source_path_key '
     'FROM citation_statuses s LEFT JOIN documents r ON r.id = s.resolved_document_id '
     'LEFT JOIN documents c ON c.id = s.cited_document_id '
 )
 _JUDGED_COLUMNS = (
-    'edge_id, history, visibility, locator, quote, status, resolved_document_id, target_revision, heading, '
+    'edge_id, visibility, locator, quote, status, resolved_document_id, target_revision, heading, '
     'span_start, span_end, heading_entry'
 )
 
@@ -106,28 +105,26 @@ class IndexCitationView:
     its lifetime.
     """
 
-    def __init__(self, conn, visible_scopes: Collection[str] | None, *, history: bool = False,
+    def __init__(self, conn, visible_scopes: Collection[str] | None, *,
                  roots: Mapping[str, str] | None = None, documents: IndexLinkView | None = None) -> None:
         self._conn = conn
         self._visible = frozenset(visible_scopes) if visible_scopes is not None else None
         self._stored: dict[str, StoredDocument | None] = {}
         self._statuses: dict[str, tuple | None] = {}
-        self._history, self._roots, self._documents = history, roots or {}, documents
-        self._policies: dict[tuple[str, bool], DocumentVisibility] = {}
+        self._roots, self._documents = roots or {}, documents
+        self._policies: dict[str, DocumentVisibility] = {}
         self._admitted: dict[tuple[str, str], bool] = {}
 
-    def visibility(self, scope: str, *, history: bool | None = None) -> DocumentVisibility:
+    def visibility(self, scope: str) -> DocumentVisibility:
         """The same per-document admission used by written-link navigation."""
-        history = self._history if history is None else history
-        key = scope, history
-        if key not in self._policies:
+        if scope not in self._policies:
             view = self._documents
-            if view is None or history != self._history:
+            if view is None:
                 imported = is_native_source_id(scope)
                 view = IndexLinkView(self._conn, () if imported else (scope,),
-                                     imports=(scope,) if imported else (), roots=self._roots, history=history)
-            self._policies[key] = view.visibility(scope)
-        return self._policies[key]
+                                     imports=(scope,) if imported else (), roots=self._roots)
+            self._policies[scope] = view.visibility(scope)
+        return self._policies[scope]
 
     def read(
         self, binding: Mapping[str, Any], *, quote: str | None, edge_id: str | None = None,
@@ -165,8 +162,8 @@ class IndexCitationView:
         if not edges:
             return
         rows = self._conn.execute(
-            _CACHED_SQL + 'WHERE s.history = ? AND s.edge_id IN (SELECT value FROM json_each(?))',
-            (int(self._history), json.dumps(sorted(edges))),
+            _CACHED_SQL + 'WHERE s.edge_id IN (SELECT value FROM json_each(?))',
+            (json.dumps(sorted(edges)),),
         ).fetchall()
         self._statuses.update(dict.fromkeys(edges))
         self._statuses.update((str(row[0]), tuple(row)[1:]) for row in rows)
@@ -192,7 +189,6 @@ class IndexCitationView:
             document_id=stored.id,
             path=stored.source_path,
             moved=moved,
-            archived=stored.corpus_state == 'sealed',
             heading=reading.heading,
             span=reading.span,
             entry=reading.entry,
@@ -200,30 +196,28 @@ class IndexCitationView:
 
     def _cached(self, edge_id: str, locator: DocumentLocator, binding: str) -> CitationReading | None:
         if edge_id not in self._statuses:
-            row = self._conn.execute(_CACHED_SQL + 'WHERE s.edge_id = ? AND s.history = ?',
-                                     (edge_id, int(self._history))).fetchone()
+            row = self._conn.execute(_CACHED_SQL + 'WHERE s.edge_id = ?', (edge_id,)).fetchone()
             self._statuses[edge_id] = tuple(row)[1:] if row is not None else None
         row = self._statuses[edge_id]
         if row is None or row[0] != binding or row[1] != locator.quote:
             return None
-        (status, cited, resolved, revision, heading, start, end, entry, path, state, now, policy,
-         origin, folded_path, cited_origin, cited_state, cited_path, cited_folded_path) = tuple(row)[2:]
+        (status, cited, resolved, revision, heading, start, end, entry, path, now, policy,
+         origin, folded_path, cited_origin, cited_path, cited_folded_path) = tuple(row)[2:]
         visibility = self.visibility(locator.scope)
         if policy != visibility.key:
             return None
-        present = visibility.admits(cited_origin, cited_state, cited_path, cited_folded_path)
+        present = visibility.admits(cited_origin, cited_path, cited_folded_path)
         if resolved is None:
             # Judged missing: it still is unless its own file came back.
             return None if present else CitationReading(status, path=locator.path)
         if (now is None or bytes(now) != bytes(revision) or (resolved != cited and present)
-                or not visibility.admits(origin, state, path, folded_path)):
+                or not visibility.admits(origin, path, folded_path)):
             return None
         return CitationReading(
             status,
             document_id=resolved,
             path=path,
             moved=resolved != cited,
-            archived=state == 'sealed',
             heading=tuple(json.loads(heading)) if heading is not None else None,
             span=(start, end) if start is not None else None,
             entry=entry,
@@ -269,25 +263,24 @@ def _judged(reading: CitationReading, revision: bytes | None) -> tuple:
 
 
 def citation_status_keys(citations: Iterable[tuple[str, Mapping[str, Any]]], *, roots=None) -> dict:
-    """Each edge's owner, assertion and current document eligibility, for both views."""
+    """Each edge's owner, assertion and current document eligibility."""
     view = IndexCitationView(None, None, roots=roots)
     return {
-        (str(entry['edge_id']), history): (
+        str(entry['edge_id']): (
             owner, _binding_text(entry['target_binding']), entry['target_quote'],
-            view.visibility(entry['target_binding']['scope'], history=bool(history)).key,
+            view.visibility(entry['target_binding']['scope']).key,
         )
         for owner, entry in citations
-        for history in (0, 1)
     }
 
 
 def read_citation_status_keys(conn) -> dict[str, dict]:
     """Every projected memory's cached citations, keyed as ``citation_status_keys`` keys them."""
     cached: dict[str, dict] = {}
-    for memory_id, edge_id, history, owner, locator, quote, visibility in conn.execute(
-        'SELECT memory_id, edge_id, history, owner, locator, quote, visibility FROM citation_statuses',
+    for memory_id, edge_id, owner, locator, quote, visibility in conn.execute(
+        'SELECT memory_id, edge_id, owner, locator, quote, visibility FROM citation_statuses',
     ):
-        cached.setdefault(str(memory_id), {})[(str(edge_id), int(history))] = (str(owner), str(locator), quote, str(visibility))
+        cached.setdefault(str(memory_id), {})[str(edge_id)] = (str(owner), str(locator), quote, str(visibility))
     return cached
 
 
@@ -307,8 +300,8 @@ def write_citation_statuses(
     """
     view = IndexCitationView(conn, None, roots=roots)
     before = {} if fresh else {
-        (str(row[0]), int(row[1])): (str(row[2]), str(row[3]), row[4], row[5]) for row in conn.execute(
-            'SELECT edge_id, history, owner, locator, quote, visibility FROM citation_statuses WHERE memory_id = ?',
+        str(row[0]): (str(row[1]), str(row[2]), row[3], row[4]) for row in conn.execute(
+            'SELECT edge_id, owner, locator, quote, visibility FROM citation_statuses WHERE memory_id = ?',
             (memory_id,),
         )
     }
@@ -320,20 +313,19 @@ def write_citation_statuses(
     rows = []
     for owner, entry in citations:
         locator = locator_from_binding(entry['target_binding'], quote=entry['target_quote'], span=None)
-        for history in (0, 1):
-            visibility = view.visibility(locator.scope, history=bool(history))
-            reading, revision = view._judge(locator, visibility)
-            rows.append((
-                entry['edge_id'], history, visibility.key, memory_id, citing_scope, owner, locator.scope,
-                document_id(locator.scope, locator.path), locator.file_fingerprint,
-                _binding_text(entry['target_binding']), locator.quote,
-                *_judged(reading, revision),
-            ))
+        visibility = view.visibility(locator.scope)
+        reading, revision = view._judge(locator, visibility)
+        rows.append((
+            entry['edge_id'], visibility.key, memory_id, citing_scope, owner, locator.scope,
+            document_id(locator.scope, locator.path), locator.file_fingerprint,
+            _binding_text(entry['target_binding']), locator.quote,
+            *_judged(reading, revision),
+        ))
     conn.executemany(
-        'INSERT INTO citation_statuses(edge_id, history, visibility, memory_id, citing_scope, owner, scope, cited_document_id, '
+        'INSERT INTO citation_statuses(edge_id, visibility, memory_id, citing_scope, owner, scope, cited_document_id, '
         'file_fingerprint, locator, quote, status, resolved_document_id, target_revision, heading, '
         'span_start, span_end, heading_entry) '
-        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         rows,
     )
 
@@ -362,15 +354,15 @@ def refresh_citation_statuses(
     if not rows:
         return
     view = IndexCitationView(conn, None)
-    for edge_id, history, visibility, locator, quote, *stored in rows:
+    for edge_id, visibility, locator, quote, *stored in rows:
         reading, revision = view._judge(locator_from_binding(json.loads(locator), quote=quote, span=None),
                                         DocumentVisibility.from_key(visibility))
         judged = _judged(reading, revision)
         if judged != (*stored[:2], bytes(stored[2]) if stored[2] is not None else None, *stored[3:]):
             conn.execute(
                 'UPDATE citation_statuses SET status = ?, resolved_document_id = ?, target_revision = ?, '
-                'heading = ?, span_start = ?, span_end = ?, heading_entry = ? WHERE edge_id = ? AND history = ?',
-                (*judged, edge_id, history),
+                'heading = ?, span_start = ?, span_end = ?, heading_entry = ? WHERE edge_id = ?',
+                (*judged, edge_id),
             )
 
 

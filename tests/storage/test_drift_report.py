@@ -448,10 +448,10 @@ def test_searchable_vectors_without_any_scope_code_refuse(native_text_searcher):
     assert not report.is_ok
 
 
-def test_vectors_of_sealed_copies_alone_are_not_missing_codes(native_text_searcher):
+def test_vectors_of_retired_copies_alone_are_not_missing_codes(native_text_searcher):
     from tests.retrieval.test_unique_text_ranking import _put
 
-    _put(native_text_searcher, 'sealed.md', 'sealed text has no partition row', state='sealed')
+    _put(native_text_searcher, 'retired.md', 'retired text has no partition row', retired=True)
     assert native_text_searcher.conn.execute('SELECT count(*) FROM search_scope_codes').fetchone()[0] == 0
     report = _drift(native_text_searcher)
     assert report.is_ok

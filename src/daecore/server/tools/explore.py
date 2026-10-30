@@ -27,7 +27,6 @@ _RESTART = 'call explore_link again without a cursor'
 # What a caller can do about a starting item that cannot be walked.
 _ROOT_ACTIONS = {
     'retired': 'call explore_link again with history=true',
-    'archived': 'call explore_link again with history=true',
     'ambiguous_root': 'name the file through one workspace, or give a longer id',
     'root_too_large': 'start from a narrower heading, or explore without structure',
 }
@@ -64,7 +63,7 @@ def explore_link(
         'Also follow resolvable file paths written in inline code and section references.'
     ))] = False,
     history: Annotated[bool, Field(description=(
-        'Also reach noncurrent memories and archived documents, and follow replacement links '
+        'Also reach noncurrent memories and follow replacement links '
         '(`replaced_by`). Each replacement link states how it was formed.'
     ))] = False,
     structure: Annotated[bool, Field(description=(
@@ -101,8 +100,7 @@ def explore_link(
     `incoming` or `both`. `depth` (default 1): hops from the root, 1 to 3.
     `mentions` (default false): also follow file paths written in inline code
     and section references. `history` (default false): also reach retired
-    memories and archived documents, and follow replacement links
-    (`replaced_by`). `structure` (default false): also follow child headings,
+    memories and follow replacement links (`replaced_by`). `structure` (default false): also follow child headings,
     the enclosing heading or file, and adjacent headings. `workspaces`
     (default `current`): whose documents count: `current`, `all` or a list of
     enabled workspace names. `cursor` (default none): the previous page's
@@ -123,7 +121,7 @@ def explore_link(
     links changed during the walk. A link is what an agent or a document
     wrote, never proof.
 
-    Refusals: a retired or archived root: repeat with history=true. An
+    Refusals: a retired root: repeat with history=true. An
     ambiguous root (`ambiguous_root`): name the file through one workspace or
     give a longer id. A root too large (`root_too_large`): start from a
     narrower heading, or explore without structure. An unknown root: start

@@ -22,9 +22,9 @@ TEXT = '# Deploys\n\nRebuild the index before every deploy, as [the guide](guide
 DIMENSIONS = model_policy.infer_embed_dim(model_policy.EMBED_MODEL)
 
 
-def _write(conn, text=TEXT, *, scope='ws-a', path='docs/deploy.md', state='live'):
+def _write(conn, text=TEXT, *, scope='ws-a', path='docs/deploy.md'):
     write_document(conn, IndexedDocument(
-        workspace_id=scope, source_path=path, corpus_state=state,
+        workspace_id=scope, source_path=path, corpus_state='live',
         input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
     ))
     conn.commit()
@@ -35,11 +35,11 @@ def _project(conn, record):
     conn.commit()
 
 
-def _changed(conn, change, scopes=('ws-a',), *, history=False, roots=None):
+def _changed(conn, change, scopes=('ws-a',), *, roots=None):
     """Whether ``change`` moves the watermark of a reader of ``scopes``."""
     def revision():
         view = IndexLinkView(
-            conn, [scope for scope in scopes if not is_native_source_id(scope)], history=history, roots=roots,
+            conn, [scope for scope in scopes if not is_native_source_id(scope)], roots=roots,
             imports=[scope for scope in scopes if is_native_source_id(scope)],
         )
         return links_revision(conn, scopes, view.visibility)
@@ -114,17 +114,6 @@ def test_an_imported_memory_moves_only_the_readers_of_its_source(index):
     assert _changed(index, remove, scopes=('ws-a', source))
     assert not _changed(index, project, scopes=())
     assert _changed(index, remove, scopes=(source,))
-
-
-def test_archived_documents_move_only_a_reader_of_history(index):
-    assert not _changed(index, lambda: _write(index, path='old/notes.md', state='sealed'))
-    assert _changed(index, lambda: _write(index, TEXT + 'Later.\n', path='old/notes.md', state='sealed'), history=True)
-    _write(index)
-    # Archiving a visible document takes it out of the ordinary reader's view:
-    # both readers see that move.
-    for history in (False, True):
-        state = 'sealed' if not history else 'live'
-        assert _changed(index, lambda state=state: _write(index, state=state), history=history)
 
 
 def test_a_folder_a_nested_workspace_owns_never_moves_the_enclosing_readers(index):

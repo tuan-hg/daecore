@@ -13,7 +13,7 @@ from daecore.config.schema import ConfigError, SourceConfig, pattern_problem
 _SOURCE_NAME_RE = re.compile(r'^[a-z][a-z0-9_]{0,31}$')
 # The keys an operator may write in a source table. Admission provenance
 # (``origin``, ``origin_subtype``) is resolved by the build, never authored.
-SOURCE_KEYS = frozenset({'name', 'path', 'files', 'parser_options', 'sealed'})
+SOURCE_KEYS = frozenset({'name', 'path', 'files', 'parser_options'})
 # The options the shipped parsers read (tests/config/test_unknown_keys.py keeps
 # the two in step).
 PARSER_OPTION_KEYS = frozenset({
@@ -67,12 +67,6 @@ def _parse_source(
             f"{where}.parser_options values must be JSON-compatible and finite"
         ) from exc
 
-    def _bool(key: str, default: bool) -> bool:
-        value = d.get(key, default)
-        if not isinstance(value, bool):
-            raise ConfigError(f"{where}.{key} must be a boolean (got {value!r})")
-        return value
-
     if not allow_internal_provenance and (
         "origin" in d or "origin_subtype" in d
     ):
@@ -85,7 +79,6 @@ def _parse_source(
         path=d["path"],
         files=tuple(raw_files),
         parser_options=dict(raw_parser_options),
-        sealed=_bool("sealed", False),
         origin=str(d.get("origin") or "declared"),
         origin_subtype=d.get("origin_subtype"),
     )

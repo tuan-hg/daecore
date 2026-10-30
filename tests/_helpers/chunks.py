@@ -68,8 +68,7 @@ def projected_chunk(content: str = "fixture content", **overrides: Any) -> dict[
     return project_chunks([make_chunk(content, **overrides)])[0]
 
 
-def write_source_document(conn, *, workspace_id: str, source_path: str, text: str,
-                          corpus_state: str = "live") -> None:
+def write_source_document(conn, *, workspace_id: str, source_path: str, text: str) -> None:
     """Record the document a real build writes beside a source's passages."""
 
     import hashlib
@@ -80,7 +79,7 @@ def write_source_document(conn, *, workspace_id: str, source_path: str, text: st
     document_writers.write_document(conn, document_writers.IndexedDocument(
         workspace_id=workspace_id,
         source_path=source_path,
-        corpus_state=corpus_state,
+        corpus_state="live",
         input_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
         outline=outline_document(text, markdown=source_path.endswith(".md")),
     ))

@@ -28,12 +28,11 @@ from importlib.resources import files
 from pathlib import Path
 
 from daecore.config.schema import (
-    ArchiveConfig,
     ConfigError,
     SourceConfig,
     pattern_problem,
 )
-from daecore.config.settings import Setting, settings_table_schema
+from daecore.config.settings import settings_table_schema
 from daecore.config.source_parsing import PARSER_OPTION_KEYS, SOURCE_KEYS, parse_sources
 
 AUTHORITY_SCHEMA_VERSION = 2
@@ -41,7 +40,7 @@ GLOBAL_CONFIG_FILENAME = 'daecore.toml'
 RECOVERY_FILENAME = 'daecore.toml.last-valid'
 
 WORKSPACE_ID_RE = re.compile(r'^ws-[a-z0-9]+$')
-STANZA_ALLOWED_TABLES = frozenset({'sources', 'ignore', 'discovery', 'archive'})
+STANZA_ALLOWED_TABLES = frozenset({'sources', 'ignore', 'discovery'})
 
 # The authority schema is strictly typed: a quoted number or a wrong scalar
 # type is an error, never coerced into a different runtime value. Nested
@@ -96,7 +95,6 @@ class WorkspaceStanza:
     # True iff the operator explicitly wrote `cascade =` in the stanza —
     # mirrors DiscoveryConfig.cascade_explicit (observability only).
     cascade_explicit: bool = False
-    archive: ArchiveConfig = field(default_factory=ArchiveConfig)
 
 
 @dataclass(frozen=True)
@@ -214,11 +212,7 @@ def _validate_table(
             continue
 
         value = raw[key]
-        if isinstance(child_schema, Setting):
-            problem = child_schema.problem(value)
-        else:
-            # Workspace archive arrays are outside the installation catalogue.
-            problem = None if type(value) is child_schema else 'must be a list'
+        problem = child_schema.problem(value)
         if problem:
             raise _fail(source, f'{child_where} {problem} (got {value!r})')
 
@@ -290,21 +284,12 @@ def _parse_stanza(
         except ConfigError as exc:
             raise AuthorityConfigError(f'{_where(source)}: {where}.{exc}') from exc
 
-    archive_table = table.get('archive', {})
-    _validate_table(archive_table, {'patterns': list},
-                    where=f'{where}.archive', source=source, unknown=unknown)
-    try:
-        archive = ArchiveConfig(**{name: tuple(values) for name, values in archive_table.items()})
-    except ValueError as exc:
-        raise _fail(source, f'{where}.{exc}') from exc
-
     return WorkspaceStanza(
         workspace_id=workspace_id,
         sources=sources,
         ignore_patterns=ignore_patterns,
         cascade=cascade,
         cascade_explicit=cascade_explicit,
-        archive=archive,
     )
 
 
@@ -466,7 +451,6 @@ class WorkspacePolicy:
     cascade: bool
     cascade_explicit: bool
     policy_hash: str
-    archive: ArchiveConfig = field(default_factory=ArchiveConfig)
 
 
 def _source_policy_payload(source: SourceConfig) -> dict:
@@ -481,7 +465,6 @@ def _source_policy_payload(source: SourceConfig) -> dict:
         'files': list(source.files),
         'parser': source.parser,
         'parser_options': source.parser_options,
-        'sealed': source.sealed,
         'origin': source.origin,
         'origin_subtype': source.origin_subtype,
     }
@@ -524,7 +507,6 @@ def resolve_workspace_policy(
         'global_ignore': list(global_patterns),
         'workspace_ignore': list(stanza.ignore_patterns),
         'cascade': stanza.cascade,
-        'archive': asdict(stanza.archive),
         'sources': [_source_policy_payload(s) for s in stanza.sources],
     }
     canonical = json.dumps(
@@ -539,7 +521,6 @@ def resolve_workspace_policy(
         cascade=stanza.cascade,
         cascade_explicit=stanza.cascade_explicit,
         policy_hash=digest,
-        archive=stanza.archive,
     )
 
 

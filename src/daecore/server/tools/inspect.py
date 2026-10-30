@@ -33,7 +33,6 @@ _INVALID_ID_ACTION = 'use an id exactly as a read tool returned it'
 # A link view's root that exists but needs history to be shown.
 _LINK_ROOT_ACTIONS = {
     'retired': 'call inspect again with links=true and history=true',
-    'archived': 'call inspect again with links=true and history=true',
 }
 
 
@@ -84,7 +83,7 @@ def inspect(
         "List the item's connections instead of its evidence."
     ))] = False,
     history: Annotated[bool, Field(description=(
-        'With links only: include retired memories and archived sources. Keep unchanged when continuing.'
+        'With links only: include retired memories. Keep unchanged when continuing.'
     ))] = False,
     workspaces: Annotated[Workspaces, Field(description=(
         'With links only: whose documents count, `current` (default: the request\'s own workspace, '
@@ -123,8 +122,7 @@ def inspect(
     previous reply's cursor (`links.cursor` with links=true), with `id` and
     `include` unchanged. `links` (default false): list connections instead of
     evidence, up to 32 per page with each citation's status. `history`
-    (default false): with links only, include retired memories and archived
-    sources. `workspaces` (default `current`): with links only: `current`,
+    (default false): with links only, include retired memories. `workspaces` (default `current`): with links only: `current`,
     `all` or workspace names.
 
     Reading the reply: a retained memory returns its whole body even when
@@ -138,7 +136,7 @@ def inspect(
     the lookup was unavailable. `more` lists sections not requested. A `corp_`
     shows its indexed text and source dates. A `doc_` pages the indexed file
     or heading within 24,000 bytes: join `content` in `offset_chars` order;
-    `original_chars` is the full length. Archived sources say `archived: true`.
+    `original_chars` is the full length.
     With links=true, `links` holds `root`, `items` (type, direction, body or
     note owner, `edge_id`, `status`, unavailable `reason`, `repair`) and
     `cursor`.
@@ -149,8 +147,7 @@ def inspect(
     old, recall again. Nothing current has it (`stale_id`):
     the memory may have been erased or its source changed, so recall again for
     a current id. An ambiguous prefix (`ambiguous_id`): give more characters.
-    A retired or archived link-view root (`retired`, `archived`): call again
-    with history=true. A repeated section or one from the other lane
+    A retired link-view root (`retired`): call again with history=true. A repeated section or one from the other lane
     (`invalid_request`): fix `include`. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
     start again without it. A records file (`document_text_unavailable`):
     inspect its passages instead. Similar content is never substituted.

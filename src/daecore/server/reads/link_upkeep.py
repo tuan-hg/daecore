@@ -51,7 +51,7 @@ def current_referrers(targets, conn, snapshot, access):
     current = indexed_memory_selection(dict(access.consent), current=True)
     view = IndexLinkView(conn, access.workspaces, roots=access.roots,
                          imports=tuple(scope for scope in access.scopes if scope not in access.workspaces),
-                         history=True, memory_selection=current,
+                         memory_selection=current,
                          memory_targets=indexed_memory_selection(dict(access.consent), current=False))
     eligible, parameters = canonical_selection_sql(dict(access.consent), current=True)
     pending = bool(snapshot.backend._connection().execute(

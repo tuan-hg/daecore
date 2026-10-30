@@ -27,7 +27,6 @@ from daecore.document_formats import (
     MARKDOWN_DOCUMENT_SUFFIXES,
     PLAINTEXT_DOCUMENT_SUFFIXES,
 )
-from daecore.documents.publication import document_is_sealed
 from daecore.file_read import lexical_path
 from daecore.input_budget import JSON_MAX_INPUT_BYTES, DocumentLimitExceeded, bounded_parse, charge
 from daecore.source_capture import capture_source
@@ -469,12 +468,6 @@ def _parse_inspected(
     # Structural provenance is owned directly by the sole parser. It is not an
     # enrichment plugin: score and evidence make uncertain dispatch
     # inspectable. The trace is never embedded, FTS-indexed, or BM25-scored.
-    suffix = filepath.suffix.lower()
-    document_sealed = (
-        document_is_sealed(inspection.head, markdown=suffix in MARKDOWN_DOCUMENT_SUFFIXES,
-                           complete_input=inspection.byte_count <= _HEAD_BYTES)
-        if suffix in MARKDOWN_DOCUMENT_SUFFIXES | PLAINTEXT_DOCUMENT_SUFFIXES else False
-    )
     source_locations = (
         {'## ' + item['projection_heading']: item['location'] for item in document.extraction['sections']}
         if document is not None else {}
@@ -491,7 +484,6 @@ def _parse_inspected(
             'margin': verdict.margin,
             'runner_up': verdict.runner_up,
             'evidence': list(verdict.evidence),
-            'document_sealed': document_sealed,
         }
         chunk['metadata'] = metadata
         if document is not None:

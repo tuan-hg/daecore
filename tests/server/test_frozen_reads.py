@@ -394,15 +394,15 @@ def test_snapshot_keeps_memory_body_and_index_passage_after_live_changes(frozen_
     assert world.store.observe(world.record.id).memory_revision != reviewed
     assert _without_durations(rendered(world.view.call('inspect', id=world.record.id, include=['provenance']))) == _without_durations(first)
     with closing(connections.open_db(world.serving.config().index_path)) as connection:
-        connection.execute("UPDATE chunks SET corpus_state='sealed', corpus_state_reason='superseded' WHERE id=?", (world.chunk_id,))
+        connection.execute("UPDATE chunks SET date='2026-01-02' WHERE id=?", (world.chunk_id,))
         connection.commit()
     reply = world.view.call('inspect', id=world.chunk_id)
-    assert rendered(reply).get('archived') is not True
+    assert rendered(reply).get('date') != '2026-01-02'
     assert 'Rebuild the cache nightly.' in reply.content[0].text
     world.view.close()
     from daecore.server.tools.inspect import inspect
 
-    assert rendered(inspect(id=world.chunk_id))['archived'] is True
+    assert rendered(inspect(id=world.chunk_id))['date'] == '2026-01-02'
 
 
 @pytest.mark.parametrize('prepared', ['before', 'during'])
@@ -722,8 +722,7 @@ def test_a_frozen_cursor_cannot_cross_a_source_revision(frozen_world):
         page = internal_packet(first.call('browse', **args))
         assert page['ok'] and page['cursor'], page
         with closing(connections.open_db(world.serving.config().index_path)) as connection:
-            connection.execute("UPDATE chunks SET corpus_state='sealed', corpus_state_reason='superseded' WHERE id=?",
-                               (world.chunk_id,))
+            connection.execute("UPDATE chunks SET date='2026-01-02' WHERE id=?", (world.chunk_id,))
             connection.commit()
         assert internal_packet(first.call('browse', **args, cursor=page['cursor']))['ok']
     cap = FrozenReadCapability('second-page', 'e' * 64, world.at, None, 20)
@@ -855,8 +854,7 @@ def test_frozen_recall_uses_the_captured_lifecycle_and_history(frozen_world, mon
     assert 'Keep the cache coherent nightly.' in json.dumps(first)
     assert 'dormant' not in json.dumps(first), first
     with closing(connections.open_db(world.serving.config().index_path)) as connection:
-        connection.execute("UPDATE chunks SET corpus_state='sealed', corpus_state_reason='superseded' WHERE id=?",
-                           (world.chunk_id,))
+        connection.execute("UPDATE chunks SET date='2026-01-02' WHERE id=?", (world.chunk_id,))
         connection.commit()
     after = rendered(world.view.call('recall', query='cache', workspaces='all'))
     assert _without_durations(first) == _without_durations(after)

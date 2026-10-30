@@ -121,12 +121,9 @@ class ChunkSelection:
         return result
 
     @classmethod
-    def corpus(cls, *, state: str | None = 'live') -> ChunkSelection:
-        result = cls('c.memory_id IS NULL AND c.invalid_at IS NULL',
-                     (), frozenset({CORPUS_SCOPES}))
-        if state is not None:
-            result &= cls('c.corpus_state=?', (state,))
-        return result
+    def corpus(cls) -> ChunkSelection:
+        return cls("c.memory_id IS NULL AND c.invalid_at IS NULL AND c.corpus_state='live'",
+                   (), frozenset({CORPUS_SCOPES}))
 
     @classmethod
     def workspaces(cls, workspace_ids) -> ChunkSelection:

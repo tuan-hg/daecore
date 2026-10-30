@@ -712,14 +712,12 @@ def test_probe_reports_a_typed_dense_integrity_fault(native_text_searcher, monke
     assert _functional_retrieval_probe(native_text_searcher.conn) == (2, 1)
 
 
-@pytest.mark.parametrize('field,value', [('corpus_state', 'sealed'), ('invalid_at', '2026-09-09')])
-def test_retrieval_assurance_probe_uses_the_same_population_for_selection_and_scoring(native_text_searcher, field, value):
+def test_retrieval_assurance_probe_uses_the_same_population_for_selection_and_scoring(native_text_searcher):
     from daecore.retrieval.assurance_provider import _functional_retrieval_probe
     from tests.retrieval.test_unique_text_ranking import _put
 
     first = _put(native_text_searcher, 'older.md', 'older assurance probe')
     _put(native_text_searcher, 'live.md', 'live assurance probe')
-    reason = ", corpus_state_reason='test sealed source'" if field == 'corpus_state' else ''
-    native_text_searcher.conn.execute(f'UPDATE chunks SET {field}=?{reason} WHERE rowid=?', (value, first))
+    native_text_searcher.conn.execute('UPDATE chunks SET invalid_at=? WHERE rowid=?', ('2026-09-09', first))
     native_text_searcher.conn.commit()
     assert _functional_retrieval_probe(native_text_searcher.conn) == (2, 0)

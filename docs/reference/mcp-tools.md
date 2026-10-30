@@ -153,7 +153,7 @@ one author's work use `created_by`; for stale citations, `links`
 
 Arguments: `filters` (default none): a closed object of the keys below.
 Without filters it lists current memory and the selected workspaces'
-passages, archived documents excluded.
+passages.
 `workspaces` (default `current`): `current`, `all` or enabled workspace
 names, for documents; memory comes from every workspace. `order` (default
 `newest_first`, or `oldest_first`): by `recorded_at`, undated passages
@@ -170,7 +170,7 @@ words a record's own text holds, with `match` `all` (default), `any` or
 `label` with `strict`, and `scored`;
 `lifecycle` (`active` or `dormant`) and `tier` (`short` or `long`);
 `origin_workspace`; `links` by `type`, `direction`, `status`, `moved` or
-`absent`; `archived`; `id_prefix`.
+`absent`; `id_prefix`.
 
 Reading the reply: items carry a short `id`, `memory_revision` for edits,
 a content preview, labels, and `recorded_at` with its `time_basis`: memory
@@ -210,11 +210,8 @@ read (`retrieval_busy`) is `retryable`: retry shortly. An empty listing's
     },
     "filters": {
       "additionalProperties": false,
-      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event, or for `annotated` one current note by its last writer and write time. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `label`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `label`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link. `archived` (source passages only): true adds passages of archived documents (an `archive` or `archived` folder, configuration, or an opening status such as Superseded), each marked `archived: true`.",
+      "description": "Omitted keys add no restriction. `id_prefix`: nonempty subset. `state`: default `current`. `created_by` and `contributed_by`: `client` and/or `model`, where null matches unknown attribution; `contributed_by` also takes `action` and `from` / `to` dates, all matching one retained event, or for `annotated` one current note by its last writer and write time. `source_provider`: exact imported memory provider, such as `codex`. `recorded_from` / `recorded_to`: inclusive YYYY-MM-DD local days; owned memory when saved, imports when their text was written, passages by document date (undated ones fall outside). `label`, with `strict` (default true: the current classifier's contract cut, which only records it scored can pass; false: the broader stored labels). `scored`: whether the current classifier scored the record; with a `label`, false needs `strict: false`. `lifecycle` (`dormant`: outside the active working set, not wrong or erased) and `tier`: owned memory only. `origin_workspace`: a workspace name, meaning memory attribution and corpus membership. `contains`: words a record's own text holds, up to 2,000 characters and 32 distinct words, ignoring case, accents and punctuation; a word with `_`, `.`, `/` or `-` matches only that whole identifier; blank adds no word filter. `match`, with `contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` lists memory without such a link.",
       "properties": {
-        "archived": {
-          "type": "boolean"
-        },
         "contains": {
           "type": "string"
         },
@@ -670,8 +667,7 @@ path, optionally `path#heading`. `direction` (default `both`): `outgoing`,
 `incoming` or `both`. `depth` (default 1): hops from the root, 1 to 3.
 `mentions` (default false): also follow file paths written in inline code
 and section references. `history` (default false): also reach retired
-memories and archived documents, and follow replacement links
-(`replaced_by`). `structure` (default false): also follow child headings,
+memories and follow replacement links (`replaced_by`). `structure` (default false): also follow child headings,
 the enclosing heading or file, and adjacent headings. `workspaces`
 (default `current`): whose documents count: `current`, `all` or a list of
 enabled workspace names. `cursor` (default none): the previous page's
@@ -692,7 +688,7 @@ items; `status` is `partial` with a `cursor`, `complete`, or
 links changed during the walk. A link is what an agent or a document
 wrote, never proof.
 
-Refusals: a retired or archived root: repeat with history=true. An
+Refusals: a retired root: repeat with history=true. An
 ambiguous root (`ambiguous_root`): name the file through one workspace or
 give a longer id. A root too large (`root_too_large`): start from a
 narrower heading, or explore without structure. An unknown root: start
@@ -730,7 +726,7 @@ shortly.
     },
     "history": {
       "default": false,
-      "description": "Also reach noncurrent memories and archived documents, and follow replacement links (`replaced_by`). Each replacement link states how it was formed.",
+      "description": "Also reach noncurrent memories and follow replacement links (`replaced_by`). Each replacement link states how it was formed.",
       "type": "boolean"
     },
     "mentions": {
@@ -820,9 +816,7 @@ exact for the read snapshot: an aggregate that could not finish reports
 `complete: false` with its `reason`, never an estimate. Unknown counts and
 null buckets stay distinct from zero; `inapplicable` means that kind of
 record cannot carry the value. Overlapping labels or contributions need not
-sum to the totals. Passages of archived documents count only with
-`archived`; `health` counts them per workspace. `more` names the reports
-not requested.
+sum to the totals. `more` names the reports not requested.
 
 Refusals: an unknown dimension or report fails argument validation
 (`invalid_arguments`), which names the accepted values. A repeated
@@ -845,9 +839,6 @@ lifecycle credit.
       "additionalProperties": false,
       "description": "The closed filter object `browse` takes; as there, `state` defaults to `current`, so retired revisions count only under `retired` or `all`. Its `strict` decides which records a `label` filter selects; the report counts both cuts either way.",
       "properties": {
-        "archived": {
-          "type": "boolean"
-        },
         "contains": {
           "type": "string"
         },
@@ -1130,16 +1121,14 @@ Reading the reply: `outcome` is `healthy`, `degraded`, or `unavailable`
 when neither memory nor the document index can serve, with `notices`
 naming each problem. `readiness` says whether memory and the index can
 serve; `content` counts current memories and the passages recall can
-return, archived ones apart; `memory_search` shows search updates still
+return; `memory_search` shows search updates still
 pending or failed; `models` names each model and its configured routes,
 not a fresh inference test. `citations` counts current memory
 citations needing rechecking (`gone`, `changed` or probably `moved`;
 `pending` is not yet judged), and `recheck` lists the first five memories
 holding them, worst first, each with the repair its worst citation needs:
 the citation, the repair tool and its revision tokens, as recall's
-`support` shows them. `archive` lists, for each enabled workspace that has
-any, the archived documents and passages recall leaves out; an empty list
-means none. A block that could not be read is left out rather than
+`support` shows them. A block that could not be read is left out rather than
 guessed, and a count that could not be read is null.
 
 Health reports the problems it finds in `notices` rather than refusing
@@ -1200,8 +1189,7 @@ none for a `doc_` or with links=true. `cursor` (default none): the
 previous reply's cursor (`links.cursor` with links=true), with `id` and
 `include` unchanged. `links` (default false): list connections instead of
 evidence, up to 32 per page with each citation's status. `history`
-(default false): with links only, include retired memories and archived
-sources. `workspaces` (default `current`): with links only: `current`,
+(default false): with links only, include retired memories. `workspaces` (default `current`): with links only: `current`,
 `all` or workspace names.
 
 Reading the reply: a retained memory returns its whole body even when
@@ -1215,7 +1203,7 @@ also need `note_id` and `note_revision`, and citations
 the lookup was unavailable. `more` lists sections not requested. A `corp_`
 shows its indexed text and source dates. A `doc_` pages the indexed file
 or heading within 24,000 bytes: join `content` in `offset_chars` order;
-`original_chars` is the full length. Archived sources say `archived: true`.
+`original_chars` is the full length.
 With links=true, `links` holds `root`, `items` (type, direction, body or
 note owner, `edge_id`, `status`, unavailable `reason`, `repair`) and
 `cursor`.
@@ -1226,8 +1214,7 @@ and its workspaces against the reply that returned it; if that reply is
 old, recall again. Nothing current has it (`stale_id`):
 the memory may have been erased or its source changed, so recall again for
 a current id. An ambiguous prefix (`ambiguous_id`): give more characters.
-A retired or archived link-view root (`retired`, `archived`): call again
-with history=true. A repeated section or one from the other lane
+A retired link-view root (`retired`): call again with history=true. A repeated section or one from the other lane
 (`invalid_request`): fix `include`. A cursor whose state changed (`cursor_stale`, `invalid_cursor`):
 start again without it. A records file (`document_text_unavailable`):
 inspect its passages instead. Similar content is never substituted.
@@ -1250,7 +1237,7 @@ lifecycle credit.
     },
     "history": {
       "default": false,
-      "description": "With links only: include retired memories and archived sources. Keep unchanged when continuing.",
+      "description": "With links only: include retired memories. Keep unchanged when continuing.",
       "type": "boolean"
     },
     "id": {

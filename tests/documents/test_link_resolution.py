@@ -68,7 +68,7 @@ def index(tmp_path_factory):
         document_writers.write_document(conn, document_writers.IndexedDocument(
             workspace_id=workspace,
             source_path=path,
-            corpus_state='sealed' if path.startswith('archive/') else 'live',
+            corpus_state='live',
             input_sha256=hashlib.sha256(raw).hexdigest(),
             outline=(
                 outline_document(text, markdown=suffix == 'md') if text is not None else None
@@ -122,19 +122,16 @@ def test_case_fallback_refuses_visible_collisions_and_exact_paths_win(tmp_path):
     conn = connections.open_db(tmp_path / 'case.db', encryption_key=b'x' * 32)
     chunk_projection.init_schema(conn)
     try:
-        for path, state in [('GUIDE.md', 'live'), ('Guide.md', 'sealed')]:
+        for path in ('GUIDE.md', 'Guide.md'):
             raw = b'# Guide\n\nEvidence.\n'
             document_writers.write_document(conn, document_writers.IndexedDocument(
-                workspace_id='ws-a', source_path=path, corpus_state=state,
+                workspace_id='ws-a', source_path=path, corpus_state='live',
                 input_sha256=hashlib.sha256(raw).hexdigest(),
                 outline=outline_document(raw.decode(), markdown=True),
             ))
         conn.commit()
-        visible = _resolve(conn, '[guide](guide.md)', README)
-        assert visible.resolved and visible.document.path == 'GUIDE.md' and visible.path_case_fallback
-        history = _view(conn, history=True)
-        assert _where(_resolve(conn, '[guide](guide.md)', README, view=history)) == (True, 'ambiguous')
-        exact = _resolve(conn, '[guide](Guide.md)', README, view=history)
+        assert _where(_resolve(conn, '[guide](guide.md)', README)) == (True, 'ambiguous')
+        exact = _resolve(conn, '[guide](Guide.md)', README)
         assert exact.resolved and exact.document.path == 'Guide.md' and not exact.path_case_fallback
     finally:
         conn.close()
@@ -370,11 +367,8 @@ def test_memory_text_paths_resolve_only_when_unique_among_visible_workspaces(ind
     assert _where(_resolve(index, written, MEMORY, view=_view(index, selected))) == expected
 
 
-def test_archived_documents_are_walkable_only_when_history_is_asked_for(index):
-    assert _where(_resolve(index, '[o](archive/old.md)', README)) == (True, 'not available here')
-    resolution = _resolve(index, '[o](archive/old.md)', README, view=_view(index, history=True))
-    assert _where(resolution) == ('ws-a', 'archive/old.md', None, 'exact')
-    assert resolution.document.archived is True
+def test_a_document_in_an_archive_folder_resolves_like_any_other(index):
+    assert _where(_resolve(index, '[o](archive/old.md)', README)) == ('ws-a', 'archive/old.md', None, 'exact')
 
 
 def test_stored_links_resolve_like_freshly_extracted_ones(index):
@@ -481,21 +475,21 @@ def test_name_limits_follow_visibility_and_preserve_unicode_casefolding(tmp_path
     conn = connections.open_db(tmp_path / 'names.db', encryption_key=b'x' * 32)
     chunk_projection.init_schema(conn)
     try:
-        for filename, state in [('a.md', 'sealed'), ('b.md', 'live'), ('c.md', 'live'), ('İdea.md', 'live')]:
+        for filename in ('a.md', 'b.md', 'c.md', 'İdea.md'):
             text = '---\nname: Résumé\n---\n# Named\n' if filename != 'İdea.md' else '# Unicode\n'
             document_writers.write_document(conn, document_writers.IndexedDocument(
-                workspace_id='ws-a', source_path='docs/' + filename, corpus_state=state,
+                workspace_id='ws-a', source_path='docs/' + filename, corpus_state='live',
                 input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
             ))
         conn.commit()
-        # The archive and the outer workspace's shadow row sort first. Neither
-        # may consume one of the two candidates used to establish ambiguity.
-        roots = {**ROOTS, 'nested': 'C:/work/a/docs/b.md'}
+        # Two nested workspaces' shadow rows sort first. Neither may consume
+        # one of the two candidates used to establish ambiguity.
+        roots = {**ROOTS, 'nested': 'C:/work/a/docs/b.md', 'nested-a': 'C:/work/a/docs/a.md'}
         view = _view(conn, ('ws-a',), roots=roots)
         found = _resolve(conn, '[[RÉSUMÉ]]', GUIDE, view=view)
         assert found.resolved and found.document.path == 'docs/c.md'
-        hidden_history = _resolve(conn, '[[RÉSUMÉ]]', GUIDE, view=_view(conn, ('ws-a',), roots=roots, history=True))
-        assert hidden_history.reason == 'ambiguous'
+        unshadowed = _resolve(conn, '[[RÉSUMÉ]]', GUIDE, view=_view(conn, ('ws-a',)))
+        assert unshadowed.reason == 'ambiguous'
         for written in ('[[i̇dea]]', '[[i̇dea.md]]'):
             found = _resolve(conn, written, GUIDE, view=view)
             assert found.resolved and found.document.path == 'docs/İdea.md'

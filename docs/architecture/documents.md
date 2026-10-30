@@ -65,8 +65,8 @@ what is read.
 
 Every pattern list in `daecore.toml` is matched as `.gitignore` lines by one
 [matcher](https://github.com/tuan-hg/daecore/blob/main/src/daecore/ignore_policy.py):
-ignore patterns from the workspace root, a source's `files` from its folder and
-archive patterns from the workspace root. The
+ignore patterns from the workspace root and a source's `files` from its folder.
+The
 [path expansion code](https://github.com/tuan-hg/daecore/blob/main/src/daecore/parsers/__init__.py)
 owns a source's walk, entering only the folders a `files` line can reach, with
 containment and traversal errors. Keep overlapping source definitions
@@ -236,7 +236,7 @@ This is indexed text, never an arbitrary path read or an extraction of the live
 file. Records files such as CSV, JSON and logs have no whole-document text here;
 they return `document_text_unavailable`, and their `corp_` passages remain the
 text-inspection route. Exact reads still check workspace availability and import
-consent. An archived snapshot is readable by known id and says `archived: true`.
+consent.
 
 ## Written links are evidence, not filesystem instructions
 
@@ -369,13 +369,8 @@ that still owes catch-up. `daecore sources`, status and Doctor expose the releva
 state. Compare that evidence with the selected workspace and live source before
 concluding that a missing result is a ranking failure.
 
-Archive configuration and conservative opening metadata can mark content as
-historical. A status word in an example or later paragraph is insufficient.
-Ambiguous or conflicting opening declarations do not mark a document historical
-by themselves; path and configuration rules still apply. Browse and statistics
-include archived passages only with `filters.archived: true`; a link walk needs
-`history: true`, including when its root is archived. Walk items for extracted
-documents carry `source_document` details and the recorded corpus state. For
+Every indexed document is current: to leave a document out of search, ignore
+it. Walk items for extracted documents carry `source_document` details and the recorded corpus state. For
 useful source structure, see [writing retrievable documents](../usage.md#writing-retrievable-documents);
 for how the resulting files and pointers are protected, continue with
 [storage and recovery](storage.md).

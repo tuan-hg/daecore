@@ -248,7 +248,7 @@ def test_scoped_queries_scan_only_their_partitions(native_text_searcher, monkeyp
     searcher = native_text_searcher
     _put(searcher, 'a.md', 'workspace a text', workspace='a')
     _put(searcher, 'b.md', 'workspace b text', workspace='b', vector=(0.9, 0.1, 0.))
-    _put(searcher, 'sealed.md', 'sealed text', workspace='a', state='sealed', vector=(0.99, 0.01, 0.))
+    _put(searcher, 'retired.md', 'retired text', workspace='a', retired=True, vector=(0.99, 0.01, 0.))
     loads = []
     original = dense._load_code_block
 
@@ -264,7 +264,7 @@ def test_scoped_queries_scan_only_their_partitions(native_text_searcher, monkeyp
     assert [searcher.conn.payloads.read([bytes.fromhex(searcher.conn.execute('SELECT text_sha256 FROM search_atoms WHERE atom_id=?', (atom,)).fetchone()[0])])[0].decode()
             for atom, _ in rows] == ['workspace a text']
     assert searcher.conn.execute("SELECT count(*) FROM search_scope_codes WHERE scope='corpus:a'").fetchone()[0] == 1
-    searcher.conn.execute("UPDATE chunks SET corpus_state='live', corpus_state_reason=NULL WHERE source_path='sealed.md'")
+    searcher.conn.execute("UPDATE chunks SET invalid_at=NULL WHERE source_path='retired.md'")
     searcher.conn.commit()
     with searcher.read_snapshot():
         rows = searcher._dense_retrieve([1., 0., 0.], 10, selection=only_a)
@@ -295,10 +295,10 @@ def test_empty_partition_retires_its_directory_and_cannot_reuse_cached_codes(nat
     _put(searcher, 'first.md', 'first scoped code')
     assert searcher._dense_retrieve([1., 0., 0.], 1)
     before = dense._directory(searcher.conn)[1]['corpus:a'][0]
-    searcher.conn.execute("UPDATE chunks SET corpus_state='sealed',corpus_state_reason='superseded'")
+    searcher.conn.execute("UPDATE chunks SET invalid_at='2026-09-09'")
     searcher.conn.commit()
     assert dense._directory(searcher.conn)[1] == {}
-    searcher.conn.execute("UPDATE chunks SET corpus_state='live',corpus_state_reason=NULL")
+    searcher.conn.execute('UPDATE chunks SET invalid_at=NULL')
     searcher.conn.commit()
     after = dense._directory(searcher.conn)[1]['corpus:a'][0]
     assert after > before

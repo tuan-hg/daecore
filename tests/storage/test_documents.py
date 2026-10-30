@@ -169,8 +169,6 @@ def test_an_unchanged_document_is_left_alone_and_a_changed_one_replaced(conn) ->
     assert [entry.title for entry in stored.entries[1:]] == ['Other']
     assert stored.anchors == ()
     assert stored.text == edited
-    assert _write(conn, _document(edited, state='sealed')) is True
-    assert documents.read_document(conn, 'ws-a', 'docs/guide.md').corpus_state == 'sealed'
 
 
 def test_a_record_file_is_a_document_without_text_or_outline(conn) -> None:

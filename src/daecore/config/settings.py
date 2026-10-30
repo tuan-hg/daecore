@@ -1,7 +1,7 @@
 """Installation-wide settings: validation, defaults and page metadata.
 
-Workspace sources, ignore patterns, archive folders and discovery keep their
-own parsers and sections of the settings page.
+Workspace sources, ignore patterns and discovery keep their own parsers and
+sections of the settings page.
 """
 from __future__ import annotations
 

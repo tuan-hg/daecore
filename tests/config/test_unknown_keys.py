@@ -37,7 +37,6 @@ _TABLES = {
     'workspace."ws-a"': 'schema_version = 2\n[workspace."ws-a"]\n{line}\n',
     'workspace."ws-a".ignore': 'schema_version = 2\n[workspace."ws-a".ignore]\n{line}\n',
     'workspace."ws-a".discovery': 'schema_version = 2\n[workspace."ws-a".discovery]\n{line}\n',
-    'workspace."ws-a".archive': 'schema_version = 2\n[workspace."ws-a".archive]\n{line}\n',
     'workspace."ws-a".sources[0]': (
         'schema_version = 2\n[[workspace."ws-a".sources]]\nname = "docs"\npath = "docs"\n{line}\n'
     ),
@@ -60,11 +59,10 @@ CURRENT = {
     'setup': ('daemon', 'codex'),
     'setup.daemon': ('port',),
     'setup.codex': ('approval_mode',),
-    'workspace."ws-a"': ('sources', 'ignore', 'discovery', 'archive'),
+    'workspace."ws-a"': ('sources', 'ignore', 'discovery'),
     'workspace."ws-a".ignore': ('patterns',),
     'workspace."ws-a".discovery': ('cascade',),
-    'workspace."ws-a".archive': ('patterns',),
-    'workspace."ws-a".sources[0]': ('name', 'path', 'files', 'parser_options', 'sealed'),
+    'workspace."ws-a".sources[0]': ('name', 'path', 'files', 'parser_options'),
     'workspace."ws-a".sources[0].parser_options': (
         'chunking', 'csv_rows_per_chunk', 'date_field', 'date_from_filename',
         'doc_title_from_first_h1', 'labels', 'lead_field', 'title_field', 'title_from_filename',
@@ -79,8 +77,9 @@ RETIRED = {
          'index', 'live_reindex', 'memory', 'maintenance', 'mcp'),
     'daemon': ('idle_timeout_sec',),
     'setup.daemon': ('bind_host',),
+    'workspace."ws-a"': ('archive',),
     'workspace."ws-a".sources[0]': ('purpose', 'examples', 'embedding_eligible', 'parser',
-                                    'reconstitute', 'origin', 'origin_subtype'),
+                                    'reconstitute', 'origin', 'origin_subtype', 'sealed'),
 }
 
 
@@ -128,13 +127,10 @@ approval_mode = "approve"
 patterns = []
 [workspace."ws-a".discovery]
 cascade = true
-[workspace."ws-a".archive]
-patterns = []
 [[workspace."ws-a".sources]]
 name = "docs"
 path = "docs"
 files = ["*.md"]
-sealed = false
 [workspace."ws-a".sources.parser_options]
 chunking = "paragraph"
 csv_rows_per_chunk = 10

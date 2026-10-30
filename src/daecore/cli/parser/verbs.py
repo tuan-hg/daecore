@@ -484,7 +484,7 @@ def _wire_memory_root_verbs(sub):
     )
     forget_p.add_argument(
         '--filter', metavar='JSON|@FILE',
-        help=('Select memory with a fetch_stats JSON filter (no links, source_provider or archived); '
+        help=('Select memory with a fetch_stats JSON filter (no links or source_provider); '
               'current revisions only by default'),
     )
     forget_p.add_argument('--dry-run', action='store_true', help='Preview the exact impact without scheduling erasure')

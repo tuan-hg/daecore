@@ -552,17 +552,14 @@ def render_status(snapshot, *, verbose=False, stream=None):
     rows = []
     for workspace in snapshot.workspaces:
         count = by_workspace.get(workspace['workspace_id'], {})
-        # Searchable chunks only: recall leaves archived passages out.
-        detail = (f"{term.count(count.get('live_files') or 0, 'file')} {dot} "
-                  f"{term.count(count.get('live_chunks') or 0, 'chunk')}"
+        detail = (f"{term.count(count.get('files') or 0, 'file')} {dot} "
+                  f"{term.count(count.get('chunks') or 0, 'chunk')}"
                   if corpus is not None else 'file totals unavailable')
         if workspace['disabled']:
             detail += f' {dot} disabled'
         elif workspace['availability'] != 'available':
             detail += f" {dot} {workspace['availability'].replace('_', ' ')}"
         if verbose:
-            if count.get('sealed_chunks'):
-                detail += f" {dot} {count['sealed_chunks']:,} archived"
             detail += f" {dot} {Path(workspace['root'])}"
         rows.append((workspace['name'], detail))
     if rows:

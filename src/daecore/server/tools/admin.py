@@ -54,51 +54,6 @@ def _citation_backlog(resolved_index_path) -> dict | None:
     return report
 
 
-def _archive_counts(resolved_index_path) -> list[dict] | None:
-    """Archived source per workspace: the files and passages current recall
-    leaves out and history reads keep. Only registered, enabled workspaces
-    holding any appear, as history reads see them; None when the index cannot
-    be read."""
-    from daecore.storage.index import connections
-    from daecore.storage.index.document_state import IndexLinkView
-    from daecore.workspace.registry import load_registry_cached
-    from daecore.workspace.scope import display_label
-
-    try:
-        registry = load_registry_cached()
-        names = {entry.workspace_id: display_label(entry, registry)
-                 for entry in registry.workspaces if not entry.disabled}
-        roots = {entry.workspace_id: entry.root_path for entry in registry.workspaces if entry.root_path}
-        conn = connections.open_db_readonly(resolved_index_path, allow_wal=True, require_current_schema=True, metadata_only=True)
-        try:
-            conn.execute('BEGIN')
-            visible, parameters = IndexLinkView(conn, names, roots=roots, history=True).document_selection()
-            documents = dict(conn.execute(
-                "SELECT workspace_id, count(*) FROM documents WHERE corpus_state = 'sealed' "
-                f'AND id IN ({visible}) GROUP BY workspace_id', parameters,
-            ).fetchall())
-            passages = dict(conn.execute(
-                'SELECT c.workspace_id, count(*) FROM search_occurrences o JOIN chunks c ON c.id = o.id JOIN documents d '
-                'ON d.workspace_id = c.workspace_id AND d.source_path = c.source_path '
-                "WHERE c.memory_id IS NULL AND c.invalid_at IS NULL AND c.corpus_state = 'sealed' "
-                f"AND d.corpus_state = 'sealed' AND d.id IN ({visible}) GROUP BY c.workspace_id", parameters,
-            ).fetchall())
-        finally:
-            try:
-                conn.rollback()
-            finally:
-                conn.close()
-    except Exception:  # noqa: BLE001 - one passive count never hides the rest of health
-        if not read_posture.active():
-            logger.warning('archived source could not be counted', exc_info=True)
-        return None
-    return [
-        {'workspace': names[workspace],
-         'documents': int(documents.get(workspace, 0)), 'passages': int(passages.get(workspace, 0))}
-        for workspace in sorted((set(documents) | set(passages)) & set(names), key=str)
-    ]
-
-
 def _returnable_passages(resolved_index_path) -> int | None:
     """The source passages recall can return, counted with its own selection
     over the enabled, available workspaces; None when they cannot be read.
@@ -169,16 +124,14 @@ def health(
     when neither memory nor the document index can serve, with `notices`
     naming each problem. `readiness` says whether memory and the index can
     serve; `content` counts current memories and the passages recall can
-    return, archived ones apart; `memory_search` shows search updates still
+    return; `memory_search` shows search updates still
     pending or failed; `models` names each model and its configured routes,
     not a fresh inference test. `citations` counts current memory
     citations needing rechecking (`gone`, `changed` or probably `moved`;
     `pending` is not yet judged), and `recheck` lists the first five memories
     holding them, worst first, each with the repair its worst citation needs:
     the citation, the repair tool and its revision tokens, as recall's
-    `support` shows them. `archive` lists, for each enabled workspace that has
-    any, the archived documents and passages recall leaves out; an empty list
-    means none. A block that could not be read is left out rather than
+    `support` shows them. A block that could not be read is left out rather than
     guessed, and a count that could not be read is null.
 
     Health reports the problems it finds in `notices` rather than refusing
@@ -310,9 +263,6 @@ def health(
         if citations is not None:
             packet['citations'] = citations
         packet['content']['corpus_chunks'] = _returnable_passages(profile.resolved_index_path)
-        archive = _archive_counts(profile.resolved_index_path)
-        if archive is not None:
-            packet['archive'] = archive
     if profile is not None and profile.exists:
         from daecore.retrieval.capacity import assess_capacity
 

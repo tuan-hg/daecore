@@ -150,9 +150,7 @@ def browse(
         '`contains`: `all` (default: every word, any order), `any` (one or more) or `phrase` (the words in '
         'order). `links` (memory only): `type` (default any) and `direction` (default out); for citations a '
         'memory makes (cites, out) `status` as the index last judged it, or `moved: true`; `absent: true` '
-        'lists memory without such a link. `archived` (source passages only): true adds passages of archived '
-        'documents (an `archive` or `archived` folder, configuration, or an opening status such as '
-        'Superseded), each marked `archived: true`.'
+        'lists memory without such a link.'
     ))] = None,
     workspaces: Workspaces = 'current',
     order: Annotated[Order, Field(description=(
@@ -194,7 +192,7 @@ def browse(
 
     Arguments: `filters` (default none): a closed object of the keys below.
     Without filters it lists current memory and the selected workspaces'
-    passages, archived documents excluded.
+    passages.
     `workspaces` (default `current`): `current`, `all` or enabled workspace
     names, for documents; memory comes from every workspace. `order` (default
     `newest_first`, or `oldest_first`): by `recorded_at`, undated passages
@@ -211,7 +209,7 @@ def browse(
     `label` with `strict`, and `scored`;
     `lifecycle` (`active` or `dormant`) and `tier` (`short` or `long`);
     `origin_workspace`; `links` by `type`, `direction`, `status`, `moved` or
-    `absent`; `archived`; `id_prefix`.
+    `absent`; `id_prefix`.
 
     Reading the reply: items carry a short `id`, `memory_revision` for edits,
     a content preview, labels, and `recorded_at` with its `time_basis`: memory
@@ -348,9 +346,7 @@ def fetch_stats(
     `complete: false` with its `reason`, never an estimate. Unknown counts and
     null buckets stay distinct from zero; `inapplicable` means that kind of
     record cannot carry the value. Overlapping labels or contributions need not
-    sum to the totals. Passages of archived documents count only with
-    `archived`; `health` counts them per workspace. `more` names the reports
-    not requested.
+    sum to the totals. `more` names the reports not requested.
 
     Refusals: an unknown dimension or report fails argument validation
     (`invalid_arguments`), which names the accepted values. A repeated

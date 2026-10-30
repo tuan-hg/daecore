@@ -1,8 +1,8 @@
 """Where a written link lands, among the documents its reader may see.
 
 Resolution runs when a link is read. It consults only a ``LinkView``: indexed
-documents in the reader's selected workspaces (archived ones only when history
-is asked for), their outlines, and the registered workspaces' roots. It never
+documents in the reader's selected workspaces, their outlines, and the
+registered workspaces' roots. It never
 touches a disk, so text cannot probe whether an
 arbitrary path exists, and every ambiguity is judged among visible candidates
 only. These rules are part of the resolver contract
@@ -80,7 +80,6 @@ class VisibleDocument:
     workspace_id: str
     path: str
     format: str
-    archived: bool = False
     declared_name: str | None = None
 
     @property

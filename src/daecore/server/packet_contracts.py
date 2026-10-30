@@ -43,7 +43,7 @@ REQUEST_CODES = frozenset({
     # A walk that must restart without its cursor.
     'path_changed', 'scope_changed', 'generation_retired',
     # A walk's starting item that cannot be walked as asked.
-    'retired', 'archived', 'ambiguous_root', 'root_too_large', 'not_available',
+    'retired', 'ambiguous_root', 'root_too_large', 'not_available',
 })
 
 
@@ -156,7 +156,6 @@ class BrowseItem(MemoryReadFacts, total=False):
     source_path: str | None
     section_path: str | None
     source_provider: str | None
-    archived: bool
     created_by: dict[str, Any]
     classification: str | None
     citations: int
@@ -227,7 +226,6 @@ ExploreLink = TypedDict('ExploreLink', {
     'owner': NotRequired[str],
     'status': NotRequired[str],
     'moved_to': NotRequired[str],
-    'archived': NotRequired[bool],
     'form': NotRequired[str],
     'written': NotRequired[str],
     'match': NotRequired[str],
@@ -252,7 +250,6 @@ class ExploreItem(MemoryReadFacts):
     heading: NotRequired[list[str]]
     outline: NotRequired[ExploreOutline]
     retired: NotRequired[bool]
-    archived: NotRequired[bool]
     passage: NotRequired[str]
     source_document: NotRequired[dict[str, Any]]
 
@@ -393,13 +390,6 @@ class FaultWindowSnapshot(TypedDict):
     complete: bool
 
 
-class ArchiveCounts(TypedDict):
-    # One workspace's archived (sealed) source: what current recall leaves out.
-    workspace: str
-    documents: int
-    passages: int
-
-
 class HealthCitations(CitationBacklog):
     # Each a memory holding a citation to recheck, as the repair of its worst one,
     # in the shape recall's `support` gives it.
@@ -422,7 +412,6 @@ class HealthPacket(ToolPacket):
     index: NotRequired[IndexHealth]
     capacity: NotRequired[Capacity]
     citations: NotRequired[HealthCitations]
-    archive: NotRequired[list[ArchiveCounts]]
     notices: NotRequired[list[Notice]]
 
 

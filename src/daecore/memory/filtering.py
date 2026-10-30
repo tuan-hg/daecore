@@ -56,7 +56,7 @@ CONTRIBUTION_ACTIONS = ('created', 'reaffirmed', 'readopted', 'reinforced', NOTE
 _FILTER_KEYS = frozenset({
     'id_prefix', 'state', 'created_by', 'contributed_by', 'source_provider',
     'recorded_from', 'recorded_to', 'label', 'strict', 'scored', 'lifecycle', 'tier', 'origin_workspace',
-    'contains', 'match', 'links', 'archived',
+    'contains', 'match', 'links',
 })
 # Selectors answered by the optional classifier; they never decide erasure membership.
 CLASSIFIER_FILTER_KEYS = frozenset({'label', 'strict', 'scored'})
@@ -126,10 +126,6 @@ class Filters:
     # The compiled links filter (see compile_links): memory whose
     # citations, written links or corrections match, or with ``absent`` none.
     links: dict[str, Any] | None = None
-    # Passages of archived (sealed) documents join the source lane, and the
-    # statistics' written links resolve against archived documents too.
-    # Ordinary reads leave them out.
-    archived: bool = False
     public: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -329,23 +325,12 @@ def compile_filters(raw: Any, *, resolve_workspace, calendar: Calendar | None = 
         except ValueError as exc:
             raise FilterError('invalid_filter', f'links: {exc}') from exc
         public['links'] = dict(values['links'])
-    if 'archived' in raw:
-        if not isinstance(raw['archived'], bool):
-            raise FilterError('invalid_filter', 'archived must be true or false')
-        values['archived'] = raw['archived']
-        public['archived'] = raw['archived']
     compiled = Filters(public=public, **values)
     if not compiled.wants_memory and not compiled.wants_corpus:
         raise FilterError(
             'invalid_filter',
             f'id_prefix corp_ alone cannot combine with {compiled.memory_only_filter}, which only '
             'memory carries; drop that filter or include mem_ and imp_',
-        )
-    if compiled.archived and not compiled.wants_corpus:
-        raise FilterError(
-            'invalid_filter',
-            f'archived applies only to source passages, which {compiled.memory_only_filter or "id_prefix"} '
-            'leaves out',
         )
     return compiled
 

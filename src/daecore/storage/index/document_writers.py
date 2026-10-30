@@ -62,7 +62,6 @@ class _Placement:
 
     scope: str
     origin: str
-    state: str
     folder: str
 
 
@@ -70,15 +69,15 @@ def _file_words(conn, doc_id: str) -> tuple[_Placement, bytes | None] | None:
     """A stored document's placement and the words a cited file is found again
     by: its whole text's fingerprint, or a records file's bytes. None when absent."""
     row = conn.execute(
-        "SELECT d.workspace_id, d.origin, d.corpus_state, d.source_path, CASE WHEN d.format = 'records' "
+        "SELECT d.workspace_id, d.origin, d.source_path, CASE WHEN d.format = 'records' "
         'THEN d.input_sha256_bytes ELSE o.subtree_fingerprint END FROM documents d LEFT JOIN document_outline o '
         'ON o.document_id = d.id AND o.ordinal = 0 WHERE d.id = ?',
         (doc_id,),
     ).fetchone()
     if row is None:
         return None
-    placement = _Placement(str(row[0]), str(row[1]), str(row[2]), str(row[3]).rpartition('/')[0])
-    return placement, bytes(row[4]) if row[4] is not None else None
+    placement = _Placement(str(row[0]), str(row[1]), str(row[2]).rpartition('/')[0])
+    return placement, bytes(row[3]) if row[3] is not None else None
 
 
 def _document_changed(conn, doc_id: str, scope: str, words, placements) -> None:
@@ -88,8 +87,7 @@ def _document_changed(conn, doc_id: str, scope: str, words, placements) -> None:
 
     refresh_citation_statuses(conn, doc_id, scope, words)
     for placement in set(placements):
-        links_changed(conn, document_links_key(
-            placement.scope, placement.origin, placement.state, placement.folder))
+        links_changed(conn, document_links_key(placement.scope, placement.origin, placement.folder))
 
 
 def delete_document_by_id(conn, doc_id: str) -> bool:
@@ -203,8 +201,7 @@ def write_document(conn, document: IndexedDocument) -> bool:
     else:
         _write_outline(conn, doc_id, document)
         words = document.outline.entries[0].subtree_fingerprint
-    placement = _Placement(document.workspace_id, document.origin, document.corpus_state,
-                           source_path.rpartition('/')[0])
+    placement = _Placement(document.workspace_id, document.origin, source_path.rpartition('/')[0])
     _document_changed(
         conn, doc_id, document.workspace_id, (words, previous[1] if previous is not None else None),
         (placement, *((previous[0],) if previous is not None else ())),

@@ -45,8 +45,8 @@ def _cached_status_sql(links: Mapping[str, Any], scopes: Collection[str], roots:
     policies = json.dumps(citation_visibility_keys(scopes, roots))
     params: list[Any] = [policies]
     if links.get('status') == 'unresolved':
-        return f's.history = 0 AND NOT {visible}', params
-    clauses = ['s.history = 0', visible, 's.visibility = (SELECT value FROM json_each(?) WHERE key=s.scope)']
+        return f'NOT {visible}', params
+    clauses = [visible, 's.visibility = (SELECT value FROM json_each(?) WHERE key=s.scope)']
     params.append(policies)
     if 'status' in links:
         clauses.append('status = ?')
@@ -245,21 +245,19 @@ def citation_counts(
 def written_link_counts(
     index_conn, *, memory_ids: Sequence[str], files: Sequence[tuple[str, str]], selected: Sequence[str],
     imports: Sequence[str], roots: Mapping[str, str], deadline: float, clock=time.monotonic,
-    history: bool = False,
     consent: Mapping | None = None,
 ) -> dict[str, int]:
     """The written links of visible ``memory_ids`` and of ``files`` (workspace,
     path) by what each resolves to for this reader: ``resolved``, or the
-    reason it does not. With ``history`` archived documents resolve too.
-    Forms that are not links, such as unqualified prose paths, are not
+    reason it does not. Forms that are not links, such as unqualified prose paths, are not
     counted. Raises :class:`LinkCountDeadline` past ``deadline``."""
     from daecore.documents.identity import document_id
     from daecore.documents.resolution import LinkSource, resolve_link
     from daecore.memory.policy import indexed_memory_selection
     from daecore.storage.index.document_state import IndexLinkView, document_links_of
 
-    view = IndexLinkView(index_conn, selected, roots=roots, imports=imports, history=history,
-                         memory_selection=indexed_memory_selection(dict(consent or {}), current=not history))
+    view = IndexLinkView(index_conn, selected, roots=roots, imports=imports,
+                         memory_selection=indexed_memory_selection(dict(consent or {}), current=True))
     counts: dict[str, int] = {'resolved': 0, 'not available here': 0, 'ambiguous': 0, 'web address': 0}
     sources = {document_id(workspace, path): LinkSource(workspace, path) for workspace, path in files}
 

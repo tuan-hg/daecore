@@ -13,8 +13,8 @@ pytestmark = pytest.mark.usefixtures('canonical_store_authority')
 
 @pytest.mark.parametrize(('filters', 'expected', 'absent'), [
     ({'contains': 'unseen blue heron', 'id_prefix': ['mem_']}, ('match', 'any', 'fewer', 'state'), ('archived', 'workspaces')),
-    ({'contains': 'unseen', 'id_prefix': ['corp_']}, ('spelling', 'archived'), ('state', 'workspaces')),
-    ({'contains': 'unseen heron', 'match': 'any', 'state': 'all', 'archived': True}, ('fewer',), ('"any"', '"all"', 'archived', 'workspaces')),
+    ({'contains': 'unseen', 'id_prefix': ['corp_']}, ('spelling',), ('state', 'archived', 'workspaces')),
+    ({'contains': 'unseen heron', 'match': 'any', 'state': 'all'}, ('fewer',), ('"any"', '"all"', 'archived', 'workspaces')),
     pytest.param({'contains': 'as_of', 'id_prefix': ['mem_']}, ('spelling', 'state'),
                  ('"any"', 'fewer', 'archived', 'workspaces'), id='single_identifier'),
 ])

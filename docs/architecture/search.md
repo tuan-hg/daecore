@@ -236,8 +236,7 @@ matching options.
 
 Exact results are paged with `order: "newest_first"` by default. To follow how a
 topic changed, use `order: "oldest_first"` and `filters.state: "all"`: retired
-revisions show `retired_at` and, when present, `replaced_by`. Passages of archived
-documents require `filters.archived: true`.
+revisions show `retired_at` and, when present, `replaced_by`.
 
 `recorded_at` has a `time_basis`: owned memory uses when it was saved, imported
 memory when its section's text was written (`source_written`), and a passage its

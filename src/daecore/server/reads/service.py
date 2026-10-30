@@ -729,7 +729,7 @@ def _visible_documents(conn, config) -> tuple[str, tuple]:
     from daecore.storage.index.document_state import IndexLinkView
 
     enabled, roots, imports = _inspection_document_scope(conn, config)
-    return IndexLinkView(conn, enabled, history=True, roots=roots, imports=imports).document_selection()
+    return IndexLinkView(conn, enabled, roots=roots, imports=imports).document_selection()
 
 
 def execute_inspection(request: RetrievalRequest, *, show=None, lineage_after: int | None = None) -> RetrievalExecution:

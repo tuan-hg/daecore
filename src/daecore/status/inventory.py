@@ -96,14 +96,10 @@ def read_corpus_inventory() -> dict:
 
 
 def corpus_counts(conn) -> list[dict]:
-    """Per-workspace chunks and files, with the searchable (live) part that
-    status and ``sources`` both report; archived passages are counted apart."""
+    """Per-workspace chunks and files, as status and ``sources`` both report them."""
     return [dict(row) for row in conn.execute(
         """SELECT workspace_id, COUNT(*) AS chunks,
-                  COUNT(DISTINCT source_path) AS files,
-                  SUM(corpus_state = 'live') AS live_chunks,
-                  COUNT(DISTINCT CASE WHEN corpus_state = 'live' THEN source_path END) AS live_files,
-                  SUM(corpus_state = 'sealed') AS sealed_chunks
+                  COUNT(DISTINCT source_path) AS files
            FROM chunks WHERE memory_id IS NULL GROUP BY workspace_id
            ORDER BY workspace_id""",
     ).fetchall()]

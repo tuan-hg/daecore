@@ -95,21 +95,14 @@ def _project(conn, record):
     conn.commit()
 
 
-def _rows(conn, *, history=False):
-    return {str(row['edge_id']): dict(row) for row in conn.execute(
-        'SELECT * FROM citation_statuses WHERE history = ?', (int(history),),
-    )}
+def _rows(conn):
+    return {str(row['edge_id']): dict(row) for row in conn.execute('SELECT * FROM citation_statuses')}
 
 
 def _agrees(conn):
-    for history in (False, True):
-        _agrees_in_view(conn, history=history)
-
-
-def _agrees_in_view(conn, *, history):
     """Every cached row is what reading its citation now finds."""
-    view = IndexCitationView(conn, None, history=history)
-    for edge, row in _rows(conn, history=history).items():
+    view = IndexCitationView(conn, None)
+    for edge, row in _rows(conn).items():
         now = view.read(json.loads(row['locator']), quote=row['quote'])
         heading = tuple(json.loads(row['heading'])) if row['heading'] is not None else None
         span = (row['span_start'], row['span_end']) if row['span_start'] is not None else None
@@ -126,30 +119,23 @@ def _read(conn, entry, visible=None):
     )
 
 
-def test_cached_moves_are_independent_of_hidden_copies_and_match_the_history_view(index, monkeypatch):
+def test_a_cached_move_is_served_without_reading_the_document_again(index, monkeypatch):
     record = _citing('Follow the release instructions.', (_target(), QUOTE))
     _write(index, 'docs/live.md')
     _project(index, record)
-    write_document(index, IndexedDocument(
-        workspace_id='ws-a', source_path='archive/copy.md', corpus_state='sealed',
-        input_sha256=hashlib.sha256(NOTES.encode()).hexdigest(), outline=outline_document(NOTES, markdown=True),
-    ))
-    index.commit()
     entry = record.citations[0]
-    assert index.execute('SELECT count(*) FROM citation_statuses WHERE edge_id=?', (entry['edge_id'],)).fetchone()[0] == 2
+    assert index.execute('SELECT count(*) FROM citation_statuses WHERE edge_id=?', (entry['edge_id'],)).fetchone()[0] == 1
     _agrees(index)
 
     def unexpected_parse(*_args):
         raise AssertionError('a policy-matched cache read reparsed the document')
 
     monkeypatch.setattr('daecore.storage.index.citation_reading.read_locator', unexpected_parse)
-    for history, expected in ((False, 'current'), (True, 'stale')):
-        view = IndexCitationView(index, ('ws-a',), history=history)
-        view.prefetch([entry])
-        reading = view.cached(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
-        assert reading is not None
-        assert reading.status == expected
-        assert reading.moved is (not history)
+    view = IndexCitationView(index, ('ws-a',))
+    view.prefetch([entry])
+    reading = view.cached(entry['target_binding'], quote=entry['target_quote'], edge_id=entry['edge_id'])
+    assert reading is not None
+    assert (reading.status, reading.moved) == ('current', True)
 
 
 @pytest.mark.parametrize('ambiguous_before', [False, True])

@@ -234,8 +234,6 @@ def _passage_view(payload: dict, include: frozenset[str], extras: InspectionExtr
         view['workspace'] = extras.workspace
     view.update(_non_null(occurrence, ('source_path', 'section_path', 'source_document')))
     view['roles'] = inspection_roles(payload)
-    if occurrence.get('corpus_state') == 'sealed':
-        view['archived'] = True
     for key in ('date', 'corpus_date'):
         if occurrence.get(key) is not None:
             view[key] = occurrence[key]
@@ -277,8 +275,6 @@ def inspection_view(packet: dict, *, include: frozenset[str], extras: Inspection
                                     'offset_chars', 'original_chars', 'shortened'))
         if extras.workspace is not None:
             view['workspace'] = extras.workspace
-        if document.get('corpus_state') == 'sealed':
-            view['archived'] = True
         if payload.get('continuation'):
             view['continuation'] = payload['continuation']
         return _result(packet, view, DocumentPageView)
@@ -343,8 +339,6 @@ def browse_view(packet: dict, *, include: frozenset[str], classifier_installed: 
             if item.get('shortened'):
                 shown['shortened'] = True
         shown.update(_non_null(item, ('source_path', 'section_path', 'source_provider')))
-        if item.get('archived'):
-            shown['archived'] = True
         if 'workspace_id' in item:
             # The rendering names it, or leaves it out for the reply's own workspace.
             shown['workspace_id'] = item['workspace_id']

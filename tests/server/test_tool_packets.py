@@ -1386,16 +1386,16 @@ def test_a_failed_source_lookup_is_retryable_and_never_a_missing_passage(harness
     assert (packet['outcome'], packet['code'], packet['retryable']) == ('refused', 'citation_target_ambiguous', False)
     assert first in packet['error'] and second in packet['error']
 
-def test_a_sealed_passage_is_not_a_citable_occurrence(harness, monkeypatch):
-    """Sealing hides a passage from every read; a citation must not bind what recall never returns."""
+def test_a_retired_passage_is_not_a_citable_occurrence(harness, monkeypatch):
+    """A retired passage is in no read; a citation must not bind what recall never returns."""
     from contextlib import nullcontext
 
     from tests._helpers.search_membership import membership_connection
 
     context = serving_context()
-    sealed_id = corp_ref('sealed')
-    conn = membership_connection(sealed={7})
-    conn.execute('UPDATE chunks SET id = ? WHERE rowid = 7', (sealed_id,))
+    retired_id = corp_ref('retired')
+    conn = membership_connection(retired={7})
+    conn.execute('UPDATE chunks SET id = ? WHERE rowid = 7', (retired_id,))
 
     class Served:
         def read_snapshot(self, **_kwargs):
@@ -1405,7 +1405,7 @@ def test_a_sealed_passage_is_not_a_citable_occurrence(harness, monkeypatch):
     monkeypatch.setattr(context, 'searcher', lambda *, allow_build: Served())
     monkeypatch.setattr('daecore.memory.reference.resolve_evidence_reference', lambda ref, **_kwargs: ref)
     packet = _checked(harness['remember'], harness['remember'](
-        model='claude-test', content='a claim citing a sealed passage', citations=[{'target_id': sealed_id}], ctx=None,
+        model='claude-test', content='a claim citing a retired passage', citations=[{'target_id': retired_id}], ctx=None,
     ), tool='remember')
     assert (packet['outcome'], packet['code']) == ('refused', 'citation_target_unavailable')
 

@@ -93,7 +93,7 @@ DOCUMENT_DDL = (
     declared_name_key TEXT,
     origin TEXT NOT NULL CHECK (origin IN ('corpus', 'imported')),
     format TEXT NOT NULL CHECK (format IN ('markdown', 'text', 'records')),
-    corpus_state TEXT NOT NULL CHECK (corpus_state IN ('live', 'sealed')),
+    corpus_state TEXT NOT NULL CHECK (corpus_state = 'live'),
     {_digest_ddl('input_sha256_bytes')},
     {_digest_ddl('text_sha256_bytes', nullable=True)},
     {_digest_ddl('record_units_ref_bytes', nullable=True)},
@@ -164,12 +164,12 @@ DOCUMENT_DDL = (
     ON document_outline(document_id, section_number, ordinal)""",
     """CREATE INDEX IF NOT EXISTS document_outline_children
     ON document_outline(document_id, parent_ordinal, ordinal)""",
-    # Exact normalized text identifies text-file moves. Origin and archive
-    # state filter matching files before the two-candidate limit.
+    # Exact normalized text identifies text-file moves. Origin filters
+    # matching files before the two-candidate limit.
     """CREATE INDEX IF NOT EXISTS document_file_text
-    ON documents(workspace_id, text_sha256_bytes, origin, corpus_state)""",
+    ON documents(workspace_id, text_sha256_bytes, origin)""",
     """CREATE INDEX IF NOT EXISTS document_record_bytes
-    ON documents(workspace_id, input_sha256_bytes, origin, corpus_state) WHERE format = 'records'""",
+    ON documents(workspace_id, input_sha256_bytes, origin) WHERE format = 'records'""",
     """CREATE TABLE IF NOT EXISTS document_anchors (
     document_id TEXT NOT NULL,
     name TEXT NOT NULL CHECK (length(name) > 0),
@@ -258,10 +258,9 @@ DOCUMENT_DDL = (
     # the document it was judged in and that document's revision, and when it
     # was first seen stale.
     f"""CREATE TABLE IF NOT EXISTS citation_statuses (
-    edge_id TEXT NOT NULL CHECK ({_EDGE_CHECK}),
-    history INTEGER NOT NULL CHECK (history IN (0, 1)),
+    edge_id TEXT NOT NULL PRIMARY KEY CHECK ({_EDGE_CHECK}),
     visibility TEXT NOT NULL CHECK (json_valid(visibility) AND json_type(visibility) = 'array'
-                                   AND json_array_length(visibility) = 4),
+                                   AND json_array_length(visibility) = 3),
     memory_id TEXT NOT NULL CHECK ({_CITING_CHECK}),
     citing_scope TEXT CHECK (citing_scope IS NULL OR length(citing_scope) > 0),
     owner TEXT NOT NULL CHECK (owner = 'body'),
@@ -281,9 +280,7 @@ DOCUMENT_DDL = (
     CHECK ((resolved_document_id IS NULL) = (target_revision IS NULL)),
     CHECK (heading_entry IS NULL OR resolved_document_id IS NOT NULL),
     CHECK ((span_start IS NULL) = (span_end IS NULL)),
-    CHECK (span_start IS NULL OR span_start < span_end),
-    CHECK (history IS json_extract(visibility, '$[1]')),
-    PRIMARY KEY (edge_id, history)
+    CHECK (span_start IS NULL OR span_start < span_end)
 )""",
     """CREATE INDEX IF NOT EXISTS citation_status_memory
     ON citation_statuses(memory_id)""",
@@ -395,11 +392,11 @@ def links_key(citing_scope: str | None) -> str:
     return LINKS_MEMORY if citing_scope is None else links_scope(citing_scope)
 
 
-def document_links_key(scope: str, origin: str, state: str, folder: str) -> str:
-    """The links revision of one folder's documents of one scope, origin and
-    archive state: the units a reader's visibility admits or leaves out."""
+def document_links_key(scope: str, origin: str, folder: str) -> str:
+    """The links revision of one folder's documents of one scope and origin:
+    the units a reader's visibility admits or leaves out."""
     return _DOCUMENT_LINKS + json.dumps(
-        [scope, origin, state, folder], ensure_ascii=False, separators=(',', ':'),
+        [scope, origin, folder], ensure_ascii=False, separators=(',', ':'),
     )
 
 
@@ -417,10 +414,9 @@ def links_revision(conn, scopes, visibility) -> int:
     document that reader may see changes, when owned memory's links, citations
     or notes do, and when those of imported memory from one of those scopes do.
 
-    ``visibility`` gives each scope's document eligibility. Archived documents
-    count only for a reader of history, and folders a nested workspace owns
-    never count for its enclosing scope, so a change the reader cannot see
-    leaves the watermark as it was.
+    ``visibility`` gives each scope's document eligibility. Folders a nested
+    workspace owns never count for its enclosing scope, so a change the reader
+    cannot see leaves the watermark as it was.
     """
     keys = [LINKS_MEMORY, *(links_scope(scope) for scope in sorted(set(scopes)))]
     row = conn.execute(
@@ -431,25 +427,24 @@ def links_revision(conn, scopes, visibility) -> int:
     total = int(row[0])
     for scope in sorted(set(scopes)):
         admitted = visibility(scope)
-        for state in ('live', 'sealed') if admitted.history else ('live',):
-            # Every folder key of this scope, origin and state, and nothing else:
-            # the folder is the one JSON string after this prefix.
-            prefix = _DOCUMENT_LINKS + json.dumps(
-                [scope, admitted.origin, state], ensure_ascii=False, separators=(',', ':'),
-            )[:-1] + ',"'
-            bounds = (prefix, prefix[:-1] + '#')
-            if not admitted.excluded:
-                total += int(conn.execute(
-                    'SELECT COALESCE(sum(revision), 0) FROM search_scope_revisions WHERE scope >= ? AND scope < ?',
-                    bounds,
-                ).fetchone()[0])
-                continue
-            for key, revision in conn.execute(
-                'SELECT scope, revision FROM search_scope_revisions WHERE scope >= ? AND scope < ?', bounds,
-            ):
-                folder = json.loads(key[len(_DOCUMENT_LINKS):])[3]
-                if admitted.admits_folder(admitted.origin, state, folder):
-                    total += int(revision)
+        # Every folder key of this scope and origin, and nothing else: the
+        # folder is the one JSON string after this prefix.
+        prefix = _DOCUMENT_LINKS + json.dumps(
+            [scope, admitted.origin], ensure_ascii=False, separators=(',', ':'),
+        )[:-1] + ',"'
+        bounds = (prefix, prefix[:-1] + '#')
+        if not admitted.excluded:
+            total += int(conn.execute(
+                'SELECT COALESCE(sum(revision), 0) FROM search_scope_revisions WHERE scope >= ? AND scope < ?',
+                bounds,
+            ).fetchone()[0])
+            continue
+        for key, revision in conn.execute(
+            'SELECT scope, revision FROM search_scope_revisions WHERE scope >= ? AND scope < ?', bounds,
+        ):
+            folder = json.loads(key[len(_DOCUMENT_LINKS):])[2]
+            if admitted.admits_folder(admitted.origin, folder):
+                total += int(revision)
     return total
 
 
@@ -926,7 +921,7 @@ def read_memory_link_revisions(conn) -> dict[str, dict[str, str]]:
 # Roots compare the way the platform's default filesystem does: Windows and
 # macOS fold case, other systems do not.
 _FOLD_ROOT_CASE = os.name == 'nt' or sys.platform == 'darwin'
-_VISIBLE_COLUMNS = 'id, workspace_id, source_path, format, corpus_state, declared_name'
+_VISIBLE_COLUMNS = 'id, workspace_id, source_path, format, declared_name'
 
 
 def _absolute_form(path: str) -> str:
@@ -978,8 +973,7 @@ class IndexLinkView:
     ``roots`` holds every registered workspace's root. A path belongs to the
     deepest registered root that holds it, however the link spelled it, so a
     path into a registered workspace that is not selected is unavailable
-    rather than found in an enclosing selected one. Archived documents are
-    visible only with ``history``. Paths try exact spelling, then a unique
+    rather than found in an enclosing selected one. Paths try exact spelling, then a unique
     case-insensitive fallback; roots compare as the platform's filesystem does. Use one view inside one read
     transaction: its lookups are cached for its lifetime.
     """
@@ -989,7 +983,6 @@ class IndexLinkView:
         conn,
         selected: Sequence[str],
         *,
-        history: bool = False,
         roots: Mapping[str, str] | None = None,
         imports: Sequence[str] = (),
         fold_case: bool = _FOLD_ROOT_CASE,
@@ -1000,7 +993,6 @@ class IndexLinkView:
         self._selected = tuple(dict.fromkeys(selected))
         self._imports = frozenset(imports)
         self._visible_workspaces = frozenset(self._selected) | self._imports
-        self._history = history
         self._memory_selection = memory_selection
         self._memory_targets = memory_targets if memory_targets is not None else memory_selection
         self._fold_case = fold_case
@@ -1019,17 +1011,13 @@ class IndexLinkView:
         self._heading_matches: dict[tuple[str, str, str], tuple[tuple[OutlineEntry, str], ...]] = {}
         self._anchor_matches: dict[tuple[str, str], tuple[OutlineEntry, str] | None] = {}
 
-    def _visible(self, row) -> VisibleDocument | None:
-        archived = row[4] == 'sealed'
-        if archived and not self._history:
-            return None
+    def _visible(self, row) -> VisibleDocument:
         return VisibleDocument(
             id=str(row[0]),
             workspace_id=str(row[1]),
             path=str(row[2]),
             format=str(row[3]),
-            archived=archived,
-            declared_name=row[5],
+            declared_name=row[4],
         )
 
     def selected(self) -> Sequence[str]:
@@ -1089,7 +1077,7 @@ class IndexLinkView:
             nested = tuple(sorted({other[len(root) + 1:] for other in self._compared_roots.values()
                                    if root is not None and other.startswith(root + '/')}))
             self._admissions[workspace_id] = DocumentVisibility(
-                self._origin(workspace_id), self._history, self._fold_case, nested,
+                self._origin(workspace_id), self._fold_case, nested,
             )
         return self._admissions[workspace_id]
 
@@ -1233,10 +1221,10 @@ class IndexLinkView:
             selected = (
                 'SELECT c.id FROM chunks c JOIN documents d '
                 'ON d.workspace_id=c.workspace_id AND d.source_path=c.source_path '
-                "WHERE c.memory_id IS NULL AND c.invalid_at IS NULL AND (c.corpus_state='live' OR ?=1) "
+                'WHERE c.memory_id IS NULL AND c.invalid_at IS NULL '
                 f'AND d.id IN ({documents})'
             )
-            parameters = (int(self._history), *params)
+            parameters = params
         else:
             raise EvidenceIdentityError('this id kind is not a link target')
         upper = parsed.text[:-1] + chr(ord(parsed.text[-1]) + 1)
@@ -1328,13 +1316,13 @@ class IndexLinkView:
             targets = (
                 'SELECT id FROM document_outline WHERE document_id=? UNION SELECT ? AS id UNION '
                 'SELECT id FROM chunks WHERE workspace_id=? AND source_path=? AND memory_id IS NULL '
-                "AND invalid_at IS NULL AND (corpus_state='live' OR ?=1)"
+                'AND invalid_at IS NULL'
             )
             bucket = f"'id' || char(9) || substr(id, 1, instr(id, '_') + {MINIMUM_LOOKUP_LENGTH})"
             pages.append([tuple(row) for row in self._conn.execute(
                 'SELECT source_id, owner, ordinal FROM link_keys WHERE key IN ('
                 f'SELECT {bucket} FROM ({targets}))' + admission,
-                (document.id, document.id, document.workspace_id, document.path, int(self._history),
+                (document.id, document.id, document.workspace_id, document.path,
                  *admission_params, *memory_params, *(after or ()), examine),
             )])
         rows = list(islice((row for row, _ in groupby(heapq.merge(*pages))), examine))

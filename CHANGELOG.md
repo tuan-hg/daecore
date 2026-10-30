@@ -6,6 +6,16 @@ Notable changes to Daecore are recorded here. The format follows
 
 ## [Unreleased]
 
+- **Changed: indexed documents are never archived (2026-10-30).** Every
+  indexed document is searchable: folders named `archive` or `archived`, an
+  opening status such as superseded, a workspace `[archive]` table and a
+  source's `sealed = true` no longer hide anything. To keep a document out of
+  search, ignore it in `daecore.toml` or `.gitignore`; a leftover `[archive]`
+  table or `sealed` key is reported as an unknown key and ignored. `browse`
+  and `fetch_stats` lose the `archived` filter, `health` loses its `archive`
+  block, `status` and `sources` count every passage, and the `history` option
+  of `inspect` and `explore_link` now reaches retired memories only.
+
 - **Changed: a note is there or gone, and cites nothing (2026-10-30).** An
   `annotate_memory` edit overwrites a note and a withdrawal deletes it; no
   earlier version is kept, so neither can be undone. Each note has its own

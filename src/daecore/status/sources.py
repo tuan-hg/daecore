@@ -108,8 +108,8 @@ def _decisions(rows, *, source_path, include_all):
         for row in corpus:
             if row['decisions'] is not None:
                 counts = searchable.get(row['workspace_id'], {})
-                row['indexed_count'] = counts.get('live_chunks') or 0
-                row['searchable_files'] = counts.get('live_files') or 0
+                row['indexed_count'] = counts.get('chunks') or 0
+                row['searchable_files'] = counts.get('files') or 0
     except Exception as exc:  # noqa: BLE001 - source connections survive an unavailable index
         for row in corpus:
             row['decisions_error'] = str(exc)

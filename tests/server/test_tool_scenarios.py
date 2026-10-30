@@ -51,14 +51,14 @@ SCENARIO_TOOLS = {
     'corrections': {'remember', 'correct_memory', 'explore_link', 'browse', 'revert_correction',
                     'fetch_stats'},
     'activity and operations': {'remember', 'correct_memory', 'recent_context', 'health'},
-    'archived documents': {'browse', 'fetch_stats', 'inspect'},
+    'archive folders': {'browse', 'fetch_stats', 'inspect'},
 }
 
 
-def _write(base, text, *, path=PATH, state='live'):
+def _write(base, text, *, path=PATH):
     with closing(connections.open_db(base)) as conn:
         write_document(conn, IndexedDocument(
-            workspace_id=WS, source_path=path, corpus_state=state,
+            workspace_id=WS, source_path=path, corpus_state='live',
             input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
         ))
         conn.commit()
@@ -309,8 +309,6 @@ def test_a_wrong_claim_is_replaced_and_restored_and_duplicates_merged(world):
 
 
 def test_recent_activity_and_operational_state_are_read_only_views(world):
-    _write(world.base, '# Old cache notes\n\nRebuilds were weekly.\n', path='docs/old-cache.md', state='sealed')
-
     async def scenario(call):
         saved = await call('remember', content='The cache is rebuilt weekly.', model=MODEL)
         replaced = await call('correct_memory', operation='replace', targets=[{'id': saved['id'], 'memory_revision': saved['memory_revision']}], model=MODEL,
@@ -326,7 +324,7 @@ def test_recent_activity_and_operational_state_are_read_only_views(world):
 
         state = await call('health')
         assert state['content']['current_memories'] == 1
-        assert state['archive'] == [{'workspace': 'test', 'documents': 1, 'passages': 0}]
+        assert 'archive' not in state
         assert set(state['citations']) == {'needs_rechecking', 'gone', 'changed', 'moved', 'pending', 'current', 'checked'}
         # Both reads left memory exactly as it was.
         assert len(world.store.list_events()) == before
@@ -334,35 +332,30 @@ def test_recent_activity_and_operational_state_are_read_only_views(world):
     _run(scenario, SCENARIO_TOOLS['activity and operations'])
 
 
-def test_archived_documents_are_listed_counted_and_read_only_when_asked_for(world):
+def test_a_file_in_an_archive_folder_is_an_ordinary_document(world):
     from tests._helpers.chunks import make_chunk, project_chunks
 
-    archived = 'docs/archive/old-cache.md'
+    path = 'docs/archive/old-cache.md'
     with closing(connections.open_db(world.base)) as conn:
-        # The folder name alone archives the file, as indexing would.
+        # Indexing gives a file under an archive folder no state of its own.
         (passage,) = project_chunks([make_chunk(
-            'Rebuild the cache weekly.', source_path=archived, section_path='# Old cache',
+            'Rebuild the cache weekly.', source_path=path, section_path='# Old cache',
         )])
-        assert passage['corpus_state'] == 'sealed'
+        assert passage['corpus_state'] == 'live'
         chunk_projection.insert_chunk(conn, chunk=passage, embedding=[1., 0., 0.], now_epoch=0)
         conn.commit()
-    _write(world.base, '# Old cache\n\nRebuild the cache weekly.\n', path=archived, state='sealed')
+    _write(world.base, '# Old cache\n\nRebuild the cache weekly.\n', path=path)
 
     async def scenario(call):
-        ordinary = await call('browse', filters={'contains': 'rebuild cache'}, workspaces='all')
-        assert [item['source_path'] for item in ordinary['items']] == [PATH]
-        listed = await call('browse', filters={'contains': 'rebuild cache', 'archived': True}, workspaces='all')
-        marks = {item['source_path']: item.get('archived') for item in listed['items']}
-        assert marks == {PATH: None, archived: True}
-        oldest = await call('browse', filters={'contains': 'rebuild cache', 'archived': True}, workspaces='all',
-                            order='oldest_first')
-        assert {item['source_path']: item.get('archived') for item in oldest['items']} == marks
-        for filters, total in (({'id_prefix': ['corp_']}, 1), ({'id_prefix': ['corp_'], 'archived': True}, 2)):
-            assert (await call('fetch_stats', filters=filters, workspaces='all'))['totals']['records'] == total
-        (old,) = [item['id'] for item in listed['items'] if item.get('archived')]
+        listed = await call('browse', filters={'contains': 'rebuild cache'}, workspaces='all')
+        assert sorted(item['source_path'] for item in listed['items']) == sorted([PATH, path])
+        assert not any('archived' in item for item in listed['items'])
+        counted = await call('fetch_stats', filters={'id_prefix': ['corp_']}, workspaces='all')
+        assert counted['totals']['records'] == 2
+        (old,) = [item['id'] for item in listed['items'] if item['source_path'] == path]
         read = await call('inspect', id=old)
-        assert read['archived'] is True and 'weekly' in read['content']
-        refused = await call('browse', filters={'archived': True, 'id_prefix': ['mem_']})
-        assert refused['code'] == 'invalid_filter'
+        assert 'archived' not in read and 'weekly' in read['content']
+        refused = await call('browse', filters={'archived': True})
+        assert refused['code'] == 'invalid_arguments'
 
-    _run(scenario, SCENARIO_TOOLS['archived documents'])
+    _run(scenario, SCENARIO_TOOLS['archive folders'])

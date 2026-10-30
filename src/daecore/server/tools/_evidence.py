@@ -24,8 +24,8 @@ from daecore.memory.records.citations import CitationError, CitationInput
 from daecore.server.lifecycle import get_context
 from daecore.storage.index.errors import EmbedderMismatchError, SchemaMismatchError
 
-# The currency every corpus read applies: not a memory projection, not
-# withdrawn, and not sealed.
+# The currency every corpus read applies: not a memory projection and not
+# withdrawn.
 _CURRENT_OCCURRENCE = "memory_id IS NULL AND invalid_at IS NULL AND corpus_state = 'live'"
 _CITABLE_KINDS = (EvidenceKind.CORPUS, EvidenceKind.DOCUMENT)
 
@@ -199,7 +199,7 @@ def _resolve_corpus_targets(references: tuple[str, ...]) -> dict[str, dict | Non
                             f'SELECT rowid, * FROM chunks WHERE id = ? AND {_CURRENT_OCCURRENCE} '
                             f'AND {membership} LIMIT 1', (canonical, *workspaces),
                         ).fetchone()
-                # Missing or sealed occurrences require no payload access.
+                # Missing or withdrawn occurrences require no payload access.
                 targets = _passage_targets(conn, [row for row in rows.values() if row is not None], read_file)
                 targets.update((key, value) for key, value in handles.items() if value is not None)
                 result = {ref: targets.get(canonical) for ref, canonical in canonical_by_ref.items()}

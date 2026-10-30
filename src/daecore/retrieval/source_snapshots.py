@@ -13,7 +13,6 @@ from daecore.admission.report_codec import (
     report_to_payload,
 )
 from daecore.config import (
-    ArchiveConfig,
     DiscoveryConfig,
     config_from_authority,
     config_from_source_payload,
@@ -40,8 +39,7 @@ def export_workspace_snapshot(config, root: Path, *, entry) -> dict:
     return {
         'workspace_id': entry.workspace_id, 'root_path': entry.root_path,
         'policy_hash': config.policy_hash,
-        'index_options': {'discovery': asdict(config.discovery),
-                          'archive': {'patterns': list(config.archive.patterns)}},
+        'index_options': {'discovery': asdict(config.discovery)},
         'sources': sources_to_manifest_data(config.sources),
         'discovery_inventory': inventory_to_payload(config.discovery_inventory),
         'admission_report': report_to_payload(config.admission_report),
@@ -50,15 +48,13 @@ def export_workspace_snapshot(config, root: Path, *, entry) -> dict:
 
 
 def _index_options(payload):
-    if not isinstance(payload, dict) or set(payload) != {'discovery', 'archive'}:
+    if not isinstance(payload, dict) or set(payload) != {'discovery'}:
         raise ValueError('captured source options are missing or invalid')
-    discovery, archive = payload['discovery'], payload['archive']
+    discovery = payload['discovery']
     if (not isinstance(discovery, dict) or set(discovery) != {'cascade', 'cascade_explicit'}
-            or any(type(value) is not bool for value in discovery.values())
-            or not isinstance(archive, dict) or set(archive) != {'patterns'}
-            or not isinstance(archive['patterns'], list)):
+            or any(type(value) is not bool for value in discovery.values())):
         raise ValueError('captured source options are invalid')
-    return DiscoveryConfig(**discovery), ArchiveConfig(patterns=tuple(archive['patterns']))
+    return DiscoveryConfig(**discovery)
 
 
 def load_workspace_snapshot(item, *, root: Path, registry, authority_doc, embedder_model):
@@ -73,7 +69,7 @@ def load_workspace_snapshot(item, *, root: Path, registry, authority_doc, embedd
         raise ValueError(f'{workspace_id}: workspace corpus policy changed after approval')
     if root_exclusion(item):
         return None
-    discovery, archive = _index_options(item.get('index_options'))
+    discovery = _index_options(item.get('index_options'))
     directory = hashlib.sha256(workspace_id.encode('utf-8')).hexdigest()[:24]
     snapshot_root = root / directory
     if item['snapshot_dir'] != directory or snapshot_root.resolve().parent != root:
@@ -89,7 +85,7 @@ def load_workspace_snapshot(item, *, root: Path, registry, authority_doc, embedd
     try:
         return replace(base, sources=sources, repo_root=repo_root, workspace_id=workspace_id,
                        embedder_model=embedder_model, is_global=False,
-                       discovery=discovery, archive=archive,
+                       discovery=discovery,
                        ignore_patterns=policy.ignore_patterns, policy_hash=policy.policy_hash,
                        discovery_inventory=inventory_from_payload(item.get('discovery_inventory')),
                        admission_report=report_from_payload(item.get('admission_report'), root=repo_root),

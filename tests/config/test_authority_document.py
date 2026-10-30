@@ -192,28 +192,6 @@ def test_global_scalar_types_are_strict(body: str, field: str) -> None:
         parse_authority_document(payload, source=None)
 
 
-@pytest.mark.parametrize('body', [
-    'patterns = "docs/current.md"', 'patterns = [false]',
-    'patterns = [""]', 'patterns = [" docs/current.md"]',
-    'patterns = ["# a comment"]', 'patterns = ["!"]',
-    'patterns = ["docs/old.md\\nextra"]', 'pattern = ["docs/current.md"]',
-])
-def test_archive_policy_rejects_invalid_or_ambiguous_patterns(body):
-    payload = ('schema_version = 2\n[workspace."ws-alpha".archive]\n' + body).encode()
-    with pytest.raises(AuthorityConfigError, match='archive'):
-        parse_authority_document(payload, source=None)
-
-
-def test_archive_patterns_accept_every_gitignore_line():
-    # Anchors, exceptions and lines that can match nothing are all .gitignore
-    # lines; archive patterns follow the same rules as every other list.
-    patterns = ['/docs/current.md', '!docs/current.md', '../outside.md', 'docs/**', 'x' * 1025]
-    payload = ('schema_version = 2\n[workspace."ws-alpha".archive]\npatterns = '
-               + json.dumps(patterns)).encode()
-    parsed = parse_authority_document(payload, source=None)
-    assert parsed.stanzas['ws-alpha'].archive.patterns == tuple(patterns)
-
-
 @pytest.mark.parametrize(
     ('field', 'value'),
     [

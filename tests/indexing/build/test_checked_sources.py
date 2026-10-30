@@ -94,7 +94,6 @@ def persisted_sources(tmp_path):
     register_workspace(registry.workspaces[0])
     registry = load_registry()
     stanza = ('[workspace."ws-checked".discovery]\ncascade = false\n'
-              '[workspace."ws-checked".archive]\npatterns = ["source.md"]\n'
               + docs_source_stanza('ws-checked', path='source.md', files=()))
     authority = write_stanzas({'ws-checked': stanza})
     resolved = resolve_workspace_config(registry.get('ws-checked'), embedder_model=config.embedder_model,
@@ -116,7 +115,6 @@ def test_reopened_snapshot_uses_the_original_bytes_and_resolved_options(persiste
             assert not references(target)
         config = loaded.workspaces[0].config
         assert config.discovery.cascade is False and config.discovery.cascade_explicit is True
-        assert config.archive.patterns == ('source.md',)
 
 
 @pytest.mark.parametrize('damage', ['private-bytes', 'registry', 'policy'])

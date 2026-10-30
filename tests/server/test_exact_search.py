@@ -39,8 +39,8 @@ def exact_population(native_text_searcher, tmp_path, monkeypatch):
     backend.close()
 
 
-def add_passage(searcher, path, text, at, *, header_length=0, state='live'):
-    rowid = _put(searcher, path, text, workspace='a', state=state)
+def add_passage(searcher, path, text, at, *, header_length=0):
+    rowid = _put(searcher, path, text, workspace='a')
     searcher.conn.execute('UPDATE chunks SET corpus_date=?, header_length=? WHERE rowid=?',
                           (at, header_length, rowid))
     searcher.conn.commit()
@@ -194,41 +194,12 @@ def test_mirrored_framing_is_neither_matched_nor_projected(exact_population, mod
 
 
 @pytest.mark.parametrize('raw', [
-    {'contains': 'x', 'match': 'unknown'}, {'match': 'unknown'}, {'contains': 5}, {'archived': 'yes'},
-    # Archived documents hold source passages only, so a population without them cannot ask.
-    {'archived': True, 'id_prefix': ['mem_', 'imp_']}, {'archived': True, 'lifecycle': 'active'},
+    {'contains': 'x', 'match': 'unknown'}, {'match': 'unknown'}, {'contains': 5}, {'archived': True},
 ])
 def test_invalid_filters_are_refused_before_reads(raw):
     with pytest.raises(FilterError) as error:
         compile_filters(raw, resolve_workspace=lambda x: x)
     assert error.value.code == 'invalid_filter'
-
-
-def test_archived_passages_join_only_when_asked_and_bind_the_cursor(exact_population):
-    searcher, _, deps = exact_population
-    live = add_passage(searcher, 'live.md', 'anchor live', '2026-09-01')
-    archived = add_passage(searcher, 'old.md', 'anchor archived', '2026-09-02', state='sealed')
-
-    def browse(raw, **options):
-        return read_exact_page(browse_request(compile_filters(raw, resolve_workspace=lambda value: value)),
-                               **deps, **options)
-
-    def count(raw):
-        return fetch_stats(compile_filters(raw, resolve_workspace=lambda value: value), **deps)['totals']['corp_']
-
-    assert [match.id for match in browse({'contains': 'anchor'}).matches] == [live]
-    items = browse_projection(browse({'contains': 'anchor', 'archived': True}).prefix())['items']
-    assert [(item['id'], item.get('archived')) for item in items] == [(archived, True), (live, None)]
-    oldest = read_exact_page(browse_request(words({'contains': 'anchor', 'archived': True}), order='oldest_first'),
-                             **deps)
-    assert [(item['id'], item.get('archived')) for item in browse_projection(oldest.prefix())['items']] == [
-        (live, None), (archived, True)]
-    assert (count({'id_prefix': ['corp_']}), count({'id_prefix': ['corp_'], 'archived': True})) == (1, 2)
-    # A continuation belongs to the population it was issued for.
-    first = browse({'contains': 'anchor', 'archived': True}, limits=PageLimits(1))
-    with pytest.raises(PageError) as error:
-        browse({'contains': 'anchor'}, cursor=continuation_for(first.prefix()))
-    assert error.value.code == 'invalid_cursor'
 
 
 @pytest.mark.parametrize(('query', 'body'), [('STRASSE_name', 'Straße_name'),

@@ -374,26 +374,6 @@ def test_stats_count_citations_by_status_and_written_links_by_resolution(served,
     assert everything['written'] == {'resolved': 1, 'not available here': 1, 'ambiguous': 0, 'web address': 1}
 
 
-def test_a_link_into_an_archived_file_resolves_only_when_archived_documents_are_asked_for(served):
-    text = TEXTS[(WS, 'docs/notes.md')]
-    with closing(connections.open_db(served.base)) as conn:
-        write_document(conn, IndexedDocument(
-            workspace_id=WS, source_path='docs/notes.md', corpus_state='sealed',
-            input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
-        ))
-        conn.commit()
-
-    def written(**filters):
-        packet = _call(served.stats, filters=filters or None, workspaces=['test'], include=['links'])
-        assert packet['ok'], packet
-        return packet['links']['written']
-
-    # The guide's passage holds the only written link, to the now archived notes.
-    ordinary, archived = written(), written(archived=True)
-    assert (ordinary['resolved'], ordinary['not available here']) == (0, 1)
-    assert (archived['resolved'], archived['not available here']) == (1, 0)
-
-
 def test_stats_include_local_annotation_links_on_consented_imported_memories(served):
     from daecore.memory.consent import consent_state
     from daecore.sync.consent import grant_install_sources

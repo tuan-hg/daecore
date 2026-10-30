@@ -56,8 +56,6 @@ def _empty_next(filters: Filters, *, cursor: str | None, degraded: bool) -> str:
             changes.append('try another spelling in filters.contains')
     if filters.wants_memory and filters.state != 'all':
         changes.append('if other memory revisions matter, set filters.state: "all"')
-    if filters.wants_corpus and not filters.archived:
-        changes.append('if archived documents matter, set filters.archived: true')
     if not changes:
         changes.append('review the filters and remove a restriction only if the task allows it')
     return 'No records matched these filters. To change the listing, ' + '; '.join(changes) + '.'
@@ -79,8 +77,6 @@ def browse_projection(prefix: ExactPrefix, *, calendar: Calendar | None = None) 
         if match.id.startswith('corp_'):
             item.update(source_path=facts.source_path, section_path=facts.section_path,
                         source_provider=facts.source_provider)
-            if facts.archived:
-                item['archived'] = True
         else:
             item.update(facts.memory_facts or {})
             item['memory_revision'] = facts.memory_revision

@@ -132,21 +132,21 @@ def test_a_period_applies_before_the_channels_nominate_candidates(native_text_se
     assert ranked('2026-07-16') == ['anchor weak']
 
 
-def test_counts_follow_duplicates_sealing_and_deletion_without_reading_bodies(native_text_searcher):
+def test_counts_follow_duplicates_moves_and_deletion_without_reading_bodies(native_text_searcher):
     searcher = native_text_searcher
     first = _put(searcher, 'a.md', 'identical text', workspace='a')
     _put(searcher, 'copy.md', 'identical text', workspace='a')
     _put(searcher, 'b.md', 'other text', workspace='b')
     selected = ChunkSelection.corpus() & ChunkSelection.workspaces(('a',))
-    sealed = ChunkSelection.corpus(state='sealed') & ChunkSelection.workspaces(('a',))
+    other = ChunkSelection.corpus() & ChunkSelection.workspaces(('b',))
     assert selected.count(searcher.conn) == 2  # occurrences, not unique texts
-    searcher.conn.execute("UPDATE chunks SET corpus_state='sealed', corpus_state_reason='superseded' WHERE rowid=?", (first,))
+    searcher.conn.execute("UPDATE chunks SET workspace_id='b' WHERE rowid=?", (first,))
     searcher.conn.commit()
     statements = []
     searcher.conn.set_trace_callback(statements.append)
     try:
         assert selected.count(searcher.conn) == 1 and selected.exists(searcher.conn)
-        assert sealed.count(searcher.conn) == 1 and sealed.exists(searcher.conn)
+        assert other.count(searcher.conn) == 2 and other.exists(searcher.conn)
     finally:
         searcher.conn.set_trace_callback(None)
     # The view declares a body lookup, but SQLite must eliminate it from these
@@ -155,6 +155,6 @@ def test_counts_follow_duplicates_sealing_and_deletion_without_reading_bodies(na
     for statement in statements:
         plan = ' '.join(row[3] for row in searcher.conn.execute('EXPLAIN QUERY PLAN ' + statement))
         assert 'chunks' not in plan and 'search_atoms' not in plan
-    searcher.conn.execute('DELETE FROM chunks WHERE rowid=?', (first,))
+    searcher.conn.execute('DELETE FROM chunks WHERE workspace_id=?', ('b',))
     searcher.conn.commit()
-    assert sealed.count(searcher.conn) == 0 and not sealed.exists(searcher.conn)
+    assert other.count(searcher.conn) == 0 and not other.exists(searcher.conn)

@@ -123,34 +123,27 @@ def test_extracted_document_walk_keeps_source_metadata_in_a_valid_packet(tool, e
 
 
 @pytest.mark.parametrize('short', [False, True])
-def test_archived_passage_root_walks_with_history_and_keeps_archive_state(tool, short):
+def test_a_passage_in_an_archive_folder_is_an_ordinary_root(tool, short):
     from tests._helpers.chunks import make_chunk, project_chunks
 
     path = 'archive/old.md'
     with closing(connections.open_db(tool.base)) as conn:
-        (chunk,) = project_chunks([make_chunk('Old evidence.', source_path=path, corpus_state='sealed')])
+        (chunk,) = project_chunks([make_chunk('Old evidence.', source_path=path)])
         rowid = chunk_projection.insert_chunk(conn, chunk=chunk, embedding=[0.25] * 3, now_epoch=0)
         passage = conn.execute('SELECT id FROM chunks WHERE rowid=?', (rowid,)).fetchone()[0]
-        write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='sealed',
+        write_document(conn, IndexedDocument(workspace_id=WS, source_path=path, corpus_state='live',
                                             input_sha256=hashlib.sha256(b'Old evidence.').hexdigest(),
                                             outline=outline_document('Old evidence.', markdown=True)))
         conn.commit()
     root = shown(passage) if short else passage
-    assert not _packet(tool, root=root)['ok']
-    packet = _packet(tool, root=root, history=True)
+    packet = _packet(tool, root=root)
     assert packet['ok'], packet
-    assert packet['items'][0]['archived'] is True
+    assert 'archived' not in packet['items'][0]
     assert packet['items'][0]['passage'] == shown(passage)
     assert packet['items'][0]['content'] == 'Old evidence.'
 
 
-def test_archived_file_root_suggests_history_but_missing_root_does_not(tool):
-    with closing(connections.open_db(tool.base)) as conn:
-        conn.execute("UPDATE documents SET corpus_state='sealed' WHERE id=?", (GUIDE_ID,))
-        conn.commit()
-    refused = _packet(tool, root='docs/guide.md')
-    assert (refused['code'], refused['action']) == ('archived', 'call explore_link again with history=true')
-    assert _packet(tool, root='docs/guide.md', history=True)['items'][0]['archived'] is True
+def test_a_missing_file_root_is_not_available(tool):
     missing = _packet(tool, root='docs/missing.md')
     assert missing['code'] == 'not_available' and 'history' not in missing['action']
 
@@ -274,12 +267,11 @@ def test_a_refused_packet_does_not_consume_its_continuation(tool, monkeypatch, g
     assert set(found) == set(map(shown, expected)) and len(found) == len(expected)
 
 
-@pytest.mark.parametrize('hidden', ['archived', 'nested-workspace'])
-def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool, hidden):
-    """A document the reader may not see -- archived, or owned by a workspace
-    registered inside this one -- is written while a walk continues. Even when
-    it links the root, the continuation shows exactly what it would have shown
-    without it, and the walk is not marked as changed."""
+def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool):
+    """A document the reader may not see, owned by a workspace registered
+    inside this one, is written while a walk continues. Even when it links the
+    root, the continuation shows exactly what it would have shown without it,
+    and the walk is not marked as changed."""
     from dataclasses import replace
 
     from daecore.workspace.registry import WorkspaceEntry, load_registry, save_registry
@@ -295,11 +287,11 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool, hidden):
         first = _packet(tool, root='docs/guide.md', direction='incoming')
         assert first['status'] == 'partial' and first['links_changed'] is False
         if change is not None:
-            path, state, target = change
+            path, target = change
             text = f'# Notes\n\nSee [the guide]({target}).\n'
             with closing(connections.open_db(tool.base)) as conn:
                 write_document(conn, IndexedDocument(
-                    workspace_id=WS, source_path=path, corpus_state=state,
+                    workspace_id=WS, source_path=path, corpus_state='live',
                     input_sha256=hashlib.sha256(text.encode()).hexdigest(),
                     outline=outline_document(text, markdown=True),
                 ))
@@ -308,11 +300,9 @@ def test_a_change_the_reader_cannot_see_leaves_the_walk_unchanged(tool, hidden):
         return {key: page.get(key) for key in ('items', 'skipped', 'status', 'links_changed')}
 
     control = continuation()
-    change = (('archive/old.md', 'sealed', '../docs/guide.md') if hidden == 'archived'
-              else ('vendor/inner/notes.md', 'live', '../../docs/guide.md'))
-    assert continuation(change) == control
+    assert continuation(('vendor/inner/notes.md', '../../docs/guide.md')) == control
     # A change the reader can see still marks the walk.
-    assert continuation(('docs/new.md', 'live', 'guide.md'))['links_changed'] is True
+    assert continuation(('docs/new.md', 'guide.md'))['links_changed'] is True
 
 
 def test_a_saved_walk_with_unavailable_evidence_returns_a_restart_instruction(tool):
@@ -570,8 +560,7 @@ def test_source_abbreviations_match_only_the_readers_eligible_documents(tool, re
         for scope, path in ((WS, visible_path), ('ws-hidden', hidden_path)):
             text = '# Evidence\n\nExact source words.\n'
             write_document(conn, IndexedDocument(
-                workspace_id=scope, source_path=path,
-                corpus_state='sealed' if reader == 'citation' and scope == 'ws-hidden' else 'live',
+                workspace_id=scope, source_path=path, corpus_state='live',
                 input_sha256=hashlib.sha256(text.encode()).hexdigest(), outline=outline_document(text, markdown=True),
             ))
         conn.commit()
