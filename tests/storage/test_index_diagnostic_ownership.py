@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore import _atomic_file
 from daecore.storage.database import open_encrypted_db
 from daecore.storage.index import diagnostics, generations, pointer
 from daecore.storage.index import key as index_key
@@ -328,7 +329,7 @@ def test_unavailable_clock_evidence_never_authorizes_expiry(tmp_path, clock, mon
     elif enrollment_state == 'damaged':
         control.write_bytes(b'{"schema": true}')
     before = control.read_bytes() if control.exists() else None
-    publish = diagnostics.publish_bytes
+    publish = _atomic_file.publish_bytes
 
     def refuse_clock(path, data, **kwargs):
         if path == control:
@@ -337,7 +338,7 @@ def test_unavailable_clock_evidence_never_authorizes_expiry(tmp_path, clock, mon
 
     with monkeypatch.context() as fault:
         if enrollment_state == 'publication-refused':
-            fault.setattr(diagnostics, 'publish_bytes', refuse_clock)
+            fault.setattr(_atomic_file, 'publish_bytes', refuse_clock)
         assert _cleanup(tmp_path)['deleted'] == 0
     assert record.primary.exists()
     if enrollment_state in {'damaged', 'publication-refused'}:
@@ -371,9 +372,10 @@ import os, sys
 from pathlib import Path
 from daecore.operations.contract import Initiator
 from daecore.operations.runtime import operation_scope
+from daecore import _atomic_file
 from daecore.storage.index import diagnostics, generations
 base, candidate, boundary = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-publish = diagnostics.publish_bytes
+publish = _atomic_file.publish_bytes
 def die(path, data, **kwargs):
     proof = path.parent.name == 'replacements'
     if proof and boundary == 'before':
@@ -382,7 +384,7 @@ def die(path, data, **kwargs):
     if proof:
         os._exit(97)
     return result
-diagnostics.publish_bytes = die
+_atomic_file.publish_bytes = die
 with operation_scope('daecore.cli.refresh', initiator=Initiator.INTERNAL), generations.generation_lease(base):
     generations.commit_generation(base, candidate, encryption_key=b'd' * 32)
 '''

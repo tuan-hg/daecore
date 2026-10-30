@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from daecore import _atomic_file
 from daecore.storage.index import chunk_projection, connections, diagnostics, generations, pointer
 from daecore.storage.index import key as index_key
 from daecore.storage.janitor import plan_prune
@@ -379,7 +380,7 @@ def test_failed_replacement_receipt_does_not_falsely_fail_published_generation(t
         raise OSError('receipt publication refused')
 
     with monkeypatch.context() as fault:
-        fault.setattr(diagnostics, 'publish_bytes', refused)
+        fault.setattr(_atomic_file, 'publish_bytes', refused)
         published = generations.commit_generation(base, candidate, encryption_key=KEY)
     assert published.path == candidate and pointer.read_pointer(base).path == candidate
     assert diagnostics.record_for_primary(base, record.primary).replacement is None
@@ -390,7 +391,7 @@ def test_failed_replacement_receipt_does_not_falsely_fail_published_generation(t
 def test_completion_receipt_retries_without_redeleting_or_losing_original_reason(tmp_path, monkeypatch):
     base = tmp_path / 'index.db'
     record = write_diagnostic(base)
-    publish = diagnostics.publish_bytes
+    publish = _atomic_file.publish_bytes
 
     def refused(path, data, **kwargs):
         if path == record.path and json.loads(data)['state'] == 'removed':
@@ -398,7 +399,7 @@ def test_completion_receipt_retries_without_redeleting_or_losing_original_reason
         return publish(path, data, **kwargs)
 
     with monkeypatch.context() as fault:
-        fault.setattr(diagnostics, 'publish_bytes', refused)
+        fault.setattr(_atomic_file, 'publish_bytes', refused)
         report = _cleanup(tmp_path)
     assert report['deleted'] == 1 and report['retained'] == 1
     assert not record.primary.exists() and diagnostics.record_for_primary(base, record.primary).value['state'] == 'retained'
