@@ -21,6 +21,7 @@ from daecore.relay_support import (
     protocol,
     runtime_selection,
     spawn_broker,
+    spawn_records,
     spawn_tracking,
     startup_files,
 )
@@ -406,7 +407,7 @@ def spawn_daemon_process(
     env: dict[str, str] | None,
     cwd: str | None,
     boot_log,
-    startup_allowance_sec: float = spawn_tracking.SPAWN_RECOVERY_WAIT_SEC,
+    startup_allowance_sec: float = spawn_records.SPAWN_RECOVERY_WAIT_SEC,
 ) -> tuple[bool, object | None]:
     """Spawn directly when uncontained; use the WMI broker inside a job."""
     import subprocess
@@ -600,7 +601,7 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
         accepted, process = spawn_daemon_process(
             cmd, env=_relay_spawn_env(prefix), cwd=None,
             boot_log=_open_daemon_boot_log(cmd),
-            startup_allowance_sec=max(spawn_tracking.SPAWN_RECOVERY_WAIT_SEC, deadline - time.monotonic()),
+            startup_allowance_sec=max(spawn_records.SPAWN_RECOVERY_WAIT_SEC, deadline - time.monotonic()),
         )
         if not accepted:
             continue

@@ -147,6 +147,7 @@ REQUIRED_RUNTIME_FILES = (
     'daecore/relay_support/identity.py',
     'daecore/relay_support/startup_files.py',
     'daecore/relay_support/spawn_process.py',
+    'daecore/relay_support/spawn_records.py',
     'daecore/relay_support/spawn_tracking.py',
     'daecore/relay_support/spawn_broker.py',
     'daecore/relay_support/startup.py',

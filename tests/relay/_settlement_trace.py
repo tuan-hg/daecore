@@ -13,7 +13,7 @@ import psutil
 _STEPS = frozenset({
     'finish', 'settle_pending_spawn', '_stop_spawn_process', 'windows',
     '_spawn_children_protection', '_spawn_record_status', '_spawn_child_tree',
-    '_spawn_descendants', 'process_start_token', '_read_spawn_pending',
+    '_spawn_descendants', 'process_start_token', 'read_spawn_pending',
 })
 _LIMIT = 80
 

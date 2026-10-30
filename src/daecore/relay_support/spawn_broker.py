@@ -14,6 +14,7 @@ from daecore.relay_support import (
     diagnostics,
     environment,
     identity,
+    spawn_records,
     spawn_tracking,
     startup_files,
 )
@@ -127,7 +128,7 @@ def _write_spawn_request(
         # caller's directory so every relative path override keeps its meaning.
         "cwd": os.path.abspath(cwd) if cwd is not None else os.getcwd(),
         "boot_log": os.path.abspath(boot_log_path) if boot_log_path is not None else None,
-        "reservation": str(spawn_tracking._pending_spawn_path(identity.daecore_home())),
+        "reservation": str(spawn_records.pending_spawn_path(identity.daecore_home())),
     }, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
     if len(payload) > _SPAWN_REQUEST_MAX_BYTES:
         raise OSError("daemon spawn environment exceeds the bounded request size")

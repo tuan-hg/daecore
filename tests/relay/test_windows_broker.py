@@ -156,7 +156,7 @@ def test_wmi_command_exposes_only_the_private_request_path(
         "DAECORE_PRIVATE_TEST_VALUE": "not-for-the-process-list",
     }
     assert observed['payload']['schema'] == 2
-    assert observed['payload']['reservation'] == str(relay._pending_spawn_path(tmp_path))
+    assert observed['payload']['reservation'] == str(relay.pending_spawn_path(tmp_path))
     visible = " ".join(observed["args"]) + observed["env"][
         "DAECORE_WMI_SPAWN_COMMAND"
     ]

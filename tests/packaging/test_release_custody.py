@@ -38,6 +38,7 @@ RUNTIME_PAYLOAD: dict[str, bytes] = {
     'daecore/relay_support/identity.py': b'def tcp_alive():\n    return False\n',
     'daecore/relay_support/startup_files.py': b'def boot_log_path(home):\n    return None\n',
     'daecore/relay_support/spawn_process.py': b'def process_status():\n    return None\n',
+    'daecore/relay_support/spawn_records.py': b'SPAWN_OUTCOME_SCHEMA_VERSION = 1\n',
     'daecore/relay_support/spawn_tracking.py': b'def pending_spawn_active(home):\n    return False\n',
     'daecore/relay_support/spawn_broker.py': b'def relay_artifact_path():\n    return None\n',
     'daecore/relay_support/startup.py': b'def maybe_spawn_daemon():\n    return False\n',
@@ -1090,6 +1091,7 @@ def test_verification_checks_core_metadata_name(build_release, tmp_path: Path) -
     'daecore/scripts/mcp_launcher.py',
     'daecore/relay_support/startup_files.py',
     'daecore/relay_support/spawn_process.py',
+    'daecore/relay_support/spawn_records.py',
     'daecore/relay_support/spawn_tracking.py',
     'daecore/relay_support/spawn_broker.py',
 ])

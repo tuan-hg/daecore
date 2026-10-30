@@ -17,6 +17,7 @@ _SOURCES = {
     'identity': 'from daecore.relay_support import protocol\n\n\ndef url():\n    return protocol.ROUTE\n',
     'startup_files': '',
     'spawn_process': 'def process_status():\n    return None\n',
+    'spawn_records': 'def record_spawn():\n    return None\n',
     'spawn_tracking': 'def start_tracking():\n    return None\n',
     'spawn_broker': f'from pathlib import Path\n\n{_PATH_RULE}\n',
     'startup': (

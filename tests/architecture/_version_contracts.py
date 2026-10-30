@@ -288,7 +288,7 @@ NAMED_CONTRACTS: dict[str, ContractSpec] = {
     **_group(
         kind='wire-protocol', compatibility='exact', disposition='current',
         test_owner='tests/relay/test_spawn_outcomes.py', rows={
-            'src/daecore/relay_support/spawn_tracking.py:SPAWN_OUTCOME_SCHEMA_VERSION':
+            'src/daecore/relay_support/spawn_records.py:SPAWN_OUTCOME_SCHEMA_VERSION':
                 'daemon.spawn-outcome',
         },
     ),
