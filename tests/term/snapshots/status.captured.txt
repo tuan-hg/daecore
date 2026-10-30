@@ -12,7 +12,7 @@ Resources
          RAM  459 MiB · Daecore 401 MiB · 3 agent connections 58 MiB
   GPU memory  1.8 GiB of 8.0 GiB
         disk  10.2 GiB · measured 4 days ago (stale)
-  ▲ 6 retained files need attention — daecore status -v lists them
+  ▲ 6 retained files need attention — checked 4 days ago (stale); daecore status -v lists them
 
 Agents
        sessions  2 connected now

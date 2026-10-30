@@ -72,6 +72,7 @@ Service
   workspace here  repo · enabled
 
 Retained files
+checked 4 days ago (stale)
    rollback runtime  3.0 GiB · active process use is unknown
     relocation copy  2.0 GiB · relocation is awaiting verified completion
      retained model  256 MiB · no pinned download source is recorded

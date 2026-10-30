@@ -412,8 +412,9 @@ observations.
 ## Restoring from a checkpoint
 
 `daecore status` warns when retained files need attention. Run
-`daecore status -v` to see which ones and why;
-`daecore status --json -v` lists every retained file with its declared version,
+`daecore status -v` to see which ones and why. Both say when the list was
+checked: Daecore checks hourly, so a file removed since then still appears
+until the next check. `daecore status --json -v` lists every retained file with its declared version,
 what was checked and why cleanup is blocked. A supported
 manifest is not proof that a checkpoint can restore today's installation. Unknown
 artifacts remain protected for review. Restore with

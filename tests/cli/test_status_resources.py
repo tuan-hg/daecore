@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import re
 from dataclasses import replace
+from datetime import UTC, datetime
 
 import pytest
 
@@ -188,13 +189,18 @@ def test_status_shows_the_newest_automatic_checkpoint_apart_from_manual_backups(
 
 
 @pytest.mark.parametrize(('attention', 'issues', 'shown'), [
-    (2, [], '▲ 2 retained files need attention — daecore status -v lists them'),
-    (1, ['the census reached its time limit'], '▲ at least 1 retained file needs attention — daecore status -v lists them'),
-    (0, ['the census reached its time limit'], '· Retained files only partly checked — daecore status -v says why'),
+    (2, [], '▲ 2 retained files need attention — checked 1 h ago; daecore status -v lists them'),
+    (1, ['the census reached its time limit'],
+     '▲ at least 1 retained file needs attention — checked 1 h ago; daecore status -v lists them'),
+    (0, ['the census reached its time limit'], '· Retained files only partly checked — 1 h ago; daecore status -v says why'),
     (0, [], None),
 ])
-def test_plain_status_flags_retained_files_that_need_attention(tmp_path, attention, issues, shown):
+def test_plain_status_flags_retained_files_that_need_attention(tmp_path, monkeypatch, attention, issues, shown):
+    from daecore import resources
     from daecore.artifact_observation import ArtifactObservation, ArtifactSize
+
+    # The list is an hour old, so the line says when it was checked.
+    monkeypatch.setattr(resources, 'utc_now', lambda: datetime(2026, 10, 27, 13, 0, tzinfo=UTC))
 
     def artifact(name, **changes):
         return ArtifactObservation(**{

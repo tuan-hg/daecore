@@ -196,15 +196,13 @@ def _gpu_label(gpu) -> str:
 def _disk_label(disk, dot):
     if disk.get('state') not in {'available', 'partial'}:
         return 'not yet measured' if 'Not yet' in disk.get('detail', '') else 'unavailable'
-    from daecore.resources import REFRESH_SECONDS
-    from daecore.time_utils import parse_time, utc_now
+    from daecore.resources import observed_ago
 
-    age = max(0, int((utc_now() - parse_time(disk['observed_at'])).total_seconds()))
     # The size of Daecore's files, each counted once; the categories in -v add up to it.
     label = term.format_bytes(disk['unique_file_bytes'])
     if disk['state'] == 'partial':
         label = 'at least ' + label + ' (incomplete)'
-    return f'{label} {dot} measured {term.format_ago(age)}' + (' (stale)' if age > 2 * REFRESH_SECONDS else '')
+    return f"{label} {dot} measured {observed_ago(disk['observed_at'])}"
 
 
 def _resource_rows(snapshot, dot):
@@ -218,17 +216,21 @@ def _resource_rows(snapshot, dot):
 
 
 def _retained_note(artifacts, stream) -> None:
-    """One line when retained files need attention, which -v lists; an incomplete list may hold more."""
+    """One line when retained files need attention, which -v lists; an incomplete list may hold more.
+    Both lines say when the list was checked: files cleaned up after that still appear."""
+    from daecore.resources import observed_ago
     from daecore.resources.artifacts import artifact_counts
 
     attention = artifact_counts(artifacts).get('needs_attention')
     partial = bool(artifacts.get('issues'))
     if attention:
         headline = term.count(attention, 'retained file') + (' needs' if attention == 1 else ' need') + ' attention'
-        term.step('warn', ('at least ' if partial else '') + headline, detail='daecore status -v lists them',
+        term.step('warn', ('at least ' if partial else '') + headline,
+                  detail=f"checked {observed_ago(artifacts['observed_at'])}; daecore status -v lists them",
                   stream=stream)
     elif partial:
-        term.step('info', 'Retained files only partly checked', detail='daecore status -v says why', stream=stream)
+        term.step('info', 'Retained files only partly checked',
+                  detail=f"{observed_ago(artifacts['observed_at'])}; daecore status -v says why", stream=stream)
 
 
 def _memory_use_rows(memory, dot):

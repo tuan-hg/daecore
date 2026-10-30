@@ -85,8 +85,10 @@ def _attention_reason(item: ArtifactObservation) -> str:
 
 
 def render_retained(value: dict, *, stream) -> None:
-    """Retained files that need attention, one row per kind and reason; never inspects storage."""
+    """Retained files that need attention, one row per kind and reason, with when the list was checked;
+    never inspects storage."""
     from daecore import term
+    from daecore.resources import observed_ago
 
     if value.get('state') == 'unavailable' or not value:
         term.step('info', 'Retained file details unavailable',
@@ -110,7 +112,7 @@ def render_retained(value: dict, *, stream) -> None:
             parts = [*([f'{len(members):,}'] if len(members) > 1 else []),
                      term.format_bytes(total) if total is not None else 'size unmeasured', reason]
             rows.append((kind, f' {dot} '.join(parts)))
-        term.panel('Retained files', rows, stream=stream)
+        term.panel('Retained files', rows, subtitle=f"checked {observed_ago(value['observed_at'])}", stream=stream)
         others = len(items) - sum(map(len, groups.values()))
         if others:
             term.step('info', f'{term.count(others, "more retained file")} listed in status --json -v', stream=stream)
