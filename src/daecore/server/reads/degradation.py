@@ -28,7 +28,7 @@ def embed_query_or_degrade(
 
     try:
         # Dense retrieval is the regular path, so the query embedding waits for
-        # its turn on a busy model queue; only optional reranking is skipped.
+        # its turn on a busy model queue, as reranking does after it.
         with inference_wait('required'):
             return get_context().embed(query), None
     except ModelStagingInProgress:

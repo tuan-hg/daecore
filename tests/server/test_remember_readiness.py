@@ -110,6 +110,25 @@ def test_direct_remember_waits_before_mutation_but_not_for_other_models(warming)
             warming.finish.set()
 
 
+def test_the_duplicate_check_waits_its_turn_on_a_busy_model_queue(warming, monkeypatch):
+    """The check needs milliseconds of model time, so it takes its turn on the
+    shared queue instead of giving up once the request's allowance is spent."""
+    from daecore.inference.execution import inference_wait_policy
+    from daecore.retrieval.searcher import SemanticSearcher
+
+    policies = []
+    original = SemanticSearcher.probe_memory_neighbors
+
+    def probe(self, *args, **kwargs):
+        policies.append(inference_wait_policy())
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(SemanticSearcher, 'probe_memory_neighbors', probe)
+    warming.release.set()
+    _assert_saved_without_unavailable(remember('a check that waits its turn', model='fixture-model'))
+    assert policies == ['required']
+
+
 def test_mcp_remember_waits_without_taking_the_sdk_pool_or_mutation(warming):
     async def scenario():
         async with Client(warming.application.mcp) as client:

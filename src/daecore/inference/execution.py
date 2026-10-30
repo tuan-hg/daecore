@@ -216,10 +216,10 @@ def inference_wait(policy: str):
     """How long model admissions in this scope may wait inside an agent's request.
 
     'allowance' shares the request's availability allowance. 'required' work, which
-    the response cannot do without, may wait until REQUIRED_WAIT_RESERVE_SECONDS
-    before the deadline, never less than the allowance; its waiting still spends the
-    allowance, so optional work after it gets only what is left. 'never' takes a free
-    turn or none. A dispatched call carries its policy to the executor; work outside
+    a complete response needs (the query embedding, reranking and the duplicate
+    check), may wait until REQUIRED_WAIT_RESERVE_SECONDS before the deadline, never
+    less than the allowance; its waiting still spends the allowance, so 'allowance'
+    work after it gets only what is left. 'never' takes a free turn or none. A dispatched call carries its policy to the executor; work outside
     an agent's request keeps its own limits.
     """
     if policy not in WAIT_POLICIES:

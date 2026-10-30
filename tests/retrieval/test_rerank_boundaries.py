@@ -129,6 +129,24 @@ class RegisteredRerankerBoundaryTests:
         assert passages == ['registered long-shape passage'] * 4
         assert batch_size == 4
 
+    def test_reranking_waits_its_turn_on_a_busy_model_queue(self, request):
+        """Like the query embedding, reranking takes its turn on the shared queue
+        instead of giving up once the request's two-second allowance is spent."""
+        from daecore.inference.execution import inference_wait_policy
+
+        instance, _ = self._searcher_with_overflow('refuse')
+        request.addfinalizer(instance.close)
+        policies = []
+
+        class _Recording:
+            def rerank(self, query, passages, batch_size=16):
+                policies.append(inference_wait_policy())
+                return [0.5 for _ in passages]
+
+        scores, degradation = instance._score_passages(
+            'a question', [1], texts=instance.result_rows.read_texts([1]), reranker=_Recording())
+        assert (scores, degradation, policies) == ({1: 0.5}, None, ['required'])
+
     @pytest.mark.parametrize('action', ['bypass', 'refuse'])
     def test_query_overflow_refuses_the_query_instead_of_ranking_part_of_it(self, request, action):
         instance, session = self._searcher_with_overflow(action)

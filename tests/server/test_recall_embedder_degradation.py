@@ -165,7 +165,7 @@ def test_healthy_embedder_is_unchanged(recall_boundary, monkeypatch):
 
 
 def test_a_busy_model_queue_delays_the_query_embedding_instead_of_dropping_it(recall_boundary, monkeypatch):
-    """Dense retrieval is the regular path, so only optional reranking degrades.
+    """Dense retrieval is the regular path, so a busy queue delays it instead of dropping it.
 
     Another model holds the shared queue past the request's two-second
     allowance; the query embedding waits for its turn rather than leaving the
@@ -193,7 +193,7 @@ def test_a_busy_model_queue_delays_the_query_embedding_instead_of_dropping_it(re
 
     assert "corpus_embedder_unavailable" not in body
     assert seen["embeddings"] == [[('deployment rollback', [0.1])]]
-    # The wait spent the allowance, so reranking after it gets only what is left.
+    # The wait spent the allowance; reranking after it waits its own turn under the same cutoff.
     assert remaining == [0.]
 
 

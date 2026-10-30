@@ -552,11 +552,17 @@ class ServingContext:
                     record_id=memory_id(content),
                 )
 
+            from daecore.inference.execution import inference_wait
             from daecore.memory.engine import NEIGHBOR_CANDIDATES
 
             # The probe owns its read snapshot through inference. A concurrent
             # reader retirement reaches the writer's optional-probe handler.
-            return searcher.probe_memory_neighbors(content, model, limit=NEIGHBOR_CANDIDATES, on_embedding=save_vector)
+            # The check needs milliseconds of model time, so it waits its turn
+            # on a busy model queue as a query embedding does; only a model
+            # that is not ready yet skips it.
+            with inference_wait('required'):
+                return searcher.probe_memory_neighbors(content, model, limit=NEIGHBOR_CANDIDATES,
+                                                       on_embedding=save_vector)
 
 
     def _get_model(self, *, wait: bool = False):

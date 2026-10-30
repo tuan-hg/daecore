@@ -607,14 +607,19 @@ class SemanticSearcher:
         """One complete score vector, or this call's explicit degradation."""
         if not atom_ids:
             return {}, None
+        from daecore.inference.execution import inference_wait
         from daecore.inference.sequence_budget import QueryWindowExceeded, RerankQueryOverflow
         from daecore.retrieval.candidate_cache import RERANK_SCORES
 
         score_stats = stats if stats is not None else {}
         try:
-            scores = RERANK_SCORES.scores(
-                reranker, query_text, [(texts[atom][0].hex(), texts[atom][1]) for atom in atom_ids], stats=score_stats,
-            )
+            # Reranking waits its turn on a busy model queue, as the query
+            # embedding does; only the request's cutoff makes it skip.
+            with inference_wait('required'):
+                scores = RERANK_SCORES.scores(
+                    reranker, query_text, [(texts[atom][0].hex(), texts[atom][1]) for atom in atom_ids],
+                    stats=score_stats,
+                )
         except RerankQueryOverflow as exc:
             # Recall answers the whole question or refuses it. The registered
             # overflow action belongs to the ranking contract and stays as
