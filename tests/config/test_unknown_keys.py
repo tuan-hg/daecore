@@ -158,6 +158,23 @@ def test_a_retired_key_is_ignored_and_reported_by_its_full_path(table: str, key:
     assert doc.unknown_keys == (path,)
 
 
+def test_a_leftover_archive_table_and_sealed_source_are_ignored_and_reported() -> None:
+    # The shapes an earlier release wrote: a whole table and a source flag.
+    doc = parse_authority_document(b'''\
+schema_version = 2
+[workspace."ws-a".archive]
+patterns = ["docs/old/", "!docs/old/README.md"]
+[[workspace."ws-a".sources]]
+name = "docs"
+path = "docs"
+files = ["*.md"]
+sealed = true
+''', source=None)
+
+    assert doc.unknown_keys == ('workspace."ws-a".archive', 'workspace."ws-a".sources[0].sealed')
+    assert [source.path for source in doc.stanzas['ws-a'].sources] == ['docs']
+
+
 def test_the_parsers_read_exactly_the_parser_options_a_source_accepts() -> None:
     parsers = Path(__file__).resolve().parents[2] / 'src' / 'daecore' / 'parsers'
     read = {
