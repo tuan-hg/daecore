@@ -691,7 +691,7 @@ NON_CONTRACT_NAMED_VALUES: dict[str, str] = {
     'src/daecore/retrieval/build/state.py:_BUILD_PUBLICATION_SCHEMA': 'SQL DDL',
     'src/daecore/retrieval/build/state.py:_SCHEMA': 'SQL DDL',
     'src/daecore/sentinel/ownership.py:_VERSION_FRAGMENT': 'validation regex fragment',
-    'src/daecore/setup/merge/json_patch.py:SETUP_VERSION_KEY': 'JSON field name',
+    'src/daecore/setup/merge/_json_patch_values.py:SETUP_VERSION_KEY': 'JSON field name',
 }
 
 

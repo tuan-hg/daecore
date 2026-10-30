@@ -51,8 +51,8 @@ from daecore.setup.merge.json_patch import (
     SETUP_HASH_BASIS_KEY,
     SETUP_TEMPLATE_HASH_KEY,
     SETUP_VERSION_KEY,
-    JsonPatchEngine,
-    _canonical_json,
+    apply_document_patches,
+    canonical_json,
     proven_markerless_key_values,
     prune_owned_entries,
 )
@@ -317,7 +317,7 @@ def _plan_json_remove(
     prune_owned_entries(result, [])
     # Only exact stamp-proven markerless keys need pointer operations. The
     # generic sweep above needs neither retired paths nor retired sentinels.
-    JsonPatchEngine()._apply_patches(result, [
+    apply_document_patches(result, [
         {
             'op': 'remove-by-key', 'path': path,
             'sentinel': value['_daecore_owned'], 'value': value,
@@ -343,7 +343,7 @@ def _plan_json_remove(
         'removed Daecore-owned entries' if before_entries != result
         else 'removed Daecore setup metadata'
     )
-    payload = (_canonical_json(result, indent=2) + '\n').encode('utf-8')
+    payload = (canonical_json(result, indent=2) + '\n').encode('utf-8')
     husk = _json_contentless(result, before_doc)
     if item.kind == 'jsonc-remove-by-key':
         from daecore.setup.merge import jsonc
