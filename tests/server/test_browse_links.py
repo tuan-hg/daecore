@@ -322,7 +322,8 @@ def test_removed_citations_and_edited_notes_do_not_match_old_index_links(served)
 def test_reasserted_citation_is_pending_until_its_new_binding_is_projected(served):
     cited = _remember(served, 'The guide supports this.', (WS, 'docs/guide.md'))
     path = 'docs/guide.md'
-    revised = TEXTS[(WS, path)] + '\nMore surrounding context.\n'
+    # New words beside the quote: within the characters stored around it.
+    revised = TEXTS[(WS, path)].replace('twice.\n', 'twice.\n\nMore surrounding context.\n')
     with closing(connections.open_db(served.base)) as conn:
         _write(conn, WS, path, revised)
         conn.commit()
