@@ -10,6 +10,7 @@ import pytest
 from daecore import term
 from daecore.daemon.spawn_guard import render_daemon_spawn_refusal
 from daecore.lifecycle_gate import LifecycleMode, MaintenanceDecision
+from daecore.relay_support import runtime_selection
 from daecore.relay_support.protocol import maintenance_refusal
 from tests._helpers.broken_stream import BROKEN_STREAM_ERRORS, BrokenStream, full_stderr_pipe
 
@@ -90,7 +91,7 @@ def test_lifecycle_refusal_finishes_with_a_full_stderr_pipe(tmp_path, monkeypatc
             monkeypatch.setattr(spawn_tracking, 'pending_spawn_message', lambda *_a: None)
 
             def cannot_spawn(*_args, **_kwargs):
-                raise identity.DaemonRuntimeError('runtime is not available')
+                raise runtime_selection.DaemonRuntimeError('runtime is not available')
 
             monkeypatch.setattr(process_control, 'spawn_detached', cannot_spawn)
 

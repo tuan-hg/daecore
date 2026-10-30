@@ -6,6 +6,7 @@ import pytest
 
 from daecore.daemon import process_control, spawn_guard
 from daecore.relay_support import spawn_tracking, startup_files
+from daecore.relay_support.runtime_selection import DaemonRuntimeError
 from tests._helpers.broken_stream import BrokenStream
 
 
@@ -20,7 +21,7 @@ def test_start_failure_note_keeps_its_result(tmp_path, monkeypatch, capsys, stre
     monkeypatch.setattr(process_control.identity, 'tcp_alive', lambda *_: False)
 
     def refuse_runtime(*args, **kwargs):
-        raise process_control.identity.DaemonRuntimeError('runtime selection unavailable')
+        raise DaemonRuntimeError('runtime selection unavailable')
 
     monkeypatch.setattr(process_control, 'spawn_detached', refuse_runtime)
     with monkeypatch.context() as streams:

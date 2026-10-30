@@ -26,7 +26,7 @@ def switched(tmp_path, monkeypatch):
     monkeypatch.setenv('DAECORE_HOME', str(tmp_path / 'home'))
     target = tmp_path / 'active'
     selection = SimpleNamespace(require_target=lambda: target)
-    monkeypatch.setattr('daecore.relay_support.identity.select_runtime', lambda _: selection)
+    monkeypatch.setattr('daecore.relay_support.runtime_selection.select_runtime', lambda _: selection)
     with operation_scope('daecore.cli.install', initiator=Initiator.CLI):
         path = authority_config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -66,7 +66,7 @@ def test_active_interpreter_receipt_and_staleness_are_enforced(switched, monkeyp
 @pytest.mark.parametrize('persisted', [False, True])
 def test_in_process_diagnostics_record_the_actual_exit_status(switched, monkeypatch, persisted):
     config, _target = switched
-    monkeypatch.setattr('daecore.relay_support.identity.select_runtime', lambda _: SimpleNamespace(require_target=lambda: None))
+    monkeypatch.setattr('daecore.relay_support.runtime_selection.select_runtime', lambda _: SimpleNamespace(require_target=lambda: None))
     monkeypatch.setattr('daecore.doctor.session.run_doctor',
                         lambda **_: replace(doctor_result(), evidence_persisted=persisted))
     result = doctor.verify(config)
@@ -85,7 +85,7 @@ def test_in_process_proof_revalidates_the_same_identity(switched, monkeypatch, m
 
     config, other = switched
     selected = [Path(sys.prefix) if managed else None]
-    monkeypatch.setattr('daecore.relay_support.identity.select_runtime',
+    monkeypatch.setattr('daecore.relay_support.runtime_selection.select_runtime',
                         lambda _: SimpleNamespace(require_target=lambda: selected[0]))
     monkeypatch.setattr('daecore.subprocesses.run_captured', lambda *a, **kw: pytest.fail('same interpreter'))
     if change == 'admission-resume':

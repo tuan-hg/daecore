@@ -17,6 +17,7 @@ import pytest
 
 from daecore.daemon import runtime
 from daecore.paths import relay_script_path
+from daecore.relay_support import runtime_selection
 from tests._helpers.handoffs import capture_handoffs
 from tests._helpers.runtime_targets import make_runtime_target
 
@@ -63,10 +64,9 @@ def _point_at(home: Path, target: Path) -> None:
 
 
 def _intact_relay(home: Path, name: str, body: bytes) -> tuple[Path, Path]:
-    from daecore.relay_support import identity
 
     target = make_runtime_target(home, name)
-    package = identity.installed_package_root(target)
+    package = runtime_selection.installed_package_root(target)
     assert package is not None
     source = package / 'relay.py'
     source.write_bytes(body)

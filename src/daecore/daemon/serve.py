@@ -220,7 +220,7 @@ def run_daemon(*, host: str, port: int | None, pidfile: str | None, allow_remote
     # already waiting on the port, so the successor satisfies them. A process
     # that IS a handoff successor and still diverges refuses instead of
     # hopping again.
-    from daecore.relay_support.identity import DaemonRuntimeError
+    from daecore.relay_support.runtime_selection import DaemonRuntimeError
 
     try:
         divergence = outdated_runtime_spawn_divergence()

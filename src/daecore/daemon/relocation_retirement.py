@@ -47,7 +47,7 @@ def _dependencies(root: Path, record: dict) -> None:
     from daecore.daemon.update_state import read_update_state, update_state_path
     from daecore.home_activation import read_activation
     from daecore.paths import home
-    from daecore.relay_support.identity import read_runtime_pointer
+    from daecore.relay_support.runtime_selection import read_runtime_pointer
     from daecore.setup.merge.types import SetupError
     from daecore.setup.relocation import host_path_dependencies
     from daecore.workspace.registry import load_registry

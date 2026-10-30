@@ -120,7 +120,7 @@ def _mcp_python_executable(executable: str) -> str:
         return executable
 
     path = Path(executable)
-    from daecore.relay_support.identity import venv_base_python
+    from daecore.relay_support.runtime_selection import venv_base_python
 
     if path.parent.name.lower() == 'scripts' or (path.parent.parent / 'pyvenv.cfg').exists():
         base = venv_base_python(path.parent.parent)

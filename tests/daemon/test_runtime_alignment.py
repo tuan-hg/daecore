@@ -16,7 +16,7 @@ import daecore.daemon.serve as daemon_serve
 from daecore import exit_codes
 from daecore.daemon import identity, process_control, spawn_guard, uninstall_transaction
 from daecore.relay_support import identity as relay_identity
-from daecore.relay_support import spawn_tracking, startup
+from daecore.relay_support import runtime_selection, spawn_tracking, startup
 from tests._helpers.daemon_tls import fixture_certificate
 from tests._helpers.runtime_targets import make_runtime_target
 from tests.relay._spawn import capture_spawn_commands
@@ -47,7 +47,7 @@ def test_relay_selected_fallback_enters_serve(admitted_home, monkeypatch, curren
     (home / 'update-state.json').write_text(json.dumps({
         'runtime_target': str(selected if fallback == 'receipt' else home / 'runtime/daecore-missing'),
     }), encoding='utf-8')
-    package = relay_identity.installed_package_root(selected)
+    package = runtime_selection.installed_package_root(selected)
     assert package is not None
     monkeypatch.setattr(daecore, '__file__', str(package / '__init__.py'))
     monkeypatch.setattr(spawn_guard, 'hand_off_serve_to_current', lambda *_a, **_kw: pytest.fail('selected fallback handed off'))
@@ -100,7 +100,7 @@ def test_refused_selection_cannot_enter_serve(admitted_home, monkeypatch, capsys
     monkeypatch.setenv('DAECORE_SERVE_IGNORE_RUNTIME_MISMATCH', override)
     monkeypatch.setattr(daemon_serve, '_serve_with_lifecycle_lease', lambda *_a, **_kw: pytest.fail('refused runtime started'))
     monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_kw: pytest.fail('refused runtime spawned'))
-    with pytest.raises(relay_identity.DaemonRuntimeError, match='No intact managed runtime'):
+    with pytest.raises(runtime_selection.DaemonRuntimeError, match='No intact managed runtime'):
         process_control.daemon_interpreter()
     assert capture_spawn_commands() == []
     assert serve_command.cmd_serve(SimpleNamespace()) == exit_codes.FAILED

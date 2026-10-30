@@ -65,7 +65,7 @@ from daecore.daemon.runtime._use import (
 from daecore.filesystem_walk import logical_path
 from daecore.operation_files import replace_file, sync_parent
 from daecore.paths import home
-from daecore.relay_support import identity
+from daecore.relay_support import runtime_selection
 
 
 class RuntimeState(Enum):
@@ -160,7 +160,7 @@ def observe_runtime_artifacts(home_dir: Path, budget, *, recorded_roles=None):
     targets = {}
     for name, role in (('current', 'active_runtime'), ('current.rollback', 'rollback_runtime')):
         pointer = root / name
-        target = identity.read_runtime_pointer(pointer, max_bytes=4096)
+        target = runtime_selection.read_runtime_pointer(pointer, max_bytes=4096)
         if target is not None and target.absolute().parent == root.absolute():
             targets.setdefault(str(target.absolute()), role)
         elif target is not None or file_probe.path_exists(pointer):
@@ -226,7 +226,7 @@ def observe_runtime_artifacts(home_dir: Path, budget, *, recorded_roles=None):
 def is_managed_runtime(target: Path, *, runtime_root: Path | None = None) -> bool:
     """The relay's intact predicate, anchored to this installation's runtime root."""
     root = home() / "runtime" if runtime_root is None else runtime_root
-    return identity.runtime_target_problem(target, root) is None
+    return runtime_selection.runtime_target_problem(target, root) is None
 
 
 def find_repair_target() -> Path | None:
@@ -239,7 +239,7 @@ def find_repair_target() -> Path | None:
 
     With no committed managed evidence, uncommitted candidates are ignored.
     """
-    return identity.select_runtime(home(), skip_current=True).target
+    return runtime_selection.select_runtime(home(), skip_current=True).target
 
 
 def health() -> RuntimeHealth:
@@ -268,7 +268,7 @@ def health() -> RuntimeHealth:
     target = current_target()
     rollback_tgt, rollback_error = _read_rollback()
     repair_tgt = find_repair_target()
-    selection = identity.select_runtime(home())
+    selection = runtime_selection.select_runtime(home())
 
     if selection.managed and (target is None or not is_managed_runtime(target)):
         state = RuntimeState.BROKEN
@@ -415,7 +415,7 @@ def _read_pointer(link: Path) -> Path | None:
     reader is the relay's, so the spawn ladder and this owner agree on what a
     pointer says.
     """
-    return identity.read_runtime_pointer(link)
+    return runtime_selection.read_runtime_pointer(link)
 
 
 def _read_rollback() -> tuple[Path | None, str | None]:

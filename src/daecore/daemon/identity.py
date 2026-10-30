@@ -7,8 +7,11 @@ from importlib import metadata
 from pathlib import Path
 
 from daecore import file_probe
-from daecore.relay_support.identity import installed_distribution_evidence, installed_package_root
 from daecore.relay_support.protocol import RELAY_PROTOCOL_VERSION
+from daecore.relay_support.runtime_selection import (
+    installed_distribution_evidence,
+    installed_package_root,
+)
 
 REPLACEMENT_REQUEST_SCHEMA = 1
 

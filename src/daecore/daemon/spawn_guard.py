@@ -61,7 +61,7 @@ def outdated_runtime_spawn_divergence(
     flavor twin of the same build) is not divergence.
     """
     from daecore.paths import home
-    from daecore.relay_support.identity import select_runtime
+    from daecore.relay_support.runtime_selection import select_runtime
 
     current = select_runtime(home()).require_target()
     if current is None:
@@ -146,7 +146,7 @@ def hand_off_serve_to_current(
     import subprocess
 
     from daecore.paths import home
-    from daecore.relay_support.identity import select_runtime
+    from daecore.relay_support.runtime_selection import select_runtime
     from daecore.relay_support.spawn_tracking import (
         SPAWN_OUTCOME_ENV,
         DaemonSpawnAttempt,

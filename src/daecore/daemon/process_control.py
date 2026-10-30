@@ -31,7 +31,14 @@ from typing import Literal, NamedTuple
 
 from daecore import envconf, exception_text
 from daecore.paths import home, paths_equal
-from daecore.relay_support import identity, protocol, spawn_tracking, startup, startup_files
+from daecore.relay_support import (
+    identity,
+    protocol,
+    runtime_selection,
+    spawn_tracking,
+    startup,
+    startup_files,
+)
 from daecore.relay_support.diagnostics import stderr_note
 from daecore.relay_support.environment import child_environment
 
@@ -347,9 +354,9 @@ def wait_for_process_exit(pid: int, timeout_sec: float = 3.0) -> bool:
 # === Runtime identity =========================================================
 
 
-def _selected_runtime_python(selection: identity.RuntimeSelection | None = None) -> str | None:
+def _selected_runtime_python(selection: runtime_selection.RuntimeSelection | None = None) -> str | None:
     """Return the serving interpreter; committed state without one refuses."""
-    from daecore.relay_support.identity import select_runtime
+    from daecore.relay_support.runtime_selection import select_runtime
 
     if selection is None:
         selection = select_runtime(home())
@@ -369,7 +376,7 @@ def _same_python_environment(executable: str) -> bool:
     daemon_python = Path(executable)
     try:
         expected_runtime_python = _selected_runtime_python()
-    except identity.DaemonRuntimeError:
+    except runtime_selection.DaemonRuntimeError:
         return False
     expected_python = (
         Path(expected_runtime_python)
@@ -418,7 +425,7 @@ def _runtime_fingerprint_matches(value) -> bool:
     """True when ``value`` describes the same installed Daecore runtime."""
     try:
         expected = _expected_runtime_fingerprint()
-    except identity.DaemonRuntimeError:
+    except runtime_selection.DaemonRuntimeError:
         return False
     if expected is None:
         return True
@@ -636,7 +643,7 @@ def serving_version() -> str | None:
     """
     try:
         target_python = _selected_runtime_python()
-    except identity.DaemonRuntimeError:
+    except runtime_selection.DaemonRuntimeError:
         return None
     if target_python is not None:
         from daecore.daemon.identity import runtime_version_for_install
@@ -878,7 +885,7 @@ def _windows_daemon_interpreter(executable: Path) -> DaemonInterpreter:
     """Bypass a valid venv, otherwise use only its console redirector."""
     if executable.name.lower() == 'pythonw.exe':
         executable = executable.with_name('python.exe')
-    base = identity.venv_base_python(executable.parent.parent)
+    base = runtime_selection.venv_base_python(executable.parent.parent)
     if base is not None:
         return DaemonInterpreter(python=str(base), pyvenv_launcher=str(executable))
     return DaemonInterpreter(str(executable))
@@ -905,7 +912,7 @@ def daemon_interpreter() -> DaemonInterpreter:
     child environment follows that choice even if the runtime pointer
     changes before spawn.
     """
-    selection = identity.select_runtime(home())
+    selection = runtime_selection.select_runtime(home())
     target_python = _selected_runtime_python(selection)
     candidate = Path(target_python) if target_python is not None else Path(sys.executable)
     if os.name == "nt":
@@ -1338,7 +1345,7 @@ def spawn_and_wait(
                         if install_transaction_id is not None
                         else spawn_detached(host, port)
                     )
-                except identity.DaemonRuntimeError as exc:
+                except runtime_selection.DaemonRuntimeError as exc:
                     stderr_note(f'daecore: Daecore start refused — {exc}', bounded=True)
                     return False
                 if _is_spawn_process_monitor(spawn_refusal):

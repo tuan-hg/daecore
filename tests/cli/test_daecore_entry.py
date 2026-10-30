@@ -78,8 +78,8 @@ def test_resolver_matches_runtime_read_pointer_for_text_marker(tmp_path):
     pointer = runtime_dir / "current"
     pointer.write_text(str(target) + "\n")
 
-    assert _daecore_entry._resolve_pointer(pointer) == target
-    assert _daecore_entry._resolve_pointer(pointer) == _real_read_pointer(pointer)
+    assert _daecore_entry.read_runtime_pointer(pointer) == target
+    assert _daecore_entry.read_runtime_pointer(pointer) == _real_read_pointer(pointer)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows runtime pointers are always text markers")
@@ -95,15 +95,15 @@ def test_resolver_matches_runtime_read_pointer_for_symlink(tmp_path):
     except OSError:
         pytest.skip("symlink creation not permitted in this environment")
 
-    assert _daecore_entry._resolve_pointer(pointer) == target
-    assert _daecore_entry._resolve_pointer(pointer) == _real_read_pointer(pointer)
+    assert _daecore_entry.read_runtime_pointer(pointer) == target
+    assert _daecore_entry.read_runtime_pointer(pointer) == _real_read_pointer(pointer)
 
 
 def test_resolver_matches_runtime_read_pointer_for_missing_pointer(tmp_path):
     """No pointer at all -- neither a symlink nor a text-marker file."""
     pointer = tmp_path / "runtime" / "current"
 
-    assert _daecore_entry._resolve_pointer(pointer) is None
+    assert _daecore_entry.read_runtime_pointer(pointer) is None
     assert _real_read_pointer(pointer) is None
 
 

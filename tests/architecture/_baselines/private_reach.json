@@ -1,7 +1,4 @@
 {
- "_daecore_entry": [
-  "_resolve_pointer"
- ],
  "daecore": [
   "_atomic_file",
   "_durable_file"

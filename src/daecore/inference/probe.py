@@ -31,7 +31,7 @@ def run_python_probe(script: str, *, arguments=(), python: str | None = None):
     env.pop('__PYVENV_LAUNCHER__', None)
     env['PYTHONIOENCODING'] = 'utf-8'  # matches the diagnostic decoder below
     if os.name == 'nt':
-        from daecore.relay_support.identity import venv_base_python
+        from daecore.relay_support.runtime_selection import venv_base_python
 
         base = venv_base_python(executable.parent.parent)
         if base is not None:

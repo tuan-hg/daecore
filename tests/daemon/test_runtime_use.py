@@ -12,6 +12,7 @@ import pytest
 from daecore import runtime_use
 from daecore.daemon.runtime import enroll_runtime, record_runtime_outcome
 from daecore.package_install import create_runtime, runtime_executable
+from daecore.relay_support import runtime_selection
 from daecore.subprocesses import no_window_kwargs
 
 
@@ -241,7 +242,7 @@ def test_uppercase_interpreter_path_still_acquires_its_startup_pin(managed_runti
 def test_runtime_is_pinned_before_base_or_venv_python_bootstraps(managed_runtime, monkeypatch, caller):
     from daecore.daemon import process_control
     from daecore.inference import probe
-    from daecore.relay_support import identity, spawn_tracking
+    from daecore.relay_support import spawn_tracking
 
     root = managed_runtime
     executable = str(runtime_executable(root, 'python'))
@@ -260,7 +261,7 @@ def test_runtime_is_pinned_before_base_or_venv_python_bootstraps(managed_runtime
     if caller == 'direct':
         prove(runtime_use.runtime_popen([executable, '-I', '-c', 'pass'], creationflags=suspended))
     elif caller == 'daemon':
-        monkeypatch.setattr(identity, 'select_runtime', lambda _home: identity.RuntimeSelection(root, True))
+        monkeypatch.setattr(runtime_selection, 'select_runtime', lambda _home: runtime_selection.RuntimeSelection(root, True))
         selected = process_control.daemon_interpreter()
         assert selected.pyvenv_launcher == executable
         assert Path(selected.python).parent != root / 'Scripts'
@@ -319,7 +320,7 @@ def test_relocated_runtime_starts_with_an_independent_process_gate(tmp_path, mon
 @pytest.mark.skipif(os.name != 'nt', reason='Windows broker environment and suspended creation')
 @pytest.mark.parametrize('different_child_environment', [False, True])
 def test_broker_child_and_collector_share_the_enrolled_gate(managed_runtime, tmp_path, monkeypatch, different_child_environment):
-    from daecore.relay_support import identity, spawn_tracking
+    from daecore.relay_support import spawn_tracking
 
     root = managed_runtime
     pool = Path(runtime_use.runtime_use_record(root)['control'])
@@ -329,7 +330,7 @@ def test_broker_child_and_collector_share_the_enrolled_gate(managed_runtime, tmp
     if different_child_environment:
         child_env['LOCALAPPDATA'] = str(tmp_path / 'child-environment')
     monkeypatch.setenv('LOCALAPPDATA', str(tmp_path / 'broker-environment'))
-    base = identity.venv_base_python(root)
+    base = runtime_selection.venv_base_python(root)
     assert base is not None
     command = [str(base), '-I', '-c', 'import sys; print(sys._daecore_runtime_pin.gate.parent)']
     child = spawn_tracking.tracked_daemon_popen(command, env=child_env,

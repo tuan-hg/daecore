@@ -60,7 +60,7 @@ def test_payload_relocation_keeps_original_runtime_and_selects_the_copy(tmp_path
     from daecore.daemon.relocation_copy import read_source_backup
     from daecore.daemon.update_state import UpdateState, read_update_state, update_state_payload
     from daecore.package_install import runtime_executable
-    from daecore.relay_support.identity import read_runtime_pointer
+    from daecore.relay_support.runtime_selection import read_runtime_pointer
     from daecore.subprocesses import no_window_kwargs
 
     source, target = tmp_path / 'source', tmp_path / 'target'

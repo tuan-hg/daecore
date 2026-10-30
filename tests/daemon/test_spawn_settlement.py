@@ -13,7 +13,7 @@ import pytest
 
 from daecore.daemon import process_control as control
 from daecore.daemon import spawn_guard
-from daecore.relay_support import identity, protocol, startup
+from daecore.relay_support import identity, protocol, runtime_selection, startup
 from tests._helpers.processes import require_breakaway
 from tests._helpers.runtime_targets import make_runtime_target
 
@@ -40,7 +40,7 @@ def test_managed_start_cannot_import_the_callers_package(isolated_home, tmp_path
     (target.parent / 'current').write_text(str(target if not fallback else target.parent / 'missing'))
     output = tmp_path / 'import.json'
     probe = "import json, os, sys\nfrom pathlib import Path\nPath(os.environ['IMPORT_RESULT']).write_text(json.dumps({'source': __file__, 'isolated': sys.flags.isolated, 'prefix': sys.prefix}))\n"
-    installed = identity.installed_package_root(target)
+    installed = runtime_selection.installed_package_root(target)
     assert installed is not None
     (installed / 'cli.py').write_text(probe)
     caller_dir = tmp_path / 'caller'
@@ -260,7 +260,7 @@ def test_handoff_successor_is_settled_after_its_predecessor_exits(isolated_home,
     for name in (('python.exe', 'pythonw.exe') if os.name == 'nt' else ('python',)):
         shutil.copy2(sys.executable, binaries / name)
     (target.parent / 'current').write_text(str(target))
-    installed = identity.installed_package_root(target)
+    installed = runtime_selection.installed_package_root(target)
     assert installed is not None
     (installed / 'cli.py').write_text('import time; time.sleep(60)')
     evidence = tmp_path / 'successor.json'

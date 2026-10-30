@@ -136,7 +136,7 @@ def selected_relay_source() -> Path:
     the running package. A refused selection never publishes another relay.
     """
     from daecore.paths import home
-    from daecore.relay_support.identity import DaemonRuntimeError, select_runtime
+    from daecore.relay_support.runtime_selection import DaemonRuntimeError, select_runtime
 
     try:
         target = select_runtime(home()).require_target()
@@ -421,7 +421,7 @@ def recorded_seed_venv(environ=None) -> Path | None:
     """
     from _daecore_entry import seed_manager
     from daecore.paths import home
-    from daecore.relay_support.identity import runtime_target_problem
+    from daecore.relay_support.runtime_selection import runtime_target_problem
 
     running = Path(sys.executable).absolute().parent.parent
     raw = (handoff_value(SEED_ENV_VAR) if environ is None else environ.get(SEED_ENV_VAR)) or ''

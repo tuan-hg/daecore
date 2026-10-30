@@ -11,10 +11,10 @@ _PATH_RULE = 'def relay_artifact_path() -> Path:\n    return Path(__file__).reso
 _SOURCES = {
     'environment': 'def child_environment():\n    return {}\n',
     'custody': 'def read_identity_bytes(path):\n    return path.read_bytes()\n',
-    'diagnostics': 'def note(message):\n    return message\n',
+    'diagnostics': 'def note(message):\n    return message\n\n\ndef exception_reason(exc):\n    return str(exc)\n',
     'protocol': 'ROUTE = "/mcp"\n',
-    'identity': ('from daecore.relay_support import protocol\n\n\ndef url():\n    return protocol.ROUTE\n'
-                 '\n\ndef venv_base_python(runtime_root):\n    return None\n'),
+    'runtime_selection': 'def venv_base_python(runtime_root):\n    return None\n',
+    'identity': 'from daecore.relay_support import protocol\n\n\ndef url():\n    return protocol.ROUTE\n',
     'startup_files': '',
     'spawn_process': 'def process_status():\n    return None\n',
     'spawn_tracking': 'def start_tracking():\n    return None\n',

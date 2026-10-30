@@ -20,7 +20,7 @@ import pytest
 import _daecore_entry as entry
 from daecore import term
 from daecore.cli.commands import update as update_commands
-from daecore.relay_support import identity
+from daecore.relay_support import runtime_selection
 from tests._helpers.runtime_targets import make_runtime_target
 
 pytestmark = pytest.mark.skipif(os.name != 'nt', reason='Windows console inheritance')
@@ -121,7 +121,7 @@ def test_consoleless_parent_preserves_a_real_stdio_round_trip(target, tmp_path, 
     if route == 'stub':
         shutil.copy2(Path(sys.prefix) / 'pyvenv.cfg', target / 'pyvenv.cfg')
         shutil.copy2(sys.executable, target / 'Scripts/python.exe')
-        package = identity.installed_package_root(target)
+        package = runtime_selection.installed_package_root(target)
         assert package is not None
         scripts = package / 'scripts'
         scripts.mkdir()

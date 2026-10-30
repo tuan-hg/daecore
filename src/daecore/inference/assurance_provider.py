@@ -182,7 +182,7 @@ def _active_runtime_python() -> str | None:
     import os
 
     from daecore.paths import home
-    from daecore.relay_support.identity import select_runtime
+    from daecore.relay_support.runtime_selection import select_runtime
 
     target = select_runtime(home()).require_target()
     return str(target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")) if target else None
@@ -201,7 +201,7 @@ def verify_active_runtime_route(status: Any) -> bool:
         verify_runtime_provider,
     )
     from daecore.inference.profile import active_profile
-    from daecore.relay_support.identity import DaemonRuntimeError
+    from daecore.relay_support.runtime_selection import DaemonRuntimeError
 
     active = active_profile()
     if active.provenance != "record":

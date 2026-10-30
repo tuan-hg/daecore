@@ -66,7 +66,7 @@ def test_snapshot_reinstalls_exact_packages_through_real_pip(installed, tmp_path
                             check=False, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     snapshot.verify_and_restore_origins(candidate)
-    from daecore.relay_support.identity import installed_package_root
+    from daecore.relay_support.runtime_selection import installed_package_root
     actual = installed_package_root(candidate)
     assert (actual / 'resource.txt').read_bytes() == b'exact installed resource'
     origin = actual.parent / 'daecore-1.0.dist-info' / 'direct_url.json'

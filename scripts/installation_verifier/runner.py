@@ -326,7 +326,7 @@ class Runner:
             # The supervisor may use source launch support; the child still
             # loads only its installed runtime. Own the interpreter, not the
             # Windows venv redirector that would leave it alive on terminate.
-            from daecore.relay_support.identity import venv_base_python
+            from daecore.relay_support.runtime_selection import venv_base_python
 
             base = venv_base_python(python.parent.parent)
             if base is not None:

@@ -633,11 +633,6 @@ def child_environment(environ=None, *, handoff=None) -> dict[str, str]:
 _SEED_ENV_VAR = "DAECORE_SEED_VENV"
 
 
-def _exception_reason(exc: BaseException) -> str:
-    """An exception's own words for a problem, never its class name: the
-    system's text for an OS error, else the message."""
-    return (getattr(exc, "strerror", None) or " ".join(str(exc).split())
-            or "no further detail was reported")
 
 
 def seed_manager(venv: Path) -> str | None:
@@ -701,7 +696,14 @@ def _daecore_home() -> Path:
     return Path.home() / ".daecore"
 
 
-def _resolve_pointer(link: Path) -> Path | None:
+# BEGIN GENERATED RUNTIME SELECTION
+def exception_reason(exc: BaseException) -> str:
+    """An exception's own words for a note or problem, never its class name:
+    the system's text for an OS error, else the message."""
+    return (getattr(exc, 'strerror', None) or ' '.join(str(exc).split())
+            or 'no further detail was reported')
+
+def read_runtime_pointer(link: Path, *, max_bytes: int | None = None) -> Path | None:
     """Read ``runtime/current``: a symlink (POSIX) or a UTF-8 text marker (Windows).
 
     A broken symlink still yields its dead target so a caller can classify the
@@ -711,10 +713,20 @@ def _resolve_pointer(link: Path) -> Path | None:
     """
     try:
         if file_probe.path_is_symlink(link):
-            target = Path(os.readlink(link))
+            value = os.readlink(link)
+            if max_bytes is not None and len(value.encode('utf-8')) > max_bytes:
+                return None
+            target = Path(value)
             return target if target.is_absolute() else link.parent / target
         if file_probe.path_is_file(link):
-            text = link.read_text(encoding="utf-8").strip()
+            if max_bytes is None:
+                text = link.read_text(encoding="utf-8").strip()
+            else:
+                with link.open('rb') as handle:
+                    raw = handle.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    return None
+                text = raw.decode('utf-8').strip()
             target = Path(text) if text else None
             return target if target is not None and target.is_absolute() else None
     except (OSError, ValueError):
@@ -722,7 +734,7 @@ def _resolve_pointer(link: Path) -> Path | None:
     return None
 
 
-def _installed_sites(root: Path) -> list[Path]:
+def installed_sites(root: Path) -> list[Path]:
     """Venv layouts, without hiding an unreadable directory as an empty one."""
     sites = [root / "Lib" / "site-packages"]
     for base in ("lib", "lib64"):
@@ -743,8 +755,8 @@ def installed_package_root(runtime_root: Path) -> Path | None:
     try:
         root = Path(runtime_root).expanduser().resolve()
         sites = list(dict.fromkeys(
-            site.resolve() for site in _installed_sites(root)
-            if file_probe.path_is_file(site / 'daecore' / '__init__.py')
+            site.resolve() for site in installed_sites(root)
+            if file_probe.path_is_file(site / "daecore" / "__init__.py")
         ))
         if len(sites) != 1:
             return None
@@ -784,7 +796,6 @@ def installed_distribution_evidence(runtime_root: Path) -> tuple[Path, str, str]
     return package_root, version, record
 
 
-# BEGIN GENERATED BASE INTERPRETER
 def venv_base_python(runtime_root: Path) -> Path | None:
     """Read the venv's base interpreter without executing a redirector."""
     try:
@@ -809,14 +820,13 @@ def venv_base_python(runtime_root: Path) -> Path | None:
     except (OSError, ValueError, RuntimeError, UnicodeError):
         pass
     return None
-# END GENERATED BASE INTERPRETER
 
 
 def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
     """The structural launch predicate; None means an intact, anchored runtime.
 
-    This stdlib rule mirrors daecore.relay without importing it. Shared fixture tests bind the
-    two implementations; neither imports or executes a candidate's package.
+    The standalone entry and relay embed this same source; checking a target
+    never imports or executes its package.
     """
     try:
         if not target.is_absolute():
@@ -833,22 +843,26 @@ def runtime_target_problem(target: Path, runtime_root: Path) -> str | None:
             return "target is a retired runtime"
         if not file_probe.path_is_dir(resolved):
             return "target directory is missing"
-        binaries = (
-            ("Scripts/python.exe", "Scripts/daecore.exe", "Scripts/daecore-mcp.exe")
-            if os.name == "nt" else ("bin/python", "bin/daecore", "bin/daecore-mcp")
-        )
-        missing = [name for name in binaries if not file_probe.path_is_file(resolved / name)]
-        if missing:
-            return "missing " + ", ".join(missing)
-        if venv_base_python(resolved) is None:
-            return "pyvenv.cfg does not name an available base interpreter"
-        evidence = installed_distribution_evidence(resolved)
-        if evidence is None:
-            return "installed package or unique versioned distribution metadata is unavailable"
-        if not evidence[2].strip():
-            return "distribution RECORD is empty"
+        return _runtime_files_problem(resolved)
     except (OSError, ValueError, RuntimeError) as exc:
-        return f"target cannot be inspected ({_exception_reason(exc)})"
+        return f"target cannot be inspected ({exception_reason(exc)})"
+
+
+def _runtime_files_problem(resolved: Path) -> str | None:
+    binaries = (
+        ("Scripts/python.exe", "Scripts/daecore.exe", "Scripts/daecore-mcp.exe")
+        if os.name == "nt" else ("bin/python", "bin/daecore", "bin/daecore-mcp")
+    )
+    missing = [name for name in binaries if not file_probe.path_is_file(resolved / name)]
+    if missing:
+        return "missing " + ", ".join(missing)
+    if venv_base_python(resolved) is None:
+        return "pyvenv.cfg does not name an available base interpreter"
+    evidence = installed_distribution_evidence(resolved)
+    if evidence is None:
+        return "installed package or unique versioned distribution metadata is unavailable"
+    if not evidence[2].strip():
+        return "distribution RECORD is empty"
     return None
 
 
@@ -938,92 +952,123 @@ def select_runtime(home: Path, *, skip_current: bool = False) -> RuntimeSelectio
     cannot displace the seed. Mtime orders the final scan; names break ties
     in ascending order. Custody skips current when looking for its repair.
     """
-    root = home / "runtime"
-    current = root / "current"
-    problems: list[str] = []
-    managed = False
-    try:
-        current.lstat()
-    except FileNotFoundError:
-        problems.append("runtime/current: missing")
-    except OSError as exc:
-        managed = True
-        problems.append(f"runtime/current: unreadable ({_exception_reason(exc)})")
-    else:
-        managed = True
-        if not skip_current:
-            target = _resolve_pointer(current)
-            problem = runtime_target_problem(target, root) if target is not None else "unreadable or invalid pointer"
+    return _RuntimeSelector(home).select(skip_current=skip_current)
+
+
+class _RuntimeSelector:
+    """Keep one ordered observation of managed evidence and eligible targets."""
+
+    def __init__(self, home: Path):
+        self.home = home
+        self.root = home / 'runtime'
+        self.current = self.root / 'current'
+        self.problems: list[str] = []
+        self.managed = False
+
+    def select(self, *, skip_current: bool) -> RuntimeSelection:
+        current = self._from_current(skip_current)
+        if current is not None:
+            return current
+        recorded = self._from_receipt()
+        if recorded is not None:
+            return recorded
+        return self._from_fallback()
+
+    def _from_current(self, skip_current: bool) -> RuntimeSelection | None:
+        try:
+            self.current.lstat()
+        except FileNotFoundError:
+            self.problems.append("runtime/current: missing")
+        except OSError as exc:
+            self.managed = True
+            self.problems.append(f"runtime/current: unreadable ({exception_reason(exc)})")
+        else:
+            self.managed = True
+            if not skip_current:
+                target = read_runtime_pointer(self.current)
+                problem = runtime_target_problem(target, self.root) if target is not None else "unreadable or invalid pointer"
+                if problem is None:
+                    return RuntimeSelection(target.resolve(), True)
+                self.problems.append(f"runtime/current: {problem}")
+        return None
+
+    def _receipt_target(self) -> Path | None:
+        update_target = None
+        try:
+            payload = json.loads((self.home / "update-state.json").read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("not a JSON object")
+            raw = payload.get("runtime_target")
+            if raw is not None and not isinstance(raw, str):
+                raise ValueError("runtime_target is not a path")
+            # Every installation's release check records the interpreter it runs
+            # from here, managed or not. Only an entry of this home's runtime
+            # directory commits the installation to managed code.
+            if raw and raw.strip() and _names_runtime_entry(Path(raw), self.root):
+                update_target = Path(raw)
+                self.managed = True
+        except FileNotFoundError:
+            # A dangling receipt link is damaged evidence, not a fresh install.
+            try:
+                (self.home / "update-state.json").lstat()
+            except FileNotFoundError:
+                self.problems.append("update-state.json: missing")
+            except OSError as exc:
+                self.managed = True
+                self.problems.append(f"update-state.json: unreadable ({exception_reason(exc)})")
+            else:
+                self.managed = True
+                self.problems.append("update-state.json: broken link")
+        except (OSError, ValueError) as exc:
+            self.managed = True
+            self.problems.append(f"update-state.json: unreadable or malformed ({exception_reason(exc)})")
+        return update_target
+
+    def _from_receipt(self) -> RuntimeSelection | None:
+        update_target = self._receipt_target()
+        if update_target is not None:
+            problem = runtime_target_problem(update_target, self.root) or runtime_fallback_problem(update_target)
+            if problem is None:
+                return RuntimeSelection(update_target.resolve(), True)
+            self.problems.append(f"update-state.json runtime_target: {problem}")
+        return None
+
+    def _ordered_targets(self, entries):
+        candidates = []
+        for path in entries:
+            try:
+                candidates.append((-path.lstat().st_mtime_ns, path.name, path))
+            except OSError as exc:
+                self.problems.append(f"runtime/{path.name}: unreadable ({exception_reason(exc)})")
+        return sorted(candidates)
+
+    def _from_fallback(self) -> RuntimeSelection:
+        try:
+            entries = [path for path in self.root.iterdir() if path.name.startswith("daecore-")]
+        except FileNotFoundError:
+            entries = []
+            try:
+                self.root.lstat()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                self.managed = True
+            else:
+                self.managed = True
+        except OSError as exc:
+            self.managed = True
+            self.problems.append(f"runtime/daecore-*: directory unreadable ({exception_reason(exc)})")
+            return RuntimeSelection(None, self.managed, tuple(self.problems), _managed_evidence_mtime(self.home))
+        if not self.managed:
+            return RuntimeSelection(None, False)
+        for _mtime, _name, target in self._ordered_targets(entries):
+            problem = runtime_target_problem(target, self.root) or runtime_fallback_problem(target)
             if problem is None:
                 return RuntimeSelection(target.resolve(), True)
-            problems.append(f"runtime/current: {problem}")
-
-    update_target = None
-    try:
-        payload = json.loads((home / "update-state.json").read_text(encoding="utf-8"))
-        if not isinstance(payload, dict):
-            raise ValueError("not a JSON object")
-        raw = payload.get("runtime_target")
-        if raw is not None and not isinstance(raw, str):
-            raise ValueError("runtime_target is not a path")
-        # Every installation's release check records the interpreter it runs
-        # from here, managed or not. Only an entry of this home's runtime
-        # directory commits the installation to managed code.
-        if raw and raw.strip() and _names_runtime_entry(Path(raw), root):
-            update_target = Path(raw)
-            managed = True
-    except FileNotFoundError:
-        # A dangling receipt link is damaged evidence, not a fresh install.
-        try:
-            (home / "update-state.json").lstat()
-        except FileNotFoundError:
-            problems.append("update-state.json: missing")
-        except OSError as exc:
-            managed = True
-            problems.append(f"update-state.json: unreadable ({_exception_reason(exc)})")
-        else:
-            managed = True
-            problems.append("update-state.json: broken link")
-    except (OSError, ValueError) as exc:
-        managed = True
-        problems.append(f"update-state.json: unreadable or malformed ({_exception_reason(exc)})")
-    if update_target is not None:
-        problem = runtime_target_problem(update_target, root) or runtime_fallback_problem(update_target)
-        if problem is None:
-            return RuntimeSelection(update_target.resolve(), True)
-        problems.append(f"update-state.json runtime_target: {problem}")
-
-    try:
-        entries = [path for path in root.iterdir() if path.name.startswith("daecore-")]
-    except FileNotFoundError:
-        entries = []
-        try:
-            root.lstat()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            managed = True
-        else:
-            managed = True
-    except OSError as exc:
-        managed = True
-        problems.append(f"runtime/daecore-*: directory unreadable ({_exception_reason(exc)})")
-        return RuntimeSelection(None, managed, tuple(problems), _managed_evidence_mtime(home))
-    if not managed:
-        return RuntimeSelection(None, False)
-    candidates = []
-    for path in entries:
-        try:
-            candidates.append((-path.lstat().st_mtime_ns, path.name, path))
-        except OSError as exc:
-            problems.append(f"runtime/{path.name}: unreadable ({_exception_reason(exc)})")
-    for _mtime, _name, target in sorted(candidates):
-        problem = runtime_target_problem(target, root) or runtime_fallback_problem(target)
-        if problem is None:
-            return RuntimeSelection(target.resolve(), True)
-        problems.append(f"runtime/{target.name}: {problem}")
-    problems.append("runtime/daecore-*: no verified eligible candidate")
-    return RuntimeSelection(None, True, tuple(problems), _managed_evidence_mtime(home))
+            self.problems.append(f"runtime/{target.name}: {problem}")
+        self.problems.append("runtime/daecore-*: no verified eligible candidate")
+        return RuntimeSelection(None, True, tuple(self.problems), _managed_evidence_mtime(self.home))
+# END GENERATED RUNTIME SELECTION
 
 
 def _seed_reinstalled_after_evidence(seed: Path, evidence_mtime: int | None) -> bool:
@@ -1037,7 +1082,7 @@ def _seed_reinstalled_after_evidence(seed: Path, evidence_mtime: int | None) -> 
     try:
         distributions = []
         # POSIX venvs commonly expose the same site through lib and lib64.
-        for site in dict.fromkeys(path.resolve() for path in _installed_sites(seed)):
+        for site in dict.fromkeys(path.resolve() for path in installed_sites(seed)):
             try:
                 children = list(site.iterdir())
             except FileNotFoundError:

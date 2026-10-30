@@ -803,7 +803,7 @@ class RuntimeConfigurationProvider:
 
         pointer = self._home / "runtime" / "current"
         pointer_present = file_probe.path_exists(pointer, follow_symlinks=False)
-        from daecore.relay_support.identity import select_runtime
+        from daecore.relay_support.runtime_selection import select_runtime
 
         if select_runtime(self._home).managed:
             from daecore.daemon.runtime import (

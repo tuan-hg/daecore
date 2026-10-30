@@ -16,7 +16,7 @@ import pytest
 from daecore.daemon import process_control as control
 from daecore.daemon import retrieval_client
 from daecore.paths import home as daecore_home
-from daecore.relay_support import identity, startup, startup_files
+from daecore.relay_support import identity, runtime_selection, startup, startup_files
 
 HOST, PORT = "127.0.0.1", 7424
 ENDPOINT = ("http://127.0.0.1:7424/mcp", HOST, PORT, False)
@@ -46,7 +46,7 @@ def _managed_target(home: Path, label: str = "daecore-99.99.99", *, with_daecore
 
     target = make_runtime_target(home, label)
     if not with_daecore:
-        package = identity.installed_package_root(target)
+        package = runtime_selection.installed_package_root(target)
         assert package is not None
         (package / "__init__.py").unlink()
     interp = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
@@ -91,7 +91,7 @@ class DaemonInterpreterTests:
         else:
             target, _ = _managed_target(home, with_daecore=False)
         _point_at(home, target)
-        with pytest.raises(identity.DaemonRuntimeError, match="No intact managed runtime"):
+        with pytest.raises(runtime_selection.DaemonRuntimeError, match="No intact managed runtime"):
             control.daemon_interpreter()
 
     def test_current_target_spawn_env_removes_the_importing_checkout(self, home, monkeypatch):
@@ -461,8 +461,8 @@ class SpawnAndWaitBackoffTests:
         monkeypatch.setattr('daecore.daemon.spawn_guard.daemon_spawn_refusal', lambda **_k: None)
         monkeypatch.setattr(subprocess, 'Popen', lambda *_a, **_k: pytest.fail('refused runtime spawned'))
         monkeypatch.setattr(control, 'wait_for_daemon', lambda *_a, **_k: pytest.fail('refusal waited'))
-        select = mock.Mock(wraps=identity.select_runtime)
-        monkeypatch.setattr(identity, 'select_runtime', select)
+        select = mock.Mock(wraps=runtime_selection.select_runtime)
+        monkeypatch.setattr(runtime_selection, 'select_runtime', select)
 
         assert control.spawn_and_wait(
             HOST, PORT, False, install_transaction_id=install_transaction_id,

@@ -19,7 +19,7 @@ from importlib import metadata
 from pathlib import Path, PurePosixPath
 
 from daecore import file_probe
-from daecore.relay_support.identity import installed_package_root
+from daecore.relay_support.runtime_selection import installed_package_root
 
 _GENERATED = frozenset({'RECORD', 'INSTALLER', 'REQUESTED', 'direct_url.json', 'uv_cache.json'})
 

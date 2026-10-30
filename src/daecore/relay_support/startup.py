@@ -19,6 +19,7 @@ from daecore.relay_support import (
     environment,
     identity,
     protocol,
+    runtime_selection,
     spawn_broker,
     spawn_tracking,
     startup_files,
@@ -322,7 +323,7 @@ def _command_key(prefix: list[str]) -> tuple[str, ...]:
     return (first, *prefix[1:])
 
 
-def _daecore_serve_commands(selection: identity.RuntimeSelection | None = None) -> list[list[str]]:
+def _daecore_serve_commands(selection: runtime_selection.RuntimeSelection | None = None) -> list[list[str]]:
     """Select only the managed runtime, or public launchers for a seed install.
 
     Public launchers retain their entry stub. Fallback is permitted only when
@@ -339,8 +340,8 @@ def _daecore_serve_commands(selection: identity.RuntimeSelection | None = None) 
             commands.append(prefix)
 
     if selection is None:
-        selection = identity.select_runtime(identity.daecore_home())
-    current_python = identity._current_runtime_python(selection)
+        selection = runtime_selection.select_runtime(identity.daecore_home())
+    current_python = runtime_selection.runtime_python(selection)
     if current_python is not None:
         return [[str(current_python), "-I", "-m", "daecore.cli"]]
 
@@ -585,7 +586,7 @@ def _spawn_elected_daemon(host: str, port: int, *, deadline: float) -> bool:
         return True
     if turn != 'lead':
         return False
-    selection = identity.select_runtime(identity.daecore_home())
+    selection = runtime_selection.select_runtime(identity.daecore_home())
     for index, prefix in enumerate(_daecore_serve_commands(selection)):
         if deadline - time.monotonic() <= 0:
             return False
@@ -651,7 +652,7 @@ def maybe_spawn_daemon(host: str, port: int, timeout: float, *, wait_for_peer: b
                     diagnostics.stderr_note(message, bounded=True)
                 return False
             time.sleep(min(_DAEMON_SPAWN_POLL_SEC, remaining))
-    except (OSError, startup_files.UnsafeControlPathError, identity.DaemonRuntimeError) as exc:
+    except (OSError, startup_files.UnsafeControlPathError, runtime_selection.DaemonRuntimeError) as exc:
         where = getattr(exc, 'filename', None)
         diagnostics.stderr_note(
             f'daecore relay: Daecore could not start: {diagnostics.exception_reason(exc)}'

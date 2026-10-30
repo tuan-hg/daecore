@@ -8,7 +8,7 @@ from pathlib import Path
 from daecore import file_probe, runtime_use
 from daecore.file_read import read_bounded_regular
 from daecore.package_install import runtime_executable
-from daecore.relay_support.identity import read_runtime_pointer
+from daecore.relay_support.runtime_selection import read_runtime_pointer
 from daecore.tree_copy import CopiedPathChange
 
 

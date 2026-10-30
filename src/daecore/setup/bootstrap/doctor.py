@@ -51,7 +51,7 @@ def _authority_digest():
 def verify(runtime_config):
     from daecore.operations.runtime import yield_operation_admission
     from daecore.paths import home
-    from daecore.relay_support.identity import select_runtime
+    from daecore.relay_support.runtime_selection import select_runtime
     from daecore.setup.bootstrap.planning import _validate_runtime_config_plan
     from daecore.subprocesses import run_captured
 
@@ -101,7 +101,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     from daecore.config import load_daemon_config
     from daecore.paths import home
-    from daecore.relay_support.identity import select_runtime
+    from daecore.relay_support.runtime_selection import select_runtime
 
     def validate():
         if (args.runtime.resolve() != Path(sys.prefix).resolve()
