@@ -12,24 +12,7 @@ from watchdog.observers.polling import PollingObserver
 from daecore.daemon import sync_policy
 from daecore.server.lifecycle import ServingContext
 from tests._helpers.serving_index import config_for_index
-
-
-def _record_native_closes(monkeypatch):
-    from watchdog.observers import read_directory_changes
-
-    closed_handles, lock = [], threading.Lock()
-    close_handle = read_directory_changes.close_directory_handle
-
-    def recorded_close(handle):
-        with lock:
-            closed_handles.append(handle)
-            # Close the real resource once; a regression must fail its count
-            # assertion without closing a handle Windows may have reassigned.
-            if closed_handles.count(handle) == 1:
-                close_handle(handle)
-
-    monkeypatch.setattr(read_directory_changes, 'close_directory_handle', recorded_close)
-    return closed_handles
+from tests._helpers.watching import record_native_closes
 
 
 @pytest.mark.parametrize('cleanup_fails', [False, True])
@@ -154,7 +137,7 @@ def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline
 
         from daecore import file_watch
 
-        closed_handles = _record_native_closes(monkeypatch)
+        closed_handles = record_native_closes(monkeypatch)
         create_observer = file_watch.create_observer
 
         def observer_factory():
@@ -198,7 +181,7 @@ def test_shutdown_retains_a_blocked_dispatcher_without_waiting_past_its_deadline
 @pytest.mark.parametrize('cleanup_fails', [False, True])
 def test_windows_cleanup_retries_failure_and_serializes_concurrent_stops(monkeypatch, tmp_path, cleanup_fails):
     from watchdog.events import FileSystemEventHandler
-    from watchdog.observers import read_directory_changes
+    from watchdog.observers import winapi
 
     from daecore import file_watch
 
@@ -207,24 +190,24 @@ def test_windows_cleanup_retries_failure_and_serializes_concurrent_stops(monkeyp
     observer.start()
     emitter, = observer.emitters
     entered, release, second_entered = (threading.Event() for _ in range(3))
-    closed_handles = _record_native_closes(monkeypatch)
-    close_handle = read_directory_changes.close_directory_handle
+    closed_handles = record_native_closes(monkeypatch)
+    cleanup = winapi.CancelIoEx
     calls = 0
 
-    def delayed_close(handle):
+    def delayed_cleanup(*args):
         nonlocal calls
         calls += 1
         if cleanup_fails and calls == 1:
             raise OSError('cleanup interrupted before release')
         entered.set()
         assert release.wait(5)
-        close_handle(handle)
+        return cleanup(*args)
 
     def second_stop():
         second_entered.set()
         emitter.stop()
 
-    monkeypatch.setattr(read_directory_changes, 'close_directory_handle', delayed_close)
+    monkeypatch.setattr(winapi, 'CancelIoEx', delayed_cleanup)
     try:
         if cleanup_fails:
             with pytest.raises(OSError, match='cleanup interrupted before release'):

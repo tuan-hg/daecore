@@ -201,6 +201,7 @@ def probe_workspaces(entries, *, timeout: float = 2.0) -> dict:
     observations = {}
     pool = RootProbePool(timeout=timeout)
     deadline = time.monotonic() + pool.batch_timeout(len(remaining))
+    cleanup_deadline = deadline + 2.0
     try:
         while remaining:
             for entry, result in pool.poll(tuple(remaining.values())):
@@ -214,5 +215,7 @@ def probe_workspaces(entries, *, timeout: float = 2.0) -> dict:
                     break
                 time.sleep(0.01)
     finally:
-        pool.close()
+        # Retain the existing two-second cleanup reserve even after scan expiry,
+        # and make unused scan time available to reaping instead of discarding it.
+        pool.close(timeout=max(0.0, cleanup_deadline - time.monotonic()))
     return observations

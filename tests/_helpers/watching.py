@@ -29,6 +29,23 @@ def wait_for(predicate, *, timeout: float = 20.0):
     raise AssertionError('watcher did not reach the expected state')
 
 
+def record_native_closes(monkeypatch):
+    """Observe actual Windows handle closes across supported watchdog backends."""
+    from watchdog.observers import winapi
+
+    closed, lock = [], threading.Lock()
+    close = winapi.CloseHandle
+
+    def recorded(handle):
+        with lock:
+            closed.append(handle)
+            # A duplicate must fail the oracle without closing a reused handle.
+            return close(handle) if closed.count(handle) == 1 else True
+
+    monkeypatch.setattr(winapi, 'CloseHandle', recorded)
+    return closed
+
+
 @dataclass
 class CorpusHarness:
     serving: object

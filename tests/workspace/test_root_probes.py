@@ -123,24 +123,81 @@ def test_preflight_has_a_deadline_even_if_no_slot_produces_a_result(monkeypatch)
 
     closed = []
 
-    class StalledPool:
-        def __init__(self, **kwargs):
+    class ExitingProcess:
+        pid = 42
+        alive = True
+
+        def is_alive(self):
+            return self.alive
+
+        def terminate(self):
             pass
+
+        kill = terminate
+
+        def join(self, timeout):
+            if timeout > 0:
+                self.alive = False
+
+        def close(self):
+            assert not self.alive
+
+    class StalledPool(RootProbePool):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self._slots.append(SimpleNamespace(process=ExitingProcess(), pipe=SimpleNamespace(close=lambda: None)))
 
         def poll(self, entries):
             return ()
 
-        def close(self):
-            closed.append(True)
+        def close(self, *, timeout):
+            closed.append(timeout)
+            super().close(timeout=timeout)
 
         def batch_timeout(self, count):
             return 2.0
 
-    clock = iter(range(20))
+    from types import SimpleNamespace
+
+    clock = [0.]
+
+    def sleep(_delay):
+        clock[0] += 1.
+
     monkeypatch.setattr(probes, 'RootProbePool', StalledPool)
-    monkeypatch.setattr(probes.time, 'monotonic', lambda: next(clock))
-    monkeypatch.setattr(probes.time, 'sleep', lambda _delay: None)
+    monkeypatch.setattr(probes, 'time', SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
     entry = WorkspaceEntry('ws-abcdefgh', 'blocked', 'blocked')
     result = probe_workspaces((entry,), timeout=.1)[entry.workspace_id]
     assert result.state == 'inaccessible' and 'deadline' in result.detail
-    assert closed == [True]
+    assert closed == [2.]
+
+
+def test_preflight_reaping_uses_remaining_operation_time(monkeypatch):
+    from types import SimpleNamespace
+
+    from daecore.workspace import probes
+
+    clock, reaped = [100.], []
+
+    class CompletedPool:
+        def __init__(self, **_kwargs):
+            pass
+
+        def batch_timeout(self, count):
+            return 13.
+
+        def poll(self, entries):
+            clock[0] += 4.
+            return [(entry, RootObservation('present', entry.root_path)) for entry in entries]
+
+        def close(self, *, timeout=2.):
+            # Model an OS exit requiring longer than the old private cutoff.
+            # No extra budget is minted after sampling spent four seconds.
+            assert timeout == 11.
+            reaped.append(True)
+
+    monkeypatch.setattr(probes, 'RootProbePool', CompletedPool)
+    monkeypatch.setattr(probes, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    entry = WorkspaceEntry('ws-abcdefgh', 'healthy', 'healthy')
+    assert probe_workspaces((entry,))[entry.workspace_id].state == 'present'
+    assert reaped == [True]

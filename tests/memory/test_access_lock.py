@@ -83,29 +83,46 @@ def test_a_busy_lease_names_the_process_and_operation_holding_it(tmp_path):
     assert (tmp_path / '.store-access.lock').read_text(encoding='utf-8').splitlines()[0] == str(os.getpid())
 
 
-def test_a_waiter_behind_a_queued_thread_names_the_holder_it_waits_for(tmp_path):
+def test_a_waiter_behind_a_queued_thread_names_the_holder_it_waits_for(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
     from daecore._exclusive_lock import acquire_lease
 
-    queued, outcome = threading.Event(), []
+    queued = threading.Event()
+    waiter = []
+    if os.name == 'nt':
+        import msvcrt
+        lock_owner, name = msvcrt, 'locking'
+    else:
+        import fcntl
+        lock_owner, name = fcntl, 'flock'
+    lock = getattr(lock_owner, name)
+
+    def observed(*args):
+        try:
+            return lock(*args)
+        except OSError:
+            if waiter and threading.get_ident() == waiter[0]:
+                queued.set()
+            raise
+
+    monkeypatch.setattr(lock_owner, name, observed)
 
     def first_waiter():
-        queued.set()
-        with store_access(tmp_path, operation='memory write', timeout_seconds=5):
-            outcome.append('acquired')
+        waiter.append(threading.get_ident())
+        with store_access(tmp_path, operation='memory write', timeout_seconds=30):
+            return 'acquired'
 
-    with acquire_lease(tmp_path / '.store-access.lock', exclusive=True) as foreign:
-        # Another holder's lock and record, as another process leaves them.
-        foreign.write(b'4242\n2026-10-22T12:00:03+00:00\nmemory receive\n')
-        foreign.flush()
-        thread = threading.Thread(target=first_waiter)
-        thread.start()
-        assert queued.wait(2)
-        time.sleep(0.3)  # long enough to take this process's guard and wait on the file
-        with pytest.raises(StoreAccessBusyError) as raised:
-            with store_access(tmp_path, operation='memory annotate', timeout_seconds=0.2):
-                pytest.fail('the lease was granted while another holder had it')
-    thread.join(5)
-    assert outcome == ['acquired']
+    with ThreadPoolExecutor(1) as callers:
+        with acquire_lease(tmp_path / '.store-access.lock', exclusive=True) as foreign:
+            foreign.write(b'4242\n2026-10-22T12:00:03+00:00\nmemory receive\n')
+            foreign.flush()
+            first = callers.submit(first_waiter)
+            assert queued.wait(5)
+            with pytest.raises(StoreAccessBusyError) as raised:
+                with store_access(tmp_path, operation='memory annotate', timeout_seconds=0.2):
+                    pytest.fail('the lease was granted while another holder had it')
+        assert first.result(10) == 'acquired'
     assert (raised.value.holder.pid, raised.value.holder.operation) == (4242, 'memory receive')
     assert 'last recorded holder is memory receive in process 4242 since 2026-10-22T12:00:03Z' in str(raised.value)
 

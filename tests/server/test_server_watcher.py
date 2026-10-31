@@ -262,6 +262,9 @@ def test_repairing_a_config_pause_applies_retained_work(watched_corpus, monkeypa
     clear_corpus_pause(scope='ws-test')
     wait_for(lambda: len(harness.receipts('modified')) == 2)
     assert {path for _scope, path, _thread in deltas} == set(paths)
+    if overflow:
+        # Recovery is published after the final modified receipt, by the worker.
+        wait_for(lambda: harness.receipts('watcher_recovered'))
     assert bool(harness.receipts('watcher_recovered')) is overflow
 
 
@@ -494,7 +497,10 @@ class NativeSyncEventShapeTests:
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='the notification mask is a Windows contract')
 class WindowsNotifyMaskTests:
-    def test_observer_mask_reports_edits_creations_and_renames_only(self):
+    def test_observer_mask_reports_edits_creations_and_renames_only(self, tmp_path, monkeypatch):
+        import threading
+
+        from watchdog.events import FileSystemEventHandler
         from watchdog.observers import winapi
 
         from daecore import file_watch
@@ -516,9 +522,29 @@ class WindowsNotifyMaskTests:
                 'FILE_NOTIFY_CHANGE_CREATION',
             ):
                 assert mask & getattr(winapi, name) != 0, name
-            # The directory read must consume the module global by name, or
-            # narrowing it would leave the running observer on the old mask.
-            assert 'WATCHDOG_FILE_NOTIFY_FLAGS' in winapi.read_directory_changes.__code__.co_names
+            # Observe the actual native read rather than watchdog's helper names.
+            seen, entered = [], threading.Event()
+
+            def capture(function):
+                def read(*args):
+                    seen.append(args[4])
+                    entered.set()
+                    return function(*args)
+                return read
+
+            for name in ('ReadDirectoryChangesW', 'ReadDirectoryChangesExW'):
+                if hasattr(winapi, name):
+                    monkeypatch.setattr(winapi, name, capture(getattr(winapi, name)))
+            observer = file_watch.create_observer()
+            observer.schedule(FileSystemEventHandler(), str(tmp_path))
+            try:
+                observer.start()
+                assert entered.wait(5)
+                assert seen and all(value == mask for value in seen)
+            finally:
+                observer.stop()
+                observer.join(5)
+            assert not observer.is_alive()
         finally:
             winapi.WATCHDOG_FILE_NOTIFY_FLAGS = original
 

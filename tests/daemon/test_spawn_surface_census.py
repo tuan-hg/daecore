@@ -174,13 +174,10 @@ def test_every_production_daemon_spawn_surface_has_lifecycle_exclusion() -> None
     assert serve.index('acquire_lifecycle_lease') < serve.rindex(
         'maintenance_artifact_spawn_refusal()',
     )
-    serve_window = _function_source(
-        'src/daecore/daemon/serve.py',
-        '_serve_with_lifecycle_lease',
-    )
-    assert serve_window.index('write_pidfile(pidfile, pidfile_data, readers=pidfile_readers)') < serve_window.index(
-        'startup_lease.release()',
-    )
+    publication = _function_source('src/daecore/daemon/serve.py', '_DaemonStartup.publish')
+    assert publication.index('self._publish_pidfile()') < publication.index('self.startup_lease.release()')
+    publisher = _function_source('src/daecore/daemon/serve.py', '_DaemonStartup._publish_pidfile')
+    assert 'write_pidfile(self.pidfile, self.pidfile_data, readers=self.readers)' in publisher
 
     _assert_guard_precedes_action(
         'src/daecore/cli/commands/restart.py',
