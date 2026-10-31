@@ -10,6 +10,7 @@ from daecore.inference.batch_geometry import RealizationGeometry, SessionGeometr
 from daecore.inference.roles import lora_reranker as module
 from tests._helpers.memory_capacity import capacity
 from tests._helpers.rerank_staging import build_pair_tokenizer
+from tests.inference._batch_support import warm_background_holds
 
 
 @pytest.fixture
@@ -31,6 +32,7 @@ def reranker(monkeypatch):
     model.used = 0
     model.fault_at = None
     model._geometry.session_started()
+    warm_background_holds(model._geometry)
 
     class Encoding:
         def __init__(self, number):
@@ -61,6 +63,23 @@ def test_oom_replans_pending_pairs_and_preserves_shorter_shapes(reranker):
     assert list(reranker.rerank('query', ['1', '2', '3', '4'])) == [1., 2., 3., 4.]
     assert reranker.calls == [(4, 4), (2, 4), (2, 2)]
     assert reranker._geometry.overflow_events == 1
+
+
+def test_background_reranking_learns_completed_holds_without_reordering(reranker, monkeypatch):
+    from daecore.inference.execution import current_batch_hold, record_background_hold
+
+    reranker._geometry.session_started()
+    run = reranker.session.run
+
+    def measured(*args, **kwargs):
+        result = run(*args, **kwargs)
+        record_background_hold(reranker._provider, 'inference', .01, outcome='completed',
+                               batch=current_batch_hold())
+        return result
+
+    monkeypatch.setattr(reranker.session, 'run', measured)
+    assert list(reranker.rerank('query', [str(i) for i in range(1, 9)])) == list(range(1, 9))
+    assert [shape[0] for shape in reranker.calls] == [1, 2, 4, 1]
 
 
 def test_final_batch_marker_follows_replanned_unpublished_pairs(reranker, monkeypatch):
@@ -207,7 +226,9 @@ def test_vulkan_rebuilds_once_before_retrying_unpublished_pairs(reranker, monkey
         assert reranker.calls == []
     else:
         assert list(values) == [1., 2., 3., 4.]
-        assert reranker.calls == ([(4, 4)] if fault == 'crash' else [(2, 4), (2, 2)])
+        # A replacement has no completed hold measurements yet, so each pair is a batch.
+        assert reranker.calls == [(1, 4), (1, 3), (1, 2), (1, 1)]
+        assert reranker._geometry.rows_for(32) == (4 if fault == 'crash' else 2)
     assert len(created) == len(closed) == 1
     assert created[0]['retry_on_crash'] is False
 

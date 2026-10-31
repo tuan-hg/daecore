@@ -1,4 +1,4 @@
-"""The query model and the resident corpus-embedding view of one serving lifetime."""
+"""Query, memory projection and corpus views owned by one serving lifetime."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from daecore.retrieval.embedders import make_embedder
 
 
 class ModelResidency:
-    """Build, share, publish and retire the two embedding views.
+    """Build, share, publish and retire independently scheduled embedding views.
 
     The query model and the corpus view for watched-file deltas are separate
     views that share one physical encoder when their role keys match. The
@@ -32,6 +32,8 @@ class ModelResidency:
         self._keep_failed_close = keep_failed_close
         self._model = None
         self._model_key: tuple | None = None
+        self._projection_model = None
+        self._projection_key: tuple | None = None
         self._model_primed = False
         self._delta_embedder = None
         self._delta_embedder_key: tuple | None = None
@@ -46,15 +48,26 @@ class ModelResidency:
         """Whether the published query model has completed an inference."""
         return self._model_primed
 
-    def query_model(self, *, wait: bool = False):
-        """The query model, constructed and published on first use."""
+    def _sharing_peer(self, key):
+        for model, model_key in (
+            (self._model, self._model_key),
+            (self._projection_model, self._projection_key),
+            (self._delta_embedder, self._delta_embedder_key),
+        ):
+            if model is not None and model_key == key:
+                return model
+        return None
+
+    def query_model(self, *, wait: bool = False, projection: bool = False):
+        """One query-provider view per foreground or background projection lane."""
+        attribute = '_projection_model' if projection else '_model'
         # Warm path must be genuinely local. Model staging may consult the Hugging
         # Face cache/network, so doing it before this singleton check turns every
         # query into a potential I/O operation even when the model is already live.
         with self._singleton_lock:
             self._ensure_open()
-            if self._model is not None:
-                return self._model
+            if (cached := getattr(self, attribute)) is not None:
+                return cached
 
         cfg = self.config()
         # Resolve the registered bundle OUTSIDE every lock read by requests.
@@ -80,23 +93,25 @@ class ModelResidency:
         key = (cfg.embedder_model, placement(ModelRole.QUERY_EMBEDDING).realization, tuple(providers))
         with request_lock(self._model_build_lock, provider=providers[0], availability_wait=False):
             with self._singleton_lock:
-                if self._model is not None:
-                    return self._model
+                if (cached := getattr(self, attribute)) is not None:
+                    return cached
             # The query-time embedder must use the same authority-resolved model
             # as the indexer; otherwise queries vectorize with bge-base
             # while the index was built with a LoRA (or vice-versa) and recall
             # collapses.
+            peer = self._sharing_peer(key)
             model = make_embedder(
                 providers=providers,
                 model_id=cfg.embedder_model,
-                **({'share_with': self._delta_embedder}
-                   if self._delta_embedder is not None and self._delta_embedder_key == key else {}),
+                **({'share_with': peer} if peer is not None else {}),
             )
             with self._singleton_lock:
-                if self._model is None:
-                    self._model = model
+                setattr(self, attribute, model)
+                if projection:
+                    self._projection_key = key
+                else:
                     self._model_key = key
-                return self._model
+                return model
 
     def delta_embedder(self):
         """Daemon-resident corpus-embedding session for watched-file deltas.
@@ -147,11 +162,11 @@ class ModelResidency:
                 ):
                     return self._delta_embedder
             try:
+                peer = self._sharing_peer(key)
                 model = make_embedder(
                     providers=embedder_providers(),
                     model_id=cfg.embedder_model,
-                    **({'share_with': self._model}
-                       if self._model is not None and self._model_key == key else {}),
+                    **({'share_with': peer} if peer is not None else {}),
                 )
             except Exception as exc:
                 note_failure(
@@ -178,16 +193,16 @@ class ModelResidency:
             if self._model is model:
                 self._model_primed = True
 
-    def retire(self) -> tuple[object, object]:
-        """Detach the delta view and the query model, in that order, for shutdown.
+    def retire(self) -> tuple[object, ...]:
+        """Detach background views and the query model for shutdown.
 
         The caller holds the model build and singleton locks and takes over
         closing what this returns.
         """
-        views = (self._delta_embedder, self._model)
-        self._delta_embedder = self._model = None
+        views = (self._projection_model, self._delta_embedder, self._model)
+        self._projection_model = self._delta_embedder = self._model = None
         self._model_primed = False
-        self._delta_embedder_key = self._model_key = None
+        self._projection_key = self._delta_embedder_key = self._model_key = None
         return views
 
     def _close_embedding_view(self, previous):

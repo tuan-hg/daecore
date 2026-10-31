@@ -387,14 +387,18 @@ class LoraOnnxReranker:
                     self._observe_budget()
                 if self.length_sort:
                     tokens = padded_length(lengths[pending[0]])
-                    rows = min(batch_size, plan.rows_for(tokens)) if plan is not None else batch_size
+                    rows = min(batch_size, plan.batch_rows(tokens)) if plan is not None else batch_size
                     indices = pending[:rows]
                 else:
                     indices = pending[:batch_size]
+                    if plan is not None:
+                        tokens = padded_length(max(lengths[index] for index in indices))
+                        indices = indices[:plan.batch_rows(tokens)]
                 tokens = padded_length(max(lengths[index] for index in indices))
                 tick = _time.perf_counter()
                 try:
-                    with inference_batch(final=len(indices) == len(pending)):
+                    with inference_batch(final=len(indices) == len(pending), plan=plan,
+                                         rows=len(indices), tokens=tokens):
                         scores = self._score_encodings(self._pad_encodings([encodings[index] for index in indices]))
                 except Exception as exc:
                     if plan is None:

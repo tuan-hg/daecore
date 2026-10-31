@@ -1,5 +1,6 @@
 """Batch geometry consumes capacity; native probes preserve adapter identity."""
 import os
+import time
 
 import pytest
 
@@ -11,7 +12,16 @@ from daecore.inference.batch_geometry import (
     plan_batches,
 )
 from daecore.inference.device_memory import DeviceMemory
-from daecore.inference.execution import AcceleratorError, is_capacity_refusal
+from daecore.inference.execution import (
+    AcceleratorError,
+    ModelScheduler,
+    current_batch_hold,
+    inference_batch,
+    inference_request,
+    is_capacity_refusal,
+    record_background_hold,
+)
+from daecore.inference.sessions import accelerator_worker as worker
 from tests._helpers.memory_capacity import capacity
 
 MIB = 1024 * 1024
@@ -381,3 +391,91 @@ def test_private_working_set_uses_ex2_or_falls_back_without_crediting_commit(mon
         assert calls == [123]
     finally:
         device_memory.reset_cache_for_tests()
+
+
+def geometry():
+    return SessionGeometry(RealizationGeometry(1024, 1, 16, 1024, 10), capacity())
+
+
+def test_learning_is_per_length_respects_memory_and_does_not_limit_foreground():
+    plan = geometry()
+    assert plan.batch_rows(32) == 1
+    plan.observe_hold(1, 32, .02)
+    assert plan.batch_rows(32) == 2
+    plan.observe_hold(2, 32, .03)
+    assert plan.batch_rows(32) == 4
+    plan.observe_hold(4, 32, .16)
+    assert plan.batch_rows(32) == 2
+    assert plan.batch_rows(256) == 1
+    assert plan.snapshot()['background_hold_overruns'] == 1
+    with inference_request(deadline=None):
+        assert plan.batch_rows(32) == plan.rows_for(32) == 16
+    plan.note_overflow(2, 32)
+    assert plan.batch_rows(32) == 1
+
+
+def test_new_session_clears_timing_learning_and_one_long_row_remains_possible():
+    plan = geometry()
+    plan.observe_hold(8, 32, .02)
+    assert plan.batch_rows(32) > 1
+    plan.session_started()
+    plan.observe_budget(capacity())
+    assert plan.batch_rows(32) == 1
+    assert plan.snapshot()['background_hold_samples'] == 0
+    plan.observe_hold(1, 32, 1.0)
+    assert plan.batch_rows(32) == 1
+    assert plan.snapshot()['background_hold_overruns'] == 1
+
+
+@pytest.mark.parametrize('seconds,outcome,operation', [
+    (None, 'completed', 'run_session'), (0, 'completed', 'inference'),
+    (.01, 'error', 'inference'), (.01, 'completed', 'session_memory'),
+])
+def test_missing_or_failed_execution_cannot_teach_a_faster_batch(seconds, outcome, operation):
+    plan = geometry()
+    with inference_batch(final=True, plan=plan, rows=1, tokens=32):
+        record_background_hold('CUDAExecutionProvider', operation, seconds, outcome=outcome,
+                               batch=current_batch_hold())
+    assert plan.batch_rows(32) == 1
+    assert plan.snapshot()['background_hold_samples'] == 0
+
+
+def test_cpu_scheduler_observes_actual_completed_hold_only():
+    plan = geometry()
+    gate = ModelScheduler()
+    with inference_batch(final=True, plan=plan, rows=1, tokens=32):
+        with gate.hold(provider='CPUExecutionProvider'):
+            time.sleep(.002)
+    assert plan.snapshot()['background_hold_samples'] == 1
+    with pytest.raises(ValueError), inference_batch(final=True, plan=plan, rows=1, tokens=32):
+        with gate.hold(provider='CPUExecutionProvider'):
+            raise ValueError('kernel failed')
+    with inference_request(deadline=None), inference_batch(final=True, plan=plan, rows=1, tokens=32):
+        with gate.hold(provider='CPUExecutionProvider'):
+            pass
+    assert plan.snapshot()['background_hold_samples'] == 1
+
+
+def _measured_worker(connection):
+    def kernel(*_args, **_kwargs):
+        time.sleep(.002)
+        return {}
+
+    worker._handle_worker_request = kernel
+    worker._worker_main(connection)
+
+
+def test_worker_reply_delivers_its_hold_to_the_original_callers_geometry():
+    plan = geometry()
+    client = worker._WorkerClient(worker_main=_measured_worker)
+    try:
+        with inference_batch(final=True, plan=plan, rows=1, tokens=32):
+            client.request('run_session', {}, timeout_sec=2, start=True,
+                           provider='CUDAExecutionProvider')
+        assert plan.snapshot()['background_hold_samples'] == 1
+        assert current_batch_hold() is None
+        client.request('run_session', {}, timeout_sec=2, start=False,
+                       provider='CUDAExecutionProvider')
+        assert plan.snapshot()['background_hold_samples'] == 1
+    finally:
+        client.shutdown()

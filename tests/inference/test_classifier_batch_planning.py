@@ -22,6 +22,7 @@ from daecore.inference.roles import classifier_artifacts
 from daecore.inference.roles.classifier import FACETS, FacetClassifier
 from daecore.inference.roles.classifier_artifacts import ClassifierRealization
 from tests._helpers.memory_capacity import capacity
+from tests.inference._batch_support import warm_background_holds
 
 MIB = 1024 * 1024
 GEOMETRY = RealizationGeometry(
@@ -72,7 +73,8 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
     classifier._primary_contended = False
     classifier._restore_attempted_at = None
     classifier.model_dir = Path('classifier-under-test')
-    classifier._geometry = SessionGeometry(GEOMETRY, None if budget_mib is None else _reading(budget_mib))
+    classifier._geometry = warm_background_holds(
+        SessionGeometry(GEOMETRY, None if budget_mib is None else _reading(budget_mib)))
     classifier._realizations = classifier_artifacts.CLASSIFIER_BUNDLE.realizations
     classifier._fixed_rows = None
     classifier.builds = []
@@ -84,7 +86,8 @@ def _planned_classifier(monkeypatch, budget_mib: int | None, *, rebuilt_budget_m
         classifier._lead_provider = tier
         classifier._session = SimpleNamespace(device_memory=lambda **kw: None if live_budget[0] is None else _reading(live_budget[0]))
         classifier._geometry = (
-            SessionGeometry(GEOMETRY, None if rebuilt_budget_mib is None else _reading(rebuilt_budget_mib))
+            warm_background_holds(
+                SessionGeometry(GEOMETRY, None if rebuilt_budget_mib is None else _reading(rebuilt_budget_mib)))
             if tier == 'CUDAExecutionProvider'
             else None
         )
@@ -107,6 +110,26 @@ def _probs_recorder(calls, *, refuse=None, slow=None):
         return [[0.1, 0.2, 0.3, 0.4, 0.5] for _ in batch]
 
     return direct_probs
+
+
+def test_background_classifier_replans_after_each_completed_hold(monkeypatch):
+    from daecore.inference.execution import current_batch_hold, record_background_hold
+
+    classifier = _planned_classifier(monkeypatch, 7000)
+    classifier._geometry.session_started()
+    calls = []
+
+    def measured(texts):
+        calls.append(list(texts))
+        record_background_hold('CUDAExecutionProvider', 'inference', .01, outcome='completed',
+                               batch=current_batch_hold())
+        return [[int(text) / 10] * len(FACETS) for text in texts]
+
+    texts = [str(i) for i in range(8)]
+    posteriors = [{} for _ in texts]
+    classifier._classify_planned(texts, measured, posteriors, None)
+    assert [len(call) for call in calls] == [1, 2, 4, 1]
+    assert [row[FACETS[0]] for row in posteriors] == [i / 10 for i in range(8)]
 
 
 @pytest.mark.parametrize('code,expected', [('gpu_capacity_unknown', [4, 1, 1, 1, 1]),

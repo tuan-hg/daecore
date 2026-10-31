@@ -926,7 +926,7 @@ class FacetClassifier:
             indexes = sorted(pending)
             groups = plan_batches(
                 [lengths[index] for index in indexes],
-                rows_for=lambda tokens: min(geometry.rows_for(tokens), retry_limit or geometry.geometry.max_rows),
+                rows_for=lambda tokens: min(geometry.batch_rows(tokens), retry_limit or geometry.geometry.max_rows),
             )
             return [[indexes[position] for position in group] for group in groups]
 
@@ -953,8 +953,10 @@ class FacetClassifier:
                     if geometry is not None and lengths is not None
                     else None
                 )
+                planned_rows = geometry.batch_rows(padded) if geometry is not None and padded is not None else None
                 try:
-                    with inference_batch(final=len(idxs) == len(pending)):
+                    with inference_batch(final=len(idxs) == len(pending), plan=geometry,
+                                         rows=len(idxs), tokens=padded):
                         probabilities, seconds = self._run_direct(
                             direct_probs, [texts[index] for index in idxs],
                         )
@@ -988,8 +990,10 @@ class FacetClassifier:
                 pending.difference_update(idxs)
                 done += 1
                 if geometry is not None and padded is not None:
-                    if queue and geometry.ran_like_overflow(len(idxs), padded, seconds):
+                    overflow = queue and geometry.ran_like_overflow(len(idxs), padded, seconds)
+                    if overflow:
                         geometry.note_overflow(len(idxs), padded)
+                    if overflow or geometry.batch_rows(padded) != planned_rows:
                         queue = plan(geometry, fixed_rows)
             if on_progress is not None:
                 on_progress(done, done + len(queue))

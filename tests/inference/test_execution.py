@@ -124,7 +124,7 @@ def test_model_initialization_uses_the_request_deadline_without_spending_gpu_ava
             lock.release()
 
 
-def test_priority_is_bounded_and_background_progresses():
+def test_all_queued_interactive_work_precedes_background():
     gate = ModelScheduler()
     order = []
 
@@ -151,7 +151,7 @@ def test_priority_is_bounded_and_background_progresses():
                 time.sleep(.001)
         for future in futures:
             future.result(timeout=2)
-    assert order.index('background') == 4
+    assert order.index('background') == 6
     assert sorted(item for item in order if isinstance(item, int)) == list(range(6))
 
 
@@ -245,7 +245,8 @@ def test_retained_dispatch_cannot_be_inherited_by_the_next_scope():
         pass
 
 
-def test_cleanup_keeps_its_queue_position_past_an_ordinary_background_timeout(monkeypatch):
+@pytest.mark.parametrize('operation', ['inference', 'session release'])
+def test_background_keeps_its_queue_position_through_long_agent_traffic(monkeypatch, operation):
     gate = ModelScheduler()
     blocker = gate.dispatch()
     blocker.__enter__()
@@ -260,7 +261,7 @@ def test_cleanup_keeps_its_queue_position_past_an_ordinary_background_timeout(mo
         blocker.__exit__(None, None, None)
 
     monkeypatch.setattr('daecore.inference.execution.time.sleep', long_busy_period)
-    with gate.hold(operation='session release', background_timeout=None):
+    with gate.hold(operation=operation):
         pass
     assert len(seen) == 1
     with gate.dispatch():

@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
+from daecore.inference.execution import MODEL_SCHEDULER, inference_request, inference_wait
 from daecore.inference.model import registry
+from daecore.inference.roles import embedding
 from daecore.memory import index_projection
 from daecore.server import lifecycle, model_residency
 from daecore.storage.index import connections
@@ -197,3 +201,68 @@ def test_absent_index_keeps_the_obligation_until_a_valid_generation_exists(servi
     serving.notify_projection()
     wait_for_projection(store)
     assert projected_ids(base) == {record.id}
+
+
+def test_queued_projection_cannot_hide_an_uncached_query_from_interactive_admission(serving, monkeypatch):
+    encoders = []
+    order = []
+
+    class Encoder:
+        def __init__(self, spec, **_kwargs):
+            self.model = self
+            self.closed = 0
+            encoders.append(self)
+
+        def tokenize(self, texts, **_kwargs):
+            return [SimpleNamespace(attention_mask=[1] * len(text)) for text in texts]
+
+        def device_memory(self):
+            return None
+
+        def embed(self, texts, *, input_role, **_kwargs):
+            with MODEL_SCHEDULER.hold(provider='CPUExecutionProvider'):
+                order.append(input_role)
+                return [np.asarray([1.0] + [0.0] * 767, dtype=np.float32) for _ in texts]
+
+        def close(self):
+            self.closed += 1
+
+    monkeypatch.setattr(embedding, '_RoleEncoder', Encoder)
+    monkeypatch.setattr(model_residency, 'make_embedder', lambda *, providers, model_id, **kwargs:
+        embedding.create_embedder(model_id, providers=providers, threads=1,
+                                  specific_model_path=str(serving.config().index_path.parent / 'model-fixture'), **kwargs))
+    query_model = serving._get_model()
+    serving.embed('warm the query model')
+    order.clear()
+    base = serving.config().index_path
+    publish_index(base)
+    store = serving.memory_store()
+    record = make_record('a recovered projection with no vector handoff')
+
+    def wait_for_waiters(count):
+        deadline = time.monotonic() + 2
+        while len(MODEL_SCHEDULER.snapshot()['waiting']) < count:
+            assert time.monotonic() < deadline, 'foreground query never reached interactive admission'
+            time.sleep(.001)
+
+    def foreground():
+        with inference_request(deadline=time.perf_counter() + 5), inference_wait('required'):
+            return serving.embed('an uncached foreground query')
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with MODEL_SCHEDULER.hold():
+            persist(store, record)
+            serving.notify_projection()
+            wait_for_waiters(1)
+            result = pool.submit(foreground)
+            wait_for_waiters(2)
+        assert result.result(timeout=5)
+    wait_for_projection(store)
+    assert order == ['query', 'passage']
+    projection_model = serving._get_model(projection=True)
+    assert projection_model is not query_model
+    assert projection_model.execution_identity == query_model.execution_identity
+    assert len(encoders) == 1
+    assert projected_ids(base) == {record.id}
+    serving.close(timeout=5)
+    assert encoders[0].closed == 1

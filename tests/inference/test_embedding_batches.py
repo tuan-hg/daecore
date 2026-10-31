@@ -8,6 +8,7 @@ from daecore.inference.model.registry import EMBED_MODEL_SPECS, RealizationGeome
 from daecore.inference.roles import embedding
 from daecore.inference.sequence_budget import QueryWindowExceeded
 from tests._helpers.memory_capacity import capacity
+from tests.inference._batch_support import warm_background_holds
 
 
 @pytest.fixture(params=['WebGpuExecutionProvider', 'CUDAExecutionProvider', 'CPUExecutionProvider'])
@@ -55,7 +56,26 @@ def planned(monkeypatch, request):
         bytes_per_row_token=160 << 10, reference_ms_per_row=80,
     )),))
     result = embedding.ManagedTextEmbedding(spec, providers=[request.param], threads=1, specific_model_path='fixture')
+    warm_background_holds(result._geometry)
     return result
+
+
+def test_background_embedding_learns_completed_holds_and_restores_all_outputs(planned, monkeypatch):
+    from daecore.inference.execution import current_batch_hold, record_background_hold
+
+    planned._geometry.session_started()
+    embed = planned.model.embed
+
+    def measured(*args, **kwargs):
+        values = list(embed(*args, **kwargs))
+        record_background_hold(planned._provider, 'inference', .01, outcome='completed',
+                               batch=current_batch_hold())
+        return iter(values)
+
+    monkeypatch.setattr(planned.model, 'embed', measured)
+    assert list(planned.embed([str(i) for i in range(8)])) == list(range(8))
+    assert [len(call) for call in planned.model.calls] == [1, 2, 1, 4]
+    assert planned._geometry.snapshot()['background_hold_samples'] == 4
 
 
 def test_planned_embedding_is_bounded_and_restores_input_order(planned):
@@ -89,7 +109,9 @@ def test_each_bounded_window_releases_only_on_its_last_successful_batch(planned,
     planned.model.fail_over = 2
     values = planned.embed((str(i) for i in range(6)), batch_size=4)
     assert next(values) == 0
-    assert observed == [True, False, True]
+    # Vulkan rebuilds after OOM; its new session starts with unmeasured single-row holds.
+    assert observed == ([True, False, False, False, True]
+                        if planned._provider == 'WebGpuExecutionProvider' else [True, False, True])
     assert final_inference_batch() is True
     assert list(values) == [1, 2, 3, 4, 5]
     assert observed[-1] is True
@@ -193,7 +215,8 @@ def test_real_allocation_failure_learns_only_the_affected_length_bucket(planned,
 
     monkeypatch.setattr(planned.model, 'embed', admit)
     assert list(planned.embed(['99'] * 4 + ['1', '2', '3', '4'])) == [99] * 4 + [1, 2, 3, 4]
-    assert [len(batch) for batch in attempts] == [4, 2, 2, 4]
+    assert [len(batch) for batch in attempts] == (
+        [4] + [1] * 8 if planned._provider == 'WebGpuExecutionProvider' else [4, 2, 2, 4])
     assert planned._geometry.snapshot()['learned_ceilings'] == {128: 2}
 
 

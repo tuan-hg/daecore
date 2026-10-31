@@ -81,7 +81,6 @@ class _WorkerClient(_WorkerTransport):
             self._await_releases(provider)
         with nullcontext(ticket) if ticket is not None else execution.MODEL_SCHEDULER.dispatch(
             provider=provider, operation=operation,
-            background_timeout=None if operation == 'release_session' else NATIVE_OPERATION_SECONDS,
             quiet=quiet,
         ) as lease:
             maximum = timeout_sec or NATIVE_OPERATION_SECONDS

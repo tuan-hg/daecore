@@ -238,7 +238,7 @@ class ExecutionState:
                 waiting = state['waiting']
                 foreground = next((row for row in waiting if row['interactive']), None)
                 background = next((row for row in waiting if not row['interactive']), None)
-                chosen = foreground if foreground and (not background or state['burst'] < 4) else background
+                chosen = foreground or background
                 state['active'] = chosen
                 chosen['phase'] = 'selected'
                 waiting.remove(chosen)
@@ -272,7 +272,9 @@ class ExecutionState:
             native = _NativeLease(self)
             try:
                 if row['phase'] == 'selected':
-                    state['burst'] = min(4, state['burst'] + 1) if row['interactive'] else 0
+                    # Installed predecessor processes still read schema 1's exact shape.
+                    # Retire this field only when those shared-queue readers are gone.
+                    state['burst'] = 0
                 row['executor'] = self.identity
                 row['phase'] = 'running'
                 self._write(state)

@@ -267,13 +267,14 @@ class ManagedTextEmbedding:
                             continue
                         raise
                     tokens = padded_length(lengths[pending[0]])
-                    group = pending[:min(batch_size, plan.rows_for(tokens))]
+                    group = pending[:min(batch_size, plan.batch_rows(tokens))]
                     tick = time.perf_counter()
                     try:
                         # Each bounded window is an inference unit. Its last
                         # batch releases the arena without reading ahead from
                         # a lazy input or delaying already-complete outputs.
-                        with inference_batch(final=len(group) == len(pending)):
+                        with inference_batch(final=len(group) == len(pending), plan=plan,
+                                             rows=len(group), tokens=tokens):
                             values = list(
                                 encoder.embed(
                                     [window[index] for index in group],

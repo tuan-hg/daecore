@@ -191,19 +191,23 @@ class RequestBudget:
 
 _REQUEST: ContextVar[RequestBudget | None] = ContextVar('inference_request', default=None)
 _FINAL_BATCH: ContextVar[bool] = ContextVar('inference_final_batch', default=True)
+_BATCH_HOLD: ContextVar[object | None] = ContextVar('inference_batch_hold', default=None)
 _WAIT_POLICY: ContextVar[str] = ContextVar('inference_wait_policy', default='allowance')
 WAIT_POLICIES = frozenset({'allowance', 'required', 'never'})
 
 
 @contextmanager
-def inference_batch(*, final: bool):
-    """Mark the last real batch without retaining a lease between batches."""
+def inference_batch(*, final: bool, plan=None, rows=None, tokens=None):
+    """Mark the final batch and bind its background hold to the owning geometry."""
     if type(final) is not bool:
         raise ValueError('final batch marker must be a boolean')
     token = _FINAL_BATCH.set(final)
+    batch = (plan, rows, tokens) if plan is not None and request_budget() is None else None
+    observation = _BATCH_HOLD.set(batch)
     try:
         yield
     finally:
+        _BATCH_HOLD.reset(observation)
         _FINAL_BATCH.reset(token)
 
 
@@ -281,6 +285,21 @@ def inference_request(*, deadline: float | None):
 
 def request_budget() -> RequestBudget | None:
     return _REQUEST.get()
+
+
+def current_batch_hold():
+    """Capture the batch binding before dispatching to the worker I/O thread."""
+    return _BATCH_HOLD.get()
+
+
+def record_background_hold(provider, operation, seconds, *, outcome, batch=None):
+    """Publish one executor's measured hold through the shared observation owner."""
+    from daecore.observability.rolling import record_background_model_hold
+
+    record_background_model_hold(provider, operation, seconds, outcome=outcome)
+    if batch is not None and outcome == 'completed' and operation in {'inference', 'run_session'}:
+        plan, rows, tokens = batch
+        plan.observe_hold(rows, tokens, seconds)
 
 
 @contextmanager
@@ -380,6 +399,12 @@ class _AdmissionWait:
         if self.operation_deadline is not None:
             end = self.operation_deadline if end is None else min(end, self.operation_deadline)
         return end
+
+    def control_deadline(self):
+        # An unbounded queue wait does not authorize a stuck coordination lock.
+        # Capture a fresh finite bound for each short metadata operation.
+        return (time.perf_counter() + NATIVE_OPERATION_SECONDS
+                if self.seconds is None and self.operation_deadline is None else self.deadline)
 
     def check(self):
         end = self.deadline()
@@ -500,7 +525,7 @@ class _NativeScope:
 
 
 class ModelScheduler:
-    """One user-wide FIFO queue per class, with a four-interactive burst limit.
+    """One user-wide FIFO queue per class, with strict interactive priority.
 
     Dispatchers register and wait BEFORE sending work to a native worker. The
     executor adopts that ticket and owns the actual OS lease. A parent exit or
@@ -690,7 +715,7 @@ class ModelScheduler:
 
     @contextmanager
     def dispatch(self, *, provider='GPU', operation='inference',
-                 background_timeout=NATIVE_OPERATION_SECONDS, quiet=False):
+                 background_timeout=None, quiet=False):
         if self._owns_native():
             raise RuntimeError('cannot dispatch a worker while holding native execution')
         budget = request_budget()
@@ -703,14 +728,14 @@ class ModelScheduler:
                 try:
                     self._start_completions(quiet=quiet)
                     wait.check()
-                    state = self._state(deadline=wait.deadline, on_wait=wait.on_wait)
+                    state = self._state(deadline=wait.control_deadline(), on_wait=wait.on_wait)
                     self._raise_completion_fault(state)
                     identity = state.register(interactive=budget is not None, deadline=wait.operation_deadline,
-                                              wait_deadline=wait.deadline, on_wait=wait.on_wait)
+                                              wait_deadline=wait.control_deadline(), on_wait=wait.on_wait)
                     ticket = _DispatchTicket(state, identity, self._complete, quiet=quiet)
                     while True:
                         wait.check()
-                        if state.select(ticket.identity, deadline=wait.deadline, on_wait=wait.on_wait):
+                        if state.select(ticket.identity, deadline=wait.control_deadline(), on_wait=wait.on_wait):
                             wait.check()
                             admitted = True
                             break
@@ -741,11 +766,11 @@ class ModelScheduler:
         with stage('model_queue_wait'):
             try:
                 wait.check()
-                state = self._state(deadline=wait.deadline, on_wait=wait.on_wait)
+                state = self._state(deadline=wait.control_deadline(), on_wait=wait.on_wait)
                 self._raise_completion_fault(state)
                 while True:
                     wait.check()
-                    native = state.claim(identity, cleanup=cleanup, deadline=wait.deadline, on_wait=wait.on_wait)
+                    native = state.claim(identity, cleanup=cleanup, deadline=wait.control_deadline(), on_wait=wait.on_wait)
                     if native is not None:
                         break
                     wait.pause()
@@ -774,7 +799,7 @@ class ModelScheduler:
 
     @contextmanager
     def hold(self, *, provider='GPU', operation='inference',
-             background_timeout=NATIVE_OPERATION_SECONDS):
+             background_timeout=None):
         if self._owns_native():
             yield  # A worker's LockedSession stays inside its adopted batch.
             return
@@ -788,9 +813,8 @@ class ModelScheduler:
                 outcome = 'completed'
             finally:
                 if request_budget() is None and scope is not None:
-                    from daecore.observability.rolling import record_background_model_hold
-
-                    record_background_model_hold(provider, operation, scope.hold_seconds, outcome=outcome)
+                    record_background_hold(provider, operation, scope.hold_seconds, outcome=outcome,
+                                           batch=current_batch_hold())
 
 
 MODEL_SCHEDULER = ModelScheduler()

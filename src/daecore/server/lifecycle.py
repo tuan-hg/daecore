@@ -80,7 +80,7 @@ class ServingContext:
 
         self._embedding_handoff = EmbeddingHandoff()
         self._memory_projection = MemoryProjection(
-            config=self.config, model=lambda: self._get_model(),
+            config=self.config, model=lambda: self._get_model(projection=True),
             store=lambda: self._memory_store, handoff=self._embedding_handoff,
         )
         self._searcher: SemanticSearcher | None = None
@@ -568,8 +568,8 @@ class ServingContext:
                                                        on_embedding=save_vector)
 
 
-    def _get_model(self, *, wait: bool = False):
-        return self._model_residency.query_model(wait=wait)
+    def _get_model(self, *, wait: bool = False, projection: bool = False):
+        return self._model_residency.query_model(wait=wait, projection=projection)
 
     def _resident_delta_embedder(self):
         return self._model_residency.delta_embedder()

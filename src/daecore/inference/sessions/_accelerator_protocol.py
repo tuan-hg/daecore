@@ -13,6 +13,7 @@ from daecore.inference.execution import (
     WAIT_POLICIES,
     AcceleratorError,
     RequestBudget,
+    current_batch_hold,
     inference_wait_policy,
     report_queue_cleanup_fault,
     request_budget,
@@ -73,6 +74,7 @@ class _Call:
         # Keep only the diagnostic policy, never a frozen view's model owners.
         self.quiet = quiet or read_posture.active()
         self.budget = request_budget()
+        self.batch_hold = current_batch_hold()
         # The executor applies the caller's wait policy to its own admission.
         self.admission = (None if self.budget is None else
                           {'deadline': self.budget.deadline, 'wait_remaining': self.budget.wait_remaining,

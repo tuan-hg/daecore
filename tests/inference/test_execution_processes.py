@@ -110,7 +110,7 @@ def test_worker_excludes_another_worker_and_local_cpu(processes, second_mode):
     assert first.wait(timeout=10) == second.wait(timeout=10) == 0
 
 
-def test_global_fifo_and_four_interactive_batches_before_background(processes):
+def test_global_fifo_and_strict_interactive_priority(processes):
     launch, root, _children = processes
     launch('blocker', mode='cpu')
     entered(root, 'blocker')
@@ -120,7 +120,7 @@ def test_global_fifo_and_four_interactive_batches_before_background(processes):
         launch(f'i{index}', mode='cpu', priority='interactive')
         queued(root, f'i{index}', index + 2)
     release(root, 'blocker')
-    expected = ['i0', 'i1', 'i2', 'i3', 'background', 'i4', 'i5']
+    expected = ['i0', 'i1', 'i2', 'i3', 'i4', 'i5', 'background']
     observed = []
     for label in expected:
         row = entered(root, label)

@@ -9,6 +9,7 @@ from multiprocessing.connection import Connection
 from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.execution import (
     AcceleratorError,
+    record_background_hold,
 )
 from daecore.subprocesses import windowless_spawn_context
 
@@ -319,6 +320,4 @@ class _WorkerTransport:
             return result
         finally:
             if call.budget is None and not call.quiet:
-                from daecore.observability.rolling import record_background_model_hold
-
-                record_background_model_hold(call.provider, operation, held, outcome=outcome)
+                record_background_hold(call.provider, operation, held, outcome=outcome, batch=call.batch_hold)

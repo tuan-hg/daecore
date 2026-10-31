@@ -18,10 +18,11 @@ import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from daecore.inference.execution import is_capacity_refusal
+from daecore.inference.execution import is_capacity_refusal, request_budget
 from daecore.inference.memory_budget import Capacity
 
 PAD_MULTIPLE = 32
+BACKGROUND_HOLD_TARGET_SECONDS = 0.1
 _BUDGET_MOVE_FRACTION = 0.10
 _SPILL_FACTOR = 6.0
 # A warm batch is read as paged only when it exceeds its reference by the
@@ -100,6 +101,10 @@ class SessionGeometry:
         self._planned_rows: dict[int, int] = {}
         self._seen_shapes: set[tuple[int, int]] = set()
         self._overflow_events = 0
+        self._hold_costs: dict[int, float] = {}
+        self._hold_rows: dict[int, int] = {}
+        self._hold_samples = 0
+        self._hold_overruns = 0
         self.observe_budget(reading)
 
     @property
@@ -142,6 +147,9 @@ class SessionGeometry:
             self._last_observation = None
             self._planned_rows.clear()
             self._seen_shapes.clear()
+            self._hold_costs.clear()
+            self._hold_rows.clear()
+            self._hold_samples = self._hold_overruns = 0
 
     def require_capacity(self, rows: int, padded_tokens: int, reading: Capacity | None) -> None:
         """Final admission uses a current observation, not the planner's cached row choice.
@@ -211,6 +219,33 @@ class SessionGeometry:
             self._ceilings[tokens] = ceiling if current is None else min(current, ceiling)
             return self._ceilings[tokens]
 
+    def batch_rows(self, padded_tokens: int) -> int:
+        """Apply the learned background time limit inside the memory ceiling."""
+        rows = self.rows_for(padded_tokens)
+        if request_budget() is not None:
+            return rows
+        tokens = max(PAD_MULTIPLE, int(padded_tokens))
+        with self._lock:
+            return min(rows, self._hold_rows.get(tokens, 1))
+
+    def observe_hold(self, rows, padded_tokens, seconds) -> None:
+        """Learn only completed holds; queue time and missing release proof cannot size work."""
+        if (type(rows) is not int or rows < 1 or type(padded_tokens) is not int
+                or type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0):
+            return
+        tokens = max(PAD_MULTIPLE, padded_tokens)
+        cost = seconds / rows
+        with self._lock:
+            previous = self._hold_costs.get(tokens, cost)
+            # React immediately to a slower hold, recover gradually after cold work.
+            estimate = max(cost, (previous + cost) / 2)
+            self._hold_costs[tokens] = estimate
+            target = max(1, int(BACKGROUND_HOLD_TARGET_SECONDS * 0.8 / estimate))
+            growth = max(rows, self._hold_rows.get(tokens, 1)) * 2
+            self._hold_rows[tokens] = min(self.geometry.max_rows, growth, target)
+            self._hold_samples += 1
+            self._hold_overruns += seconds > BACKGROUND_HOLD_TARGET_SECONDS
+
     def retry_rows(self, exc: BaseException, rows: int, padded_tokens: int) -> int | None:
         """Bound this retry; only an actual allocation refusal changes learned ceilings.
 
@@ -252,6 +287,10 @@ class SessionGeometry:
                 'sources': list(self._sources),
                 'learned_ceilings': dict(self._ceilings),
                 'overflow_events': self._overflow_events,
+                'background_hold_target_ms': BACKGROUND_HOLD_TARGET_SECONDS * 1000,
+                'background_hold_samples': self._hold_samples,
+                'background_hold_overruns': self._hold_overruns,
+                'background_rows': dict(self._hold_rows),
             }
 
 
