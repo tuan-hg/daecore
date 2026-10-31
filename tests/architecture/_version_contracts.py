@@ -715,6 +715,9 @@ VERSION_LITERAL_CONTRACTS: dict[str, LiteralSpec] = {
 
 
 NON_CONTRACT_LITERAL_SITES: dict[str, LiteralExclusion] = {
+    'src/daecore/relay_support/identity.py:reader:version=6': LiteralExclusion(
+        1, 'stdlib IP address family selects the socket type; no serialized Daecore version',
+    ),
     'src/daecore/storage/index/_diagnostic_records.py:reader:schema_version=1': LiteralExclusion(
         1, 'positive schema ordinal recorded by a past verifier, not a version-specific index reader',
     ),

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,6 +30,18 @@ DEFAULT_DAEMON_PORT = 7424
 TOOL_TIMEOUT_SEC = 30.0
 TOOL_RESPONSE_TIMEOUT_SEC = TOOL_TIMEOUT_SEC + 15.0
 MAX_INFLIGHT_REQUESTS = 8
+TOOL_TIMEOUT_META_KEY = 'daecore/toolTimeoutSec'
+
+
+def tool_timeout(params) -> float:
+    """Clamp an optional relay execution allowance; malformed limits never reset it."""
+    meta = params.get('_meta') if isinstance(params, dict) else None
+    if not isinstance(meta, dict) or TOOL_TIMEOUT_META_KEY not in meta:
+        return TOOL_TIMEOUT_SEC
+    value = meta[TOOL_TIMEOUT_META_KEY]
+    if type(value) not in (int, float) or value < 0 or (type(value) is float and not math.isfinite(value)):
+        raise ValueError('tool timeout must be a finite nonnegative number')
+    return float(min(value, TOOL_TIMEOUT_SEC))
 
 
 # Optional update-window negotiation, independent of relay framing version.

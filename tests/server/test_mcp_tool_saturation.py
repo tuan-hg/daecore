@@ -130,22 +130,35 @@ def test_expiry_in_a_required_read_cannot_become_a_skipped_check(monkeypatch):
 
 def test_a_write_allowed_to_start_keeps_an_uncertain_timeout(monkeypatch):
     from contextlib import contextmanager
+    from types import SimpleNamespace
 
+    from daecore import request_deadline
     from daecore.agent_use import features
 
     entered, release = threading.Event(), threading.Event()
     changes = []
     bind = features.bind_features
+    offset = [0.0]
+    clock = SimpleNamespace(perf_counter=lambda: time.perf_counter() + offset[0])
+    wait = tool_runtime.wait
+
+    def expire_after_entry(futures, **_kwargs):
+        assert entered.wait(5)
+        offset[0] = 60.0
+        return wait(futures, timeout=.001)
 
     @contextmanager
     def delayed_binding(value):
         entered.set()
-        assert release.wait(3)
+        assert release.wait(10)
         with bind(value):
             yield
 
     monkeypatch.setattr(features, 'bind_features', delayed_binding)
-    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', .1)
+    monkeypatch.setattr(tool_runtime, 'time', clock)
+    monkeypatch.setattr(request_deadline, 'time', clock)
+    monkeypatch.setattr(tool_runtime, 'wait', expire_after_entry)
+    monkeypatch.setattr(protocol, 'TOOL_TIMEOUT_SEC', 30.)
     with ThreadPoolExecutor(1) as caller:
         running = caller.submit(tool_runtime.run_mcp_tool, 'remember', None, lambda: changes.append('committed'))
         try:

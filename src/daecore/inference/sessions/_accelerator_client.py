@@ -92,7 +92,7 @@ class _WorkerClient(_WorkerTransport):
                 seconds = budget.wait_remaining
             if seconds <= 0:
                 code = 'gpu_availability_timeout' if availability_limited else 'gpu_request_deadline'
-                raise AcceleratorError(code, provider=provider, operation=operation)
+                raise execution.request_failure(AcceleratorError(code, provider=provider, operation=operation))
             started = time.perf_counter()
             deadline = started + seconds if math.isfinite(seconds) else None
             call = _Call(operation, payload, maximum=maximum, start=start, generation=generation,
@@ -157,7 +157,7 @@ class _WorkerClient(_WorkerTransport):
             if not call.done.is_set():
                 call.abandoned = True
                 code = 'gpu_availability_timeout' if availability_limited else 'gpu_request_deadline'
-                raise AcceleratorError(code, provider=provider, operation=operation)
+                raise execution.request_failure(AcceleratorError(code, provider=provider, operation=operation))
             if budget is not None and operation not in _MEMORY_PROBES:
                 from daecore.observability.timings import current_timings
 
@@ -168,7 +168,7 @@ class _WorkerClient(_WorkerTransport):
                 if budget.batch_waits:
                     budget.batch_waits[-1]['wait_ms'] += call.admission_seconds * 1000
             if call.error is not None:
-                raise call.error
+                raise execution.request_failure(call.error)
             return call.result
 
     def _serve_calls(self):

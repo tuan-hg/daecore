@@ -905,6 +905,18 @@ DEFAULT_DAEMON_PORT = 7424
 TOOL_TIMEOUT_SEC = 30.0
 TOOL_RESPONSE_TIMEOUT_SEC = TOOL_TIMEOUT_SEC + 15.0
 MAX_INFLIGHT_REQUESTS = 8
+TOOL_TIMEOUT_META_KEY = 'daecore/toolTimeoutSec'
+
+
+def tool_timeout(params) -> float:
+    """Clamp an optional relay execution allowance; malformed limits never reset it."""
+    meta = params.get('_meta') if isinstance(params, dict) else None
+    if not isinstance(meta, dict) or TOOL_TIMEOUT_META_KEY not in meta:
+        return TOOL_TIMEOUT_SEC
+    value = meta[TOOL_TIMEOUT_META_KEY]
+    if type(value) not in (int, float) or value < 0 or (type(value) is float and not math.isfinite(value)):
+        raise ValueError('tool timeout must be a finite nonnegative number')
+    return float(min(value, TOOL_TIMEOUT_SEC))
 
 
 # Optional update-window negotiation, independent of relay framing version.
@@ -2206,6 +2218,49 @@ def runtime_python(selection: RuntimeSelection) -> Path | None:
 # --------------------------------------------------------------------------- #
 
 
+# Resolver calls cannot be interrupted by closing a socket. Bound their number,
+# keep them off sender threads, and never let an unresolved name authorize I/O.
+_HTTP_RESOLVERS = threading.BoundedSemaphore(MAX_INFLIGHT_REQUESTS)
+
+
+def _http_addresses(host, port, deadline):
+    import ipaddress
+    import socket
+
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None:
+        family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, 0, '', (host, port))]
+    if deadline is None:
+        return socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    if not _HTTP_RESOLVERS.acquire(timeout=max(0., deadline - time.monotonic())):
+        raise TimeoutError('daemon name resolution deadline expired')
+    done, result = threading.Event(), []
+
+    def resolve():
+        try:
+            result.append(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM))
+        except BaseException as exc:  # noqa: BLE001 - settle this resolver's sole waiting caller
+            result.append(exc)
+        finally:
+            _HTTP_RESOLVERS.release()
+            done.set()
+
+    try:
+        threading.Thread(target=resolve, name='daecore-http-resolver', daemon=True).start()
+    except BaseException:
+        _HTTP_RESOLVERS.release()
+        raise
+    if not done.wait(max(0., deadline - time.monotonic())):
+        raise TimeoutError('daemon name resolution deadline expired')
+    if isinstance(result[0], BaseException):
+        raise result[0]
+    return result[0]
+
+
 def tls_client_context(certificate: str):
     """Trust only the daemon certificate obtained through local file custody."""
     import ssl
@@ -2244,23 +2299,148 @@ def endpoint_identity(host: str, port: int, *, pidfile=None) -> tuple[str, str]:
     return certificate, secret
 
 
-def urlopen(request, timeout=None, *, certificate=None):
-    """Open pinned TLS without proxies, redirects, or an HTTP downgrade."""
+def urlopen(request, timeout=None, *, certificate=None, before_send=None):
+    """Open pinned TLS with one deadline through headers and body consumption.
+
+    A socket timeout alone restarts after each received fragment. The timer
+    instead shuts down this connection's socket, interrupting a trickling read
+    in its owning thread. Closing the response retires the timer as well.
+    """
+    import socket
+    from http.client import HTTPConnection, HTTPResponse, HTTPSConnection
+    from urllib.error import HTTPError
     from urllib.parse import urlparse
     from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
 
+    deadline = None if timeout is None else time.monotonic() + timeout
     url = request if isinstance(request, str) else request.full_url
     if urlparse(url).scheme != 'https':
         raise OSError('local daemon traffic requires pinned HTTPS')
     host, port = parse_host_port(url)
     context = tls_client_context(certificate if certificate is not None else endpoint_certificate(host, port))
+    gate = threading.Lock()
+    active_socket = None
+    finished = False
+
+    def check():
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError('daemon HTTP deadline expired')
+
+    def expire():
+        with gate:
+            if not finished and active_socket is not None:
+                # shutdown interrupts buffered reads even while makefile owns
+                # another reference; close alone does not interrupt those reads.
+                with contextlib.suppress(OSError):
+                    active_socket.shutdown(socket.SHUT_RDWR)
+                active_socket.close()
+
+    timer = None if deadline is None else threading.Timer(max(0., deadline - time.monotonic()), expire)
+
+    def finish():
+        nonlocal finished
+        with gate:
+            finished = True
+        if timer is not None:
+            timer.cancel()
+
+    class BoundedResponse(HTTPResponse):
+        def read(self, *args, **kwargs):
+            check()
+            try:
+                return super().read(*args, **kwargs)
+            finally:
+                # Windows can report our deadline shutdown as an aborted
+                # connection; preserve the timeout even on that error path.
+                check()
+
+        def close(self):
+            finish()
+            super().close()
+
+    class BoundedConnection(HTTPSConnection):
+        response_class = BoundedResponse
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._create_connection = connect_socket
+
+        def request(self, method, url, body=None, headers=None, *, encode_chunked=False):
+            if self.sock is None:
+                self.connect()
+            check()
+            if before_send is not None:
+                body = before_send()
+                headers = {key: value for key, value in (headers or {}).items()
+                           if key.lower() != 'content-length'}
+                headers['Content-Length'] = str(len(body))
+            super().request(method, url, body, headers or {}, encode_chunked=encode_chunked)
+
+        def connect(self):
+            nonlocal active_socket
+            check()
+            if deadline is not None:
+                self.timeout = max(0., deadline - time.monotonic())
+            HTTPConnection.connect(self)
+            # Assign the TLS socket before its handshake so the same deadline
+            # interrupts both handshake and subsequent headers/body reads.
+            with gate:
+                active_socket = self.sock
+                check()
+                self.sock = context.wrap_socket(self.sock, server_hostname=self.host,
+                                                do_handshake_on_connect=False)
+                active_socket = self.sock
+            self.sock.do_handshake()
+            check()
+
+    def connect_socket(address, timeout=None, source_address=None):
+        nonlocal active_socket
+        error = OSError('daemon name resolved to no addresses')
+        for family, kind, proto, _name, target in _http_addresses(*address, deadline):
+            check()
+            sock = socket.socket(family, kind, proto)
+            try:
+                with gate:
+                    active_socket = sock
+                    check()
+                sock.settimeout(timeout if deadline is None else max(0., deadline - time.monotonic()))
+                if source_address is not None:
+                    sock.bind(source_address)
+                sock.connect(target)
+                check()
+                return sock
+            except OSError as exc:
+                error = exc
+                with gate:
+                    active_socket = None
+                    sock.close()
+        raise error
+
+    class BoundedHTTPSHandler(HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(BoundedConnection, req, context=context)
 
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
 
-    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context), NoRedirect())
-    return opener.open(request, timeout=timeout)
+    opener = build_opener(ProxyHandler({}), BoundedHTTPSHandler(), NoRedirect())
+    if timer is not None:
+        timer.daemon = True
+        timer.start()
+    try:
+        check()
+        response = opener.open(request, timeout=timeout)
+        check()
+        return response
+    except HTTPError:
+        # HTTPError owns the same response body. Its reader/closer must keep
+        # the deadline armed, including typed authentication/drain refusals.
+        raise
+    except BaseException:
+        expire()
+        finish()
+        raise
 
 
 def _build_request(url: str, *, data=None, headers=None, method=None):
@@ -2296,11 +2476,12 @@ def acquire_ticket_detail(
         method="POST",
     )
     try:
-        with urlopen(request, timeout=max(0.1, timeout), certificate=certificate) as response:  # noqa: S310 - localhost daemon
+        with urlopen(request, timeout=max(0., timeout), certificate=certificate) as response:  # noqa: S310 - localhost daemon
             if int(response.status) != 200:
                 return None, TICKET_MALFORMED
             payload = json.loads(response.read(65_536).decode("utf-8"))
     except HTTPError as exc:
+        exc.close()
         return None, TICKET_NO_ROUTE if exc.code == 404 else TICKET_UNREACHABLE
     except OSError:
         return None, TICKET_UNREACHABLE
@@ -5821,6 +6002,7 @@ def post_jsonrpc(
     timeout: float,
     explicit: bool | None = None,
     generation=None,
+    execution_deadline: float | None = None,
 ) -> list[dict]:
     """POST one JSON-RPC frame carrying a per-frame ticket for this run's secret.
 
@@ -5871,8 +6053,25 @@ def post_jsonrpc(
             if ticket is None:
                 raise _Unproven(reason)
             headers.update(ticket_header(ticket))
+
+        def prepare_body():
+            # The pinned connection calls this after TCP/TLS, immediately
+            # before sending any request bytes. Response headroom cannot
+            # authorize an expired tool or revive its execution allowance.
+            _check_generation()
+            if execution_deadline is not None and payload.get('method') == 'tools/call':
+                allowance = execution_deadline - time.monotonic()
+                if allowance <= 0:
+                    raise _DaemonUnreachable('tool deadline expired before dispatch', never_sent=True)
+                params = payload.setdefault('params', {})
+                meta = params.setdefault('_meta', {})
+                meta[TOOL_TIMEOUT_META_KEY] = min(allowance, TOOL_TIMEOUT_SEC)
+            return json.dumps(payload).encode('utf-8')
+
         _check_generation()
-        return _post_jsonrpc_once(url, payload, timeout=_remaining(), headers=headers)
+        kwargs = ({'prepare_body': prepare_body}
+                  if execution_deadline is not None or generation is not None else {})
+        return _post_jsonrpc_once(url, payload, timeout=_remaining(), headers=headers, **kwargs)
 
     def _fresh_secret(previous: str) -> str | None:
         _check_generation()
@@ -5980,8 +6179,12 @@ def _http_error_frames(exc) -> list[dict]:
 
     try:
         body = exc.read().decode("utf-8", errors="replace")
+    except TimeoutError as timeout:
+        raise _DaemonUnreachable(str(timeout)) from timeout
     except (OSError, ValueError, HTTPException):
         body = ""
+    finally:
+        exc.close()
     error_frames = parse_response_body(body, exc.headers.get("Content-Type", ""))
     if exc.code == 404:
         if error_frames:
@@ -6000,6 +6203,7 @@ def _post_jsonrpc_once(
     *,
     timeout: float,
     headers: dict,
+    prepare_body=None,
 ) -> list[dict]:
     """POST one JSON-RPC frame; return the daemon's response frames.
 
@@ -6013,18 +6217,20 @@ def _post_jsonrpc_once(
     sessionless surface and raises ``_EndpointChanged``.
     ``_DaemonUnreachable`` on a transport failure.
     """
+    from http.client import HTTPException
     from urllib.error import HTTPError
 
     data = json.dumps(payload).encode("utf-8")
     request = _build_request(url, data=data, headers=headers, method="POST")
+    kwargs = {'before_send': prepare_body} if prepare_body is not None else {}
     try:
-        with urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
+        with urlopen(request, timeout=timeout, **kwargs) as response:  # noqa: S310 - localhost daemon
             status = response.status
             content_type = response.headers.get("Content-Type", "")
             raw = response.read()
     except HTTPError as exc:
         return _http_error_frames(exc)
-    except OSError as exc:
+    except (OSError, HTTPException) as exc:
         raise _DaemonUnreachable(
             str(exc), never_sent=_is_connection_refused(exc),
         ) from exc
@@ -6388,7 +6594,9 @@ def _is_notification(frame: dict) -> bool:
 class _RelayAttempt:
     def __init__(self, frame, *, timeout, epoch, started_at=None):
         self.frame = frame
-        self.deadline = (time.monotonic() if started_at is None else started_at) + timeout
+        started = time.monotonic() if started_at is None else started_at
+        self.deadline = started + timeout
+        self.execution_deadline = started + min(timeout, TOOL_TIMEOUT_SEC)
         self.epoch = epoch
         self.dispatched = False
         self.never_sent = False
@@ -6503,8 +6711,9 @@ class _RelayState:
         for attempt in tuple(self.pending.values()):
             if not attempt.dispatched or attempt.never_sent:
                 attempt.epoch = self.epoch
-            elif not self.is_replay_safe(attempt.frame):
-                _settle_retry(self.out, self, attempt.frame)
+            # An outstanding transport still owns the proof of dispatch. Its
+            # old epoch fences delivery, but only its outcome can distinguish a
+            # challenge interrupted before POST from ambiguous tool execution.
 
     def refresh(self, factory, attempt, *, url, recovered=False):
         """Share one discovery/recovery attempt, without locking across its I/O."""
@@ -7025,6 +7234,8 @@ def _post_attempt(url, frame, state, session, out) -> bool:
         attempt.outage_sequence = state.outage_sequence
         _stamp_daemon_meta(frame, state)
     kwargs = {'generation': generation} if generation is not None else {}
+    if _frame_method(frame) == 'tools/call':
+        kwargs['execution_deadline'] = attempt.execution_deadline
     try:
         frames = post_jsonrpc(url, frame, timeout=timeout, **kwargs)
     except _EndpointChanged as exc:

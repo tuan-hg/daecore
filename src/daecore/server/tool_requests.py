@@ -153,9 +153,14 @@ class ToolRequestMiddleware:
                         audit.outcome, audit.code = 'refused', 'invalid_arguments'
                         result = _argument_refusal(tool_name, problem, started)
                         return result
-                timeout_sec = protocol.TOOL_TIMEOUT_SEC
+                try:
+                    timeout_sec = protocol.tool_timeout(params)
+                except ValueError as exc:
+                    raise MCPError(code=MCP_TOOL_INVALID_ARGUMENTS_ERROR_CODE, message=str(exc)) from exc
                 if frozen is None and tool_name in self.arguments.content_readiness:
-                    await content_access.wait_content_path_ready_async(timeout_sec)
+                    await content_access.wait_content_path_ready_async(
+                        max(0.0, timeout_sec - (time.perf_counter() - started)),
+                    )
                 elif frozen is None and tool_name == 'remember':
                     await content_access.wait_similarity_ready_async(
                         max(0.0, timeout_sec - (time.perf_counter() - started)),

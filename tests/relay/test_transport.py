@@ -258,7 +258,7 @@ def test_run_relay_reads_past_the_fixed_tool_deadline(monkeypatch, tmp_path):
 
     posts: list[tuple[str | None, float]] = []
 
-    def _capture(url, payload, *, timeout, explicit=None, generation=None):
+    def _capture(url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None):
         posts.append((payload.get("method"), timeout))
         if payload.get("id") is None:
             return []
@@ -406,6 +406,7 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
     """If the pidfile proves the daemon changed before a tools/call is sent,
     re-discover first so the call is posted exactly once to the new daemon."""
     relay = _load_relay()
+    stub_reachable_daemon(relay, monkeypatch)
     monkeypatch.setattr(relay, "MAX_INFLIGHT_REQUESTS", 1)
     home = tmp_path / "home"
     home.mkdir()
@@ -427,7 +428,7 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
 
     transport = _FakeTransport()
 
-    def _transport(url, payload, *, timeout, explicit=None, generation=None):
+    def _transport(url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None):
         method = payload.get("method")
         # The daemon is swapped while it answers the tools/list; the new
         # daemon republishes the pidfile before the host's next frame.
@@ -459,7 +460,7 @@ def test_pump_preflights_daemon_generation_change_before_tool_call(monkeypatch, 
     assert call_reply.get("result", {}).get("echo") == "tools/call"
     # Re-discovered BEFORE the call was posted, and posted exactly once.
     assert transport.methods() == [
-        "server/discover", "tools/list", "server/discover", "tools/call",
+        "server/discover", "tools/list", "server/discover", "tools/list", "tools/call",
     ]
     assert any(f.get("method") == "notifications/tools/list_changed" for f in out)
 
@@ -546,7 +547,7 @@ class _UnreachableTransport(_FakeTransport):
         self.healed = False
         self.unreachable_for = "tools/call"
 
-    def __call__(self, url, payload, *, timeout, explicit=None, generation=None):
+    def __call__(self, url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None):
         method = payload.get("method")
         if not self.healed and method == self.unreachable_for:
             raise self._DaemonUnreachable("daemon unreachable (timeout/reset)")
@@ -557,7 +558,7 @@ class _RefusedTransport(_UnreachableTransport):
     """A REFUSED connection (never_sent=True): the daemon never received the POST,
     so the relay may safely REPLAY the triggering tools/call after recovery."""
 
-    def __call__(self, url, payload, *, timeout, explicit=None, generation=None):
+    def __call__(self, url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None):
         if not self.healed and payload.get("method") == self.unreachable_for:
             raise self._DaemonUnreachable("connection refused", never_sent=True)
         return _FakeTransport.__call__(self, url, payload, timeout=timeout)
@@ -835,7 +836,7 @@ class _AllUnreachableTransport(_FakeTransport):
     re-attach. Models an alive-but-slow daemon that dies before the recovery
     discover, so _discover raises from inside the recovery path."""
 
-    def __call__(self, url, payload, *, timeout, explicit=None, generation=None):
+    def __call__(self, url, payload, *, timeout, explicit=None, generation=None, execution_deadline=None):
         raise self._DaemonUnreachable("daemon died during recovery")
 
 

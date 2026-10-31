@@ -220,3 +220,20 @@ def test_unconfigured_store_saves_without_a_hint_or_warning(store):
     assert result.disposition is RememberDisposition.CREATED
     assert result.similar_memory_id is None and result.warnings == ()
     assert result.workspace_id is None
+def test_similarity_deadline_cannot_insert_with_a_skipped_check(store):
+    import time
+
+    from daecore.inference.execution import inference_request, inference_wait, wait_for_availability
+    from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
+
+    def probe(_content):
+        with inference_wait('required'):
+            wait_for_availability(lambda **_kw: True, provider='CPUExecutionProvider', operation='similarity')
+        pytest.fail('expired similarity ran')
+
+    store.configure_similar_memory_probe(threshold=.9, probe=probe)
+    deadline = RequestDeadline(time.perf_counter() - 1, .5)
+    before = store.list_records()
+    with bind_deadline(deadline), inference_request(deadline=deadline.deadline), pytest.raises(RequestDeadlineExceeded):
+        store.remember('A new memory must retain its required duplicate check.')
+    assert store.list_records() == before

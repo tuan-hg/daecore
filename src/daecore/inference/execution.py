@@ -18,13 +18,11 @@ from daecore._exclusive_lock import ExecutionQueueLockError
 from daecore.inference.hardware import CPU_PROVIDER
 from daecore.observability.timings import stage
 from daecore.relay_support.diagnostics import stderr_note
+from daecore.request_deadline import current_deadline
 
 AVAILABILITY_WAIT_SECONDS = 2.0
 NATIVE_OPERATION_SECONDS = 30.0
 RESPONSE_RESERVE_SECONDS = 0.5
-# Required work stops waiting this long before the request deadline, leaving
-# time for the work after it, such as a recall's search and composition.
-REQUIRED_WAIT_RESERVE_SECONDS = 10.0
 QUEUE_FAULT_RETRY_SECONDS = 1.0
 GPU_PROVIDERS = frozenset({'CUDAExecutionProvider', 'WebGpuExecutionProvider'})
 TEMPORARY_ACCELERATOR_CODES = frozenset({
@@ -222,8 +220,7 @@ def inference_wait(policy: str):
 
     'allowance' shares the request's availability allowance. 'required' work, which
     a complete response needs (the query embedding, reranking and the duplicate
-    check), may wait until REQUIRED_WAIT_RESERVE_SECONDS before the deadline, never
-    less than the allowance; its waiting still spends the allowance, so 'allowance'
+    check), may wait through the execution budget; its waiting still spends the allowance, so 'allowance'
     work after it gets only what is left. 'never' takes a free turn or none. A dispatched call carries its policy to the executor; work outside
     an agent's request keeps its own limits.
     """
@@ -253,8 +250,8 @@ def _required_until(budget: RequestBudget) -> float | None:
     if _WAIT_POLICY.get() != 'required':
         return None
     if budget.deadline is None:
-        return time.perf_counter() + NATIVE_OPERATION_SECONDS - REQUIRED_WAIT_RESERVE_SECONDS
-    return budget.deadline - RESPONSE_RESERVE_SECONDS - REQUIRED_WAIT_RESERVE_SECONDS
+        return time.perf_counter() + NATIVE_OPERATION_SECONDS
+    return budget.deadline - RESPONSE_RESERVE_SECONDS
 
 
 @contextmanager
@@ -371,9 +368,23 @@ def _spend_wait(started: float, allowance: float | None = None) -> None:
         budget.wait_remaining = max(0., budget.wait_remaining - spent)
 
 
-def _wait_failure(*, provider: str, operation: str) -> AcceleratorError:
+def request_failure(error: BaseException) -> BaseException:
+    """Keep caller expiry out of model-outage fallbacks, including worker replies.
+
+    Isolated executors have an inference budget but no bound request deadline;
+    they keep their serializable accelerator error. The caller translates it
+    after transport, under its own deadline and lifecycle ownership.
+    """
+    if isinstance(error, AcceleratorError) and error.code == 'gpu_request_deadline':
+        deadline = current_deadline()
+        if deadline is not None:
+            return deadline.deadline_error()
+    return error
+
+
+def _wait_failure(*, provider: str, operation: str) -> BaseException:
     code = 'gpu_request_deadline' if operation_seconds() <= 0 else 'gpu_queue_timeout'
-    return AcceleratorError(code, provider=provider, operation=operation)
+    return request_failure(AcceleratorError(code, provider=provider, operation=operation))
 
 
 class _AdmissionWait:
@@ -421,8 +432,8 @@ class _AdmissionWait:
     def failure(self, *, provider, operation):
         expired = self.operation_deadline is not None and time.perf_counter() >= self.operation_deadline
         self.ran_out = not expired
-        return AcceleratorError('gpu_request_deadline' if expired else 'gpu_queue_timeout',
-                                provider=provider, operation=operation)
+        return request_failure(AcceleratorError('gpu_request_deadline' if expired else 'gpu_queue_timeout',
+                                               provider=provider, operation=operation))
 
     def finish(self):
         spent = 0. if self.started is None else time.perf_counter() - self.started
@@ -446,7 +457,7 @@ def wait_for_availability(wait, *, provider: str, operation: str) -> None:
         finally:
             _spend_wait(started, seconds if ran_out else None)
     if operation_seconds() <= 0:
-        raise AcceleratorError('gpu_request_deadline', provider=provider, operation=operation)
+        raise request_failure(AcceleratorError('gpu_request_deadline', provider=provider, operation=operation))
     if not ready:
         raise AcceleratorError('gpu_queue_timeout', provider=provider, operation=operation)
 
@@ -473,7 +484,7 @@ def request_lock(lock, *, provider: str, availability_wait: bool = True):
         raise _wait_failure(provider=provider, operation='model admission')
     try:
         if operation_seconds() <= 0:
-            raise AcceleratorError('gpu_request_deadline', provider=provider, operation='model admission')
+            raise request_failure(AcceleratorError('gpu_request_deadline', provider=provider, operation='model admission'))
         yield
     finally:
         lock.release()

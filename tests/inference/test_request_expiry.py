@@ -1,0 +1,81 @@
+"""Caller expiry stays control flow through local and isolated model owners."""
+from __future__ import annotations
+
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from daecore.inference import execution
+from daecore.inference.sessions import accelerator_worker as worker
+from daecore.request_deadline import RequestDeadline, RequestDeadlineExceeded, bind_deadline
+
+
+def test_required_model_wait_uses_time_after_the_old_early_cutoff(monkeypatch):
+    now = [time.perf_counter()]
+    monkeypatch.setattr(execution, 'time', SimpleNamespace(perf_counter=lambda: now[0]))
+    waited = []
+
+    def available(*, timeout):
+        if timeout == 0:
+            return False
+        waited.append(timeout)
+        now[0] += min(timeout, 21.)
+        return timeout >= 21.
+
+    with execution.inference_request(deadline=now[0] + 30) as budget, execution.inference_wait('required'):
+        execution.wait_for_availability(available, provider='CPUExecutionProvider', operation='embedding')
+        assert budget.wait_remaining == 0
+        assert waited == [29.5]
+
+
+@pytest.mark.parametrize('owner', ['dependency', 'lock', 'scheduler'])
+def test_bound_request_expiry_cannot_become_an_ordinary_model_failure(owner):
+    deadline = RequestDeadline(time.perf_counter() - 1, .5)
+    entered = []
+    with bind_deadline(deadline), execution.inference_request(deadline=deadline.deadline), \
+            execution.inference_wait('required'), pytest.raises(RequestDeadlineExceeded):
+        if owner == 'dependency':
+            execution.wait_for_availability(lambda **_kw: True, provider='CPUExecutionProvider', operation='embedding')
+        else:
+            context = (execution.request_lock(threading.RLock(), provider='CPUExecutionProvider') if owner == 'lock'
+                       else execution.ModelScheduler().hold(provider='CPUExecutionProvider'))
+            with context:
+                entered.append(True)
+    assert entered == []
+
+
+def _deadline_worker(connection):
+    connection.send({'kind': 'ready'})
+    try:
+        while True:
+            message = connection.recv()
+            if message.get('operation') == 'shutdown':
+                return
+            if message['operation'] == 'slow':
+                time.sleep(.5)
+            connection.send({'request_id': message['request_id'], 'ok': False,
+                             'code': 'gpu_request_deadline', 'error_type': 'AcceleratorError',
+                             'detail': 'original execution budget exhausted', 'fault_kind': 'retryable',
+                             'admission_wait': 0., 'admission_seconds': 0., 'hold_seconds': None})
+    except (EOFError, OSError):
+        pass
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize('operation', ['expired', 'slow'])
+def test_worker_report_and_waiter_expiry_are_translated_in_the_caller(operation):
+    client = worker._WorkerClient(worker_main=_deadline_worker)
+    try:
+        # Warm process creation separately; a loaded runner must not turn the
+        # intended response-body test into an unrelated bootstrap timeout.
+        with pytest.raises(execution.AcceleratorError):
+            client.request('warm', {}, timeout_sec=5, start=True)
+        deadline = RequestDeadline(time.perf_counter(), .65 if operation == 'slow' else 5.)
+        with bind_deadline(deadline), execution.inference_request(deadline=deadline.deadline), \
+                execution.inference_wait('required'), pytest.raises(RequestDeadlineExceeded):
+            client.request(operation, {}, timeout_sec=5, start=False)
+    finally:
+        client.shutdown()

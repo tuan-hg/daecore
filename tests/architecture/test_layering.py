@@ -150,7 +150,8 @@ ALLOWED: dict[str, set[str]] = {
     "doctor": {"assurance", "assurance_runtime", "backup"},
     # Native decoders run in bounded child processes with managed projection files.
     "document_extraction": {"subprocesses", "operation_files"},
-    "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "operation_files"},
+    "inference": {"_atomic_file", "assurance", "observability", "storage", "subprocesses", "operation_files",
+                  "request_deadline"},  # Caller expiry cannot become model degradation.
     # operations: guarded store writers require admitted operation authority.
     # chunking: native parsing shares the pure structural header-boundary validator.
     "memory": {"assurance", "chunking", "operations", "storage", "workspace"},

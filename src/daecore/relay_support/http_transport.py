@@ -168,6 +168,7 @@ def post_jsonrpc(
     timeout: float,
     explicit: bool | None = None,
     generation=None,
+    execution_deadline: float | None = None,
 ) -> list[dict]:
     """POST one JSON-RPC frame carrying a per-frame ticket for this run's secret.
 
@@ -218,8 +219,25 @@ def post_jsonrpc(
             if ticket is None:
                 raise _Unproven(reason)
             headers.update(protocol.ticket_header(ticket))
+
+        def prepare_body():
+            # The pinned connection calls this after TCP/TLS, immediately
+            # before sending any request bytes. Response headroom cannot
+            # authorize an expired tool or revive its execution allowance.
+            _check_generation()
+            if execution_deadline is not None and payload.get('method') == 'tools/call':
+                allowance = execution_deadline - time.monotonic()
+                if allowance <= 0:
+                    raise _DaemonUnreachable('tool deadline expired before dispatch', never_sent=True)
+                params = payload.setdefault('params', {})
+                meta = params.setdefault('_meta', {})
+                meta[protocol.TOOL_TIMEOUT_META_KEY] = min(allowance, protocol.TOOL_TIMEOUT_SEC)
+            return json.dumps(payload).encode('utf-8')
+
         _check_generation()
-        return _post_jsonrpc_once(url, payload, timeout=_remaining(), headers=headers)
+        kwargs = ({'prepare_body': prepare_body}
+                  if execution_deadline is not None or generation is not None else {})
+        return _post_jsonrpc_once(url, payload, timeout=_remaining(), headers=headers, **kwargs)
 
     def _fresh_secret(previous: str) -> str | None:
         _check_generation()
@@ -327,8 +345,12 @@ def _http_error_frames(exc) -> list[dict]:
 
     try:
         body = exc.read().decode("utf-8", errors="replace")
+    except TimeoutError as timeout:
+        raise _DaemonUnreachable(str(timeout)) from timeout
     except (OSError, ValueError, HTTPException):
         body = ""
+    finally:
+        exc.close()
     error_frames = parse_response_body(body, exc.headers.get("Content-Type", ""))
     if exc.code == 404:
         if error_frames:
@@ -347,6 +369,7 @@ def _post_jsonrpc_once(
     *,
     timeout: float,
     headers: dict,
+    prepare_body=None,
 ) -> list[dict]:
     """POST one JSON-RPC frame; return the daemon's response frames.
 
@@ -360,18 +383,20 @@ def _post_jsonrpc_once(
     sessionless surface and raises ``_EndpointChanged``.
     ``_DaemonUnreachable`` on a transport failure.
     """
+    from http.client import HTTPException
     from urllib.error import HTTPError
 
     data = json.dumps(payload).encode("utf-8")
     request = identity._build_request(url, data=data, headers=headers, method="POST")
+    kwargs = {'before_send': prepare_body} if prepare_body is not None else {}
     try:
-        with identity.urlopen(request, timeout=timeout) as response:  # noqa: S310 - localhost daemon
+        with identity.urlopen(request, timeout=timeout, **kwargs) as response:  # noqa: S310 - localhost daemon
             status = response.status
             content_type = response.headers.get("Content-Type", "")
             raw = response.read()
     except HTTPError as exc:
         return _http_error_frames(exc)
-    except OSError as exc:
+    except (OSError, HTTPException) as exc:
         raise _DaemonUnreachable(
             str(exc), never_sent=_is_connection_refused(exc),
         ) from exc

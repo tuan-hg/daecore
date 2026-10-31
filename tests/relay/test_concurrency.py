@@ -1,86 +1,16 @@
 """Concurrent host traffic, generation ownership, and independent settlement."""
 from __future__ import annotations
 
-import io
 import json
-import queue
 import threading
-from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler
 from types import SimpleNamespace
 
 import pytest
 
 from tests.relay._attachment_support import TicketVerifier, current_pidfile_document, write_pidfile
+from tests.relay._concurrency import answer, pump, request
 from tests.relay._support import DISCOVER_RESULT, load_relay, run_http_server, stub_reachable_daemon
-
-
-def request(rid, method='tools/call'):
-    return {'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': {'name': 'health'}}
-
-
-class Host:
-    def __init__(self):
-        self.input = queue.Queue()
-        self.output = io.StringIO()
-        self.changed = threading.Condition()
-        self.replies = []
-        self.consumed = []
-
-    def send(self, frame):
-        self.input.put(frame)
-
-    def __iter__(self):
-        while (frame := self.input.get()) is not None:
-            with self.changed:
-                self.consumed.append(frame)
-                self.changed.notify_all()
-            yield json.dumps(frame) + '\n'
-
-    def write(self, value):
-        with self.changed:
-            self.output.write(value)
-            self.replies.append(json.loads(value))
-            self.changed.notify_all()
-
-    def flush(self):
-        pass
-
-    def wait(self, predicate):
-        with self.changed:
-            assert self.changed.wait_for(predicate, timeout=5), self.replies
-
-    def reply(self, rid):
-        self.wait(lambda: any(f.get('id') == rid for f in self.replies))
-        return next(f for f in self.replies if f.get('id') == rid)
-
-
-@contextmanager
-def pump(relay, post, *, timeout=5, observer=None, url='http://x/mcp', port=1):
-    host = Host()
-    errors = []
-    relay.post_jsonrpc = post
-
-    def run():
-        try:
-            relay.run_relay(host, host, url=url, host='127.0.0.1', port=port,
-                            timeout=timeout, observer=observer)
-        except BaseException as exc:  # noqa: BLE001 - propagate thread failures to the test
-            errors.append(exc)
-
-    thread = threading.Thread(target=run)
-    thread.start()
-    try:
-        yield host
-    finally:
-        host.input.put(None)
-        thread.join(7)
-        assert not thread.is_alive(), 'EOF did not drain the admitted calls'
-        assert not errors
-
-
-def answer(frame, result=None):
-    return [{'jsonrpc': '2.0', 'id': frame['id'], 'result': result or {'ok': frame['id']}}]
 
 
 def test_eight_posts_overlap_ninth_waits_and_replies_correlate(monkeypatch):
@@ -224,12 +154,14 @@ def test_generation_change_fails_ambiguous_tool_and_replays_only_protocol_read(m
             assert all(e.wait(3) for e in entered)
             generation[0] = 'new'
             host.send(request(3))
-            assert 'error' in host.reply(1)
             assert host.reply(3)['result'] == {'generation': 'new'}
-            # Reuse the failed call's id while its previous sender is still running.
+            assert not any(f.get('id') == 1 for f in host.replies)
+            # The old sender owns dispatch proof until its transport settles.
+            # Its late success must fail back, never be replayed as a tool.
+            release.set()
+            assert 'error' in host.reply(1)
             host.send(request(1))
             host.wait(lambda: len([f for f in host.replies if f.get('id') == 1]) == 2)
-            release.set()
             assert host.reply(2)['result'] == {'generation': 'new'}
         finally:
             release.set()

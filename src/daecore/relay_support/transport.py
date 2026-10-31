@@ -368,7 +368,9 @@ def _is_notification(frame: dict) -> bool:
 class _RelayAttempt:
     def __init__(self, frame, *, timeout, epoch, started_at=None):
         self.frame = frame
-        self.deadline = (time.monotonic() if started_at is None else started_at) + timeout
+        started = time.monotonic() if started_at is None else started_at
+        self.deadline = started + timeout
+        self.execution_deadline = started + min(timeout, protocol.TOOL_TIMEOUT_SEC)
         self.epoch = epoch
         self.dispatched = False
         self.never_sent = False
@@ -483,8 +485,9 @@ class _RelayState:
         for attempt in tuple(self.pending.values()):
             if not attempt.dispatched or attempt.never_sent:
                 attempt.epoch = self.epoch
-            elif not self.is_replay_safe(attempt.frame):
-                _settle_retry(self.out, self, attempt.frame)
+            # An outstanding transport still owns the proof of dispatch. Its
+            # old epoch fences delivery, but only its outcome can distinguish a
+            # challenge interrupted before POST from ambiguous tool execution.
 
     def refresh(self, factory, attempt, *, url, recovered=False):
         """Share one discovery/recovery attempt, without locking across its I/O."""
@@ -1005,6 +1008,8 @@ def _post_attempt(url, frame, state, session, out) -> bool:
         attempt.outage_sequence = state.outage_sequence
         _stamp_daemon_meta(frame, state)
     kwargs = {'generation': generation} if generation is not None else {}
+    if _frame_method(frame) == 'tools/call':
+        kwargs['execution_deadline'] = attempt.execution_deadline
     try:
         frames = http_transport.post_jsonrpc(url, frame, timeout=timeout, **kwargs)
     except http_transport._EndpointChanged as exc:

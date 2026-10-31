@@ -10,12 +10,55 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Callable
 from pathlib import Path
 
 from daecore.relay_support import custody, protocol
+
+# Resolver calls cannot be interrupted by closing a socket. Bound their number,
+# keep them off sender threads, and never let an unresolved name authorize I/O.
+_HTTP_RESOLVERS = threading.BoundedSemaphore(protocol.MAX_INFLIGHT_REQUESTS)
+
+
+def _http_addresses(host, port, deadline):
+    import ipaddress
+    import socket
+
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None:
+        family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+        return [(family, socket.SOCK_STREAM, 0, '', (host, port))]
+    if deadline is None:
+        return socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM)
+    if not _HTTP_RESOLVERS.acquire(timeout=max(0., deadline - time.monotonic())):
+        raise TimeoutError('daemon name resolution deadline expired')
+    done, result = threading.Event(), []
+
+    def resolve():
+        try:
+            result.append(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM))
+        except BaseException as exc:  # noqa: BLE001 - settle this resolver's sole waiting caller
+            result.append(exc)
+        finally:
+            _HTTP_RESOLVERS.release()
+            done.set()
+
+    try:
+        threading.Thread(target=resolve, name='daecore-http-resolver', daemon=True).start()
+    except BaseException:
+        _HTTP_RESOLVERS.release()
+        raise
+    if not done.wait(max(0., deadline - time.monotonic())):
+        raise TimeoutError('daemon name resolution deadline expired')
+    if isinstance(result[0], BaseException):
+        raise result[0]
+    return result[0]
 
 
 def tls_client_context(certificate: str):
@@ -56,23 +99,148 @@ def endpoint_identity(host: str, port: int, *, pidfile=None) -> tuple[str, str]:
     return certificate, secret
 
 
-def urlopen(request, timeout=None, *, certificate=None):
-    """Open pinned TLS without proxies, redirects, or an HTTP downgrade."""
+def urlopen(request, timeout=None, *, certificate=None, before_send=None):
+    """Open pinned TLS with one deadline through headers and body consumption.
+
+    A socket timeout alone restarts after each received fragment. The timer
+    instead shuts down this connection's socket, interrupting a trickling read
+    in its owning thread. Closing the response retires the timer as well.
+    """
+    import socket
+    from http.client import HTTPConnection, HTTPResponse, HTTPSConnection
+    from urllib.error import HTTPError
     from urllib.parse import urlparse
     from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
 
+    deadline = None if timeout is None else time.monotonic() + timeout
     url = request if isinstance(request, str) else request.full_url
     if urlparse(url).scheme != 'https':
         raise OSError('local daemon traffic requires pinned HTTPS')
     host, port = protocol.parse_host_port(url)
     context = tls_client_context(certificate if certificate is not None else endpoint_certificate(host, port))
+    gate = threading.Lock()
+    active_socket = None
+    finished = False
+
+    def check():
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError('daemon HTTP deadline expired')
+
+    def expire():
+        with gate:
+            if not finished and active_socket is not None:
+                # shutdown interrupts buffered reads even while makefile owns
+                # another reference; close alone does not interrupt those reads.
+                with contextlib.suppress(OSError):
+                    active_socket.shutdown(socket.SHUT_RDWR)
+                active_socket.close()
+
+    timer = None if deadline is None else threading.Timer(max(0., deadline - time.monotonic()), expire)
+
+    def finish():
+        nonlocal finished
+        with gate:
+            finished = True
+        if timer is not None:
+            timer.cancel()
+
+    class BoundedResponse(HTTPResponse):
+        def read(self, *args, **kwargs):
+            check()
+            try:
+                return super().read(*args, **kwargs)
+            finally:
+                # Windows can report our deadline shutdown as an aborted
+                # connection; preserve the timeout even on that error path.
+                check()
+
+        def close(self):
+            finish()
+            super().close()
+
+    class BoundedConnection(HTTPSConnection):
+        response_class = BoundedResponse
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._create_connection = connect_socket
+
+        def request(self, method, url, body=None, headers=None, *, encode_chunked=False):
+            if self.sock is None:
+                self.connect()
+            check()
+            if before_send is not None:
+                body = before_send()
+                headers = {key: value for key, value in (headers or {}).items()
+                           if key.lower() != 'content-length'}
+                headers['Content-Length'] = str(len(body))
+            super().request(method, url, body, headers or {}, encode_chunked=encode_chunked)
+
+        def connect(self):
+            nonlocal active_socket
+            check()
+            if deadline is not None:
+                self.timeout = max(0., deadline - time.monotonic())
+            HTTPConnection.connect(self)
+            # Assign the TLS socket before its handshake so the same deadline
+            # interrupts both handshake and subsequent headers/body reads.
+            with gate:
+                active_socket = self.sock
+                check()
+                self.sock = context.wrap_socket(self.sock, server_hostname=self.host,
+                                                do_handshake_on_connect=False)
+                active_socket = self.sock
+            self.sock.do_handshake()
+            check()
+
+    def connect_socket(address, timeout=None, source_address=None):
+        nonlocal active_socket
+        error = OSError('daemon name resolved to no addresses')
+        for family, kind, proto, _name, target in _http_addresses(*address, deadline):
+            check()
+            sock = socket.socket(family, kind, proto)
+            try:
+                with gate:
+                    active_socket = sock
+                    check()
+                sock.settimeout(timeout if deadline is None else max(0., deadline - time.monotonic()))
+                if source_address is not None:
+                    sock.bind(source_address)
+                sock.connect(target)
+                check()
+                return sock
+            except OSError as exc:
+                error = exc
+                with gate:
+                    active_socket = None
+                    sock.close()
+        raise error
+
+    class BoundedHTTPSHandler(HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(BoundedConnection, req, context=context)
 
     class NoRedirect(HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             return None
 
-    opener = build_opener(ProxyHandler({}), HTTPSHandler(context=context), NoRedirect())
-    return opener.open(request, timeout=timeout)
+    opener = build_opener(ProxyHandler({}), BoundedHTTPSHandler(), NoRedirect())
+    if timer is not None:
+        timer.daemon = True
+        timer.start()
+    try:
+        check()
+        response = opener.open(request, timeout=timeout)
+        check()
+        return response
+    except HTTPError:
+        # HTTPError owns the same response body. Its reader/closer must keep
+        # the deadline armed, including typed authentication/drain refusals.
+        raise
+    except BaseException:
+        expire()
+        finish()
+        raise
 
 
 def _build_request(url: str, *, data=None, headers=None, method=None):
@@ -108,11 +276,12 @@ def acquire_ticket_detail(
         method="POST",
     )
     try:
-        with urlopen(request, timeout=max(0.1, timeout), certificate=certificate) as response:  # noqa: S310 - localhost daemon
+        with urlopen(request, timeout=max(0., timeout), certificate=certificate) as response:  # noqa: S310 - localhost daemon
             if int(response.status) != 200:
                 return None, protocol.TICKET_MALFORMED
             payload = json.loads(response.read(65_536).decode("utf-8"))
     except HTTPError as exc:
+        exc.close()
         return None, protocol.TICKET_NO_ROUTE if exc.code == 404 else protocol.TICKET_UNREACHABLE
     except OSError:
         return None, protocol.TICKET_UNREACHABLE

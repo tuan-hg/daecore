@@ -158,10 +158,9 @@ def test_local_scheduler_locks_cannot_extend_the_request_wait(lock_name):
 
 @pytest.mark.parametrize('policy, request_seconds, expected, remaining', [
     ('allowance', 15, 'gpu_queue_timeout', 0.),
-    # Required work outlasts the allowance, but never takes the time the rest
-    # of its request needs: late in a request the allowance applies again.
+    # Required work outlasts the allowance, including late in a request.
     ('required', 15, 'ran', 0.),
-    ('required', 10.4, 'gpu_queue_timeout', 0.),
+    ('required', 10.4, 'ran', 0.),
     # A best-effort turn is free or none, and it spends nothing waiting.
     ('never', 15, 'gpu_queue_timeout', .3),
 ])
